@@ -715,10 +715,12 @@ def holding(repo: Path, wait: float = 0.0) -> Generator[str, None, None]:
     deadline = time.monotonic() + wait
     descriptor, busy = _take_fleet_lock(repo, lock)
     while busy:
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(LOCK_POLL, remaining))
         if time.monotonic() >= deadline:
             msg = f"{busy} (still held after a {wait:g}s wait)" if wait else busy
             raise BusyError(msg)
-        time.sleep(LOCK_POLL)
         descriptor, busy = _take_fleet_lock(repo, lock)
     try:
         folder = work._container(repo, work.FLEET, create=True)
@@ -5075,7 +5077,12 @@ def cmd_sync(args: _Args) -> int:
     """Sync with every qualifying peer."""
     here, others = find_machines(args.remote_scripts, args.machine, member=True)
     rows = [
-        Row("machine", machine.label, "skip", machine.reason)
+        Row(
+            "machine",
+            machine.label,
+            "note" if args.timer and machine.busy else "skip",
+            machine.reason,
+        )
         for machine in others
         if machine.reason and args.machine
     ]

@@ -3224,18 +3224,25 @@ def test_a_timer_run_whose_lock_stays_held_notes_the_pins_and_still_fast_forward
 
 
 @pytest.mark.parametrize("lock", ["fleet", "land"])
+@pytest.mark.parametrize("flags", [(), ("--machine", "b")])
 def test_the_timer_fast_forwards_main_from_a_peer_whose_lock_is_held(
     fleet: Fleet,
     lock: str,
+    flags: tuple[str, ...],
 ) -> None:
     ahead = _commit(fleet.repo_b, "new.txt", "from b\n")
     hold = fleet_sync.holding(fleet.repo_b) if lock == "fleet" else work.land_lock(fleet.repo_b)
     with hold:
-        code, document = fleet.run("sync", "--timer")
+        code, document = fleet.run("sync", "--timer", *flags)
     assert code == 0, document
     expected = "another fleet_sync run holds" if lock == "fleet" else "land is in progress"
     assert expected in str(_machines(document)["b"]["reason"])
     assert _main(fleet.repo_a) == ahead
+    if flags:
+        assert any(
+            result == "note" and subject == "machine" and expected in detail
+            for result, subject, detail in _results(document)
+        ), document
 
 
 @pytest.mark.parametrize("during", ["nothing", "stop"])
@@ -3342,6 +3349,50 @@ def test_a_peer_whose_lock_is_taken_after_its_probe_is_a_note_for_the_timer_alon
 # --------------------------------------------------------------------------------------------
 # Locks
 # --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("wait", "oversleep", "expected_sleeps"),
+    [
+        (0.0, 0.0, []),
+        (0.25, 0.0, [0.25]),
+        (1.25, 0.0, [1.0, 0.25]),
+        (0.25, 1.0, [0.25]),
+    ],
+)
+def test_a_lock_freed_at_the_deadline_is_not_retried(
+    fleet: Fleet,
+    wait: float,
+    oversleep: float,
+    expected_sleeps: list[float],
+) -> None:
+    now = 0.0
+    sleeps: list[float] = []
+    tries: list[float] = []
+    take = fleet_sync._take_fleet_lock
+    with contextlib.ExitStack() as holder:
+        _ = holder.enter_context(fleet_sync.holding(fleet.repo_a))
+
+        def sleep(seconds: float) -> None:
+            nonlocal now
+            sleeps.append(seconds)
+            now += seconds + oversleep
+            if now >= wait:
+                holder.close()
+
+        def try_lock(repo: Path, lock: Path) -> tuple[int, str]:
+            tries.append(now)
+            return take(repo, lock)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(time, "monotonic", lambda: now)
+            patch.setattr(time, "sleep", sleep)
+            patch.setattr(fleet_sync, "LOCK_POLL", 1.0)
+            patch.setattr(fleet_sync, "_take_fleet_lock", try_lock)
+            with pytest.raises(fleet_sync.BusyError), fleet_sync.holding(fleet.repo_a, wait):
+                pytest.fail("a lock freed at the deadline must be left for the next run")
+    assert sleeps == expected_sleeps
+    assert tries == ([0.0, 1.0] if wait == 1.25 else [0.0])
 
 
 def test_one_run_per_machine_and_none_during_a_land(fleet: Fleet) -> None:
