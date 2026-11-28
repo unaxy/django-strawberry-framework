@@ -3003,6 +3003,141 @@ def test_evidence_restore_moves_the_files_back_with_a_fresh_mtime_no_record_hold
     assert work.main(["evidence-restore", "lead-merge"]) == 1
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["file", "symlink"])
+def test_evidence_restore_freshens_the_trash_entry_before_publishing_its_identity(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    linked: bool,
+) -> None:
+    _ = work.ensure_sentinel(repo)
+    entry = work.evidence_trash_entry(repo, "lead-merge", make=True)
+    source = entry / "proof.txt"
+    independent = _write(repo / "independent.txt", "independent\n")
+    if linked:
+        source.symlink_to(independent)
+    else:
+        _ = _write(source, "restored proof\n")
+    before = source.lstat()
+    independent_before = independent.stat()
+    target = _evidence(repo, "lead-merge") / source.name
+    now = int(time.time()) + 10
+    monkeypatch.setattr(time, "time", lambda: now + 0.5)
+    link = os.link
+    published: list[Path] = []
+
+    def publishing(source: Path, destination: Path, *, follow_symlinks: bool = True) -> None:
+        assert (source, destination, follow_symlinks) == (entry / "proof.txt", target, False)
+        if not linked or os.utime in os.supports_follow_symlinks:
+            assert int(source.lstat().st_mtime) == now
+        link(source, destination, follow_symlinks=follow_symlinks)
+        published.append(destination)
+
+    monkeypatch.setattr(os, "link", publishing)
+    assert work.main(["evidence-restore", entry.name]) == 0
+    assert published == [target]
+    after = target.lstat()
+    assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+    assert not entry.exists()
+    if linked:
+        assert target.is_symlink()
+        assert work.link_text(target) == str(independent)
+    else:
+        assert target.read_text(encoding="utf-8") == "restored proof\n"
+    assert independent.read_text(encoding="utf-8") == "independent\n"
+    assert independent.stat().st_mtime_ns == independent_before.st_mtime_ns
+
+
+@pytest.mark.parametrize("collision", ["a.txt", "b.txt"])
+def test_evidence_restore_preserves_an_ordinary_save_after_the_initial_preflight(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    collision: str,
+) -> None:
+    _ = work.ensure_sentinel(repo)
+    entry = work.evidence_trash_entry(repo, "lead-merge", make=True)
+    for name in ("a.txt", "b.txt", "c.txt"):
+        _ = _write(entry / name, f"restore {name}\n")
+    source = entry / collision
+    original = source.lstat()
+    evidence = _evidence(repo, "lead-merge")
+    saved: list[os.stat_result] = []
+    link = os.link
+
+    def saving(source: Path, destination: Path, *, follow_symlinks: bool = True) -> None:
+        if destination.name == collision:
+            _ = _write(evidence / "saving.txt", "ordinary local save\n").replace(destination)
+            saved.append(destination.lstat())
+        link(source, destination, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "link", saving)
+    assert work.main(["evidence-restore", entry.name]) == 1
+    error = capsys.readouterr().err
+    count = 0 if collision == "a.txt" else 1
+    assert f"{count} of 3 files published" in error
+    assert f"could not restore {collision}" in error
+    assert f"remaining trash files are kept in {entry}" in error
+    (saved_info,) = saved
+    current = (evidence / collision).lstat()
+    assert (current.st_dev, current.st_ino) == (saved_info.st_dev, saved_info.st_ino)
+    assert current.st_mtime_ns == saved_info.st_mtime_ns
+    assert (evidence / collision).read_text(encoding="utf-8") == "ordinary local save\n"
+    retained = source.lstat()
+    assert (retained.st_dev, retained.st_ino) == (original.st_dev, original.st_ino)
+    assert source.read_text(encoding="utf-8") == f"restore {collision}\n"
+    assert (entry / "c.txt").read_text(encoding="utf-8") == "restore c.txt\n"
+    assert not (evidence / "c.txt").exists()
+    if count:
+        assert (evidence / "a.txt").read_text(encoding="utf-8") == "restore a.txt\n"
+        assert not (entry / "a.txt").exists()
+
+
+@pytest.mark.parametrize("stage", ["publication", "trash-unlink"])
+def test_evidence_restore_reports_partial_errors_and_keeps_recoverable_trash(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stage: str,
+) -> None:
+    _ = work.ensure_sentinel(repo)
+    entry = work.evidence_trash_entry(repo, "lead-merge", make=True)
+    for name in ("a.txt", "b.txt", "c.txt"):
+        _ = _write(entry / name, f"restore {name}\n")
+    evidence = _evidence(repo, "lead-merge")
+    link, unlink = os.link, Path.unlink
+
+    def publishing(source: Path, destination: Path, *, follow_symlinks: bool = True) -> None:
+        if source == entry / "b.txt" and stage == "publication":
+            raise PermissionError("publication unavailable")
+        link(source, destination, follow_symlinks=follow_symlinks)
+
+    def removing(self: Path, *, missing_ok: bool = False) -> None:
+        if self == entry / "b.txt" and stage == "trash-unlink":
+            _ = _write(evidence / "saving.txt", "later local save\n").replace(evidence / self.name)
+            raise PermissionError("trash unlink unavailable")
+        unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(os, "link", publishing)
+    monkeypatch.setattr(Path, "unlink", removing)
+    assert work.main(["evidence-restore", entry.name]) == 1
+    error = capsys.readouterr().err
+    count = 1 if stage == "publication" else 2
+    assert f"{count} of 3 files published" in error
+    assert f"remaining trash files are kept in {entry}" in error
+    assert (evidence / "a.txt").read_text(encoding="utf-8") == "restore a.txt\n"
+    assert not (entry / "a.txt").exists()
+    assert (entry / "b.txt").read_text(encoding="utf-8") == "restore b.txt\n"
+    assert (entry / "c.txt").read_text(encoding="utf-8") == "restore c.txt\n"
+    assert not (evidence / "c.txt").exists()
+    if stage == "publication":
+        assert "could not restore b.txt" in error
+        assert not (evidence / "b.txt").exists()
+    else:
+        assert "b.txt was published but its trash link could not be removed" in error
+        assert (evidence / "b.txt").read_text(encoding="utf-8") == "later local save\n"
+
+
 # --------------------------------------------------------------------------------------------
 # gc
 # --------------------------------------------------------------------------------------------

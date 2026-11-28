@@ -436,10 +436,11 @@ Commands
     ``evidence-restore <trash-entry-or-stem> [--dry-run]``
         Move the files of one ``.work/trash/evidence-<stem>-<seconds>-kept``
         entry (named, or the one entry a stem has) back into
-        ``.work/evidence/<stem>/``, refusing with nothing moved when a file is
-        already there, and give each restored file a fresh mtime (a second no
+        ``.work/evidence/<stem>/`` and give each restored file a fresh mtime (a second no
         evidence tombstone records for it), so no record matches it and the fleet
-        sync carries it as a live file. Tombstones are never changed. Holds
+        sync carries it as a live file. Initial conflicts refuse the whole restore;
+        later conflicts preserve the occupied file and report the published count.
+        Tombstones are never changed. Holds
         ``.work/fleet.lock`` as ``evidence-rm`` does; ``--dry-run`` reports and
         moves nothing.
     ``gc [--dry-run]``
@@ -6882,7 +6883,13 @@ def _fresh_mtime(size: int, buried: Collection[tuple[int, int]]) -> int:
 
 
 def cmd_evidence_restore(args: _Args) -> int:
-    """Move one evidence trash entry's files back, each with a fresh mtime no record holds."""
+    """Publish trash files create-only, with fresh mtimes, then remove their trash links.
+
+    Raises:
+        WorkError: a destination already exists or a file could not be restored. Files
+            already published stay live; any remaining trash links are kept for recovery.
+
+    """
     repo = REPO_ROOT
     _ = ensure_sentinel(repo)
     entry, stem = _restore_entry(repo, args.name)
@@ -6912,14 +6919,33 @@ def cmd_evidence_restore(args: _Args) -> int:
                 for rel, size, mtime in grave.files:
                     buried.setdefault(rel, set()).add((size, mtime))
         lutime = os.utime in os.supports_follow_symlinks
+        restored = 0
         for rel in rels:
-            target = inside(folder, rel)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            _ = inside(entry, rel).rename(target)
-            info = target.lstat()
-            if lutime or not stat.S_ISLNK(info.st_mode):
-                stamp = _fresh_mtime(info.st_size, buried.get(rel, ()))
-                os.utime(target, (stamp, stamp), follow_symlinks=not lutime)
+            published = False
+            try:
+                source = inside(entry, rel)
+                target = inside(folder, rel)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                info = source.lstat()
+                if lutime or not stat.S_ISLNK(info.st_mode):
+                    stamp = _fresh_mtime(info.st_size, buried.get(rel, ()))
+                    os.utime(source, (stamp, stamp), follow_symlinks=not lutime)
+                os.link(source, target, follow_symlinks=False)
+                published = True
+                restored += 1
+                source.unlink()
+            except (OSError, WorkError) as error:
+                action = (
+                    f"{rel} was published but its trash link could not be removed"
+                    if published
+                    else f"could not restore {rel}"
+                )
+                msg = (
+                    f"evidence {stem}: {restored} of {len(rels)} files published from "
+                    f".work/trash/{entry.name}; {action}; remaining trash files are kept "
+                    f"in {entry}: {error}"
+                )
+                raise WorkError(msg) from error
         for directory, _dirnames, _filenames in os.walk(entry, topdown=False):
             with contextlib.suppress(OSError):
                 Path(directory).rmdir()
