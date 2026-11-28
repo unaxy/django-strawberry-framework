@@ -267,13 +267,38 @@ def test_the_desktop_settings_render_and_read_back_as_dconf_paths(tmp_path: Path
     assert not any("preferred-monitor" in path for path in keys)
 
 
-def test_the_files_sidebar_puts_projects_first_once(tmp_path: Path) -> None:
-    bookmarks = tmp_path / ".config" / "gtk-3.0" / "bookmarks"
+@pytest.mark.parametrize(
+    ("home_name", "uri_home"),
+    [("ordinary", "ordinary"), ("spaced home", "spaced%20home")],
+)
+def test_the_files_sidebar_puts_projects_first_once(
+    tmp_path: Path,
+    home_name: str,
+    uri_home: str,
+) -> None:
+    home = tmp_path / home_name
+    box = _box(home)
+    bookmarks = home / ".config" / "gtk-3.0" / "bookmarks"
     bookmarks.parent.mkdir(parents=True)
-    mark = f"file://{tmp_path}/projects projects"
-    _ = bookmarks.write_text(f"file://{tmp_path}/Documents\n{mark}\n")
-    body, _mode = personal._desktop_files(_box(tmp_path))[bookmarks]
-    assert body == f"{mark}\nfile://{tmp_path}/Documents\n"
+    mark = f"{tmp_path.as_uri()}/{uri_home}/projects projects"
+    custom = f"{home.as_uri()}/projects My projects\n{home.as_uri()}/Documents\n"
+    _ = bookmarks.write_text(f"{custom}{mark}\nfile://{home}/projects projects\n")
+    body, _mode = personal._desktop_files(box)[bookmarks]
+    assert body == f"{mark}\n{custom}"
+    assert body.splitlines()[0].split(" ", 1) == [
+        f"{tmp_path.as_uri()}/{uri_home}/projects",
+        "projects",
+    ]
+    for path, (content, mode) in personal._desktop_files(box).items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _ = path.write_text(content)
+        path.chmod(int(mode, 8))
+    assert personal._check_desktop_files(box) is None
+    _ = bookmarks.write_text(f"file://{home}/projects projects\n{custom}")
+    if home_name == "spaced home":
+        assert personal._check_desktop_files(box) == "bookmarks"
+    else:
+        assert personal._check_desktop_files(box) is None
 
 
 def test_an_older_copy_path_shortcut_is_replaced_not_kept(tmp_path: Path) -> None:

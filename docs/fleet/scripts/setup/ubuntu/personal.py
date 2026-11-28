@@ -711,7 +711,6 @@ APPLICATION_DIRS = (
     "~/.local/share/flatpak/exports/share/applications",
     "~/.local/share/applications",
 )
-BOOKMARK = "file://{home}/projects projects"
 ACCEL = "<Control><Alt>c Copy Path"
 
 
@@ -782,8 +781,13 @@ def _desktop_files(box: Box) -> dict[Path, tuple[str, str]]:
     ]
     files[accels] = ("\n".join([ACCEL, *lines]) + "\n", "644")
     bookmarks = box.home / ".config" / "gtk-3.0" / "bookmarks"
-    mark = BOOKMARK.format(home=box.home)
-    rest = [line for line in _text(bookmarks).splitlines() if line.strip() and line != mark]
+    mark = f"{(box.home / 'projects').as_uri()} projects"
+    old_mark = f"file://{box.home}/projects projects"
+    rest = [
+        line
+        for line in _text(bookmarks).splitlines()
+        if line.strip() and line not in {mark, old_mark}
+    ]
     files[bookmarks] = ("\n".join([mark, *rest]) + "\n", "644")
     return files
 
