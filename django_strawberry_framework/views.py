@@ -99,7 +99,6 @@ from django_strawberry_framework._boundary_ordering import (
     consume_prepared_view,
 )
 from django_strawberry_framework._json_decode import decode_json
-from django_strawberry_framework._multipart import _MULTIPART_CONTROL_FIELDS
 from django_strawberry_framework._request_body import body_exceeds_limit
 from django_strawberry_framework.conf import django_setting, max_request_body_bytes_setting
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -840,7 +839,7 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
         ``parse_json``'s strict decode is the correct owner of it, not this
         marker check.
         """
-        for field in _MULTIPART_CONTROL_FIELDS:
+        for field in ("operations", "map"):
             value = form.get(field)
             if isinstance(value, str) and _REPLACEMENT_CHARACTER in value:
                 raise HTTPException(400, _JSON_PARSE_REASON)

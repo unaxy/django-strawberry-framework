@@ -41,10 +41,6 @@ from strawberry.test import BaseGraphQLTestClient
 from strawberry.test.client import Response as _EngineResponse
 from typing_extensions import override
 
-from django_strawberry_framework._multipart import (
-    _MULTIPART_MAP_FIELD,
-    _MULTIPART_OPERATIONS_FIELD,
-)
 from django_strawberry_framework.conf import testing_endpoint_setting
 from django_strawberry_framework.utils.typing import object_result
 
@@ -291,11 +287,7 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
             return body
 
         file_map = {key: [f"variables.{key}"] for key in files}
-        return {
-            _MULTIPART_OPERATIONS_FIELD: json.dumps(body),
-            _MULTIPART_MAP_FIELD: json.dumps(file_map),
-            **files,
-        }
+        return {"operations": json.dumps(body), "map": json.dumps(file_map), **files}
 
 
 class TestClient(_GraphQLTestClientBase[Client]):

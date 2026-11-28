@@ -282,25 +282,6 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
     development schema has no untrusted reader to protect the message from.
     """
 
-    def _policy(self) -> ErrorPolicy:
-        """Return the schema's resolved policy, or the package default."""
-        schema = getattr(getattr(self, "execution_context", None), "schema", None)
-        return schema_error_policy(schema)
-
-    def _process_result(
-        self,
-        result: GraphQLExecutionResult | StrawberryExecutionResult,
-        policy: ErrorPolicy,
-    ) -> None:
-        """Adopt the masked result onto the value the transport will render.
-
-        The masking itself belongs to ``mask_execution_result``, which the
-        subscription seam shares; this method is only the assignment.
-        """
-        masked = mask_execution_result(result, policy, snapshot=True)
-        if masked is not result:
-            result.errors = masked.errors
-
     @override
     def on_operation(self) -> Iterator[None]:
         """Apply the policy to the completed result, once, at teardown.
@@ -319,9 +300,13 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
         what it excludes.
         """
         yield
-        policy = self._policy()
+        context = getattr(self, "execution_context", None)
+        policy = schema_error_policy(getattr(context, "schema", None))
         if not masking_is_active(policy):
             return
-        result = getattr(getattr(self, "execution_context", None), "result", None)
+        result = getattr(context, "result", None)
         if is_maskable_result(result):
-            self._process_result(result, policy)
+            # Adopt the masked errors onto the value the transport will render.
+            masked = mask_execution_result(result, policy, snapshot=True)
+            if masked is not result:
+                result.errors = masked.errors

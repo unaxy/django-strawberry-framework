@@ -1188,8 +1188,7 @@ def _page_requested(info: Info[object, object]) -> bool:
     ``auto_camel_case=False``), which serves an empty page with
     ``hasNextPage: false``; it also matches a fragment spread named ``edges``. The
     keyset page, the offset page's early empty page in ``_consume_fallback`` and
-    the rebound offset check
-    (``_strawberry_patches.py::_patched_should_resolve_list_connection_edges``)
+    the offset check ``_strawberry_patches.py::apply`` rebinds to this function
     therefore ask this alone.
     """
     return _connection_field_requested(info, connection_page_selected)

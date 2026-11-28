@@ -20,6 +20,7 @@ from strawberry.relay import utils as relay_utils
 
 from django_strawberry_framework import _strawberry_patches
 from django_strawberry_framework.apps import DjangoStrawberryFrameworkConfig
+from django_strawberry_framework.connection import _page_requested
 from django_strawberry_framework.utils._narrowing import read_attr
 
 
@@ -86,7 +87,7 @@ def test_ready_dispatches_the_patch_applier_and_refires_safely(
         _strawberry_patches._EDGES_CHECK,
         relay_utils.should_resolve_list_connection_edges,
     )
-    patched = _strawberry_patches._patched_should_resolve_list_connection_edges
+    patched = _page_requested
 
     config = django.apps.apps.get_app_config("django_strawberry_framework")
     config.ready()

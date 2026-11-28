@@ -19,6 +19,7 @@ from strawberry.relay import types as relay_types
 from strawberry.relay import utils as relay_utils
 
 from django_strawberry_framework import _strawberry_patches as patches
+from django_strawberry_framework.connection import _page_requested
 from django_strawberry_framework.utils._narrowing import read_attr
 
 
@@ -28,7 +29,7 @@ def _installed_check() -> object:
 
 def test_ready_rebinds_the_types_global_and_leaves_utils_alone() -> None:
     """By collection, ``AppConfig.ready()`` has rebound ``strawberry.relay.types`` only."""
-    assert _installed_check() is patches._patched_should_resolve_list_connection_edges
+    assert _installed_check() is _page_requested
     assert relay_utils.should_resolve_list_connection_edges is not _installed_check()
 
 
@@ -36,7 +37,7 @@ def test_apply_is_idempotent_and_rebinds_a_restored_check(monkeypatch: pytest.Mo
     """A repeated ``apply()`` keeps the one rebind; one after a third-party restore rebinds it."""
     patches.apply()
     patches.apply()
-    assert _installed_check() is patches._patched_should_resolve_list_connection_edges
+    assert _installed_check() is _page_requested
 
     monkeypatch.setattr(
         relay_types,
@@ -45,7 +46,7 @@ def test_apply_is_idempotent_and_rebinds_a_restored_check(monkeypatch: pytest.Mo
     )
     patches.apply()
 
-    assert _installed_check() is patches._patched_should_resolve_list_connection_edges
+    assert _installed_check() is _page_requested
 
 
 class _InlinedCheckConnection:

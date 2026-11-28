@@ -197,7 +197,6 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── _completion.py                # Join graphql-core-owned concurrent completion before returning to its owner.
 ├── _json_decode.py               # Strawberry's JSON decode seam, answered for every document a client can send.
 ├── _logger.py                    # The package logger, in a leaf module so the package ``__init__`` imports it like any name.
-├── _multipart.py                 # GraphQL multipart request wire vocabulary, owned once for both transports.
 ├── _request_body.py              # The one place the package touches Django's private request-body internals.
 ├── _strawberry_patches.py        # Rebind Strawberry's Relay connection-page check, applied at app load.
 ├── apps.py                       # Django ``AppConfig`` - registers the package and applies its Strawberry patches at app load.
@@ -337,7 +336,6 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── _completion.py                # Join graphql-core-owned concurrent completion before returning to its owner.
 ├── _json_decode.py               # Strawberry's JSON decode seam, answered for every document a client can send.
 ├── _logger.py                    # The package logger, in a leaf module so the package ``__init__`` imports it like any name.
-├── _multipart.py                 # GraphQL multipart request wire vocabulary, owned once for both transports.
 ├── _request_body.py              # The one place the package touches Django's private request-body internals.
 ├── _strawberry_patches.py        # Rebind Strawberry's Relay connection-page check, applied at app load.
 ├── apps.py                       # Django ``AppConfig`` - registers the package and applies its Strawberry patches at app load.
@@ -550,7 +548,6 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_load_balancing.py        # Script tests for ``docs/fleet/scripts/load_balancing.py``, the fleet machine picker.
 ├── test_locks.py                 # Script tests for ``scripts/_locks.py``: the shared lock rule and the pytest lock of a checkout.
 ├── test_model_field_annotations.py  # Model field annotations agree with the fields they annotate.
-├── test_multipart.py             # Pin for the GraphQL multipart wire vocabulary pair.
 ├── test_permissions.py           # Package-only cascade-permission pins that no live GraphQL request can express.
 ├── test_postgres_shards.py       # Script tests for ``scripts/postgres_shards.py``, the Postgres tier's shard assignment.
 ├── test_predicate_pg_explain.py  # Postgres planner regression for the row-preserving to-many filter predicates.
@@ -949,7 +946,6 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_load_balancing.py        # Script tests for ``docs/fleet/scripts/load_balancing.py``, the fleet machine picker.
 ├── test_locks.py                 # Script tests for ``scripts/_locks.py``: the shared lock rule and the pytest lock of a checkout.
 ├── test_model_field_annotations.py  # Model field annotations agree with the fields they annotate.
-├── test_multipart.py             # Pin for the GraphQL multipart wire vocabulary pair.
 ├── test_permissions.py           # Package-only cascade-permission pins that no live GraphQL request can express.
 ├── test_postgres_shards.py       # Script tests for ``scripts/postgres_shards.py``, the Postgres tier's shard assignment.
 ├── test_predicate_pg_explain.py  # Postgres planner regression for the row-preserving to-many filter predicates.

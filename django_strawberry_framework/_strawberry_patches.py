@@ -10,9 +10,8 @@ selected - a query that selects the page gets an empty one. The same check also
 answers ``True`` for a fragment spread merely named ``edges``.
 
 :func:`apply` rebinds the ``strawberry.relay.types`` global that branch reads to
-:func:`_patched_should_resolve_list_connection_edges`, which answers by
-``connection.py::_page_requested`` alone: the two fields matched by the Python
-names they were declared under. ``strawberry.relay.utils`` keeps its own
+``connection.py::_page_requested``, which answers by the two fields matched by the
+Python names they were declared under. ``strawberry.relay.utils`` keeps its own
 binding. The ``DjangoConnection`` offset page reaches the check through
 ``connection.py::_consume_fallback``; the keyset page in
 ``connection.py::_resolve_keyset_connection`` asks ``_page_requested`` itself.
@@ -34,7 +33,6 @@ field names and ignores fragment-spread names.
 """
 
 from types import FunctionType
-from typing import TYPE_CHECKING
 
 from strawberry.relay import types as _relay_types
 
@@ -42,19 +40,11 @@ from .conf import upstream_patches_enabled
 from .connection import _page_requested
 from .utils._narrowing import class_namespace, read_attr
 
-if TYPE_CHECKING:
-    from strawberry.types import Info
-
 # The ``strawberry.relay.types`` global ``ListConnection.resolve_connection`` calls to
 # decide whether a page's rows are selected: imported there from
 # ``strawberry.relay.utils`` and read by name at call time, so rebinding it in
 # ``strawberry.relay.types`` reaches that call and nothing else.
 _EDGES_CHECK = "should_resolve_list_connection_edges"
-
-
-def _patched_should_resolve_list_connection_edges(info: "Info[object, object]") -> bool:
-    """Answer the connection-page check by Python name: ``connection.py::_page_requested``."""
-    return _page_requested(info)
 
 
 def apply() -> None:
@@ -75,4 +65,4 @@ def apply() -> None:
             'Disable this patch with APPLY_UPSTREAM_PATCHES = {"strawberry": False} '
             "or use a supported Strawberry version.",
         )
-    setattr(_relay_types, _EDGES_CHECK, _patched_should_resolve_list_connection_edges)
+    setattr(_relay_types, _EDGES_CHECK, _page_requested)
