@@ -63,11 +63,23 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar, cast
 
 from django.core.exceptions import FieldDoesNotExist
-from django.db.models import Case, Exists, F, FilteredRelation, ForeignKey, OuterRef, Q, When
+from django.db.models import (
+    Case,
+    Exists,
+    F,
+    FilteredRelation,
+    ForeignKey,
+    OuterRef,
+    Q,
+    Subquery,
+    When,
+)
 from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import Col
 from django.db.models.fields.reverse_related import ForeignObjectRel
+from django.db.models.sql.constants import INNER
 from django.db.models.sql.datastructures import Join
+from django.db.models.sql.query import Query
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils._narrowing import (
@@ -106,6 +118,129 @@ _M = TypeVar("_M", bound="models.Model")
 _RowT = TypeVar("_RowT")
 
 _RESERVED_ALIAS_PREFIX = "_dst_predicate_"
+
+
+def inner_join_chains(
+    query: Query,
+    using: str,
+    *,
+    prepare: bool = True,
+) -> tuple[tuple[Join, ...], ...]:
+    """Read active INNER joins with their ancestry after native compiler setup on a clone.
+
+    An alias is local to one query: Django can allocate the same string to different
+    joins. Tuple comparison asks Django's own ``Join`` equality at every ancestor,
+    including an outer ancestor, after native relabeling gives each depth a shared name.
+    The prepared clone is inspected only; no execution depends on its join refcounts.
+    Keep tuples rather than hashing Join: Django's FilteredRelation is not hashable.
+    """
+    prepared = query.clone()
+    if prepare:
+        _ = call_method(call_method(prepared, "get_compiler", using), "pre_sql_setup")
+    chains: list[tuple[Join, ...]] = []
+    for alias, join in prepared.alias_map.items():
+        if not prepared.alias_refcount[alias] or join.join_type != INNER:
+            continue
+        chain: list[Join] = []
+        current = join
+        while isinstance(current, Join):
+            chain.append(current)
+            current = prepared.alias_map[require(read_attr(current, "parent_alias"), is_str)]
+        aliases: dict[str | None, str] = {
+            require(read_attr(part, "table_alias"), is_str): f"_dst_chain_{depth}"
+            for depth, part in enumerate(chain)
+        }
+        aliases[require(read_attr(current, "table_alias"), is_str)] = "_dst_chain_base"
+        chains.append(tuple(part.relabeled_clone(aliases) for part in chain))
+    return tuple(chains)
+
+
+def _compound_compiler_inner_joins(query: Query, using: str) -> bool:
+    """Whether any native compound arm gains an INNER chain only during compilation.
+
+    Native compound projection prepares temporary arm queries inside the compiler,
+    so the package cannot establish preserved membership through its supported seams.
+    Spec-027 refuses this combination instead of adapting that compiler body.
+    Already materialized joins and plain compound rows keep their native path.
+    """
+    existing = inner_join_chains(query, using, prepare=False)
+    introduced = any(chain not in existing for chain in inner_join_chains(query, using))
+    return introduced or any(
+        _compound_compiler_inner_joins(require_instance(arm, Query), using)
+        for arm in list_of(read_attr(query, "combined_queries"))
+    )
+
+
+def needs_retained_rowset(
+    rows: QuerySet[models.Model, object],
+    narrowed: Query | None = None,
+    *,
+    using: str | None = None,
+) -> bool:
+    """Whether native EXISTS would discard an INNER join contributing to ``rows``.
+
+    Compiler setup is read on independent clones, never carried into execution.
+    Django's native membership rewrite owns the comparison statement: EXISTS by default,
+    or the actual IN lookup's prepared right side supplied by the caller.
+    """
+    alias = rows.db if using is None else using
+    if rows.query.combinator is not None:
+        return _compound_compiler_inner_joins(rows.query, alias)
+    original = inner_join_chains(rows.query, alias)
+    retained = inner_join_chains(Exists(rows).query if narrowed is None else narrowed, alias)
+    return any(chain not in retained for chain in original)
+
+
+def validate_retained_rowset(
+    rows: QuerySet[models.Model, object],
+    narrowed: Query | None = None,
+    *,
+    using: str | None = None,
+) -> bool:
+    """Refuse unsupported post-result membership only when INNER joins need retaining.
+
+    Correlating ordinary model rows before taking their first row preserves existence.
+    Window qualification, DISTINCT ON, explicit grouping/projection, slicing and set
+    operations instead select a result before membership, so that correlation is not
+    an equivalent replacement for native IN. Spec-027 documents this narrow limit.
+    """
+    needed = needs_retained_rowset(rows, narrowed, using=using)
+    query = rows.query
+    if needed and (
+        query.is_sliced
+        or query.combinator is not None
+        or query.distinct_fields
+        or query.has_select_fields
+        or isinstance(query.group_by, tuple)
+        or query.where.contains_over_clause
+    ):
+        raise ConfigurationError(
+            "Filter membership cannot preserve a compiler-only INNER join together with "
+            "a window, DISTINCT ON, explicit grouping or projection, slicing, or a set "
+            "operation. Return ordinary unsliced model rows, or express the join constraint "
+            "as a queryset filter before selecting the result (spec-027).",
+        )
+    return needed
+
+
+class _RetainedRowExists(Exists):
+    """Native EXISTS formatting over the original public Subquery input.
+
+    Initialize through Subquery to retain the projection and ordering rather than
+    applying Exists' membership rewrite. The public first-row slice preserves truth
+    and keeps ordering on backends that otherwise remove it inside a subquery.
+    Empty results and Boolean/backend formatting remain Django's own Exists methods.
+    """
+
+    def __init__(self, rows: QuerySet[models.Model, object]) -> None:
+        Subquery.__init__(self, rows.all()[:1])
+
+
+def rowset_exists(rows: QuerySet[models.Model, object], *, retain: bool | None = None) -> Exists:
+    """Read membership without losing ordinary model rows' compiler-only INNER joins."""
+    if retain is None:
+        retain = validate_retained_rowset(rows)
+    return _RetainedRowExists(rows) if retain else Exists(rows)
 
 
 def correlated_inner_root(queryset: QuerySet[_M]) -> QuerySet[_M]:
@@ -513,6 +648,7 @@ def related_rows_exist(
     *,
     using: str,
     via: Sequence[QuerySet[models.Model] | None] = (),
+    preserve_rows: bool = False,
 ) -> Exists:
     """Return ``EXISTS`` "the outer ``model`` row reaches a row of ``rows`` through ``relation_path``".
 
@@ -532,13 +668,16 @@ def related_rows_exist(
     it empties a ``NOT IN``.
     """
     *outer_steps, last = _correlation_steps(model, relation_path)
+    retain = preserve_rows and validate_retained_rowset(rows)
     query = _correlated(rows, last)
     for step in reversed(outer_steps):
         through = via[step.segment] if via and step.segment is not None else None
         if through is None:
             through = step.model._base_manager.using(using)
-        query = _correlated(through, step).filter(Exists(query))
-    return Exists(query)
+        condition = _RetainedRowExists(query) if retain else Exists(query)
+        retain = preserve_rows and validate_retained_rowset(through)
+        query = _correlated(through, step).filter(condition)
+    return _RetainedRowExists(query) if retain else Exists(query)
 
 
 def correlates_related_rows(

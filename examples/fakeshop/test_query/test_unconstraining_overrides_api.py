@@ -24,7 +24,8 @@ import strawberry
 from apps.library import models
 from asgiref.sync import sync_to_async
 from django.db import connection
-from django.db.models import Model, Q, QuerySet
+from django.db.models import FilteredRelation, Model, Q, QuerySet, Window
+from django.db.models.functions import RowNumber
 from django.http import HttpRequest
 from django.test.utils import CaptureQueriesContext
 from django_filters import CharFilter, Filter, ModelChoiceFilter
@@ -49,6 +50,7 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
+from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import read_attr, require_instance
@@ -655,3 +657,206 @@ def test_an_override_dropping_the_resolvers_own_join_keeps_every_parent(
         names = _names(schema, shape, request)
     assert sorted(names) == sorted(shape.rows)
     assert len(queries.captured_queries) == 1, queries.captured_queries
+
+
+class _JoinedLabels(CharFilter):
+    """Return ordinary label rows with an INNER join introduced only during compilation."""
+
+    mode: str = "select-related"
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        if not value:
+            return qs
+        rows = (
+            qs.order_by("shelf__topic") if self.mode == "ordering" else qs.select_related("shelf")
+        )
+        if self.mode == "window":
+            return rows.annotate(position=Window(RowNumber(), order_by="text")).filter(position=1)
+        if self.mode == "distinct-on":
+            return rows.order_by("text").distinct("text")
+        if self.mode == "slice":
+            return rows[:1]
+        if self.mode == "second-union":
+            return qs.order_by().union(rows.order_by())
+        if self.mode == "window-projection":
+            return rows.annotate(position=Window(RowNumber(), order_by="text"))
+        return rows
+
+
+class _JoinedLabelQs(FilterSet):
+    @property
+    @override
+    def qs(self) -> QuerySet[Model]:
+        return super().qs
+
+
+def _joined_label_set(
+    mode: str,
+    *,
+    walked: bool,
+    qs_override: bool = False,
+    alias: bool = False,
+) -> type[FilterSet]:
+    probe = _JoinedLabels(field_name="shelf_labels__text" if walked else "text")
+    probe.mode = mode
+    model = models.Branch if walked else models.ShelfLabel
+    attrs: dict[str, object] = {
+        "probe": probe,
+        "Meta": type("Meta", (), {"model": model, "fields": []}),
+    }
+    if walked:
+        _node(models.ShelfLabel, lambda rows: rows)
+    if alias:
+        probe.field_name = "joined__text"
+
+        def filter_queryset(self: FilterSet, queryset: QuerySet[Model]) -> QuerySet[Model]:
+            return FilterSet.filter_queryset(
+                self,
+                queryset.alias(joined=FilteredRelation("shelf_labels")),
+            )
+
+        attrs["filter_queryset"] = filter_queryset
+    if qs_override:
+        return type("JoinedLabelSet", (_JoinedLabelQs,), attrs)
+    return type("JoinedLabelSet", (FilterSet,), attrs)
+
+
+def _joined_label_shape(*, walked: bool) -> _Shape:
+    return _Shape(
+        models.Branch if walked else models.ShelfLabel,
+        "name" if walked else "text",
+        "shelf_labels__text" if walked else "text",
+        None,
+        "shelf_labels" if walked else "shelf",
+        models.ShelfLabel if walked else models.Shelf,
+        lambda rows: rows,
+        ["alpha", "beta"] if walked else ["alpha-label", "beta-label"],
+        "alpha" if walked else "alpha-label",
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["select-related", "ordering", "window-projection"])
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "walked",
+        "logical",
+        "qs-override",
+        "alias",
+    ],
+)
+def test_compiler_inner_joins_survive_ordinary_filter_membership(mode: str, entry: str) -> None:
+    """Positive ordinary rows keep their native INNER join in walked and logical membership."""
+    for name in ("alpha", "beta"):
+        branch = models.Branch.objects.create(name=name)
+        models.Shelf.objects.create(branch=branch, code=name, topic=name)
+        models.ShelfLabel.objects.create(branch=branch, shelf_code=name, text=f"{name}-label")
+    walked = entry in {"walked", "alias"}
+    shape = _joined_label_shape(walked=walked)
+    schema = _schema(
+        _joined_label_set(
+            mode,
+            walked=walked,
+            qs_override=entry == "qs-override",
+            alias=entry == "alias",
+        ),
+        shape,
+    )
+    where: JSONObject = {"probe": "join"} if walked else {"and_": [{"probe": "join"}]}
+    with CaptureQueriesContext(connection) as queries:
+        names = _names(schema, shape, where)
+    assert names == list(shape.rows)
+    assert len(queries) == 1
+    sql = queries[0]["sql"]
+    assert 'INNER JOIN "library_shelf"' in sql, sql
+    assert "EXISTS(" in sql.upper(), sql
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "window",
+        "distinct-on",
+        "slice",
+        "second-union",
+    ],
+)
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "walked",
+        "logical",
+        "qs-override",
+        "alias",
+    ],
+)
+def test_compiler_inner_joins_with_post_result_selection_are_refused(
+    mode: str,
+    entry: str,
+) -> None:
+    """Unsupported composition raises the typed configuration error before any row query."""
+    walked = entry in {"walked", "alias"}
+    shape = _joined_label_shape(walked=walked)
+    filterset = _joined_label_set(
+        mode,
+        walked=walked,
+        qs_override=entry == "qs-override",
+        alias=entry == "alias",
+    )
+    where: JSONObject = {"probe": "join"} if walked else {"and_": [{"probe": "join"}]}
+    with pytest.raises(ConfigurationError, match="compiler-only INNER join"):
+        _ = filterset(data=where, queryset=shape.model._default_manager.all()).qs
+    schema = _schema(filterset, shape)
+    with _MOUNT.serving(schema), CaptureQueriesContext(connection) as queries:
+        payload = graphql_payload(
+            "query($where: JSON!) { rows(where: $where) { __typename } }",
+            variables={"where": where},
+            url="/graphql-unconstraining/",
+        )
+    assert "compiler-only INNER join" in str(payload), payload
+    assert len(queries) == 0
+
+
+class _CompositeAliasLabels(FilterSet):
+    probe = CharFilter(field_name="vshelf__topic")
+
+    class Meta:
+        model = models.ShelfLabel
+        fields: ClassVar[list[str]] = []
+
+    @override
+    def filter_queryset(self, queryset: QuerySet[_M]) -> QuerySet[_M]:
+        return super().filter_queryset(queryset.alias(vshelf=FilteredRelation("shelf")))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("direct", [False, True], ids=["apply-sync", "form"])
+@pytest.mark.parametrize("retained", [False, True], ids=["native-in", "retained-exists"])
+def test_a_public_alias_over_a_composite_relation_keeps_native_membership(
+    *,
+    direct: bool,
+    retained: bool,
+) -> None:
+    """A registered target hook walks the existing two-column ForeignObject through its alias."""
+    branch = models.Branch.objects.create(name="central")
+    for topic in ("reference", "fiction"):
+        models.Shelf.objects.create(branch=branch, code=topic, topic=topic)
+        models.ShelfLabel.objects.create(branch=branch, shelf_code=topic, text=f"{topic}-label")
+    satellite = models.Branch.objects.create(name="satellite")
+    models.Shelf.objects.create(branch=satellite, code="reference", topic="fiction")
+    models.ShelfLabel.objects.create(
+        branch=satellite,
+        shelf_code="reference",
+        text="satellite-label",
+    )
+    _node(models.Shelf, lambda rows: rows.select_related("branch") if retained else rows)
+    shape = _joined_label_shape(walked=False)
+    schema = _schema(_CompositeAliasLabels, shape, direct=direct)
+    with CaptureQueriesContext(connection) as queries:
+        names = _names(schema, shape, {"probe": "reference"})
+    assert names == ["reference-label"]
+    assert len(queries) == 1
+    assert 'INNER JOIN "library_shelf"' in queries[0]["sql"]
