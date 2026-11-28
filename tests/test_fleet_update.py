@@ -1163,6 +1163,7 @@ def test_schedule_prints_by_default_and_installs_only_when_asked(
 
 def test_the_sudoers_drop_in_allows_exactly_the_three_commands_and_names_no_user() -> None:
     text = fleet_update.SUDOERS_FILE.read_text()
+    assert text.count("@APT_MARK@") == 1
     rules = [line for line in text.splitlines() if line and not line.startswith("#")]
     assert rules == [
         "@USER@ ALL=(root) NOPASSWD: "
