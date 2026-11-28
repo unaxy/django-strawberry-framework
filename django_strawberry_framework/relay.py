@@ -676,7 +676,7 @@ def _interleave(
 
     Indexing by ``within-group index`` is what makes the per-type
     ``resolve_nodes`` return contract load-bearing - see
-    ``_check_nodes_result`` and the ``DjangoNodesField`` override note.
+    ``_check_and_stamp_nodes`` and the ``DjangoNodesField`` override note.
     """
     return [
         None if position is None else per_type_results[position[0]][position[1]]
@@ -684,12 +684,12 @@ def _interleave(
     ]
 
 
-def _check_nodes_result(
+def _check_and_stamp_nodes(
     resolved_type: type[_RelayDjangoType],
     result: Iterable[object],
     node_ids: Sequence[str],
-) -> Iterable[object]:
-    """Validate a ``resolve_nodes`` return is positionally 1:1 with ``node_ids``.
+) -> list[object]:
+    """Validate a ``resolve_nodes`` return is 1:1 with ``node_ids``, then stamp the group.
 
     ``_interleave`` indexes each result by its within-group position, so a
     consumer ``resolve_nodes`` override that returns an unordered, shrunk, or
@@ -713,7 +713,7 @@ def _check_nodes_result(
             "input-ordered and 1:1 with node_ids (None for missing) - the "
             "_resolve_nodes_default / _order_nodes shape.",
         )
-    return result
+    return _stamp_nodes(resolved_type, result)
 
 
 def _stamp_node_type(resolved_type: type[_RelayDjangoType], node: object) -> object:
@@ -810,7 +810,7 @@ def _first_checked_node(
     node_id: str,
 ) -> object:
     """Check a one-id ``resolve_nodes`` return as the batch field does, then stamp its row."""
-    return _stamp_nodes(resolved_type, _check_nodes_result(resolved_type, rows, [node_id]))[0]
+    return _check_and_stamp_nodes(resolved_type, rows, [node_id])[0]
 
 
 async def _await_first_checked_node(
@@ -837,7 +837,7 @@ def _resolve_one_through_nodes(
     as a refusal naming ``resolve_node``, its coroutine never awaited. The field calls
     the type's ``resolve_nodes`` itself instead, through the guards ``DjangoNodesField``
     applies to the same call: ``reject_async_in_sync_context`` (the coroutine closed, the
-    error naming ``resolve_nodes``) and ``_check_nodes_result`` (the named
+    error naming ``resolve_nodes``) and ``_check_and_stamp_nodes`` (the named
     ``ConfigurationError`` for a return not 1:1 with the one id).
     """
     result = resolved_type.resolve_nodes(info=info, node_ids=[node_id], required=False)
@@ -1093,17 +1093,14 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
                     # ``resolve_nodes`` is AwaitableOrValue: the framework
                     # default returns a coroutine in async context, but a valid
                     # synchronous consumer override returns the list directly.
-                    result = await await_maybe(
+                    rows = await await_maybe(
                         resolved_type.resolve_nodes(
                             info=info,
                             node_ids=node_ids,
                             required=False,
                         ),
                     )
-                    per_type[resolved_type] = _stamp_nodes(
-                        resolved_type,
-                        _check_nodes_result(resolved_type, result, node_ids),
-                    )
+                    per_type[resolved_type] = _check_and_stamp_nodes(resolved_type, rows, node_ids)
                 return _interleave(positions, per_type)
 
             return _gather()
@@ -1119,10 +1116,7 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
                 context="Relay refetch",
                 recourse=_SYNC_RESOLVER_RECOURSE,
             )
-            per_type[resolved_type] = _stamp_nodes(
-                resolved_type,
-                _check_nodes_result(resolved_type, rows, node_ids),
-            )
+            per_type[resolved_type] = _check_and_stamp_nodes(resolved_type, rows, node_ids)
         return _interleave(positions, per_type)
 
     if pinned is not None:
