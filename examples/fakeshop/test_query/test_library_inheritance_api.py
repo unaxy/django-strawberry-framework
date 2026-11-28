@@ -1867,14 +1867,11 @@ def _post_desk_update(mutation: str, desk: models.LendingDesk) -> tuple[object, 
         "errors { field messages codes } } }"
     )
     with CaptureQueriesContext(connection) as captured:
-        payload = graphql_payload(
+        data = assert_graphql_success(
             query,
             variables={"id": desk.pk, "d": {"name": "Renamed Desk", "windowCount": 9}},
         )
-    assert "errors" not in payload, payload
-    return json_at(payload, "data", mutation), [
-        query["sql"] for query in captured.captured_queries
-    ]
+    return json_at(data, mutation), [query["sql"] for query in captured.captured_queries]
 
 
 def _stored_desk(desk_pk: int | None) -> tuple[list[tuple[str, int]], list[str]]:
@@ -2147,18 +2144,14 @@ def test_lending_desk_update_naming_a_ticket_that_vanished_with_the_row_is_confl
     )
 
     with CaptureQueriesContext(connection) as captured:
-        payload = graphql_payload(
+        data = assert_graphql_success(
             "mutation($id: ID!, $d: LendingDeskPartialInput!) { "
             "updateLendingDesk(id: $id, data: $d) { result { name } "
             "errors { field messages codes } } }",
             variables={"id": desk.pk, "d": {"name": "Renamed Desk", "leadTicketId": ticket.pk}},
         )
 
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "updateLendingDesk") == {
-        "result": None,
-        "errors": _DESK_CONFLICT_ERRORS,
-    }
+    assert json_at(data, "updateLendingDesk") == {"result": None, "errors": _DESK_CONFLICT_ERRORS}
     sql = [query["sql"] for query in captured.captured_queries]
     assert statement_shapes_after_last_delete(sql) == ["SELECT", "SELECT", *_REFUSED_TAIL]
     assert select_tables_after_last_delete(sql) == [

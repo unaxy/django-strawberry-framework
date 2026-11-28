@@ -30,6 +30,7 @@ from django_filters import AllValuesFilter, BooleanFilter, CharFilter, Filter
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    assert_graphql_success,
     graphql_payload,
     json_at,
     json_list,
@@ -1228,13 +1229,12 @@ def _clash_schema(side: _ClashSide, schema_class: type[strawberry.Schema]) -> st
 def _type_shape(side: str, name: str) -> JSONObject:
     """Introspect ``name``'s input fields on one clash mount."""
     with override_settings(ROOT_URLCONF=__name__):
-        payload = graphql_payload(
+        data = assert_graphql_success(
             '{ __type(name: "%s") { inputFields { name type { kind name ofType { name } } } } }'
             % name,
             url=f"/graphql-clash/{side}/",
         )
-    assert "errors" not in payload, payload
-    return json_object(payload, "data", "__type")
+    return json_object(data, "__type")
 
 
 @pytest.mark.django_db
@@ -1281,8 +1281,7 @@ def test_a_generated_name_clash_split_across_two_schemas_builds_and_executes(
             if clash.operation is None:
                 continue
             with override_settings(ROOT_URLCONF=__name__):
-                payload = graphql_payload(clash.operation, url=f"/graphql-clash/{side}/")
-            assert "errors" not in payload, payload
+                assert_graphql_success(clash.operation, url=f"/graphql-clash/{side}/")
     finally:
         _PAIR["first"].schema = None
         _PAIR["second"].schema = None

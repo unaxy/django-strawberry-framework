@@ -2041,23 +2041,17 @@ def test_library_optimizer_plan_cache_is_reused_across_http_requests() -> None:
     assert optimizer.cache_info().size == 0, optimizer.cache_info()
 
     with CaptureQueriesContext(connection) as first_capture:
-        first = _post_graphql(_PLAN_CACHE_DOCUMENT)
-    assert first.status_code == 200
-    first_payload = response_json(first)
-    assert "errors" not in first_payload, first_payload
+        first_data = _assert_graphql_success(_PLAN_CACHE_DOCUMENT)
     assert optimizer.cache_info().misses == 1
     assert optimizer.cache_info().hits == 0
 
     with CaptureQueriesContext(connection) as second_capture:
-        second = _post_graphql(_PLAN_CACHE_DOCUMENT)
-    assert second.status_code == 200
-    second_payload = response_json(second)
-    assert "errors" not in second_payload, second_payload
+        second_data = _assert_graphql_success(_PLAN_CACHE_DOCUMENT)
     assert optimizer.cache_info().hits == 1
     assert optimizer.cache_info().misses == 1
     assert optimizer.cache_info().size == 1
 
-    assert second_payload["data"] == first_payload["data"]
+    assert second_data == first_data
     assert _library_sql(second_capture) == _library_sql(first_capture)
 
 
@@ -2129,7 +2123,7 @@ def test_library_branches_via_djangolistfield_optimized_nested_selection() -> No
     _seed_branch_with_two_shelves("ListField East")
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allLibraryBranchesViaListField {
@@ -2141,10 +2135,7 @@ def test_library_branches_via_djangolistfield_optimized_nested_selection() -> No
             """,
         )
 
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    branches = json_list(payload, "data", "allLibraryBranchesViaListField")
+    branches = json_list(data, "allLibraryBranchesViaListField")
     # Order-agnostic comparison: the new field has no ``order_by`` (the
     # add-only posture deliberately does NOT inherit ``order_by("id")``
     # from the sibling ``all_library_branches`` resolver because the new field
@@ -2205,15 +2196,11 @@ def test_library_branches_via_djangolistfield_nullable_outer_renders_and_resolve
     """
     # Introspection over the real composed schema: outer LIST is nullable (no NON_NULL
     # wrapper); the inner item stays NON_NULL.
-    ibody = _graphql_payload(
+    idata = _assert_graphql_success(
         '{ __type(name: "Query") { fields { name type '
         "{ kind ofType { kind ofType { kind name } } } } } }",
     )
-    assert "errors" not in ibody, ibody
-    fields = {
-        json_at(f, "name"): json_at(f, "type")
-        for f in json_list(ibody, "data", "__type", "fields")
-    }
+    fields = {json_at(f, "name"): json_at(f, "type") for f in json_list(idata, "__type", "fields")}
     nullable = fields["allLibraryBranchesViaListFieldNullable"]
     assert json_at(nullable, "kind") == "LIST"  # outer NON_NULL absent -> nullable list
     assert json_at(nullable, "ofType", "kind") == "NON_NULL"
@@ -2224,12 +2211,8 @@ def test_library_branches_via_djangolistfield_nullable_outer_renders_and_resolve
 
     # End-to-end resolve: the nullable-outer field still returns a real list over the wire.
     _seed_branch_with_two_shelves("Nullable West")
-    body = _graphql_payload("query { allLibraryBranchesViaListFieldNullable { id name } }")
-    assert "errors" not in body, body
-    names = {
-        json_at(b, "name")
-        for b in json_list(body, "data", "allLibraryBranchesViaListFieldNullable")
-    }
+    data = _assert_graphql_success("query { allLibraryBranchesViaListFieldNullable { id name } }")
+    names = {json_at(b, "name") for b in json_list(data, "allLibraryBranchesViaListFieldNullable")}
     assert "Nullable West" in names
 
 
@@ -5104,7 +5087,7 @@ def test_library_books_filter_preserves_optimizer_cooperation() -> None:
     checked_out.genres.add(sci_fi)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allLibraryBooks(filter: { circulationStatus: { exact: available } }) {
@@ -5116,10 +5099,7 @@ def test_library_books_filter_preserves_optimizer_cooperation() -> None:
             """,
         )
 
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    rows = json_list(payload, "data", "allLibraryBooks")
+    rows = json_list(data, "allLibraryBooks")
     assert [json_at(row, "title") for row in rows] == ["Foundation"]
     assert json_at(rows, 0, "shelf") == {"code": "A-1"}
     assert json_at(rows, 0, "genres") == [{"name": "SciFi"}]
@@ -5257,7 +5237,7 @@ def test_nested_related_filter_honors_target_get_queryset() -> None:
     # Anonymous: ``ShelfType.get_queryset`` strips ``topic="secret"``, so
     # asking for the hidden shelf yields no books (no shelf the request
     # can see carries that id); asking for the visible shelf returns its book.
-    hidden_payload = _graphql_payload(
+    hidden_data = _assert_graphql_success(
         f"""
         query {{
           allLibraryBooks(filter: {{ shelf: {{ id: {{ exact: {hidden_shelf.pk} }} }} }}) {{
@@ -5266,10 +5246,9 @@ def test_nested_related_filter_honors_target_get_queryset() -> None:
         }}
         """,
     )
-    assert "errors" not in hidden_payload, hidden_payload
-    assert json_at(hidden_payload, "data", "allLibraryBooks") == []
+    assert json_at(hidden_data, "allLibraryBooks") == []
 
-    visible_payload = _graphql_payload(
+    visible_data = _assert_graphql_success(
         f"""
         query {{
           allLibraryBooks(filter: {{ shelf: {{ id: {{ exact: {visible_shelf.pk} }} }} }}) {{
@@ -5278,10 +5257,7 @@ def test_nested_related_filter_honors_target_get_queryset() -> None:
         }}
         """,
     )
-    assert "errors" not in visible_payload, visible_payload
-    assert [
-        json_at(row, "title") for row in json_list(visible_payload, "data", "allLibraryBooks")
-    ] == [
+    assert [json_at(row, "title") for row in json_list(visible_data, "allLibraryBooks")] == [
         "Visible Book",
     ]
 
@@ -8792,7 +8768,7 @@ def test_library_genres_connection_pages_by_to_many_aggregate() -> None:
     def _page(after: str | None = None) -> tuple[JSONObject, CaptureQueriesContext]:
         after_argument = f', after: "{after}"' if after is not None else ""
         with CaptureQueriesContext(connection) as captured:
-            response = _post_graphql(
+            data = _assert_graphql_success(
                 f"""
                 query {{
                   allLibraryGenresConnection(
@@ -8807,10 +8783,7 @@ def test_library_genres_connection_pages_by_to_many_aggregate() -> None:
                 }}
                 """,
             )
-        assert response.status_code == 200
-        payload = response_json(response)
-        assert "errors" not in payload, payload
-        return json_object(payload, "data", "allLibraryGenresConnection"), captured
+        return json_object(data, "allLibraryGenresConnection"), captured
 
     page_one, captured = _page()
     aggregate_sql = next(query["sql"] for query in captured if "MIN(" in query["sql"].upper())
@@ -9125,7 +9098,7 @@ def test_library_books_order_preserves_optimizer_cooperation() -> None:
     checked_out.genres.add(sci_fi)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allLibraryBooks(
@@ -9140,10 +9113,7 @@ def test_library_books_order_preserves_optimizer_cooperation() -> None:
             """,
         )
 
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    rows = json_list(payload, "data", "allLibraryBooks")
+    rows = json_list(data, "allLibraryBooks")
     assert [json_at(row, "title") for row in rows] == ["Foundation"]
     assert json_at(rows, 0, "shelf") == {"code": "A-1"}
     assert json_at(rows, 0, "genres") == [{"name": "SciFi"}]
@@ -9492,7 +9462,7 @@ def test_library_branches_order_empty_list_and_null_direction_no_op() -> None:
     models.Branch.objects.create(name="Alpha", city="Boston")
     models.Branch.objects.create(name="Charlie", city="Boston")
 
-    empty_payload = _graphql_payload(
+    empty_data = _assert_graphql_success(
         """
         query {
           allLibraryBranches(orderBy: []) {
@@ -9501,13 +9471,10 @@ def test_library_branches_order_empty_list_and_null_direction_no_op() -> None:
         }
         """,
     )
-    assert "errors" not in empty_payload, empty_payload
-    empty_names = [
-        json_at(row, "name") for row in json_list(empty_payload, "data", "allLibraryBranches")
-    ]
+    empty_names = [json_at(row, "name") for row in json_list(empty_data, "allLibraryBranches")]
     assert empty_names == ["Bravo", "Alpha", "Charlie"]
 
-    null_payload = _graphql_payload(
+    null_data = _assert_graphql_success(
         """
         query {
           allLibraryBranches(orderBy: [{ name: null }]) {
@@ -9516,10 +9483,7 @@ def test_library_branches_order_empty_list_and_null_direction_no_op() -> None:
         }
         """,
     )
-    assert "errors" not in null_payload, null_payload
-    null_names = [
-        json_at(row, "name") for row in json_list(null_payload, "data", "allLibraryBranches")
-    ]
+    null_names = [json_at(row, "name") for row in json_list(null_data, "allLibraryBranches")]
     assert null_names == ["Bravo", "Alpha", "Charlie"]
 
 
@@ -9636,15 +9600,14 @@ def test_secondary_book_global_id_refetches_as_primary_book_type_over_http(
     with override_settings(FAKESHOP_TEST_RELAY_SECONDARY_NODE=True):
         project_schema_override()
 
-        listed_payload = _graphql_payload(
+        listed_data = _assert_graphql_success(
             """
             query {
               allLibraryNullabilityOverrideBooks { id title }
             }
             """,
         )
-        assert "errors" not in listed_payload, listed_payload
-        rows = json_list(listed_payload, "data", "allLibraryNullabilityOverrideBooks")
+        rows = json_list(listed_data, "allLibraryNullabilityOverrideBooks")
         assert len(rows) == 1
         emitted = json_str(rows, 0, "id")
         assert json_at(rows, 0, "title") == "Parable of the Sower"
@@ -9672,7 +9635,7 @@ def test_secondary_book_global_id_refetches_as_primary_book_type_over_http(
         assert "secondaryTitle" not in node
 
     project_schema_override()
-    default_payload = _graphql_payload(
+    default_data = _assert_graphql_success(
         """
         query {
           __type(name: "NullabilityOverrideBookType") {
@@ -9681,8 +9644,7 @@ def test_secondary_book_global_id_refetches_as_primary_book_type_over_http(
         }
         """,
     )
-    assert "errors" not in default_payload, default_payload
-    interfaces = json_at(default_payload, "data", "__type", "interfaces")
+    interfaces = json_at(default_data, "__type", "interfaces")
     entries = json_list(interfaces) if interfaces else []
     assert "Node" not in {json_at(entry, "name") for entry in entries}
 
@@ -9752,7 +9714,7 @@ def test_public_patron_exclude_deny_list_shapes_type_and_resolves() -> None:
     #    ``PublicPatronType`` class name is NOT a GraphQL type), carries the
     #    Meta.description, drops the two excluded columns, and the allow-list primary
     #    PatronType still carries lifetimeFinesCents.
-    payload = _graphql_payload(
+    data = _assert_graphql_success(
         """
         query {
           public: __type(name: "PublicPatron") { description fields { name } }
@@ -9761,20 +9723,15 @@ def test_public_patron_exclude_deny_list_shapes_type_and_resolves() -> None:
         }
         """,
     )
-    assert "errors" not in payload, payload
     # Meta.name renamed the GraphQL type; the class-name type no longer resolves.
-    assert json_at(payload, "data", "public") is not None
-    assert json_at(payload, "data", "renamedAway") is None
+    assert json_at(data, "public") is not None
+    assert json_at(data, "renamedAway") is None
     # Meta.description surfaces verbatim through introspection.
-    assert json_at(payload, "data", "public", "description") == (
+    assert json_at(data, "public", "description") == (
         "A patron projection with PII (email) and financial (lifetime fines) columns removed."
     )
-    public_fields = {
-        json_at(field, "name") for field in json_list(payload, "data", "public", "fields")
-    }
-    primary_fields = {
-        json_at(field, "name") for field in json_list(payload, "data", "primary", "fields")
-    }
+    public_fields = {json_at(field, "name") for field in json_list(data, "public", "fields")}
+    primary_fields = {json_at(field, "name") for field in json_list(data, "primary", "fields")}
     assert "email" not in public_fields
     assert "lifetimeFinesCents" not in public_fields
     assert {
@@ -9787,7 +9744,7 @@ def test_public_patron_exclude_deny_list_shapes_type_and_resolves() -> None:
     assert "lifetimeFinesCents" in primary_fields
 
     # 2. Acceptance: the kept columns resolve over the dedicated root field.
-    data_payload = _graphql_payload(
+    rows_data = _assert_graphql_success(
         """
         query {
           allLibraryPublicPatrons {
@@ -9796,8 +9753,7 @@ def test_public_patron_exclude_deny_list_shapes_type_and_resolves() -> None:
         }
         """,
     )
-    assert "errors" not in data_payload, data_payload
-    assert json_at(data_payload, "data", "allLibraryPublicPatrons") == [{"name": "Ada"}]
+    assert json_at(rows_data, "allLibraryPublicPatrons") == [{"name": "Ada"}]
 
     # 3. An excluded column is not selectable - the deny-list removed it from the type.
     excluded_response = _post_graphql(
@@ -9855,7 +9811,7 @@ def test_genre_connection_full_round_trip() -> None:
     # Post-filter (``icontains "a"``) set in name-ASC order:
     # Alpha, Banana, Delta, Gamma (Echo excluded).
 
-    payload_one = _graphql_payload(
+    payload_one = _assert_graphql_success(
         """
         query {
           allLibraryGenresConnection(
@@ -9870,8 +9826,7 @@ def test_genre_connection_full_round_trip() -> None:
         }
         """,
     )
-    assert "errors" not in payload_one, payload_one
-    conn_one = json_object(payload_one, "data", "allLibraryGenresConnection")
+    conn_one = json_object(payload_one, "allLibraryGenresConnection")
 
     names_one = [json_at(edge, "node", "name") for edge in json_list(conn_one, "edges")]
     assert names_one == ["Alpha", "Banana"]
@@ -9889,7 +9844,7 @@ def test_genre_connection_full_round_trip() -> None:
     # size (2) and NOT the grand total (5).
     assert conn_one["totalCount"] == 4
 
-    payload_two = _graphql_payload(
+    payload_two = _assert_graphql_success(
         f"""
         query {{
           allLibraryGenresConnection(
@@ -9905,8 +9860,7 @@ def test_genre_connection_full_round_trip() -> None:
         }}
         """,
     )
-    assert "errors" not in payload_two, payload_two
-    conn_two = json_object(payload_two, "data", "allLibraryGenresConnection")
+    conn_two = json_object(payload_two, "allLibraryGenresConnection")
 
     names_two = [json_at(edge, "node", "name") for edge in json_list(conn_two, "edges")]
     # Next page advances with no overlap with page 1.
@@ -10232,7 +10186,7 @@ def test_genre_connection_expanded_origin_pagination_is_row_preserving() -> None
     """
     _seed_two_matching_genres_over_two_books_each()
 
-    payload_one = _graphql_payload(
+    payload_one = _assert_graphql_success(
         """
         query {
           allLibraryGenresConnection(
@@ -10247,8 +10201,7 @@ def test_genre_connection_expanded_origin_pagination_is_row_preserving() -> None
         }
         """,
     )
-    assert "errors" not in payload_one, payload_one
-    conn_one = json_object(payload_one, "data", "allLibraryGenresConnection")
+    conn_one = json_object(payload_one, "allLibraryGenresConnection")
 
     assert [json_at(edge, "node", "name") for edge in json_list(conn_one, "edges")] == [
         "Cardiac Care",
@@ -10260,7 +10213,7 @@ def test_genre_connection_expanded_origin_pagination_is_row_preserving() -> None
     # Row-preserving pre-slice count: two genres, NOT four fanned-out rows.
     assert conn_one["totalCount"] == 2
 
-    payload_two = _graphql_payload(
+    payload_two = _assert_graphql_success(
         f"""
         query {{
           allLibraryGenresConnection(
@@ -10276,8 +10229,7 @@ def test_genre_connection_expanded_origin_pagination_is_row_preserving() -> None
         }}
         """,
     )
-    assert "errors" not in payload_two, payload_two
-    conn_two = json_object(payload_two, "data", "allLibraryGenresConnection")
+    conn_two = json_object(payload_two, "allLibraryGenresConnection")
 
     # Second page carries the second genre once, no overlap, boundary reached.
     assert [json_at(edge, "node", "name") for edge in json_list(conn_two, "edges")] == [
@@ -10398,7 +10350,7 @@ def test_library_loans_deep_leaf_sql_shape_is_row_preserving() -> None:
     models.Loan.objects.create(book=shared_book, patron=patron_b, note="checkout")
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allLibraryLoans(filter: { bookLoansPatronEmail: { iContains: "Cardio" } }) {
@@ -10407,10 +10359,7 @@ def test_library_loans_deep_leaf_sql_shape_is_row_preserving() -> None:
             }
             """,
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    ids = [json_at(row, "id") for row in json_list(payload, "data", "allLibraryLoans")]
+    ids = [json_at(row, "id") for row in json_list(data, "allLibraryLoans")]
     assert len(ids) == 2
     assert len(set(ids)) == 2
 
@@ -10447,7 +10396,7 @@ def test_library_loans_mixed_direct_and_relational_or_is_row_preserving_over_htt
     graph = _seed_reproduction_loan_graph()
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allLibraryLoans(filter: {
@@ -10461,12 +10410,9 @@ def test_library_loans_mixed_direct_and_relational_or_is_row_preserving_over_htt
             }
             """,
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
 
     # Row-preserving: exactly the three matching loans, id-ordered, each ONCE.
-    assert json_at(payload, "data", "allLibraryLoans") == [
+    assert json_at(data, "allLibraryLoans") == [
         {"id": graph.relation_and_direct},
         {"id": graph.relation_only},
         {"id": graph.direct_only},
@@ -10523,7 +10469,7 @@ def test_library_loans_connection_mixed_or_paginates_row_preserved_roots_over_ht
         )
 
         with CaptureQueriesContext(connection) as captured:
-            page_one = _post_graphql(
+            payload_one = _assert_graphql_success(
                 """
                 query {
                   allLibraryLoansConnection(
@@ -10539,10 +10485,7 @@ def test_library_loans_connection_mixed_or_paginates_row_preserved_roots_over_ht
                 """
                 % filter_body,
             )
-        assert page_one.status_code == 200
-        payload_one = response_json(page_one)
-        assert "errors" not in payload_one, payload_one
-        conn_one = json_object(payload_one, "data", "allLibraryLoansConnection")
+        conn_one = json_object(payload_one, "allLibraryLoansConnection")
 
         # Row-preserving pre-slice count: three loans, NOT a fanned-out total.
         assert conn_one["totalCount"] == 3
@@ -10565,7 +10508,7 @@ def test_library_loans_connection_mixed_or_paginates_row_preserved_roots_over_ht
             _assert_row_preserving_root(sql, "library_loan", "library_book", "library_patron")
             assert _BOOK_HIDDEN_ROW_PREDICATE in sql
 
-        payload_two = _graphql_payload(
+        payload_two = _assert_graphql_success(
             """
             query {
               allLibraryLoansConnection(
@@ -10582,8 +10525,7 @@ def test_library_loans_connection_mixed_or_paginates_row_preserved_roots_over_ht
             """
             % (filter_body, end_cursor),
         )
-        assert "errors" not in payload_two, payload_two
-        conn_two = json_object(payload_two, "data", "allLibraryLoansConnection")
+        conn_two = json_object(payload_two, "allLibraryLoansConnection")
 
         assert conn_two["totalCount"] == 3
         assert _edge_pks(conn_two) == [graph.direct_only]
@@ -10591,11 +10533,9 @@ def test_library_loans_connection_mixed_or_paginates_row_preserved_roots_over_ht
 
     # Flag off: rebuild the default schema and prove the connection field is GONE.
     project_schema_override()
-    introspection_payload = _graphql_payload('{ __type(name: "Query") { fields { name } } }')
-    assert "errors" not in introspection_payload, introspection_payload
+    introspection_data = _assert_graphql_success('{ __type(name: "Query") { fields { name } } }')
     query_fields = {
-        json_at(field, "name")
-        for field in json_list(introspection_payload, "data", "__type", "fields")
+        json_at(field, "name") for field in json_list(introspection_data, "__type", "fields")
     }
     assert "allLibraryLoans" in query_fields
     assert "allLibraryLoansConnection" not in query_fields
@@ -10696,7 +10636,7 @@ def test_genre_connection_total_count_omitted_no_count() -> None:
     _seed_genres("Alpha", "Beta", "Gamma")
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allLibraryGenresConnection(first: 2) {
@@ -10706,10 +10646,7 @@ def test_genre_connection_total_count_omitted_no_count() -> None:
             }
             """,
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    conn = json_object(payload, "data", "allLibraryGenresConnection")
+    conn = json_object(data, "allLibraryGenresConnection")
     names = [json_at(edge, "node", "name") for edge in json_list(conn, "edges")]
     assert names == ["Alpha", "Beta"]
     assert "totalCount" not in conn
@@ -11012,7 +10949,7 @@ def test_genre_connection_two_aliases_independent_total_counts() -> None:
     _seed_genres("Alpha", "Banana", "Cobra", "Zephyr")
     # "a": Alpha, Banana, Cobra -> 3; "z": Zephyr -> 1.
 
-    payload = _graphql_payload(
+    data = _assert_graphql_success(
         """
         query {
           matchA: allLibraryGenresConnection(filter: { name: { iContains: "a" } }) {
@@ -11026,8 +10963,6 @@ def test_genre_connection_two_aliases_independent_total_counts() -> None:
         }
         """,
     )
-    assert "errors" not in payload, payload
-    data = json_object(payload, "data")
     assert json_at(data, "matchA", "totalCount") == 3
     assert json_at(data, "matchZ", "totalCount") == 1
 
@@ -13004,11 +12939,8 @@ def test_nodes_duplicates_and_empty_live() -> None:
     assert json_at(data, "nodes") == [{"name": "Speculative"}] * 2
 
     with CaptureQueriesContext(connection) as captured:
-        empty = _post_graphql("query { nodes(ids: []) { __typename } }")
-    assert empty.status_code == 200
-    empty_payload = response_json(empty)
-    assert "errors" not in empty_payload, empty_payload
-    assert json_at(empty_payload, "data", "nodes") == []
+        empty_data = _assert_graphql_success("query { nodes(ids: []) { __typename } }")
+    assert json_at(empty_data, "nodes") == []
     assert not any("library_genre" in entry["sql"] for entry in captured.captured_queries), [
         entry["sql"] for entry in captured.captured_queries
     ]
@@ -13054,11 +12986,8 @@ def test_nodes_batches_per_type_live() -> None:
     )
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(document)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "nodes") == [
+        data = _assert_graphql_success(document)
+    assert json_at(data, "nodes") == [
         {"__typename": "GenreType", "name": "Alpha"},
         {"__typename": "BookType", "title": "Kindred"},
         {"__typename": "GenreType", "name": "Beta"},
@@ -13326,7 +13255,7 @@ def test_nested_books_connection_stale_after_is_not_an_error() -> None:
         book = models.Book.objects.create(title=title, shelf=shelf)
         book.genres.add(genre)
 
-    page_one = _graphql_payload(
+    page_one = _assert_graphql_success(
         """
         query {
           allLibraryGenres(filter: { name: { exact: "StaleAfterGenre" } }) {
@@ -13337,10 +13266,8 @@ def test_nested_books_connection_stale_after_is_not_an_error() -> None:
         }
         """,
     )
-    assert "errors" not in page_one, page_one
     end_cursor = json_at(
         page_one,
-        "data",
         "allLibraryGenres",
         0,
         "booksConnection",
@@ -13430,11 +13357,8 @@ def test_genre_books_connection_has_next_page_served_count_free_via_probe() -> N
         }
         """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(probe_query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    conn = json_object(payload, "data", "allLibraryGenres", 0, "booksConnection")
+        payload = _assert_graphql_success(probe_query)
+    conn = json_object(payload, "allLibraryGenres", 0, "booksConnection")
 
     # A full page over a 3-book set -> a next page exists, derived from the
     # overfetched sentinel row (not a count).
@@ -13550,13 +13474,10 @@ def test_genre_books_connection_probe_childless_and_populated_parents() -> None:
         }
         """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(edges_query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
+        payload = _assert_graphql_success(edges_query)
     by_name = {
         json_at(row, "name"): json_at(row, "booksConnection")
-        for row in json_list(payload, "data", "allLibraryGenres")
+        for row in json_list(payload, "allLibraryGenres")
     }
     # Populated: a full first page over 3 books -> the sentinel signals a next page.
     assert [
@@ -13735,11 +13656,8 @@ def test_genre_books_connection_divergent_aliases_batched_per_key() -> None:
         }
         """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(divergent_query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    rows = json_list(payload, "data", "allLibraryGenres")
+        data = _assert_graphql_success(divergent_query)
+    rows = json_list(data, "allLibraryGenres")
     assert len(rows) == 2  # the fixed cost below holds ACROSS parents.
     for row in rows:
         # ``a``: its own 2-bound window; the sentinel signals a next page.
@@ -13784,7 +13702,7 @@ def test_genre_books_connection_divergent_aliases_batched_per_key() -> None:
         """
     fallback_payload = response_json(_post_graphql(fallback_query))
     assert "errors" not in fallback_payload, fallback_payload
-    assert fallback_payload["data"] == payload["data"]
+    assert fallback_payload["data"] == data
 
 
 def _seed_genre_books(*titles: str) -> models.Genre:
@@ -13818,11 +13736,8 @@ def _genre_books_connection(
         }}
         """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    return json_object(payload, "data", "allLibraryGenres", 0, "booksConnection"), captured
+        data = _assert_graphql_success(query)
+    return json_object(data, "allLibraryGenres", 0, "booksConnection"), captured
 
 
 #: A rewrite applied to ``GenreType.get_queryset``'s queryset.
@@ -14516,11 +14431,8 @@ def test_genre_books_connection_offset_alias_merge_composes_probe_and_marker() -
         }}
         """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    node = json_object(payload, "data", "allLibraryGenres", 0)
+        data = _assert_graphql_success(query)
+    node = json_object(data, "allLibraryGenres", 0)
     assert [json_at(edge, "node", "title") for edge in json_list(node, "b", "edges")] == [
         "Binti",
         "Circe",
@@ -14557,13 +14469,10 @@ def test_book_genres_connection_last_page_with_total_count_stays_counted() -> No
         }
         """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
+        data = _assert_graphql_success(query)
     target = next(
         json_at(row, "genresConnection")
-        for row in json_list(payload, "data", "allLibraryBooks")
+        for row in json_list(data, "allLibraryBooks")
         if json_at(row, "genresConnection", "totalCount") == 3
     )
     assert json_at(target, "totalCount") == 3
@@ -14606,11 +14515,8 @@ def test_genre_books_connection_divergent_sidecar_alias_isolated() -> None:
         }
         """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    node = json_object(payload, "data", "allLibraryGenres", 0)
+        data = _assert_graphql_success(query)
+    node = json_object(data, "allLibraryGenres", 0)
     # ``a`` honors its sidecar order (per-parent pipeline).
     assert [json_at(edge, "node", "title") for edge in json_list(node, "a", "edges")] == [
         "Circe",
@@ -14651,13 +14557,10 @@ def test_genres_connection_divergent_total_count_sibling_keeps_count_on_both() -
         }
         """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
+        data = _assert_graphql_success(query)
     target = next(
         bk
-        for bk in json_list(payload, "data", "allLibraryBooks")
+        for bk in json_list(data, "allLibraryBooks")
         if json_at(bk, "a") is not None and json_at(bk, "b", "totalCount") == 3
     )
     assert json_at(target, "a", "pageInfo", "hasNextPage") is True
@@ -15232,11 +15135,8 @@ def test_nested_books_connection_has_next_page_without_edges() -> None:
             (f"Book-{index}-a", f"Book-{index}-b", f"Book-{index}-c"),
         )
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    edges = json_list(payload, "data", "allLibraryGenresConnection", "edges")
+        payload = _assert_graphql_success(query)
+    edges = json_list(payload, "allLibraryGenresConnection", "edges")
     assert len(edges) == 3
     for edge in edges:
         # No ``edges`` requested; the page-flag still resolves True (3 > first: 2).
@@ -15352,16 +15252,10 @@ def test_nested_total_count_no_per_parent_count() -> None:
         """
 
     with CaptureQueriesContext(connection) as without_captured:
-        without_response = _post_graphql(without_query)
-    assert without_response.status_code == 200
-    without_payload = response_json(without_response)
-    assert "errors" not in without_payload, without_payload
+        _assert_graphql_success(without_query)
 
     with CaptureQueriesContext(connection) as with_captured:
-        with_response = _post_graphql(with_query)
-    assert with_response.status_code == 200
-    with_payload = response_json(with_response)
-    assert "errors" not in with_payload, with_payload
+        with_data = _assert_graphql_success(with_query)
 
     # Selecting nested ``totalCount`` adds ZERO queries - the window already
     # carries ``_dst_total_count``.
@@ -15369,7 +15263,7 @@ def test_nested_total_count_no_per_parent_count() -> None:
 
     # The ``totalCount`` value is the full genre count per book (4), distinct
     # from the page size (first: 2) - and identical across every parent book.
-    books = json_list(with_payload, "data", "allLibraryBooks")
+    books = json_list(with_data, "allLibraryBooks")
     assert len(books) == 3
     for book in books:
         assert json_at(book, "genresConnection", "totalCount") == 4
@@ -16526,7 +16420,7 @@ def test_related_filter_identical_direct_and_inside_logic_tree_live() -> None:
     _seed_branch_with_shelf_codes("alpha", ("match-1", "match-2"))
     _seed_branch_with_shelf_codes("beta", ("other",))
 
-    payload = _graphql_payload(
+    data = _assert_graphql_success(
         """
         query {
           direct: allLibraryBranches(
@@ -16538,8 +16432,6 @@ def test_related_filter_identical_direct_and_inside_logic_tree_live() -> None:
         }
         """,
     )
-    assert "errors" not in payload, payload
-    data = json_object(payload, "data")
     assert data["direct"] == data["wrapped"] == [{"name": "alpha"}]
 
 
@@ -16884,7 +16776,7 @@ def test_consumer_descendant_prefetch_stays_flat_over_http() -> None:
     _seed_genre_book_loan_graph()
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allLibraryGenresConsumerDescendantPrefetch {
@@ -16895,11 +16787,8 @@ def test_consumer_descendant_prefetch_stays_flat_over_http() -> None:
             """,
         )
 
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
     _assert_genre_book_loan_shape(
-        json_list(payload, "data", "allLibraryGenresConsumerDescendantPrefetch"),
+        json_list(data, "allLibraryGenresConsumerDescendantPrefetch"),
     )
     # Flat: genres + books prefetch + loans prefetch. An N+1 collision would
     # have raised or issued one loans query per book.
@@ -16917,7 +16806,7 @@ def test_consumer_exact_plus_descendant_prefetch_stays_flat_over_http() -> None:
     _seed_genre_book_loan_graph()
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allLibraryGenresConsumerExactPlusDescendantPrefetch {
@@ -16928,11 +16817,8 @@ def test_consumer_exact_plus_descendant_prefetch_stays_flat_over_http() -> None:
             """,
         )
 
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
     _assert_genre_book_loan_shape(
-        json_list(payload, "data", "allLibraryGenresConsumerExactPlusDescendantPrefetch"),
+        json_list(data, "allLibraryGenresConsumerExactPlusDescendantPrefetch"),
     )
     assert len(captured) == 3
 
@@ -17037,14 +16923,11 @@ def test_create_shelf_via_form_explicit_null_tier_is_field_keyed_null_error_with
     """
     branch = models.Branch.objects.create(name="TierNullBranch", city="open")
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             _CREATE_SHELF_VIA_FORM_TIER,
             variables={"d": {"code": "TIER-NULL", "branchId": branch.pk, "tier": None}},
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    result = json_at(payload, "data", "createShelfViaForm")
+    result = json_at(data, "createShelfViaForm")
     assert result == {
         "result": None,
         "errors": [
@@ -17798,13 +17681,12 @@ def test_update_book_via_custom_input_genres_omit_vs_empty_list(
     book.genres.set([genre])
     data = {"title": f"{title}After", **data_extra}
 
-    payload = _graphql_payload(
+    payload = _assert_graphql_success(
         "mutation($id: ID!, $d: BookPartialInput!){ updateBookViaCustomInput(id:$id, data:$d){ "
         "node{ title } errors{ field messages } } }",
         variables={"id": global_id_for(library_schema.BookType, book.pk), "d": data},
     )
-    assert "errors" not in payload, payload
-    result = json_object(payload, "data", "updateBookViaCustomInput")
+    result = json_object(payload, "updateBookViaCustomInput")
     assert result["errors"] == []
     book.refresh_from_db()
     assert set(book.genres.values_list("name", flat=True)) == expected_names
@@ -18302,26 +18184,24 @@ def test_serializer_hook_same_serializer_different_targets_distinct_inputs_and_d
 
     # The Patron half decodes targetId against Patron: the Patron pk resolves, the runtime
     # serializer re-validates + pops it, and the Shelf writes through code + branch.
-    patron_payload = _graphql_payload(
+    patron_data = _assert_graphql_success(
         "mutation { createShelfViaHookTargetingPatron(data: { "
         f'code: "CollisionViaPatron", branchId: {branch.pk}, targetId: {target_pk} '
         "}) { result { code } errors { field messages } } }",
     )
-    assert "errors" not in patron_payload, patron_payload
-    patron_result = json_object(patron_payload, "data", "createShelfViaHookTargetingPatron")
+    patron_result = json_object(patron_data, "createShelfViaHookTargetingPatron")
     assert patron_result["errors"] == []
     assert patron_result["result"] == {"code": "CollisionViaPatron"}
     assert models.Shelf.objects.filter(code="CollisionViaPatron", branch=branch).exists()
 
     # The Loan half decodes the SAME targetId against Loan, where that pk does not exist:
     # a targetId-keyed relation error, result null, no row (the wrong-model assertion).
-    loan_payload = _graphql_payload(
+    loan_data = _assert_graphql_success(
         "mutation { createShelfViaHookTargetingLoan(data: { "
         f'code: "CollisionViaLoanWrongTarget", branchId: {branch.pk}, targetId: {target_pk} '
         "}) { result { code } errors { field messages } } }",
     )
-    assert "errors" not in loan_payload, loan_payload
-    loan_result = json_object(loan_payload, "data", "createShelfViaHookTargetingLoan")
+    loan_result = json_object(loan_data, "createShelfViaHookTargetingLoan")
     assert loan_result["result"] is None
     assert [json_at(e, "field") for e in json_list(loan_result, "errors")] == ["targetId"]
     assert not models.Shelf.objects.filter(code="CollisionViaLoanWrongTarget").exists()
@@ -18468,24 +18348,22 @@ def test_serializer_optional_fields_over_http_uses_distinct_input_and_in_band_re
     assert optional_branch["kind"] == "NON_NULL"
     assert json_at(optional_branch, "ofType", "name") == "Int"
 
-    omitted_payload = _graphql_payload(
+    omitted_data = _assert_graphql_success(
         f"mutation($d: {optional_input}!) {{ createShelfViaOptionalCodeSerializer(data: $d) {{ "
         "result { code } errors { field messages } } }",
         variables={"d": {"branchId": branch.pk}},
     )
-    assert "errors" not in omitted_payload, omitted_payload
-    omitted_result = json_object(omitted_payload, "data", "createShelfViaOptionalCodeSerializer")
+    omitted_result = json_object(omitted_data, "createShelfViaOptionalCodeSerializer")
     assert omitted_result["result"] is None
     assert [json_at(error, "field") for error in json_list(omitted_result, "errors")] == ["code"]
     assert not models.Shelf.objects.filter(branch=branch, code="").exists()
 
-    success_payload = _graphql_payload(
+    success_data = _assert_graphql_success(
         f"mutation($d: {optional_input}!) {{ createShelfViaOptionalCodeSerializer(data: $d) {{ "
         "result { code } errors { field messages } } }",
         variables={"d": {"code": "OptionalCodeShelf", "branchId": branch.pk}},
     )
-    assert "errors" not in success_payload, success_payload
-    success_result = json_object(success_payload, "data", "createShelfViaOptionalCodeSerializer")
+    success_result = json_object(success_data, "createShelfViaOptionalCodeSerializer")
     assert success_result["errors"] == []
     assert success_result["result"] == {"code": "OptionalCodeShelf"}
     assert models.Shelf.objects.filter(code="OptionalCodeShelf", branch=branch).exists()
@@ -18533,39 +18411,36 @@ def test_serializer_hooks_differing_only_in_allow_null_bind_distinct_nullability
 
     # The non-null half requires note (String!); it is decoded + validated then dropped by the
     # runtime NoteShelfSerializer.create, and the Shelf writes.
-    non_null_payload = _graphql_payload(
+    non_null_data = _assert_graphql_success(
         "mutation { createShelfViaHookNonNullNote(data: { "
         f'code: "NonNullNoteShelf", branchId: {branch.pk}, note: "provided" '
         "}) { result { code } errors { field messages } } }",
     )
-    assert "errors" not in non_null_payload, non_null_payload
-    non_null_result = json_object(non_null_payload, "data", "createShelfViaHookNonNullNote")
+    non_null_result = json_object(non_null_data, "createShelfViaHookNonNullNote")
     assert non_null_result["errors"] == []
     assert non_null_result["result"] == {"code": "NonNullNoteShelf"}
     assert models.Shelf.objects.filter(code="NonNullNoteShelf", branch=branch).exists()
 
     # The nullable half sends an EXPLICIT null (its allow_null=True note accepts it); the note
     # is decoded then dropped and the Shelf still writes.
-    nullable_payload = _graphql_payload(
+    nullable_data = _assert_graphql_success(
         "mutation { createShelfViaHookNullableNote(data: { "
         f'code: "NullableNoteShelf", branchId: {branch.pk}, note: null '
         "}) { result { code } errors { field messages } } }",
     )
-    assert "errors" not in nullable_payload, nullable_payload
-    nullable_result = json_object(nullable_payload, "data", "createShelfViaHookNullableNote")
+    nullable_result = json_object(nullable_data, "createShelfViaHookNullableNote")
     assert nullable_result["errors"] == []
     assert nullable_result["result"] == {"code": "NullableNoteShelf"}
     assert models.Shelf.objects.filter(code="NullableNoteShelf", branch=branch).exists()
 
     # The nullable half is also GraphQL-omittable; omission reaches DRF as a missing key, so
     # the required-field error stays in-band rather than becoming a top-level GraphQL error.
-    omitted_payload = _graphql_payload(
+    omitted_data = _assert_graphql_success(
         "mutation { createShelfViaHookNullableNote(data: { "
         f'code: "OmittedNullableNoteShelf", branchId: {branch.pk} '
         "}) { result { code } errors { field messages } } }",
     )
-    assert "errors" not in omitted_payload, omitted_payload
-    omitted_result = json_object(omitted_payload, "data", "createShelfViaHookNullableNote")
+    omitted_result = json_object(omitted_data, "createShelfViaHookNullableNote")
     assert omitted_result["result"] is None
     assert [json_at(error, "field") for error in json_list(omitted_result, "errors")] == ["note"]
     assert not models.Shelf.objects.filter(code="OmittedNullableNoteShelf", branch=branch).exists()
@@ -18856,14 +18731,8 @@ def _post_printing_write(
             "d": dict(data),
         }
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query, variables=variables)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    return (
-        json_object(payload, "data", field),
-        [query["sql"] for query in captured.captured_queries],
-    )
+        payload = _assert_graphql_success(query, variables=variables)
+    return (json_object(payload, field), [query["sql"] for query in captured.captured_queries])
 
 
 def _edition_lookups(sql: list[str]) -> int:
@@ -19026,14 +18895,8 @@ def _post_edition_locating_write(write: str, lookup_id: str) -> tuple[JSONObject
         )
         variables = {"id": lookup_id, "d": {"imprint": "Surrogate Imprint"}}
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query, variables=variables)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    return (
-        json_object(payload, "data", field),
-        [query["sql"] for query in captured.captured_queries],
-    )
+        data = _assert_graphql_success(query, variables=variables)
+    return (json_object(data, field), [query["sql"] for query in captured.captured_queries])
 
 
 @pytest.mark.django_db
@@ -19695,7 +19558,7 @@ def test_serializer_m2m_alt_branches_visibility_is_one_batched_query_over_http()
 
     def _create(code: str, members: list[models.Branch]) -> list[str]:
         with CaptureQueriesContext(connection) as captured:
-            response = _post_graphql(
+            data = _assert_graphql_success(
                 "mutation($d: AltBranchesShelfSerializerInput!) { "
                 "createShelfViaAltBranchesSerializer(data: $d) { "
                 "result { code } errors { field messages } } }",
@@ -19707,10 +19570,7 @@ def test_serializer_m2m_alt_branches_visibility_is_one_batched_query_over_http()
                     },
                 },
             )
-        assert response.status_code == 200
-        payload = response_json(response)
-        assert "errors" not in payload, payload
-        assert json_at(payload, "data", "createShelfViaAltBranchesSerializer", "errors") == []
+        assert json_at(data, "createShelfViaAltBranchesSerializer", "errors") == []
         in_sql = _batched_visibility_queries(captured, "library_branch")
         assert in_sql, captured.captured_queries
         return in_sql
@@ -19729,7 +19589,7 @@ def test_serializer_m2m_duplicate_alt_branch_pks_still_one_visibility_query() ->
     alt2 = models.Branch.objects.create(name="DupeAlt2", city="Boston")
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             "mutation($d: AltBranchesShelfSerializerInput!) { "
             "createShelfViaAltBranchesSerializer(data: $d) { "
             "result { code } errors { field messages } } }",
@@ -19741,10 +19601,7 @@ def test_serializer_m2m_duplicate_alt_branch_pks_still_one_visibility_query() ->
                 },
             },
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "createShelfViaAltBranchesSerializer", "errors") == []
+    assert json_at(data, "createShelfViaAltBranchesSerializer", "errors") == []
     # Where rows lock, the ``altBranches`` batch and the ``branchId`` decode each add a post-lock re-read.
     assert len(_batched_visibility_queries(captured, "library_branch")) == 1 + post_lock_rereads(2)
     shelf = models.Shelf.objects.get(code="BatchShelfDupes")
@@ -19760,16 +19617,13 @@ def test_serializer_m2m_empty_alt_branches_issues_no_visibility_in_query() -> No
     home = models.Branch.objects.create(name="EmptyHome", city="Boston")
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             "mutation($d: AltBranchesShelfSerializerInput!) { "
             "createShelfViaAltBranchesSerializer(data: $d) { "
             "result { code } errors { field messages } } }",
             variables={"d": {"code": "EmptyAlts", "branchId": home.pk, "altBranches": []}},
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "createShelfViaAltBranchesSerializer", "errors") == []
+    assert json_at(data, "createShelfViaAltBranchesSerializer", "errors") == []
     assert len(_batched_visibility_queries(captured, "library_branch")) == post_lock_rereads(1)
     shelf = models.Shelf.objects.get(code="EmptyAlts")
     assert list(shelf.alt_branches.all()) == []
@@ -19815,13 +19669,12 @@ def _post_branch_shelves(
         query = f"mutation($id: ID!, $d: {input_type}!) {{ {mutation}(id: $id, data: $d) {{ "
         variables = {"id": branch_pk, "d": data}
     with CaptureQueriesContext(connection) as captured:
-        payload = _graphql_payload(
+        payload = _assert_graphql_success(
             query + "result { name } errors { field messages codes } } }",
             variables=variables,
         )
-    assert "errors" not in payload, payload
     batched = _batched_visibility_queries(captured, "library_shelf")
-    return json_at(payload, "data", mutation), batched
+    return json_at(payload, mutation), batched
 
 
 @pytest.mark.django_db
@@ -19971,15 +19824,12 @@ def test_serializer_hook_member_key_answers_like_its_plain_twin_over_http(
 
     def _create(field: str, code: str) -> tuple[dict[str, object], int]:
         with CaptureQueriesContext(connection) as captured:
-            response = _post_graphql(
+            data = _assert_graphql_success(
                 f"mutation {{ {field}(data: {{ "
                 f'code: "{code}", branchId: {branch.pk} '
                 "}) { result { code topic } errors { field messages } } }",
             )
-        assert response.status_code == 200
-        payload = response_json(response)
-        assert "errors" not in payload, payload
-        return json_object(payload, "data", field), len(captured)
+        return json_object(data, field), len(captured)
 
     plain, plain_queries = _create(plain_field, "PlainKeyShelf")
     member, member_queries = _create(member_field, "MemberKeyShelf")
@@ -20266,13 +20116,12 @@ def test_serializer_to_field_relation_create_stores_the_target_key_over_http(
     elif value == "null":
         data[shape.input_key] = None
 
-    payload = _graphql_payload(
+    payload = _assert_graphql_success(
         f"mutation($d: {shape.input_type}!) {{ "
         f"{shape.mutation}(data: $d) {{ {_PROFILE_SELECTION} }} }}",
         variables={"d": data},
     )
-    assert "errors" not in payload, payload
-    result = json_object(payload, "data", shape.mutation)
+    result = json_object(payload, shape.mutation)
     assert result["errors"] == []
     expected = "ToFieldFiction" if value == "genre" else None
     assert json_at(result, "node", "favoriteGenre") == (
@@ -20361,13 +20210,12 @@ def test_serializer_to_field_relation_update_stores_the_target_key_over_http(
     elif value == "null":
         data["favoriteGenreId"] = None
 
-    payload = _graphql_payload(
+    payload = _assert_graphql_success(
         "mutation($id: ID!, $d: PatronProfileSerializerPartialInput!) { "
         f"updatePatronProfileViaSerializer(id: $id, data: $d) {{ {_PROFILE_SELECTION} }} }}",
         variables={"id": global_id_for(library_schema.PatronProfileType, patron.pk), "d": data},
     )
-    assert "errors" not in payload, payload
-    result = json_object(payload, "data", "updatePatronProfileViaSerializer")
+    result = json_object(payload, "updatePatronProfileViaSerializer")
     assert result["errors"] == []
     assert json_at(result, "node", "secondaryAddress") == "Suite 2"
     assert _profile_genre_column(patron) == [expected]
@@ -20408,13 +20256,12 @@ def test_narrowed_serializer_update_over_relay_target_writes_the_genre_over_http
     elif value == "null":
         data["favoriteGenreId"] = None
 
-    payload = _graphql_payload(
+    payload = _assert_graphql_success(
         f"mutation($id: ID!, $d: {input_type}!) {{ "
         f"updatePatronProfileGenreViaSerializer(id: $id, data: $d) {{ {_PROFILE_SELECTION} }} }}",
         variables={"id": global_id_for(library_schema.PatronProfileType, patron.pk), "d": data},
     )
-    assert "errors" not in payload, payload
-    result = json_object(payload, "data", "updatePatronProfileGenreViaSerializer")
+    result = json_object(payload, "updatePatronProfileGenreViaSerializer")
     assert result["errors"] == []
     assert json_at(result, "node", "secondaryAddress") == "Suite 9"
     assert _profile_genre_column(patron) == [expected]
@@ -20467,12 +20314,11 @@ def test_model_to_field_relation_update_stores_the_target_key_over_http(
     elif value == "null":
         data["favoriteGenreId"] = None
 
-    payload = _graphql_payload(
+    payload = _assert_graphql_success(
         _MODEL_PROFILE_UPDATE,
         variables={"id": global_id_for(library_schema.PatronProfileType, patron.pk), "d": data},
     )
-    assert "errors" not in payload, payload
-    result = json_object(payload, "data", "updatePatronProfile")
+    result = json_object(payload, "updatePatronProfile")
     assert result["errors"] == []
     assert result["node"] == {
         "secondaryAddress": "Suite 3",
@@ -20556,12 +20402,11 @@ def test_form_to_field_relation_update_keeps_an_omitted_genre_over_http(value: s
         data["favoriteGenreId"] = None
     expected = {"omitted_unset": None, "genre": new.name, "null": None}.get(value, old.name)
 
-    payload = _graphql_payload(
+    payload = _assert_graphql_success(
         _FORM_PROFILE_UPDATE,
         variables={"id": global_id_for(library_schema.PatronProfileType, patron.pk), "d": data},
     )
-    assert "errors" not in payload, payload
-    result = json_object(payload, "data", "updatePatronProfileViaForm")
+    result = json_object(payload, "updatePatronProfileViaForm")
     assert result["errors"] == []
     assert result["node"] == {
         "secondaryAddress": "Suite 4",
@@ -21426,11 +21271,11 @@ def test_form_shelf_update_refuses_a_branch_named_empty_over_http(
         data["branchId"] = empty.pk
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(_UPDATE_SHELF_VIA_FORM, variables={"id": shelf.pk, "d": data})
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "updateShelfViaForm") == {
+        payload = _assert_graphql_success(
+            _UPDATE_SHELF_VIA_FORM,
+            variables={"id": shelf.pk, "d": data},
+        )
+    assert json_at(payload, "updateShelfViaForm") == {
         "result": None,
         "errors": [{"field": "branchId", "messages": [_INVALID_CHOICE]}],
     }
@@ -21455,9 +21300,11 @@ def test_form_shelf_update_keeps_or_replaces_the_branch_over_http(value: str) ->
         data["branchId"] = new.pk
     expected = old if value == "omitted" else new
 
-    payload = _graphql_payload(_UPDATE_SHELF_VIA_FORM, variables={"id": shelf.pk, "d": data})
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "updateShelfViaForm") == {
+    payload = _assert_graphql_success(
+        _UPDATE_SHELF_VIA_FORM,
+        variables={"id": shelf.pk, "d": data},
+    )
+    assert json_at(payload, "updateShelfViaForm") == {
         "result": {"code": "EN-4", "branch": {"name": expected.name}},
         "errors": [],
     }
@@ -21666,7 +21513,7 @@ def test_nested_shelf_alt_branches_visibility_is_one_batched_query_over_http() -
 
     def _create(name: str, members: list[models.Branch]) -> list[str]:
         with CaptureQueriesContext(connection) as captured:
-            response = _post_graphql(
+            data = _assert_graphql_success(
                 "mutation($d: " + top_input + "!) { createBranchWithNestedShelves(data: $d) { "
                 "result { name } errors { field messages } } }",
                 variables={
@@ -21679,10 +21526,7 @@ def test_nested_shelf_alt_branches_visibility_is_one_batched_query_over_http() -
                     },
                 },
             )
-        assert response.status_code == 200
-        payload = response_json(response)
-        assert "errors" not in payload, payload
-        assert json_at(payload, "data", "createBranchWithNestedShelves", "errors") == []
+        assert json_at(data, "createBranchWithNestedShelves", "errors") == []
         in_sql = _batched_visibility_queries(captured, "library_branch")
         assert in_sql, captured.captured_queries
         return in_sql
@@ -22281,12 +22125,9 @@ def test_nested_books_connection_overlap_single_through_join() -> None:
     }
     """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
+        data = _assert_graphql_success(query)
 
-    edges = json_list(payload, "data", "allLibraryGenresConnection", "edges")
+    edges = json_list(data, "allLibraryGenresConnection", "edges")
     expected_pages = {
         "Overlap genre 0": ["Overlap-0", "Overlap-1"],
         "Overlap genre 1": ["Overlap-1", "Overlap-2"],
@@ -22351,17 +22192,14 @@ def test_nested_genres_connection_overlap_single_through_join() -> None:
     }
     """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
+        data = _assert_graphql_success(query)
 
     expected_pages = {
         "Parable": ["Shared genre 0", "Shared genre 1"],
         "Fledgling": ["Shared genre 1", "Shared genre 2"],
         "Survivor": ["Shared genre 0", "Shared genre 2"],
     }
-    books = json_list(payload, "data", "allLibraryBooks")
+    books = json_list(data, "allLibraryBooks")
     assert len(books) == 3
     for book in books:
         genres_conn = json_object(book, "genresConnection")
@@ -22414,12 +22252,9 @@ def test_nested_cheap_page_window_omits_total_count_annotation() -> None:
     }
     """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
+        data = _assert_graphql_success(query)
 
-    edges = json_list(payload, "data", "allLibraryGenresConnection", "edges")
+    edges = json_list(data, "allLibraryGenresConnection", "edges")
     assert len(edges) == 3
     for index, edge in enumerate(edges):
         books_conn = json_object(edge, "node", "booksConnection")
@@ -22480,13 +22315,10 @@ def test_nested_ambiguous_empty_served_from_marker_in_fixed_queries(args: str) -
     }}
     """
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(query)
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
+        data = _assert_graphql_success(query)
 
     overshot = "after" in args
-    edges = json_list(payload, "data", "allLibraryGenresConnection", "edges")
+    edges = json_list(data, "allLibraryGenresConnection", "edges")
     assert len(edges) == 3
     for edge in edges:
         books_conn = json_object(edge, "node", "booksConnection")
@@ -27304,12 +27136,11 @@ def _post_loan(
     else:
         query = f"mutation($id: ID!, $d: {input_type}!) {{ {mutation}(id: $id, data: $d) {{ "
         variables = {"id": loan_pk, "d": data}
-    payload = _graphql_payload(
+    payload = _assert_graphql_success(
         query + "result { title lender { name } } errors { field messages codes path } } }",
         variables=variables,
     )
-    assert "errors" not in payload, payload
-    return json_at(payload, "data", mutation)
+    return json_at(payload, mutation)
 
 
 def _loans() -> list[tuple[str | None, str]]:
@@ -27457,15 +27288,12 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
     """A create sends the picks as a list and ``clean_city`` stores them joined."""
     with override_settings(FAKESHOP_TEST_BRANCH_CITY_PICKS=True):
         project_schema_override()
-        response = _post_graphql(
+        data = _assert_graphql_success(
             "mutation($d: BranchCityPicksFormInput!){ createBranchCityPicksViaForm(data: $d)"
             "{ result { name city } errors { field messages } } }",
             variables={"d": {"name": "Picks", "city": city}},
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "createBranchCityPicksViaForm") == {
+    assert json_at(data, "createBranchCityPicksViaForm") == {
         "result": {"name": "Picks", "city": stored},
         "errors": [],
     }
@@ -27579,15 +27407,12 @@ def test_branch_city_picks_update_binds_an_omitted_city_from_the_form_initial_ov
             else "BranchCityPicksSplitFormPartialInput"
         )
         with CaptureQueriesContext(connection) as captured:
-            response = _post_graphql(
+            payload = _assert_graphql_success(
                 f"mutation($id: ID!, $d: {input_name}!){{ {mutation}(id: $id, data: $d)"
                 "{ result { name city } errors { field messages } } }",
                 variables={"id": branch.pk, "d": data},
             )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", mutation) == expected
+    assert json_at(payload, mutation) == expected
     assert list(models.Branch.objects.values_list("name", "city")) == [stored]
     sql = [query["sql"] for query in captured.captured_queries]
     assert len(sql) == statements + post_lock_rereads(1), sql

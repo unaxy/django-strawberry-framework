@@ -1111,6 +1111,7 @@ Source: `examples/fakeshop/`
 
 ```text
 examples/fakeshop/    # A Django project that exercises the shipped surface of django-strawberry-framework end to end, and the tutorial that walks through it.
+├── _list_field_cases.py          # Ordering cases, project expressions and context helpers the live list-field suites share.
 ├── drf_serializers.py            # Shared DRF ``ModelSerializer`` base for the fakeshop apps' serializer-mutation surfaces.
 ├── graphql_client.py             # Shared live-``/graphql/`` HTTP helpers for the fakeshop acceptance suites.
 ├── manage.py                     # Django command-line entry point for the fakeshop example project.

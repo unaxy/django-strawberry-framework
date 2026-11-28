@@ -23,18 +23,40 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import datetime
 import functools
 import inspect
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, TypeAlias, TypedDict, TypeGuard
 
 import pytest
 import strawberry
+from _list_field_cases import (
+    ANNOTATED_REFUSED_ORDERINGS,
+    ERROR_POLICY_PASS_THROUGH,
+    GUARD_ACCEPTED_ORDERINGS,
+    GUARD_REFUSED_ORDERINGS,
+    ORDERED_CONTEXT_REQUESTS,
+    RANDOM_ORDER_SQL,
+    BranchOrdering,
+    FrozenContext,
+    ListResolver,
+    LookupRegistration,
+    MarkedContext,
+    ProjectF,
+    ProjectFunc,
+    ProjectName,
+    ProjectTransform,
+    VolatileIsNull,
+    branch_case,
+    build_context_schema,
+    degrading_branch_manager,
+    list_resolver,
+    prefetched_shelves,
+    seed_three_shelves_with_genres_and_tags,
+)
 from apps.library import models as library_models
 from apps.library import schema as library_schema
 from apps.library.orders import BranchOrder
@@ -42,17 +64,12 @@ from apps.products import services
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import AbstractUser, Permission, User
 from django.db import connection, models
-from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.models.expressions import Combinable, CombinedExpression, Func, OrderBy, RawSQL
-from django.db.models.functions import Cast, Coalesce, Length, Lower, Random
-from django.db.models.lookups import Exact, GreaterThan, IsNull, Lookup, Transform
-from django.db.models.query_utils import RegisterLookupMixin
-from django.db.models.sql.compiler import SQLCompiler
+from django.db.models.expressions import Combinable, OrderBy, RawSQL
+from django.db.models.functions import Lower, Random
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.test import AsyncClient, override_settings
 from django.test.utils import register_lookup
 from django.urls import clear_url_caches, path
-from django.utils.functional import cached_property
 from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
@@ -61,18 +78,14 @@ from graphql_client import (
     json_list,
     json_object,
     json_str,
-    middleware_without_debug_toolbar,
-    read_attr,
     response_json,
 )
 from strategy_schemas import make_django_type
-from strawberry.django.context import StrawberryDjangoContext
 from strawberry.schema.name_converter import NameConverter
 from strawberry.types.arguments import StrawberryArgument
 from typing_extensions import override
 
 from django_strawberry_framework import (
-    DjangoConnection,
     DjangoConnectionField,
     DjangoListField,
     DjangoType,
@@ -110,10 +123,7 @@ if TYPE_CHECKING:
         Mapping,
     )
 
-    from django.db.models.sql.compiler import _AsSqlType
 
-
-_ListResolver: TypeAlias = Callable[[object, strawberry.Info[object, object]], object]
 # ``BranchOrder.apply_async`` replaced by a classmethod whose result the seal must judge.
 _ApplyAsyncOverride: TypeAlias = Callable[
     [
@@ -128,6 +138,7 @@ _ApplyAsyncOverride: TypeAlias = Callable[
 #: An async view class the module route can serve in place of the stock view.
 _ContextViewClass: TypeAlias = "type[_CapturingAsyncContextView | _FrozenAsyncContextView]"
 
+
 #: A ``Meta.ordering`` value: what ``Options.ordering`` holds, one tuple of terms.
 _ModelOrdering: TypeAlias = tuple[str | Combinable, ...]
 
@@ -140,12 +151,6 @@ class _CurrentView(TypedDict):
 
 
 _CURRENT: _CurrentView = {"schema": None, "view_class": None}
-
-_ERROR_POLICY_PASS_THROUGH = {"DEBUG": True, "MIDDLEWARE": middleware_without_debug_toolbar()}
-
-
-def _list_resolver(resolver: _ListResolver) -> _ListResolver:
-    return resolver
 
 
 @wraps(AsyncDjangoGraphQLView.as_view())
@@ -267,7 +272,7 @@ async def test_async_queryset_completion_sync_manager_resolver() -> None:
     class _ManagerQuery:
         branches: list[library_schema.BranchType] = DjangoListField(
             library_schema.BranchType,
-            resolver=_list_resolver(lambda _root, _info: library_models.Branch.objects),
+            resolver=list_resolver(lambda _root, _info: library_models.Branch.objects),
         )
 
     schema = DjangoSchema(query=_ManagerQuery, config=strawberry_config())
@@ -297,7 +302,7 @@ async def test_async_queryset_completion_sync_queryset_resolver() -> None:
     class _QsQuery:
         branches: list[library_schema.BranchType] = DjangoListField(
             library_schema.BranchType,
-            resolver=_list_resolver(lambda _root, _info: library_models.Branch.objects.all()),
+            resolver=list_resolver(lambda _root, _info: library_models.Branch.objects.all()),
         )
 
     schema = DjangoSchema(query=_QsQuery, config=strawberry_config())
@@ -530,13 +535,13 @@ async def test_async_default_connection_awaits_an_async_get_queryset() -> None:
 @pytest.mark.parametrize(
     "resolver",
     [
-        _list_resolver(lambda _root, _info: library_models.Branch.objects.all()),
-        _list_resolver(lambda _root, _info: library_models.Branch.objects),
+        list_resolver(lambda _root, _info: library_models.Branch.objects.all()),
+        list_resolver(lambda _root, _info: library_models.Branch.objects),
     ],
     ids=["queryset", "manager"],
 )
 async def test_async_a_query_source_resolver_still_applies_target_visibility(
-    resolver: _ListResolver,
+    resolver: ListResolver,
 ) -> None:
     """Async completion of a ``QuerySet`` or ``Manager`` still runs ``get_queryset``."""
     await sync_to_async(library_models.Branch.objects.create)(name="Alpha", city="Boston")
@@ -653,7 +658,7 @@ async def test_async_http_rejects_a_sync_resolver_that_returns_a_coroutine() -> 
     payload = await _post_async(
         DjangoSchema(query=_MisdeclaredQuery, config=strawberry_config()),
         "{ branches { name } }",
-        extra_settings=_ERROR_POLICY_PASS_THROUGH,
+        extra_settings=ERROR_POLICY_PASS_THROUGH,
     )
     assert payload["data"] is None
     assert "returned an awaitable" in json_str(payload, "errors", 0, "message")
@@ -686,7 +691,7 @@ async def test_async_http_rejects_a_sync_resolver_that_returns_a_custom_awaitabl
     payload = await _post_async(
         DjangoSchema(query=_MisdeclaredQuery, config=strawberry_config()),
         "{ branches { name } }",
-        extra_settings=_ERROR_POLICY_PASS_THROUGH,
+        extra_settings=ERROR_POLICY_PASS_THROUGH,
     )
     assert payload["data"] is None
     assert "returned an awaitable" in json_str(payload, "errors", 0, "message")
@@ -730,7 +735,7 @@ async def test_async_http_rejects_an_async_resolver_that_resolves_to_another_awa
         payload = await _post_async(
             DjangoSchema(query=_NestedAwaitableQuery, config=strawberry_config()),
             "{ branches { name } }",
-            extra_settings=_ERROR_POLICY_PASS_THROUGH,
+            extra_settings=ERROR_POLICY_PASS_THROUGH,
         )
         assert payload["data"] is None
         assert "resolved to another awaitable" in json_str(payload, "errors", 0, "message")
@@ -743,7 +748,7 @@ async def test_async_http_rejects_an_async_resolver_that_resolves_to_another_awa
             coroutine.close()
 
 
-def _async_callable_object_resolver() -> _ListResolver:
+def _async_callable_object_resolver() -> ListResolver:
     class _AsyncResolver:
         async def __call__(
             self,
@@ -755,7 +760,7 @@ def _async_callable_object_resolver() -> _ListResolver:
     return _AsyncResolver()
 
 
-def _partial_async_def_resolver() -> _ListResolver:
+def _partial_async_def_resolver() -> ListResolver:
     async def _resolve(
         _prefix: str,
         _root: object,
@@ -766,7 +771,7 @@ def _partial_async_def_resolver() -> _ListResolver:
     return functools.partial(_resolve, "ignored")
 
 
-def _partial_async_callable_object_resolver() -> _ListResolver:
+def _partial_async_callable_object_resolver() -> ListResolver:
     class _AsyncResolver:
         async def __call__(
             self,
@@ -1042,7 +1047,7 @@ async def test_async_generator_cleanup_and_finally_witness() -> None:
     class _GenQuery:
         branches: list[library_schema.BranchType] = DjangoListField(
             library_schema.BranchType,
-            resolver=_list_resolver(lambda _root, _info: source),
+            resolver=list_resolver(lambda _root, _info: source),
         )
 
     schema = DjangoSchema(query=_GenQuery, config=strawberry_config())
@@ -1371,12 +1376,6 @@ _ASYNC_OFFSET_WITH_ACTIVE_ORDER = (
     "{ branches(orderBy: [{ city: ASC }], offset: 1, limit: 1) { name } }"
 )
 
-#: Django spells a random order ``RAND()`` on SQLite and MySQL and ``RANDOM()`` on
-#: PostgreSQL (``django/db/models/functions/math.py::Random``), so the prefix is
-#: what an emitted-order assertion can read on every tier this suite runs under.
-#: Neither the table nor a column here contains it.
-_RANDOM_ORDER_SQL = "RAND"
-
 
 async def _seed_three_branches_async() -> None:
     for name in ("Alpha", "Bravo", "Charlie"):
@@ -1442,7 +1441,7 @@ async def _seed_three_shelves_async() -> None:
         )
 
 
-def _shelf_offset_schema(resolver: _ListResolver | None = None) -> DjangoSchema:
+def _shelf_offset_schema(resolver: ListResolver | None = None) -> DjangoSchema:
     @strawberry.type
     class _ShelfQuery:
         shelves: list[library_schema.ShelfType] = DjangoListField(
@@ -1505,7 +1504,7 @@ async def test_async_offset_accepts_a_relation_default_that_expands_to_a_stable_
     assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
+    assert RANDOM_ORDER_SQL not in statement, statement
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1525,7 +1524,7 @@ async def test_async_offset_accepts_a_relation_attname_over_a_random_related_def
     assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
+    assert RANDOM_ORDER_SQL not in statement, statement
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1555,17 +1554,7 @@ async def test_async_offset_accepts_an_expression_reference_to_a_relation(
     assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
-
-
-def _seed_three_shelves_with_genres_and_tags() -> None:
-    """Three shelves, each with one book in one genre, and each branch with one tag."""
-    for name in ("Alpha", "Bravo", "Charlie"):
-        branch = library_models.Branch.objects.create(name=name, city="Boston")
-        shelf = library_models.Shelf.objects.create(code=f"{name}-1", branch=branch)
-        book = library_models.Book.objects.create(title=f"{name} book", shelf=shelf)
-        book.genres.add(library_models.Genre.objects.create(name=f"{name} genre"))
-        library_models.TaggedItem.objects.create(tag=f"{name.lower()}-tag", content_object=branch)
+    assert RANDOM_ORDER_SQL not in statement, statement
 
 
 def _patch_orderings_passing_checks(
@@ -1602,7 +1591,7 @@ async def test_async_offset_rejects_a_to_many_relation_default_that_expands_to_a
     target_ordering: _ModelOrdering,
 ) -> None:
     """The async coloring expands a many-to-many or generic relation name the same way."""
-    await sync_to_async(_seed_three_shelves_with_genres_and_tags)()
+    await sync_to_async(seed_three_shelves_with_genres_and_tags)()
     _patch_orderings_passing_checks(monkeypatch, shelf_ordering, target, target_ordering)
     shelf_sql = record_compiled_sql("library_shelf")
 
@@ -1630,7 +1619,7 @@ async def test_async_offset_accepts_a_to_many_relation_default_that_expands_to_a
     target_ordering: _ModelOrdering,
 ) -> None:
     """The controls for the row above: the expansion is read, not assumed random."""
-    await sync_to_async(_seed_three_shelves_with_genres_and_tags)()
+    await sync_to_async(seed_three_shelves_with_genres_and_tags)()
     _patch_orderings_passing_checks(monkeypatch, shelf_ordering, target, target_ordering)
     shelf_sql = record_compiled_sql("library_shelf")
 
@@ -1641,7 +1630,7 @@ async def test_async_offset_accepts_a_to_many_relation_default_that_expands_to_a
     assert len(shelf_sql) == 1, shelf_sql
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
+    assert RANDOM_ORDER_SQL not in statement, statement
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1684,55 +1673,14 @@ async def test_async_offset_accepts_a_conditional_order_over_a_column_alias_pred
     assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
-
-
-class _ProjectFunc(Func):
-    """A project expression that emits its own SQL regardless of the column it holds."""
-
-    function = "RANDOM"
-
-    @override
-    def as_sql(
-        self,
-        compiler: SQLCompiler,
-        connection: BaseDatabaseWrapper,
-        function: str | None = None,
-        template: str | None = None,
-        arg_joiner: str | None = None,
-        **extra_context: object,
-    ) -> _AsSqlType:
-        return "RANDOM()", ()
-
-
-class _ProjectTransform(Transform):
-    """A project transform registered on a built-in field, emitting its own SQL."""
-
-    lookup_name = "jitter"
-
-    @cached_property
-    @override
-    def output_field(self) -> models.FloatField[float, float]:
-        return models.FloatField()
-
-    @override
-    def as_sql(
-        self,
-        compiler: SQLCompiler,
-        connection: BaseDatabaseWrapper,
-        function: str | None = None,
-        template: str | None = None,
-        arg_joiner: str | None = None,
-        **extra_context: object,
-    ) -> _AsSqlType:
-        return "RANDOM()", ()
+    assert RANDOM_ORDER_SQL not in statement, statement
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("ordering", "served"),
     [
-        ((_ProjectFunc(models.F("code")),), False),
+        ((ProjectFunc(models.F("code")),), False),
         ((Lower("code"),), True),
     ],
     ids=["project-func", "approved-func"],
@@ -1761,15 +1709,7 @@ async def test_async_offset_reads_an_expression_by_its_approved_form(
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
     assert "LOWER(" in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
-
-
-class _ProjectF(models.F):
-    """A reference subclass that resolves to SQL of its own instead of to the name it holds."""
-
-    @override
-    def resolve_expression(self, *args: object, **kwargs: object) -> Random:
-        return Random()
+    assert RANDOM_ORDER_SQL not in statement, statement
 
 
 class _ProjectQ(models.Q):
@@ -1779,16 +1719,6 @@ class _ProjectQ(models.Q):
     # basedpyright: deliberately resolves to foreign SQL, the predicate subclass the guard refuses
     def resolve_expression(self, *args: object, **kwargs: object) -> Random:  # pyright: ignore[reportIncompatibleMethodOverride]
         return Random()
-
-
-class _ProjectName(str):
-    """A string subclass Django reads as an expression because it carries the method."""
-
-    def resolve_expression(self, *_args: object, **_kwargs: object) -> Random:
-        return Random()
-
-    def asc(self) -> OrderBy:
-        return OrderBy(Random())
 
 
 def _case_ordering_over(condition: models.Q) -> tuple[models.Case]:
@@ -1805,8 +1735,8 @@ def _case_ordering_over(condition: models.Q) -> tuple[models.Case]:
 @pytest.mark.parametrize(
     ("ordering", "served"),
     [
-        ((_ProjectF("code"),), False),
-        ((_ProjectName("code"),), False),
+        ((ProjectF("code"),), False),
+        ((ProjectName("code"),), False),
         ((models.F("code"),), True),
     ],
     ids=["reference-subclass", "name-that-resolves", "reference"],
@@ -1835,7 +1765,7 @@ async def test_async_offset_reads_a_term_by_the_form_it_resolves_into(
     assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
+    assert RANDOM_ORDER_SQL not in statement, statement
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1874,7 +1804,7 @@ async def test_async_offset_reads_a_conditional_predicate_by_its_exact_type(
     statement = shelf_sql[0].upper()
     assert "OFFSET 1" in statement, statement
     assert "CASE WHEN" in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
+    assert RANDOM_ORDER_SQL not in statement, statement
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1891,7 +1821,7 @@ async def test_async_offset_rejects_a_predicate_chain_of_project_sql(
     )
     shelf_sql = record_compiled_sql("library_shelf")
 
-    with register_lookup(models.TextField, _ProjectTransform):
+    with register_lookup(models.TextField, ProjectTransform):
         payload = await _post_async(_shelf_offset_schema(), _ASYNC_RELATION_DEFAULT_OFFSET)
 
     err = json_object(payload, "errors", 0)
@@ -1935,7 +1865,7 @@ async def test_async_offset_accepts_extra_ordering_over_a_dormant_random_order(
     assert len(branch_sql) == 1, branch_sql
     statement = branch_sql[0].upper()
     assert "OFFSET 1" in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
+    assert RANDOM_ORDER_SQL not in statement, statement
     assert "ORDER BY" in statement, statement
     assert '"ID"' in statement or "(ID)" in statement, statement
 
@@ -2076,137 +2006,11 @@ async def test_async_offset_rejects_a_raw_sql_order(
     assert branch_sql == [], branch_sql
 
 
-_BranchOrdering: TypeAlias = Callable[
-    [models.QuerySet[library_models.Branch]],
-    models.QuerySet[library_models.Branch],
-]
-#: ``(target, lookup class, registered name or None for the class's own)``: the project
-#: classes a row registers with ``register_lookup`` for the length of its request.
-_LookupRegistration: TypeAlias = tuple[
-    type[RegisterLookupMixin],
-    type[Lookup | Transform],
-    str | None,
-]
-
-
-class _Shuffle(Transform):
-    """A project transform compiling to a random value, whatever it is applied to."""
-
-    lookup_name = "shuffle"
-    template = "RANDOM()"
-
-
-class _VolatileGreaterThan(GreaterThan):
-    """A project ``gt`` whose comparison is a coin toss."""
-
-    @override
-    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
-        return "RANDOM() > 0.5", ()
-
-
-class _VolatileIsNull(IsNull):
-    """A project ``isnull`` whose test is a coin toss."""
-
-    @override
-    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
-        return "RANDOM() > 0.5", ()
-
-
-class _VolatileExact(Exact):
-    """A project ``exact`` whose comparison is a coin toss."""
-
-    @override
-    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
-        return "RANDOM() > 0.5", ()
-
-
-class _CastToRandomText(models.TextField[str, str]):
-    """A project field whose cast type smuggles a random value into ``CAST``."""
-
-    @override
-    def cast_db_type(self, connection: BaseDatabaseWrapper) -> str:
-        return "TEXT) || RANDOM() || (''"
-
-
-class _RandomPlaceholderInteger(models.IntegerField[int, int]):
-    """A project field whose placeholder adds a random value to every literal it holds.
-
-    Django 5.2 compiles a literal through ``get_placeholder``; 6.1 deprecates that
-    hook for ``get_placeholder_sql``, and defining both keeps either release from
-    warning.
-    """
-
-    def get_placeholder(
-        self,
-        _value: object,
-        _compiler: SQLCompiler,
-        _connection: BaseDatabaseWrapper,
-    ) -> str:
-        return "(RANDOM() + %s)"
-
-    def get_placeholder_sql(
-        self,
-        value: object,
-        _compiler: SQLCompiler,
-        _connection: BaseDatabaseWrapper,
-    ) -> tuple[str, list[object]]:
-        return "(RANDOM() + %s)", [value]
-
-
-#: A readable date the ``__year`` rows apply Django's own transforms to; ``Branch``
-#: has no date column, and a literal reads the same in every row.
-_STAMP = models.Value(datetime.date(2020, 1, 1))
-
-#: The interval the date arithmetic rows add to ``_STAMP``.
-_ONE_DAY = datetime.timedelta(days=1)
-
-#: What each backend compiles date arithmetic to: SQLite's registered helper
-#: functions, and Postgres's own interval arithmetic over the two operands.
-_DATE_DIFFERENCE_SQL = (
-    "DJANGO_TIMESTAMP_DIFF(" if connection.vendor == "sqlite" else "INTERVAL '1 DAY'"
-)
-_DATE_PLUS_DURATION_SQL = "DJANGO_FORMAT_DTDELTA(" if connection.vendor == "sqlite" else " + "
-
-
-class _ProjectLabelText(models.TextField[str, str]):
-    """A project text field that keeps Django's own value preparation."""
-
-
-def _project_label() -> models.ExpressionWrapper[models.F]:
-    """``Branch.name``, read through a project field class."""
-    return models.ExpressionWrapper(models.F("name"), output_field=_ProjectLabelText())
-
-
-def _branch_case(condition: models.Q, then: object = None) -> models.Case:
-    """A conditional sort over ``condition``, picking ``then`` (or 0) when it holds."""
-    return models.Case(
-        models.When(condition, then=models.Value(0) if then is None else then),
-        default=models.Value(1),
-    )
-
-
-def _bare_condition() -> models.Q:
-    """A ``Q`` whose only child is a conditional expression rather than a ``(lookup, value)``."""
-    return models.Q(
-        models.ExpressionWrapper(models.Q(city="Boston"), output_field=models.BooleanField()),
-    )
-
-
-def _random_connector() -> CombinedExpression:
-    """An exact ``CombinedExpression`` whose operator text carries a random value."""
-    return CombinedExpression(
-        models.Value(1),
-        "+ RANDOM() +",
-        models.Value(2),
-        output_field=models.FloatField(),
-    )
-
-
 async def _branch_offset_page_under(
     monkeypatch: pytest.MonkeyPatch,
     record_compiled_sql: RecordCompiledSql,
-    ordering: _BranchOrdering,
-    registrations: tuple[_LookupRegistration, ...] = (),
+    ordering: BranchOrdering,
+    registrations: tuple[LookupRegistration, ...] = (),
     *,
     extra_settings: Mapping[str, object] | None = None,
 ) -> tuple[JSONObject, list[str]]:
@@ -2234,539 +2038,17 @@ async def _branch_offset_page_under(
     return payload, branch_sql
 
 
-#: The orderings the offset guard must refuse with ``order_required``: each compiles to
-#: SQL this package cannot certify, so a positive offset over it pages a shuffle.
-#: ``(id, ordering, registrations)``.
-_GUARD_REFUSED_ORDERINGS: tuple[
-    tuple[str, _BranchOrdering, tuple[_LookupRegistration, ...]],
-    ...,
-] = (
-    (
-        "string-transform-after-an-annotation",
-        lambda qs: qs.annotate(sort_key=Lower("name")).order_by("sort_key__shuffle", "name"),
-        ((models.TextField, _Shuffle, None),),
-    ),
-    (
-        "string-approved-transform-after-an-annotation",
-        lambda qs: qs.annotate(stamp=_STAMP).order_by("stamp__year", "name"),
-        (),
-    ),
-    (
-        "f-transform-after-an-annotation",
-        lambda qs: qs.alias(sort_key=Lower("name")).order_by(
-            models.F("sort_key__shuffle"),
-            "name",
-        ),
-        ((models.TextField, _Shuffle, None),),
-    ),
-    (
-        "f-transform-after-a-column",
-        lambda qs: qs.order_by(models.F("name__shuffle"), "name"),
-        ((models.TextField, _Shuffle, None),),
-    ),
-    (
-        "f-transform-read-on-the-annotation-not-its-field",
-        lambda qs: qs.alias(sort_key=Lower("name")).order_by(models.F("sort_key__lower"), "name"),
-        ((models.TextField, Lower, None), (Lower, _Shuffle, "lower")),
-    ),
-    (
-        "predicate-value-f-transform",
-        lambda qs: qs.alias(sort_key=Lower("name")).order_by(
-            _branch_case(models.Q(name=models.F("sort_key__shuffle"))),
-            "name",
-        ),
-        ((models.TextField, _Shuffle, None),),
-    ),
-    (
-        "lookup-read-on-the-annotation-not-its-field",
-        lambda qs: qs.alias(k=Lower("name")).order_by(_branch_case(models.Q(k__gt="m")), "name"),
-        ((Lower, _VolatileGreaterThan, "gt"),),
-    ),
-    (
-        "exact-none-compiles-isnull",
-        lambda qs: qs.order_by(_branch_case(models.Q(isil=None)), "name"),
-        ((models.TextField, _VolatileIsNull, "isnull"),),
-    ),
-    (
-        "exact-none-compiles-the-transformed-isnull",
-        lambda qs: qs.order_by(_branch_case(models.Q(isil__lower=None)), "name"),
-        ((models.TextField, Lower, None), (Lower, _VolatileIsNull, "isnull")),
-    ),
-    (
-        "bare-condition-implicit-exact",
-        lambda qs: qs.order_by(_branch_case(_bare_condition()), "name"),
-        ((models.BooleanField, _VolatileExact, "exact"),),
-    ),
-    (
-        "annotated-predicate-over-a-random-alias",
-        lambda qs: (
-            qs.alias(r=Random())
-            .annotate(k=_branch_case(models.Q(r__gt=0.5)))
-            .order_by("k", "name")
-        ),
-        (),
-    ),
-    (
-        "annotated-negated-predicate-over-a-random-alias",
-        lambda qs: (
-            qs.alias(r=Random())
-            .annotate(k=_branch_case(~models.Q(r__gt=0.5)))
-            .order_by("k", "name")
-        ),
-        (),
-    ),
-    (
-        "annotated-predicate-over-raw-sql",
-        lambda qs: qs.annotate(k=_branch_case(models.Q(name=RawSQL("RANDOM()", [])))).order_by(
-            "k",
-            "name",
-        ),
-        (),
-    ),
-    (
-        "annotated-unlisted-lookup",
-        lambda qs: qs.annotate(k=_branch_case(models.Q(name__iexact="bravo"))).order_by(
-            "k",
-            "name",
-        ),
-        (),
-    ),
-    (
-        "direct-unlisted-lookup",
-        lambda qs: qs.order_by(_branch_case(models.Q(name__iexact="bravo")), "name"),
-        (),
-    ),
-    (
-        "annotated-aggregate-filter-over-raw-sql",
-        lambda qs: qs.annotate(
-            k=models.Count("shelves", filter=models.Q(shelves__code=RawSQL("RANDOM()", []))),
-        ).order_by("k", "name"),
-        (),
-    ),
-    (
-        "function-template-override",
-        lambda qs: qs.order_by(Lower("name", template="RANDOM()"), "name"),
-        (),
-    ),
-    (
-        "annotated-function-template-override",
-        lambda qs: qs.annotate(k=Lower("name", template="RANDOM()")).order_by("k", "name"),
-        (),
-    ),
-    (
-        "coalesce-template-override",
-        lambda qs: qs.order_by(Coalesce("name", "city", template="RANDOM()"), "name"),
-        (),
-    ),
-    (
-        "annotated-coalesce-template-override",
-        lambda qs: qs.annotate(k=Coalesce("name", "city", template="RANDOM()")).order_by(
-            "k",
-            "name",
-        ),
-        (),
-    ),
-    (
-        "annotated-aggregate-template-override",
-        lambda qs: qs.annotate(k=models.Count("*", template="RANDOM()")).order_by("k", "name"),
-        (),
-    ),
-    ("operator-override", lambda qs: qs.order_by(_random_connector(), "name"), ()),
-    (
-        "annotated-operator-override",
-        lambda qs: qs.annotate(k=_random_connector()).order_by("k", "name"),
-        (),
-    ),
-    (
-        "cast-to-a-project-field",
-        lambda qs: qs.order_by(Cast("name", output_field=_CastToRandomText()), "name"),
-        (),
-    ),
-    (
-        "annotated-cast-to-a-project-field",
-        lambda qs: qs.annotate(k=Cast("name", output_field=_CastToRandomText())).order_by(
-            "k",
-            "name",
-        ),
-        (),
-    ),
-    (
-        "value-of-a-project-field",
-        lambda qs: qs.order_by(
-            models.Value(1, output_field=_RandomPlaceholderInteger()),
-            "name",
-        ),
-        (),
-    ),
-    (
-        "annotated-value-of-a-project-field",
-        lambda qs: qs.annotate(
-            k=models.Value(1, output_field=_RandomPlaceholderInteger()),
-        ).order_by("k", "name"),
-        (),
-    ),
-    (
-        "direct-negation-null-compensation",
-        lambda qs: qs.order_by(_branch_case(~models.Q(isil="x")), "name"),
-        ((models.TextField, _VolatileIsNull, "isnull"),),
-    ),
-    (
-        "direct-negation-nullable-rhs-column",
-        lambda qs: qs.order_by(_branch_case(~models.Q(name=models.F("isil"))), "name"),
-        ((models.TextField, _VolatileIsNull, "isnull"),),
-    ),
-    (
-        "direct-project-field-null-rewrite",
-        lambda qs: qs.alias(label=_project_label()).order_by(
-            _branch_case(models.Q(label=None)),
-            "name",
-        ),
-        ((_ProjectLabelText, _VolatileIsNull, "isnull"),),
-    ),
-    (
-        "join-promoted-by-an-earlier-term",
-        lambda qs: qs.filter(shelves__code="A").order_by(
-            _branch_case(models.Q(shelves__code="a")),
-            _branch_case(~models.Q(shelves__code="x")),
-            "name",
-        ),
-        ((models.TextField, _VolatileIsNull, "isnull"),),
-    ),
-    (
-        "f-naming-an-extra-alias-that-shadows-a-field",
-        lambda qs: qs.extra(select={"name": "RANDOM()"}).order_by(models.F("name").asc(), "id"),
-        (),
-    ),
-)
-
-
-#: The annotated twins of the project-class rows above. ``annotate`` resolves the
-#: project class into the query graph at once, so the guard reads it as a node of
-#: the returned query rather than as a spelling. ``(id, ordering, registrations)``.
-_ANNOTATED_REFUSED_ORDERINGS: tuple[
-    tuple[str, _BranchOrdering, tuple[_LookupRegistration, ...]],
-    ...,
-] = (
-    (
-        "annotated-f-transform-after-an-annotation",
-        lambda qs: (
-            qs.alias(sort_key=Lower("name"))
-            .annotate(k=models.F("sort_key__shuffle"))
-            .order_by("k", "name")
-        ),
-        ((models.TextField, _Shuffle, None),),
-    ),
-    (
-        "annotated-predicate-value-f-transform",
-        lambda qs: (
-            qs.alias(sort_key=Lower("name"))
-            .annotate(k=_branch_case(models.Q(name=models.F("sort_key__shuffle"))))
-            .order_by("k", "name")
-        ),
-        ((models.TextField, _Shuffle, None),),
-    ),
-    (
-        "annotated-lookup-on-the-annotation",
-        lambda qs: (
-            qs.alias(k=Lower("name"))
-            .annotate(o=_branch_case(models.Q(k__gt="m")))
-            .order_by("o", "name")
-        ),
-        ((Lower, _VolatileGreaterThan, "gt"),),
-    ),
-    (
-        "annotated-exact-none-compiles-isnull",
-        lambda qs: qs.annotate(o=_branch_case(models.Q(isil=None))).order_by("o", "name"),
-        ((models.TextField, _VolatileIsNull, "isnull"),),
-    ),
-    (
-        "annotated-bare-condition-implicit-exact",
-        lambda qs: qs.annotate(o=_branch_case(_bare_condition())).order_by("o", "name"),
-        ((models.BooleanField, _VolatileExact, "exact"),),
-    ),
-    (
-        "annotated-negation-null-compensation",
-        lambda qs: qs.annotate(k=_branch_case(~models.Q(isil="x"))).order_by("k", "name"),
-        ((models.TextField, _VolatileIsNull, "isnull"),),
-    ),
-    (
-        "annotated-negation-nullable-rhs-column",
-        lambda qs: qs.annotate(k=_branch_case(~models.Q(name=models.F("isil")))).order_by(
-            "k",
-            "name",
-        ),
-        ((models.TextField, _VolatileIsNull, "isnull"),),
-    ),
-    (
-        "annotated-project-field-null-rewrite",
-        lambda qs: (
-            qs.alias(label=_project_label())
-            .annotate(k=_branch_case(models.Q(label=None)))
-            .order_by("k", "name")
-        ),
-        ((_ProjectLabelText, _VolatileIsNull, "isnull"),),
-    ),
-)
-
-
-#: The orderings the offset guard must certify: each is the readable twin of a
-#: refusal above, or the form a resolved annotation takes of a direct spelling the
-#: guard accepts. ``(id, ordering, registrations, fragment the statement must hold)``:
-#: an annotated term is ordered by its select position, so its fragment is the
-#: select's.
-_GUARD_ACCEPTED_ORDERINGS: tuple[
-    tuple[str, _BranchOrdering, tuple[_LookupRegistration, ...], str],
-    ...,
-] = (
-    (
-        "direct-conditional",
-        lambda qs: qs.order_by(_branch_case(models.Q(city="Boston")), "name"),
-        (),
-        "CASE WHEN",
-    ),
-    (
-        "annotated-conditional",
-        lambda qs: qs.annotate(k=_branch_case(models.Q(city="Boston"))).order_by("k", "name"),
-        (),
-        "CASE WHEN",
-    ),
-    (
-        "direct-negated-conditional",
-        lambda qs: qs.order_by(_branch_case(~models.Q(city="Boston")), "name"),
-        (),
-        "NOT (",
-    ),
-    (
-        "annotated-negated-conditional",
-        lambda qs: qs.annotate(k=_branch_case(~models.Q(city="Boston"))).order_by("k", "name"),
-        (),
-        "NOT (",
-    ),
-    (
-        "annotated-filtered-aggregate",
-        lambda qs: qs.annotate(
-            k=models.Count("shelves", filter=models.Q(shelves__code="Alpha-1")),
-        ).order_by("k", "name"),
-        (),
-        "COUNT(",
-    ),
-    (
-        "direct-year-predicate",
-        lambda qs: qs.alias(stamp=_STAMP).order_by(
-            _branch_case(models.Q(stamp__year=2020)),
-            "name",
-        ),
-        (),
-        "CASE WHEN",
-    ),
-    (
-        "annotated-year-predicate",
-        lambda qs: (
-            qs.alias(stamp=_STAMP)
-            .annotate(k=_branch_case(models.Q(stamp__year=2020)))
-            .order_by("k", "name")
-        ),
-        (),
-        "CASE WHEN",
-    ),
-    (
-        "direct-expression-list",
-        lambda qs: qs.order_by(_branch_case(models.Q(name__in=[Lower("name"), "x"])), "name"),
-        (),
-        " IN (",
-    ),
-    (
-        "annotated-expression-list",
-        lambda qs: qs.annotate(k=_branch_case(models.Q(name__in=[Lower("name"), "x"]))).order_by(
-            "k",
-            "name",
-        ),
-        (),
-        " IN (",
-    ),
-    (
-        "direct-predicate-value-f-transform",
-        lambda qs: qs.alias(stamp=_STAMP).order_by(
-            _branch_case(models.Q(id__gt=models.F("stamp__year"))),
-            "name",
-        ),
-        (),
-        "CASE WHEN",
-    ),
-    (
-        "annotated-predicate-value-f-transform",
-        lambda qs: (
-            qs.alias(stamp=_STAMP)
-            .annotate(k=_branch_case(models.Q(id__gt=models.F("stamp__year"))))
-            .order_by("k", "name")
-        ),
-        (),
-        "CASE WHEN",
-    ),
-    (
-        "direct-result-f-transform",
-        lambda qs: qs.alias(stamp=_STAMP).order_by(
-            _branch_case(models.Q(city="Boston"), then=models.F("stamp__year")),
-            "name",
-        ),
-        (),
-        "CASE WHEN",
-    ),
-    (
-        "annotated-result-f-transform",
-        lambda qs: (
-            qs.alias(stamp=_STAMP)
-            .annotate(k=_branch_case(models.Q(city="Boston"), then=models.F("stamp__year")))
-            .order_by("k", "name")
-        ),
-        (),
-        "CASE WHEN",
-    ),
-    (
-        "direct-f-transform",
-        lambda qs: qs.alias(stamp=_STAMP).order_by(models.F("stamp__year"), "name"),
-        (),
-        "ORDER BY",
-    ),
-    (
-        "annotated-f-transform",
-        lambda qs: qs.alias(stamp=_STAMP, year=models.F("stamp__year")).order_by("year", "name"),
-        (),
-        "ORDER BY",
-    ),
-    (
-        "whole-annotation-name-over-its-head",
-        lambda qs: qs.alias(a=Random()).annotate(a__b=Lower("name")).order_by("a__b", "name"),
-        (),
-        "LOWER(",
-    ),
-    (
-        "f-whole-annotation-name-over-its-head",
-        lambda qs: qs.alias(a=Random(), a__b=Lower("name")).order_by(
-            models.F("a__b"),
-            "name",
-        ),
-        (),
-        "LOWER(",
-    ),
-    (
-        "direct-f-approved-column-transform",
-        lambda qs: qs.order_by(models.F("name__lower"), "name"),
-        ((models.TextField, Lower, None),),
-        "LOWER(",
-    ),
-    (
-        "annotated-f-approved-column-transform",
-        lambda qs: qs.alias(k=models.F("name__lower")).order_by("k", "name"),
-        ((models.TextField, Lower, None),),
-        "LOWER(",
-    ),
-    (
-        "stock-operator",
-        lambda qs: qs.order_by(
-            models.ExpressionWrapper(Length("name") + 1, output_field=models.IntegerField()),
-            "name",
-        ),
-        (),
-        "LENGTH(",
-    ),
-    (
-        "annotated-stock-operator",
-        lambda qs: qs.annotate(
-            k=models.ExpressionWrapper(Length("name") + 1, output_field=models.IntegerField()),
-        ).order_by("k", "name"),
-        (),
-        "LENGTH(",
-    ),
-    (
-        "exact-none-over-the-stock-isnull",
-        lambda qs: qs.order_by(_branch_case(models.Q(isil=None)), "name"),
-        (),
-        "IS NULL",
-    ),
-    (
-        "direct-negation-over-a-nullable-column",
-        lambda qs: qs.order_by(_branch_case(~models.Q(isil="x")), "name"),
-        (),
-        "IS NOT NULL",
-    ),
-    (
-        "annotated-negation-over-a-nullable-column",
-        lambda qs: qs.annotate(k=_branch_case(~models.Q(isil="x"))).order_by("k", "name"),
-        (),
-        "IS NOT NULL",
-    ),
-    (
-        "direct-date-difference",
-        lambda qs: qs.alias(start=_STAMP, finish=_STAMP).order_by(
-            models.F("start") - models.F("finish"),
-            "name",
-        ),
-        (),
-        _DATE_DIFFERENCE_SQL,
-    ),
-    (
-        "annotated-date-difference",
-        lambda qs: (
-            qs.alias(start=_STAMP, finish=_STAMP)
-            .annotate(k=models.F("start") - models.F("finish"))
-            .order_by("k", "name")
-        ),
-        (),
-        _DATE_DIFFERENCE_SQL,
-    ),
-    (
-        "direct-date-plus-duration",
-        lambda qs: qs.alias(start=_STAMP).order_by(
-            models.F("start") + models.Value(_ONE_DAY),
-            "name",
-        ),
-        (),
-        _DATE_PLUS_DURATION_SQL,
-    ),
-    (
-        "annotated-date-plus-duration",
-        lambda qs: (
-            qs.alias(start=_STAMP)
-            .annotate(k=models.F("start") + models.Value(_ONE_DAY))
-            .order_by("k", "name")
-        ),
-        (),
-        _DATE_PLUS_DURATION_SQL,
-    ),
-    (
-        "direct-project-field-comparison",
-        lambda qs: qs.alias(label=_project_label()).order_by(
-            _branch_case(models.Q(label="Alpha")),
-            "name",
-        ),
-        ((_ProjectLabelText, _VolatileIsNull, "isnull"),),
-        "CASE WHEN",
-    ),
-    (
-        "annotated-project-field-comparison",
-        lambda qs: (
-            qs.alias(label=_project_label())
-            .annotate(k=_branch_case(models.Q(label="Alpha")))
-            .order_by("k", "name")
-        ),
-        ((_ProjectLabelText, _VolatileIsNull, "isnull"),),
-        "CASE WHEN",
-    ),
-)
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("ordering", "registrations"),
-    [row[1:] for row in _GUARD_REFUSED_ORDERINGS],
-    ids=[row[0] for row in _GUARD_REFUSED_ORDERINGS],
+    [row[1:] for row in GUARD_REFUSED_ORDERINGS],
+    ids=[row[0] for row in GUARD_REFUSED_ORDERINGS],
 )
 async def test_async_offset_refuses_an_order_compiling_to_sql_it_cannot_read(
     monkeypatch: pytest.MonkeyPatch,
     record_compiled_sql: RecordCompiledSql,
-    ordering: _BranchOrdering,
-    registrations: tuple[_LookupRegistration, ...],
+    ordering: BranchOrdering,
+    registrations: tuple[LookupRegistration, ...],
 ) -> None:
     """The async coloring certifies the SQL Django compiles, as the sync one does.
 
@@ -2794,14 +2076,14 @@ async def test_async_offset_refuses_an_order_compiling_to_sql_it_cannot_read(
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("ordering", "registrations"),
-    [row[1:] for row in _ANNOTATED_REFUSED_ORDERINGS],
-    ids=[row[0] for row in _ANNOTATED_REFUSED_ORDERINGS],
+    [row[1:] for row in ANNOTATED_REFUSED_ORDERINGS],
+    ids=[row[0] for row in ANNOTATED_REFUSED_ORDERINGS],
 )
 async def test_async_offset_refuses_an_annotated_project_sql_order(
     monkeypatch: pytest.MonkeyPatch,
     record_compiled_sql: RecordCompiledSql,
-    ordering: _BranchOrdering,
-    registrations: tuple[_LookupRegistration, ...],
+    ordering: BranchOrdering,
+    registrations: tuple[LookupRegistration, ...],
 ) -> None:
     """``annotate`` resolves the project class into the graph, which the async guard refuses."""
     await _seed_three_branches_async()
@@ -2822,14 +2104,14 @@ async def test_async_offset_refuses_an_annotated_project_sql_order(
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("ordering", "registrations", "fragment"),
-    [row[1:] for row in _GUARD_ACCEPTED_ORDERINGS],
-    ids=[row[0] for row in _GUARD_ACCEPTED_ORDERINGS],
+    [row[1:] for row in GUARD_ACCEPTED_ORDERINGS],
+    ids=[row[0] for row in GUARD_ACCEPTED_ORDERINGS],
 )
 async def test_async_offset_certifies_an_order_whatever_spelling_resolves_it(
     monkeypatch: pytest.MonkeyPatch,
     record_compiled_sql: RecordCompiledSql,
-    ordering: _BranchOrdering,
-    registrations: tuple[_LookupRegistration, ...],
+    ordering: BranchOrdering,
+    registrations: tuple[LookupRegistration, ...],
     fragment: str,
 ) -> None:
     """A readable order pages on this coloring whether written directly or held by an annotation."""
@@ -2848,7 +2130,7 @@ async def test_async_offset_certifies_an_order_whatever_spelling_resolves_it(
     statement = branch_sql[0].upper()
     assert "OFFSET 1" in statement, statement
     assert fragment in statement, statement
-    assert _RANDOM_ORDER_SQL not in statement, statement
+    assert RANDOM_ORDER_SQL not in statement, statement
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2879,8 +2161,8 @@ async def test_async_offset_reads_an_empty_string_by_what_the_backend_compiles(
     payload, branch_sql = await _branch_offset_page_under(
         monkeypatch,
         record_compiled_sql,
-        lambda qs: qs.order_by(_branch_case(models.Q(isil__lower="")), "name"),
-        ((models.TextField, Lower, None), (Lower, _VolatileIsNull, "isnull")),
+        lambda qs: qs.order_by(branch_case(models.Q(isil__lower="")), "name"),
+        ((models.TextField, Lower, None), (Lower, VolatileIsNull, "isnull")),
     )
 
     if not served:
@@ -2892,7 +2174,7 @@ async def test_async_offset_reads_an_empty_string_by_what_the_backend_compiles(
     assert "errors" not in payload, payload
     assert json_at(payload, "data", "branches") == [{"name": "Bravo"}]
     assert len(branch_sql) == 1, branch_sql
-    assert _RANDOM_ORDER_SQL not in branch_sql[0].upper(), branch_sql
+    assert RANDOM_ORDER_SQL not in branch_sql[0].upper(), branch_sql
 
 
 async def _evaluated_branches_async() -> models.QuerySet[library_models.Branch]:
@@ -2925,7 +2207,7 @@ async def _resolve_materialized(
 )
 async def test_async_holder_branches_an_evaluated_resolver_queryset_is_read_again(
     record_compiled_sql: RecordCompiledSql,
-    resolver: _ListResolver,
+    resolver: ListResolver,
     limit: int,
     statements: int,
 ) -> None:
@@ -3005,16 +2287,6 @@ async def test_async_holder_branches_a_nested_evaluated_queryset_is_read_again_p
     assert len(branch_sql) == per_parent * parents, branch_sql
 
 
-def _prefetched_shelves(
-    root: object,
-    _info: strawberry.Info[object, object],
-) -> models.QuerySet[library_models.Shelf]:
-    """Hand back the holder's branch's shelves, which the parent query prefetched."""
-    branch = read_attr(root, "branch")
-    assert isinstance(branch, library_models.Branch)
-    return branch.shelves.all()
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("parents", [1, 2])
 async def test_async_holder_shelves_a_warm_prefetch_returned_by_a_resolver_is_read_again_per_parent(
@@ -3032,7 +2304,7 @@ async def test_async_holder_shelves_a_warm_prefetch_returned_by_a_resolver_is_re
 
         shelves: list[library_schema.ShelfType] = DjangoListField(
             library_schema.ShelfType,
-            resolver=_prefetched_shelves,
+            resolver=prefetched_shelves,
         )
 
     @strawberry.type
@@ -3267,7 +2539,7 @@ async def test_async_holder_branches_a_malformed_apply_async_result_names_its_ow
     payload = await _post_async(
         schema,
         "{ allLibraryBranches(orderBy: [{ city: ASC }]) { name } }",
-        extra_settings=_ERROR_POLICY_PASS_THROUGH,
+        extra_settings=ERROR_POLICY_PASS_THROUGH,
     )
 
     assert payload["data"] is None
@@ -3319,7 +2591,7 @@ async def test_async_a_sliced_hook_result_is_refused_before_the_ordering_runs(
     payload = await _post_async(
         _offset_guard_schema(),
         "{ branches(orderBy: [{ city: ASC }], offset: 1) { name } }",
-        extra_settings=_ERROR_POLICY_PASS_THROUGH,
+        extra_settings=ERROR_POLICY_PASS_THROUGH,
     )
 
     assert payload["data"] is None
@@ -3421,7 +2693,7 @@ async def test_async_mutable_hint_cannot_reroute_the_completed_read(
     payload = await _post_async(
         schema,
         "{ branchesTenant(orderBy: [{ city: ASC }]) { name } }",
-        extra_settings={**_ERROR_POLICY_PASS_THROUGH, "DATABASE_ROUTERS": [_NestedTenantRouter()]},
+        extra_settings={**ERROR_POLICY_PASS_THROUGH, "DATABASE_ROUTERS": [_NestedTenantRouter()]},
     )
 
     assert "errors" not in payload, payload
@@ -3475,17 +2747,10 @@ async def test_async_rejection_reports_the_published_name_without_extra_converte
 _CONTEXT_CAPTURE: dict[str, object] = {}
 
 
-@dataclass
-class _MarkedContext(StrawberryDjangoContext):
-    """The stock Django context carrying one attribute a consumer set before execution."""
-
-    consumer_marker: object = None
-
-
-class _CapturingAsyncContextView(AsyncDjangoGraphQLView[_MarkedContext, None]):
+class _CapturingAsyncContextView(AsyncDjangoGraphQLView[MarkedContext, None]):
     @override
-    async def get_context(self, request: HttpRequest, response: HttpResponse) -> _MarkedContext:
-        context = _MarkedContext(
+    async def get_context(self, request: HttpRequest, response: HttpResponse) -> MarkedContext:
+        context = MarkedContext(
             request=request,
             response=response,
             consumer_marker=_CONTEXT_CAPTURE["marker"],
@@ -3494,60 +2759,17 @@ class _CapturingAsyncContextView(AsyncDjangoGraphQLView[_MarkedContext, None]):
         return context
 
 
-class _FrozenContext:
-    """A context that refuses every attribute write or delete after construction."""
-
-    def __init__(self, request: HttpRequest, response: HttpResponse) -> None:
-        object.__setattr__(self, "request", request)
-        object.__setattr__(self, "response", response)
-
+class _FrozenAsyncContextView(AsyncDjangoGraphQLView[FrozenContext, None]):
     @override
-    def __setattr__(self, name: str, value: object) -> None:
-        raise AttributeError(f"frozen context refuses write to {name!r}")
-
-    @override
-    def __delattr__(self, name: str) -> None:
-        raise AttributeError(f"frozen context refuses delete of {name!r}")
-
-
-class _FrozenAsyncContextView(AsyncDjangoGraphQLView[_FrozenContext, None]):
-    @override
-    async def get_context(self, request: HttpRequest, response: HttpResponse) -> _FrozenContext:
-        return _FrozenContext(request, response)
-
-
-def _build_context_schema() -> DjangoSchema:
-    @strawberry.type
-    class _ContextQuery:
-        branches: list[library_schema.BranchType] = DjangoListField(library_schema.BranchType)
-        genres: DjangoConnection[library_schema.GenreType] = DjangoConnectionField(
-            library_schema.GenreType,
-        )
-
-    return DjangoSchema(query=_ContextQuery, config=strawberry_config())
-
-
-#: ``(id, control query, ordered query)`` - one entry per collection surface
-#: whose ordering could leave a trace on the consumer's context.
-_ORDERED_CONTEXT_REQUESTS: tuple[tuple[str, str, str], ...] = (
-    (
-        "list",
-        "{ branches(limit: 1) { name } }",
-        "{ branches(orderBy: [{ city: ASC }], offset: 1, limit: 1) { name } }",
-    ),
-    (
-        "connection",
-        "{ genres { edges { node { name } } } }",
-        "{ genres(orderBy: [{ name: ASC }]) { edges { node { name } } } }",
-    ),
-)
+    async def get_context(self, request: HttpRequest, response: HttpResponse) -> FrozenContext:
+        return FrozenContext(request, response)
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("control_query", "ordered_query"),
-    [row[1:] for row in _ORDERED_CONTEXT_REQUESTS],
-    ids=[row[0] for row in _ORDERED_CONTEXT_REQUESTS],
+    [row[1:] for row in ORDERED_CONTEXT_REQUESTS],
+    ids=[row[0] for row in ORDERED_CONTEXT_REQUESTS],
 )
 async def test_async_ordering_leaves_the_consumer_context_exactly_as_found(
     control_query: str,
@@ -3561,7 +2783,7 @@ async def test_async_ordering_leaves_the_consumer_context_exactly_as_found(
     for name in ("Alpha", "Bravo"):
         await sync_to_async(library_models.Branch.objects.create)(name=name, city="Boston")
     await sync_to_async(library_models.Genre.objects.create)(name="Fiction")
-    schema = _build_context_schema()
+    schema = build_context_schema()
 
     observed: dict[str, set[str]] = {}
     for label, query in (("control", control_query), ("ordered", ordered_query)):
@@ -3571,7 +2793,7 @@ async def test_async_ordering_leaves_the_consumer_context_exactly_as_found(
         payload = await _post_async(schema, query, view_class=_CapturingAsyncContextView)
         assert "errors" not in payload, (label, payload)
         context = _CONTEXT_CAPTURE["context"]
-        assert isinstance(context, _MarkedContext), context
+        assert isinstance(context, MarkedContext), context
         assert context.consumer_marker is marker
         observed[label] = set(vars(context))
     assert observed["ordered"] == observed["control"], observed
@@ -3580,8 +2802,8 @@ async def test_async_ordering_leaves_the_consumer_context_exactly_as_found(
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "ordered_query",
-    [row[2] for row in _ORDERED_CONTEXT_REQUESTS],
-    ids=[row[0] for row in _ORDERED_CONTEXT_REQUESTS],
+    [row[2] for row in ORDERED_CONTEXT_REQUESTS],
+    ids=[row[0] for row in ORDERED_CONTEXT_REQUESTS],
 )
 async def test_async_ordering_succeeds_on_a_context_that_forbids_writes(
     ordered_query: str,
@@ -3590,7 +2812,7 @@ async def test_async_ordering_succeeds_on_a_context_that_forbids_writes(
     for name in ("Alpha", "Bravo"):
         await sync_to_async(library_models.Branch.objects.create)(name=name, city="Boston")
     await sync_to_async(library_models.Genre.objects.create)(name="Fiction")
-    schema = _build_context_schema()
+    schema = build_context_schema()
 
     payload = await _post_async(schema, ordered_query, view_class=_FrozenAsyncContextView)
 
@@ -3602,7 +2824,7 @@ async def test_async_a_frozen_context_still_returns_the_windowed_rows() -> None:
     """The positive control: refusing the stash must not quietly empty the window."""
     for name in ("Alpha", "Bravo"):
         await sync_to_async(library_models.Branch.objects.create)(name=name, city="Boston")
-    schema = _build_context_schema()
+    schema = build_context_schema()
 
     payload = await _post_async(
         schema,
@@ -3785,7 +3007,7 @@ async def test_async_child_delegated_ordering_still_orders_and_pages(
     payload = await _post_async(
         schema,
         "{ allLibraryBranches(orderBy: [{ city: ASC }], offset: 1, limit: 1) { name city } }",
-        extra_settings=_ERROR_POLICY_PASS_THROUGH,
+        extra_settings=ERROR_POLICY_PASS_THROUGH,
     )
     assert "errors" not in payload, payload
     # city ASC is Austin / Boston / Denver, so offset 1 limit 1 is Bravo.
@@ -3824,16 +3046,6 @@ async def test_async_iterable_with_awaitable_children_completes_over_http() -> N
     assert payload["data"] == {"children": [{"name": "resolved"}]}
 
 
-def _degrading_branch_manager() -> models.Manager[library_models.Branch]:
-    def _all(_self: models.Manager[library_models.Branch]) -> list[str]:
-        return ["secret"]
-
-    manager = type("ListManager", (models.Manager,), {"all": _all})()
-    manager.model = library_models.Branch
-    manager._db = None
-    return manager
-
-
 @pytest.mark.django_db(transaction=True)
 async def test_async_manager_that_degrades_to_a_list_is_rejected() -> None:
     """An async resolver returning a list-degrading Manager is a typed refusal."""
@@ -3842,7 +3054,7 @@ async def test_async_manager_that_degrades_to_a_list_is_rejected() -> None:
         _root: object,
         _info: strawberry.Info[object, object],
     ) -> models.Manager[library_models.Branch]:
-        return _degrading_branch_manager()
+        return degrading_branch_manager()
 
     @strawberry.type
     class _DegradeQuery:
@@ -3854,7 +3066,7 @@ async def test_async_manager_that_degrades_to_a_list_is_rejected() -> None:
     payload = await _post_async(
         DjangoSchema(query=_DegradeQuery, config=strawberry_config()),
         "{ branches { name } }",
-        extra_settings=_ERROR_POLICY_PASS_THROUGH,
+        extra_settings=ERROR_POLICY_PASS_THROUGH,
     )
     assert payload["data"] is None
     assert "must produce a QuerySet" in json_str(payload, "errors", 0, "message")

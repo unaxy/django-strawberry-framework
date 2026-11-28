@@ -958,7 +958,7 @@ def test_scalars_set_null_ondelete_detaches_partner_in_http_query() -> None:
     target.delete()
 
     # AFTER - SET_NULL fired, the link is gone, but the source row survives.
-    body = _graphql_payload(
+    body = _assert_graphql_success(
         """
         query {
           allNullableScalarSpecimens {
@@ -968,8 +968,7 @@ def test_scalars_set_null_ondelete_detaches_partner_in_http_query() -> None:
         }
         """,
     )
-    assert "errors" not in body, body
-    assert json_at(body, "data", "allNullableScalarSpecimens") == [
+    assert json_at(body, "allNullableScalarSpecimens") == [
         {"label": "linked", "partner": None},
     ]
 
@@ -1095,18 +1094,15 @@ def test_scalars_optimizer_select_related_on_self_fk_in_http_query() -> None:
     _seed_specimen(label="other_leaf", parent=other)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             (
                 "\n            query {\n              allScalarSpecimens {"
                 "\n                label\n                parent { label }\n              "
                 "}\n            }\n            "
             ),
         )
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
     assert sorted(
-        json_list(body, "data", "allScalarSpecimens"),
+        json_list(data, "allScalarSpecimens"),
         key=lambda row: json_str(row, "label"),
     ) == [
         {"label": "child_a", "parent": {"label": "root"}},
@@ -1146,16 +1142,13 @@ def test_scalars_optimizer_prefetch_related_on_reverse_self_fk_in_http_query() -
     _seed_specimen(label="other_leaf", parent=other)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             (
                 "\n            query {\n              allScalarSpecimens {"
                 "\n                label\n                children { label }"
                 "\n              }\n            }\n            "
             ),
         )
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
     expected: list[JSONObject] = [
         {"label": "leaf_a", "children": []},
         {"label": "leaf_b", "children": []},
@@ -1163,7 +1156,7 @@ def test_scalars_optimizer_prefetch_related_on_reverse_self_fk_in_http_query() -
         {"label": "other_root", "children": [{"label": "other_leaf"}]},
         {"label": "root", "children": [{"label": "leaf_a"}, {"label": "leaf_b"}]},
     ]
-    actual = json_list(body, "data", "allScalarSpecimens")
+    actual = json_list(data, "allScalarSpecimens")
     for row in actual:
         row_object = json_object(row)
         row_object["children"] = sorted(
@@ -1200,7 +1193,7 @@ def test_scalars_optimizer_fk_id_elision_for_self_fk_in_http_query() -> None:
     child = _seed_specimen(label="child", parent=root)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allScalarSpecimens {
@@ -1211,10 +1204,7 @@ def test_scalars_optimizer_fk_id_elision_for_self_fk_in_http_query() -> None:
             """,
         )
 
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
-    rows = {json_at(row, "label"): row for row in json_list(body, "data", "allScalarSpecimens")}
+    rows = {json_at(row, "label"): row for row in json_list(data, "allScalarSpecimens")}
     assert json_at(rows, "root", "parent") is None
     # Child's ``parent { id }`` should equal the root row's id without a JOIN.
     # ``id`` resolves to ``Int`` (via ``BigAutoField -> int``), so JSON
@@ -1269,12 +1259,9 @@ def test_scalars_optimizer_fk_id_elision_query_count_is_flat_across_row_counts()
         """
 
     with CaptureQueriesContext(connection) as small_captured:
-        small_response = _post_graphql(document)
+        small_data = _assert_graphql_success(document)
 
-    assert small_response.status_code == 200
-    small_body = response_json(small_response)
-    assert "errors" not in small_body, small_body
-    small_rows = json_list(small_body, "data", "allScalarSpecimens")
+    small_rows = json_list(small_data, "allScalarSpecimens")
     assert len(small_rows) == 3
     assert [json_at(row, "parent") for row in small_rows if json_at(row, "label") != "root"] == [
         {"id": root.pk},
@@ -1286,12 +1273,9 @@ def test_scalars_optimizer_fk_id_elision_query_count_is_flat_across_row_counts()
         _seed_specimen(label=f"large_{index}", parent=root)
 
     with CaptureQueriesContext(connection) as large_captured:
-        large_response = _post_graphql(document)
+        large_data = _assert_graphql_success(document)
 
-    assert large_response.status_code == 200
-    large_body = response_json(large_response)
-    assert "errors" not in large_body, large_body
-    large_rows = json_list(large_body, "data", "allScalarSpecimens")
+    large_rows = json_list(large_data, "allScalarSpecimens")
     assert len(large_rows) == 7
     assert [json_at(row, "parent") for row in large_rows if json_at(row, "label") != "root"] == [
         {"id": root.pk},
@@ -1329,7 +1313,7 @@ def test_scalars_optimizer_no_fk_id_elision_when_extra_scalar_selected_in_http_q
     _seed_specimen(label="child", parent=root)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allScalarSpecimens {
@@ -1340,10 +1324,7 @@ def test_scalars_optimizer_no_fk_id_elision_when_extra_scalar_selected_in_http_q
             """,
         )
 
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
-    rows = {json_at(row, "label"): row for row in json_list(body, "data", "allScalarSpecimens")}
+    rows = {json_at(row, "label"): row for row in json_list(data, "allScalarSpecimens")}
     assert json_at(rows, "root", "parent") is None
     # Both ``id`` AND ``label`` must populate from the JOINed row - proving
     # the optimizer did NOT elide and that the ``parent`` stub is the real
@@ -1369,7 +1350,7 @@ def test_scalars_optimizer_no_fk_id_elision_when_typename_selected_in_http_query
     _seed_specimen(label="child", parent=root)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allScalarSpecimens {
@@ -1380,10 +1361,7 @@ def test_scalars_optimizer_no_fk_id_elision_when_typename_selected_in_http_query
             """,
         )
 
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
-    rows = {json_at(row, "label"): row for row in json_list(body, "data", "allScalarSpecimens")}
+    rows = {json_at(row, "label"): row for row in json_list(data, "allScalarSpecimens")}
     assert json_at(rows, "root", "parent") is None
     assert json_at(rows, "child", "parent") == {"id": root.pk, "__typename": "ScalarSpecimenType"}
     assert len(captured) == 1, [q["sql"] for q in captured]
@@ -1408,7 +1386,7 @@ def test_scalars_optimizer_fk_id_elision_for_each_alias_in_http_query() -> None:
     child = _seed_specimen(label="child", parent=root)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allScalarSpecimens {
@@ -1420,10 +1398,7 @@ def test_scalars_optimizer_fk_id_elision_for_each_alias_in_http_query() -> None:
             """,
         )
 
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
-    rows = {json_at(row, "label"): row for row in json_list(body, "data", "allScalarSpecimens")}
+    rows = {json_at(row, "label"): row for row in json_list(data, "allScalarSpecimens")}
     # Root has no parent; both aliases must collapse to ``None``.
     assert json_at(rows, "root", "first") is None
     assert json_at(rows, "root", "second") is None
@@ -1454,7 +1429,7 @@ def test_scalars_optimizer_fk_id_elision_does_not_leak_to_sibling_root_in_http_q
     _seed_nullable_specimen(label="linked", partner=root)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allScalarSpecimens {
@@ -1469,14 +1444,9 @@ def test_scalars_optimizer_fk_id_elision_does_not_leak_to_sibling_root_in_http_q
             """,
         )
 
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
-    specimens = {
-        json_at(row, "label"): row for row in json_list(body, "data", "allScalarSpecimens")
-    }
+    specimens = {json_at(row, "label"): row for row in json_list(data, "allScalarSpecimens")}
     nullable = {
-        json_at(row, "label"): row for row in json_list(body, "data", "allNullableScalarSpecimens")
+        json_at(row, "label"): row for row in json_list(data, "allNullableScalarSpecimens")
     }
     assert json_at(specimens, "root", "parent") is None
     assert json_at(specimens, "child", "parent") == {"id": root.pk}
@@ -1514,7 +1484,7 @@ def test_scalars_optimizer_fk_id_elision_does_not_leak_to_sibling_nested_branch_
     _seed_specimen(label="leaf", parent=mid)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             """
             query {
               allScalarSpecimens {
@@ -1526,12 +1496,7 @@ def test_scalars_optimizer_fk_id_elision_does_not_leak_to_sibling_nested_branch_
             """,
         )
 
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
-    specimens = {
-        json_at(row, "label"): row for row in json_list(body, "data", "allScalarSpecimens")
-    }
+    specimens = {json_at(row, "label"): row for row in json_list(data, "allScalarSpecimens")}
     assert json_at(specimens, "grand", "children") == [
         {"label": "mid", "parent": {"id": grand.pk}},
     ]
@@ -1572,18 +1537,15 @@ def test_scalars_optimizer_downgrade_to_prefetch_for_custom_get_queryset_in_http
     _seed_specimen(label="hidden-tag", tag=inactive)
     _seed_specimen(label="untagged")
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             (
                 "\n            query {\n              allScalarSpecimens {"
                 "\n                label\n                tag { id }\n              }"
                 "\n            }\n            "
             ),
         )
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
     assert sorted(
-        json_list(body, "data", "allScalarSpecimens"),
+        json_list(data, "allScalarSpecimens"),
         key=lambda row: json_str(row, "label"),
     ) == [
         {"label": "hidden-tag", "tag": None},
@@ -1712,18 +1674,15 @@ def test_scalars_optimizer_coerces_manager_to_queryset_in_http_query() -> None:
     _seed_specimen(label="other_leaf", parent=other)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _assert_graphql_success(
             (
                 "\n            query {\n              allScalarSpecimensViaManager {"
                 "\n                label\n                parent { label }\n              "
                 "}\n            }\n            "
             ),
         )
-    assert response.status_code == 200
-    body = response_json(response)
-    assert "errors" not in body, body
     assert sorted(
-        json_list(body, "data", "allScalarSpecimensViaManager"),
+        json_list(data, "allScalarSpecimensViaManager"),
         key=lambda row: json_str(row, "label"),
     ) == [
         {"label": "child_a", "parent": {"label": "root"}},

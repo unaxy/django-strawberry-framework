@@ -1172,14 +1172,13 @@ def test_create_category_nul_in_text_is_field_error_nothing_written(
     client = _login_with_perm("view_category_1", "add_category")
     before = models.Category.objects.count()
 
-    payload = _graphql_payload(
+    payload = _graphql_data(
         "mutation($d: CategoryInput!) { createCategory(data: $d) { "
         "node { name } errors { field messages codes path } } }",
         client=client,
         variables={"d": data},
     )
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "createCategory") == {
+    assert json_at(payload, "createCategory") == {
         "node": None,
         "errors": [{"field": error_field, **_NUL_ERROR, "path": [error_field]}],
     }
@@ -2307,7 +2306,7 @@ def test_mutation_response_keeps_relation_with_bounded_query_count() -> None:
     client = _login_with_perm("view_item_1", "add_item")
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _graphql_data(
             _CREATE_ITEM,
             client=client,
             variables={
@@ -2317,10 +2316,7 @@ def test_mutation_response_keeps_relation_with_bounded_query_count() -> None:
                 },
             },
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    result = json_at(payload, "data", "createItem")
+    result = json_at(data, "createItem")
     assert json_at(result, "errors") == []
     # The relation renders WITHOUT an error (planned, not a broken / lazy FK).
     assert json_at(result, "node") == {"name": "G2Widget", "category": {"name": category.name}}
@@ -2493,7 +2489,7 @@ def test_products_optimizer_merges_duplicate_root_field_nodes_over_http() -> Non
     )
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _graphql_data(
             """
             query {
               allItems { edges { node { name } } }
@@ -2502,10 +2498,7 @@ def test_products_optimizer_merges_duplicate_root_field_nodes_over_http() -> Non
             """,
         )
 
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data") == {"allItems": {"edges": expected}}
+    assert data == {"allItems": {"edges": expected}}
     # One allItems slice (the merge) + one category Prefetch (the hook downgrade),
     # no COUNT, no inter-products JOIN.
     assert len(captured) == 2, [query["sql"] for query in captured]
@@ -2557,7 +2550,7 @@ def test_products_optimizer_prefetches_nested_reverse_fk_depth_2_over_http() -> 
         }
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _graphql_data(
             """
             query {
               allCategories {
@@ -2574,12 +2567,7 @@ def test_products_optimizer_prefetches_nested_reverse_fk_depth_2_over_http() -> 
             }
             """,
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    categories = [
-        json_object(edge, "node") for edge in json_list(payload, "data", "allCategories", "edges")
-    ]
+    categories = [json_object(edge, "node") for edge in json_list(data, "allCategories", "edges")]
     items = [item for category in categories for item in json_list(category, "items")]
     entries = [entry for item in items for entry in json_list(item, "entries")]
     observed: dict[str, object] = {}
@@ -2680,7 +2668,7 @@ def test_products_optimizer_selects_nested_forward_fk_depth_2_over_http() -> Non
     ]
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _graphql_data(
             """
             query {
               allEntries {
@@ -2700,10 +2688,7 @@ def test_products_optimizer_selects_nested_forward_fk_depth_2_over_http() -> Non
             """,
         )
 
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data") == {"allEntries": {"edges": expected}}
+    assert data == {"allEntries": {"edges": expected}}
     # Prefetch chain: entry slice + item prefetch + category prefetch, no COUNT.
     assert len(captured) == 3, [query["sql"] for query in captured]
     assert "products_entry" in captured[0]["sql"]
@@ -4210,12 +4195,9 @@ def test_cascade_query_count_fixed() -> None:
     seed_cascade_split()
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        _graphql_data(
             "query { allEntries { edges { node { value item { name category { name } } } } } }",
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
 
     # One SELECT per products table: entry slice + item prefetch + category
     # prefetch (forward-FK select_related downgraded to Prefetch by the hooks).
@@ -6253,15 +6235,12 @@ def test_item_save_time_validation_error_returns_the_name_keyed_envelope(mutatio
     client = _login_with_perm("staff_1", row.codename)
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _graphql_data(
             row.query,
             client=client,
             variables=_save_rejected_variables(row.operation, item),
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    result = json_at(payload, "data", mutation)
+    result = json_at(data, mutation)
     assert result == {"node": None, "errors": _SAVE_REJECTED_ERRORS}
     assert len(captured.captured_queries) == row.queries + post_lock_rereads(1), [
         query["sql"] for query in captured.captured_queries
@@ -6951,7 +6930,7 @@ def test_serializer_mutation_response_keeps_relation_with_bounded_query_count() 
     client = _login_with_perm("view_item_1", "add_item")
 
     with CaptureQueriesContext(connection) as captured:
-        response = _post_graphql(
+        data = _graphql_data(
             _CREATE_ITEM_VIA_SERIALIZER,
             client=client,
             variables={
@@ -6961,10 +6940,7 @@ def test_serializer_mutation_response_keeps_relation_with_bounded_query_count() 
                 },
             },
         )
-    assert response.status_code == 200
-    payload = response_json(response)
-    assert "errors" not in payload, payload
-    result = json_at(payload, "data", "createItemViaSerializer")
+    result = json_at(data, "createItemViaSerializer")
     assert json_at(result, "errors") == []
     assert json_at(result, "node") == {"name": "SerG2Widget", "category": {"name": category.name}}
 
