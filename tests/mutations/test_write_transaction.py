@@ -69,11 +69,13 @@ from django_strawberry_framework import (
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
+    FieldError,
     finalize_django_types,
 )
 from django_strawberry_framework import schema as schema_module
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations.permissions import DjangoModelPermission
+from django_strawberry_framework.mutations.resolvers import forced_save_or_field_errors
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import querysets as querysets_module
 from django_strawberry_framework.utils import write_transaction as write_transaction_module
@@ -97,7 +99,6 @@ from django_strawberry_framework.utils.write_transaction import (
     _enforce_read_only_barrier,
     check_instance_write_alias,
     conflict_error,
-    forced_update_conflict_errors,
     is_read_only_sql,
     lookup_id_name,
     managed_write_transaction,
@@ -1095,14 +1096,32 @@ def test_not_updated_exceptions_prefers_the_typed_signal(monkeypatch: pytest.Mon
     assert not_updated_exceptions(product_models.Item) == (DatabaseError,)
 
 
+def _forced_update_signal(model: type[Model], message: str) -> Callable[[], NoReturn]:
+    """A ``save_callable`` raising the zero-row forced-update exception this Django raises."""
+
+    def _raise() -> NoReturn:
+        raise not_updated_exceptions(model)[0](message)
+
+    return _raise
+
+
+def _forced_update(item: Model, message: str) -> list[FieldError] | None:
+    """Run ``forced_save_or_field_errors`` over a save that matched zero rows."""
+    with write_pipeline("default", lock=False):
+        return forced_save_or_field_errors(
+            item,
+            error_key_map=lambda: None,
+            save_callable=_forced_update_signal(type(item), message),
+        )
+
+
 @pytest.mark.django_db
 def test_forced_update_conflict_requires_a_demonstrably_absent_row() -> None:
     """A zero-row signal with the row still present re-raises (not a conflict)."""
     seed_data(1)
     item = _seed_item("StillThere")
-    signal = DatabaseError("Forced update did not affect any rows.")
     with pytest.raises(DatabaseError):
-        forced_update_conflict_errors(item, "default", signal)
+        _forced_update(item, "Forced update did not affect any rows.")
 
 
 @pytest.mark.django_db
@@ -1111,33 +1130,45 @@ def test_forced_update_conflict_maps_absent_row_to_conflict() -> None:
     seed_data(1)
     item = _seed_item("Gone")
     product_models.Item._base_manager.filter(pk=saved_pk(item)).delete()
-    signal = DatabaseError("Forced update did not affect any rows.")
-    errors = forced_update_conflict_errors(item, "default", signal)
+    errors = _forced_update(item, "Forced update did not affect any rows.")
+    assert errors is not None
     assert [error.field for error in errors] == ["id"]
     assert errors[0].codes == ["conflict"]
 
 
 @pytest.mark.django_db
 def test_forced_update_conflict_requires_a_usable_transaction() -> None:
-    """With the connection marked needs-rollback the original error propagates untouched."""
+    """With the connection marked needs-rollback the original error propagates untouched.
+
+    The savepoint around the save failing to roll back marks the transaction
+    needs-rollback, so the absence probe never runs.
+    """
     seed_data(1)
     item = _seed_item("Poisoned")
-    signal = DatabaseError("some backend failure")
     connection = connections["default"]
     with transaction.atomic():
-        connection.needs_rollback = True
         try:
-            with pytest.raises(DatabaseError, match="some backend failure"):
-                forced_update_conflict_errors(item, "default", signal)
+            with (
+                patch.object(
+                    connection,
+                    "savepoint_rollback",
+                    side_effect=DatabaseError("savepoint rollback failure"),
+                ),
+                pytest.raises(DatabaseError, match="some backend failure"),
+            ):
+                _forced_update(item, "some backend failure")
+            assert connection.needs_rollback
         finally:
             connection.needs_rollback = False
 
 
+@pytest.mark.django_db
 def test_forced_update_conflict_probe_failure_reraises_the_original(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The absence probe itself failing re-raises the ORIGINAL error, not the probe's."""
-    signal = DatabaseError("the original failure")
+    seed_data(1)
+    item = _seed_item("Probed")
 
     def _probe_fails(_self: QuerySet[Model]) -> bool:
         raise DatabaseError("probe failure")
@@ -1145,7 +1176,7 @@ def test_forced_update_conflict_probe_failure_reraises_the_original(
     monkeypatch.setattr(QuerySet, "exists", _probe_fails)
 
     with pytest.raises(DatabaseError, match="the original failure"):
-        forced_update_conflict_errors(product_models.Category(pk=1), "default", signal)
+        _forced_update(item, "the original failure")
 
 
 def test_lookup_id_name_is_the_pipelines_published_id_or_id_outside_one() -> None:

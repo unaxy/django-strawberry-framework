@@ -2,9 +2,9 @@
 
 A six-module subpackage in the spirit of ``filters/`` / ``orders/`` (spec-036 Decision 4's
 ``inputs`` / ``sets`` / ``resolvers`` / ``fields`` quartet plus ``permissions.py``
-for Decision 15 write-auth and ``operations.py`` for canonical operation descriptors):
+for Decision 15 write-auth and ``operations.py`` for the canonical operation vocabulary):
 
-- ``operations.py`` - canonical ``MutationOperationDescriptor`` instances and
+- ``operations.py`` - the canonical operation-key mappings and
   operation predicates (``create``, ``update``, ``delete``, ``form``).
 - ``inputs.py`` - generated ``<Model>Input`` / ``<Model>PartialInput`` classes,
   the public ``FieldError`` envelope, and the ``<Name>Payload`` wrapper.

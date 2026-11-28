@@ -186,7 +186,6 @@ from django_strawberry_framework.utils.write_transaction import (
     base_locked_queryset,
     check_instance_write_alias,
     conflict_error,
-    forced_update_conflict_errors,
     located_row_vanished,
     locks_rows,
     lookup_id_name,
@@ -346,13 +345,6 @@ class _WriteTarget(NamedTuple):
     model: type[models.Model]
 
 
-class _Located(NamedTuple):
-    """The row an update / delete located, beside the model it was located for."""
-
-    model: type[models.Model]
-    row: models.Model
-
-
 def run_write_pipeline_sync(
     mutation_cls: WriteMutationClass,
     info: Info[object, object],
@@ -447,14 +439,19 @@ def run_write_pipeline_sync(
     # visibility, re-fetch) and the rollback marking are pinned to this alias via
     # the ``write_pipeline`` context the shared queryset helpers consult.
     with open_write_pipeline(mutation_cls) as using:
-        _error_payload = error_payload_builder(
-            payload_cls,
-            None if target is None else target.slot,
-            using,
-        )
+
+        def _error_payload(errors: list[FieldError]) -> object:
+            # An error envelope never commits: the rollback runs before the payload build
+            # (which runs no query) on every envelope path, so a write step's partial write
+            # (a custom ``serializer.save()`` that inserts, then raises) is discarded.
+            transaction.set_rollback(True, using=using)
+            if target is None:
+                return payload_cls(ok=False, errors=errors)
+            return build_payload(payload_cls, target.slot, None, errors)
+
         pipeline_context = require_write_pipeline()
 
-        located = None
+        instance = None
         if locate_target is not None:
             # Every error about the addressed row keys to the ``id`` name the client sent.
             pipeline_context.id_name = published_argument_wire_name(info, "id", "id")
@@ -468,20 +465,18 @@ def run_write_pipeline_sync(
             # ``Meta.select_for_update`` (default True): a
             # base-manager ``SELECT ... FOR UPDATE`` on the update/delete locate, constrained by the
             # visibility queryset's pk subquery, inside this transaction.
-            row = locate_instance(
+            instance = locate_instance(
                 locate_target.primary_type,
                 node_id,
                 info,
                 alias=using,
                 select_for_update=meta.select_for_update,
             )
-            if row is None:
+            if instance is None:
                 return _error_payload([not_found_error()])
-            located = _Located(locate_target.model, row)
             # An instance-sensitive router answering differently now that the row
             # is known cannot be honored mid-pipeline - fail closed before writing.
-            check_instance_write_alias(located.model, using, located.row)
-        instance = None if located is None else located.row
+            check_instance_write_alias(locate_target.model, using, instance)
 
         # The IMMUTABLE authorization snapshot - captured immediately after the
         # locate, BEFORE the permission hook (the first consumer-controlled code)
@@ -517,14 +512,18 @@ def run_write_pipeline_sync(
                     data,
                     instance=instance,
                 )
-                if located is not None and authorized_pk is not None:
+                if (
+                    locate_target is not None
+                    and instance is not None
+                    and authorized_pk is not None
+                ):
                     reject_substituted_row(
-                        located.model,
-                        pk_of(located.row),
+                        locate_target.model,
+                        pk_of(instance),
                         authorized_pk,
                         message=(
                             f"{mutation_cls.__name__}: the located instance's pk changed from "
-                            f"{authorized_pk!r} to {pk_of(located.row)!r} during "
+                            f"{authorized_pk!r} to {pk_of(instance)!r} during "
                             "authorization; an update must "
                             "write the row that was authorized, never a substituted one."
                         ),
@@ -603,40 +602,6 @@ def run_write_pipeline_sync(
                 # rolls this transaction back (the disappearing-row contract).
                 return _error_payload([conflict_error()])
             return build_payload(payload_cls, target.slot, obj, [])
-
-
-def error_payload_builder(
-    payload_cls: type[_GeneratedPayload],
-    slot: str | None,
-    using: str,
-) -> Callable[[list[FieldError]], object]:
-    """Build the roll-back-then-envelope closure every write error path returns through.
-
-    The single error-envelope constructor (centralized for mutation atomicity):
-    a ``FieldError`` envelope means the mutation did NOT succeed, so nothing it
-    wrote may persist. A flavor ``write_step`` whose write made a partial change
-    and THEN raised a validation error - the custom ``serializer.save()`` that
-    inserts a row then raises ``serializers.ValidationError``, mapped to the
-    envelope inside the pipeline's atomic block - would otherwise COMMIT on the
-    normal return. ``set_rollback(True, using=...)`` runs BEFORE the payload build
-    on EVERY envelope path (create, update, delete, and plain form alike), so the
-    partial write - or a delete's visibility-hook / custom-``delete()`` side
-    effects - is discarded. Payload construction runs no ORM query, so it is safe
-    after ``set_rollback``. Harmless on the read-only locate / decode failure
-    paths (nothing was written), keeping the invariant uniform: an error envelope
-    never commits.
-
-    ``slot`` is the model-backed object-field name (``"node"`` / ``"result"``);
-    ``None`` selects the model-less ``{ ok: false, errors }`` envelope.
-    """
-
-    def _error_payload(errors: list[FieldError]) -> object:
-        transaction.set_rollback(True, using=using)
-        if slot is None:
-            return payload_cls(ok=False, errors=errors)
-        return build_payload(payload_cls, slot, None, errors)
-
-    return _error_payload
 
 
 def _decode_relations(
@@ -1001,14 +966,6 @@ def _provided_attr_names(
     return names
 
 
-def _clean_excludes(model: type[models.Model], provided_attrs: set[str]) -> CleanExcludes:
-    """Return the ``clean_fields`` and the uniqueness / constraint excludes for ``provided_attrs``."""
-    return CleanExcludes(
-        fields=sorted(_column_field_names(model) - provided_attrs),
-        checks=_unprovided_exclude(model, provided_attrs),
-    )
-
-
 def _column_field_names(model: type[models.Model]) -> set[str]:
     """Return the name of every field of ``model`` that carries a column."""
     return {field.name for field in model._meta.get_fields() if hasattr(field, "column")}
@@ -1338,7 +1295,10 @@ def _model_decode_step(
     # The exclusion seam preserves the provided-marker: an excluded
     # input WAS provided, so it still counts for the exclude calculation.
     provided |= {model_fields[attr].name for attr in excluded_values}
-    exclude = _clean_excludes(model, provided)
+    exclude = CleanExcludes(
+        fields=sorted(_column_field_names(model) - provided),
+        checks=_unprovided_exclude(model, provided),
+    )
     if any(spec.kind == EXCLUDED for spec in specs):
         return target, m2m_assignments, exclude, excluded_values
     return target, m2m_assignments, exclude
@@ -1380,9 +1340,16 @@ def _model_write_step(
     target, m2m_assignments, exclude, *_ = decoded
 
     # ``full_clean`` and a save-time ``ValidationError`` key through one map, built
-    # only on a failure path.
+    # only on a failure path. Django keys an error by model field name (or, for a
+    # constraint, a forward relation's ``attname``), so each published input name is
+    # keyed by ``model_field_error_names`` of its bind-time column: ``categoryId`` by
+    # both ``category`` and ``category_id``.
     def error_key_map() -> ErrorKeyMap:
-        return _model_error_key_map(mutation_cls, specs)
+        model_fields = _bound_model_fields(mutation_cls)
+        return build_error_key_map(
+            specs,
+            keys_of=lambda spec: model_field_error_names(model_fields[spec.input_attr]),
+        )
 
     clean_errors = _full_clean_or_field_errors(
         target,
@@ -1438,7 +1405,7 @@ def _created_row_integrity_errors(
     database's ``NOT NULL`` ``IntegrityError`` is the first refusal. Each such column
     answers the field-keyed ``null`` error the same column's explicit ``null`` gets at
     decode (``utils/write_values.py::refused_null_errors``), named through the step's
-    error key map (``_model_error_key_map``). ``refused`` is the recorded save the
+    error key map (``_model_write_step``). ``refused`` is the recorded save the
     ``IntegrityError`` came out of (``utils/write_values.py::refused_save``): only a
     refusal of ``target``'s own save is read, so a failure a consumer ``save()`` raises
     from another write (another row, an M2M row, raw SQL), or after swallowing a refused
@@ -1594,9 +1561,9 @@ def forced_save_or_field_errors(
     ``error_key_map``), with the disappearing-row contract on top: a zero-row forced
     update, on any table of a multi-table row (a table contributing no column is
     checked for existence before the save, ``save_located_row``), runs through the
-    version-compat conflict disambiguation (``forced_update_conflict_errors``: usable transaction +
-    demonstrably absent row -> ``conflict`` envelope, any other database error
-    propagates and rolls back). Django 6.0 raises the typed ``Model.NotUpdated``;
+    version-compat conflict disambiguation (``located_row_vanished``: usable transaction +
+    demonstrably absent row -> ``conflict`` envelope, any other database error, a failed
+    probe included, propagates and rolls back). Django 6.0 raises the typed ``Model.NotUpdated``;
     5.2 a bare ``DatabaseError`` (``not_updated_exceptions``).
     """
     alias = require_write_pipeline().alias
@@ -1616,8 +1583,10 @@ def forced_save_or_field_errors(
 
     try:
         return save_or_field_errors(save, error_key_map=error_key_map)
-    except not_updated_exceptions(type(target)) as exc:
-        return forced_update_conflict_errors(target, alias, exc)
+    except not_updated_exceptions(type(target)):
+        if located_row_vanished(type(target), pk_of(target), alias):
+            return [conflict_error()]
+        raise
 
 
 def _run_delete(
@@ -1831,7 +1800,7 @@ def _full_clean_or_field_errors(
     here as a ``ValidationError`` BEFORE ``save()``; its field-keyed messages populate
     the envelope (multi-field constraint -> ``"__all__"`` sentinel), each model field
     name re-keyed to the GraphQL input field the client sent through
-    ``error_key_map()`` (``_model_error_key_map``: ``category`` or ``category_id`` ->
+    ``error_key_map()`` (``_model_write_step``'s: ``category`` or ``category_id`` ->
     ``categoryId``; a field the input does not expose keeps its model field name). The
     key map is built only on this failure path. Returns the ``list[FieldError]`` (the
     model ``write_step`` short-circuits to a null-object payload through the shared
@@ -1912,29 +1881,6 @@ def _bound_model_fields(mutation_cls: type[DjangoMutation]) -> ModelFieldIndex:
     return model_fields
 
 
-def _model_error_key_map(
-    mutation_cls: type[DjangoMutation],
-    specs: Sequence[InputFieldSpec],
-) -> ErrorKeyMap:
-    """Build the model flavor's error key map: model field names -> GraphQL input name.
-
-    ``full_clean()`` keys its ``error_dict`` by model FIELD name (or, for a
-    constraint listing it, a forward relation's ``attname``), while a model
-    spec's ``target_name`` is the input attr, so the keys are
-    ``model_field_error_names`` of the bind-time column of ``spec.input_attr``
-    (``_model_fields_by_attr``) - the same index the decode and the exclude
-    calculation read, never a live ``get_field``. Input ``categoryId`` is keyed
-    by both ``category`` and ``category_id``. ``specs`` are the request's
-    published specs (``utils/inputs.py::published_input_specs``), so each key is a name the
-    executing schema published.
-    """
-    model_fields = _bound_model_fields(mutation_cls)
-    return build_error_key_map(
-        specs,
-        keys_of=lambda spec: model_field_error_names(model_fields[spec.input_attr]),
-    )
-
-
 def save_or_field_errors(
     save_callable: Callable[[], object],
     *,
@@ -1967,7 +1913,7 @@ def save_or_field_errors(
       verbatim). The mapper never raises on a key the map lacks: it keeps the
       validator-side name. A Django error names no model or nested item, so
       each map reads every name one level, against one field set: the backing
-      model's on a model-backed flavor (``_model_error_key_map``,
+      model's on a model-backed flavor (``_model_write_step``,
       ``utils/errors.py::save_time_error_key_map``), the form's on the
       model-less plain form (``build_error_key_map`` over its specs).
 
@@ -2063,7 +2009,7 @@ def coerce_lookup_id(
         return pk, None
     result = decode_model_global_id(id_, target_model, schema=schema)
     if result.status in (GlobalIDDecode.DECODE_FAILED, GlobalIDDecode.WRONG_MODEL):
-        return None, _invalid_lookup_id_error()
+        return None, field_error(lookup_id_name(), "Invalid id.", codes=FIELD_ERROR_CODE_INVALID)
     if result.status is GlobalIDDecode.UNCOERCIBLE_PK:
         return None, not_found_error()
     return result.pk, None
@@ -2079,18 +2025,6 @@ def not_found_error() -> FieldError:
         "No matching row found.",
         codes=FIELD_ERROR_CODE_NOT_FOUND,
     )
-
-
-def _invalid_lookup_id_error() -> FieldError:
-    """Build the wrong-type / unresolvable ``id`` ``FieldError`` (decided pre-lookup - no existence leak).
-
-    A ``GlobalID`` whose decoded type is not the mutation's target model (or whose
-    type cannot be resolved) is rejected here rather than coerced to a bare pk; the
-    failure is determined from the id's type slot alone, without a DB read, so it
-    reveals nothing about row existence (spec-036 Decision 10). Keyed to the ``id``
-    argument's published name (``utils/write_transaction.py::lookup_id_name``).
-    """
-    return field_error(lookup_id_name(), "Invalid id.", codes=FIELD_ERROR_CODE_INVALID)
 
 
 def payload_cls_for(mutation_cls: _AuthorizedClass) -> type[_GeneratedPayload]:

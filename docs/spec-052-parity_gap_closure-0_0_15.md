@@ -572,7 +572,7 @@ on card `TODO-ALPHA-059-0.1.0` (the beta cut) true rather than asserted.
   `django_strawberry_framework/utils/errors.py::relation_field_error` keys
   decode errors; `django_strawberry_framework/rest_framework/resolvers.py::serializer_errors_to_field_errors`
   re-keys recursively through the same map; the model flavor's map comes
-  from `django_strawberry_framework/mutations/resolvers.py::_model_error_key_map`.
+  from `django_strawberry_framework/mutations/resolvers.py::_model_write_step`.
   `examples/fakeshop/test_query/test_mutation_error_keys_api.py` is the flavor × key-shape matrix, with
   `register` and `ModelForm` through native holder HTTP mounts,
   and the three live rows the DoD names exist in

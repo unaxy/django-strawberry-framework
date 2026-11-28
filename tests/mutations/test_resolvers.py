@@ -1580,10 +1580,8 @@ def test_clean_excludes_field_validates_only_provided_columns() -> None:
     ``n`` joins the ``CheckConstraint`` over ``n`` and ``status``, so ``status`` leaves
     the uniqueness / constraint exclude while staying in the ``clean_fields`` one.
     """
-    assert resolvers._clean_excludes(UqStatus, {"n"}) == resolvers.CleanExcludes(
-        fields=["a", "id", "status"],
-        checks=["a", "id"],
-    )
+    assert sorted(resolvers._column_field_names(UqStatus) - {"n"}) == ["a", "id", "status"]
+    assert resolvers._unprovided_exclude(UqStatus, {"n"}) == ["a", "id"]
 
 
 @pytest.mark.django_db(transaction=True)

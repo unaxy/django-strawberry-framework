@@ -249,7 +249,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── mutations/    # Mutations subsystem - the write side.
 │   ├── fields.py                 # ``DjangoMutationField`` - the write-side field factory.
 │   ├── inputs.py                 # Generated mutation-input namespace, the public ``FieldError`` envelope, and the payload wrapper.
-│   ├── operations.py             # Canonical mutation operation descriptors: ``create``, ``update``, ``delete``, and ``form``.
+│   ├── operations.py             # Canonical mutation operation vocabulary: ``create``, ``update``, ``delete``, and ``form``.
 │   ├── permissions.py            # Shared mutation authorization: permission execution, model permissions, and model-less deny-by-default.
 │   ├── resolvers.py              # The sync + async create / update / delete write pipeline + the skeleton every flavor rides.
 │   └── sets.py                   # ``DjangoMutation`` base + metaclass + ``Meta`` validation + phase-2.5 bind.
@@ -391,7 +391,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── mutations/    # Mutations subsystem - the write side.
 │   ├── fields.py                 # ``DjangoMutationField`` - the write-side field factory.
 │   ├── inputs.py                 # Generated mutation-input namespace, the public ``FieldError`` envelope, and the payload wrapper.
-│   ├── operations.py             # Canonical mutation operation descriptors: ``create``, ``update``, ``delete``, and ``form``.
+│   ├── operations.py             # Canonical mutation operation vocabulary: ``create``, ``update``, ``delete``, and ``form``.
 │   ├── permissions.py            # Shared mutation authorization: permission execution, model permissions, and model-less deny-by-default.
 │   ├── resolvers.py              # The sync + async create / update / delete write pipeline + the skeleton every flavor rides.
 │   └── sets.py                   # ``DjangoMutation`` base + metaclass + ``Meta`` validation + phase-2.5 bind.
@@ -612,7 +612,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── mutations/    # Package tests for the mutations subsystem (DjangoMutation + generated inputs).
 │   ├── test_fields.py            # ``DjangoMutationField`` factory tests.
 │   ├── test_inputs.py            # Mutation input tests for generated Input/PartialInput, FieldError, and the payload wrapper.
-│   ├── test_operations.py        # Tests for canonical mutation operation descriptors (operations.py).
+│   ├── test_operations.py        # Tests for the canonical mutation operation vocabulary (operations.py).
 │   ├── test_permissions.py       # Mutation permission construction, hidden exception state, and direct helper contracts.
 │   ├── test_resolvers.py         # Write-pipeline resolver tests.
 │   ├── test_sets.py              # ``DjangoMutation`` base, ``Meta`` validation, registration, and the phase-2.5 bind.
@@ -1015,7 +1015,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── mutations/    # Package tests for the mutations subsystem (DjangoMutation + generated inputs).
 │   ├── test_fields.py            # ``DjangoMutationField`` factory tests.
 │   ├── test_inputs.py            # Mutation input tests for generated Input/PartialInput, FieldError, and the payload wrapper.
-│   ├── test_operations.py        # Tests for canonical mutation operation descriptors (operations.py).
+│   ├── test_operations.py        # Tests for the canonical mutation operation vocabulary (operations.py).
 │   ├── test_permissions.py       # Mutation permission construction, hidden exception state, and direct helper contracts.
 │   ├── test_resolvers.py         # Write-pipeline resolver tests.
 │   ├── test_sets.py              # ``DjangoMutation`` base, ``Meta`` validation, registration, and the phase-2.5 bind.

@@ -258,7 +258,6 @@
 "tests/mutations/test_fields.py::test_non_iterable_directives_raise_configuration_error" = { reportArgumentType = 1 }
 "tests/mutations/test_fields.py::test_non_mutation_target_raises_at_construction" = { reportArgumentType = 1 }
 "tests/mutations/test_inputs.py::test_editable_fields_never_carry_a_consumer_auto_field_key.ConsumerAutoField" = { reportIncompatibleMethodOverride = 1, reportIncompatibleVariableOverride = 1, reportUnsafeMultipleInheritance = 1 }
-"tests/mutations/test_operations.py::test_mutation_operation_descriptor_immutability" = { reportAttributeAccessIssue = 1 }
 "tests/mutations/test_resolvers.py::KeyedDesk.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/mutations/test_resolvers.py::test_async_mutation_does_not_leak_into_later_read_optimizer_execution.Query" = { reportGeneralTypeIssues = 1 }
 "tests/mutations/test_write_transaction.py::_HygieneWebsocketCommunicator.receive_output" = { reportArgumentType = 1, reportUnknownVariableType = 1 }

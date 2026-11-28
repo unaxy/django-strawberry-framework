@@ -29,8 +29,8 @@ discipline instead of three drifting copies:
 - **Disappearing-row conflicts.** ``located_row_vanished`` is the one probe every
   ``conflict`` answer rests on: a base-manager existence check that answers "gone"
   only when it ran on a usable transaction and found no row.
-  ``forced_update_conflict_errors`` maps a zero-row forced update to the in-band
-  ``conflict`` ``FieldError`` - but ONLY when that probe finds the row gone; any
+  ``mutations/resolvers.py::forced_save_or_field_errors`` maps a zero-row forced
+  update to the in-band ``conflict`` ``FieldError`` - but ONLY when that probe finds the row gone; any
   other database error propagates and rolls back. The write pipeline runs the same
   probe on an update / delete step that failed (field errors, or an escaping
   ``DoesNotExist``), so a located row a concurrent transaction removed before its
@@ -96,7 +96,6 @@ from ._narrowing import (
     call_method,
     is_str,
     list_of,
-    pk_of,
 )
 from ._queryset_private import queryset_db, queryset_fetch_mode
 from .typing import object_result
@@ -1006,36 +1005,10 @@ def not_updated_exceptions(model: type[models.Model]) -> tuple[type[BaseExceptio
     ``ObjectNotUpdated`` + ``DatabaseError`` subclass); Django 5.2 has no typed
     exception and raises a bare ``DatabaseError`` ("Forced update did not affect
     any rows."). On the 5.2 fallback the broad catch is disambiguated by
-    ``forced_update_conflict_errors``'s usable-transaction + row-absent probe,
+    ``located_row_vanished``'s usable-transaction + row-absent probe,
     so a genuine backend error still propagates.
     """
     not_updated = getattr(model, "NotUpdated", None)
     if not_updated is not None:
         return (not_updated,)
     return (DatabaseError,)
-
-
-def forced_update_conflict_errors(
-    instance: models.Model,
-    alias: str,
-    exc: BaseException,
-) -> list[FieldError]:
-    """Map a zero-row forced update to the ``conflict`` envelope, or re-raise ``exc``.
-
-    The compat disambiguation (Django 5.2's zero-row signal is an untyped
-    ``DatabaseError``): the exception is a concurrent-delete conflict ONLY when
-
-    1. the transaction on ``alias`` is still usable (Django raised the zero-row
-       signal in Python; a real backend error would have poisoned the
-       connection / marked it ``needs_rollback``), and
-    2. the row is demonstrably absent (``located_row_vanished`` - the forced
-       update matched zero rows because the row is gone, not because of some
-       other update anomaly).
-
-    Anything else re-raises ``exc``, a probe that itself failed included: a
-    genuine database error must propagate and roll the transaction back, never be
-    swallowed into a retryable envelope.
-    """
-    if located_row_vanished(type(instance), pk_of(instance), alias):
-        return [conflict_error()]
-    raise exc
