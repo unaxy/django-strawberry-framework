@@ -2961,7 +2961,8 @@ def _conjoined_reading(
     ``MultipleChoiceFilter.filter``, and ``GlobalIDMultipleChoiceFilter.filter`` off its
     ``in`` lookup, which applies the whole list in one predicate) reads its values one at a
     time, and never one the filter holds of its own (``_own_filter``). A value the loop
-    cannot iterate (``None``, which the call with every value skips) reads none. Asked
+    cannot iterate (``None``, which the call with every value skips), or an explicit empty
+    list or tuple, reads none. The call with every value owns its empty-set semantics. Asked
     before that call, which receives the cleaned value.
     """
     if not (isinstance(filter_instance, MultipleChoiceFilter) and filter_instance.conjoined):
@@ -2970,6 +2971,7 @@ def _conjoined_reading(
         _own_filter(filter_instance) is not None
         or not _through_filter_predicate(filter_instance, method)
         or not isinstance(value, Iterable)
+        or (is_list_or_tuple(value) and not value)
     ):
         return None
     reader = copy.copy(filter_instance)

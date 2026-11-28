@@ -740,6 +740,52 @@ def require_definition(schema: DjangoSchema, name: str) -> StrawberryObjectDefin
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("walk", ["unwalked", "related-filter"])
+@pytest.mark.parametrize("exclude", [False, True])
+def test_a_conjoined_global_id_leaf_keeps_explicit_empty_distinct_from_omission(
+    walk: str,
+    *,
+    exclude: bool,
+) -> None:
+    """An empty membership matches no branch. Exclusion and omission keep every branch."""
+    _world()
+    shape = _SHAPES["reverse-key"]
+    schema, types = _schema(
+        shape.parent,
+        {
+            "probe": GlobalIDMultipleChoiceFilter(
+                field_name="shelves",
+                conjoined=True,
+                exclude=exclude,
+            ),
+            **_walk_filters(shape, walk),
+        },
+        _walk_nodes(shape, walk),
+    )
+    every = [
+        "alpha",
+        "beta",
+        "delta",
+        "gamma",
+    ]
+    selected = [global_id_for(types[models.Shelf], key) for key in shape.value(("a1", "a2"))]
+    assert {
+        case: _post(schema, shape.parent, where)[0]
+        for case, where in (
+            ("omitted", {}),
+            ("null", _where(schema, ("probe", "exact"), None)),
+            ("empty", _where(schema, ("probe", "exact"), [])),
+            ("selected", _where(schema, ("probe", "exact"), selected)),
+        )
+    } == {
+        "omitted": every,
+        "null": every,
+        "empty": every if exclude else [],
+        "selected": ["beta", "delta", "gamma"] if exclude else ["alpha"],
+    }
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("walk", ["unwalked", "related-filter", "hiding"])
 def test_a_walked_conjoined_global_id_in_leaf_applies_its_list_in_one_predicate(walk: str) -> None:
     """The GlobalID filter applies an ``in`` list itself, one predicate: any value matches."""
