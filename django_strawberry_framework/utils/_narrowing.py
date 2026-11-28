@@ -18,7 +18,7 @@ Two families of container check, kept apart because they answer different questi
 * ``is_exact_*`` are ``type(value) is C`` checks (subclasses fail) and
   ``TypeGuard`` predicates, since a negative answer says nothing about a subclass.
 
-``is_str``, ``is_char_wise`` and ``is_text_atom`` stand apart from both:
+``is_str`` and ``is_text_atom`` stand apart from both:
 ``issubclass(type(value), C)`` checks (subclasses pass) that ask the value's real
 type. ``isinstance`` falls back to a ``__class__`` read when the real type does not
 match, and a ``__class__`` property can raise or claim a class the value is not;
@@ -55,8 +55,8 @@ whose claim is only what the check proves: a model ``Field`` (never a reverse
 ``ForeignObjectRel``), a ``QuerySet`` whose rows are ``object`` (a ``.values()`` queryset
 passes the same check, so no model-row claim is made), a Django ``Lookup`` whose output
 is ``object``.
-``is_real_mapping`` / ``is_real_collection`` stand with ``is_str``: the
-``issubclass(type(value), ABC)`` check asked of the real type.
+``is_real_mapping`` stands with ``is_str``: the ``issubclass(type(value), Mapping)``
+check asked of the real type.
 
 ``optional_annotation``, ``get_item`` / ``set_item`` / ``del_item`` and ``iter_of`` are typed
 slots over ``annotation | None``, ``operator.getitem`` / ``setitem`` / ``delitem`` and
@@ -72,8 +72,7 @@ stops holding. ``optional_instance`` is ``require_instance`` for a slot that may
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
-from collections.abc import Set as AbstractSet
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, TypeGuard, TypeVar, overload
 
 from django.utils.functional import Promise
@@ -103,10 +102,6 @@ if TYPE_CHECKING:
 
     def is_tuple(_value: object, /) -> TypeIs[tuple[object, ...]]:
         """Return whether the value is a ``tuple`` (subclasses included)."""
-        ...
-
-    def is_abstract_set(_value: object, /) -> TypeIs[AbstractSet[object]]:
-        """Return whether the value is a ``collections.abc.Set`` (registered virtual subclasses included)."""
         ...
 
     def is_iterable(_value: object, /) -> TypeIs[Iterable[object]]:
@@ -259,7 +254,6 @@ else:
     is_tuple = tuple.__instancecheck__
     is_mapping = Mapping.__instancecheck__
     is_iterable = Iterable.__instancecheck__
-    is_abstract_set = AbstractSet.__instancecheck__
     is_concrete_field = models.Field.__instancecheck__
     is_queryset = models.QuerySet.__instancecheck__
     is_lookup = Lookup.__instancecheck__
@@ -302,14 +296,11 @@ __all__ = (
     "frozenset_iter",
     "get_item",
     "instance_state",
-    "is_abstract_set",
     "is_awaitable",
-    "is_char_wise",
     "is_class",
     "is_concrete_field",
     "is_dict",
     "is_exact_dict",
-    "is_exact_list",
     "is_exact_pair",
     "is_exact_tuple",
     "is_instance",
@@ -319,7 +310,6 @@ __all__ = (
     "is_lookup",
     "is_mapping",
     "is_queryset",
-    "is_real_collection",
     "is_real_instance",
     "is_real_mapping",
     "is_set_or_frozenset",
@@ -359,16 +349,6 @@ def is_real_mapping(value: object) -> TypeIs[Mapping[object, object]]:
     property on the value can neither claim ``Mapping`` nor raise.
     """
     return issubclass(type(value), Mapping)
-
-
-def is_real_collection(value: object) -> TypeIs[Collection[object]]:
-    """Return whether ``value`` IS a ``Collection`` (virtual subclasses included), asked of its real type.
-
-    ``issubclass(type(value), Collection)`` rather than ``isinstance``, as in
-    ``is_real_mapping``. A ``str`` is a ``Collection``; a caller that refuses text
-    asks ``is_char_wise`` first.
-    """
-    return issubclass(type(value), Collection)
 
 
 _InstanceT = TypeVar("_InstanceT")
@@ -466,14 +446,22 @@ def is_real_instance(value: object, cls: type[object], /) -> bool:
     return issubclass(type(value), cls)
 
 
-def is_char_wise(value: object) -> TypeIs[str | bytes | bytearray | memoryview]:
-    """Return whether ``value`` is text or bytes-like (subclasses included), asked of its real type.
+def is_text_atom(value: object) -> TypeIs[str | bytes | bytearray | memoryview | Promise]:
+    """Return whether ``value`` is one piece of text, asked of its real type.
 
-    The values that iterate character by character (or byte by byte into ``int``),
-    so a caller expecting a container of items refuses them before iterating. A
-    ``__class__`` property on the value can neither claim one of these types nor
-    raise; a Django lazy proxy is judged as itself, so a caller that means the
-    wrapped object unwraps it first (``utils/lazy.py::unwrap_lazy_object``).
+    Text and bytes-like values (subclasses included), which iterate character by
+    character or byte by byte into ``int``, plus a Django lazy ``Promise`` (a
+    ``gettext_lazy(...)`` string). A ``__class__`` property on the value can neither
+    claim one of these types nor raise. The ``Promise`` proxy is no ``str``, yet it
+    stands for one and forwards ``__iter__`` / ``__len__`` / ``__contains__`` to it, so
+    it walks and answers membership character by character exactly as the text does.
+    Django reads a ``Promise`` as text it has not evaluated yet
+    (``django.utils.encoding.smart_str`` returns it unchanged), and so does this
+    predicate: the proxy is recognised by its real class and never evaluated. Every
+    ``Promise`` counts, whatever result class it wraps, since the proxy does not say
+    which without evaluating it (a ``lazy(..., list)`` value is text here too). Any
+    other lazy proxy is judged as itself, so a caller that means the wrapped object
+    unwraps it first (``utils/lazy.py::unwrap_lazy_object``).
     """
     return issubclass(
         type(value),
@@ -482,36 +470,14 @@ def is_char_wise(value: object) -> TypeIs[str | bytes | bytearray | memoryview]:
             bytes,
             bytearray,
             memoryview,
+            Promise,
         ),
     )
-
-
-def is_text_atom(value: object) -> TypeIs[str | bytes | bytearray | memoryview | Promise]:
-    """Return whether ``value`` is one piece of text, asked of its real type.
-
-    ``is_char_wise`` plus a Django lazy ``Promise`` (a ``gettext_lazy(...)``
-    string): the proxy is no ``str``, yet it stands for one and forwards
-    ``__iter__`` / ``__len__`` / ``__contains__`` to it, so it walks and answers
-    membership character by character exactly as the text does. Django reads a
-    ``Promise`` as text it has not evaluated yet (``django.utils.encoding.smart_str``
-    returns it unchanged), and so does this predicate: the proxy is recognised by
-    its real class and never evaluated. Every ``Promise`` counts, whatever result
-    class it wraps, since the proxy does not say which without evaluating it (a
-    ``lazy(..., list)`` value is text here too). A caller that refuses text where
-    it expects a container of items, or keeps text whole where it would iterate
-    anything else, asks this rather than ``is_char_wise``.
-    """
-    return is_char_wise(value) or issubclass(type(value), Promise)
 
 
 def is_exact_dict(value: object) -> TypeGuard[dict[object, object]]:
     """Return whether ``value`` is EXACTLY a builtin ``dict`` (never a subclass)."""
     return type(value) is dict
-
-
-def is_exact_list(value: object) -> TypeGuard[list[object]]:
-    """Return whether ``value`` is EXACTLY a builtin ``list`` (never a subclass)."""
-    return type(value) is list
 
 
 def is_exact_tuple(value: object) -> TypeGuard[tuple[object, ...]]:

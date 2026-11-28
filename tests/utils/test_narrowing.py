@@ -7,7 +7,7 @@ value, not a GraphQL request, so there is no live sibling in
 """
 
 from collections import UserDict
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 
 import pytest
 from django.db import models
@@ -19,12 +19,10 @@ from django.utils.translation import gettext_lazy
 from django_strawberry_framework.utils._narrowing import (
     del_item,
     get_item,
-    is_char_wise,
     is_concrete_field,
     is_instance,
     is_lookup,
     is_queryset,
-    is_real_collection,
     is_real_instance,
     is_real_mapping,
     is_str,
@@ -109,9 +107,9 @@ class _ClaimsPromise(ClaimsClassBase):
         "class_claims_str",
     ],
 )
-def test_is_char_wise_asks_the_real_class(*, value: object, expected: bool) -> None:
+def test_is_text_atom_asks_the_real_class(*, value: object, expected: bool) -> None:
     """Text and bytes-like values pass, subclasses included; a ``__class__`` claim does not."""
-    assert is_char_wise(value) is expected
+    assert is_text_atom(value) is expected
 
 
 @pytest.mark.parametrize(
@@ -202,13 +200,6 @@ class _ClaimsMapping(ClaimsClassBase):
     claimed: type = Mapping
 
 
-class _ClaimsCollection(ClaimsClassBase):
-    """A value whose ``__class__`` claims ``Collection``; its real class is not one."""
-
-    __slots__ = ()
-    claimed: type = Collection
-
-
 def test_is_real_mapping_asks_the_real_class() -> None:
     """A ``Mapping`` (a virtual subclass included) passes; a ``__class__`` claim does not."""
     assert is_real_mapping({"a": 1}) is True
@@ -216,15 +207,6 @@ def test_is_real_mapping_asks_the_real_class() -> None:
     assert is_real_mapping(mapping) is True
     assert is_real_mapping([("a", 1)]) is False
     assert is_real_mapping(_ClaimsMapping()) is False
-
-
-def test_is_real_collection_asks_the_real_class() -> None:
-    """A ``Collection`` passes; an iterator, a plain object and a ``__class__`` claim do not."""
-    assert is_real_collection([1]) is True
-    assert is_real_collection({1}) is True
-    assert is_real_collection(iter([1])) is False
-    assert is_real_collection(1) is False
-    assert is_real_collection(_ClaimsCollection()) is False
 
 
 def test_is_real_instance_asks_the_real_class_and_never_evaluates_a_lazy_proxy() -> None:

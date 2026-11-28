@@ -51,9 +51,7 @@ def test_typing_exports_all() -> None:
     """``django_strawberry_framework.utils.typing`` exports expected public symbols."""
     assert typing_module.__all__ == (
         "MAX_TYPE_WRAPPER_DEPTH",
-        "MISSING_ATTRIBUTE",
         "call_forwarded",
-        "field_return_type",
         "graphql_fields",
         "graphql_input_fields",
         "graphql_type_of",

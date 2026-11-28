@@ -13,16 +13,18 @@ router-specific hint wording and channels-absence behavior live in
 import importlib
 import sys
 import types
+from collections import OrderedDict
 
 import pytest
 
 from django_strawberry_framework.utils.imports import (
-    import_attr,
     import_attr_if_importable,
+    import_class_if_importable,
     loaded_attr,
     require_optional_module,
 )
 from tests._idioms import stub_module
+from tests._soft_dependency import blocked_modules
 
 _HINT = "TestFeature requires somepackage. Install it with `pip install somepackage`."
 
@@ -119,18 +121,22 @@ def test_loaded_attr_raises_attribute_error_when_loaded_module_lacks_attr() -> N
         loaded_attr("sys", "definitely_not_a_sys_attribute_12345")
 
 
-def test_import_attr_returns_attribute_on_success() -> None:
-    assert import_attr("sys", "version") == sys.version
+def test_import_class_if_importable_returns_a_subclass_of_base() -> None:
+    assert import_class_if_importable("collections", "OrderedDict", dict) is OrderedDict
 
 
-def test_import_attr_raises_import_error_on_unreachable_module() -> None:
-    with pytest.raises(ImportError):
-        import_attr("definitely_not_an_installed_module_dsf", "Anything")
+def test_import_class_if_importable_refuses_a_non_subclass_or_a_non_class() -> None:
+    assert import_class_if_importable("collections", "OrderedDict", list) is None
+    assert import_class_if_importable("sys", "version", object) is None
 
 
-def test_import_attr_raises_attribute_error_on_missing_attribute() -> None:
-    with pytest.raises(AttributeError):
-        import_attr("sys", "definitely_not_a_sys_attribute_12345")
+def test_import_class_if_importable_returns_none_on_absent_module() -> None:
+    """An unimportable ``django.contrib.postgres.forms`` leaves its array form fields off."""
+    with blocked_modules("django.contrib.postgres.forms"):
+        assert (
+            import_class_if_importable("django.contrib.postgres.forms", "SplitArrayWidget", object)
+            is None
+        )
 
 
 def test_import_attr_if_importable_returns_none_on_absent_module() -> None:

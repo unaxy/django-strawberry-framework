@@ -48,7 +48,7 @@ from django_strawberry_framework.utils.connections import (
     relation_connection_to_attr,
     window_range_plan,
 )
-from django_strawberry_framework.utils.imports import import_attr_if_importable
+from django_strawberry_framework.utils.imports import import_class_if_importable
 from django_strawberry_framework.utils.querysets import expand_relation_order
 from django_strawberry_framework.utils.relations import instance_accessor, is_model_class
 
@@ -90,7 +90,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
     from typing import TypeAlias
 
-    from django.contrib.postgres.indexes import BTreeIndex
     from django.db.models import QuerySet
     from graphql.type.definition import GraphQLResolveInfo
 
@@ -132,11 +131,11 @@ _M = TypeVar("_M", bound=models.Model)
 # ``types/converters.py``'s postgres field classes): ``None`` when
 # ``django.contrib.postgres`` is unimportable; loud ``AttributeError`` if the
 # module loads but the class is missing. Absence leaves plain ``models.Index``
-# as the sole B-tree-backed type (the safe default). The cast names the class the
-# by-name lookup returns.
-_PostgresBTreeIndex: type[models.Index] | None = cast(
-    "type[BTreeIndex] | None",
-    import_attr_if_importable("django.contrib.postgres.indexes", "BTreeIndex"),
+# as the sole B-tree-backed type (the safe default).
+_PostgresBTreeIndex = import_class_if_importable(
+    "django.contrib.postgres.indexes",
+    "BTreeIndex",
+    models.Index,
 )
 
 _BTREE_INDEX_TYPES: tuple[type[object], ...] = (

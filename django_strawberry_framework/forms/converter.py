@@ -57,7 +57,6 @@ from django import forms
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils._narrowing import is_class
 from django_strawberry_framework.utils.converters import (
     MRO_CONTINUE,
     MroContinue,
@@ -65,7 +64,7 @@ from django_strawberry_framework.utils.converters import (
     finish_field_conversion,
     make_kind_converter,
 )
-from django_strawberry_framework.utils.imports import import_attr_if_importable
+from django_strawberry_framework.utils.imports import import_class_if_importable
 
 # The four decode kinds the reverse-map record carries are single-sourced in
 # ``utils/inputs.py`` (one conceptual enum, not a per-flavor copy).
@@ -340,27 +339,18 @@ def convert_form_field(field: forms.Field) -> FormFieldConversion:
     return finish_field_conversion(result, field)
 
 
-def _postgres_form_field_class(name: str) -> type[forms.Field] | None:
-    """Return the ``django.contrib.postgres.forms`` field class ``name``, or ``None``.
-
-    Soft-imported through the shared optional-import owner
-    (``utils/imports.py::import_attr_if_importable``): the module imports a PostgreSQL
-    driver, so it is unavailable (``None``) on an environment without one, where no
-    consumer form can declare the class either.
-    """
-    cls = import_attr_if_importable("django.contrib.postgres.forms", name)
-    return cls if is_class(cls) and issubclass(cls, forms.Field) else None
-
-
 # The form field classes that read a list (``form_field_reads_list``), each matched with its
-# subclasses; a PostgreSQL array form field is listed only where its module imports.
+# subclasses; a PostgreSQL array form field is listed only where its module imports (it
+# needs a PostgreSQL driver, without which no consumer form can declare the class either).
 _LIST_READING_FORM_FIELDS: tuple[type[forms.Field], ...] = tuple(
     cls
     for cls in (
         forms.MultipleChoiceField,
         forms.JSONField,
-        _postgres_form_field_class("SimpleArrayField"),
-        _postgres_form_field_class("SplitArrayField"),
+        *(
+            import_class_if_importable("django.contrib.postgres.forms", name, forms.Field)
+            for name in ("SimpleArrayField", "SplitArrayField")
+        ),
     )
     if cls is not None
 )

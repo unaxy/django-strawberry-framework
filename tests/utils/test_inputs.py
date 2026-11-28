@@ -1086,6 +1086,12 @@ def test_re_readable_gate_rejects_a_value_whose_class_read_raises(
     assert is_re_readable_field_declaration(ClassReadRaises(escape)) is False
 
 
+@pytest.mark.parametrize("claimed", [Collection, list])
+def test_re_readable_gate_rejects_a_value_whose_class_claims_a_collection(claimed: type) -> None:
+    """A ``__class__`` claiming a ``Collection`` is not believed: the real class answers."""
+    assert is_re_readable_field_declaration(ClaimsClass(claimed)) is False
+
+
 def test_make_shape_build_cache_returns_dict_and_clear() -> None:
     """``make_shape_build_cache`` returns a ``(dict, clear)`` pair; clear empties the dict."""
     cache_pair: tuple[dict[tuple[str, str, frozenset[str]], object], Callable[[], None]] = (

@@ -1226,7 +1226,7 @@ carries its reason.
   / [Decision 8](#decision-8--test-strategy-package-tests-only-communicator-driven-execution-eviction-simulated-absence)).
 - [ ] **D-P1** — the generic optional-import owner is
   **[`utils/imports.py`][utils-imports]** (beside `import_attr_if_importable` /
-  `loaded_attr` / `import_attr`). `require_optional_module(module_name, *,
+  `loaded_attr`). `require_optional_module(module_name, *,
   install_hint)` lives there (with its own unit tests) and `require_channels()` is a
   thin wrapper over it — `routers.py` must NOT hand-roll a fourth import-handling
   pattern. There is **no `feature_label`** parameter (the feature text lives in the

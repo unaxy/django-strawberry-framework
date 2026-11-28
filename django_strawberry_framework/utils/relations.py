@@ -36,7 +36,6 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils.typing import MISSING_ATTRIBUTE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -287,7 +286,7 @@ def _is_traversable_relation(field: object) -> TypeGuard[_TraversableRelationLik
     """
     if not relation_bool(field, "is_relation"):
         return False
-    return getattr(field, "path_infos", MISSING_ATTRIBUTE) is not MISSING_ATTRIBUTE
+    return hasattr(field, "path_infos")
 
 
 def classify_path(model: type[models.Model], field_path: str) -> ClassifiedPath:

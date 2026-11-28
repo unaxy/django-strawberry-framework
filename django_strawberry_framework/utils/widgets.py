@@ -39,7 +39,6 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from . import introspection
 from ._narrowing import (
     call_method,
-    is_class,
     is_list_or_tuple,
     is_real_instance,
     list_of,
@@ -47,7 +46,7 @@ from ._narrowing import (
     require_instance,
 )
 from .errors import FIELD_ERROR_CODE_INVALID, UNREPRESENTABLE_IN_ZONE_MESSAGE
-from .imports import import_attr_if_importable
+from .imports import import_class_if_importable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -61,19 +60,13 @@ __all__ = (
 )
 
 
-def _postgres_split_array_widget() -> type[Widget] | None:
-    """Return ``django.contrib.postgres.forms.SplitArrayWidget``, or ``None``.
-
-    Soft-imported through the shared optional-import owner: the module imports a
-    PostgreSQL driver, so it is unavailable on an environment without one, where no
-    consumer form can declare the widget either.
-    """
-    cls = import_attr_if_importable("django.contrib.postgres.forms", "SplitArrayWidget")
-    return cls if is_class(cls) and issubclass(cls, Widget) else None
-
-
-#: PostgreSQL's ``SplitArrayWidget`` (``None`` without a PostgreSQL driver).
-_SPLIT_ARRAY_WIDGET = _postgres_split_array_widget()
+#: PostgreSQL's ``SplitArrayWidget`` (``None`` without a PostgreSQL driver, where no consumer
+#: form can declare the widget either).
+_SPLIT_ARRAY_WIDGET = import_class_if_importable(
+    "django.contrib.postgres.forms",
+    "SplitArrayWidget",
+    Widget,
+)
 
 
 # Audited upstream, every published release from the floor to the latest:

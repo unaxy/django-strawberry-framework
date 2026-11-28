@@ -30,6 +30,7 @@ metaclasses run it too, so it lives in the module both families import.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from importlib import import_module
 from typing import TYPE_CHECKING, Generic, TypeVar, cast
 
 from django.db import models
@@ -52,7 +53,6 @@ from .utils._narrowing import (
     read_attr,
     require,
 )
-from .utils.imports import import_attr
 from .utils.inputs import normalize_field_name_sequence
 from .utils.lazy import unwrap_lazy_object
 from .utils.relations import is_model_class
@@ -415,7 +415,7 @@ def dispatch_resolver_entry(
     flavor's ``sets`` and ``resolvers`` modules; its signature is the seam's
     (``(cls, info, *, data[, id])``).
     """
-    entry = require(import_attr(module_path, entry_name), callable)
+    entry = require(read_attr(import_module(module_path), entry_name), callable)
     return entry(cls, info, **kwargs)
 
 

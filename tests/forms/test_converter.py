@@ -48,7 +48,6 @@ from django_strawberry_framework.forms.converter import (
     _SCALAR_FORM_FIELDS,
     FORM_FIELD_SCALARS,
     _null_boolean_converter,
-    _postgres_form_field_class,
     convert_form_field,
     form_field_kind,
     form_field_reads_list,
@@ -63,7 +62,6 @@ from django_strawberry_framework.utils.inputs import (
     RELATION_SINGLE,
     SCALAR,
 )
-from tests._soft_dependency import blocked_modules
 
 
 @pytest.mark.parametrize(
@@ -471,12 +469,6 @@ class _ListReadingField(forms.Field):
 def test_form_field_reads_one_value(field: forms.Field, *, reads_one_value: bool) -> None:
     """A registered scalar form field reads one value; a list field, a bare or custom one not."""
     assert form_field_reads_one_value(field) is reads_one_value
-
-
-def test_postgres_form_field_class_is_none_without_its_module() -> None:
-    """An unimportable ``django.contrib.postgres.forms`` leaves its array form fields off."""
-    with blocked_modules("django.contrib.postgres.forms"):
-        assert _postgres_form_field_class("SimpleArrayField") is None
 
 
 @pytest.mark.pg

@@ -84,7 +84,7 @@ from django_strawberry_framework import (
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils._narrowing import is_exact_list, read_attr
+from django_strawberry_framework.utils._narrowing import is_list, read_attr
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import FETCH_MODES, pickle_roundtrip, requires_fetch_modes, saved_pk
 
@@ -521,7 +521,11 @@ class _CommaListField(_CommaListBase):
 
     @override
     def get_prep_value(self, value: object) -> object:
-        return ",".join(str(word) for word in value) if is_exact_list(value) else value
+        return (
+            ",".join(str(word) for word in value)
+            if is_list(value) and type(value) is list
+            else value
+        )
 
 
 def _spelled_model(kind: str) -> type[Model]:

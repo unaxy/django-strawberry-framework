@@ -1,4 +1,4 @@
-"""Import helpers for best-effort, loaded-only, strict, and guarded optional-dependency lookups.
+"""Import helpers for best-effort, loaded-only, and guarded optional-dependency lookups.
 
 The single owner for the package's "reach into a module that may not be
 importable / may not be loaded" patterns. Call sites that share this
@@ -8,23 +8,23 @@ shape route through here:
 - ``types/finalizer.py`` auth bind (opt-in-preserving ``loaded_attr``);
 - ``utils/inputs.py::clear_generated_input_namespace`` (generated-input
   namespace clearing via ``import_attr_if_importable``);
-- ``types/converters.py`` / ``optimizer/nested_planner.py`` (postgres-only
-  soft symbols via ``import_attr_if_importable``);
+- ``types/converters.py`` (postgres-only soft symbols via ``import_attr_if_importable``),
+  ``optimizer/nested_planner.py``, ``forms/converter.py`` and ``utils/widgets.py`` (via its
+  class-narrowing ``import_class_if_importable``);
 - soft-dependency ``require_*`` guards (``require_optional_module``).
 
 New optional-import handling (a partially-installed extra, a sidecar
 package absent from a build) belongs here, not inline at a new call
-site. ``import_attr`` is the STRICT sibling for internal
-deferred-import seams where a failure must propagate.
+site.
 """
 
 from __future__ import annotations
 
 import importlib
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
-from ._narrowing import read_attr
+from ._narrowing import is_class, read_attr
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -35,8 +35,8 @@ __all__ = [
     "DEBUG_TOOLBAR_FLOOR",
     "DRF_FLOOR",
     "STRAWBERRY_FLOOR",
-    "import_attr",
     "import_attr_if_importable",
+    "import_class_if_importable",
     "loaded_attr",
     "require_optional_module",
 ]
@@ -85,6 +85,19 @@ def import_attr_if_importable(module_path: str, attr_name: str) -> object | None
     return read_attr(module, attr_name)
 
 
+_T = TypeVar("_T")
+
+
+def import_class_if_importable(
+    module_path: str,
+    attr_name: str,
+    base: type[_T],
+) -> type[_T] | None:
+    """``import_attr_if_importable`` for a ``base`` subclass: anything else, or absence, is ``None``."""
+    cls = import_attr_if_importable(module_path, attr_name)
+    return cls if is_class(cls) and issubclass(cls, base) else None
+
+
 def loaded_attr(module_path: str, attr_name: str) -> object | None:
     """Return ``module_path``'s ``attr_name`` only when the module is ALREADY loaded.
 
@@ -98,22 +111,6 @@ def loaded_attr(module_path: str, attr_name: str) -> object | None:
     if module is None:
         return None
     return read_attr(module, attr_name)
-
-
-def import_attr(module_path: str, attr_name: str) -> object:
-    """Import ``module_path`` (STRICT) and return its ``attr_name``.
-
-    The strict member of the family: a broken import propagates (unlike the
-    best-effort ``import_attr_if_importable``, which would MASK a broken
-    internal module as ``None``), an unloaded module IS imported (unlike the
-    opt-in-preserving ``loaded_attr``), and no install hint is reframed (unlike
-    ``require_optional_module``). For internal deferred-import seams - e.g. the
-    generated ``resolve_sync`` / ``resolve_async`` bodies' function-local
-    resolver-module import (the cycle guard) - where both the module and the
-    attribute are the package's own and any failure is a real bug that must
-    fail loud. The ``getattr`` has NO default for the same reason.
-    """
-    return read_attr(importlib.import_module(module_path), attr_name)
 
 
 def require_optional_module(module_name: str, *, install_hint: str) -> ModuleType:

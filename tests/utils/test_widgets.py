@@ -29,7 +29,6 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import widgets
 from django_strawberry_framework.utils.widgets import widget_entries, widget_keys
 from tests._postgres_fields import FakeSplitArrayWidget
-from tests._soft_dependency import blocked_modules
 
 _STAMP = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
 
@@ -297,12 +296,6 @@ def test_a_list_longer_than_the_split_array_size_is_refused(
 
     assert caught.value.code == "max_length"
     assert caught.value.messages == ["List contains 4 items, it should contain no more than 3."]
-
-
-def test_the_split_array_widget_is_none_without_its_module() -> None:
-    """An unimportable ``django.contrib.postgres.forms`` leaves the widget unrecognised."""
-    with blocked_modules("django.contrib.postgres.forms"):
-        assert widgets._postgres_split_array_widget() is None
 
 
 @pytest.mark.pg

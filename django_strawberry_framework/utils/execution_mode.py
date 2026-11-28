@@ -123,12 +123,7 @@ def async_execution() -> bool:
     thread, which Django refuses further down with an error naming none of this.
     So it is refused here, where the call that caused it is still nameable.
     """
-    mode = current_operation_mode()
-    if mode is None:
-        return in_async_context()
-    if mode is OperationMode.ASYNC:
-        return True
-    if in_async_context():
+    if current_operation_mode() is OperationMode.SYNC and in_async_context():
         raise SyncMisuseError(
             "This operation is running under the synchronous GraphQL executor "
             "while an event loop is running in this thread, so a field cannot "
@@ -136,4 +131,4 @@ def async_execution() -> bool:
             "`await schema.execute(...)` for this operation, or run the "
             "synchronous call in a worker thread.",
         )
-    return False
+    return operation_is_async()

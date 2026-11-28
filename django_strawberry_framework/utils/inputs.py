@@ -67,7 +67,6 @@ from ._narrowing import (
     is_dict,
     is_list_or_tuple,
     is_mapping,
-    is_real_collection,
     is_set_or_frozenset,
     is_str,
     is_text_atom,
@@ -821,7 +820,7 @@ def is_re_readable_field_declaration(value: object) -> TypeGuard[Collection[obje
     member by member, and ``sets_mixins.py::require_field_names``
     to refuse the rest, so both read one shape the same way.
     """
-    return is_real_collection(value) and not is_text_atom(value)
+    return issubclass(type(value), Collection) and not is_text_atom(value)
 
 
 @final

@@ -84,7 +84,7 @@ from typing import (
 import strawberry
 from django.core.exceptions import FieldDoesNotExist
 from django.db import models
-from graphql import GraphQLError, get_named_type, is_object_type
+from graphql import GraphQLError, get_named_type, is_object_type, is_type
 from strawberry import relay
 from strawberry.schema import Schema
 from strawberry.types import Info
@@ -106,6 +106,7 @@ from .utils._narrowing import (
     is_real_instance,
     optional_instance,
     read_attr,
+    require,
 )
 from .utils._queryset_private import model_row_peers, set_model_row_peers
 from .utils.directives import validated_field_directives
@@ -120,7 +121,6 @@ from .utils.querysets import (
     reject_async_in_sync_context,
 )
 from .utils.typing import (
-    field_return_type,
     graphql_fields,
     graphql_type_of,
     wrapped_resolver,
@@ -275,7 +275,8 @@ def _require_published(
     """
     try:
         published = require_published_node(schema, resolved, gid)
-        require_returned_node(schema, field_return_type(info), published, gid)
+        return_type = require(read_attr(read_attr(info, "_raw_info"), "return_type"), is_type)
+        require_returned_node(schema, return_type, published, gid)
     except ConfigurationError as exc:
         raise _globalid_invalid(exc) from exc
 

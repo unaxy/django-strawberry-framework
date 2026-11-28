@@ -306,7 +306,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── directives.py             # Construction-time validation for the consumer-supplied ``directives=`` forward.
     ├── errors.py                 # The ``FieldError`` envelope type and the write-error constructors shared by every write flavor.
     ├── execution_mode.py         # Which GraphQL executor is driving this resolver, as a fact rather than a guess.
-    ├── imports.py                # Import helpers for best-effort, loaded-only, strict, and guarded optional-dependency lookups.
+    ├── imports.py                # Import helpers for best-effort, loaded-only, and guarded optional-dependency lookups.
     ├── input_values.py           # Set-input traversal substrate shared by the FilterSet and OrderSet families.
     ├── inputs.py                 # Generated-input construction and lifecycle primitives shared by set and write families.
     ├── introspection.py          # Class and callable identity for the package's own reads, and the spellings error messages use.
@@ -449,7 +449,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── directives.py             # Construction-time validation for the consumer-supplied ``directives=`` forward.
     ├── errors.py                 # The ``FieldError`` envelope type and the write-error constructors shared by every write flavor.
     ├── execution_mode.py         # Which GraphQL executor is driving this resolver, as a fact rather than a guess.
-    ├── imports.py                # Import helpers for best-effort, loaded-only, strict, and guarded optional-dependency lookups.
+    ├── imports.py                # Import helpers for best-effort, loaded-only, and guarded optional-dependency lookups.
     ├── input_values.py           # Set-input traversal substrate shared by the FilterSet and OrderSet families.
     ├── inputs.py                 # Generated-input construction and lifecycle primitives shared by set and write families.
     ├── introspection.py          # Class and callable identity for the package's own reads, and the spellings error messages use.

@@ -31,14 +31,13 @@ back-referenced to the Strawberry definition, never by running the schema's
 ``NameConverter`` again.
 """
 
-import enum
 import functools
 import inspect
 import operator
-from typing import TYPE_CHECKING, Any, Final, TypeGuard, TypeVar
+from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar
 
 from asgiref.sync import iscoroutinefunction
-from graphql import GraphQLList, GraphQLNonNull, is_type
+from graphql import GraphQLList, GraphQLNonNull
 from strawberry.schema import Schema
 from strawberry.schema.schema_converter import GraphQLCoreConverter
 from strawberry.types.base import StrawberryContainer, StrawberryList
@@ -46,7 +45,7 @@ from typing_extensions import Never
 
 from django_strawberry_framework.exceptions import ConfigurationError
 
-from ._narrowing import class_namespace, optional_instance, read_attr, require
+from ._narrowing import class_namespace, optional_instance, read_attr
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Mapping
@@ -124,9 +123,7 @@ else:
 
 __all__ = (
     "MAX_TYPE_WRAPPER_DEPTH",
-    "MISSING_ATTRIBUTE",
     "call_forwarded",
-    "field_return_type",
     "graphql_fields",
     "graphql_input_fields",
     "graphql_type_of",
@@ -147,20 +144,6 @@ __all__ = (
 )
 
 _T = TypeVar("_T")
-
-
-class _MissingAttribute(enum.Enum):
-    """The absent-attribute sentinel's type: one member, so an ``is`` test narrows it away."""
-
-    MISSING = enum.auto()
-
-
-MISSING_ATTRIBUTE: Final = _MissingAttribute.MISSING
-"""The default for a three-argument ``getattr`` that tells an absent attribute from a ``None`` value.
-
-``getattr(value, name, MISSING_ATTRIBUTE) is MISSING_ATTRIBUTE`` is the one-lookup form of
-``hasattr`` followed by ``getattr``: both swallow only ``AttributeError``.
-"""
 
 
 def object_result(call: "Callable[..., object]", /, *args: object, **kwargs: object) -> object:
@@ -482,19 +465,6 @@ def return_type_of(info: "GraphQLResolveInfo[object]") -> "GraphQLType":
     # basedpyright: graphql-core's GraphQLOutputType union lists the bare generic GraphQLList,
     # so the attribute reads as partially Unknown
     return info.return_type  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-
-
-def field_return_type(info: "Info[object, object]") -> "GraphQLType":
-    """Return the resolving field's return type as the executing schema published it.
-
-    Strawberry's ``Info`` carries the graphql-core resolve info at ``_raw_info``
-    (the read ``published_argument`` makes; Strawberry builds it as its own
-    ``GraphQLResolveInfo``-shaped tuple, so it is read by attribute, not by
-    class), whose ``return_type`` is the field definition's type: an alias in
-    the document changes nothing. Required: every resolver Strawberry calls
-    carries one.
-    """
-    return require(read_attr(read_attr(info, "_raw_info"), "return_type"), is_type)
 
 
 def unwrap_non_null(gql_type: _T) -> "_T | _GraphQLNullableType":
