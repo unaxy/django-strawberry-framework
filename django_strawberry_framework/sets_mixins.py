@@ -358,7 +358,7 @@ def collect_related_declarations(
     an upstream metaclass mutates it, while ``base_declarations_attr`` identifies
     that family's complete declaration map (including non-related declarations).
 
-    A set declares each relation once (``_reject_shared_relations``); a longer
+    A set declares each relation once (``reject_shared_relations``); a longer
     relation overlapping a shorter branch is checked once targets resolve
     (``reject_captured_branches``).
     """
@@ -406,34 +406,39 @@ def collect_related_declarations(
             if introspection.class_mro_attr(base, name, missing) is not missing:
                 del collected[name]
                 break
-    _reject_shared_relations(new_class, collected)
+    reject_shared_relations(
+        new_class.__qualname__,
+        (
+            (name, declaration, _declared_relation(name, declaration))
+            for name, declaration in collected.items()
+        ),
+    )
     setattr(new_class, collection_attr, collected)
     for declaration in collected.values():
         declaration._bind_owner(new_class)
     return collected
 
 
-def _reject_shared_relations(
-    new_class: FilterSetMetaclass | OrderSetMetaclass,
-    collected: Mapping[str, RelatedSetTargetMixin[object]],
+def reject_shared_relations(
+    owner_name: str,
+    relations: Iterable[tuple[str, RelatedSetTargetMixin[object], tuple[str, ...]]],
 ) -> None:
-    """Raise when two collected declarations name the same relation.
+    """Raise when two declarations claim the same relation segments.
 
-    A declaration's relation is its ``field_name`` (the ORM accessor), or its
-    attribute name when it declares none. A flat filter leaf, an order term and
-    a flat-path permission gate carry only that ORM path, and
-    ``utils/permissions.py::walk_declared_relation_path`` reads it as the one
+    The collector supplies declared paths. ``FilterSet.get_filters`` also checks
+    the resolved runtime paths its branches reach after descendant continuation.
+    A flat filter leaf, an order term and a flat-path permission gate carry only
+    that ORM path, and ``utils/permissions.py::walk_declared_relation_path`` reads it as the one
     declaration on the relation, so a second declaration on the same relation
     would leave the flat spelling reading the other one's target visibility,
     ``queryset=`` and gate.
     """
     claimed: dict[tuple[str, ...], str] = {}
-    for name, declaration in collected.items():
-        relation = _declared_relation(name, declaration)
+    for name, declaration, relation in relations:
         prior = claimed.setdefault(relation, name)
         if prior != name:
             raise ConfigurationError(
-                f"{new_class.__qualname__}: {introspection.kind(declaration)}s "
+                f"{owner_name}: {introspection.kind(declaration)}s "
                 f"{prior!r} and {name!r} both declare the relation "
                 f"{LOOKUP_SEP.join(relation)!r}. A set declares "
                 "each relation once, since its flat leaves, order terms and permission gates "
@@ -1057,6 +1062,7 @@ __all__ = (
     "declaration_map",
     "expanded_once",
     "reject_captured_branches",
+    "reject_shared_relations",
     "reject_unknown_exclude_names",
     "require_field_names",
     "require_lookup_names",

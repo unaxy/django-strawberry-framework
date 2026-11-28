@@ -101,6 +101,7 @@ from django_strawberry_framework.sets_mixins import (
     declaration_map,
     expanded_once,
     reject_captured_branches,
+    reject_shared_relations,
     reject_unknown_exclude_names,
     require_field_names,
     require_lookup_names,
@@ -4543,6 +4544,17 @@ class FilterSet(
                     # The metaclass stores ``related_filters`` from
                     # ``sets_mixins.py::collect_related_declarations`` (``RelatedFilter`` only).
                     related_filters_val = _own_related_filters(cls)
+                    reject_shared_relations(
+                        cls.__qualname__,
+                        (
+                            (
+                                name,
+                                declaration,
+                                tuple(_branch_relation(cls, declaration).split(LOOKUP_SEP)),
+                            )
+                            for name, declaration in related_filters_val.items()
+                        ),
+                    )
                     reject_captured_branches(
                         cls,
                         related_filters_val,

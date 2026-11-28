@@ -947,6 +947,54 @@ def test_two_related_filters_on_one_relation_are_refused() -> None:
     assert "the relation 'shelf'" in message
 
 
+@pytest.mark.parametrize("first_path", ["venue", "venue__lendingdesk"])
+@pytest.mark.parametrize("flat", [True, False], ids=["flat", "nested"])
+def test_related_filters_on_one_resolved_descendant_relation_are_refused(
+    first_path: str,
+    *,
+    flat: bool,
+) -> None:
+    """Distinct declarations claiming one descendant path fail at expansion, without row reads.
+
+    A callable target stays lazy during class creation. Both declarations reach
+    the same ``SelfServeDesk`` relation once their targets resolve, so the
+    existing duplicate-relation refusal names both and the effective path.
+    """
+    calls: list[None] = []
+
+    class _Kiosk(FilterSet):
+        class Meta:
+            model = library_models.SelfServeDesk
+            fields = {"kiosk_code": ["exact"]}
+
+    def target() -> type[FilterSet]:
+        calls.append(None)
+        return _Kiosk
+
+    class _Tickets(FilterSet):
+        first = RelatedFilter(target, field_name=first_path, flat=flat)
+        second = RelatedFilter(
+            target,
+            field_name="venue__lendingdesk__selfservedesk",
+            flat=flat,
+        )
+
+        class Meta:
+            model = library_models.RepairTicket
+            fields = []
+
+    assert not calls
+    with pytest.raises(ConfigurationError) as excinfo:
+        _Tickets.get_filters()
+
+    assert str(excinfo.value) == (
+        f"{_Tickets.__qualname__}: RelatedFilters 'first' and 'second' both declare the "
+        "relation 'venue__lendingdesk__selfservedesk'. A set declares each relation once, "
+        "since its flat leaves, order terms and permission gates read a relation path as "
+        "the one declaration on it; keep one of them."
+    )
+
+
 def test_two_related_orders_on_one_relation_are_refused() -> None:
     """The order family refuses two branches on one relation as the filter family does."""
     with pytest.raises(ConfigurationError) as excinfo:
