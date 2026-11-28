@@ -5041,7 +5041,15 @@ def _consumer_code(
     )
 
 
-@pytest.mark.parametrize("lookup", ["in", "icontains", "isnull"])
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        "in",
+        "range",
+        "icontains",
+        "isnull",
+    ],
+)
 @pytest.mark.parametrize(
     "filter_class",
     [
@@ -5265,6 +5273,8 @@ def test_an_unserved_shipped_array_filter_whose_lookup_takes_no_element_array_st
     [
         pytest.param(ListFilter, "in", {"arr": ["1", "2"]}, id="list-filter-in"),
         pytest.param(ArrayFilter, "in", {"arr": ["1", "2"]}, id="array-filter-in"),
+        pytest.param(ListFilter, "range", {"arr": ["1", "2", "3"]}, id="list-filter-range"),
+        pytest.param(ArrayFilter, "range", {"arr": ["1", "2", "3"]}, id="array-filter-range"),
         pytest.param(RangeFilter, "range", {"arr_0": "1", "arr_1": "2"}, id="package-range"),
     ],
 )
@@ -5290,7 +5300,10 @@ def test_consumer_code_over_an_array_receives_its_values_cleaned_as_elements(
 
     assert filterset.form.is_valid(), filterset.form.errors
     _ = filterset.qs
-    assert received == [[decimal.Decimal(1), decimal.Decimal(2)]]
+    expected = [decimal.Decimal(1), decimal.Decimal(2)]
+    if filter_class is not RangeFilter and lookup == "range":
+        expected.append(decimal.Decimal(3))
+    assert received == [expected]
 
 
 def _payload_set(

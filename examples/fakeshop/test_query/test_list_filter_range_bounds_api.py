@@ -1,4 +1,4 @@
-"""A ``ListFilter`` declared with ``range`` applies exactly two bounds; any other count is refused.
+"""A shipped ``ListFilter`` with ``range`` applies exactly two bounds; any other count is refused.
 
 Django's ``Range`` reads a list's first two members, so a one-member list would raise an
 ``IndexError`` and a three-member one a ``TypeError`` past the form. The filter's form field
@@ -18,14 +18,14 @@ annotates (``parentTwiceSpan``) keeps the rule: its cleaner, built from that que
 import datetime
 import uuid
 from decimal import Decimal
-from typing import NamedTuple
+from typing import NamedTuple, TypeVar
 
 import pytest
 import strawberry
 from apps.scalars import models as scalars
 from asgiref.sync import sync_to_async
 from django.db import connection
-from django.db.models import F, QuerySet
+from django.db.models import F, Model, QuerySet
 from django.forms.utils import ErrorDict
 from django.http import QueryDict
 from django.test.utils import CaptureQueriesContext
@@ -108,9 +108,21 @@ def _seed_specimens() -> None:
         )
 
 
-def _schema(column: _Column) -> DjangoSchema:
+_M = TypeVar("_M", bound=Model)
+
+
+class _MembershipListFilter(ListFilter):
+    """Consumer code receives its list regardless of the declared lookup's spelling."""
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        return qs.filter(**{f"{self.field_name}__in": value})
+
+
+def _schema(column: _Column, *, consumer: bool = False) -> DjangoSchema:
     meta = type("Meta", (), {"model": scalars.ScalarSpecimen, "fields": ()})
-    span = ListFilter(field_name=column.field_name, lookup_expr="range")
+    filter_class = _MembershipListFilter if consumer else ListFilter
+    span = filter_class(field_name=column.field_name, lookup_expr="range")
     served = type("SpanFilter", (FilterSet,), {"span": span, "Meta": meta})
 
     class SpecimenNode(DjangoType):
@@ -187,6 +199,28 @@ def test_two_bounds_answer_the_rows_between_them(column: str, *, negated: bool) 
 
     assert "errors" not in payload, payload
     assert _labels(payload) == (_OUTSIDE if negated else _BETWEEN)
+    assert statements == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("column", sorted(_COLUMNS))
+@pytest.mark.parametrize("count", [1, 3], ids=["one-member", "three-members"])
+def test_a_consumer_filter_receives_its_list_regardless_of_the_range_label(
+    column: str,
+    count: int,
+) -> None:
+    """A class override applies membership to one or three values despite ``lookup_expr``."""
+    _seed_specimens()
+    values = list(_COLUMNS[column].bounds[:count])
+
+    payload, statements = _post(
+        _schema(_COLUMNS[column], consumer=True),
+        _ROWS,
+        {"where": {"span": {"range": values}}},
+    )
+
+    assert "errors" not in payload, payload
+    assert _labels(payload) == (["b"] if count == 1 else ["b", "d", "e"])
     assert statements == 1
 
 

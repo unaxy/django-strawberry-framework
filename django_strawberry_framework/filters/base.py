@@ -1388,9 +1388,9 @@ class _ElementField(Field):
     crossing pair on a filter holding a ``filter`` of its own, a ``method=`` filter on a
     relation, a column django-filter builds no filter for), passes through as sent:
     ``ListFilter`` refuses a value that is no list or tuple with the coded ``FILTER_INVALID``
-    error (``_list_value``), ``ArrayFilter`` hands it to its lookup. Under a lookup that is
-    Django's ``Range`` (``bounds``) a non-empty list of other than two members is the
-    field's error, django-filter's ``BaseRangeField`` rule, message and code
+    error (``_list_value``), ``ArrayFilter`` hands it to its lookup. When the filter runs
+    a shipped lookup that is Django's ``Range`` (``bounds``), a non-empty list of other
+    than two members is the field's error, django-filter's ``BaseRangeField`` rule, message and code
     (``invalid_values``); an empty list keeps the filter's meaning.
 
     Raw form data reads as the generated ``in`` reads it (``_MembershipCSVWidget``, rendered
@@ -1415,6 +1415,21 @@ class _ElementField(Field):
         self.depth: int = depth
         self.members_are_arrays: bool = members_are_arrays
         self.bounds: bool = False
+
+    def _set_comparison(
+        self,
+        field: Field | None,
+        filter_instance: Filter,
+        operand: _LookupOperand,
+        depth: int,
+    ) -> None:
+        """Install a cleaner and the operand shape of the filter actually executing it."""
+        self.element_field = field
+        self.depth = depth
+        shipped = _runs_shipped_filter(filter_instance)
+        lookup = operand.lookup
+        self.members_are_arrays = shipped and is_array_in_lookup(lookup)
+        self.bounds = shipped and lookup is not None and issubclass(lookup, models.lookups.Range)
 
     @override
     def to_python(self, value: object) -> object:
@@ -1506,11 +1521,12 @@ class _ElementCleanedFilter(_ColumnCleanedFilter):
         """Fill only a missing comparison cleaner on an owned ``_ElementField``."""
         if isinstance(field, _ElementField) and field.element_field is None:
             operand = _bound_lookup_operand(self, query)
-            lookup = operand.lookup
-            field.element_field = _column_form_field(self, element=True, query=query)
-            field.depth = array_leaf_field(operand.field)[1]
-            field.members_are_arrays = _runs_shipped_filter(self) and is_array_in_lookup(lookup)
-            field.bounds = lookup is not None and issubclass(lookup, models.lookups.Range)
+            field._set_comparison(
+                _column_form_field(self, element=True, query=query),
+                self,
+                operand,
+                array_leaf_field(operand.field)[1],
+            )
 
     def _filter_elements(self, qs: models.QuerySet[_M], value: object) -> models.QuerySet[_M]:
         """Apply ``value`` held to its column, keeping only the members that can name a row.

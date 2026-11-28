@@ -110,7 +110,7 @@ from django_strawberry_framework.sets_mixins import (
 from django_strawberry_framework.types.converters import _field_label, _generated_output_issue
 from django_strawberry_framework.types.relay import implements_relay_node
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils._array_field import array_leaf_field, is_array_in_lookup
+from django_strawberry_framework.utils._array_field import array_leaf_field
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     class_namespace,
@@ -4088,7 +4088,9 @@ class FilterSet(
             return False
         column = operand.field
         leaf, depth = array_leaf_field(column)
-        element = isinstance(owned, _ElementField)
+        element = isinstance(owned, _ElementField) or (
+            isinstance(owned, RangeField) and not _runs_shipped_filter(terminal)
+        )
         field = comparison_form_field(
             self._comparison_declaring_class(filter_instance),
             require(leaf if element and depth else column, is_concrete_field),
@@ -4097,13 +4099,7 @@ class FilterSet(
         if field is None:
             return False
         if isinstance(owned, _ElementField):
-            owned.element_field = field
-            owned.depth = depth
-            owned.members_are_arrays = is_array_in_lookup(operand.lookup)
-            owned.bounds = operand.lookup is not None and issubclass(
-                operand.lookup,
-                models.lookups.Range,
-            )
+            owned._set_comparison(field, terminal, operand, depth)
             return True
         if isinstance(owned, RangeField):
             owned.bound_field = field

@@ -8368,6 +8368,101 @@ class _GriddedBin(django_models.Model):
 
 @pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.parametrize(
+    (
+        "filter_class",
+        "lookup",
+        "value",
+        "expected",
+    ),
+    [
+        pytest.param(ListFilter, "in", ["1", "2"], [Decimal(1), Decimal(2)], id="list-in"),
+        pytest.param(ArrayFilter, "in", ["1", "2"], [Decimal(1), Decimal(2)], id="array-in"),
+        pytest.param(ListFilter, "range", ["1"], [Decimal(1)], id="list-range-one"),
+        pytest.param(
+            ArrayFilter,
+            "range",
+            ["1", "2", "3"],
+            [Decimal(1), Decimal(2), Decimal(3)],
+            id="array-range-three",
+        ),
+        pytest.param(
+            RangeFilter,
+            "range",
+            {"start": "1", "end": "2"},
+            [Decimal(1), Decimal(2)],
+            id="range-bounds",
+        ),
+    ],
+)
+def test_a_cached_flat_consumer_array_comparison_cleans_elements(
+    monkeypatch: pytest.MonkeyPatch,
+    filter_class: type[Filter],
+    lookup: str,
+    value: object,
+    expected: list[Decimal],
+) -> None:
+    """An active ordinary branch caches the aliased array read by its named flat leaf.
+
+    The public apply pipeline supplies the existing inner field from the cached child
+    rows. Consumer code receives elements for ``in`` and ``range`` alike, including each
+    bound of a ``RangeFilter``, without changing the lookup's native array shape.
+    """
+    patch_array_field(monkeypatch)
+    received: list[object] = []
+    hooks: list[str] = []
+
+    def own_filter(_self: Filter, queryset: QuerySet[_M], cleaned: object) -> QuerySet[_M]:
+        if cleaned is not None:
+            received.append(cleaned)
+        return queryset
+
+    consumer = type("ConsumerArrayFilter", (filter_class,), {"filter": own_filter})
+
+    class AliasedCountsShelfFilter(FilterSet):
+        chosen = consumer(field_name="counts_alias", lookup_expr=lookup)
+
+        class Meta:
+            model = _GriddedShelf
+            fields = {"id": ["exact"]}
+
+    class GriddedBinFilter(FilterSet):
+        shelf = RelatedFilter(AliasedCountsShelfFilter, field_name="shelf")
+
+        class Meta:
+            model = _GriddedBin
+            fields = []
+
+    class AliasedCountsShelfType(DjangoType):
+        class Meta:
+            model = _GriddedShelf
+            fields = ("id",)
+            filterset_class = AliasedCountsShelfFilter
+
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[_GriddedShelf],
+            info: object,
+        ) -> QuerySet[_GriddedShelf]:
+            hooks.append("shelf")
+            return queryset.alias(counts_alias=django_models.F("counts"))
+
+    assert registry.get(_GriddedShelf) is AliasedCountsShelfType
+    finalize_django_types()
+    rows = GriddedBinFilter.apply_sync(
+        {"shelf": {"id": {"exact": 1}}, "shelf__chosen": value},
+        _GriddedBin.objects.all(),
+        _make_info(),
+    )
+
+    assert rows.model is _GriddedBin
+    assert received == [expected]
+    assert hooks == ["shelf"]
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+@pytest.mark.parametrize(
     ("value", "errors", "cleaned"),
     [
         pytest.param(
