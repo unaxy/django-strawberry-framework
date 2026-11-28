@@ -2377,7 +2377,11 @@ def test_a_failed_trash_move_leaves_the_file_and_reports_failed(
 ) -> None:
     fleet.at_b()
     held = _write(_evidence(fleet.repo_b) / "f.txt", "proof\n")
-    assert work.write_evidence_tombstone(fleet.repo_b, _grave(NAME, {"f.txt": held}))
+    healthy = _write(held.with_name("g.txt"), "another proof\n")
+    assert work.write_evidence_tombstone(
+        fleet.repo_b,
+        _grave(NAME, {"f.txt": held, "g.txt": healthy}),
+    )
     real_rename = Path.rename
 
     def refusing(self: Path, target: Path) -> Path:
@@ -2389,7 +2393,10 @@ def test_a_failed_trash_move_leaves_the_file_and_reports_failed(
     answer = _apply(fleet.repo_b)
     assert list(json_object(answer, "failed")) == [f"{NAME}/f.txt"]
     assert held.read_text(encoding="utf-8") == "proof\n"
-    assert answer["trashed"] == {}
+    assert answer["trashed"] == {NAME: 1}
+    assert not healthy.exists()
+    (entry,) = _evidence_trash(fleet.repo_b)
+    assert (entry / healthy.name).read_text(encoding="utf-8") == "another proof\n"
 
 
 def test_a_hostile_tombstone_path_is_refused(fleet: Fleet, tmp_path: Path) -> None:
@@ -2517,6 +2524,57 @@ def test_apply_is_idempotent_and_two_records_for_one_stem_use_separate_trash_ent
         ],
     ) == ["first\n", "second, longer\n"]
     assert (_evidence(fleet.repo_b) / "g.txt").is_file()
+
+
+def test_one_apply_preserves_both_recorded_versions_of_a_recreated_file(
+    fleet: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ordinary writer can recreate a fixed path between two records of its versions."""
+    fleet.at_b()
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    evidence = _evidence(fleet.repo_b)
+    held = _write(evidence / "f.txt", "first\n")
+    first = _grave(NAME, {"f.txt": held}, whole=False, removed_at=now)
+    staged = _write(evidence / "saving.txt", "second, longer\n")
+    _ = staged.replace(held)
+    second = _grave(NAME, {"f.txt": held}, whole=False, removed_at=now + 1)
+    for grave in (first, second):
+        assert work.write_evidence_tombstone(fleet.repo_b, grave)
+    initial, later = work.evidence_tombstones(fleet.repo_b)
+    texts = {first.file_name: "first\n", second.file_name: "second, longer\n"}
+    _ = _write(staged, texts[initial.file_name]).replace(held)
+    stamp = initial.states[held.name][1]
+    os.utime(held, (stamp, stamp))
+    move = work.move_evidence_file
+    outcomes: list[str] = []
+
+    def recreating(
+        folder: Path,
+        rel: str,
+        state: tuple[int, int],
+        entry: Callable[[], Path],
+    ) -> str:
+        outcome = move(folder, rel, state, entry)
+        outcomes.append(outcome)
+        if len(outcomes) == 1:
+            _ = _write(staged, texts[later.file_name]).replace(held)
+            stamp = later.states[held.name][1]
+            os.utime(held, (stamp, stamp))
+        return outcome
+
+    monkeypatch.setattr(work, "move_evidence_file", recreating)
+    answer = _apply(fleet.repo_b)
+    assert (outcomes, answer["trashed"], answer["failed"]) == (["moved", "moved"], {NAME: 2}, {})
+    entries = _evidence_trash(fleet.repo_b)
+    assert len(entries) == 2
+    assert sorted((entry / "f.txt").read_text(encoding="utf-8") for entry in entries) == [
+        "first\n",
+        "second, longer\n",
+    ]
+    assert not held.exists()
+    assert _apply(fleet.repo_b)["trashed"] == {}
 
 
 def test_a_file_written_after_the_last_listing_stays_in_evidence_and_out_of_the_trash(

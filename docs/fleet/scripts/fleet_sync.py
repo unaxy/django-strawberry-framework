@@ -1796,7 +1796,8 @@ def _apply_stem(
 ) -> None:
     """Apply ``graves``, every record of ``stem``, to its folder (:func:`agent_evidence_apply`).
 
-    The caller holds the stem's lock.
+    The caller holds the stem's lock. Each record gets its own lazy trash entry, so a
+    file recreated between records cannot replace an earlier preserved version.
     """
     root = work.work_dir(repo) / work.EVIDENCE
     folder = root / stem
@@ -1814,6 +1815,7 @@ def _apply_stem(
     moved = 0
     whole = False
     for grave in graves:
+        made.clear()
         users = work.evidence_users(repo, stem, removed=grave.removed)
         if users:
             applied.skipped[stem] = f"{', '.join(users)} still use it here"

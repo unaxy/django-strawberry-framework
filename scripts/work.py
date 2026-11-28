@@ -1759,12 +1759,14 @@ def move_evidence_file(
 
     Returns ``"moved"``, ``"gone"`` (no file there) or ``"changed"`` (another state, a folder,
     or written while it moved and put back). The file is ``lstat``-ed before the rename and
-    again after it (the same inode, the same state); emptied folders are pruned, ``folder``
-    itself never.
+    again after it (the same inode, the same state). A mismatch is restored create-only,
+    linking the entry itself without following symlinks, then unlinking it from trash;
+    failed recovery keeps it in trash and reports its location. Emptied folders are pruned,
+    ``folder`` itself never.
 
     Raises:
-        WorkError: ``rel`` leaves ``folder`` (:func:`inside`), or the file changed while it
-            moved and its place is taken again (it stays in the entry).
+        WorkError: ``rel`` leaves ``folder`` (:func:`inside`), or recovery of a file changed
+            while it moved failed (it stays in the entry).
         OSError: the rename failed (the file stays where it was).
 
     """
@@ -1781,10 +1783,12 @@ def move_evidence_file(
     after = target.lstat()
     same = (after.st_ino, after.st_dev) == (before.st_ino, before.st_dev)
     if not same or file_state(after) != state:
-        if _present(path.parent, path):
-            msg = f"{rel} changed while it moved to the trash; it stays in {target}"
-            raise WorkError(msg)
-        _ = target.rename(path)
+        try:
+            os.link(target, path, follow_symlinks=False)
+            target.unlink()
+        except OSError as error:
+            msg = f"{rel} changed while it moved to the trash; it stays in {target}: {error}"
+            raise WorkError(msg) from error
         return "changed"
     _prune_empty(folder, path.parent)
     return "moved"

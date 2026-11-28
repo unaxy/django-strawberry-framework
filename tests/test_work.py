@@ -2592,6 +2592,90 @@ def test_evidence_rm_by_file_records_only_those_files_and_refuses_an_escaping_pa
     assert len(work.evidence_tombstones(repo)) == 1
 
 
+@pytest.mark.parametrize("linked", [False, True], ids=["file", "symlink"])
+def test_a_file_atomically_saved_during_its_trash_move_is_restored_as_itself(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    linked: bool,
+) -> None:
+    evidence = tmp_path / "evidence"
+    held = evidence / "proof.txt"
+    base = _write(evidence / "base.txt", "base\n")
+    if linked:
+        held.symlink_to(base.name)
+    else:
+        _ = _write(held, "first\n")
+    state = work.file_state(held.lstat())
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    rename = Path.rename
+    saved: list[os.stat_result] = []
+
+    def saving(self: Path, target: Path) -> Path:
+        if self == held:
+            staged = evidence / "saving.txt"
+            if linked:
+                staged.symlink_to(f"./{base.name}")
+            else:
+                _ = _write(staged, "updated proof\n")
+            _ = staged.replace(held)
+            saved.append(held.lstat())
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", saving)
+    assert work.move_evidence_file(evidence, held.name, state, lambda: trash) == "changed"
+    (updated,) = saved
+    restored = held.lstat()
+    assert (restored.st_dev, restored.st_ino) == (updated.st_dev, updated.st_ino)
+    assert list(trash.iterdir()) == []
+    if linked:
+        assert held.is_symlink()
+        assert work.link_text(held) == "./base.txt"
+        assert base.read_text(encoding="utf-8") == "base\n"
+    else:
+        assert held.read_text(encoding="utf-8") == "updated proof\n"
+
+
+@pytest.mark.parametrize("recreated", [False, True], ids=["link-refused", "path-recreated"])
+def test_failed_trash_recovery_preserves_the_saved_file_and_any_recreated_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    recreated: bool,
+) -> None:
+    evidence = tmp_path / "evidence"
+    held = _write(evidence / "proof.txt", "first\n")
+    state = work.file_state(held.lstat())
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    rename, link = Path.rename, os.link
+
+    def saving(self: Path, target: Path) -> Path:
+        if self == held:
+            _ = _write(evidence / "saving.txt", "saved proof\n").replace(held)
+        return rename(self, target)
+
+    def recovering(source: Path, destination: Path, *, follow_symlinks: bool = True) -> None:
+        assert (source, destination, follow_symlinks) == (trash / held.name, held, False)
+        if recreated:
+            _ = _write(evidence / "saving.txt", "new current proof\n").replace(held)
+            link(source, destination, follow_symlinks=follow_symlinks)
+        else:
+            raise PermissionError("recovery unavailable")
+
+    monkeypatch.setattr(Path, "rename", saving)
+    monkeypatch.setattr(os, "link", recovering)
+    with pytest.raises(work.WorkError) as caught:
+        _ = work.move_evidence_file(evidence, held.name, state, lambda: trash)
+    assert f"it stays in {trash / held.name}" in str(caught.value)
+    assert (trash / held.name).read_text(encoding="utf-8") == "saved proof\n"
+    if recreated:
+        assert held.read_text(encoding="utf-8") == "new current proof\n"
+    else:
+        assert not held.exists()
+
+
 def test_evidence_rm_refuses_a_stem_a_name_still_uses_and_waits_for_the_fleet_lock(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
