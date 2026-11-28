@@ -144,7 +144,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
     from .types.base import DjangoType
-    from .utils.typing import ForeignKeyField, ModelField
+    from .utils.typing import ForeignKeyField
 
 # ``SyncMisuseError`` is re-exported so the cascade's own error surface is
 # importable from this module (``from django_strawberry_framework.permissions
@@ -211,22 +211,6 @@ class _EdgePlan(NamedTuple):
     unsupported: tuple[str, ...]
 
 
-def _is_unsupported_forward_edge(field: ModelField) -> bool:
-    """Return whether ``field`` is a forward relation the cascade must fail closed on.
-
-    A forward relation that is not a single-column concrete FK / OneToOne --
-    ``GenericForeignKey`` (polymorphic target, no single visibility policy to
-    compose) or a ``ForeignObject`` that is not a ``ForeignKey``, one carrier
-    column or several (no column of its own) -- cannot be expressed as a
-    one-column ``__in`` subquery, and silently *skipping* it
-    would let a row pointing at a hidden target survive the cascade. Reverse
-    relations (``ForeignObjectRel``), M2M, and one-to-many virtual relations
-    (``GenericRelation``) are outside parent-row cascade semantics entirely
-    (they do not select a parent row's single target) and stay skippable.
-    """
-    return is_forward_single_relation(field) and not is_single_column_foreign_key(field)
-
-
 @lru_cache(maxsize=1024)
 def _edge_plan(model: type[models.Model]) -> _EdgePlan:
     """Return ``model``'s cached relation-descriptor plan.
@@ -253,7 +237,7 @@ def _edge_plan(model: type[models.Model]) -> _EdgePlan:
     for field in model._meta.get_fields():
         if is_single_column_foreign_key(field):
             cascadable.append(field)
-        elif _is_unsupported_forward_edge(field):
+        elif is_forward_single_relation(field):
             unsupported.append(field.name)
     return _EdgePlan(cascadable=tuple(cascadable), unsupported=tuple(unsupported))
 

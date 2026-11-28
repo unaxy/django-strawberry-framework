@@ -58,11 +58,8 @@ from strawberry.types.base import (
     StrawberryType,
     get_object_definition,
 )
-from strawberry.types.enum import StrawberryEnumDefinition
 from strawberry.types.field import UNRESOLVED
 from strawberry.types.object_type import StrawberryObjectDefinition
-from strawberry.types.scalar import ScalarDefinition
-from strawberry.types.union import StrawberryUnion
 from strawberry.utils.typing import is_union
 from typing_extensions import TypeIs, override
 
@@ -705,17 +702,7 @@ def _scalar_name(scalar: object, *, converter: GraphQLCoreConverter) -> str:
     """
     if is_scalar(scalar, converter.scalar_registry):
         return _from_scalar(converter, scalar).name
-    strawberry_type: object = introspection.mro_attr(scalar, "__strawberry_definition__", None)
-    if strawberry_type is None and isinstance(
-        scalar,
-        (
-            StrawberryEnumDefinition,
-            StrawberryObjectDefinition,
-            ScalarDefinition,
-            StrawberryUnion,
-        ),
-    ):
-        strawberry_type = scalar
+    strawberry_type: object = introspection.mro_attr(scalar, "__strawberry_definition__", scalar)
     if isinstance(strawberry_type, StrawberryType):
         return _converter_type_name(converter.config.name_converter, strawberry_type)
     if is_class(scalar):

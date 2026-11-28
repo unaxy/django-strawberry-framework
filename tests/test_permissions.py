@@ -112,7 +112,6 @@ from django_strawberry_framework.permissions import (
     _cascade_state,
     _edge_error_renderer,
     _edge_plan,
-    _is_unsupported_forward_edge,
     _root_error_renderer,
     _validate_fields,
     aapply_cascade_permissions,
@@ -554,15 +553,10 @@ def test_single_column_scope_skips_m2m_reverse_and_generic() -> None:
     )  # backing FK, single column
     assert getattr(by_name["genres"], "many_to_many", False) is True
     assert is_single_column_foreign_key(by_name["genres"]) is False  # M2M, join table
-    assert _is_unsupported_forward_edge(by_name["genres"]) is False  # ...and skippable
     assert is_single_column_foreign_key(by_name["content_object"]) is False  # GFK, virtual
-    assert _is_unsupported_forward_edge(by_name["content_object"]) is True  # fail-closed
     assert is_single_column_foreign_key(by_name["tags"]) is False  # GenericRelation, one-to-many
-    assert _is_unsupported_forward_edge(by_name["tags"]) is False
     assert is_single_column_foreign_key(by_name["children"]) is False  # reverse FK
-    assert _is_unsupported_forward_edge(by_name["children"]) is False
     assert is_single_column_foreign_key(by_name["profile"]) is False  # reverse O2O
-    assert _is_unsupported_forward_edge(by_name["profile"]) is False
 
 
 def test_a_visible_reverse_generic_relation_stays_skippable() -> None:
@@ -576,7 +570,6 @@ def test_a_visible_reverse_generic_relation_stays_skippable() -> None:
     reverse = RpGenericTag._meta.get_field("holder")
 
     assert is_single_column_foreign_key(reverse) is False
-    assert _is_unsupported_forward_edge(reverse) is False
     assert _edge_plan(RpGenericTag).unsupported == ("content_object",)
 
 

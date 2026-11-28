@@ -229,9 +229,7 @@ def test_stamp_node_type_passes_through_none_and_unstampable_objects() -> None:
     assert implements_relay_node(CategoryNode)
     assert _stamp_node_type(CategoryNode, None) is None
     unstampable = object()
-    # basedpyright: a plain stand-in class carrying no definition, which the code under test
-    # reads through getattr; _stamp_node_type types the parameter as type[_RelayDjangoType]
-    assert _stamp_node_type(object, unstampable) is unstampable  # pyright: ignore[reportArgumentType]
+    assert _stamp_node_type(CategoryNode, unstampable) is unstampable
     assert not hasattr(unstampable, TYPE_CAST_ATTRIBUTE)
 
 

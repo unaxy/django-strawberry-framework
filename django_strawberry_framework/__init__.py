@@ -63,28 +63,22 @@ __version__ = "0.0.15"
 
 # The DRF-soft-dependency public names, resolved lazily by NAME through the shared
 # ``rest_framework.require_drf()`` guard (spec-039 Decision 12). Each maps a
-# public name to its ``(submodule, attr)`` import target; ALL are deliberately ABSENT
+# public name to the submodule defining it; ALL are deliberately ABSENT
 # from ``__all__`` so ``from django_strawberry_framework import *`` stays DRF-free.
 # ``SerializerMutation`` is the write base; ``register_serializer_field_converter`` +
 # ``SerializerFieldConversion`` are the public serializer-field converter-registry
 # surface (a consumer registers a converter returning a ``SerializerFieldConversion``);
 # ``NestedSerializerConfig`` is the explicit opt-in for nested serializer inputs
 # (``Meta.nested_fields = {"items": NestedSerializerConfig(...)}``).
-_DRF_SOFT_EXPORTS: dict[str, tuple[str, str]] = {
-    "SerializerMutation": (".rest_framework.sets", "SerializerMutation"),
-    "register_serializer_field_converter": (
-        ".rest_framework.serializer_converter",
-        "register_serializer_field_converter",
-    ),
-    "SerializerFieldConversion": (
-        ".rest_framework.serializer_converter",
-        "SerializerFieldConversion",
-    ),
-    "describe_serializer_input": (".rest_framework.inputs", "describe_serializer_input"),
-    "NestedSerializerConfig": (".rest_framework.inputs", "NestedSerializerConfig"),
+_DRF_SOFT_EXPORTS: dict[str, str] = {
+    "SerializerMutation": ".rest_framework.sets",
+    "register_serializer_field_converter": ".rest_framework.serializer_converter",
+    "SerializerFieldConversion": ".rest_framework.serializer_converter",
+    "describe_serializer_input": ".rest_framework.inputs",
+    "NestedSerializerConfig": ".rest_framework.inputs",
     # The frozen hook surface: the context every serializer consumer hook
     # receives instead of the live located instance.
-    "SerializerHookContext": (".rest_framework.hook_context", "SerializerHookContext"),
+    "SerializerHookContext": ".rest_framework.hook_context",
 }
 
 # The same names, imported for the type checker only, so a consumer's
@@ -127,13 +121,12 @@ def __getattr__(name: str) -> Any:  # pyright: ignore[reportExplicitAny, reportA
     These names are deliberately ABSENT from ``__all__`` so ``from
     django_strawberry_framework import *`` stays DRF-free and never trips the guard.
     """
-    target = _DRF_SOFT_EXPORTS.get(name)
-    if target is not None:
+    submodule = _DRF_SOFT_EXPORTS.get(name)
+    if submodule is not None:
         from .rest_framework import require_drf  # noqa: PLC0415 - DRF is optional
 
         _ = require_drf()
-        submodule, attr = target
-        return _read_attr(import_module(submodule, __name__), attr)
+        return _read_attr(import_module(submodule, __name__), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

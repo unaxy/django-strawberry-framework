@@ -160,15 +160,10 @@ def test_import_string_or_command_error_resolves_valid_path(
     assert resolved is read_attr(module, "schema")
 
 
-def test_import_string_or_command_error_requires_module_path() -> None:
-    with pytest.raises(CommandError, match="a module path is required"):
-        import_string_or_command_error("schema")
-
-
 @pytest.mark.parametrize(
     "dotted_path",
-    [".schema", ".relative.schema"],
-    ids=["dot-attr", "relative-module"],
+    ["schema", ".schema", ".relative.schema"],
+    ids=["no-module", "dot-attr", "relative-module"],
 )
 def test_import_string_or_command_error_rejects_malformed_module_path(dotted_path: str) -> None:
     with pytest.raises(CommandError, match=r"module path is empty|relative module paths"):

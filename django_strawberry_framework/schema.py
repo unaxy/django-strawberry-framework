@@ -257,31 +257,6 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         field_def = self.schema.get_field(parent_type, field_nodes[0].name.value)
         return getattr(wrapped_resolver(field_def), MUTATION_CLASS_MARKER, None)
 
-    def _refuse_uncommitted_window(
-        self,
-        alias: str,
-        field_nodes: list[FieldNode],
-        path: Path,
-    ) -> None:
-        """Fail the field when the window's connection was closed inside its transaction.
-
-        The window's closed-connection rule, consulted after the atomic exited in
-        both execution modes. Closing a connection inside an atomic block marks it
-        ``closed_in_transaction``, and ``Atomic.__exit__`` then skips the commit
-        WITHOUT raising (the database rolls the transaction back itself), so a
-        clean exit alone would let the field report a payload - often a node id -
-        for a write that was never stored. The flag stays set until the
-        connection is next opened, so it is still readable here. The error is
-        located at the mutation field, exactly as graphql-core locates a
-        resolver's failure on a non-null field.
-        """
-        if connections[alias].closed_in_transaction:
-            raise located_error(
-                TransactionManagementError(_CLOSED_WINDOW_MESSAGE),
-                field_nodes,
-                path.as_list(),
-            )
-
     def _run_window(
         self,
         alias: str,
@@ -306,7 +281,16 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
                 result = run()
             if len(self.collected_errors.errors) > errors_before:
                 transaction.set_rollback(True, using=alias)
-        self._refuse_uncommitted_window(alias, field_nodes, path)
+        # Closing a connection inside an atomic marks it ``closed_in_transaction`` and
+        # ``Atomic.__exit__`` then skips the commit without raising, so a clean exit
+        # would report a payload for a write never stored. The flag stays set until the
+        # connection reopens, and the error is located at the mutation field.
+        if connections[alias].closed_in_transaction:
+            raise located_error(
+                TransactionManagementError(_CLOSED_WINDOW_MESSAGE),
+                field_nodes,
+                path.as_list(),
+            )
         return result
 
     async def _execute_mutation_field_async(

@@ -42,7 +42,6 @@ from django_strawberry_framework.conf import (
     relay_globalid_strategy_setting,
     reload_settings,
     resource_policy_setting,
-    single_parent_fast_path_setting,
     testing_endpoint_setting,
     upstream_patches_enabled,
 )
@@ -374,39 +373,6 @@ def test_testing_endpoint_setting_carries_pytest_collection_guard() -> None:
     assert read_attr(testing_endpoint_setting, "__test__") is False
 
 
-def test_single_parent_fast_path_setting_defaults_true_when_absent() -> None:
-    """The runtime single-parent fast path is ON by default (key/settings absent)."""
-    assert single_parent_fast_path_setting() is True
-
-
-def test_single_parent_fast_path_setting_reads_explicit_values_live(
-    settings: pytest_django.Settings,
-) -> None:
-    """An explicit boolean is read LIVE - each dict assignment triggers reload_settings.
-
-    The flag is consumed at FETCH time (``optimizer/single_parent_fetch.py``), so
-    an ``override_settings`` / live reassignment must be observed immediately
-    rather than being baked into a plan cache.
-    """
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"SINGLE_PARENT_FAST_PATH": False}
-    assert single_parent_fast_path_setting() is False
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"SINGLE_PARENT_FAST_PATH": True}
-    assert single_parent_fast_path_setting() is True
-
-
-@pytest.mark.parametrize(
-    "value",
-    [pytest.param(0, id="integer-zero"), pytest.param("yes", id="text")],
-)
-def test_single_parent_fast_path_setting_is_an_unvalidated_toggle(
-    settings: pytest_django.Settings,
-    value: object,
-) -> None:
-    """The reader preserves a non-bool value; downstream truthiness owns the toggle."""
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"SINGLE_PARENT_FAST_PATH": value}
-    assert single_parent_fast_path_setting() is value
-
-
 @pytest.mark.parametrize(
     ("key", "reader", "value"),
     [
@@ -477,7 +443,7 @@ def test_delattr_clears_stale_cache_and_restores_defaults(
     assert conf.settings.FILTER_KEY == "x"
     assert upstream_patches_enabled("strawberry") is False
     assert nested_connection_strategy_setting() == "eager"
-    assert single_parent_fast_path_setting() is False
+    assert conf.settings.SINGLE_PARENT_FAST_PATH is False
     assert testing_endpoint_setting() == "/custom/"
     assert hide_flat_filters_setting() is True
     assert relay_globalid_strategy_setting() == "type"
@@ -493,7 +459,6 @@ def test_delattr_clears_stale_cache_and_restores_defaults(
         _ = conf.settings.FILTER_KEY
     assert upstream_patches_enabled("strawberry") is True
     assert nested_connection_strategy_setting() == "windowed"
-    assert single_parent_fast_path_setting() is True
     assert testing_endpoint_setting() == "/graphql/"
     assert hide_flat_filters_setting() is False
     assert relay_globalid_strategy_setting() is None
@@ -517,13 +482,6 @@ def test_delattr_clears_stale_cache_and_restores_defaults(
             "windowed",
             "in_memory",
             id="nested-strategy",
-        ),
-        pytest.param(
-            "SINGLE_PARENT_FAST_PATH",
-            single_parent_fast_path_setting,
-            True,
-            False,
-            id="single-parent",
         ),
         pytest.param(
             "TESTING_ENDPOINT",

@@ -50,10 +50,6 @@ def import_module_symbol_or_command_error(selector: str, *, default_symbol_name:
 
 def import_string_or_command_error(dotted_path: str) -> object:
     """Resolve an absolute Django dotted object path."""
-    module_name, separator, _attribute_name = dotted_path.rpartition(".")
-    if not separator:
-        raise CommandError(
-            f"{dotted_path!r} is not a valid dotted object path: a module path is required.",
-        )
+    module_name = dotted_path.rpartition(".")[0]
     _validate_absolute_module_path(dotted_path, module_name, label="dotted object path")
     return import_or_command_error(lambda: _import_object(dotted_path))

@@ -53,7 +53,8 @@ from typing import TYPE_CHECKING, ClassVar
 from django.db.models import QuerySet
 from typing_extensions import override
 
-from django_strawberry_framework.conf import single_parent_fast_path_setting
+from django_strawberry_framework.conf import SINGLE_PARENT_FAST_PATH_KEY, settings
+from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.connections import window_range_plan
 
 from . import logger
@@ -208,7 +209,7 @@ def _fetch_single_parent_rows(queryset: SingleParentWindowQuerySet) -> list[mode
         return None
     # The flag is read at FETCH time so ``override_settings`` is observed live.
 
-    if not single_parent_fast_path_setting():
+    if not read_attr(settings, SINGLE_PARENT_FAST_PATH_KEY, True):
         return None
     if unwindowable_child_queryset_reason(queryset) is not None:
         return None

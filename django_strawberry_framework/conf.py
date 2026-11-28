@@ -491,16 +491,6 @@ def nested_connection_strategy_setting() -> object:
     return getattr(settings, NESTED_CONNECTION_STRATEGY_KEY, "windowed")
 
 
-def single_parent_fast_path_setting() -> object:
-    """Whether the runtime single-parent degenerate window fast path is enabled.
-
-    Reads DJANGO_STRAWBERRY_FRAMEWORK["SINGLE_PARENT_FAST_PATH"], default True.
-    Consumed at FETCH time by optimizer/single_parent_fetch.py so the flag is
-    plan-cache invisible and override_settings-testable.
-    """
-    return getattr(settings, SINGLE_PARENT_FAST_PATH_KEY, True)
-
-
 def testing_endpoint_setting() -> str:
     """The configured project-wide GraphQL endpoint for the test-client family.
 
