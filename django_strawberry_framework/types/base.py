@@ -441,7 +441,6 @@ def _validate_globalid_strategy(
     value: object,
     *,
     relay_shaped: bool,
-    source: str = "meta",
 ) -> "GlobalIDStrategy | None":
     """Validate one ``globalid_strategy``-shaped value and return the normalized form.
 
@@ -460,16 +459,13 @@ def _validate_globalid_strategy(
     promoted to a build-time ``ConfigurationError``); any other type raises.
 
     ``model`` selects the error framing: a model names the offending type by
-    its class name; ``None`` names ``RELAY_GLOBALID_STRATEGY``. ``source``
-    selects the gate: ``"meta"`` (the default) enforces the Relay-Node-shape
-    gate; ``"setting"`` skips it (the per-type gate already ran at type
-    creation, so the setting path passes ``relay_shaped=True`` and
-    ``model=None``).
+    its class name; ``None`` names ``RELAY_GLOBALID_STRATEGY``. The setting path
+    passes ``relay_shaped=True`` (the per-type Relay-Node-shape gate already ran
+    at type creation), so only the ``Meta`` path can trip the gate.
     """
     if value is None:
         return None
-    is_meta = source == "meta"
-    # Only the setting path (``source="setting"``) passes ``model=None``.
+    # Only the setting path passes ``model=None``.
     subject = (
         f"{model.__name__}.Meta.globalid_strategy"
         if model is not None
@@ -490,10 +486,8 @@ def _validate_globalid_strategy(
             f"{subject} must be one of {sorted(STRING_GLOBALID_STRATEGIES)} or a callable; "
             f"got {value!r}.",
         )
-    # The Relay-Node-shape gate is a ``Meta``-only concern (the setting path's
-    # per-type gate already ran at type creation); mirrors
-    # ``_validate_connection``'s gate and remediation text.
-    _require_relay_shape(subject, relay_shaped=relay_shaped or not is_meta)
+    # Mirrors ``_validate_connection``'s gate and remediation text.
+    _require_relay_shape(subject, relay_shaped=relay_shaped)
     return normalized
 
 
@@ -538,22 +532,6 @@ def _validate_globalid_callable(subject: str, value: Callable[..., object]) -> N
 _NODEID_STRING_RE = re.compile(r"(?:^|\.)NodeID\[")
 
 
-def _has_node_id_marker(hint: object) -> bool:
-    """Return True when ``hint`` is ``Annotated[T, NodeIDPrivate()]``.
-
-    In the installed Strawberry, ``relay.NodeID[T]`` IS
-    ``typing.Annotated[T, NodeIDPrivate()]`` - the explicit ``Annotated``
-    form and the ``relay.NodeID`` sugar collapse to the same shape, so
-    ``typing.get_origin`` returns ``typing.Annotated`` for both and the
-    ``NodeIDPrivate`` instance lives in ``typing.get_args(...)``'s
-    metadata slot.
-    """
-    if typing.get_origin(hint) is not Annotated:
-        return False
-    args: tuple[object, ...] = typing.get_args(hint)
-    return any(isinstance(arg, NodeIDPrivate) for arg in args)
-
-
 def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
     r"""Return True when ``cls.__annotations__['id']`` is ``relay.NodeID[...]``.
 
@@ -581,8 +559,10 @@ def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
        confirms the shape so the id-field collision guard can accept the
        escape hatch at class-creation time.
     2. **Resolved-object form** (``id: relay.NodeID[int]``, evaluated at
-       class-creation time). Delegated to ``_has_node_id_marker`` which
-       checks for ``Annotated[T, NodeIDPrivate()]``.
+       class-creation time). In the installed Strawberry, ``relay.NodeID[T]``
+       IS ``typing.Annotated[T, NodeIDPrivate()]``, so the explicit
+       ``Annotated`` form and the sugar collapse to the same shape: matched
+       when ``typing.get_args`` holds a ``NodeIDPrivate`` instance.
 
     Precondition: ``"id" in cls.__annotations__``. The only call site
     (the Relay-id collision guard in ``DjangoType.__init_subclass__``)
@@ -594,7 +574,10 @@ def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
     raw = cls.__annotations__["id"]
     if is_str(raw):
         return bool(_NODEID_STRING_RE.search(introspection.text(raw)))
-    return _has_node_id_marker(raw)
+    if typing.get_origin(raw) is not Annotated:
+        return False
+    args: tuple[object, ...] = typing.get_args(raw)
+    return any(isinstance(arg, NodeIDPrivate) for arg in args)
 
 
 def _is_relay_shaped(cls: "type[DjangoType]", interfaces: tuple[type[object], ...]) -> bool:
@@ -1197,8 +1180,6 @@ def _validate_interfaces(meta: object, model: type[models.Model]) -> tuple[type[
             f"{model.__name__}.Meta.interfaces must be a tuple/list of Strawberry interface "
             f"classes or a single interface class, got {type(raw).__name__}.",
         )
-    if entries == ():
-        return ()
     model_name = model.__name__
     seen_ids: set[int] = set()
     duplicates: list[str] = []
@@ -1223,11 +1204,10 @@ def _validate_interfaces(meta: object, model: type[models.Model]) -> tuple[type[
                 "Strawberry interface. Use @strawberry.interface or one of the "
                 "strawberry.relay interface classes.",
             )
-        entry_id = id(entry)
-        if entry_id in seen_ids:
+        if id(entry) in seen_ids:
             duplicates.append(entry.__name__)
         else:
-            seen_ids.add(entry_id)
+            seen_ids.add(id(entry))
         interfaces.append(entry)
     if duplicates:
         raise ConfigurationError(

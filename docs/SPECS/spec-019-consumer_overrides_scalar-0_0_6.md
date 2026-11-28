@@ -36,10 +36,9 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] `django_strawberry_framework/types/definition.py::DjangoTypeDefinition` carries `consumer_annotated_scalar_fields: frozenset[str] = frozenset()` in the **grouped-by-style** order (Decision 3): annotated-relation, annotated-scalar, assigned-relation, assigned-scalar.
   - [ ] The set is unioned into `consumer_authored_fields` at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"consumer_authored_fields = frozenset"`. The scalar branch of `_build_annotations` short-circuits on `consumer_authored_fields` membership, so synthesis is skipped for annotation-only scalars, and the post-merge line at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"cls.__annotations__ = {**synthesized, **consumer_annotations}"` leaves the consumer's annotation untouched.
   - [ ] The set is passed to `DjangoTypeDefinition` at the registration call site (`django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"definition = DjangoTypeDefinition("`).
-  - [ ] **Module-scope helpers for the Relay guard**, in `django_strawberry_framework/types/base.py` **above** `DjangoType`'s class definition. The guard body calls `_id_annotation_is_relay_node_id(cls)`, which calls `_has_node_id_marker(...)`, which uses `_NODEID_STRING_RE` — all three exist at module scope when the guard executes. Full bodies in [Decision 7](#decision-7--relay-id-override-collision)'s code block.
+  - [ ] **Module-scope helpers for the Relay guard**, in `django_strawberry_framework/types/base.py` **above** `DjangoType`'s class definition. The guard body calls `_id_annotation_is_relay_node_id(cls)`, which uses `_NODEID_STRING_RE` — both exist at module scope when the guard executes. Full bodies in [Decision 7](#decision-7--relay-id-override-collision)'s code block.
     - [ ] `_NODEID_STRING_RE = re.compile(r"(?:^|\.)NodeID\[")` — module-scope (compiled once per process).
-    - [ ] `def _has_node_id_marker(hint: object) -> bool:` returning `typing.get_origin(hint) is Annotated and any(isinstance(arg, NodeIDPrivate) for arg in typing.get_args(hint))`.
-    - [ ] `def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:` reading `cls.__annotations__["id"]` directly and dispatching on `isinstance(raw, str)` — string form to the regex, resolved form to `_has_node_id_marker`.
+    - [ ] `def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:` reading `cls.__annotations__["id"]` directly and dispatching on `isinstance(raw, str)` — string form to the regex, resolved form to `typing.get_origin(raw) is Annotated and any(isinstance(arg, NodeIDPrivate) for arg in typing.get_args(raw))`.
     - [ ] `def _is_relay_shaped(cls: "type[DjangoType]", interfaces: tuple[type[object], ...]) -> bool:` returning `any(issubclass(i, relay.Node) for i in interfaces) or issubclass(cls, relay.Node)` — the single source of truth for the Relay-shape predicate, read by both this card's collision guard and the `_is_suppressed_relay_pk` owner behind `_build_annotations`.
   - [ ] **Relay `id` collision guard.** After the `consumer_annotated_scalar_fields` / `consumer_assigned_scalar_fields` collections are built but before `_build_annotations` is invoked, detect: (a) `_is_relay_shaped(cls, validated.interfaces)` is True for the `interfaces` tuple returned by `_validate_meta`; AND (b) the consumer authored an entry for the GraphQL field name `"id"` — either an annotation (`"id" in cls.__annotations__`; key-presence rather than value-truthiness, so unusual annotations like `id: None`, `id: Literal[None]`, or string forms that evaluate to false-y types are also detected) or an assignment (`isinstance(cls.__dict__.get("id"), StrawberryField)`). Two reject paths:
     - **Assigned `id = <StrawberryField>`**: always rejected on a Relay-Node-shaped type. The error message names three supported alternatives: `@classmethod resolve_id` for a custom id resolver, `id: relay.NodeID[<pk_type>]` for a custom id annotation, and a **resolver-backed sibling field** — e.g. `@strawberry.field(description="…") def display_id(self) -> strawberry.ID: return str(self.pk)` — for the field-level GraphQL metadata use case. Assigned `id` overrides — including `@strawberry.field def id(self) -> relay.GlobalID: ...`, which Strawberry itself would accept — are banned uniformly on Relay-Node-shaped types.
@@ -282,15 +281,6 @@ if relay_shaped:
 _NODEID_STRING_RE = re.compile(r"(?:^|\.)NodeID\[")
 
 
-def _has_node_id_marker(hint: object) -> bool:
-    # ``relay.NodeID[T]`` IS ``typing.Annotated[T, NodeIDPrivate()]``: the explicit
-    # ``Annotated`` form and the sugar collapse to the same shape.
-    if typing.get_origin(hint) is not Annotated:
-        return False
-    args: tuple[object, ...] = typing.get_args(hint)
-    return any(isinstance(arg, NodeIDPrivate) for arg in args)
-
-
 def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
     # Reads ``cls.__annotations__`` directly - no ``typing.get_type_hints`` - so
     # no sibling annotation can influence the verdict and the behavior is the
@@ -298,7 +288,12 @@ def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
     raw = cls.__annotations__["id"]
     if isinstance(raw, str):
         return bool(_NODEID_STRING_RE.search(raw))
-    return _has_node_id_marker(raw)
+    # ``relay.NodeID[T]`` IS ``typing.Annotated[T, NodeIDPrivate()]``: the explicit
+    # ``Annotated`` form and the sugar collapse to the same shape.
+    if typing.get_origin(raw) is not Annotated:
+        return False
+    args: tuple[object, ...] = typing.get_args(raw)
+    return any(isinstance(arg, NodeIDPrivate) for arg in args)
 
 
 def _is_relay_shaped(cls: "type[DjangoType]", interfaces: tuple[type[object], ...]) -> bool:
@@ -342,7 +337,7 @@ Slice 1 holds the code and its tests (collection + definition field + guard); Sl
 
 | Slice | Files | Tests | Notes |
 |---|---|---|---|
-| 1 | `types/base.py`, `types/definition.py`, `tests/types/test_definition_order.py`, `tests/types/test_converters.py` (the nested-`ArrayField` bypass test), `examples/fakeshop/test_query/test_scalars_api.py` (the live SDL test) | 19 tests: 4 core overrides (one live) + 4 converter-bypass + 11 Relay collision (5 reject + 6 accept) | The Relay guard and the four module-scope helpers (`_NODEID_STRING_RE`, `_has_node_id_marker`, `_id_annotation_is_relay_node_id`, `_is_relay_shaped`). |
+| 1 | `types/base.py`, `types/definition.py`, `tests/types/test_definition_order.py`, `tests/types/test_converters.py` (the nested-`ArrayField` bypass test), `examples/fakeshop/test_query/test_scalars_api.py` (the live SDL test) | 19 tests: 4 core overrides (one live) + 4 converter-bypass + 11 Relay collision (5 reject + 6 accept) | The Relay guard and the three module-scope helpers (`_NODEID_STRING_RE`, `_id_annotation_is_relay_node_id`, `_is_relay_shaped`). |
 | 2 | `tests/types/test_base.py` | None | No override-contract copy outside the matrix home. |
 | 3 | `types/base.py` | None | Documentation only — the `_consumer_assigned_fields` docstring. |
 | 4 | `__init__.py`, `tests/base/test_init.py` | None | One version bump for the whole `0.0.6` release. |

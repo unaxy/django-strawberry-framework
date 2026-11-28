@@ -8,7 +8,7 @@ self-FK over HTTP lives in
 ``examples/fakeshop/test_query/test_scalars_api.py``
 (``test_nullable_self_fk_dangling_parent_resolves_to_null_over_http``). This module
 keeps direct ``_make_relation_resolver`` / ``_check_n1`` calls, consumer-exception propagation,
-router mocks, ``resolver.__name__``, and the nullable ``DoesNotExist`` swallow a
+router mocks, the generated closure each cardinality returns, and the nullable ``DoesNotExist`` swallow a
 planned JOIN never takes.
 
 Ancestor-prefetch MTI payloads and SQL costs live in
@@ -134,8 +134,8 @@ def _isolate_registry() -> Iterator[None]:
 
 
 @pytest.mark.django_db
-def test_make_relation_resolver_many_side_is_named_resolve_field() -> None:
-    """Generated many-side resolver is named ``resolve_<field>`` and reads the relation's manager.
+def test_make_relation_resolver_many_side_is_the_many_resolver() -> None:
+    """The many side gets the generated many-side resolver, which reads the relation's manager.
 
     Payload and SQL live in ``examples/fakeshop/test_query/test_products_visibility_api.py``.
     """
@@ -146,14 +146,14 @@ def test_make_relation_resolver_many_side_is_named_resolve_field() -> None:
         Category._meta.get_field("items"),
         _parent_type(Category, fields=("id", "items")),
     )
-    assert resolver.__name__ == "resolve_items"
+    assert resolver.__name__ == "many_resolver"
     rows = resolver(category, make_info())
     assert is_iterable(rows)
     assert list(rows) == list(category.items.all())
 
 
-def test_make_relation_resolver_forward_is_named_resolve_field() -> None:
-    """Generated forward-FK resolver is named ``resolve_<field>``.
+def test_make_relation_resolver_forward_is_the_forward_resolver() -> None:
+    """A forward FK gets the generated forward resolver.
 
     Payload and SQL live in ``examples/fakeshop/test_query/test_products_visibility_api.py``.
     """
@@ -166,7 +166,7 @@ def test_make_relation_resolver_forward_is_named_resolve_field() -> None:
         one_to_one=False,
     )
     resolver = _stand_in_resolver(fake_field)
-    assert resolver.__name__ == "resolve_category"
+    assert resolver.__name__ == "forward_resolver"
 
     sentinel = object()
     fake_info = make_info()
@@ -614,7 +614,7 @@ def test_make_relation_resolver_reverse_one_to_one_returns_none_on_doesnotexist(
     fake_info = make_info()
     assert resolver(RootMissingProfile(), fake_info) is None
     assert resolver(RootWithProfile(), fake_info) == "the-profile"
-    assert resolver.__name__ == "resolve_profile"
+    assert resolver.__name__ == "reverse_one_to_one_resolver"
 
 
 # ---------------------------------------------------------------------------

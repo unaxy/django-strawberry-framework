@@ -119,7 +119,7 @@ _SetT = TypeVar("_SetT", bound="type[FilterSet | OrderSet]")
 def _format_unresolved_targets_error(unresolved: list[PendingRelation]) -> str:
     """Return the canonical unresolved relation target error message.
 
-    Sibling convention: ``_format_ambiguity_error`` below owns the canonical
+    Sibling convention: ``_audit_primary_ambiguity`` below owns the canonical
     primary-ambiguity error string; ``types/base.py::_refuse_unknown_fields``
     owns the other consumer-surface ``Meta.fields`` / ``Meta.exclude`` /
     ``Meta.optimizer_hints`` error strings. If consumer-surface ``Meta.*`` keys
@@ -140,30 +140,6 @@ def _format_unresolved_targets_error(unresolved: list[PendingRelation]) -> str:
     )
 
 
-def _format_ambiguity_error(
-    offenders: list[tuple[type[models.Model], tuple[type[DjangoType], ...]]],
-) -> str:
-    """Return the canonical primary-ambiguity error message.
-
-    Sibling of ``_format_unresolved_targets_error`` above; both formatters live
-    at the top of this module so the finalize-time error strings stay
-    grep-stable for tests and consumer error matching. The fix sentence
-    (``Declare Meta.primary = True...``) is the actionable guidance the
-    audit's tests pin against (spec-018 #"with the fix sentence",
-    spec-018 #"test_finalize_ambiguity_error_message_contains_actionable_fix").
-    """
-    parts = [
-        f"  {model.__name__}: {', '.join(t.__name__ for t in types)}" for model, types in offenders
-    ]
-    body = "\n".join(parts)
-    return (
-        "Models with multiple registered DjangoType subclasses and no primary:\n"
-        f"{body}\n\n"
-        "Declare Meta.primary = True on exactly one of the registered "
-        "DjangoType subclasses."
-    )
-
-
 def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) -> None:
     """Reject models with multiple registered DjangoTypes and no declared primary.
 
@@ -175,7 +151,9 @@ def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) 
     types via ``registry.types_for(model)``. Offenders are sorted by
     ``model.__name__`` so the error body is deterministic regardless of consumer
     import order. If the offender list is non-empty, raises ``ConfigurationError``
-    with the canonical message built by ``_format_ambiguity_error``.
+    with the canonical message, whose fix sentence (``Declare Meta.primary =
+    True...``) is the actionable guidance the audit's tests pin (spec-018
+    #"with the fix sentence").
 
     Runs exactly once per build, inside ``finalize_django_types()`` after the
     ``registry.is_finalized()`` short-circuit and before pending-relation
@@ -193,7 +171,15 @@ def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) 
     if not offenders:
         return
     offenders.sort(key=lambda entry: entry[0].__name__)
-    raise ConfigurationError(_format_ambiguity_error(offenders))
+    body = "\n".join(
+        f"  {model.__name__}: {', '.join(t.__name__ for t in types)}" for model, types in offenders
+    )
+    raise ConfigurationError(
+        "Models with multiple registered DjangoType subclasses and no primary:\n"
+        f"{body}\n\n"
+        "Declare Meta.primary = True on exactly one of the registered "
+        "DjangoType subclasses.",
+    )
 
 
 def _field_surface_names(type_cls: type[DjangoType]) -> frozenset[str]:
@@ -250,52 +236,6 @@ def _audit_field_surface(type_cls: type[DjangoType], definition: DjangoTypeDefin
         )
 
 
-def _format_model_label_routing_error(
-    offenders: list[tuple[type[models.Model], type[DjangoType], str | None]],
-) -> str:
-    """Return the canonical model-label-routing-invariant error message.
-
-    Sibling of ``_format_ambiguity_error`` above; both live at the top of this
-    module so the finalize-time error strings stay grep-stable. Each offender is
-    ``(model, emitter_type, primary_strategy)``: a multi-type model whose
-    primary's effective strategy cannot decode the model-label IDs an emitter
-    type mints (spec-031 Decision 8). The fix sentence branches on the
-    primary's recorded strategy: a recorded string strategy can be re-declared
-    to a model-label-decodable one, but a ``None`` primary is not
-    Relay-Node-shaped at all - ``Meta.globalid_strategy`` is rejected on a
-    non-Relay type, so telling the consumer to set it would prescribe an
-    impossible fix. Both branches also offer moving the emitter(s) onto the
-    ``type`` strategy.
-    """
-    parts = [
-        f"  {model.__name__}: {emitter.__name__} emits model-label GlobalIDs but the "
-        f"primary's strategy is {primary_strategy!r}"
-        for model, emitter, primary_strategy in offenders
-    ]
-    body = "\n".join(parts)
-    fixes: list[str] = []
-    if any(strategy is not None for _model, _emitter, strategy in offenders):
-        fixes.append(
-            "Set the primary's Meta.globalid_strategy to 'model' or 'type+model' so the "
-            "model-label IDs route correctly, or move the emitting type(s) to the 'type' "
-            "strategy so their IDs stay type-scoped.",
-        )
-    if any(strategy is None for _model, _emitter, strategy in offenders):
-        fixes.append(
-            "A primary whose strategy is None is not Relay-Node-shaped, so it cannot "
-            "declare Meta.globalid_strategy; make the primary Relay-Node-shaped (or "
-            "re-declare Meta.primary on a Relay-Node-shaped type), or move the emitting "
-            "type(s) to the 'type' strategy so their IDs stay type-scoped.",
-        )
-    fix_sentence = " ".join(fixes)
-    return (
-        "Models whose registered DjangoTypes emit model-label GlobalIDs but whose "
-        "primary cannot decode them:\n"
-        f"{body}\n\n"
-        f"{fix_sentence}"
-    )
-
-
 def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]) -> None:
     """Reject multi-type models whose primary cannot decode emitted model-label IDs.
 
@@ -335,7 +275,34 @@ def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]
     if not offenders:
         return
     offenders.sort(key=lambda entry: entry[0].__name__)
-    raise ConfigurationError(_format_model_label_routing_error(offenders))
+    body = "\n".join(
+        f"  {model.__name__}: {emitter.__name__} emits model-label GlobalIDs but the "
+        f"primary's strategy is {primary_strategy!r}"
+        for model, emitter, primary_strategy in offenders
+    )
+    # A recorded string strategy can be re-declared to a model-label-decodable one; a
+    # ``None`` primary is not Relay-Node-shaped, so ``Meta.globalid_strategy`` (refused on a
+    # non-Relay type) is no fix for it. Both fixes offer the ``type`` strategy for the emitter.
+    fixes: list[str] = []
+    if any(strategy is not None for _model, _emitter, strategy in offenders):
+        fixes.append(
+            "Set the primary's Meta.globalid_strategy to 'model' or 'type+model' so the "
+            "model-label IDs route correctly, or move the emitting type(s) to the 'type' "
+            "strategy so their IDs stay type-scoped.",
+        )
+    if any(strategy is None for _model, _emitter, strategy in offenders):
+        fixes.append(
+            "A primary whose strategy is None is not Relay-Node-shaped, so it cannot "
+            "declare Meta.globalid_strategy; make the primary Relay-Node-shaped (or "
+            "re-declare Meta.primary on a Relay-Node-shaped type), or move the emitting "
+            "type(s) to the 'type' strategy so their IDs stay type-scoped.",
+        )
+    raise ConfigurationError(
+        "Models whose registered DjangoTypes emit model-label GlobalIDs but whose "
+        "primary cannot decode them:\n"
+        f"{body}\n\n"
+        f"{' '.join(fixes)}",
+    )
 
 
 def _first_model_label_emitter(model: type[models.Model]) -> type[DjangoType] | None:
@@ -404,15 +371,13 @@ def _warn_model_label_secondary_collapse(
         if not secondaries:
             continue
         secondary_names = ", ".join(sorted(type_cls.__name__ for type_cls in secondaries))
-        model_meta = model._meta
         logger.warning(
-            "GlobalID identity collapse on model %s.%s: %s emit model-anchored GlobalIDs "
+            "GlobalID identity collapse on model %s: %s emit model-anchored GlobalIDs "
             "that decode to the primary type %s, so node(id:)/nodes(ids:) refetch them as %s "
             "and their distinct identity / get_queryset scope is lost. Set "
             'Meta.globalid_strategy = "type" on the secondary type(s) for disjoint identity '
             "scopes (spec-031 Decision 8).",
-            model_meta.app_label,
-            model_meta.model_name,
+            model._meta.label_lower,
             secondary_names,
             introspection.name(primary),
             introspection.name(primary),
@@ -1015,7 +980,7 @@ def _bind_set_owner_common(
     definition: DjangoTypeDefinition,
     *,
     get_model: Callable[[_SetT], object],
-    format_model_mismatch: Callable[[_SetT, DjangoTypeDefinition], str],
+    format_model_mismatch: Callable[[_SetT, DjangoTypeDefinition, object], str],
     before_second_owner_check: Callable[[_SetT, DjangoTypeDefinition, DjangoTypeDefinition], None],
 ) -> None:
     """Bind ``set_cls._owner_definition`` with the shared first-bind and idempotency checks.
@@ -1025,7 +990,8 @@ def _bind_set_owner_common(
 
     - ``get_model`` reads the set's ``Meta.model`` (FilterSet exposes it via
       ``_meta``, OrderSet via the raw ``Meta``).
-    - ``format_model_mismatch`` produces the family-named first-bind error.
+    - ``format_model_mismatch`` produces the family-named first-bind error from the
+      set, the owner and the set's ``Meta.model``.
     - ``before_second_owner_check`` checks the family's owner-dependent axes
       (``_check_filterset_owner_axes`` / ``_check_orderset_owner_axes``).
 
@@ -1065,7 +1031,7 @@ def _bind_set_owner_common(
         # the order side, which reads the RAW ``Meta.model`` with no
         # metaclass validation) must raise the family model-mismatch error
         # rather than leak ``issubclass()``'s raw ``TypeError``.
-        raise ConfigurationError(format_model_mismatch(set_cls, definition))
+        raise ConfigurationError(format_model_mismatch(set_cls, definition, set_model))
     # The class's OWN binding: a subclass is a separate set wired to its own
     # owner (the multi-owner refusal's remedy), so a base's owner is never its
     # previous one.
@@ -1084,8 +1050,7 @@ def _bind_filterset_owner(
 ) -> None:
     """Bind ``filterset_cls._owner_definition`` to its first owner.
 
-    A filterset declaring no ``Meta.model`` is refused before any binding
-    (``_format_model_less_filterset_error``): the owner's model must BE the
+    A filterset declaring no ``Meta.model`` is refused before any binding: the owner's model must BE the
     filterset's ``Meta.model`` or derive from it (spec-027 Decision 4), and every
     build-time reading of a filter (its input type, the form-versus-column and
     lookup-class refusals, the relation hops its visibility walks) resolves on that
@@ -1096,12 +1061,27 @@ def _bind_filterset_owner(
     ``FilterSet`` subclass per owner.
     """
     if filterset_cls._meta.model is None:
-        raise ConfigurationError(_format_model_less_filterset_error(filterset_cls, definition))
+        model = definition.model.__name__
+        raise ConfigurationError(
+            f"FilterSet {filterset_cls.__qualname__} is declared as the filterset_class "
+            f"of {definition.origin.__qualname__} (model {model}), but declares no Meta.model. "
+            "A filterset's filters are typed, validated and applied against its Meta.model, "
+            f"so a filterset a DjangoType serves must declare one: set Meta.model = {model} "
+            f"(with Meta.fields = [] to publish only its declared filters) on "
+            f"{filterset_cls.__qualname__}, or on a subclass declared as the filterset_class.",
+        )
     _bind_set_owner_common(
         filterset_cls,
         definition,
         get_model=lambda cls: cls._meta.model,
-        format_model_mismatch=_format_owner_model_mismatch_error,
+        format_model_mismatch=partial(
+            _format_owner_set_model_mismatch_error,
+            family="FilterSet",
+            meta_key="filterset_class",
+            article="A",
+            dash=" - ",
+            purpose="lookups",
+        ),
         before_second_owner_check=_check_filterset_owner_axes,
     )
 
@@ -1345,10 +1325,10 @@ def _format_owner_table_mismatch_error(
 def _format_owner_set_model_mismatch_error(
     set_cls: type[FilterSet | OrderSet],
     owner: DjangoTypeDefinition,
+    set_model: object,
     *,
     family: str,
     meta_key: str,
-    set_model: object,
     article: str,
     dash: str,
     purpose: str,
@@ -1358,20 +1338,17 @@ def _format_owner_set_model_mismatch_error(
     The branch-free template both FilterSet and OrderSet first-bind guards
     share. Family words (noun, sidecar key, article, dash around the
     "or a base" clause, lookup purpose) are the ONLY divergence, so the
-    sentence is spelled once and each ``_format_owner_*_model_mismatch_error``
-    wrapper passes its words. Each family's message text is pinned byte for
-    byte (spec-055 Decision 7).
+    sentence is spelled once and each family's ``_bind_*_owner`` passes its words
+    through ``functools.partial``; ``_bind_set_owner_common`` passes the set's
+    non-``None`` ``Meta.model``. The message names all four entities (owner type,
+    owner model, set class, set model, spec-028 Decision 6), and each family's
+    text is pinned byte for byte (spec-055 Decision 7).
     """
     # Class values render through the class-name renderer; a non-class
     # ``Meta.model`` (the string lazy-ref idiom on the raw-Meta order side,
     # or any other non-class value) renders through ``repr`` so the
-    # message names the declared VALUE, not the value's type name. The
-    # ``<unset>`` label keeps the None-shape contract for a defensive call.
-    set_model_name = (
-        (set_model.__name__ if is_class(set_model) else repr(set_model))
-        if set_model is not None
-        else "<unset>"
-    )
+    # message names the declared VALUE, not the value's type name.
+    set_model_name = set_model.__name__ if is_class(set_model) else repr(set_model)
     noun = family.lower()
     return (
         f"{family} {set_cls.__qualname__} is declared as the {meta_key} "
@@ -1383,48 +1360,6 @@ def _format_owner_set_model_mismatch_error(
         f"{set_cls.__qualname__} on "
         f"{owner.model.__name__}, or attach it to a "
         f"{set_model_name} type."
-    )
-
-
-def _format_model_less_filterset_error(
-    filterset_cls: type[FilterSet],
-    owner: DjangoTypeDefinition,
-) -> str:
-    """Return the refusal of a ``Meta.filterset_class`` declaring no ``Meta.model``."""
-    model = owner.model.__name__
-    return (
-        f"FilterSet {filterset_cls.__qualname__} is declared as the filterset_class "
-        f"of {owner.origin.__qualname__} (model {model}), but declares no Meta.model. "
-        "A filterset's filters are typed, validated and applied against its Meta.model, "
-        f"so a filterset a DjangoType serves must declare one: set Meta.model = {model} "
-        f"(with Meta.fields = [] to publish only its declared filters) on "
-        f"{filterset_cls.__qualname__}, or on a subclass declared as the filterset_class."
-    )
-
-
-def _format_owner_model_mismatch_error(
-    filterset_cls: type[FilterSet],
-    owner: DjangoTypeDefinition,
-) -> str:
-    """Return the first-bind owner/filterset model-mismatch message.
-
-    Fires on the FIRST owner binding when a ``Meta.filterset_class`` is
-    keyed on a model unrelated to its owner type's model. Surfacing it at
-    finalize - rather than as the opaque query-time ``FieldError`` the
-    mismatch would otherwise raise once a lookup runs against the wrong
-    model's queryset - names both models so the consumer can realign the
-    wiring. Grep-stable alongside the other ``_format_*`` finalize-error
-    helpers.
-    """
-    return _format_owner_set_model_mismatch_error(
-        filterset_cls,
-        owner,
-        family="FilterSet",
-        meta_key="filterset_class",
-        set_model=filterset_cls._meta.model,
-        article="A",
-        dash=" - ",
-        purpose="lookups",
     )
 
 
@@ -1467,32 +1402,6 @@ def _format_orphan_sets_error(
     )
 
 
-def _format_unregistered_related_target_error(
-    filterset_cls: type[FilterSet],
-    field_name: str,
-    child_filterset: type[FilterSet] | None,
-) -> str:
-    """Return the canonical unregistered-``RelatedFilter``-target finalize message.
-
-    Sibling of ``_format_orphan_sets_error`` above; finalize-time formatters stay
-    grouped here so consumer error matching stays grep-stable. Mirrors the
-    runtime message raised by ``FilterSet._branch_visibility_seed`` for the
-    same misconfiguration so the two surfaces read as one contract.
-    """
-    child_model: object = read_attr(read_attr(child_filterset, "_meta", None), "model", None)
-    target_label = child_model.__qualname__ if is_class(child_model) else "<unresolved>"
-    return (
-        f"Cannot finalize Django types: FilterSet "
-        f"{filterset_cls.__qualname__} declares RelatedFilter "
-        f"{field_name!r} targeting {target_label}, but no "
-        f"DjangoType is registered for that model. The related branch's visibility "
-        f"scoping runs the target type's get_queryset (spec-027 Decision 8); "
-        f"without a registered target the branch would silently return unfiltered "
-        f"rows at request time. Register a DjangoType for {target_label} or remove "
-        f"the RelatedFilter."
-    )
-
-
 def _bind_orderset_owner(orderset_cls: type[OrderSet], definition: DjangoTypeDefinition) -> None:
     """Bind ``orderset_cls._owner_definition`` to its first owner.
 
@@ -1505,35 +1414,15 @@ def _bind_orderset_owner(orderset_cls: type[OrderSet], definition: DjangoTypeDef
         orderset_cls,
         definition,
         get_model=lambda cls: read_attr(read_attr(cls, "Meta", None), "model", None),
-        format_model_mismatch=_format_owner_orderset_model_mismatch_error,
+        format_model_mismatch=partial(
+            _format_owner_set_model_mismatch_error,
+            family="OrderSet",
+            meta_key="orderset_class",
+            article="An",
+            dash=" -- ",
+            purpose="order_by(...) lookups",
+        ),
         before_second_owner_check=_check_orderset_owner_axes,
-    )
-
-
-def _format_owner_orderset_model_mismatch_error(
-    orderset_cls: type[OrderSet],
-    owner: DjangoTypeDefinition,
-) -> str:
-    """Return the first-bind owner/orderset model-mismatch message.
-
-    Fires on the FIRST owner binding when a ``Meta.orderset_class`` is
-    keyed on a model unrelated to its owner type's model. Names all four
-    entities (owner type, owner model, orderset class, orderset model)
-    per spec-028 Decision 6 so the consumer can realign
-    the wiring at finalize time rather than seeing an opaque query-time
-    ``FieldError`` once an ``order_by(...)`` lookup runs against the wrong
-    model's queryset. Grep-stable alongside the other ``_format_*``
-    finalize-error helpers.
-    """
-    return _format_owner_set_model_mismatch_error(
-        orderset_cls,
-        owner,
-        family="OrderSet",
-        meta_key="orderset_class",
-        set_model=read_attr(read_attr(orderset_cls, "Meta", None), "model", None),
-        article="An",
-        dash=" -- ",
-        purpose="order_by(...) lookups",
     )
 
 
@@ -1668,12 +1557,19 @@ def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> 
                 seen_filtersets.add(child_filterset)
                 pending_filtersets.append(child_filterset)
             if filterset_cls._target_type_for_related_filter(related_filter) is None:
+                # Mirrors the runtime message ``FilterSet._branch_visibility_seed`` raises
+                # for the same misconfiguration, so the two surfaces read as one contract.
+                child_model = read_attr(read_attr(child_filterset, "_meta", None), "model", None)
+                target = child_model.__qualname__ if is_class(child_model) else "<unresolved>"
                 raise ConfigurationError(
-                    _format_unregistered_related_target_error(
-                        filterset_cls,
-                        field_name,
-                        child_filterset,
-                    ),
+                    f"Cannot finalize Django types: FilterSet "
+                    f"{filterset_cls.__qualname__} declares RelatedFilter "
+                    f"{field_name!r} targeting {target}, but no "
+                    f"DjangoType is registered for that model. The related branch's visibility "
+                    f"scoping runs the target type's get_queryset (spec-027 Decision 8); "
+                    f"without a registered target the branch would silently return unfiltered "
+                    f"rows at request time. Register a DjangoType for {target} or remove "
+                    f"the RelatedFilter.",
                 )
 
 

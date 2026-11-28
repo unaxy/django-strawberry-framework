@@ -408,12 +408,7 @@ def _validated_globalid_setting() -> GlobalIDStrategy | None:
     setting = relay_globalid_strategy_setting()
     if setting is None:
         return None
-    return _validate_globalid_strategy(
-        None,
-        setting,
-        relay_shaped=True,
-        source="setting",
-    )
+    return _validate_globalid_strategy(None, setting, relay_shaped=True)
 
 
 def _resolve_globalid_strategy(

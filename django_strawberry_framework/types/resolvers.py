@@ -24,7 +24,7 @@ import inspect
 from collections.abc import Callable, Mapping
 from collections.abc import Set as AbstractSet
 from enum import Enum
-from typing import TYPE_CHECKING, Final, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Final, Literal
 
 import strawberry
 from django.db import models, router
@@ -96,14 +96,6 @@ _FieldResolver = Callable[[object, Info[object, object]], object]
 # The generated file resolver reads only its parent, so Strawberry binds just ``root``.
 _FileResolver = Callable[[object], object]
 
-
-class _NamedFieldResolver(Protocol):
-    """A generated resolver as ``_name_resolver`` renames it: a ``def`` with a writable name."""
-
-    __name__: str
-
-
-_NamedFieldResolverT = TypeVar("_NamedFieldResolverT", bound=_NamedFieldResolver)
 
 # Module-level immutable sentinel for the "no elisions registered" branch so
 # the forward-resolver dispatch does not allocate a fresh empty set per call.
@@ -321,18 +313,6 @@ def _check_n1(
         raise OptimizerError(f"Unplanned N+1: {field_name}{suffix}")
     if strictness == "warn":
         _resolver_logger.warning("Potential N+1 on %s%s", field_name, suffix)
-
-
-def _name_resolver(resolver: _NamedFieldResolverT, field_name: str) -> _NamedFieldResolverT:
-    """Stamp ``resolver.__name__`` to ``resolve_<field_name>``.
-
-    Keeps GraphiQL traces readable and centralises the three
-    cardinality-branch rename calls in ``_make_relation_resolver``.
-    ``resolver`` is a module-local ``def`` closure, so its ``__name__`` is
-    writable (``_NamedFieldResolver``).
-    """
-    resolver.__name__ = f"resolve_{field_name}"
-    return resolver
 
 
 def _custom_visibility_type(field_meta: "FieldMeta") -> "type[DjangoType] | None":
@@ -685,7 +665,7 @@ def _make_relation_resolver(
                 return _bounded_list(source, info)
             return list(bounded_rows(source, info))
 
-        return _name_resolver(many_resolver, field_name)
+        return many_resolver
 
     # Absence containment for every single-valued descriptor read: the target's
     # ``DoesNotExist`` is the whole catch (``_absence_catch_spec``) - never a
@@ -746,7 +726,7 @@ def _make_relation_resolver(
             _check_n1(info, root, field_name, parent_type, kind=kind, cache_name=accessor_name)
             return read_single(root, info, accessor_name, None)
 
-        return _name_resolver(reverse_one_to_one_resolver, field_name)
+        return reverse_one_to_one_resolver
 
     def forward_resolver(root: object, info: Info[object, object]) -> object:
         check_deadline(info)
@@ -799,18 +779,14 @@ def _make_relation_resolver(
         )
         return read_single(root, info, field_name, key)
 
-    return _name_resolver(forward_resolver, field_name)
-
-
-# The default for the attachers' ``skip_field_names``: no field skipped.
-_NO_SKIPPED_FIELDS: frozenset[str] = frozenset()
+    return forward_resolver
 
 
 def _attach_relation_resolvers(
     cls: "type[DjangoType]",
     fields: "tuple[ModelField, ...]",
     *,
-    skip_field_names: frozenset[str] = _NO_SKIPPED_FIELDS,
+    skip_field_names: frozenset[str],
 ) -> None:
     """Attach a resolver per relation in the pre-selected ``fields`` list.
 
@@ -843,8 +819,8 @@ def _make_file_resolver(field: "ModelField") -> _FileResolver:
     the storage-property accesses that raise happen later, in Strawberry's
     per-subfield resolution, outside this resolver's reach.
 
-    Stamped via ``_name_resolver`` for trace stability. It takes only ``root``:
-    it reads nothing off ``info``, so it declares none and Strawberry binds none.
+    It takes only ``root``: it reads nothing off ``info``, so it declares none and
+    Strawberry binds none.
     """
     field_name = field.name
 
@@ -852,14 +828,14 @@ def _make_file_resolver(field: "ModelField") -> _FileResolver:
         value = read_attr(root, field_name)
         return value or None
 
-    return _name_resolver(file_resolver, field_name)
+    return file_resolver
 
 
 def _attach_file_resolvers(
     cls: "type[DjangoType]",
     fields: "tuple[ModelField, ...]",
     *,
-    skip_field_names: frozenset[str] = _NO_SKIPPED_FIELDS,
+    skip_field_names: frozenset[str],
 ) -> None:
     """Attach a parent resolver per file/image column in the pre-selected ``fields``.
 

@@ -332,7 +332,7 @@ def test_annotation_only_relation_override_keeps_generated_resolver() -> None:
     finalize_django_types()
 
     items_field = _strawberry_field(CategoryType, "items")
-    assert resolver_function(items_field).__name__ == "resolve_items"
+    assert resolver_function(items_field).__name__ == "many_resolver"
 
 
 def test_assigned_relation_field_override_keeps_consumer_resolver() -> None:
@@ -487,7 +487,7 @@ def test_cross_module_lazy_relation_override_types_the_field_as_the_referenced_c
     finalize_django_types()
 
     items_field = _strawberry_field(CategoryType, "items")
-    assert resolver_function(items_field).__name__ == "resolve_items"
+    assert resolver_function(items_field).__name__ == "many_resolver"
 
     @strawberry.type
     class Query:
@@ -554,7 +554,7 @@ def test_cross_module_lazy_relation_override_wins_over_the_registered_primary_ty
     finalize_django_types()
 
     items_field = _strawberry_field(CategoryType, "items")
-    assert resolver_function(items_field).__name__ == "resolve_items"
+    assert resolver_function(items_field).__name__ == "many_resolver"
 
     @strawberry.type
     class Query:
@@ -1621,7 +1621,7 @@ def test_same_module_string_forward_reference_annotation_survives_finalization()
         finalize_django_types()
 
         items_field = _strawberry_field(StringCategoryType, "items")
-        assert resolver_function(items_field).__name__ == "resolve_items"
+        assert resolver_function(items_field).__name__ == "many_resolver"
     finally:
         globals().pop("StringCategoryType", None)
         globals().pop("StringItemType", None)

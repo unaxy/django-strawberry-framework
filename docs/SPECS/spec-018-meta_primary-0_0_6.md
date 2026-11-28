@@ -89,7 +89,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
 - [ ] Slice 3: Cross-type ambiguity audit at finalization
   - [ ] `_audit_primary_ambiguity(multi_type_models)` in `django_strawberry_framework/types/finalizer.py` per [Decision 5](#decision-5--ambiguity-rules). Module-private: the audit is a finalizer-internal step, not a public surface.
     - Walk the `multi_type_models` tuple the caller materialized from `registry.models_with_multiple_types()`. For each model, if `registry.primary_for(model) is None`: collect into the offenders list along with `registry.types_for(model)`.
-    - If the offenders list is non-empty, sort it by model name and raise `ConfigurationError` (message built by `_format_ambiguity_error`) listing every offending model name and every registered class name, with the fix sentence: `"Declare Meta.primary = True on exactly one of the registered DjangoType subclasses."`.
+    - If the offenders list is non-empty, sort it by model name and raise `ConfigurationError` listing every offending model name and every registered class name, with the fix sentence: `"Declare Meta.primary = True on exactly one of the registered DjangoType subclasses."`.
     - **Placement.** Run inside `finalize_django_types()` **after the `if registry.is_finalized(): return` short-circuit** and **before** pending-relation resolution. Only pure reads may precede it inside the guard — the `multi_type_models` materialization the audit consumes, and the validated `RELAY_GLOBALID_STRATEGY` snapshot — because a read cannot mutate a collected class and so cannot disturb the failure-atomic contract; no class-mutating work may. Placing the audit above the `is_finalized()` guard would make it re-run on every `finalize_django_types()` call, contradicting the [`finalize_django_types` idempotency](#edge-cases-and-constraints) contract. The post-guard, pre-resolution placement gives: (a) the ambiguity error fires before the existing unresolved-target error so consumers see the root cause; (b) the pending-relation resolution path can rely on `registry.get(model)` returning the primary (or the single registered type) without re-checking for ambiguity; (c) the audit runs exactly once per build, on the first successful finalize.
   - [ ] Tests split between `tests/test_registry.py` (idempotency / finalization cluster) and `tests/types/test_definition_order.py` (post-finalize relation resolution), one per test by thematic fit:
     - [ ] `test_finalize_raises_when_model_has_multiple_types_no_primary` — declares two `DjangoType` subclasses on `Item`, neither primary; `finalize_django_types()` raises `ConfigurationError` with message containing the model name and both class names.
@@ -360,10 +360,18 @@ def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) 
     if not offenders:
         return
     offenders.sort(key=lambda entry: entry[0].__name__)
-    raise ConfigurationError(_format_ambiguity_error(offenders))
+    body = "\n".join(
+        f"  {model.__name__}: {', '.join(t.__name__ for t in types)}" for model, types in offenders
+    )
+    raise ConfigurationError(
+        "Models with multiple registered DjangoType subclasses and no primary:\n"
+        f"{body}\n\n"
+        "Declare Meta.primary = True on exactly one of the registered "
+        "DjangoType subclasses.",
+    )
 ```
 
-The offenders are sorted by model name before rendering so the error body is deterministic regardless of consumer import order. `_format_ambiguity_error` renders one `  <Model>: <TypeA>, <TypeB>` line per offender under `Models with multiple registered DjangoType subclasses and no primary:`, followed by the fix sentence.
+The offenders are sorted by model name before rendering so the error body is deterministic regardless of consumer import order. The message renders one `  <Model>: <TypeA>, <TypeB>` line per offender under `Models with multiple registered DjangoType subclasses and no primary:`, followed by the fix sentence.
 
 `models_with_multiple_types()` is a one-liner on `TypeRegistry`, and its one-shot generator shape is why the finalizer materializes it:
 

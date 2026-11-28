@@ -2225,7 +2225,7 @@ def test_consumer_annotation_override_on_file_column_keeps_str_and_no_resolver()
 
 
 def test_no_override_file_column_gets_generated_resolver() -> None:
-    """Without an override, the file column DOES get a generated ``resolve_attachment``.
+    """Without an override, the file column DOES get the generated file resolver.
 
     The control case for the override test above: it pins that the absence of a
     generated resolver in the override case is the override's doing, not a
@@ -2237,7 +2237,7 @@ def test_no_override_file_column_gets_generated_resolver() -> None:
 
     attr = generated_type.__dict__.get("attachment")
     assert callable(attr)
-    assert attr.__name__ == "resolve_attachment"
+    assert attr.__name__ == "file_resolver"
 
 
 def test_consumer_assigned_field_resolver_on_file_column_is_not_clobbered() -> None:
