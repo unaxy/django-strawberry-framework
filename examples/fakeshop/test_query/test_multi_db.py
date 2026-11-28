@@ -114,6 +114,7 @@ from graphql_client import assert_graphql_success as _graphql_data
 from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.types import Info
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoConnection,
@@ -1403,10 +1404,24 @@ def _build_routed_shelves_filter_test_schema() -> Iterator[None]:
             "_RoutedDefaultBranchFilter",
             models.Shelf.objects.using("default"),
         ),
+        "shard_b": _branch_filter(
+            "_RoutedShardBBranchFilter",
+            models.Shelf.objects.using("shard_b"),
+        ),
     }
 
     @strawberry.type
     class _RoutedShelvesQuery:
+        @strawberry.field
+        def raw_branches(self, shelf: str, pinned: str) -> list[str]:
+            del self
+            filterset = branch_filters[pinned](
+                data={"shelves": shelf},
+                queryset=models.Branch.objects.using("shard_b").order_by("name"),
+            )
+            assert filterset.is_valid(), filterset.errors
+            return list(filterset.qs.values_list("name", flat=True))
+
         def _routed_branches(
             self,
             info: Info[object, object],
@@ -1487,6 +1502,46 @@ def test_a_related_filter_queryset_pinned_off_the_routed_read_alias_is_refused()
     } == {"default": [], "shard_b": []}
     assert pinned_read == {"data": {"routedBranches": [{"name": "Kept-default"}]}}, pinned_read
     _assert_read_alias(pinned_read_sql, "default", {"library_branch": 1})
+
+
+class _LibraryReadsToDefaultRouter(_LibraryReadsToShardBRouter):
+    """Send unpinned library reads away from the raw resolver's shard."""
+
+    @override
+    def db_for_read(self, model: type[Model], **_hints: object) -> str | None:
+        return "default" if model._meta.app_label == "library" else None
+
+
+@pytest.mark.usefixtures("private_registry", "_build_routed_shelves_filter_test_schema")
+@pytest.mark.django_db(databases=["default", "shard_b"])
+@pytest.mark.parametrize("pinned", ["unpinned", "shard_b"])
+def test_a_raw_head_choice_follows_its_parents_pinned_alias_under_a_read_router(
+    pinned: str,
+) -> None:
+    """A valid shard-only key is cleaned and filtered on the parent alias, despite the router."""
+    branch = models.Branch.objects.using("shard_b").create(name="Local", city="Boston")
+    shelf = models.Shelf.objects.using("shard_b").create(
+        code="A-1",
+        topic="permanent collection",
+        branch=branch,
+    )
+    with override_settings(
+        ROOT_URLCONF=__name__,
+        DATABASE_ROUTERS=[_LibraryReadsToDefaultRouter()],
+        MIDDLEWARE=middleware_without_debug_toolbar(),
+    ):
+        clear_url_caches()
+        try:
+            payload, sql = _capture_payload(
+                "query ($shelf: String!, $pinned: String!) "
+                "{ rawBranches(shelf: $shelf, pinned: $pinned) }",
+                variables={"shelf": str(shelf.pk), "pinned": pinned},
+            )
+        finally:
+            clear_url_caches()
+
+    assert payload == {"data": {"rawBranches": ["Local"]}}, payload
+    _assert_read_alias(sql, "shard_b", {"library_shelf": 1, "library_branch": 1})
 
 
 # ---------------------------------------------------------------------------

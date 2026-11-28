@@ -70,6 +70,7 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
+from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import (
@@ -775,6 +776,38 @@ class ScopedBranchRootFilter(FilterSet):
         fields = ()
 
 
+class RawHeadShelfFilter(FilterSet):
+    """A head target with no all-values fields that query while constructing the form."""
+
+    class Meta:
+        model = models.Shelf
+        fields = ()
+
+
+class RawPinnedBookFilter(FilterSet):
+    """A raw head whose invalid pin must be refused before its choices are cleaned."""
+
+    shelf = RelatedFilter(
+        RawHeadShelfFilter,
+        field_name="shelf",
+        queryset=models.Shelf.objects.using("elsewhere"),
+    )
+
+    class Meta:
+        model = models.Book
+        fields = ()
+
+
+class ScopedCopiedHeadFilter(FilterSet):
+    """A copied book head reached through a branch's shelves and books."""
+
+    books = RelatedFilter(RawPinnedBookFilter, field_name="shelves__books")
+
+    class Meta:
+        model = models.Branch
+        fields = ()
+
+
 def _scoped_raw_titles(variant: str, query: str, request: HttpRequest) -> list[str]:
     """A consumer's own ``<book set>(data, queryset, request=...).qs``."""
     filterset = _SCOPED_BOOK_SETS[variant](
@@ -785,6 +818,13 @@ def _scoped_raw_titles(variant: str, query: str, request: HttpRequest) -> list[s
     assert filterset.is_valid(), filterset.errors
     matched: QuerySet[Model] = filterset.qs
     return [require_instance(read_attr(book, "title"), str) for book in matched]
+
+
+def _raw_head_refusal(filterset: FilterSet) -> str:
+    """Read only the form, retaining the typed configuration refusal for the HTTP answer."""
+    with pytest.raises(ConfigurationError) as refused:
+        _ = filterset.form
+    return str(refused.value)
 
 
 def _scoped_schema(variant: str) -> DjangoSchema:
@@ -830,6 +870,14 @@ def _scoped_schema(variant: str) -> DjangoSchema:
     class Query:
         books: DjangoConnection[ScopedBook] = DjangoConnectionField(ScopedBook)
         branches: DjangoConnection[ScopedBranch] = DjangoConnectionField(ScopedBranch)
+
+        @strawberry.field
+        def prepare_raw_head(self, shape: str) -> list[str]:
+            del self
+            copied = shape == "copied"
+            filter_class = ScopedCopiedHeadFilter if copied else RawPinnedBookFilter
+            filterset = filter_class(data={"books__shelf" if copied else "shelf": "1"})
+            return [_raw_head_refusal(filterset) for _attempt in range(2)]
 
         @strawberry.field
         def raw_books(self, info: strawberry.Info[object, object], query: str) -> list[str]:
@@ -1141,3 +1189,24 @@ async def test_a_scoped_branch_pinned_to_an_alias_the_request_does_not_read_is_r
     assert [json_str(payload, "errors", 0, "message") for payload in payloads] == [
         _PINNED_REFUSAL,
     ] * 3
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", ["own", "copied"])
+def test_a_raw_head_refuses_its_declarations_alias_before_cleaning_and_on_retry(
+    shape: str,
+) -> None:
+    """Building a supplied own or copied head refuses an invalid pin without cleaning or SQL."""
+    with (
+        _MOUNT.serving(_scoped_schema("pinned")),
+        CaptureQueriesContext(connection) as sql,
+    ):
+        payload = graphql_payload(
+            "query ($shape: String!) { prepareRawHead(shape: $shape) }",
+            variables={"shape": shape},
+            url="/graphql-flat-binding/",
+        )
+
+    refusal = _PINNED_REFUSAL.replace("ScopedPinnedBookFilter", "RawPinnedBookFilter")
+    assert payload == {"data": {"prepareRawHead": [refusal, refusal]}}, payload
+    assert list(sql.captured_queries) == []

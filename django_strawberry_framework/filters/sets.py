@@ -1933,6 +1933,27 @@ def _reaches_related(
     return related_rows_exist(queryset.model, relation, related_rows, using=queryset.db, via=via)
 
 
+def _check_related_queryset_alias(
+    owner: type[object],
+    declared_attr: str,
+    queryset: models.QuerySet[models.Model] | None,
+    using: str,
+) -> None:
+    """Refuse a declaration's explicit database pin off the request's connection."""
+    # Django refuses a subquery whose explicit ``_db`` is not the compiling connection's
+    # alias, and only then (``In.process_rhs``): an unpinned queryset follows the request,
+    # whatever alias a router picks for it, so only a ``.using()`` pin is read here.
+    pinned = None if queryset is None else queryset_db(queryset)
+    if pinned is not None and pinned != using:
+        raise ConfigurationError(
+            f"RelatedFilter {owner.__qualname__}.{declared_attr}: "
+            f"the explicit ``queryset=`` is pinned with ``.using()`` to database alias "
+            f"{pinned!r}, but this request reads alias {using!r}; one resolution never "
+            "spans two database connections. Remove the ``.using(...)`` call so the "
+            "queryset follows the request's alias.",
+        )
+
+
 @overload
 def _admitted_rows(
     owner: type[object],
@@ -1987,18 +2008,7 @@ def _admitted_rows(
     explicit = (
         related_filter.get_queryset(request) if related_filter.queryset is not None else None
     )
-    # Django refuses a subquery whose explicit ``_db`` is not the compiling connection's
-    # alias, and only then (``In.process_rhs``): an unpinned queryset follows the request,
-    # whatever alias a router picks for it, so only a ``.using()`` pin is read here.
-    pinned = None if explicit is None else queryset_db(explicit)
-    if pinned is not None and pinned != using:
-        raise ConfigurationError(
-            f"RelatedFilter {owner.__qualname__}.{declared_attr}: "
-            f"the explicit ``queryset=`` is pinned with ``.using()`` to database alias "
-            f"{pinned!r}, but this request reads alias {using!r}; one resolution never "
-            "spans two database connections. Remove the ``.using(...)`` call so the "
-            "queryset follows the request's alias.",
-        )
+    _check_related_queryset_alias(owner, declared_attr, explicit, using)
     if child_rows is None:
         return explicit
     if explicit is None:
@@ -4420,7 +4430,11 @@ class FilterSet(
             )
             if self.is_bound:
                 self._form = form_class(self.data, prefix=self.form_prefix)
-                self._scope_supplied_heads(self._form)
+                try:
+                    self._scope_supplied_heads(self._form)
+                except ConfigurationError:
+                    del self._form
+                    raise
             else:
                 self._form = form_class(prefix=self.form_prefix)
         return self._form
@@ -4442,7 +4456,9 @@ class FilterSet(
         none) keep the choices django-filter built and run no ``get_queryset``. A sliced
         queryset, which Django can no longer filter (and whose ``get`` refuses every key), is
         kept too; the walk still scopes what the head matches, within the rows the slice
-        holds (``_admitted_rows``).
+        holds (``_admitted_rows``). Before any choice clean, a terminal declaration's
+        choices refuse a pin off the request's alias (``_check_related_queryset_alias``);
+        unpinned choices follow the parent connection, as its scope subquery does.
         """
         built = require(self.queryset, is_queryset)
         for name, field in list(form.fields.items()):
@@ -4454,13 +4470,31 @@ class FilterSet(
             walk = type(self)._flat_leaf_walk(filter_instance)
             if walk is None:
                 continue
-            visible = self._hop_visible_rows(walk[0][-1], built.db)
+            last = walk[0][-1]
+            using = built.db
             choices = field.queryset
+            if choices is not None and isinstance(last, DeclaredHop):
+                owner, declaration = _filter_declaration(last)
+                origin = _leaf_declaration(filter_instance, type(self))
+                # The terminal declaration owns ordinary and expanded head choices.
+                # A lookup continuing beyond that head may reach a different declaration;
+                # its choices retain their existing form behavior.
+                if (
+                    origin.filterset is owner
+                    and _declared_field_name(origin.declared) == _declared_field_name(declaration)
+                    and choices.model is _hop_model(last)
+                ):
+                    _check_related_queryset_alias(owner, last.declared_attr, choices, using)
+                    if queryset_db(choices) is None:
+                        choices = choices.using(using)
+            visible = self._hop_visible_rows(last, using)
             # django-filter builds the field over its filter's ``get_queryset`` answer
             # (``QuerySetRequestMixin.field``), never ``None``; a field holding none has no
             # choices to narrow, and Django's ``ModelChoiceField`` admits no key without one.
             if choices is not None and not choices.query.is_sliced:
-                field.queryset = choices.filter(pk__in=Subquery(visible.values("pk")))
+                choices = choices.filter(pk__in=Subquery(visible.values("pk")))
+            if choices is not field.queryset:
+                field.queryset = choices
 
     # ------------------------------------------------------------------
     # Layer 4 - cycle-safe filter expansion (cookbook port).
