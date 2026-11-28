@@ -3476,8 +3476,16 @@ def test_validate_post_orderset_result_valid() -> None:
     assert _compiled_sql(sealed.query) == _compiled_sql(valid_candidate.query)
 
 
-def test_validate_post_orderset_result_rejects_non_queryset() -> None:
-    """_validate_post_orderset_result rejects non-queryset collections."""
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        [1, 2, 3],  # a non-queryset collection
+        None,  # a None return value
+    ],
+    ids=["non_queryset", "none"],
+)
+def test_validate_post_orderset_result_rejects_type_defect(candidate: object) -> None:
+    """_validate_post_orderset_result rejects a non-queryset result with the type defect."""
     source_qs = Category.objects.all()
     with pytest.raises(
         ConfigurationError,
@@ -3488,25 +3496,7 @@ def test_validate_post_orderset_result_rejects_non_queryset() -> None:
     ):
         _validate_post_orderset_result(
             _snapshot_routing_intent(source_qs),
-            [1, 2, 3],
-            "MyOrderSet.apply_sync",
-            model=Category,
-        )
-
-
-def test_validate_post_orderset_result_rejects_none() -> None:
-    """_validate_post_orderset_result rejects None return values."""
-    source_qs = Category.objects.all()
-    with pytest.raises(
-        ConfigurationError,
-        match=(
-            r"MyOrderSet\.apply_sync must return an unevaluated, unsliced QuerySet of Category rows; "
-            r"got type defect"
-        ),
-    ):
-        _validate_post_orderset_result(
-            _snapshot_routing_intent(source_qs),
-            None,
+            candidate,
             "MyOrderSet.apply_sync",
             model=Category,
         )

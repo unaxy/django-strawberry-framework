@@ -616,32 +616,38 @@ class TestDiffPlanForQueryset:
         assert delta_plan.finalized_lookup_paths == frozenset()
         assert delta_plan.cacheable is False
 
-    def test_consumer_descendant_string_absorbed_by_optimizer_prefetch(self) -> None:
-        # The consumer's ``"items__entries"`` carries no info the
-        # optimizer's nested ``Prefetch`` lacks.  The plain string is
-        # stripped from the queryset and the optimizer entry is kept;
-        # this avoids the ``'items' lookup was already seen with a
-        # different queryset`` ValueError without sacrificing
-        # projection.
+    @pytest.mark.parametrize(
+        "consumer_lookups",
+        [
+            # The consumer's ``"items__entries"`` carries no info the optimizer's nested
+            # ``Prefetch`` lacks; stripping it avoids the ``'items' lookup was already
+            # seen with a different queryset`` ValueError without sacrificing projection.
+            ("items__entries",),
+            # Exact plus descendant: both plain strings are absorbed, so Django does not
+            # see the implicit ``items`` from ``items__entries`` colliding with the
+            # explicit ``Prefetch("items", ...)``.
+            ("items", "items__entries"),
+            # A bare ``"items"`` vs the optimizer's ``Prefetch("items", queryset=...)``
+            # carrying nested chains: the optimizer wins.
+            ("items",),
+        ],
+        ids=[
+            "descendant_string_absorbed_by_optimizer_prefetch",
+            "exact_plus_descendant_strings_both_absorbed",
+            "plain_string_replaced_by_optimizer_nested_prefetch",
+        ],
+    )
+    def test_consumer_plain_strings_absorbed_by_optimizer_nested_prefetch(
+        self,
+        consumer_lookups: tuple[str, ...],
+    ) -> None:
+        # Consumer plain strings on the optimizer's subtree carry no info its nested
+        # ``Prefetch`` lacks: they are stripped from the queryset and the optimizer
+        # entry is kept.
         inner = Prefetch("entries", queryset=Entry.objects.only("value", "item_id"))
         outer = Prefetch("items", queryset=Item.objects.prefetch_related(inner))
         plan = OptimizationPlan(prefetch_related=[outer])
-        qs = Category.objects.prefetch_related("items__entries")
-        delta_plan, delta_qs = diff_plan_for_queryset(plan, qs)
-        assert delta_plan.prefetch_related == (outer,)
-        assert delta_qs is not qs
-        assert queryset_prefetch_lookups(delta_qs) == ()
-
-    def test_consumer_exact_plus_descendant_strings_both_absorbed(self) -> None:
-        # The exact-plus-descendant case: ``prefetch_related("items", "items__entries")``
-        # combined.  Both plain strings are absorbed by the optimizer's
-        # ``Prefetch("items", queryset=...)`` so Django does not see
-        # the implicit ``items`` from ``items__entries`` colliding with
-        # the explicit ``Prefetch("items", ...)``.
-        inner = Prefetch("entries", queryset=Entry.objects.only("value", "item_id"))
-        outer = Prefetch("items", queryset=Item.objects.prefetch_related(inner))
-        plan = OptimizationPlan(prefetch_related=[outer])
-        qs = Category.objects.prefetch_related("items", "items__entries")
+        qs = Category.objects.prefetch_related(*consumer_lookups)
         delta_plan, delta_qs = diff_plan_for_queryset(plan, qs)
         assert delta_plan.prefetch_related == (outer,)
         assert delta_qs is not qs
@@ -688,21 +694,6 @@ class TestDiffPlanForQueryset:
         assert delta_plan.prefetch_related == ()
         assert delta_qs is qs
         assert queryset_prefetch_lookups(delta_qs) == (consumer_descendant,)
-
-    def test_consumer_plain_string_replaced_by_optimizer_nested_prefetch(self) -> None:
-        # The consumer's ``prefetch_related("items")`` plain
-        # string vs. optimizer ``Prefetch("items", queryset=...)``
-        # carrying nested chains.  The plain string carries no info
-        # the optimizer's Prefetch lacks, so the optimizer wins and
-        # the consumer's bare entry is stripped from the queryset.
-        inner = Prefetch("entries", queryset=Entry.objects.only("value", "item_id"))
-        outer = Prefetch("items", queryset=Item.objects.prefetch_related(inner))
-        plan = OptimizationPlan(prefetch_related=[outer])
-        qs = Category.objects.prefetch_related("items")
-        delta_plan, delta_qs = diff_plan_for_queryset(plan, qs)
-        assert delta_plan.prefetch_related == (outer,)
-        assert delta_qs is not qs
-        assert queryset_prefetch_lookups(delta_qs) == ()
 
     def test_upgrade_preserves_other_consumer_prefetches(self) -> None:
         # When upgrading a single consumer plain string to the
