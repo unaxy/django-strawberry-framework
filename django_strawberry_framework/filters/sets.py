@@ -265,10 +265,12 @@ from .form_binding import (
     FilterFormAsks,
     FilterFormBindings,
     NormalizedFormValue,
+    PendingJSONValue,
     add_preflight_errors,
     bind_asking_form_class,
     bound_filter_form_class,
     cleaning_route,
+    present_json_value,
 )
 from .inputs import (
     LOGIC_OPERATORS,
@@ -4004,20 +4006,32 @@ class FilterSet(
         if not self.is_bound or (self._filters_settled and not self._unnamed_copies):
             form_class = super().get_form_class()
             overrides = self._flat_comparison_fields()
-            return (
-                type(f"{introspection.kind(self)}ComparisonForm", (form_class,), overrides)
-                if overrides
-                else form_class
+            if overrides:
+                form_class = type(
+                    f"{introspection.kind(self)}ComparisonForm",
+                    (form_class,),
+                    overrides,
+                )
+        else:
+            copied = self._copied_filters
+            names = (
+                copied if self._filters_settled else (n for n in self._copy_source if n in copied)
             )
-        copied = self._copied_filters
-        names = copied if self._filters_settled else (n for n in self._copy_source if n in copied)
-        overrides = self._flat_comparison_fields()
-        fields = OrderedDict(
-            (name, overrides.get(name) or copied[name].field)
-            for name in names
-            if name not in self._unnamed_copies
-        )
-        return type(f"{introspection.kind(self)}Form", (self._meta.form,), fields)
+            overrides = self._flat_comparison_fields()
+            fields = OrderedDict(
+                (name, overrides.get(name) or copied[name].field)
+                for name in names
+                if name not in self._unnamed_copies
+            )
+            form_class = type(f"{introspection.kind(self)}Form", (self._meta.form,), fields)
+        bindings = self._form_bindings
+        if bindings is not None and any(
+            value.pending_json is not None for value in bindings.values.values()
+        ):
+            # A consumer form override may instantiate this class directly. Keep
+            # pending presentation on the same widget reader before that happens.
+            form_class = bound_filter_form_class(form_class, bindings)
+        return form_class
 
     def _flat_comparison_fields(self) -> dict[str, forms.Field]:
         """Install missing comparison cleaners from the actual final source, if cached."""
@@ -6280,10 +6294,23 @@ class FilterSet(
                 patch = cls._leaf_form_data(form_key, filter_instance, value)
                 data.update(patch)
                 if _bindings is not None:
+                    table = filter_lookup_table(cls)
+                    pending_json = None
+                    if (
+                        form_key in table.json_text_fields
+                        and table.json_text_fields[form_key] is None
+                    ):
+                        pending_json = PendingJSONValue(patch[form_key], members=False)
+                    elif (
+                        form_key in table.json_text_member_fields
+                        and table.json_text_member_fields[form_key] is None
+                    ):
+                        pending_json = PendingJSONValue(patch[form_key], members=True)
                     _bindings[form_key] = NormalizedFormValue(
                         form_key,
                         filter_instance,
                         patch.axis_keys if isinstance(patch, _RangeFormPatch) else None,
+                        pending_json=pending_json,
                     )
         return data
 
@@ -6322,10 +6349,10 @@ class FilterSet(
         table = filter_lookup_table(cls)
         presenting = table.json_text_fields.get(form_key)
         if presenting is not None:
-            return {form_key: presenting.prepare_value(normalized)}
+            return {form_key: present_json_value(presenting, normalized)}
         presenting = table.json_text_member_fields.get(form_key)
         if presenting is not None:
-            return {form_key: [presenting.prepare_value(member) for member in list_of(normalized)]}
+            return {form_key: present_json_value(presenting, normalized, members=True)}
         # An element-binding integer ``__in`` is range-coerced (and
         # empty-aware) by ``IntegerInFilter`` at filter time, not here
         # (``filter_for_lookup`` routes it there), so the normalized

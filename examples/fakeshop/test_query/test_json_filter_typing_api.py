@@ -11,7 +11,7 @@ classes over the same column are declared on fakeshop's ``ScalarSpecimenFilter``
 ``test_scalars_filter_api.py``. All requests go over HTTP.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import pytest
 import strawberry
@@ -37,6 +37,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.testing.relay import global_id_for
+from django_strawberry_framework.utils._narrowing import dict_of, read_attr
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
     graphql_input_fields,
@@ -67,6 +68,20 @@ class JSONsInFilter(BaseInFilter, JSONFormFilter):
     """A consumer CSV filter whose form cleans each member as a JSON document."""
 
 
+class BoundJSONFormFilter(JSONFormFilter):
+    """A consumer JSON field built only after django-filter supplies its model."""
+
+    @property
+    @override
+    def field(self) -> forms.Field:
+        _ = read_attr(self, "model")
+        return super().field
+
+
+class BoundJSONsInFilter(BaseInFilter, BoundJSONFormFilter):
+    """A bound-only consumer CSV field cleaning each member as JSON."""
+
+
 class IsoDateField(forms.DateField):
     """A consumer form field validating a date and cleaning it to its ISO text."""
 
@@ -92,7 +107,11 @@ _MOUNT = SchemaMount(__name__, "graphql-json-filter-typing/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _holder() -> tuple[DjangoSchema, type[DjangoType]]:
+def _holder(
+    form_class: type[forms.Form] = forms.Form,
+    *,
+    plain_form: bool = False,
+) -> tuple[DjangoSchema, type[DjangoType]]:
     """Declare the JSON filters a consumer would, served by a connection over ``ScalarSpecimen``."""
 
     class JSONPayloadFilter(FilterSet):
@@ -104,6 +123,9 @@ def _holder() -> tuple[DjangoSchema, type[DjangoType]]:
         own_payload = JSONFormFilter(field_name="payload")
         own_payloads = JSONsInFilter(field_name="payload", lookup_expr="in")
         own_label = JSONFormFilter(field_name="label")
+        bound_payload = BoundJSONFormFilter(field_name="payload")
+        bound_payloads = BoundJSONsInFilter(field_name="payload", lookup_expr="in")
+        bound_label = BoundJSONFormFilter(field_name="label")
         iso_day = IsoDateFilter(field_name="payload__day")
         iso_days = IsoDatesInFilter(field_name="payload__day", lookup_expr="in")
         letters = TypedMultipleChoiceFilter(
@@ -115,6 +137,16 @@ def _holder() -> tuple[DjangoSchema, type[DjangoType]]:
         class Meta:
             model = models.ScalarSpecimen
             fields = []
+            form = form_class
+
+        @property
+        @override
+        def form(self) -> forms.Form:
+            if not plain_form:
+                return super().form
+            if not hasattr(self, "_plain_form"):
+                self._plain_form = self.get_form_class()(self.data, prefix=self.form_prefix)
+            return self._plain_form
 
         def own_filter(
             self,
@@ -396,3 +428,97 @@ def test_a_declared_json_filter_compares_each_json_value_as_sent(
     payload = _post(schema, _where(schema, python_path, sent))
 
     assert payload == _expected(row_type, rows, labels), payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("python_path", "sent", "labels"),
+    [
+        pytest.param(("bound_payload", "exact"), "hi", ("word",), id="string"),
+        pytest.param(("bound_payload", "exact"), {"n": 6}, ("other",), id="object"),
+        pytest.param(
+            ("bound_payloads", "in_"),
+            ["hi", {"n": 6}],
+            ("other", "word"),
+            id="csv-members",
+        ),
+        pytest.param(("bound_label", "exact"), '"text"', ("text",), id="text-publication"),
+    ],
+)
+@pytest.mark.parametrize("plain_form", [False, True], ids=["native-form", "plain-form"])
+def test_a_bound_only_json_filter_compares_each_published_value_as_sent(
+    python_path: tuple[str, str],
+    sent: object,
+    labels: tuple[str, ...],
+    *,
+    plain_form: bool,
+) -> None:
+    """The actual bound field presents semantic JSON; a String leaf still reads posted text."""
+    rows = _seed()
+    schema, row_type = _holder(plain_form=plain_form)
+    assert _leaf_type_name(schema, python_path) == (
+        "String" if python_path[0] == "bound_label" else "JSON"
+    )
+    payload = _post(schema, _where(schema, python_path, sent))
+
+    assert payload == _expected(row_type, rows, labels), payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "style",
+    [
+        "copy",
+        "edit",
+        "physical",
+        "disabled",
+        "remove",
+        "replace",
+    ],
+)
+@pytest.mark.parametrize("plain_form", [False, True], ids=["native-form", "plain-form"])
+def test_bound_only_json_presentation_uses_the_current_actual_form(
+    style: str,
+    *,
+    plain_form: bool,
+) -> None:
+    """Constructor edits, physical prefix data and disabled fields keep their native owners."""
+    rows = _seed()
+    cleaned: list[object] = []
+
+    class PayloadForm(forms.Form):
+        prefix = "search"
+
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            *,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, prefix=prefix)
+            current = self.data
+            assert isinstance(current, Mapping)
+            self.data = dict(current)
+            if style == "edit":
+                self.data["bound_payload"] = '{"n": 6}'
+            elif style == "physical":
+                self.data["search-bound_payload"] = '"hi"'
+            elif style == "disabled":
+                self.fields["bound_payload"].disabled = True
+                self.fields["bound_payload"].initial = "hi"
+            elif style == "remove":
+                self.data.pop("bound_payload")
+            elif style == "replace":
+                self.fields["bound_payload"] = forms.JSONField(required=False)
+
+        def clean_bound_payload(self) -> object:
+            value = dict_of(self.cleaned_data)["bound_payload"]
+            cleaned.append(value)
+            return value
+
+    schema, row_type = _holder(PayloadForm, plain_form=plain_form)
+    sent = {"n": 6} if style in {"physical", "disabled"} else "hi"
+    payload = _post(schema, _where(schema, ("bound_payload", "exact"), sent))
+    expected = ("other",) if style == "edit" else tuple(rows) if style == "remove" else ("word",)
+    assert payload == _expected(row_type, rows, expected), payload
+    assert cleaned == ([None] if style == "remove" else [{"n": 6}] if style == "edit" else ["hi"])

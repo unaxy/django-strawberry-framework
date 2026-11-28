@@ -23,12 +23,18 @@ from django_strawberry_framework.utils._narrowing import (
     instance_state,
     is_class,
     is_list_or_tuple,
+    list_of,
     read_attr,
     require,
     require_instance,
 )
 from django_strawberry_framework.utils.typing import object_result
-from django_strawberry_framework.utils.widgets import bound_value, widget_entries, widget_keys
+from django_strawberry_framework.utils.widgets import (
+    bound_value,
+    reads_json_text,
+    widget_entries,
+    widget_keys,
+)
 
 from .inputs import _range_widget_keys
 
@@ -39,6 +45,23 @@ if TYPE_CHECKING:
     from typing_extensions import TypeIs
 
 
+def present_json_value(field: forms.Field, value: object, *, members: bool = False) -> object:
+    """Present semantic JSON through its own form field, including CSV members."""
+    return (
+        [field.prepare_value(member) for member in list_of(value)]
+        if members
+        else field.prepare_value(value)
+    )
+
+
+@dataclass(frozen=True)
+class PendingJSONValue:
+    """An untouched normalized JSON value awaiting the actual bound field's presentation."""
+
+    value: object
+    members: bool
+
+
 @dataclass(frozen=True)
 class NormalizedFormValue:
     """One normalized logical field and its original canonical data keys, never raw input."""
@@ -46,6 +69,7 @@ class NormalizedFormValue:
     name: str
     declaration: Filter
     axes: tuple[str, str] | None = None
+    pending_json: PendingJSONValue | None = None
 
     def supplied(self, current: Mapping[str, object]) -> bool:
         """Return whether current data still supplies this logical field or range axis."""
@@ -57,11 +81,19 @@ class NormalizedFormValue:
         current: Mapping[str, object],
         widget: Widget,
         html_name: str,
+        presenting: forms.Field | None = None,
     ) -> dict[str, object] | None:
         """Read CURRENT data so constructor copies, value edits and removals win."""
         if self.axes is None:
             if self.name not in current:
                 return None
+            if presenting is not None and self.pending_json is not None:
+                prepared = present_json_value(
+                    presenting,
+                    bound_value(current, self.name),
+                    members=self.pending_json.members,
+                )
+                return widget_entries(widget, html_name, prepared)
             # A widget reading the canonical key already has its input; do not alter
             # current dict/QueryDict semantics on the ordinary, existing path.
             if widget_keys(widget, html_name) == [self.name]:
@@ -124,9 +156,18 @@ class _WidgetData(Mapping[str, object]):
     _current: Mapping[str, object]
     _entries: dict[str, object]
 
-    def __init__(self, current: Mapping[str, object], entries: Mapping[str, object]) -> None:
+    def __init__(
+        self,
+        current: Mapping[str, object],
+        entries: Mapping[str, object],
+        replace_key: str | None = None,
+    ) -> None:
         self._current = current
-        self._entries = {key: value for key, value in entries.items() if key not in current}
+        self._entries = {
+            key: value
+            for key, value in entries.items()
+            if key == replace_key or key not in current
+        }
 
     @override
     def __getitem__(self, key: str) -> object:
@@ -163,8 +204,9 @@ class _ListedWidgetData(_WidgetData):
         current: Mapping[str, object],
         entries: Mapping[str, object],
         getter: Callable[..., object],
+        replace_key: str | None = None,
     ) -> None:
-        super().__init__(current, entries)
+        super().__init__(current, entries, replace_key)
         self._getter = getter
 
     def getlist(self, key: str, *args: object, **kwargs: object) -> object:
@@ -238,7 +280,8 @@ class _BoundFilterForm(forms.Form):
             None,
         )
         binding = None if field_name is None else self._filter_bindings.values.get(field_name)
-        disabled = field_name is not None and self.fields[field_name].disabled
+        field = None if field_name is None else self.fields[field_name]
+        disabled = field is not None and field.disabled
         if binding is not None and not disabled:
             actual_keys = widget_keys(widget, html_name)
             canonical = {binding.name} if binding.axes is None else set(binding.axes)
@@ -247,8 +290,18 @@ class _BoundFilterForm(forms.Form):
                 key in current for key in physical_keys
             )
             if not completely_physical:
+                presenting = (
+                    field
+                    if binding.pending_json is not None
+                    and binding.name in current
+                    and bound_value(current, binding.name) is binding.pending_json.value
+                    and reads_json_text(field)
+                    and actual_keys == [html_name]
+                    else None
+                )
                 if (
-                    binding.axes is None
+                    presenting is None
+                    and binding.axes is None
                     and binding.name in current
                     and actual_keys == [html_name]
                     and html_name != binding.name
@@ -263,13 +316,14 @@ class _BoundFilterForm(forms.Form):
                         current.getlist,
                     )
                 else:
-                    entries = binding.render(current, widget, html_name)
+                    entries = binding.render(current, widget, html_name, presenting)
                     if entries is not None:
                         getter = read_attr(current, "getlist", None)
+                        replace_key = binding.name if presenting is not None else None
                         reads = (
-                            _ListedWidgetData(current, entries, getter)
+                            _ListedWidgetData(current, entries, getter, replace_key)
                             if callable(getter)
-                            else _WidgetData(current, entries)
+                            else _WidgetData(current, entries, replace_key)
                         )
         # Django BaseForm._widget_data_value delegates to the widget's own reader.
         # Ask that public seam directly; form.data itself is never temporarily
@@ -291,6 +345,8 @@ def bound_filter_form_class(
     Bare ``forms.Form`` cannot precede the mixin, which inherits it (no consistent MRO),
     so it is replaced by the mixin; every other form class keeps its place ahead of it.
     """
+    if issubclass(actual, _BoundFilterForm) and actual._filter_bindings is bindings:
+        return actual
     bases = (_BoundFilterForm,) if actual is forms.Form else (actual, _BoundFilterForm)
     return require(
         object_result(

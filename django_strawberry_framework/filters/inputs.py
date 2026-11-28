@@ -2763,15 +2763,16 @@ class FilterLookupTable:
     ``JSON`` (``_json_publication``: an ``in`` taking ``[JSON!]``):
     ``filters/sets.py::FilterSet._leaf_form_data`` binds such a value, or each member, as
     the field's ``prepare_value`` of it, the JSON text an HTML form posts, so a JSON string is
-    compared as that string, never read as the JSON text it spells.
+    compared as that string, never read as the JSON text it spells. A ``None`` field records
+    preparation pending on the actual bound form field when the declaration builds none unbound.
     """
 
     source: Mapping[str, Filter]
     heads: Mapping[str, Mapping[str, FormKeyedFilter]]
     by_input_attr: Mapping[str, Mapping[str, FormKeyedFilter]]
     gate_paths: Mapping[str, str]
-    json_text_fields: Mapping[str, forms.Field]
-    json_text_member_fields: Mapping[str, forms.Field]
+    json_text_fields: Mapping[str, forms.Field | None]
+    json_text_member_fields: Mapping[str, forms.Field | None]
 
 
 def _is_declared_head(filterset_cls: type[FilterSet], name: str, filter_instance: Filter) -> bool:
@@ -2933,7 +2934,7 @@ def filter_lookup_table(filterset_cls: type[FilterSet]) -> FilterLookupTable:
 def _json_text_fields(
     filterset_cls: type[FilterSet],
     heads: Mapping[str, Mapping[str, FormKeyedFilter]],
-) -> tuple[dict[str, forms.Field], dict[str, forms.Field]]:
+) -> tuple[dict[str, forms.Field | None], dict[str, forms.Field | None]]:
     """Return ``FilterLookupTable``'s ``json_text_fields`` and ``json_text_member_fields``.
 
     Read once per published filter table, so no request builds a form field to ask it. Only a
@@ -2941,10 +2942,11 @@ def _json_text_fields(
     builds its form field from that class, a CSV filter's from a subclass of it) builds one
     here (``_declared_form_field``) and asks how its value is published
     (``_json_publication``): every other filter keeps its field unbuilt and its typing
-    unasked, as an apply that builds no schema leaves them.
+    unasked, as an apply that builds no schema leaves them. A field unavailable unbound is
+    recorded as ``None`` so the actual binding owner asks the bound field instead.
     """
-    values: dict[str, forms.Field] = {}
-    members: dict[str, forms.Field] = {}
+    values: dict[str, forms.Field | None] = {}
+    members: dict[str, forms.Field | None] = {}
     for bag in heads.values():
         for form_key, filter_instance in bag.values():
             field_class = read_attr(filter_instance, "field_class", None)
@@ -2953,13 +2955,13 @@ def _json_text_fields(
             field = _declared_form_field(filter_instance)
             publication = (
                 _json_publication(filter_instance, filterset_cls)
-                if reads_json_text(field)
+                if field is None or reads_json_text(field)
                 else None
             )
             if publication == _JSON_VALUE:
-                values[form_key] = require_instance(field, forms.Field)
+                values[form_key] = None if field is None else require_instance(field, forms.Field)
             elif publication == _JSON_MEMBERS:
-                members[form_key] = require_instance(field, forms.Field)
+                members[form_key] = None if field is None else require_instance(field, forms.Field)
     return values, members
 
 
