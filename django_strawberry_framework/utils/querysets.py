@@ -390,11 +390,12 @@ def related_queryset(
     (``MyQuerySet.as_manager()``, ``Manager.from_queryset(MyQuerySet)``, or a
     ``get_queryset`` that builds a class of its own), read from the queryset
     :func:`base_queryset` hands back, so a hook can call that class's methods.
-    The rows are a fresh instance of that class, constructed the way Django's
-    ``BaseManager.get_queryset`` constructs one (``model``, the alias and the
-    manager's ``hints``; the class's own ``__init__`` runs). An ``__init__`` that
-    leaves a row iterable other than a ``ModelIterable`` (rows that are no model
-    instances) raises ``ConfigurationError`` naming the model, the class and the
+    The rows are a fresh instance of that class, constructed with ``model`` and
+    the alias (the class's own ``__init__`` runs). After validating its row
+    iterable, the manager-supplied queryset's ``hints`` are copied to the fresh
+    instance. An ``__init__`` that leaves a row iterable other than a
+    ``ModelIterable`` (rows that are no model instances) raises
+    ``ConfigurationError`` naming the model, the class and the
     iterable. A ``Meta.base_manager_name`` is not read:
     Django documents that a base manager must not filter, and the rows here are
     the join's. ``using`` pins the seed to
@@ -402,7 +403,7 @@ def related_queryset(
     own alias stands. An abstract model raises :func:`base_queryset`'s
     ``ConfigurationError``.
     """
-    # The manager's override runs (trusted project code) only to name its class and alias.
+    # The manager's override runs (trusted project code) only to supply its class, alias and hints.
     supplied = base_queryset(model)
     queryset_class = require(type(supplied), _is_queryset_class)
     rows = queryset_class(model=model, using=using if using is not None else queryset_db(supplied))
