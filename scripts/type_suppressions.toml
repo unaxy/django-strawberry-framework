@@ -70,7 +70,7 @@
 "django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension._optimize" = { cast = 1 }
 "django_strawberry_framework/optimizer/extension.py::_raw_resolve_info" = { cast = 1 }
 "django_strawberry_framework/optimizer/extension.py::get_variable_values" = { reportUnknownVariableType = 1 }
-"django_strawberry_framework/optimizer/field_meta.py::FieldMeta._from_field_shape" = { cast = 1 }
+"django_strawberry_framework/optimizer/field_meta.py::FieldMeta.from_django_field" = { cast = 1 }
 "django_strawberry_framework/optimizer/lateral_fetch.py::_fetch_lateral_rows" = { reportArgumentType = 1 }
 "django_strawberry_framework/optimizer/lateral_fetch.py::_keyset_seek_quals_match" = { cast = 2 }
 "django_strawberry_framework/optimizer/lateral_fetch.py::_visibility_quals_match" = { cast = 1 }

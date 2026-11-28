@@ -124,8 +124,8 @@ class FieldMeta:
             differs from it; the optimizer's prefetch lookups and the
             strictness cache probes consume this slot because
             ``FieldMeta`` carries no ``get_accessor_name`` to ask live.
-            ``None`` only on hand-built instances; both builders always
-            populate it.
+            ``None`` only on hand-built instances; ``from_django_field`` always
+            populates it.
         concrete: Whether the field stores a column on the source model.
             Distinguishes a concrete auto-created MTI parent link from a
             non-concrete reverse ``OneToOneRel`` when this snapshot is
@@ -191,38 +191,14 @@ class FieldMeta:
     def from_django_field(cls, field: ModelField) -> FieldMeta:
         """Build a ``FieldMeta`` from a Django field descriptor.
 
-        ``field.name`` and ``field.is_relation`` are the two load-bearing
-        attributes every Django ``Field`` / reverse-relation descriptor
-        guarantees; the rest are read with ``getattr`` defaults so
-        forward fields, reverse relations, and the various M2M shapes
-        all build cleanly without per-shape branching.
+        Read the guaranteed ``field.is_relation`` and ``field.name`` attributes
+        before deriving relation metadata. Relation-shape reads use defaults
+        where attributes vary across Django field descriptors. Nullability follows
+        relation cardinality, and the same field supplies link columns, the instance
+        accessor, and FK-id elision metadata.
         """
-        return cls._from_field_shape(
-            field,
-            is_relation=bool(field.is_relation),
-            field_name=field.name,
-        )
-
-    @classmethod
-    def _from_field_shape(
-        cls,
-        field: object,
-        *,
-        is_relation: bool,
-        field_name: str,
-    ) -> FieldMeta:
-        """Build a ``FieldMeta`` from a field-shaped descriptor.
-
-        Internal helper behind the canonical ``from_django_field`` entry
-        point, which reads ``name`` and ``is_relation`` off the Django field
-        and leaves the cardinality / target / related-model attributes to the
-        ``getattr``-defaulted reads here.
-
-        It holds the cardinality-gated nullable rule (many-side -> ``False``;
-        reverse OneToOne -> ``True``; otherwise ``field.null``), the
-        ``getattr``-defaulted relation-shape reads and the derived FK-id
-        elision metadata.
-        """
+        is_relation = bool(field.is_relation)
+        field_name = field.name
         kind = relation_kind(field)
         link = relation_link(field) if is_relation else RelationLink()
         # A source-carried link's target column (a forward relation's, a reverse
