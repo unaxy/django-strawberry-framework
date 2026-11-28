@@ -34,7 +34,7 @@ _ValidatorT = TypeVar(
     bound=UniqueValidator | UniqueTogetherValidator | BaseUniqueForValidator,
 )
 
-#: The ``against`` key under which ``_GuardInstaller`` reaches Django's check query.
+#: The preferred ``against`` key for ``_GuardInstaller``; real condition sources win.
 _GUARD_ANNOTATION = "_dsf_validator_guard"
 
 
@@ -118,9 +118,14 @@ def _guarded_condition(
             )
 
         installer = _GuardInstaller(_install)
+        installer_name = _GUARD_ANNOTATION
+        suffix = 0
+        while installer_name in against:
+            suffix += 1
+            installer_name = f"{_GUARD_ANNOTATION}_{suffix}"
         checked = condition_type.check(
             self,
-            {_GUARD_ANNOTATION: installer, **against},
+            {installer_name: installer, **against},
             using=alias,
         )
         # A body that never resolved the installer ran unguarded: fail loudly.

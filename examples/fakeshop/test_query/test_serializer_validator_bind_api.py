@@ -16,6 +16,7 @@ from django.db import connection, models
 from django.db.models import F, Q, Value
 from django.db.models.expressions import Combinable
 from django.db.models.lookups import BuiltinLookup
+from django.db.models.sql.query import Query
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext, isolate_apps
 from graphql_client import JSONObject, SchemaMount, graphql_payload, json_at
@@ -38,6 +39,7 @@ from django_strawberry_framework import (
     finalize_django_types,
 )
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.rest_framework.validator_guard import _GuardInstaller
 from django_strawberry_framework.utils._narrowing import is_dict, read_attr, require
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import ModelSerializerBase, saved_pk
@@ -1263,6 +1265,76 @@ def test_nulls_distinct_false_binds_the_nullable_constraint_only_when_supported(
     _assert_invalid(refused, "span")
     assert json_at(fitting, "data", "write", "errors") == [], fitting
     assert list(_Parent.objects.values_list("label", flat=True)) == ["fitting-null"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+def test_condition_sources_leave_an_unused_first_annotation_for_the_guard() -> None:
+    _ = _Other.objects.create(label="existing", amount=29, rank=2, positive_amount=3)
+    observed: list[tuple[dict[str, object], str, bool]] = []
+
+    class ObservedCondition(Q):
+        @override
+        def check(self, against: dict[str, object], using: str = "default") -> bool:
+            checked = super().check(against, using=using)
+            observed.append((dict(against), using, checked))
+            return checked
+
+    class ConditionSources(_BaseSerializer):
+        condition_rank = serializers.IntegerField(source="_dsf_validator_guard", write_only=True)
+        condition_amount = serializers.IntegerField(
+            source="_dsf_validator_guard_1",
+            write_only=True,
+        )
+
+        class Meta:
+            model = _Parent
+            fields = (
+                "label",
+                "amount",
+                "condition_rank",
+                "condition_amount",
+            )
+            validators = [
+                UniqueTogetherValidator(
+                    queryset=_Other.objects.annotate(
+                        _dsf_validator_guard=F("rank"),
+                        _dsf_validator_guard_1=F("positive_amount"),
+                    ),
+                    fields=("amount",),
+                    condition_fields=("condition_rank", "condition_amount"),
+                    condition=ObservedCondition(
+                        _dsf_validator_guard__gt=0,
+                        _dsf_validator_guard_1__gt=0,
+                    ),
+                ),
+            ]
+
+        @override
+        def create(self, validated_data: dict[str, object]) -> _Parent:
+            _ = validated_data.pop("_dsf_validator_guard")
+            _ = validated_data.pop("_dsf_validator_guard_1")
+            return super().create(validated_data)
+
+    payload = _post(
+        _schema(ConditionSources),
+        'label: "unique-condition", amount: 31, conditionRank: 2, conditionAmount: 3',
+    )
+    assert json_at(payload, "data", "write", "errors") == [], payload
+    assert _Parent.objects.filter(label="unique-condition", amount=31).exists()
+    assert len(observed) == 1
+    against, alias, checked = observed[0]
+    assert list(against) == [
+        "_dsf_validator_guard_2",
+        "_dsf_validator_guard",
+        "_dsf_validator_guard_1",
+    ]
+    installer = against.pop("_dsf_validator_guard_2")
+    assert isinstance(installer, _GuardInstaller)
+    assert isinstance(installer.query, Query)
+    assert against == {"_dsf_validator_guard": 2, "_dsf_validator_guard_1": 3}
+    assert alias == connection.alias
+    assert checked is False
 
 
 @pytest.mark.django_db(transaction=True)
