@@ -386,7 +386,7 @@ def null_field_error(path: str, column: ConcreteField) -> FieldError:
     (``mutations/resolvers.py::_created_row_integrity_errors``). The message is the
     column's own Django ``error_messages["null"]``, so a custom or translated message is
     sent as is: the message the ``ModelForm`` flavor answers a ``null=False`` column its
-    form neither refuses nor resolves with (``forms/resolvers.py::_column_null_errors``),
+    form neither refuses nor resolves with (``forms/resolvers.py::_column_null_error``),
     under the same field, code and path. The serializer flavor hands the ``null`` to the
     serializer, whose DRF ``allow_null`` check refuses it in ``is_valid()`` with DRF's own
     message, code ``null``, when the field is ``allow_null=False``; a ``blank=True,

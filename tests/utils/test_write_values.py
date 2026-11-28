@@ -62,13 +62,10 @@ from django_strawberry_framework.utils.write_values import (
     decode_visible_relation,
     decode_visible_relation_ids,
     decoded_into,
-    file_into,
     materialize_relation_id_container,
     raw_choice_value,
     refused_save,
     relation_into,
-    scalar_into,
-    store_decoded,
     unstorable_text_error,
 )
 from tests._idioms import module_binding, saved_pk
@@ -316,16 +313,37 @@ def _spec(
     )
 
 
-def test_store_decoded_writes_target_or_returns_error() -> None:
+def _unread_relation(*_args: object, **_kwargs: object) -> NoReturn:
+    raise AssertionError("no relation decodes here")
+
+
+def _scalar_handler(
+    dest: dict[str, object],
+    field_name: Callable[[InputFieldSpec], str] = lambda spec: spec.graphql_name,
+) -> "_FieldHandler":
+    """The SCALAR handler ``decode_field_handlers`` builds over ``dest``."""
+    return decode_field_handlers(
+        dest,
+        info=unread_info(),
+        single=_unread_relation,
+        multi=_unread_relation,
+        field_name=field_name,
+    )[1]
+
+
+def test_decoded_into_writes_target_or_returns_error() -> None:
     """The store glue writes ``target_name`` on success and leaves dest untouched on error."""
     dest: dict[str, object] = {}
     spec = _spec(attr="name", kind=SCALAR, target="title", graphql="displayName")
-    assert store_decoded(dest, spec, ("ok", None)) is None
+    pair: tuple[object, FieldError | None] = ("ok", None)
+    handler = decoded_into(dest, lambda _spec, _value: pair)
+    assert handler(spec, "unread") is None
     assert dest == {"title": "ok"}
 
     error = field_error("displayName", "nope", codes="invalid")
+    pair = (None, error)
     dest.clear()
-    assert store_decoded(dest, spec, (None, error)) is error
+    assert handler(spec, "unread") is error
     assert dest == {}
 
 
@@ -447,11 +465,11 @@ def test_unstorable_text_error_walks_nesting_deeper_than_the_recursion_limit() -
     assert error.path == ["payload", *(["0"] * (depth + 1))]
 
 
-def test_scalar_into_stores_decoded_leaf_and_keys_errors_to_field_name() -> None:
-    """SCALAR handlers share ``decode_scalar_leaf`` + ``store_decoded``; nested paths rekey."""
+def test_scalar_handler_stores_decoded_leaf_and_keys_errors_to_field_name() -> None:
+    """SCALAR handlers share ``decode_scalar_leaf`` + ``decoded_into``; nested paths rekey."""
     dest: dict[str, object] = {}
     spec = _spec(attr="name", kind=SCALAR, target="title", graphql="displayName")
-    handler = scalar_into(dest)
+    handler = _scalar_handler(dest)
     assert handler(spec, "ok") is None
     assert dest == {"title": "ok"}
 
@@ -461,23 +479,10 @@ def test_scalar_into_stores_decoded_leaf_and_keys_errors_to_field_name() -> None
     assert error.field == "displayName"
     assert dest == {}
 
-    nested = scalar_into(dest, field_name=lambda item: f"parent.{item.graphql_name}")
+    nested = _scalar_handler(dest, field_name=lambda item: f"parent.{item.graphql_name}")
     error = nested(spec, "\ud800")
     assert error is not None
     assert error.field == "parent.displayName"
-
-
-def test_file_into_stores_upload_on_the_supplied_dest() -> None:
-    """FILE destination is the flavor policy: form ``files=`` vs serializer ``data``."""
-    files: dict[str, object] = {}
-    data: dict[str, object] = {}
-    spec = _spec(attr="attachment", kind=FILE, target="attachment")
-    upload = object()
-    assert file_into(files)(spec, upload) is None
-    assert files == {"attachment": upload}
-    assert data == {}
-    assert file_into(data)(spec, upload) is None
-    assert data == {"attachment": upload}
 
 
 def test_relation_into_dispatches_single_and_multi_then_stores() -> None:
@@ -711,14 +716,8 @@ def test_decode_visible_relation_ids_rejects_non_collection_types(shape: str) ->
     assert captured.captured_queries == []
 
 
-def test_coerce_relation_pk_or_none_handles_non_models_and_uncoercible_values() -> None:
-    """coerce_relation_pk_or_none returns None for non-models and uncoercible pks."""
-    # basedpyright: the non-model class is the hostile input under test; coerce_relation_pk_or_none
-    # types the parameter as type[Model]
-    assert coerce_relation_pk_or_none(object, 1) is None  # pyright: ignore[reportArgumentType]
-    # basedpyright: the None model is the hostile input under test; coerce_relation_pk_or_none
-    # types the parameter as type[Model]
-    assert coerce_relation_pk_or_none(None, 1) is None  # pyright: ignore[reportArgumentType]
+def test_coerce_relation_pk_or_none_handles_uncoercible_values() -> None:
+    """coerce_relation_pk_or_none returns None for an uncoercible pk."""
     assert coerce_relation_pk_or_none(Genre, object()) is None
 
 
@@ -761,7 +760,7 @@ def test_decode_provided_fields_tolerates_unmapped_input_fields() -> None:
     dest: dict[str, object] = {}
     specs = [_spec(attr="name", kind=SCALAR, target="name")]
     handlers: dict[str, _FieldHandler] = {}
-    scalar_handler = scalar_into(dest)
+    scalar_handler = _scalar_handler(dest)
 
     error = decode_provided_fields(
         specs,
@@ -778,7 +777,7 @@ def test_decode_provided_fields_handles_none_and_non_strawberry_data() -> None:
     dest: dict[str, object] = {}
     specs = [_spec(attr="name", kind=SCALAR, target="name")]
     handlers: dict[str, _FieldHandler] = {}
-    scalar_handler = scalar_into(dest)
+    scalar_handler = _scalar_handler(dest)
 
     assert (
         decode_provided_fields(

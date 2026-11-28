@@ -435,7 +435,6 @@
 "tests/utils/test_connections.py::test_validate_offset_pagination_matches_slice_metadata_text_and_order" = { cast = 6 }
 "tests/utils/test_input_values.py::test_active_field_configuration_reads_propagate_and_related_reads_are_truthful" = { reportArgumentType = 1 }
 "tests/utils/test_input_values.py::test_iter_active_fields_propagates_a_hostile_config_related_attr_read" = { reportArgumentType = 1 }
-"tests/utils/test_inputs.py::test_input_builder_rejects_malformed_field_specifications" = { reportArgumentType = 1 }
 "tests/utils/test_inputs.py::test_input_field_spec_carries_five_axes_and_optional_source" = { reportAttributeAccessIssue = 1 }
 "tests/utils/test_inputs.py::test_lazy_annotation_message_is_pinned" = { reportArgumentType = 1 }
 "tests/utils/test_inputs.py::test_plain_set_meta_fields_reads_a_lazy_declaration_as_the_object_it_stands_for" = { cast = 1 }
@@ -460,4 +459,3 @@
 "tests/utils/test_strings.py::test_string_helpers_reject_non_string_inputs" = { reportArgumentType = 1 }
 "tests/utils/test_typing.py::_info_stand_in" = { cast = 1 }
 "tests/utils/test_write_values.py::_OMITTED" = { reportAny = 1 }
-"tests/utils/test_write_values.py::test_coerce_relation_pk_or_none_handles_non_models_and_uncoercible_values" = { reportArgumentType = 2 }

@@ -72,7 +72,7 @@ from apps.products.services import seed_data
 from apps.scalars import models as scalars_models
 from asgiref.sync import async_to_sync
 from django import forms
-from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.core.exceptions import ValidationError
 from django.core.files.base import File
 from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -103,7 +103,6 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms import resolvers as form_resolvers
 from django_strawberry_framework.forms.resolvers import (
     _decode_form_relation_multi,
-    _reconstruct_partial_data,
 )
 from django_strawberry_framework.optimizer.plans import OptimizationPlan
 from django_strawberry_framework.registry import registry
@@ -2107,29 +2106,6 @@ def test_decode_form_relation_multi_materializes_before_any_visibility_query() -
             info=unread_info(),
         )
     assert ctx.captured_queries == []
-
-
-def test_reconstruct_partial_data_m2m_does_not_exist(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _dangling(_self: library_models.Book) -> object:
-        raise ObjectDoesNotExist("dangling")
-
-    monkeypatch.setattr(library_models.Book, "genres", property(_dangling))
-
-    class BookForm(forms.ModelForm[library_models.Book]):
-        genres = forms.ModelMultipleChoiceField(queryset=library_models.Genre.objects.all())
-
-        class Meta:
-            model = library_models.Book
-            fields = ("genres",)
-
-    class BookMutation(DjangoModelFormMutation):
-        class Meta:
-            form_class = BookForm
-            operation = "update"
-
-    data, unresolved = _reconstruct_partial_data(BookMutation, library_models.Book(pk=1), {})
-    assert unresolved == {}
-    assert "genres" not in data
 
 
 # ---------------------------------------------------------------------------

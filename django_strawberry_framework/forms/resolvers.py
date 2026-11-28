@@ -246,12 +246,13 @@ from django_strawberry_framework.mutations.resolvers import (
     save_new_row,
     save_or_field_errors,
 )
+from django_strawberry_framework.types.converters import _HSTORE_FIELD_CLS
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     dict_items,
     instance_state,
-    is_class,
+    is_instance,
     is_real_instance,
     list_of,
     read_attr,
@@ -265,7 +266,6 @@ from django_strawberry_framework.utils.errors import (
     unstorable_value_errors,
     validation_error_to_field_errors,
 )
-from django_strawberry_framework.utils.imports import import_attr_if_importable
 from django_strawberry_framework.utils.inputs import published_input_specs
 from django_strawberry_framework.utils.query_bind import date_checks_guarded
 from django_strawberry_framework.utils.querysets import sync_pipeline_recourse
@@ -293,6 +293,8 @@ from django_strawberry_framework.utils.write_values import (
 from django_strawberry_framework.write_mixins import backing_model_of
 
 from .inputs import (
+    _MODEL_CHOICE_FIELD,
+    _MODEL_MULTIPLE_CHOICE_FIELD,
     presented_column,
     relation_target_model,
     shape_disagreeing_column,
@@ -313,7 +315,6 @@ if TYPE_CHECKING:
     from typing import Protocol, TypeAlias, TypeVar
 
     from strawberry.types import Info
-    from typing_extensions import TypeIs
 
     from django_strawberry_framework.mutations.resolvers import (
         _AsyncResolverEntry,
@@ -324,6 +325,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.typing import ForeignKeyField
     from django_strawberry_framework.utils.write_values import AttemptedSave
 
+    from .inputs import _ModelChoiceFieldAny
     from .sets import DjangoFormMutation, DjangoModelFormMutation
 
     # A form-flavor mutation class: the ``ModelForm`` or the model-less plain base.
@@ -361,29 +363,13 @@ if TYPE_CHECKING:
     # Each model parameter is read-only here, so the ``Model`` bound covers every form
     # and field.
     _ModelFormAny: TypeAlias = forms.ModelForm[models.Model]
-    _ModelChoiceFieldAny: TypeAlias = forms.ModelChoiceField[models.Model]
-    _ModelMultipleChoiceFieldAny: TypeAlias = forms.ModelMultipleChoiceField[models.Model]
     #: Any model field, its set and get types unread.
     _FieldAny: TypeAlias = models.Field[object, object]
 else:
-    # None of the four has a ``__class_getitem__`` at runtime (only the
+    # Neither has a ``__class_getitem__`` at runtime (only the
     # ``django_stubs_ext`` patch adds one): each hint stays the bare class.
     _ModelFormAny = forms.ModelForm
-    _ModelChoiceFieldAny = forms.ModelChoiceField
-    _ModelMultipleChoiceFieldAny = forms.ModelMultipleChoiceField
     _FieldAny = models.Field
-
-
-def _is_model_choice_field(field: forms.Field) -> TypeIs[_ModelChoiceFieldAny]:
-    """``isinstance(field, forms.ModelChoiceField)``, its choices read as rows of ``Model``."""
-    return isinstance(field, forms.ModelChoiceField)
-
-
-def _is_model_multiple_choice_field(
-    field: forms.Field,
-) -> TypeIs[_ModelMultipleChoiceFieldAny]:
-    """``isinstance(field, forms.ModelMultipleChoiceField)``, its choices read as rows of ``Model``."""
-    return isinstance(field, forms.ModelMultipleChoiceField)
 
 
 def _stored_key_is_form_key(link: ForeignKeyField, form_field: _ModelChoiceFieldAny) -> bool:
@@ -423,7 +409,7 @@ def _unrepresentable_choice(
     ``ModelMultipleChoiceField`` looks every member key up, an empty-valued key included,
     so ``_decode_form_relation_multi`` binds a member keyed ``""`` as is.
     """
-    if not _is_model_choice_field(form_field) or form_key not in form_field.empty_values:
+    if not is_instance(form_field, _MODEL_CHOICE_FIELD) or form_key not in form_field.empty_values:
         return None
     return ValidationError(
         form_field.error_messages["invalid_choice"],
@@ -440,7 +426,6 @@ def _decode_form_relation_single(
     key_attname: str | None,
     form_field: forms.Field,
     info: Info[object, object],
-    index: int | None = None,
 ) -> tuple[object, FieldError | None]:
     """Decode ONE relation id to its form-key value, visibility-checked.
 
@@ -495,7 +480,6 @@ def _decode_form_relation_single(
         skip=skip,
         project=form_field.prepare_value,
         key_attname=key_attname,
-        index=index,
     )
     if error is not None or skip(value):
         return form_key, error
@@ -755,16 +739,13 @@ def _reconstruct_partial_data(
         if presented_column(form_class, name, form_field) is not None:
             # Bound from the form's presentation (``_bind_omitted_json_presentations``).
             continue
-        if _is_model_multiple_choice_field(form_field) and name in m2m_field_names:
-            try:
-                related_objs = call_method(read_attr(instance, name), "all")
-                m2m_data[name] = form_field.prepare_value(related_objs)
-            except (AttributeError, ObjectDoesNotExist):
-                pass
+        if is_instance(form_field, _MODEL_MULTIPLE_CHOICE_FIELD) and name in m2m_field_names:
+            related_objs = call_method(read_attr(instance, name), "all")
+            m2m_data[name] = form_field.prepare_value(related_objs)
         elif (
             name in links
-            and _is_model_choice_field(form_field)
-            and not _is_model_multiple_choice_field(form_field)
+            and is_instance(form_field, _MODEL_CHOICE_FIELD)
+            and not is_instance(form_field, _MODEL_MULTIPLE_CHOICE_FIELD)
         ):
             stored_key = read_attr(instance, links[name].attname, None)
             if stored_key is None:
@@ -921,8 +902,8 @@ def _assert_bound_choice_agreement(
         if (
             basis_field is None
             or bound_field is None
-            or not _is_model_choice_field(basis_field)
-            or not _is_model_choice_field(bound_field)
+            or not is_instance(basis_field, _MODEL_CHOICE_FIELD)
+            or not is_instance(bound_field, _MODEL_CHOICE_FIELD)
         ):
             continue
         target = require(relation_target_model(form_class, name, basis_field), is_model_class)
@@ -1825,18 +1806,11 @@ def _unstorable_cleaned_fields(
     return unstorable_columns(
         form.instance,
         form.fields,
-        also=_is_refused_blank,
+        also=lambda field, value: (
+            _is_unstorable_blank(field, value) or bool(_blank_type_errors(field, value))
+        ),
         update_fields=refused[1],
     )
-
-
-def _is_refused_blank(field: _FieldAny, value: object) -> bool:
-    """Whether the save-time diagnosis names ``value`` on ``field``: a ``""`` the column refuses.
-
-    A ``null=False`` column's by ``_is_unstorable_blank``, a ``null=True`` column's by its
-    own ``to_python`` (``_blank_type_errors``).
-    """
-    return _is_unstorable_blank(field, value) or bool(_blank_type_errors(field, value))
 
 
 def _blank_type_errors(field: _FieldAny, value: object) -> list[ValidationError]:
@@ -1861,11 +1835,6 @@ def _blank_type_errors(field: _FieldAny, value: object) -> list[ValidationError]
     return []
 
 
-# ``django.contrib.postgres.fields.HStoreField``, or ``None`` without a PostgreSQL driver
-# (``types/converters.py`` resolves it the same way for its read-side arm).
-_HSTORE_FIELD = import_attr_if_importable("django.contrib.postgres.fields", "HStoreField")
-
-
 def _is_unstorable_blank(field: _FieldAny, value: object) -> bool:
     """Whether ``value`` is the ``""`` a ``null=False`` column storing no empty string refuses.
 
@@ -1885,7 +1854,7 @@ def _is_unstorable_blank(field: _FieldAny, value: object) -> bool:
         and not field.null
         and not field.empty_strings_allowed
         and not isinstance(field, models.JSONField)
-        and not (is_class(_HSTORE_FIELD) and isinstance(field, _HSTORE_FIELD))
+        and not (_HSTORE_FIELD_CLS is not None and isinstance(field, _HSTORE_FIELD_CLS))
     )
 
 
@@ -2070,18 +2039,6 @@ def _required_file_clears(form: forms.BaseForm) -> dict[str, list[ValidationErro
             message = form_field.error_messages["required"]
             errors[name] = [ValidationError(message, code="required")]
     return errors
-
-
-def _column_null_errors(
-    fields: list[_FieldAny],
-) -> dict[str, list[ValidationError]]:
-    """Map each column to its Django ``error_messages["null"]`` error, code ``null``.
-
-    The column's own message is the source of truth, so a custom or translated message
-    is sent as is; the error carries the field, message, code and path the model flavor
-    gives the same input (``mutations/resolvers.py::_explicit_null_error``).
-    """
-    return {field.name: [_column_null_error(field)] for field in fields}
 
 
 def _column_null_error(field: _FieldAny) -> ValidationError:
@@ -2284,7 +2241,10 @@ def _modelform_write_step(
     refused_fields = [field for field in coerced_fields if not field.null]
     if refused_fields:
         return StepFailure(
-            _form_errors_to_field_errors(_column_null_errors(refused_fields), specs),
+            _form_errors_to_field_errors(
+                {field.name: [_column_null_error(field)] for field in refused_fields},
+                specs,
+            ),
         )
     for field in coerced_fields:
         field.save_form_data(form.instance, None)

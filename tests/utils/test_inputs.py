@@ -11,6 +11,7 @@ import re
 import sys
 from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, NoReturn, cast
 
 import pytest
@@ -61,6 +62,7 @@ from django_strawberry_framework.utils.inputs import (
     build_strawberry_input_class,
     canonicalize_set_meta_fields,
     claim_generated_type_name,
+    clear_generated_input_namespace,
     duplicate_name_message,
     emit_set_input_field_triples,
     generated_type_name_collision,
@@ -68,8 +70,6 @@ from django_strawberry_framework.utils.inputs import (
     is_input_attribute_name,
     is_re_readable_field_declaration,
     iter_input_field_collisions,
-    iter_provided_input_fields,
-    iter_set_subclasses,
     make_input_namespace,
     make_set_input_namespace,
     make_shape_build_cache,
@@ -280,28 +280,42 @@ def test_materialize_generated_input_class_names_family_in_collision() -> None:
 
 
 # ---------------------------------------------------------------------------
-# iter_set_subclasses
+# clear_generated_input_namespace: the set-subclass walk
 # ---------------------------------------------------------------------------
 
 
-def test_iter_set_subclasses_dedupes_diamond_inheritance() -> None:
-    """A diamond hierarchy surfaces each subclass once (the dedup ``continue``)."""
+class _DiamondRoot:
+    _lifecycle = SimpleNamespace(binding_attrs=("_bound",))
+    _bound: ClassVar[str]
 
-    class Root:
-        pass
 
-    class B(Root):
-        pass
+class _DiamondB(_DiamondRoot):
+    pass
 
-    class C(Root):
-        pass
 
-    class D(B, C):
-        pass
+class _DiamondC(_DiamondRoot):
+    pass
 
-    found = iter_set_subclasses(Root)
-    assert found.count(D) == 1
-    assert {B, C, D}.issubset(set(found))
+
+class _DiamondD(_DiamondB, _DiamondC):
+    pass
+
+
+def test_clear_generated_input_namespace_resets_each_diamond_subclass_once() -> None:
+    """A diamond hierarchy is walked to every subclass, the one reached twice cleared once."""
+    for subclass in (_DiamondB, _DiamondD):
+        subclass._bound = "bound"
+    clear_generated_input_namespace(
+        materialized_names={},
+        field_specs={},
+        factory_module="tests.utils._no_such_factory_module",
+        factory_class_name="Factory",
+        collision_registry_attr="collisions",
+        set_module=__name__,
+        set_class_name="_DiamondRoot",
+    )
+    assert "_bound" not in vars(_DiamondB)
+    assert "_bound" not in vars(_DiamondD)
 
 
 # ---------------------------------------------------------------------------
@@ -506,13 +520,6 @@ def test_normalize_field_name_sequence_refuses_a_duplicate_in_an_unordered_name_
         f"SerializerMutation Meta.{label} declares duplicate field name(s): ['name']. "
         "Each field may appear at most once."
     )
-
-
-def test_input_builder_rejects_malformed_field_specifications() -> None:
-    with pytest.raises(ConfigurationError, match=r"must contain.*triples"):
-        # basedpyright: the two-member field spec is the hostile input under test;
-        # build_strawberry_input_class types the parameter as a Sequence of triples
-        build_strawberry_input_class("MalformedInput", [("name", int)])  # pyright: ignore[reportArgumentType]
 
 
 def test_meta_fields_canonicalization_bypasses_container_overrides() -> None:
@@ -1287,13 +1294,6 @@ def test_predicted_input_field_name_is_the_default_converters_name(python_attr: 
     assert predicted_input_field_name(python_attr) == NameConverter().apply_naming_config(
         python_attr,
     )
-
-
-def test_iter_provided_input_fields_handles_none_and_non_inputs() -> None:
-    """iter_provided_input_fields yields nothing on None or non-Strawberry inputs."""
-    assert list(iter_provided_input_fields(None)) == []
-    assert list(iter_provided_input_fields({})) == []
-    assert list(iter_provided_input_fields(42)) == []
 
 
 def test_build_strawberry_input_class_rejects_empty_specs_with_the_callers_remedy() -> None:

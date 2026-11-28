@@ -185,7 +185,7 @@ def widget_entries(widget: object, key: str, value: object) -> dict[str, object]
     if subs is None:
         return {key: value}
     if _SPLIT_ARRAY_WIDGET is not None and isinstance(widget, _SPLIT_ARRAY_WIDGET):
-        parts = _array_parts(value)
+        parts = [] if value is None else list(value) if is_list_or_tuple(value) else [value]
         ArrayMaxLengthValidator(len(subs))(parts)
     elif is_list_or_tuple(value):
         parts = list(value)
@@ -262,15 +262,6 @@ def _unsplittable(
         "mapping a get_form or get_form_kwargs hook or the form's __init__ binds keeps that "
         "value as it is (never its text), or binds its parts under those keys."
     )
-
-
-def _array_parts(value: object) -> list[object]:
-    """Return the elements a ``SplitArrayWidget`` binds for ``value``."""
-    if value is None:
-        return []
-    if is_list_or_tuple(value):
-        return list(value)
-    return [value]
 
 
 def bound_value(bound: Mapping[str, object], name: str) -> object:

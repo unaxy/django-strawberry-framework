@@ -383,11 +383,6 @@ def form_field_reads_list(field: forms.Field) -> bool:
     return isinstance(field, _LIST_READING_FORM_FIELDS)
 
 
-# The registered scalar form-field classes (``_SCALAR_FORM_FIELDS``), as one tuple for
-# ``form_field_reads_one_value``'s subclass match.
-_SCALAR_FORM_FIELD_CLASSES: tuple[type[forms.Field], ...] = tuple(_SCALAR_FORM_FIELDS)
-
-
 def form_field_reads_one_value(field: forms.Field) -> bool:
     """Return whether ``field`` is a built-in form field reading a single value.
 
@@ -399,10 +394,7 @@ def form_field_reads_one_value(field: forms.Field) -> bool:
     answer ``False``: their ``to_python`` may read anything, a list included, so nothing
     states they read one value.
     """
-    return not form_field_reads_list(field) and isinstance(
-        field,
-        _SCALAR_FORM_FIELD_CLASSES,
-    )
+    return not form_field_reads_list(field) and isinstance(field, tuple(_SCALAR_FORM_FIELDS))
 
 
 def _unsupported_form_field(field: forms.Field) -> ConfigurationError:

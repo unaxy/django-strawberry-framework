@@ -82,6 +82,7 @@ from __future__ import annotations
 import threading
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from dataclasses import KW_ONLY, dataclass
 from typing import TYPE_CHECKING, TypeVar
 
 from django.core.exceptions import ValidationError
@@ -102,41 +103,12 @@ from .typing import object_result
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable
-    from typing import Protocol, TypeAlias
 
     from django.db import models
     from django.db.models import QuerySet
 
     from django_strawberry_framework.utils.errors import FieldError
     from django_strawberry_framework.write_mixins import WriteMutationClass
-
-    #: The ``execute`` callable a connection hands an ``execute_wrapper``: the
-    #: statement parameters, the context and the result are passed through untouched.
-    _Execute: TypeAlias = Callable[
-        [
-            str,
-            object,
-            bool,
-            dict[str, object],
-        ],
-        object,
-    ]
-    #: A connection ``execute_wrapper`` wrapper, as ``execute_wrapper`` accepts it.
-    _ExecuteWrapper: TypeAlias = Callable[
-        [
-            _Execute,
-            str,
-            object,
-            bool,
-            dict[str, object],
-        ],
-        object,
-    ]
-
-    class _PreSaveReceiver(Protocol):
-        """The ``pre_save`` receiver ``make_cross_alias_save_guard`` builds."""
-
-        def __call__(self, sender: type[models.Model], using: str, **kwargs: object) -> None: ...
 
 
 _ModelT = TypeVar("_ModelT", bound="models.Model")
@@ -176,6 +148,7 @@ _UNMANAGED_SCHEMA_MESSAGE = (
 )
 
 
+@dataclass(slots=True, eq=False, repr=False)
 class WriteAliasContext:
     """The pinned ``(alias, lock)`` pair one write operation runs under.
 
@@ -214,25 +187,14 @@ class WriteAliasContext:
     alias), so no pre-guard permission-cache warming is needed.
     """
 
-    __slots__: tuple[str, ...] = (
-        "alias",
-        "auth_aliases",
-        "auth_phase",
-        "authorized_pk",
-        "id_name",
-        "lock",
-        "write_phase",
-    )
-
-    def __init__(self, alias: str, *, lock: bool) -> None:
-        """Pin ``alias`` (and whether it is ``lock``-ed) with no authorized pk yet."""
-        self.alias: str = alias
-        self.lock: bool = lock
-        self.authorized_pk: object = None
-        self.id_name: str = "id"
-        self.write_phase: bool = False
-        self.auth_phase: bool = False
-        self.auth_aliases: frozenset[str] = frozenset()
+    alias: str
+    _: KW_ONLY
+    lock: bool
+    authorized_pk: object = None
+    id_name: str = "id"
+    write_phase: bool = False
+    auth_phase: bool = False
+    auth_aliases: frozenset[str] = frozenset()
 
 
 def resolve_write_alias(model: type[models.Model] | None) -> str:
@@ -555,7 +517,7 @@ def is_read_only_sql(sql: object) -> bool:
     return _sql_statement_token(sql) in _READ_ONLY_SQL_PREFIXES
 
 
-def make_cross_alias_save_guard(alias: str, *, actor: str, recourse: str) -> _PreSaveReceiver:
+def make_cross_alias_save_guard(alias: str, *, actor: str, recourse: str) -> Callable[..., None]:
     """Build the thread-scoped ``pre_save`` receiver rejecting a cross-alias save.
 
     The one body behind the two ``pre_save`` cross-alias blockers: the
@@ -633,7 +595,7 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
     pipeline = _WRITE_PIPELINE.get()
 
     def _reject_writes_outside_write_phase(
-        execute: _Execute,
+        execute: Callable[..., object],
         sql: str,
         params: object,
         many: bool,  # noqa: FBT001 - Django's execute_wrapper passes it positionally
@@ -649,9 +611,9 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
             )
         return execute(sql, params, many, context)
 
-    def _reject_statements(other: str) -> _ExecuteWrapper:
+    def _reject_statements(other: str) -> Callable[..., object]:
         def _reject(
-            execute: _Execute,
+            execute: Callable[..., object],
             sql: str,
             params: object,
             many: bool,  # noqa: FBT001 - Django's execute_wrapper passes it positionally

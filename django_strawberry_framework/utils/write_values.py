@@ -17,8 +17,7 @@ runs at decode time:
 - ``decode_visible_relation_ids`` - the batched id-set compose (type-check each
   id, batched NodeID mapping, then one visibility / existence ``pk__in`` query
   answering the stored keys);
-- ``store_decoded`` / ``decoded_into`` / ``scalar_into`` / ``file_into`` /
-  ``relation_into`` / ``decode_field_handlers`` - the SCALAR / RELATION / FILE
+- ``decoded_into`` / ``relation_into`` / ``decode_field_handlers`` - the SCALAR / RELATION / FILE
   store-into-dest vocabulary the write-flavor walks share;
 - ``decode_provided_fields`` - the kind-routed walk over a bound write input;
 - ``unstorable_columns`` - the save-time diagnosis of an attempted row: the
@@ -53,6 +52,7 @@ from django.db.models.fields import Field
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import Signal
 from strawberry import relay
+from strawberry.types.base import get_object_definition
 
 from django_strawberry_framework.registry import registry
 
@@ -76,7 +76,8 @@ from .errors import (
     unstorable_text,
     unstorable_value,
 )
-from .inputs import FILE, RELATION_MULTI, RELATION_SINGLE, iter_provided_input_fields
+from .input_values import UNSET
+from .inputs import FILE, RELATION_MULTI, RELATION_SINGLE
 from .lazy import unwrap_lazy_object
 from .querysets import (
     coerce_field_value_or_none,
@@ -247,10 +248,7 @@ def coerce_relation_pk_or_none(related_model: type[models.Model], pk: object) ->
     visible set, which makes it the same not-found ``relation_field_error`` as a
     genuinely missing pk, never a backend crash.
     """
-    meta = introspection.mro_attr(related_model, "_meta")
-    if meta is None:
-        return None
-    pk_field = getattr(meta, "pk", None)
+    pk_field = related_model._meta.pk
     return coerce_field_value_or_none(pk_field, pk, alias=lookup_read_alias(related_model))
 
 
@@ -596,67 +594,25 @@ def _no_relation_extra(_spec: InputFieldSpec) -> Mapping[str, object]:
     return {}
 
 
-def store_decoded(
-    dest: dict[str, object],
-    spec: InputFieldSpec,
-    pair: tuple[object, FieldError | None],
-) -> FieldError | None:
-    """Store a successful ``(decoded, error)`` pair under ``spec.target_name``.
-
-    The step every form / serializer kind handler runs after a decode:
-    a ``FieldError`` short-circuits the walk without writing the dest; otherwise
-    the value lands under the flavor's bound-data key (form field name /
-    serializer field name). FILE uses this with ``(upload, None)``; nested
-    serializer decode uses it around ``_decode_nested``.
-    """
-    decoded, error = pair
-    if error is not None:
-        return error
-    dest[spec.target_name] = decoded
-    return None
-
-
 def decoded_into(
     dest: dict[str, object],
     decode: Callable[[InputFieldSpec, object], tuple[object, FieldError | None]],
 ) -> _FieldHandler:
-    """Build a kind handler: ``decode(spec, value)`` then ``store_decoded``.
+    """Build a kind handler: ``decode(spec, value)``, then store the value under ``target_name``.
 
     The primitive SCALAR / FILE / RELATION / nested handlers all specialize.
-    ``decode`` returns ``(decoded, None)`` or ``(None, FieldError)``.
+    ``decode`` returns ``(decoded, None)`` or ``(None, FieldError)``: a ``FieldError``
+    short-circuits the walk without writing ``dest``; otherwise the value lands under the
+    flavor's bound-data key (form field name / serializer field name).
     """
 
     def handler(spec: InputFieldSpec, value: object) -> FieldError | None:
-        return store_decoded(dest, spec, decode(spec, value))
+        decoded, error = decode(spec, value)
+        if error is None:
+            dest[spec.target_name] = decoded
+        return error
 
     return handler
-
-
-def scalar_into(
-    dest: dict[str, object],
-    *,
-    field_name: Callable[[InputFieldSpec], str] = _GRAPHQL_NAME,
-) -> _FieldHandler:
-    """SCALAR handler: ``decode_scalar_leaf`` then store under ``target_name``.
-
-    ``field_name(spec)`` is the GraphQL path the error keys to (default
-    ``spec.graphql_name``; serializer nested decode passes the dotted prefix).
-    """
-    return decoded_into(
-        dest,
-        lambda spec, value: decode_scalar_leaf(field_name(spec), value),
-    )
-
-
-def file_into(
-    dest: dict[str, object],
-) -> _FieldHandler:
-    """FILE handler: store the Upload under ``spec.target_name``.
-
-    Destination is flavor policy: form ``provided_files`` (Django ``files=``),
-    serializer ``provided_data`` (DRF reads files from ``data``).
-    """
-    return decoded_into(dest, lambda _spec, value: (value, None))
 
 
 def relation_into(
@@ -672,7 +628,7 @@ def relation_into(
 
     Picks ``multi`` vs ``single`` from ``spec.kind``, calls with the shared
     kwargs (``graphql_name``, ``related_model``, ``key_attname``, ``info``) plus flavor extras
-    (the form's ``form_field``), then ``store_decoded``. Flavor null / skip /
+    (the form's ``form_field``), then stores the value. Flavor null / skip /
     projection policy stays on the decoder (form ``empty_values`` +
     ``to_field_name``; serializer ``None`` + ``obj.pk`` / batched ids).
     """
@@ -710,8 +666,8 @@ def decode_field_handlers(
     serializer nested map (spreads last, so it can override a default kind).
     Flavor relation decoders stay arguments so form per-element
     ``to_field_name`` and serializer batched ids cannot drift into a mode flag.
-    The model rider composes its handler map directly from the ``*_into``
-    primitives instead (its FILE and M2M dest policies replace every default
+    The model rider composes its handler map directly from ``decoded_into`` and
+    ``relation_into`` instead (its FILE and M2M dest policies replace every default
     but ``RELATION_SINGLE``).
     """
     relation = relation_into(
@@ -725,10 +681,16 @@ def decode_field_handlers(
     handlers = {
         RELATION_SINGLE: relation,
         RELATION_MULTI: relation,
-        FILE: file_into(dest if file_dest is None else file_dest),
+        FILE: decoded_into(
+            dest if file_dest is None else file_dest,
+            lambda _spec, value: (value, None),
+        ),
         **(extra_handlers or {}),
     }
-    return handlers, scalar_into(dest, field_name=field_name)
+    return handlers, decoded_into(
+        dest,
+        lambda spec, value: decode_scalar_leaf(field_name(spec), value),
+    )
 
 
 def decode_provided_fields(
@@ -742,7 +704,7 @@ def decode_provided_fields(
 
     The kind-dispatch decode loop the write flavors share: build
     the ``{spec.input_attr: spec}`` reverse map, walk the PROVIDED input fields
-    (``UNSET`` stripped - single-sited in ``iter_provided_input_fields``), and
+    (a field left ``UNSET`` is omitted; an explicit ``None`` is provided), and
     hand each ``(spec, value)`` to the flavor's handler for ``spec.kind``
     (falling back to ``scalar_handler`` for the scalar leaf). Destination policy
     is the ``decode_field_handlers`` / ``*_into`` factories (the form splits
@@ -752,10 +714,14 @@ def decode_provided_fields(
     way). Each handler returns a ``FieldError`` to short-circuit or ``None`` to
     continue. Returns the first handler ``FieldError`` or ``None``.
     """
+    definition = get_object_definition(data)
+    if definition is None:
+        return None
     spec_by_attr = {spec.input_attr: spec for spec in specs}
-    for python_name, value, _field in iter_provided_input_fields(data):
-        spec = spec_by_attr.get(python_name)
-        if spec is None:
+    for field in definition.fields:
+        value: object = getattr(data, field.python_name, UNSET)
+        spec = spec_by_attr.get(field.python_name)
+        if value is UNSET or spec is None:
             continue
         error = handlers.get(spec.kind, scalar_handler)(spec, value)
         if error is not None:

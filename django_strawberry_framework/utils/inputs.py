@@ -95,7 +95,6 @@ _EntryT = TypeVar("_EntryT")
 _FieldT = TypeVar("_FieldT")
 _KeyT = TypeVar("_KeyT")
 _ValueT = TypeVar("_ValueT")
-_SetT = TypeVar("_SetT")
 _FactorySetT = TypeVar("_FactorySetT", bound="ClassBasedTypeNameMixin")
 _SpecT = TypeVar("_SpecT", bound="_NamedInputSpec")
 
@@ -1339,30 +1338,6 @@ def guard_dropped_required(
         raise make_error(dropped)
 
 
-def iter_provided_input_fields(data: object) -> Iterator[tuple[str, object, StrawberryField]]:
-    """Yield ``(python_name, value, field)`` for each PROVIDED field of a bound input.
-
-    The ``UNSET``-strip walk ``decode_provided_fields`` opens with - the model,
-    form, and serializer write-flavor riders all go through that spine: iterate
-    the input's Strawberry definition fields, read each field's value off the input
-    dataclass, and skip any left ``strawberry.UNSET`` (an OMITTED field, distinct from
-    an explicit ``None`` which is kept as a provided value). Single-sited so the three
-    decoders share ONE definition of "which fields did the client provide" - and a
-    fourth write flavor gets the blessed walk for free. The per-field decode (kind
-    branch, spec lookup, short-circuit protocol) stays at each call site: this owns
-    only the walk, not the routing.
-    """
-    definition = get_object_definition(data)
-    if definition is None:
-        return
-    for field in definition.fields:
-        python_name = field.python_name
-        value: object = getattr(data, python_name, UNSET)
-        if value is UNSET:
-            continue
-        yield python_name, value, field
-
-
 def is_input_attribute_name(name: object) -> TypeIs[str]:
     """Return whether ``name`` can be an attribute of a generated class: an identifier, not a keyword.
 
@@ -1452,15 +1427,7 @@ def build_strawberry_input_class(
         # once the override half is inherited. An empty SELECTION never gets this
         # far: ``mutations/inputs.py::editable_input_fields`` refuses it.
         raise ConfigurationError(empty_message)
-    for index, field_spec in enumerate(specs):
-        try:
-            python_attr, annotation, raw_kwargs = field_spec
-        except (TypeError, ValueError) as exc:
-            raise ConfigurationError(
-                "Generated input field specifications must contain "
-                f"(python_attr, annotation, field_kwargs) triples; entry {index} is "
-                f"{introspection.kind(field_spec)}.",
-            ) from exc
+    for python_attr, annotation, raw_kwargs in specs:
         kwargs: dict[str, object] = {} if raw_kwargs is None else dict(raw_kwargs)
         if python_attr in annotations:
             raise ConfigurationError(
@@ -2076,28 +2043,6 @@ def build_lazy_input_annotation(
     return lazy_input
 
 
-def iter_set_subclasses(root: type[_SetT]) -> list[type[_SetT]]:
-    """Return every concrete subclass of ``root`` (depth-first, dedup by identity).
-
-    Uses ``type.__subclasses__`` (the base slot, so a metaclass override never
-    runs; dedup by ``id``) which only yields LIVE subclasses;
-    garbage-collected definitions silently drop. That is the correct contract
-    for a test-isolation clear -- a definition that has already been collected
-    has no binding state to reset.
-    """
-    seen: set[int] = set()
-    result: list[type[_SetT]] = []
-    stack = list(type.__subclasses__(root))  # base type slot, no dispatch
-    while stack:
-        cls = stack.pop()
-        if id(cls) in seen:
-            continue
-        seen.add(id(cls))
-        result.append(cls)
-        stack.extend(type.__subclasses__(cls))  # base type slot, no dispatch
-    return result
-
-
 def clear_generated_input_namespace(
     *,
     materialized_names: dict[str, type[object]],
@@ -2152,15 +2097,25 @@ def clear_generated_input_namespace(
         # The set base declares ``_lifecycle`` as a ``SetLifecycleAttrs``.
         binding_attrs: tuple[str, ...] = getattr(lifecycle, "binding_attrs", ())
         # The family names its own set base class (``make_set_input_namespace``'s ``family_label``).
-        for subclass in iter_set_subclasses(require(set_root, is_class)):
-            # ``delattr`` on the subclass so it reads as unbound again: its own
-            # slot is gone (``utils/permissions.py::set_bound_definition`` reads
-            # only that one). Each attribute is removed only when set directly
-            # on the subclass (its own real namespace) so a subclass that never
-            # had a binding tolerates the clear.
-            for attr in binding_attrs:
-                if attr in class_namespace(subclass):
-                    delattr(subclass, attr)
+        # Every live subclass, depth-first through the base ``type.__subclasses__`` slot (a
+        # metaclass override never runs), each once by identity (a diamond reaches one twice);
+        # a garbage-collected definition has no binding state to reset.
+        seen: set[int] = set()
+        pending: list[type[object]] = [require(set_root, is_class)]
+        while pending:
+            for subclass in type.__subclasses__(pending.pop()):
+                if id(subclass) in seen:
+                    continue
+                seen.add(id(subclass))
+                pending.append(subclass)
+                # ``delattr`` on the subclass so it reads as unbound again: its own
+                # slot is gone (``utils/permissions.py::set_bound_definition`` reads
+                # only that one). Each attribute is removed only when set directly
+                # on the subclass (its own real namespace) so a subclass that never
+                # had a binding tolerates the clear.
+                for attr in binding_attrs:
+                    if attr in class_namespace(subclass):
+                        delattr(subclass, attr)
 
 
 class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):

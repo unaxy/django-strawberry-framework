@@ -53,7 +53,6 @@ from django.db.models.query_utils import check_rel_lookup_compatibility
 from django.db.models.sql.constants import INNER
 from django.db.models.sql.query import Query
 from django.db.models.sql.where import WhereNode
-from django.forms import ModelChoiceField
 from django.utils.functional import Promise
 from django_filters import (
     BaseInFilter,
@@ -82,6 +81,7 @@ from typing_extensions import override
 
 from django_strawberry_framework.conf import max_flat_filters_setting
 from django_strawberry_framework.exceptions import ConfigurationError, LookupValidationError
+from django_strawberry_framework.forms.inputs import _MODEL_CHOICE_FIELD
 from django_strawberry_framework.optimizer.predicates import (
     _enforces_reference,
     attach_exists,
@@ -338,17 +338,9 @@ if TYPE_CHECKING:
     _HopKey: TypeAlias = tuple[int | type[DjangoType], str | None]
     #: Any forward ``ManyToManyField``, as django-stubs parametrizes it.
     _ManyToManyFieldAny: TypeAlias = models.ManyToManyField[models.Model, models.Model]
-    #: Any ``ModelChoiceField``, its model parameter solved to ``Model``.
-    _ModelChoiceFieldAny: TypeAlias = ModelChoiceField[models.Model]
 else:
     # ``ManyToManyField`` has no ``__class_getitem__`` at runtime: the hint stays the class.
     _ManyToManyFieldAny = models.ManyToManyField
-    # Nor has ``ModelChoiceField``.
-    _ModelChoiceFieldAny = ModelChoiceField
-
-# The model-choice form field class with its model parameter solved, so the real-class
-# check against it answers over a known type.
-_MODEL_CHOICE_FIELD: type[_ModelChoiceFieldAny] = ModelChoiceField
 
 _M = TypeVar("_M", bound=models.Model)
 _EntryT = TypeVar("_EntryT")

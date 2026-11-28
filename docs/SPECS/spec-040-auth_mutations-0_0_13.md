@@ -1121,9 +1121,8 @@ to `Register`** with:
   `model(**scalar_and_fk_attrs)`. **The decode reuses the shared UNSET-strip walk, not
   a second copy** (Helper-reuse D6): the
   provided-field iteration goes through the ONE shared decode spine every write
-  flavor rides — [`decode_provided_fields`][utils-write-values] over
-  [`iter_provided_input_fields`][utils-inputs] — and the auth-specific delta, capturing
-  `password` out of the constructed model attrs, is a small reusable **exclusion
+  flavor rides — [`decode_provided_fields`][utils-write-values] — and the auth-specific
+  delta, capturing `password` out of the constructed model attrs, is a small reusable **exclusion
   seam declared at bind, honoured by the shared walk**, **not** a fork of the decoder
   (a forked walk is the classic place the UNSET / raw-`None`-vs-omitted rule drifts).
   The seam is a **field kind**, not a per-request parameter: the rider's `build_input`
@@ -1798,7 +1797,7 @@ so each carries a source comment at its site.
   ([Decision 5](#decision-5--login--logout-session-mutations-on-the-frozen-envelope-anonymous-allowed-by-design) / [Decision 9](#decision-9--bind-lifecycle-a-declaration-ledger--bind_auth_mutations-at-phase-25--registered-clear-rows)).
 - [ ] **D6** — register declares `password` as an `EXCLUDED` field kind at bind (the
   rider's `build_input` seam stashes the specs) and reuses the ONE shared
-  UNSET-strip decode spine — [`iter_provided_input_fields`][utils-inputs] under
+  UNSET-strip decode spine — [`decode_provided_fields`][utils-write-values] under
   `_model_decode_step` — to capture the value out of the constructed model attrs
   **with the provided-marker preserved** (the `_unprovided_exclude` calculation
   still counts `password` as provided), rather than forking a second decoder or
