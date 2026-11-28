@@ -49,7 +49,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
 import copy
 import math
 import time
@@ -110,9 +109,7 @@ from django_strawberry_framework.resource_policy import (
     MAX_RESOURCE_BOUND,
     ResourceLimitExceeded,
     ResourcePolicy,
-    _BudgetScope,
     _cleanup_rejected_async_iterable,
-    _RequestBudget,
     _windowed_rows,
     _windowed_rows_async,
     admission_rejection,
@@ -134,6 +131,7 @@ from django_strawberry_framework.utils._narrowing import (
     instance_state,
     is_exact_pair,
     is_list_or_tuple,
+    iter_of,
     read_attr,
     require,
     require_instance,
@@ -1517,7 +1515,7 @@ def test_bounded_rows_window_parameter_matrix(
         requested_limit=requested_limit,
         trusted=trusted,
     )
-    assert list(result) == expected
+    assert list(iter_of(result)) == expected
 
     # Positional 3-argument call still binds declared
     result_positional = bounded_rows(source_factory(list(range(20))), info, 4)
@@ -1787,7 +1785,7 @@ def test_a_zero_width_window_on_a_queryset_subclass_returns_no_rows(
     arm_resource_budget(context, ResourcePolicy(max_list_rows=4))
     source = _ProjectQuerySet[Category](model=Category)
     rows = _windowed_rows(source, info, offset=1, requested_limit=0)
-    assert list(rows) == []
+    assert list(iter_of(rows)) == []
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1801,7 +1799,7 @@ async def test_a_zero_width_window_on_a_queryset_subclass_returns_no_rows_when_a
     arm_resource_budget(context, ResourcePolicy(max_list_rows=4))
     source = _ProjectQuerySet[Category](model=Category)
     rows = await _windowed_rows_async(source, info, offset=1, requested_limit=0)
-    assert list(rows) == []
+    assert list(iter_of(rows)) == []
 
 
 @pytest.mark.django_db
@@ -1946,11 +1944,11 @@ def test_a_coordinate_window_over_an_evaluated_project_queryset_class_reads_carr
     with django_assert_num_queries(0):
         rows = _windowed_rows(source, info, offset=1, requested_limit=2)
 
-    assert list(rows) == held[1:3]
+    assert list(iter_of(rows)) == held[1:3]
     # Identity, not equality: a window that re-queried would answer with equal
     # rows built from a second fetch, which no count taken around a lazily
     # sliced queryset can tell apart from this one.
-    assert [row is held[index + 1] for index, row in enumerate(rows)] == [True, True]
+    assert [row is held[index + 1] for index, row in enumerate(iter_of(rows))] == [True, True]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -3131,33 +3129,3 @@ def test_charge_document_accepts_none_variables() -> None:
         None,
         None,
     )
-
-
-def test_disarming_with_a_token_from_another_variable_is_not_swallowed() -> None:
-    """The cross-context tolerance is for WHERE teardown ran, not for the wrong token.
-
-    ``ContextVar.reset`` answers two different mistakes with ``ValueError``: a
-    token minted in another context, which teardown legitimately reaches when a
-    dropped stream is closed from a foreign task and which there is nothing to
-    undo for; and a token minted by another VARIABLE, which is this module
-    disarming something it never armed. Only the first is tolerated. A catch
-    wide enough to cover both would turn the second into a silent no-op and
-    leave the real budget armed for the rest of the process.
-    """
-    context: dict[str, object] = {}
-    scope = begin_resource_budget(context, ResourcePolicy(max_list_rows=2))
-    try:
-        foreign: contextvars.ContextVar[_RequestBudget | None] = contextvars.ContextVar(
-            "foreign_budget",
-            default=None,
-        )
-        mismatched = _BudgetScope(
-            policy=scope.policy,
-            budget=scope.budget,
-            token=foreign.set(None),
-        )
-
-        with pytest.raises(ValueError, match="different ContextVar"):
-            end_resource_budget(mismatched)
-    finally:
-        end_resource_budget(scope)

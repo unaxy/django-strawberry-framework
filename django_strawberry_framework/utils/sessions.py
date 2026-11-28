@@ -97,6 +97,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass, field
 from importlib import import_module
 from typing import TYPE_CHECKING, TypeVar, cast
 
@@ -204,6 +205,7 @@ def session_store_class() -> type[SessionBase]:
 _ACTOR_STATE_SCOPE_KEY = scope_key("connection_actor_state")
 
 
+@dataclass(slots=True, eq=False)
 class ConnectionActorState:
     """One connection's actor lease and its authentication provenance.
 
@@ -213,7 +215,7 @@ class ConnectionActorState:
     provenance from another is not a synchronization contract. ``__slots__``
     keeps it a fixed shape: an actor-state field is a security contract between
     two modules, so a typo must be an ``AttributeError`` rather than a silently
-    ignored attribute nobody reads.
+    ignored attribute nobody reads. It starts unauthenticated, with a fresh lock.
 
     ``asyncio.Lock()`` is constructed here rather than lazily beside the first
     ``await``, which is safe because it binds its loop on first use rather than at
@@ -229,12 +231,8 @@ class ConnectionActorState:
     request's own loop.
     """
 
-    __slots__: tuple[str, ...] = ("authenticated_provenance", "lock")
-
-    def __init__(self) -> None:
-        """Start unauthenticated, with a fresh lock for the connection's actor lease."""
-        self.authenticated_provenance: bool = False
-        self.lock: asyncio.Lock = asyncio.Lock()
+    authenticated_provenance: bool = False
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def connection_actor_state(scope: MutableChannelsScope) -> ConnectionActorState:

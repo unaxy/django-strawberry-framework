@@ -49,6 +49,7 @@ a safety one.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import time
 from contextvars import ContextVar, Token
@@ -201,12 +202,14 @@ def _is_valid_deadline(value: object) -> bool:
 MAX_RESOURCE_BOUND = 2**63 - 1
 
 
-def _require_positive_int(value: object, label: str) -> None:
+def validate_collection_bound(declared: object, *, field: str) -> None:
     """Reject a non-positive-integer bound under whatever name declared it.
 
     The package's bound-domain rule, stated once for the two spellings of the
     same rule: a ``ResourcePolicy`` field validated at construction and a
-    field-declared collection bound validated at its factory line.
+    field-declared collection bound validated at the line that constructs the
+    field, so a typo fails where it was written rather than on the first
+    request that reaches the resolver.
 
     The type test is EXACT, which is what rejects ``True``
     (``isinstance(True, int)`` is ``True``, and a bound of ``True`` would
@@ -216,13 +219,13 @@ def _require_positive_int(value: object, label: str) -> None:
     a bound is only as configurable as the query and the rejection it has to
     survive.
     """
-    if type(value) is not int or value < 1:
+    if type(declared) is not int or declared < 1:
         raise ConfigurationError(
-            f"{label} must be a positive integer; got {introspection.describe(value)}.",
+            f"{field} must be a positive integer; got {introspection.describe(declared)}.",
         )
-    if value > MAX_RESOURCE_BOUND:
+    if declared > MAX_RESOURCE_BOUND:
         raise ConfigurationError(
-            f"{label} must be at most {MAX_RESOURCE_BOUND}, the largest value a bound can "
+            f"{field} must be at most {MAX_RESOURCE_BOUND}, the largest value a bound can "
             f"carry into a database query and into the rejection it drives.",
         )
 
@@ -405,7 +408,7 @@ class ResourcePolicy:
                     "ResourcePolicy.execution_deadline_seconds must be None or a "
                     f"positive number of seconds; got {introspection.describe(value)}.",
                 )
-            _require_positive_int(value, f"ResourcePolicy.{field.name}")
+            validate_collection_bound(value, field=f"ResourcePolicy.{field.name}")
 
     def check(
         self,
@@ -492,8 +495,15 @@ def resolve_resource_policy(
     )
 
 
-class _AdmissionVerdict:
-    """Whether the admission stage rejected this operation, once it has decided.
+@dataclass(slots=True, eq=False)
+class _RequestBudget:
+    """One operation's authoritative budget: its policy, its deadline, its verdict.
+
+    The policy and the absolute deadline are established once, at
+    ``on_operation`` entry, and travel together so that no seam can read a
+    deadline derived from a policy other than the one it is about to enforce.
+    ``rejection`` is decided later, by the admission stage, and travels with
+    them so that every stage after it reads one answer for the operation.
 
     The verdict has to be the package's own, because the shape a rejection
     reaches the client in cannot also be the record of it: a rejection is
@@ -504,26 +514,9 @@ class _AdmissionVerdict:
     this is what says so.
     """
 
-    __slots__: tuple[str, ...] = ("rejection",)
-
-    def __init__(self) -> None:
-        self.rejection: ResourceLimitExceeded | None = None
-
-
-@dataclass(frozen=True)
-class _RequestBudget:
-    """One operation's authoritative budget: its policy, its deadline, its verdict.
-
-    The policy and the absolute deadline are established once, at
-    ``on_operation`` entry, and travel together so that no seam can read a
-    deadline derived from a policy other than the one it is about to enforce.
-    The verdict is decided later, by the admission stage, and travels with them
-    so that every stage after it reads one answer for the operation.
-    """
-
     policy: ResourcePolicy
     deadline: float | None
-    admission: _AdmissionVerdict
+    rejection: ResourceLimitExceeded | None = None
 
 
 #: The budget in force for the CURRENT operation, or ``None`` when nothing armed
@@ -558,8 +551,9 @@ _active_budget: ContextVar[_RequestBudget | None] = ContextVar(
 )
 
 
+@dataclass(slots=True, eq=False)
 class _BudgetScope:
-    """One armed budget's policy and budget, the token restoring the enclosing one, and its owner.
+    """One armed budget, the token restoring the enclosing one, and its owner.
 
     The token is what gives THIS context back whatever an enclosing operation
     had armed, and only this context: a task that closes a streamed operation
@@ -572,31 +566,13 @@ class _BudgetScope:
     come. Once that has happened this scope no longer has a binding of its own
     to end, and ending it again would be a used token rather than a restore.
 
-    ``policy`` is the policy the budget holds, kept here so
-    the arming caller charges the operation's own policy without a second read
-    of the variable it has just set.
-
-    ``__slots__`` and not a ``NamedTuple``: ownership is settled after the scope
-    is built, by whoever adopts it.
+    Mutable and not a ``NamedTuple``: ownership is settled after the scope is
+    built, by whoever adopts it.
     """
 
-    __slots__: tuple[str, ...] = (
-        "adopted",
-        "budget",
-        "policy",
-        "token",
-    )
-
-    def __init__(
-        self,
-        policy: ResourcePolicy,
-        budget: _RequestBudget,
-        token: Token[_RequestBudget | None],
-    ) -> None:
-        self.policy: ResourcePolicy = policy
-        self.budget: _RequestBudget = budget
-        self.token: Token[_RequestBudget | None] = token
-        self.adopted: bool = False
+    budget: _RequestBudget
+    token: Token[_RequestBudget | None]
+    adopted: bool = False
 
 
 def _armed_budget() -> _RequestBudget | None:
@@ -607,27 +583,6 @@ def _armed_budget() -> _RequestBudget | None:
     return _active_budget.get()
 
 
-def _absolute_deadline(policy: ResourcePolicy) -> float | None:
-    """Return the monotonic instant ``policy``'s budget ends, or ``None`` for no deadline.
-
-    ``execution_deadline_seconds`` is an exact built-in by construction
-    (:func:`_is_valid_deadline`), so this addition is plain ``float``
-    arithmetic and cannot be redirected through a consumer's ``__radd__``.
-    """
-    seconds = policy.execution_deadline_seconds
-    return None if seconds is None else time.monotonic() + seconds
-
-
-def _publish_budget_mirror(
-    context: object,
-    policy: ResourcePolicy,
-    deadline: float | None,
-) -> None:
-    """Write the consumer-readable mirror of a budget onto the request context."""
-    stash_on_context(context, DST_RESOURCE_POLICY, policy)
-    stash_on_context(context, DST_RESOURCE_DEADLINE, deadline)
-
-
 def begin_resource_budget(context: object, policy: ResourcePolicy) -> _BudgetScope:
     """Arm ``policy`` as this operation's budget and publish it; returns its scope.
 
@@ -636,10 +591,15 @@ def begin_resource_budget(context: object, policy: ResourcePolicy) -> _BudgetSco
     the operation's budget ends. :func:`end_resource_budget` closes the scope,
     restoring whatever budget an enclosing operation had armed.
     """
-    deadline = _absolute_deadline(policy)
-    _publish_budget_mirror(context, policy, deadline)
-    budget = _RequestBudget(policy, deadline, _AdmissionVerdict())
-    return _BudgetScope(policy, budget, _active_budget.set(budget))
+    # ``execution_deadline_seconds`` is an exact built-in by construction
+    # (:func:`_is_valid_deadline`), so this addition is plain ``float``
+    # arithmetic and cannot be redirected through a consumer's ``__radd__``.
+    seconds = policy.execution_deadline_seconds
+    deadline = None if seconds is None else time.monotonic() + seconds
+    stash_on_context(context, DST_RESOURCE_POLICY, policy)
+    stash_on_context(context, DST_RESOURCE_DEADLINE, deadline)
+    budget = _RequestBudget(policy, deadline)
+    return _BudgetScope(budget, _active_budget.set(budget))
 
 
 def budget_resume_binding(
@@ -701,7 +661,7 @@ def record_admission_rejection(rejection: ResourceLimitExceeded) -> None:
     """
     budget = _armed_budget()
     if budget is not None:
-        budget.admission.rejection = rejection
+        budget.rejection = rejection
 
 
 def admission_rejection() -> ResourceLimitExceeded | None:
@@ -713,7 +673,7 @@ def admission_rejection() -> ResourceLimitExceeded | None:
     chain.
     """
     budget = _armed_budget()
-    return None if budget is None else budget.admission.rejection
+    return None if budget is None else budget.rejection
 
 
 def end_resource_budget(scope: _BudgetScope) -> None:
@@ -723,12 +683,8 @@ def end_resource_budget(scope: _BudgetScope) -> None:
     driving it from a context that is not the one the operation armed in, and a
     token is resettable only where it was created; the copy that context holds
     is discarded with it, so there is nothing to restore - and raising here
-    would replace the cancellation with a ``ValueError`` from teardown.
-
-    Only that condition is ignored. ``ValueError`` also answers a token minted
-    by another variable, which is this module's bookkeeping gone wrong rather
-    than a fact about where teardown ran, so it is re-raised; a reused token is
-    ``RuntimeError`` and is not caught at all.
+    would replace the cancellation with a ``ValueError`` from teardown. A
+    reused token is ``RuntimeError`` and is not caught.
 
     An adopted scope has nothing left to reset: the resume that took the
     binding over ended it when it handed its frame back
@@ -736,11 +692,8 @@ def end_resource_budget(scope: _BudgetScope) -> None:
     """
     if scope.adopted:
         return
-    try:
+    with contextlib.suppress(ValueError):
         _active_budget.reset(scope.token)
-    except ValueError:
-        if scope.token.var is not _active_budget:
-            raise
 
 
 def policy_from_info(info: object) -> ResourcePolicy:
@@ -849,46 +802,6 @@ _RowT = TypeVar("_RowT")
 _ModelT = TypeVar("_ModelT", bound=Model)
 
 
-@overload
-def _windowed_rows(
-    result: None,
-    info: object,
-    declared: int | None = None,
-    *,
-    offset: int | None = None,
-    requested_limit: int | None = None,
-    trusted: bool = False,
-) -> None: ...
-@overload
-def _windowed_rows(
-    result: QuerySet[_ModelT, _RowT],
-    info: object,
-    declared: int | None = None,
-    *,
-    offset: int | None = None,
-    requested_limit: int | None = None,
-    trusted: bool = False,
-) -> QuerySet[_ModelT, _RowT] | list[_RowT]: ...
-@overload
-def _windowed_rows(
-    result: Iterable[_RowT],
-    info: object,
-    declared: int | None = None,
-    *,
-    offset: int | None = None,
-    requested_limit: int | None = None,
-    trusted: bool = False,
-) -> Iterable[_RowT]: ...
-@overload
-def _windowed_rows(
-    result: object,
-    info: object,
-    declared: int | None = None,
-    *,
-    offset: int | None = None,
-    requested_limit: int | None = None,
-    trusted: bool = False,
-) -> object: ...
 def _windowed_rows(
     result: object,
     info: object,
@@ -1041,46 +954,6 @@ async def _cleanup_rejected_async_iterable(iterable: AsyncIterable[object]) -> N
     await _close_async_iterator(aiter(iterable))
 
 
-@overload
-async def _windowed_rows_async(
-    result: None,
-    info: object,
-    declared: int | None = None,
-    *,
-    offset: int | None = None,
-    requested_limit: int | None = None,
-    trusted: bool = False,
-) -> None: ...
-@overload
-async def _windowed_rows_async(
-    result: QuerySet[_ModelT, _RowT],
-    info: object,
-    declared: int | None = None,
-    *,
-    offset: int | None = None,
-    requested_limit: int | None = None,
-    trusted: bool = False,
-) -> QuerySet[_ModelT, _RowT] | list[_RowT]: ...
-@overload
-async def _windowed_rows_async(
-    result: Iterable[_RowT] | AsyncIterable[_RowT],
-    info: object,
-    declared: int | None = None,
-    *,
-    offset: int | None = None,
-    requested_limit: int | None = None,
-    trusted: bool = False,
-) -> Iterable[_RowT]: ...
-@overload
-async def _windowed_rows_async(
-    result: object,
-    info: object,
-    declared: int | None = None,
-    *,
-    offset: int | None = None,
-    requested_limit: int | None = None,
-    trusted: bool = False,
-) -> object: ...
 async def _windowed_rows_async(
     result: object,
     info: object,
@@ -1209,16 +1082,6 @@ async def bounded_rows_async(
     narrows the window further.
     """
     return await _windowed_rows_async(result, info, declared, trusted=trusted)
-
-
-def validate_collection_bound(declared: object, *, field: str) -> None:
-    """Reject a field-declared collection bound that is not a positive integer.
-
-    Called at the line that constructs the field, so a typo fails where it was
-    written rather than on the first request that reaches the resolver -
-    the constructor-site posture the field factories' target guards already take.
-    """
-    _require_positive_int(declared, field)
 
 
 def validate_trusted_flag(declared: object, *, field: str) -> None:

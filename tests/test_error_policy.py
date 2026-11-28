@@ -199,7 +199,7 @@ def test_a_str_subclass_is_rejected_at_construction(
     job is to publish one string the deployment chose. A policy carrying one is a
     policy whose message can raise or rewrite itself at the moment an unexpected
     exception is being hidden, so it never becomes a policy at all
-    (``resource_policy.py::_require_positive_int`` states the rule for a bound).
+    (``resource_policy.py::validate_collection_bound`` states the rule for a bound).
     """
     with pytest.raises(
         ConfigurationError,

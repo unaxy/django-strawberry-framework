@@ -488,57 +488,15 @@ class _ValueBudget:
             node_value = _popped_value(node_value, variables)
             if node_value is None:
                 continue
-            if is_graphql_list(node_type):
-                list_type = node_type
-                if not self._charge_container(
-                    node_value,
-                    stack,
-                    list_type,
-                    depth,
-                    in_mutation=in_mutation,
-                    node_ids=node_ids,
-                    spec=spec,
-                    spec_map=spec_map,
-                ):
-                    # GraphQL coerces a bare value supplied for a list input into a
-                    # one-item list. Charge that synthetic container just as the
-                    # coerced value will be walked, including list-family bounds
-                    # and one level of value depth. ``max_container_width`` is not
-                    # charged: it is validated at or above 1, so a one-item
-                    # container can never exceed it.
-                    self.nodes += 1
-                    self.policy.check(
-                        "max_input_nodes",
-                        self.nodes,
-                        "the request's argument values carry more input nodes than the policy allows",
-                    )
-                    self._charge_list_family(
-                        list_type.of_type,
-                        1,
-                        in_mutation=in_mutation,
-                        node_ids=node_ids,
-                        spec=spec,
-                    )
-                    stack.append(
-                        (
-                            list_type.of_type,
-                            node_value,
-                            depth + 1,
-                            None,
-                            _nested_specs_map(spec),
-                        ),
-                    )
-                continue
             if (
                 isinstance(node_value, (ListValueNode, ObjectValueNode))
                 or is_list_or_tuple(node_value)
                 or is_mapping(node_value)
             ):
-                # An untyped container: a JSON-shaped custom scalar, or a value
-                # whose Python shape does not match its declared input type.
-                # Charged for width and nodes, with no family classification -
-                # the family bounds are type-driven and there is no type here.
-                _ = self._charge_container(
+                # A list or input object, typed by its declared input type, or an
+                # untyped one (a JSON-shaped custom scalar, a value whose Python shape
+                # does not match its declared type) charged for width and nodes only.
+                self._charge_container(
                     node_value,
                     stack,
                     node_type,
@@ -549,11 +507,46 @@ class _ValueBudget:
                     spec_map=spec_map,
                 )
                 continue
+            if is_graphql_list(node_type):
+                list_type = node_type
+                # GraphQL coerces a bare value supplied for a list input into a
+                # one-item list. Charge that synthetic container just as the
+                # coerced value will be walked, including list-family bounds
+                # and one level of value depth. ``max_container_width`` is not
+                # charged: it is validated at or above 1, so a one-item
+                # container can never exceed it.
+                self.nodes += 1
+                self.policy.check(
+                    "max_input_nodes",
+                    self.nodes,
+                    "the request's argument values carry more input nodes than the policy allows",
+                )
+                self._charge_list_family(
+                    list_type.of_type,
+                    1,
+                    in_mutation=in_mutation,
+                    node_ids=node_ids,
+                    spec=spec,
+                )
+                stack.append(
+                    (
+                        list_type.of_type,
+                        node_value,
+                        depth + 1,
+                        None,
+                        _nested_specs_map(spec),
+                    ),
+                )
+                continue
             self._charge_leaf(node_type, node_value)
 
     def _charge_container(
         self,
-        value: object,
+        value: ListValueNode
+        | ObjectValueNode
+        | list[object]
+        | tuple[object, ...]
+        | Mapping[object, object],
         stack: list[_ValueFrame],
         node_type: GraphQLType | None,
         depth: int,
@@ -562,8 +555,8 @@ class _ValueBudget:
         node_ids: bool,
         spec: InputFieldSpec | None,
         spec_map: Mapping[str, InputFieldSpec] | None,
-    ) -> bool:
-        """Charge a list or mapping's width and queue its children; ``False`` if neither.
+    ) -> None:
+        """Charge a list or mapping's width and queue its children.
 
         Every reference to a container - including a second reference to one
         already charged elsewhere in the request - is charged in full, for its
@@ -615,14 +608,8 @@ class _ValueBudget:
                         _nested_specs_map(field_spec),
                     ),
                 )
-            return True
-        members: Collection[object]
-        if isinstance(value, ListValueNode):
-            members = value.values
-        elif is_list_or_tuple(value):
-            members = value
-        else:
-            return False
+            return
+        members: Collection[object] = value.values if isinstance(value, ListValueNode) else value
         width = len(members)
         self.policy.check(
             "max_container_width",
@@ -656,7 +643,6 @@ class _ValueBudget:
             )
             for item in members
         )
-        return True
 
     def _charge_list_family(
         self,
@@ -1212,7 +1198,6 @@ class _DocumentWalk:
         self.walk(
             operation.selection_set.selections,
             root,
-            root,
             shape=selected and root is not None,
         )
         node_id_variables: set[str] | None = None
@@ -1267,7 +1252,6 @@ class _DocumentWalk:
         self.walk(
             fragment.selection_set.selections,
             condition,
-            condition,
             shape=False,
         )
 
@@ -1275,12 +1259,12 @@ class _DocumentWalk:
         self,
         selections: Sequence[SelectionNode],
         parent: GraphQLNamedType | None,
-        root: GraphQLNamedType | None,
         *,
         shape: bool,
     ) -> None:
         """Walk one root's selections, charging values everywhere and shape where ``shape``."""
         graphql_schema = self.graphql_schema
+        root = parent
         # (node, parent type, cost multiplier, fragment spread path, shape)
         stack: list[tuple[SelectionNode, GraphQLNamedType | None, int, frozenset[str], bool]] = [
             (
@@ -1578,7 +1562,7 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
             try:
                 # The ARMED snapshot, not the object it was resolved from: the
                 # scan and the seams that run under it must charge one policy.
-                scan_document_text(scope.policy, self._hook_context().query)
+                scan_document_text(scope.budget.policy, self._hook_context().query)
                 yield
             finally:
                 end_resource_budget(scope)

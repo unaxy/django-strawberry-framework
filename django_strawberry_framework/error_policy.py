@@ -89,7 +89,7 @@ class ErrorPolicy:
         """Reject a malformed policy at construction, naming the offending field.
 
         Every type test is EXACT, for the reason
-        ``resource_policy.py::_require_positive_int`` states for a bound: a
+        ``resource_policy.py::validate_collection_bound`` states for a bound: a
         SUBCLASS is consumer code wearing a built-in's type, and every dunder the
         package then reaches for is that code. A ``str`` subclass stored as
         ``message`` is formatted into the masked error on the one path that

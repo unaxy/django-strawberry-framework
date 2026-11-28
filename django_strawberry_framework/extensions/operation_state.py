@@ -488,14 +488,20 @@ def _binding(
 ) -> _Binding:
     """Record one binding as the reset that undoes it.
 
+    Every binding is reset where it was created: a scope spanning a ``yield``
+    binds nothing (:func:`_bind`), so no token crosses a task, and one that
+    cannot be reset here is a bookkeeping defect Python's own ``ValueError`` /
+    ``RuntimeError`` answers.
+
     For a binding some other scope made inside this one and handed over
     (:func:`_register_resumed_binding`, built with ``adopted=True``) it is the
     same statement - the token is reset in the task that made it, which is this
     one - but the scope that armed it may have reset it already, and that is not
     this scope's bookkeeping gone wrong.
     """
-    reset = _reset_adopted_binding if adopted else _reset_binding
-    return functools.partial(reset, variable, token)
+    if adopted:
+        return functools.partial(_reset_adopted_binding, variable, token)
+    return functools.partial(variable.reset, token)
 
 
 def _bind_resumed(variable: ContextVar[_ValueT], value: _ValueT) -> _Binding:
@@ -524,7 +530,8 @@ def _bind(
     whole-operation state the scope did not bind itself. It is set last, so the
     handed-over bindings sit after everything bound here and come off first.
     """
-    if _already_bound(scope):
+    # Identity, not equality: one runner has one scope object.
+    if _RUNNER_SCOPES.get() is scope:
         return []
     bindings: list[_Binding] = []
     bindings.append(_binding(_RUNNER_SCOPES, _RUNNER_SCOPES.set(scope)))
@@ -541,28 +548,6 @@ def _bind(
         value = bindings if registrar else None
         bindings.append(_binding(_RESUME_REGISTRARS, _RESUME_REGISTRARS.set(value)))
     return bindings
-
-
-def _already_bound(scope: _RunnerScope) -> bool:
-    """Whether ``scope`` is the scope bound and open in this context.
-
-    Identity, not equality: one runner has one scope object, so this is true
-    only for a scope the same runner already has in force here.
-    """
-    return _RUNNER_SCOPES.get() is scope
-
-
-def _reset_binding(variable: ContextVar[_ValueT], token: Token[_ValueT]) -> None:
-    """Reset one binding, in the context that made it.
-
-    Every binding here is reset where it was created: a scope that spans a
-    ``yield`` binds nothing, because the stream resume around it already holds
-    this runner's bindings in the driving task (:func:`_bind`), so no token of
-    this module's crosses a task. A token that cannot be reset here is a
-    bookkeeping defect, and Python's own ``ValueError`` / ``RuntimeError`` is
-    the right answer to it.
-    """
-    variable.reset(token)
 
 
 def _unbind(bindings: list[_Binding]) -> None:
