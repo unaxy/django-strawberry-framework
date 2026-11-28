@@ -209,7 +209,9 @@ def _build_serializer_inputs(
         guard_create_required_serializer_fields(
             serializer_class,
             tuple(effective),
-            field_map=field_map,
+            field_map=get_serializer_for_schema(serializer_class)
+            if field_map is None
+            else field_map,
         )
     built: list[tuple[type[object], SerializerInputShape]] = [
         build_serializer_input_class(
@@ -1574,6 +1576,7 @@ def test_injected_fields_subtract_from_create_required_guard() -> None:
         ser,
         ("maybe",),
         injected_fields=("required_scalar",),
+        field_map=get_serializer_for_schema(ser),
     )  # no raise
 
 
@@ -1585,6 +1588,7 @@ def test_dropped_required_not_injected_still_raises() -> None:
             ser,
             ("maybe",),
             injected_fields=("something_else",),
+            field_map=get_serializer_for_schema(ser),
         )
 
 

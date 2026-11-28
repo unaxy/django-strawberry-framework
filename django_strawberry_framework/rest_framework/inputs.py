@@ -603,18 +603,6 @@ def serializer_schema_fingerprint(
     return _fingerprint_field_map(field_map, (), nested_configs)
 
 
-def _serializer_meta_value(serializer_class: type[DRFBaseSerializer], name: str) -> object:
-    """Return ``serializer_class.Meta.<name>`` if declared, else ``None``.
-
-    DRF serializers carry their own ``Meta`` (``model`` / ``fields`` / ``exclude``);
-    the package reads only the backing ``model`` from it (the narrowing /
-    ``optional_fields`` keys are the MUTATION's ``Meta``, not the serializer's).
-    A serializer with no ``Meta`` (a bare ``Serializer``)
-    yields ``None`` for every key.
-    """
-    return introspection.mro_attr(introspection.mro_attr(serializer_class, "Meta"), name)
-
-
 def serializer_model(serializer_class: type[DRFBaseSerializer]) -> type[models.Model] | None:
     """Return the ``ModelSerializer``'s ``Meta.model``, or ``None`` for a plain serializer.
 
@@ -626,7 +614,8 @@ def serializer_model(serializer_class: type[DRFBaseSerializer]) -> type[models.M
     declaring one, which the mutation's own model gate never reads) raises
     ``ConfigurationError``.
     """
-    model = _serializer_meta_value(serializer_class, "model")
+    # A serializer with no ``Meta`` (a bare ``Serializer``) reads ``None``.
+    model = introspection.mro_attr(introspection.mro_attr(serializer_class, "Meta"), "model")
     if model is None:
         return None
     return require_model_class(serializer_class.__name__, model, base_label="Serializer")
@@ -1279,31 +1268,12 @@ def serializer_input_type_name(
     )
 
 
-def _required_writable_field_names(
-    serializer_class: type[DRFSerializer],
-    *,
-    field_map: dict[str, DRFField] | None = None,
-) -> set[str]:
-    """Return the names of every WRITABLE serializer field that is required-with-no-default.
-
-    A DRF field is required-with-no-default when ``field.required`` is True (DRF
-    derives ``required`` from ``required`` / ``default`` / ``read_only`` itself, so
-    a field with a ``default`` reports ``required=False``). ``read_only`` /
-    ``HiddenField`` fields are excluded (they are not input fields). This is the
-    create-required-narrowing guard's basis. ``field_map`` is the schema-time hook's
-    result threaded from the bind (else the default module discovery in isolation).
-    """
-    discovered = get_serializer_for_schema(serializer_class) if field_map is None else field_map
-    writable = writable_serializer_fields(discovered)
-    return {name for name, field in writable.items() if field.required}
-
-
 def guard_create_required_serializer_fields(
     serializer_class: type[DRFSerializer],
     effective_field_names: Iterable[str],
     *,
     injected_fields: Iterable[str] | None = None,
-    field_map: dict[str, DRFField] | None = None,
+    field_map: dict[str, DRFField],
 ) -> None:
     """Raise if a create narrowing drops a still-declared required writable serializer field.
 
@@ -1335,7 +1305,7 @@ def guard_create_required_serializer_fields(
     # create guard; the serializer passes ``Meta.injected_fields`` through the shared
     # subtraction parameter and keeps its own pinned error wording.
     guard_dropped_required(
-        _required_writable_field_names(serializer_class, field_map=field_map),
+        {name for name, field in writable_serializer_fields(field_map).items() if field.required},
         effective_field_names,
         waived=injected_fields or (),
         make_error=lambda dropped: ConfigurationError(

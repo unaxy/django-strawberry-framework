@@ -3712,8 +3712,8 @@ same way. The check reads the schema-time field (`get_serializer_for_schema()`, 
 source of truth per
 [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth)),
 so a wrong-kind field there is refused even when the runtime
-`serializer_class` declares a matching one. The agreement reading is one predicate,
-`rest_framework/serializer_converter.py::serializer_field_fits_kind`. Over a scalar column a declared field converts first,
+`serializer_class` declares a matching one. The agreement reading is one check,
+`rest_framework/serializer_converter.py::_reject_kind_mismatch`. Over a scalar column a declared field converts first,
 so a declared `SlugRelatedField` / `HyperlinkedRelatedField` there keeps the conversion's own
 "only PrimaryKeyRelatedField is supported" refusal. This is a class-creation / bind-time
 raise (an invalid configuration), so it is package-tested, not live.

@@ -148,11 +148,10 @@ from __future__ import annotations
 
 import copy
 import dataclasses
-import enum
 import functools
 import threading
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Final, TypeGuard, TypeVar, cast
+from typing import TYPE_CHECKING, TypeGuard, TypeVar, cast
 
 from django.db import transaction
 from django.db.models import Field, QuerySet
@@ -318,16 +317,6 @@ else:
 #: One serializer's validators, kept in their own type through the queryset pinning.
 _ValidatorT = TypeVar("_ValidatorT")
 
-
-# The default ``introspection.mro_attr`` returns for an absent attribute, distinct from
-# any value the attribute could hold.
-class _Omitted(enum.Enum):
-    """The absent-attribute default's type: one member, so an ``is _OMITTED`` test narrows it away."""
-
-    OMITTED = enum.auto()
-
-
-_OMITTED: Final = _Omitted.OMITTED
 
 # The async-pipeline recourse appended to a ``SyncMisuseError`` raised when an
 # async ``get_queryset`` is met inside the (sync) serializer pipeline. Mirrors the
@@ -672,28 +661,6 @@ def _error_detail_codes(errors: object) -> list[str]:
         return [code for code in (getattr(item, "code", None) for item in errors) if code]
     code = getattr(errors, "code", None)
     return [code] if code else []
-
-
-def _injected_serializer_data(
-    mutation_cls: type[SerializerMutation],
-    info: Info[object, object],
-    *,
-    data: dict[str, object],
-    hook_context: SerializerHookContext,
-) -> dict[str, object]:
-    """Collect the ``Meta.injected_fields`` values through ``get_serializer_injected_data``.
-
-    The declared-injection half of the final serializer data: the framework builds the
-    authoritative data itself from the DECODED client data plus this hook's return - a
-    ``get_serializer_kwargs`` override cannot replace or extend ``data``. The hook receives
-    a shallow copy of the decoded client data plus the frozen ``SerializerHookContext`` -
-    never the live located instance - and supplies the ``Meta.injected_fields`` values.
-    Class validation already guarantees an injected field is never also a GraphQL input
-    field, so the merge can never overwrite a client value.
-    """
-    return dict(
-        mutation_cls().get_serializer_injected_data(info, data=data, hook_context=hook_context),
-    )
 
 
 def _serializer_kwargs(
@@ -1470,14 +1437,20 @@ def _guarded_serializer_write(
     """
     # The framework builds the authoritative serializer data ITSELF:
     # decoded client data + the ``Meta.injected_fields`` injection - a
-    # ``get_serializer_kwargs`` override cannot replace or extend it.
-    injected = _injected_serializer_data(
-        mutation_cls,
+    # ``get_serializer_kwargs`` override cannot replace or extend it. The hook gets a
+    # shallow copy of the decoded data, never the live instance; class validation keeps an
+    # injected field out of the input, so the merge never overwrites a client value.
+    injected = mutation_cls().get_serializer_injected_data(
         info,
         data=dict(provided_data),
         hook_context=hook_context,
     )
-    final_data = {**provided_data, **injected}
+    final_data = {**provided_data, **dict(injected)}
+    model = backing_model_of(mutation_cls._mutation_meta)
+
+    def _rejected(errors: object) -> StepFailure:
+        return StepFailure(serializer_errors_to_field_errors(errors, build_error_key_map(specs)))
+
     kwargs = _serializer_kwargs(
         mutation_cls,
         info,
@@ -1506,30 +1479,17 @@ def _guarded_serializer_write(
     _translate_datetime_overflow(serializer)
     # A value the pinned alias cannot store, or a DRF uniqueness validator at any level
     # cannot bind in its query, fails its field before the validator binds it.
-    _hold_unstorable_values(serializer, backing_model_of(mutation_cls._mutation_meta))
+    _hold_unstorable_values(serializer, model)
 
     if not serializer.is_valid():
-        return StepFailure(
-            serializer_errors_to_field_errors(
-                serializer_errors(serializer),
-                build_error_key_map(specs),
-            ),
-        )
+        return _rejected(serializer_errors(serializer))
 
     # A date, datetime, time, duration or decimal DRF validated (or a ``validate_<field>``
     # hook set) but the pinned alias cannot store (or, on PostgreSQL, read back) is the
     # field's ``invalid`` error before any write.
-    storability_errors = _unstorable_value_errors(
-        serializer,
-        backing_model_of(mutation_cls._mutation_meta),
-    )
+    storability_errors = _unstorable_value_errors(serializer, model)
     if storability_errors:
-        return StepFailure(
-            serializer_errors_to_field_errors(
-                storability_errors,
-                build_error_key_map(specs),
-            ),
-        )
+        return _rejected(storability_errors)
 
     saved: object = None
 
@@ -1569,10 +1529,7 @@ def _guarded_serializer_write(
             _do_save()
 
     def _error_key_map() -> ErrorKeyMap:
-        return save_time_error_key_map(
-            specs,
-            backing_model_of(mutation_cls._mutation_meta),
-        )
+        return save_time_error_key_map(specs, model)
 
     try:
         write_error = save_or_field_errors(
@@ -1585,12 +1542,7 @@ def _guarded_serializer_write(
             ),
         )
     except DRFValidationError as exc:
-        return StepFailure(
-            serializer_errors_to_field_errors(
-                exc.detail,
-                build_error_key_map(specs),
-            ),
-        )
+        return _rejected(exc.detail)
     if write_error is not None:
         return StepFailure(write_error)
     # An INSERT into the located row's own table under the authorized pk during an UPDATE
@@ -1600,7 +1552,7 @@ def _guarded_serializer_write(
     # so a row a concurrent transaction deleted after the locate was re-inserted. That is
     # the in-band ``conflict`` envelope, rolled back with the re-inserted row.
     if authorized_pk is not None and _inserted_authorized_row(
-        backing_model_of(mutation_cls._mutation_meta),
+        model,
         authorized_pk,
         alias,
         witness.written,

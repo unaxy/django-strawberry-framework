@@ -41,7 +41,7 @@ GraphQL enum at the build site;
 a consumer-declared serializer field whose scalar disagrees with its backing model
 column's scalar fails loud rather than silently picking the column, and so does any
 serializer field whose kind (scalar / file / relation) disagrees with the kind of the
-column it writes (``serializer_field_fits_kind``).
+column it writes (``_reject_kind_mismatch``).
 
 **The reverse map + the ``source`` axis (spec-039 Decision 7).** The generated
 input attr comes from the DECLARED serializer field name via the id-like suffix
@@ -263,14 +263,6 @@ _SERIALIZER_FIELD_CONVERTERS: dict[type[DRFField], SerializerFieldConverter] = d
 )
 
 
-_CONVERT_RELATION_MULTI: SerializerFieldConverter = make_kind_converter(
-    SerializerFieldConversion,
-    RELATION_MULTI,
-)
-_CONVERT_RELATION_SINGLE: SerializerFieldConverter = make_kind_converter(
-    SerializerFieldConversion,
-    RELATION_SINGLE,
-)
 _CONVERT_FILE: SerializerFieldConverter = make_kind_converter(SerializerFieldConversion, FILE)
 _CONVERT_MULTIPLE_CHOICE: SerializerFieldConverter = make_kind_converter(
     SerializerFieldConversion,
@@ -595,18 +587,6 @@ def convert_serializer_field(
     """
     del is_input  # graphene-parity, accepted-and-ignored.
 
-    def _relation_multi(field_: DRFField) -> SerializerFieldConversion:
-        # Only PrimaryKeyRelatedField(many=True) (a ManyRelatedField of a PK
-        # child) is a supported relation input; a non-PK child raises here.
-        _reject_unsupported_relation_field(field_)
-        return _CONVERT_RELATION_MULTI(field_)
-
-    def _relation_single(field_: DRFField) -> SerializerFieldConversion:
-        # Only PrimaryKeyRelatedField is a supported single relation input; a
-        # SlugRelatedField / HyperlinkedRelatedField / custom RelatedField raises.
-        _reject_unsupported_relation_field(field_)
-        return _CONVERT_RELATION_SINGLE(field_)
-
     def _nested(field_: DRFField) -> SerializerFieldConversion:
         # A nested ``Serializer`` / ``ListSerializer`` always raises; the handler
         # never returns, so the skeleton never falls through on it.
@@ -621,8 +601,7 @@ def convert_serializer_field(
             # precede any scalar match. ``ListSerializer`` / ``Serializer`` reject
             # before ``ListField`` so a nested serializer is named, not list-mapped.
             ((serializers.BaseSerializer, serializers.ListSerializer), _nested),
-            (serializers.ManyRelatedField, _relation_multi),
-            (serializers.RelatedField, _relation_single),
+            ((serializers.ManyRelatedField, serializers.RelatedField), _convert_relation),
             (serializers.FileField, _CONVERT_FILE),
             (serializers.ListField, _list_child_conversion),
             (serializers.MultipleChoiceField, _CONVERT_MULTIPLE_CHOICE),
@@ -631,6 +610,13 @@ def convert_serializer_field(
         fallthrough_error_factory=_unsupported_serializer_field,
     )
     return _finish_serializer_conversion(result, field)
+
+
+def _convert_relation(field: DRFField) -> SerializerFieldConversion:
+    """Convert a PK relation; a slug / URL / custom related field (or child) raises."""
+    _reject_unsupported_relation_field(field)
+    kind = RELATION_MULTI if isinstance(field, serializers.ManyRelatedField) else RELATION_SINGLE
+    return SerializerFieldConversion(annotation=None, kind=kind, required=field.required)
 
 
 def _unsupported_serializer_field(field: DRFField) -> ConfigurationError:
@@ -715,44 +701,6 @@ def _reject_relation_column_source(field: DRFField, column: ModelField) -> None:
     )
 
 
-# The serializer field classes a scalar input cannot be: each validates to something other
-# than one plain value (a nested object, a related instance, an uploaded file).
-_NON_SCALAR_FIELD_CLASSES = (
-    serializers.BaseSerializer,
-    serializers.RelatedField,
-    serializers.ManyRelatedField,
-    serializers.FileField,
-)
-
-# The wording a kind takes in the kind-mismatch diagnostic.
-_KIND_NOUNS: dict[str, str] = {
-    SCALAR: "scalar",
-    FILE: "file",
-    RELATION_SINGLE: "relation",
-    RELATION_MULTI: "relation",
-}
-
-# What DRF validates a field of each kind to, in the kind-mismatch diagnostic's words, for the
-# kinds a scalar column refuses.
-_VALIDATED_VALUES: dict[str, str] = {"file": "uploaded file", "relation": "related instance"}
-
-
-def serializer_field_fits_kind(field: DRFField, kind: str) -> bool:
-    """Return whether a serializer field validates the shape an input of ``kind`` carries.
-
-    The schema build's reading of serializer-field / input-kind agreement
-    (``resolve_serializer_field``, which types a model-backed field by its column's kind). A file
-    input needs a ``FileField`` (``ImageField`` included); a scalar input refuses a nested
-    serializer, a relation and a file field. A relation kind answers ``True``: the relation
-    arms keep their own checks (a PK relation, its cardinality, its related model).
-    """
-    if kind == FILE:
-        return isinstance(field, serializers.FileField)
-    if kind == SCALAR:
-        return not isinstance(field, _NON_SCALAR_FIELD_CLASSES)
-    return True
-
-
 def _reject_kind_mismatch(field: DRFField, column: ModelField, kind: str) -> None:
     """Reject a serializer field whose kind disagrees with the ``kind`` of the column it writes.
 
@@ -766,20 +714,26 @@ def _reject_kind_mismatch(field: DRFField, column: ModelField, kind: str) -> Non
     ``source``, the column and both kinds. The check reads the schema-time field, the input's
     source of truth.
     """
-    if serializer_field_fits_kind(field, kind):
+    # A relation kind fits: the relation arms keep their own checks (a PK relation, its
+    # cardinality, its related model). A nested serializer never reaches here
+    # (``_reject_nested_serializer`` runs first). What DRF validates the field to is read only
+    # over a scalar column, which a scalar field fits.
+    if kind in (RELATION_SINGLE, RELATION_MULTI):
         return
     if isinstance(field, serializers.FileField):
-        field_kind = _KIND_NOUNS[FILE]
+        field_kind, validated = "file", "uploaded file"
     elif isinstance(field, (serializers.RelatedField, serializers.ManyRelatedField)):
-        field_kind = _KIND_NOUNS[RELATION_SINGLE]
+        field_kind, validated = "relation", "related instance"
     else:
-        field_kind = _KIND_NOUNS[SCALAR]
-    column_kind = _KIND_NOUNS[kind]
+        field_kind, validated = "scalar", ""
+    column_kind = "file" if kind == FILE else "scalar"
+    if field_kind == column_kind:
+        return
     field_class = type(field).__name__
     consequence = (
         f"whose input is an Upload the {field_class} cannot validate"
         if kind == FILE
-        else f"which cannot hold the {_VALIDATED_VALUES[field_kind]} DRF validates the field to"
+        else f"which cannot hold the {validated} DRF validates the field to"
     )
     raise ConfigurationError(
         f"Serializer field {field.field_name!r} ({field_class}, source "
