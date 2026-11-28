@@ -768,6 +768,36 @@ def test_a_new_node_carries_the_global_packages_over_and_becomes_the_default(
     assert box.alias == pin
 
 
+def test_apply_rereads_npm_and_codex_after_switching_the_default_node(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    box = _box(tmp_path, monkeypatch, {**AT_PINS, "node": "v24.22.2"})
+    switched = {"npm": "11.19.1", "codex": "0.1.0"}
+
+    def switch_globals(key: str) -> None:
+        if key == "node":
+            box.versions.update(switched)
+
+    box.after_install = switch_globals
+    rows = _rows(fleet_update.apply(box.host, PINS))
+    assert rows["node"].status == "updated"
+    assert box.alias == PINS["node"]
+    for key, version in switched.items():
+        assert (rows[key].status, rows[key].installed, rows[key].detail) == (
+            "updated",
+            _bare(PINS[key]),
+            f"from {version}",
+        )
+    scripts = [
+        script for script in box.scripts if "nvm install " in script or "npm install -g " in script
+    ]
+    assert len(scripts) == 3
+    assert "nvm install " in scripts[0]
+    assert fleet_setup.npm_global_lines("npm", PINS["npm"])[0] in scripts[1]
+    assert fleet_setup.npm_global_lines("@openai/codex", PINS["codex"])[0] in scripts[2]
+
+
 def test_node_whose_alias_alone_drifted_gets_the_alias_and_no_install(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
