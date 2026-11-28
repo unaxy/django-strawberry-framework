@@ -4365,10 +4365,13 @@ def _carry(
         rel: (targets[rel], states[rel][1]) for rel in files if rel in targets
     }
     plain = [rel for rel in files if rel not in links]
-    failed: dict[str, str] = {}
     try:
         folder = _string(target.call("prepare-evidence", stem, "--token", token), "path")
-        if links:
+    except FleetError as error:
+        return dict.fromkeys(files, str(error))
+    failed: dict[str, str] = {}
+    if links:
+        try:
             answer = target.call(
                 "evidence-links",
                 stem,
@@ -4377,17 +4380,21 @@ def _carry(
                 stdin=json.dumps(links).encode(),
             )
             failed.update(_string_map(answer.get("failed")))
-        if plain:
-            source_folder = str(work.work_dir(Path(_repo_of(source))) / work.EVIDENCE / stem)
+        except FleetError as error:
+            failed.update(dict.fromkeys(links, str(error)))
+    if plain:
+        source_folder = str(work.work_dir(Path(_repo_of(source))) / work.EVIDENCE / stem)
+        try:
+            rsync(source, source_folder, target, folder, files=plain)
+        except FleetError as error:
             try:
-                rsync(source, source_folder, target, folder, files=plain)
-            except FleetError as error:
                 arrived = Inventory.read(target, (stem,)).evidence.get(stem, {})
+            except FleetError as listing_error:
+                failed.update(dict.fromkeys(plain, str(listing_error)))
+            else:
                 failed.update(
                     {rel: str(error) for rel in plain if arrived.get(rel) != states.get(rel)},
                 )
-    except FleetError as error:
-        failed.update({rel: str(error) for rel in files if rel not in failed})
     return failed
 
 

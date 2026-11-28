@@ -1842,6 +1842,80 @@ def test_an_evidence_file_rsync_cannot_send_is_one_failed_row_and_the_rest_still
     assert (evidence_b / "locked.txt").read_text(encoding="utf-8") == "unreadable\n"
 
 
+def test_a_failed_evidence_link_rpc_still_delivers_regular_files(fleet: Fleet) -> None:
+    copy = _new()
+    _age(copy)
+    evidence_a, evidence_b = _evidence(fleet.repo_a), _evidence(fleet.repo_b)
+    _ = _write(evidence_a / "base.txt", "proof\n")
+    (evidence_a / "alias.txt").symlink_to("base.txt")
+    failing_ssh = FAKE_SSH.replace(
+        'cd "$home" || exit 255',
+        'case "$*" in *" evidence-links "*) echo "link delivery unavailable" >&2; '
+        'exit 255 ;; esac\ncd "$home" || exit 255',
+    )
+    _ = _write(fleet.tmp / "bin" / "ssh", failing_ssh)
+    code, document = fleet.run("sync", "--copy", NAME)
+    assert code == 1, document
+    assert (evidence_b / "base.txt").read_text(encoding="utf-8") == "proof\n"
+    assert not (evidence_b / "alias.txt").is_symlink()
+    assert [subject for result, subject, _detail in _results(document) if result == "failed"] == [
+        f"{NAME}/alias.txt",
+    ], document
+    assert ("synced", NAME, "evidence: 1 out, 0 in") in _results(document), document
+    assert fleet_sync._read_manifest("b")[NAME] == {
+        "base.txt": work.evidence_files(evidence_a)["base.txt"],
+    }
+    _ = _write(fleet.tmp / "bin" / "ssh", FAKE_SSH)
+    code, document = fleet.run("sync", "--copy", NAME)
+    assert code == 0, document
+    assert str((evidence_b / "alias.txt").readlink()) == "base.txt"
+
+
+def test_failed_regular_delivery_and_reconciliation_keep_acknowledged_link_state(
+    fleet: Fleet,
+) -> None:
+    copy = _new()
+    _age(copy)
+    evidence_a, evidence_b = _evidence(fleet.repo_a), _evidence(fleet.repo_b)
+    _ = _write(evidence_a / "base.txt", "proof\n")
+    (evidence_a / "alias.txt").symlink_to("base.txt")
+    code, document = fleet.run("sync", "--copy", NAME)
+    assert code == 0, document
+    previous = fleet_sync._read_manifest("b")[NAME]
+    (evidence_a / "alias.txt").unlink()
+    (evidence_a / "alias.txt").symlink_to("./base.txt")
+    _ = _write(evidence_a / "base.txt", "updated proof\n")
+    marker = fleet.tmp / "regular-failed"
+    executable = shutil.which("rsync")
+    assert executable is not None
+    _write(
+        fleet.tmp / "bin" / "rsync",
+        '#!/bin/sh\ncase "$*" in *--files-from=*) '
+        f'touch "{marker}"; echo "regular delivery unavailable" >&2; exit 12 ;; esac\n'
+        f'exec "{executable}" "$@"\n',
+    ).chmod(0o755)
+    failing_ssh = FAKE_SSH.replace(
+        'cd "$home" || exit 255',
+        f'if [ -f "{marker}" ]; then\n'
+        'case "$*" in *" inventory "*) echo "inventory unavailable" >&2; exit 255 ;; esac\n'
+        'fi\ncd "$home" || exit 255',
+    )
+    _ = _write(fleet.tmp / "bin" / "ssh", failing_ssh)
+    code, document = fleet.run("sync", "--copy", NAME)
+    assert code == 1, document
+    assert marker.is_file()
+    assert work.link_text(evidence_b / "alias.txt") == "./base.txt"
+    assert (evidence_b / "base.txt").read_text(encoding="utf-8") == "proof\n"
+    assert [subject for result, subject, _detail in _results(document) if result == "failed"] == [
+        f"{NAME}/base.txt",
+    ], document
+    assert ("synced", NAME, "evidence: 1 out, 0 in") in _results(document), document
+    assert fleet_sync._read_manifest("b")[NAME] == {
+        "base.txt": previous["base.txt"],
+        "alias.txt": work.evidence_files(evidence_a)["alias.txt"],
+    }
+
+
 def test_a_peer_without_the_links_feature_gets_its_evidence_links_by_rsync(
     fleet: Fleet,
     monkeypatch: pytest.MonkeyPatch,
