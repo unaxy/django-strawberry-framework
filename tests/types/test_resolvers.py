@@ -590,6 +590,7 @@ def test_make_relation_resolver_reverse_one_to_one_returns_none_on_doesnotexist(
 
     class FakeProfile:
         DoesNotExist = FakeDoesNotExist
+        _meta = SimpleNamespace(pk=SimpleNamespace(name="id"))
 
     fake_field = SimpleNamespace(
         name="profile",
@@ -715,6 +716,7 @@ def test_reverse_one_to_one_propagates_plain_attribute_error() -> None:
 
     class FakeProfile:
         DoesNotExist = FakeDoesNotExist
+        _meta = SimpleNamespace(pk=SimpleNamespace(name="id"))
 
     fake_field = SimpleNamespace(
         name="profile",
