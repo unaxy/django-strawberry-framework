@@ -1415,11 +1415,13 @@ def _in_home(rows: Sequence[fleet_update.Row]) -> list[tuple[str, str]]:
     return [(row.item, row.installed) for row in rows if row.installed.startswith("~")]
 
 
+@pytest.mark.parametrize("home_parent", ["ordinary", "with spaces"])
 def test_the_fleet_path_is_the_block_over_the_system_path_whoever_asks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    home_parent: str,
 ) -> None:
-    host, bins = _fleet_home(tmp_path, monkeypatch)
+    host, bins = _fleet_home(tmp_path / home_parent, monkeypatch)
     seen: set[str] = set()
     for caller in (f"{bins[OLD_NODE]}:/usr/bin:/bin", TIMER_PATH, "/usr/bin:/bin"):
         monkeypatch.setenv("PATH", caller)
