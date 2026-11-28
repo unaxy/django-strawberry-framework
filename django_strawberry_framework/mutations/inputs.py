@@ -51,11 +51,7 @@ from django_strawberry_framework.registry import register_subsystem_clear, regis
 from django_strawberry_framework.scalars import Upload
 from django_strawberry_framework.types.converters import convert_scalar, scalar_for_field
 from django_strawberry_framework.types.relay import implements_relay_node
-from django_strawberry_framework.utils._narrowing import (
-    is_concrete_field,
-    is_text_atom,
-    require,
-)
+from django_strawberry_framework.utils._narrowing import is_concrete_field, require
 
 # ``FieldError`` and ``NON_FIELD_ERROR_KEY`` are defined in ``utils/errors.py``
 # (below every write flavor, so the shared constructors import nothing upward).
@@ -76,7 +72,6 @@ from django_strawberry_framework.utils.inputs import (
     resolve_effective_fields,
     write_input_sources,
 )
-from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.relations import (
     RelationLink,
     carrier_backed_link,
@@ -137,34 +132,6 @@ def _operation_kind_display_word(operation_kind: str) -> str:
     instead of two message sites.
     """
     return "create" if operation_kind == CREATE else "update"
-
-
-def _frozenset_of_attr_names(value: Iterable[str] | None, *, parameter: str) -> frozenset[str]:
-    """Freeze ``value`` into a python-attr-name set, rejecting a bare text atom.
-
-    The one normalizer behind ``build_mutation_input``'s ``overrides`` and
-    ``mutation_input_field_specs``' ``excluded_attrs``: both parameters are SETS
-    of python attr names (order-free, duplicate-free), so any non-``None``
-    iterable freezes through ``frozenset`` - a one-shot iterator is consumed
-    exactly once, which is the contract. A text atom
-    (``utils/_narrowing.py::is_text_atom``: a ``str``, a bytes-like value whose
-    items are byte INTEGERS, or a lazy translation ``Promise`` such as
-    ``gettext_lazy("name")``) is the one shape that would iterate as CHARACTERS,
-    silently matching no input attribute, so it fails loud instead,
-    mirroring ``utils/inputs.py::normalize_field_name_sequence``'s bare-string
-    rejection for the ``fields`` / ``exclude`` sequences. Every ``Promise``
-    counts whatever result class it wraps, so a ``lazy(..., list)`` value is
-    refused too. A ``SimpleLazyObject`` is judged as the object it stands for
-    (``utils/lazy.py::unwrap_lazy_object``), so one over text is refused and
-    one over a set of names is that set.
-    """
-    if is_text_atom(unwrap_lazy_object(value)):
-        raise ConfigurationError(
-            f"DjangoMutation input {parameter} must be a collection of python attribute "
-            f"names, not a bare string: {value!r}. A bare string would "
-            "iterate as characters, silently matching no input attribute.",
-        )
-    return frozenset(value or ())
 
 
 # The mutation-input namespace lifecycle trio, single-sited via
@@ -650,10 +617,7 @@ def mutation_input_field_specs(
 
     ``excluded_attrs`` is the spec-040 Decision 6 exclusion seam: those python attrs are
     recorded with kind ``EXCLUDED`` so the decode capture handler runs instead of
-    the column/relation handler. A bare text atom (a ``str``, a bytes-like value,
-    or a lazy translation ``Promise``) is rejected
-    (``ConfigurationError``) - a string would iterate as characters and silently
-    disable the seam by matching no attribute. Kind classification is the shared
+    the column/relation handler. Kind classification is the shared
     ``model_column_write_kind``: the resolution above leaves ``django_field``
     either an indexed forward relation or a non-relation concrete column, so the
     classifier is total here (no per-index kind branches). ``target_name`` is
@@ -663,7 +627,6 @@ def mutation_input_field_specs(
     bind-time prediction, which a request replaces with the executing schema's name
     (``utils/inputs.py::published_input_specs``).
     """
-    excluded = _frozenset_of_attr_names(excluded_attrs, parameter="excluded_attrs")
     fk_by_attr, m2m_by_name = _relation_field_index(model)
     specs: list[InputFieldSpec] = []
     model_fields: ModelFieldIndex = {}
@@ -683,7 +646,7 @@ def mutation_input_field_specs(
                 )
         # Past the guard above, a non-indexed attr resolved to a concrete non-relation
         # column, i.e. a ``Field`` (every reverse ``*Rel`` is a relation).
-        kind = EXCLUDED if python_name in excluded else model_column_write_kind(django_field)
+        kind = EXCLUDED if python_name in excluded_attrs else model_column_write_kind(django_field)
         related_model = (
             django_field.related_model if kind in (RELATION_SINGLE, RELATION_MULTI) else None
         )
@@ -751,14 +714,10 @@ def model_column_input_annotation(
     naming, source, and primary-required policy stay at
     ``resolve_serializer_field``.
     """
-    kind = model_column_write_kind(field)
-    if kind in (RELATION_SINGLE, RELATION_MULTI):
-        # A relation field's ``related_model`` is its resolved target model class.
-        return relation_input_annotation(
-            field,
-            related_primary_type=primary_of(require(field.related_model, is_model_class)),
-        )
-    return field.name, model_column_write_annotation(field, type_name, primary_of=primary_of)
+    annotation = model_column_write_annotation(field, type_name, primary_of=primary_of)
+    if model_column_write_kind(field) in (RELATION_SINGLE, RELATION_MULTI):
+        return relation_input_python_attr(field), annotation
+    return field.name, annotation
 
 
 class MutationInputShape(NamedTuple):
@@ -773,21 +732,14 @@ class MutationInputShape(NamedTuple):
 
     - ``selected`` - the selected editable ``models.Field`` objects (narrowed by
       ``fields`` / ``exclude``), in declaration order, the generator emits from.
-    - ``full_field_names`` - the model's COMPLETE editable field-name set (the
-      canonical-vs-narrowed comparison basis for the name).
-    - ``effective_field_names`` - ``frozenset`` of the selected names (the
-      identity component + cache-key component).
     - ``type_name`` - the generated GraphQL/class name (canonical ``<Model>Input``
       for the full shape, deterministic shape-derived name when narrowed).
-    - ``cache_key`` - ``(model, operation_kind, effective_field_names)``, the
+    - ``cache_key`` - ``(model, operation_kind, frozenset(selected names))``, the
       ``_shape_build_cache`` key the bind dedupes identical shapes on.
     """
 
-    model: type[models.Model]
     operation_kind: str
     selected: tuple[ConcreteField, ...]
-    full_field_names: tuple[str, ...]
-    effective_field_names: frozenset[str]
     type_name: str
     cache_key: tuple[type[models.Model], str, frozenset[str]]
 
@@ -804,8 +756,8 @@ def mutation_input_shape(
     Single-sources the editable-field walk (``editable_input_fields`` for the
     selected set AND the full set), the effective-name frozenset, the generated
     ``type_name`` (via ``utils/inputs.py::name_set_input_type_name``), and the
-    ``_shape_build_cache`` key. ``build_mutation_input`` calls this for its
-    selected fields + name; ``mutations/sets.py``'s bind calls it for the cache key
+    ``_shape_build_cache`` key. ``build_mutation_input`` reads its selected
+    fields + name from it; ``mutations/sets.py``'s bind calls it for the cache key
     and the merged-input name; ``DjangoMutation.input_type_name`` returns
     ``.type_name`` for the field's lazy ``data:`` ref - so the name, the key, the
     seam, and the spec identity tuple can never drift apart.
@@ -836,11 +788,8 @@ def mutation_input_shape(
         full_field_names=full_field_names,
     )
     return MutationInputShape(
-        model=model,
         operation_kind=operation_kind,
         selected=selected,
-        full_field_names=full_field_names,
-        effective_field_names=effective_field_names,
         type_name=type_name,
         cache_key=(model, operation_kind, effective_field_names),
     )
@@ -855,53 +804,37 @@ class _GeneratedInputFieldName(NamedTuple):
 
 def build_mutation_input(
     model: type[models.Model],
+    shape: MutationInputShape,
     *,
-    operation_kind: str,
-    fields: Iterable[str] | None = None,
-    exclude: Iterable[str] | None = None,
-    overrides: Iterable[str] | None = None,
-    shape: MutationInputShape | None = None,
+    overrides: Collection[str] = (),
 ) -> type[WithStrawberryObjectDefinition]:
     """Build the ``<Model>Input`` / ``<Model>PartialInput`` ``@strawberry.input`` class.
 
-    ``operation_kind`` is ``CREATE`` (honor the per-field required rule) or
-    ``PARTIAL`` (force every field optional). The relation-id strategy resolves the
+    ``shape`` is the ``mutation_input_shape`` descriptor: its selected fields and
+    type name are emitted as computed, and its ``operation_kind`` is ``CREATE``
+    (honor the per-field required rule) or ``PARTIAL`` (force every field
+    optional). The relation-id strategy resolves the
     RELATED model's primary inside ``relation_input_annotation`` via the registry.
 
     ``overrides`` names python attrs a consumer ``input_class`` supplies
     (spec-036 relation-override / spec-010 contract): a column whose generated
     python attr is in ``overrides`` is SKIPPED so the consumer-authored field is
     honored, not clobbered. ``mutations/sets.py`` wires it from
-    ``Meta.input_class`` / ``Meta.partial_input_class``; a direct caller may pass
-    it explicitly. File/image columns participate in this skip like any
-    scalar. A bare text atom (a ``str``, a bytes-like value, or a
-    lazy translation ``Promise``)
-    is rejected (``ConfigurationError``): a string would iterate as characters,
-    silently overriding nothing. ``overrides`` never decides emptiness: an empty
+    ``Meta.input_class`` / ``Meta.partial_input_class`` as a ``frozenset``.
+    File/image columns participate in this skip like any
+    scalar. ``overrides`` never decides emptiness: an empty
     selection is refused by ``editable_input_fields`` (through ``shape``) before
     any override is read, and a consumer ``input_class`` can only name members of
     that selection, so an empty generated remainder here means every selected
     column is overridden.
 
-    ``shape`` is the precomputed ``MutationInputShape``: the bind passes
-    the one it already computed for the cache key so the selected fields + type
-    name are not re-walked; a direct caller omits it and it is derived from
-    ``(model, operation_kind, fields, exclude)``. Either way the selected set and
-    the generated name come from the SAME ``mutation_input_shape`` computation.
-
     Returns an UNMATERIALIZED ``@strawberry.input`` class. The phase-2.5
     bind calls ``materialize_mutation_input_class`` to pin it as a module global.
     """
+    operation_kind = shape.operation_kind
     is_create = operation_kind == CREATE
-    if shape is None:
-        shape = mutation_input_shape(model, operation_kind, fields=fields, exclude=exclude)
     selected = shape.selected
     type_name = shape.type_name
-    # Consumer callers normally pass the frozen set collected from a
-    # Strawberry input definition. Freeze any direct iterable as well: checking
-    # membership in a one-shot iterator once per model field would consume it,
-    # causing later overrides to be emitted and clobbered in the merged input.
-    overrides = _frozenset_of_attr_names(overrides, parameter="overrides")
 
     triples: list[tuple[str, object, dict[str, object]]] = []
     selected_names: list[_GeneratedInputFieldName] = []

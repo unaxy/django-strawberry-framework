@@ -174,7 +174,7 @@ def test_make_declaration_registry_dedupes_and_rejects_post_finalize() -> None:
 
     reg.register(Probe)
     reg.register(Probe)  # identity dedup
-    assert reg.store.count(Probe) == 1
+    assert reg.iter_().count(Probe) == 1
     assert reg.iter_() == (Probe,)
 
     reg.clear()

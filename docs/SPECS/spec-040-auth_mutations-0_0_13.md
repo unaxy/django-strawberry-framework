@@ -1175,7 +1175,7 @@ to `Register`** with:
   `validate_password` call site and builds the leaf itself —
   `field_error(password, exc.messages, codes=codes)` (the same [`spec-036`][spec-036] leaf
   ctor, keyed explicitly to `password`, the password field's published name, which
-  `django_strawberry_framework/auth/mutations.py::_password_input_name` reads from the
+  `django_strawberry_framework/auth/mutations.py::_register_write_step` reads from the
   request's `published_input_specs`) — so every failing validator's messages land under
   the single password key, not `"__all__"`. It then
   runs `user.set_password(raw_password)`
@@ -1812,7 +1812,7 @@ so each carries a source comment at its site.
   primitive), `validate_password` and `set_password`
   ([Decision 6](#decision-6--register_mutation-rides-djangomutation-a-narrow-create-over-get_user_model-with-password-hashing--not-a-fourth-flavor)).
 - [ ] **D8** — register's password error uses `field_error(password, …)` directly, keyed
-  to the password field's published name (`_password_input_name` over the request's
+  to the password field's published name (`_register_write_step` reads it from the request's
   `published_input_specs`);
   `login`'s failure error uses `field_error("", …)` (empty path → `NON_FIELD_ERROR_KEY`);
   neither hard-codes `"__all__"`
@@ -1934,7 +1934,7 @@ so each carries a source comment at its site.
   **list-style** `ValidationError`). Because that error has no `error_dict`, the write
   step keys it **directly** to the password field's published name
   (`field_error(password, exc.messages, …)`, `password` read through
-  `_password_input_name` from `published_input_specs`),
+  `_register_write_step` from `published_input_specs`),
   **not** via the generic `validation_error_to_field_errors` mapper — whose non-dict
   branch would key it to the `"__all__"` sentinel
   ([Decision 6](#decision-6--register_mutation-rides-djangomutation-a-narrow-create-over-get_user_model-with-password-hashing--not-a-fourth-flavor)).

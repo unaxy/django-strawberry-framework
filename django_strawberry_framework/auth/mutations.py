@@ -238,14 +238,13 @@ class _AuthMutationMetaSnapshot:
 
     ``DjangoMutation.check_permission`` reads only
     ``type(self)._mutation_meta.permission_classes`` (spec-040 Decision 5), so the
-    holder's snapshot needs exactly the normalized ``permission_classes`` plus the
-    pinned operation string - it is deliberately NOT a ``_ValidatedMutationMeta``
+    holder's snapshot needs exactly the normalized ``permission_classes`` (its
+    ``_auth_surface`` pins the operation) - deliberately NOT a ``_ValidatedMutationMeta``
     (which would require ``model`` / ``operation`` constructor kwargs a model-less
     session field does not have). Frozen like ``write_mixins.py::_ValidatedMutationMeta``:
     authorization configuration is captured once at declaration time.
     """
 
-    operation: str
     permission_classes: tuple[type[object], ...]
 
 
@@ -282,7 +281,7 @@ def _make_permission_holder(
     The ONE holder-synthesis site the three fixed factories share (spec-040 Decision 5):
     a tiny zero-arg-constructible class carrying the duck-typed shape
     ``authorize_or_raise`` requires - a ``_mutation_meta``-shaped snapshot (the
-    normalized ``permission_classes`` + the pinned ``operation`` string), a
+    normalized ``permission_classes``), the pinned ``_auth_surface`` operation string, a
     ``_primary_type`` slot (set at bind for ``login`` / ``current_user``; left
     ``None`` for the model-less ``logout``, whose denial target then falls back to
     the holder ``__name__`` - which is why the logout holder is named ``Session``,
@@ -302,7 +301,7 @@ def _make_permission_holder(
         holder_name,
         (),
         {
-            "_mutation_meta": _AuthMutationMetaSnapshot(operation, permission_classes),
+            "_mutation_meta": _AuthMutationMetaSnapshot(permission_classes),
             "_auth_surface": operation,
             "_primary_type": None,
             "_payload_type_name": None,
@@ -1178,7 +1177,7 @@ def _register_write_step(
     ``ValidationError`` with no ``error_dict``, and the generic
     ``validation_error_to_field_errors`` mapper would key it to the ``"__all__"``
     sentinel), under the name the executing schema published for it
-    (``_password_input_name`` over ``specs``). Success hashes via ``set_password`` BEFORE
+    (the ``password`` spec's ``graphql_name``). Success hashes via ``set_password`` BEFORE
     ``full_clean()`` (the ``password`` column validates against the hash, never
     the raw input), then delegates ``full_clean`` -> ``save`` (a race
     ``IntegrityError`` or a save-time ``ValidationError`` -> envelope) -> M2M to
@@ -1189,7 +1188,8 @@ def _register_write_step(
     ``validate_password`` + ``set_password`` are the ONLY auth-specific steps.
     """
     user, m2m_assignments, exclude, raw_password = decoded
-    password = _password_input_name(specs)
+    # The bind stashes ``password`` as an ``EXCLUDED`` spec (``_register_decode_step``).
+    password = next(spec.graphql_name for spec in specs if spec.input_attr == "password")
     if raw_password is None:
         # The user model's ``password`` column's message, as the decode's explicit-null
         # refusal answers it.
@@ -1224,15 +1224,6 @@ def _register_write_step(
         (user, m2m_assignments, exclude),
         specs=specs,
     )
-
-
-def _password_input_name(specs: Sequence[InputFieldSpec]) -> str:
-    """Return the wire name of the register input's ``password`` field among ``specs``.
-
-    The register bind stashes ``password`` as an ``EXCLUDED`` spec; a bind without one
-    cannot register a user (``_register_decode_step`` refuses it).
-    """
-    return next(spec.graphql_name for spec in specs if spec.input_attr == "password")
 
 
 def _run_register_pipeline_sync(
@@ -1342,12 +1333,7 @@ def _synthesize_register_rider(
             model = backing_model_of(meta)
             shape = mutation_input_shape(model, CREATE, fields=meta.fields)
             pinned = shape._replace(type_name=_REGISTER_INPUT_NAME)
-            input_cls = build_mutation_input(
-                model,
-                operation_kind=CREATE,
-                fields=meta.fields,
-                shape=pinned,
-            )
+            input_cls = build_mutation_input(model, pinned)
             materialize_mutation_input_class(
                 input_cls.__name__,
                 input_cls,

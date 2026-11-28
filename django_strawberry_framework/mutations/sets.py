@@ -780,7 +780,6 @@ def _materialize_input_for(
         return _materialize_merged_input(
             mutation_name,
             meta,
-            operation_kind,
             require(consumer_input, _is_input_type),
             shape,
             override_attr=override_attr,
@@ -789,13 +788,7 @@ def _materialize_input_for(
     input_cls = get_or_store_shape_build(
         _shape_build_cache,
         shape.cache_key,
-        lambda: build_mutation_input(
-            backing_model_of(meta),
-            operation_kind=operation_kind,
-            fields=meta.fields,
-            exclude=meta.exclude,
-            shape=shape,
-        ),
+        lambda: build_mutation_input(backing_model_of(meta), shape),
     )
     materialize_mutation_input_class(
         input_cls.__name__,
@@ -808,7 +801,6 @@ def _materialize_input_for(
 def _materialize_merged_input(
     mutation_name: str,
     meta: _ValidatedMutationMeta,
-    operation_kind: str,
     consumer_input: type[WithStrawberryObjectDefinition],
     shape: MutationInputShape,
     *,
@@ -856,14 +848,7 @@ def _materialize_merged_input(
         shape,
         attr_name=override_attr,
     )
-    remainder = build_mutation_input(
-        backing_model_of(meta),
-        operation_kind=operation_kind,
-        fields=meta.fields,
-        exclude=meta.exclude,
-        overrides=consumer_attrs,
-        shape=shape,
-    )
+    remainder = build_mutation_input(backing_model_of(meta), shape, overrides=consumer_attrs)
     merged = strawberry.input(
         type(shape.type_name, (consumer_input, remainder), {}),
         name=shape.type_name,

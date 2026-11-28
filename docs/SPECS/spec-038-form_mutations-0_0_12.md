@@ -516,7 +516,7 @@ the model-construct + `full_clean()` heart.
   `validation_error_to_field_errors` mapper lives in `utils/errors.py`.
   [`mutations/fields.py`][mutations-fields]'s
   [`DjangoMutationField`][glossary-djangomutationfield] accepts any class a
-  declaration ledger records (`_is_registered_mutation_target`).
+  declaration ledger records (by identity).
   [`mutations/permissions.py`][mutations-permissions]'s
   [`DjangoModelPermission`][glossary-djangomodelpermission] checks the model the
   mutation resolved through `_resolve_model` at declaration, so the `ModelForm`

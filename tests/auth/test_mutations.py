@@ -484,14 +484,13 @@ def test_auth_permission_holder_snapshot_is_frozen() -> None:
     snapshot = holder._mutation_meta
     assert isinstance(snapshot, auth_mutations._AuthMutationMetaSnapshot)
     assert snapshot.permission_classes == ()  # the documented AllowAny auth default
-    for name, value in (("permission_classes", (_DenyAll,)), ("operation", "login")):
-        with pytest.raises(dataclasses.FrozenInstanceError):
-            setattr(snapshot, name, value)
-        with pytest.raises(dataclasses.FrozenInstanceError):
-            delattr(snapshot, name)
-    # The declared configuration is untouched by all three attempts.
+    name = "permission_classes"
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(snapshot, name, (_DenyAll,))
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        delattr(snapshot, name)
+    # The declared configuration is untouched by both attempts.
     assert snapshot.permission_classes == ()
-    assert snapshot.operation == "logout"
 
 
 def test_auth_permission_holder_head_is_sealed() -> None:

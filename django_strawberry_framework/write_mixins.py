@@ -424,13 +424,12 @@ _DeclarationT = TypeVar("_DeclarationT")
 
 @dataclass(frozen=True)
 class DeclarationRegistry(Generic[_DeclarationT]):
-    """The ``(register, clear, iter, store)`` quad ``make_declaration_registry`` returns.
+    """The ``(register, clear, iter)`` triple ``make_declaration_registry`` returns.
 
     A flat named bundle (not a tuple of bare callables) so a caller assigns the
-    three public functions to module-level names AND keeps a handle on the backing
-    ``store`` list for the tests that introspect it directly. ``register`` /
-    ``clear`` / ``iter_`` carry the dedup / clear / snapshot mechanics; ``store``
-    is the disjoint list they close over. Generic over the declaration class each
+    three public functions to module-level names. ``register`` / ``clear`` /
+    ``iter_`` carry the dedup / clear / snapshot mechanics over the disjoint
+    list they close over. Generic over the declaration class each
     ledger records (a frozen dataclass, not a ``NamedTuple``: a generic
     ``NamedTuple`` needs Python 3.11).
     """
@@ -438,7 +437,6 @@ class DeclarationRegistry(Generic[_DeclarationT]):
     register: Callable[[_DeclarationT], None]
     clear: Callable[[], None]
     iter_: Callable[[], tuple[_DeclarationT, ...]]
-    store: list[_DeclarationT]
 
 
 def make_declaration_registry(label: str) -> DeclarationRegistry[_DeclarationT]:
@@ -482,7 +480,7 @@ def make_declaration_registry(label: str) -> DeclarationRegistry[_DeclarationT]:
     def iter_() -> tuple[_DeclarationT, ...]:
         return tuple(store)
 
-    return DeclarationRegistry(register=register, clear=clear, iter_=iter_, store=store)
+    return DeclarationRegistry(register=register, clear=clear, iter_=iter_)
 
 
 def make_meta_validating_metaclass(

@@ -59,8 +59,6 @@ from django import forms
 from django.db import models
 from django.db.models import Value
 from django.db.models.fields import AutoFieldMixin
-from django.utils.functional import SimpleLazyObject, lazy
-from django.utils.translation import gettext_lazy
 from rest_framework import serializers
 from strawberry import relay
 from strawberry.schema.name_converter import NameConverter
@@ -99,6 +97,7 @@ from django_strawberry_framework.mutations.inputs import (
     model_column_write_annotation,
     model_column_write_kind,
     mutation_input_field_specs,
+    mutation_input_shape,
     related_model_of_queryset,
     relation_id_annotation,
     relation_id_scalar,
@@ -158,6 +157,19 @@ def _isolate_registry_and_ledger() -> Iterator[None]:
     yield
     registry.clear()
     clear_mutation_input_namespace()
+
+
+def _build_input(
+    model: type[models.Model],
+    *,
+    operation_kind: str,
+    fields: Iterable[str] | None = None,
+    exclude: Iterable[str] | None = None,
+    overrides: Collection[str] = (),
+) -> type[WithStrawberryObjectDefinition]:
+    """Build ``model``'s input through ``build_mutation_input`` over its derived shape."""
+    shape = mutation_input_shape(model, operation_kind, fields=fields, exclude=exclude)
+    return build_mutation_input(model, shape, overrides=overrides)
 
 
 def _concrete_field(model: type[models.Model], name: str) -> ConcreteField:
@@ -531,7 +543,7 @@ def test_create_input_required_and_optional_shapes() -> None:
     control the related primary's Relay shape without depending on finalization
     injecting ``relay.Node`` into the products types' ``__bases__``.
     """
-    cls = build_mutation_input(product_models.Item, operation_kind=CREATE)
+    cls = _build_input(product_models.Item, operation_kind=CREATE)
     fields = _field_map(cls)
 
     assert not _is_optional(fields["name"])
@@ -573,7 +585,7 @@ def test_create_input_required_and_optional_shapes() -> None:
 )
 def test_partial_input_all_fields_optional_and_unset(name: str) -> None:
     """ItemPartialInput: every field optional + UNSET-defaulted, incl. name / categoryId."""
-    cls = build_mutation_input(product_models.Item, operation_kind=PARTIAL)
+    cls = _build_input(product_models.Item, operation_kind=PARTIAL)
     fields = _field_map(cls)
     assert _is_optional(fields[name]), name
     assert _default_of(fields[name]) is UNSET, name
@@ -581,13 +593,13 @@ def test_partial_input_all_fields_optional_and_unset(name: str) -> None:
 
 def test_create_input_name_is_canonical_model_input() -> None:
     """The full editable shape takes the stable ``<Model>Input`` name."""
-    cls = build_mutation_input(product_models.Item, operation_kind=CREATE)
+    cls = _build_input(product_models.Item, operation_kind=CREATE)
     assert cls.__name__ == "ItemInput"
 
 
 def test_partial_input_name_is_canonical_model_partial_input() -> None:
     """The full editable shape takes the stable ``<Model>PartialInput`` name."""
-    cls = build_mutation_input(product_models.Item, operation_kind=PARTIAL)
+    cls = _build_input(product_models.Item, operation_kind=PARTIAL)
     assert cls.__name__ == "ItemPartialInput"
 
 
@@ -857,7 +869,7 @@ def _make_non_relay_target() -> tuple[type[library_models.Branch], type[DjangoTy
 
 def test_consumer_override_skips_generated_field() -> None:
     """A python attr in ``overrides`` is skipped so a consumer field is not clobbered."""
-    cls = build_mutation_input(
+    cls = _build_input(
         product_models.Item,
         operation_kind=CREATE,
         overrides=frozenset({"category_id"}),
@@ -865,19 +877,6 @@ def test_consumer_override_skips_generated_field() -> None:
     fields = _field_map(cls)
     assert "category_id" not in fields
     # The non-overridden columns still generate.
-    assert "name" in fields
-
-
-def test_consumer_override_freezes_one_shot_iterable() -> None:
-    """Every attr in a direct iterable override is skipped from the generated remainder."""
-    cls = build_mutation_input(
-        product_models.Item,
-        operation_kind=CREATE,
-        overrides=iter(("category_id", "attachment")),
-    )
-    fields = _field_map(cls)
-    assert "category_id" not in fields
-    assert "attachment" not in fields
     assert "name" in fields
 
 
@@ -897,12 +896,12 @@ def _one_shot(names: tuple[str, ...]) -> Iterator[str]:
 def _build_item_input(key: str, names: Iterable[str] | None) -> type:
     """Build the Item create input narrowed by ``fields`` or ``exclude``."""
     if key == "fields":
-        return build_mutation_input(
+        return _build_input(
             product_models.Item,
             operation_kind=CREATE,
             fields=names,
         )
-    return build_mutation_input(
+    return _build_input(
         product_models.Item,
         operation_kind=CREATE,
         exclude=names,
@@ -964,7 +963,7 @@ def test_fk_id_attr_collision_with_m2m_is_fail_loud() -> None:
             app_label = _unique_app_label()
 
     with pytest.raises(ConfigurationError) as exc:
-        build_mutation_input(Owner, operation_kind=CREATE)
+        _build_input(Owner, operation_kind=CREATE)
     message = str(exc.value)
     assert "category_id" in message
     assert "'category'" in message
@@ -973,7 +972,7 @@ def test_fk_id_attr_collision_with_m2m_is_fail_loud() -> None:
     # One consumer attr cannot disambiguate two model fields. The collision must
     # survive the override skip instead of treating both columns as customized.
     with pytest.raises(ConfigurationError, match="same attribute 'category_id'"):
-        build_mutation_input(
+        _build_input(
             Owner,
             operation_kind=CREATE,
             overrides=frozenset({"category_id"}),
@@ -986,7 +985,7 @@ def test_no_false_positive_collision_on_ordinary_model() -> None:
     ``Item`` (name / description / category FK / attachment / is_private) has no colliding
     generated attrs or GraphQL names, so the full editable create input still builds.
     """
-    cls = build_mutation_input(product_models.Item, operation_kind=CREATE)
+    cls = _build_input(product_models.Item, operation_kind=CREATE)
     assert set(_field_map(cls)) == {
         "name",
         "description",
@@ -1015,7 +1014,7 @@ def test_build_empty_field_set_raises_configuration_error() -> None:
     rejects it at the framework boundary first, naming the model.
     """
     with pytest.raises(ConfigurationError) as exc:
-        build_mutation_input(
+        _build_input(
             product_models.Category,
             operation_kind=CREATE,
             fields=(),
@@ -1062,7 +1061,7 @@ def test_build_empty_selection_raises_whatever_the_overrides() -> None:
     carries.
     """
     with pytest.raises(ConfigurationError) as exc:
-        build_mutation_input(
+        _build_input(
             product_models.Category,
             operation_kind=CREATE,
             fields=(),
@@ -1078,7 +1077,7 @@ def test_build_empty_selection_raises_whatever_the_overrides() -> None:
 
 def test_identical_shape_dedupes_via_ledger() -> None:
     """Materializing the same class twice under one name is a no-op (identical shapes dedupe)."""
-    cls = build_mutation_input(product_models.Item, operation_kind=CREATE)
+    cls = _build_input(product_models.Item, operation_kind=CREATE)
     materialize_mutation_input_class("ItemInput", cls)
     # Idempotent re-materialize of the SAME (name, cls) pair: no raise.
     materialize_mutation_input_class("ItemInput", cls)
@@ -1088,8 +1087,8 @@ def test_identical_shape_dedupes_via_ledger() -> None:
 
 def test_distinct_shapes_colliding_on_one_name_raise_configuration_error() -> None:
     """Two DISTINCT classes under one name raise ``ConfigurationError``."""
-    cls_a = build_mutation_input(product_models.Item, operation_kind=CREATE)
-    cls_b = build_mutation_input(
+    cls_a = _build_input(product_models.Item, operation_kind=CREATE)
+    cls_b = _build_input(
         product_models.Category,
         operation_kind=CREATE,
     )
@@ -1127,7 +1126,7 @@ def test_schema_build_rejects_consumer_alias_colliding_with_generated_remainder(
     class ConsumerInput:
         custom: str = strawberry.field(name="name")
 
-    remainder = build_mutation_input(
+    remainder = _build_input(
         product_models.Item,
         operation_kind=CREATE,
     )
@@ -1166,7 +1165,7 @@ def test_unnamed_consumer_field_collides_only_where_the_schema_names_it_alike() 
     class ConsumerInput:
         field_2: int
 
-    remainder = build_mutation_input(
+    remainder = _build_input(
         DigitCollide,
         operation_kind=CREATE,
     )
@@ -1200,7 +1199,7 @@ def _camel_collide_write_input(flavor: str) -> type[WithStrawberryObjectDefiniti
             class Meta:
                 app_label = _unique_app_label()
 
-        input_cls = build_mutation_input(
+        input_cls = _build_input(
             CamelCollide,
             operation_kind=CREATE,
         )
@@ -1285,7 +1284,7 @@ def test_a_python_keyword_column_is_refused_naming_the_column() -> None:
     )
 
     with pytest.raises(ConfigurationError) as exc:
-        _ = build_mutation_input(
+        _ = _build_input(
             keyword_model,
             operation_kind=CREATE,
         )
@@ -1314,7 +1313,7 @@ def test_optional_file_column_defaults_to_unset(column: str) -> None:
     is live in ``examples/fakeshop/test_query/test_library_inheritance_api.py``,
     but introspection cannot tell an omitted argument's ``UNSET`` from ``None``.
     """
-    cls = build_mutation_input(
+    cls = _build_input(
         MediaSpecimen,
         operation_kind=CREATE,
     )
@@ -1324,7 +1323,7 @@ def test_optional_file_column_defaults_to_unset(column: str) -> None:
 def test_file_field_narrowed_by_meta_fields_and_exclude() -> None:
     """A file column is included / excluded by model field name via ``fields`` / ``exclude``."""
     # ``fields`` dropping the file column drops it from the input.
-    only_label = build_mutation_input(
+    only_label = _build_input(
         MediaSpecimen,
         operation_kind=CREATE,
         fields=("label",),
@@ -1332,7 +1331,7 @@ def test_file_field_narrowed_by_meta_fields_and_exclude() -> None:
     assert "attachment" not in _field_map(only_label)
 
     # ``fields`` naming the file column keeps it as ``Upload``.
-    with_file = build_mutation_input(
+    with_file = _build_input(
         MediaSpecimen,
         operation_kind=CREATE,
         fields=("label", "attachment"),
@@ -1340,7 +1339,7 @@ def test_file_field_narrowed_by_meta_fields_and_exclude() -> None:
     assert _inner_type(_field_map(with_file)["attachment"]) is Upload
 
     # ``exclude`` of the file column drops it too.
-    excluded = build_mutation_input(
+    excluded = _build_input(
         MediaSpecimen,
         operation_kind=CREATE,
         exclude=("attachment",),
@@ -1355,7 +1354,7 @@ def test_file_field_consumer_override_skips_generated_upload_field() -> None:
     override skip runs for it as for any scalar, so the generator emits no
     ``Upload`` field for it and the consumer's own definition stands.
     """
-    cls = build_mutation_input(
+    cls = _build_input(
         MediaSpecimen,
         operation_kind=CREATE,
         overrides=frozenset({"attachment"}),
@@ -1730,7 +1729,7 @@ def test_generated_input_over_a_foreign_object_model_binds_its_carriers() -> Non
     The relation contributes no ``parent_id`` attr, so the bind-time reverse map
     resolves every generated attr to a concrete column.
     """
-    input_cls = build_mutation_input(
+    input_cls = _build_input(
         _link_models.LnkPairChild,
         operation_kind=CREATE,
     )
@@ -1749,7 +1748,7 @@ def test_generated_input_over_a_foreign_object_model_binds_its_carriers() -> Non
 
 def test_mutation_input_field_specs_covers_generated_input() -> None:
     """Specs cover every generated input attr; FK target_name is ``<field>_id``."""
-    input_cls = build_mutation_input(
+    input_cls = _build_input(
         product_models.Item,
         operation_kind=CREATE,
     )
@@ -1780,7 +1779,7 @@ def test_mutation_input_field_specs_record_the_bind_time_wire_name() -> None:
     class ConsumerInput:
         name: str = strawberry.field(name="title")
 
-    remainder = build_mutation_input(
+    remainder = _build_input(
         product_models.Item,
         operation_kind=CREATE,
         overrides=frozenset({"name"}),
@@ -1897,76 +1896,6 @@ def test_editable_input_fields_normalizes_its_declared_sequences() -> None:
         editable_input_fields(product_models.Item, fields="name", operation_kind=PARTIAL)
     with pytest.raises(ConfigurationError, match="duplicate field name"):
         editable_input_fields(product_models.Item, fields=("name", "name"), operation_kind=PARTIAL)
-
-
-# ---------------------------------------------------------------------------
-# Attr-name-set parameters reject bare strings (overrides / excluded_attrs)
-# ---------------------------------------------------------------------------
-
-
-_BARE_ATTR_NAME_ATOMS = [
-    pytest.param(lambda: "name", id="str"),
-    pytest.param(lambda: b"name", id="bytes"),
-    pytest.param(lambda: bytearray(b"name"), id="bytearray"),
-    pytest.param(lambda: memoryview(b"name"), id="memoryview"),
-    pytest.param(lambda: gettext_lazy("name"), id="lazy-translation"),
-    pytest.param(
-        lambda: SimpleLazyObject(lambda: gettext_lazy("name")),
-        id="simple-lazy-over-lazy",
-    ),
-    pytest.param(lambda: SimpleLazyObject(lambda: "name"), id="simple-lazy-str"),
-    pytest.param(lazy(lambda: ["name"], list), id="lazy-list"),
-]
-
-
-@pytest.mark.parametrize("make_value", _BARE_ATTR_NAME_ATOMS)
-def test_build_mutation_input_rejects_bare_string_overrides(
-    make_value: Callable[[], Iterable[str]],
-) -> None:
-    """A bare text atom ``overrides`` fails loud instead of char-splitting.
-
-    ``overrides`` freezes through ``frozenset``, so an unchecked bare string
-    would iterate as CHARACTERS (bytes-like values as byte INTEGERS) - silently
-    matching no input attr, so the caller's override would never apply. A lazy
-    translation string walks its text the same way, a
-    ``SimpleLazyObject`` is read as the object it stands for, and every lazy
-    ``Promise`` is text whatever result class it wraps. The same iterate-as-characters
-    defect class ``normalize_field_name_sequence`` rejects loudly for ``fields`` /
-    ``exclude`` (the row above), so the set-shaped siblings reject it too.
-    """
-    with pytest.raises(ConfigurationError, match=r"overrides must be .*not a bare string"):
-        build_mutation_input(
-            product_models.Item,
-            operation_kind=CREATE,
-            overrides=make_value(),
-        )
-
-
-@pytest.mark.parametrize("make_value", _BARE_ATTR_NAME_ATOMS)
-def test_mutation_input_field_specs_rejects_bare_string_excluded_attrs(
-    make_value: Callable[[], Collection[str]],
-) -> None:
-    """A bare text atom ``excluded_attrs`` fails loud, keeping the capture seam honest.
-
-    ``excluded_attrs`` records the spec-040 Decision 6 capture attrs; frozen through
-    ``frozenset``, an unchecked bare string would split into characters that
-    match no attr, silently leaving every spec kind as its column/relation
-    kind (the ``password`` capture seam would simply not fire). Sets of names
-    reject the bare-string shape like every other names-parameter surface, a
-    lazy translation string and a bytes-like value included.
-    """
-
-    @strawberry.input
-    class NameProbe:
-        name: str
-
-    assert has_object_definition(NameProbe)
-    with pytest.raises(ConfigurationError, match=r"excluded_attrs must be .*not a bare string"):
-        mutation_input_field_specs(
-            product_models.Item,
-            NameProbe,
-            excluded_attrs=make_value(),
-        )
 
 
 # ---------------------------------------------------------------------------

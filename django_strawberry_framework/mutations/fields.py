@@ -123,21 +123,13 @@ def _validate_mutation_target(mutation_cls: object) -> None:
             "inherits Meta, and is not registered for finalization. Declare Meta on "
             f"{mutation_cls.__name__}.",
         )
-    if not _is_registered_mutation_target(mutation_cls):
+    # Either phase-2.5 declaration ledger binds it; membership is by identity.
+    if not any(entry is mutation_cls for entry in (*iter_mutations(), *iter_form_mutations())):
         raise ConfigurationError(
             f"DjangoMutationField target {mutation_cls.__name__} is not registered for "
             "finalization in the current registry lifecycle. Declare the mutation after the "
             "most recent registry.clear().",
         )
-
-
-def _is_registered_mutation_target(mutation_cls: type[object]) -> bool:
-    """Return whether either phase-2.5 declaration ledger will bind ``mutation_cls``.
-
-    Membership is by identity, the contract both ledgers record under
-    (``django_strawberry_framework/write_mixins.py::make_declaration_registry``).
-    """
-    return any(entry is mutation_cls for entry in (*iter_mutations(), *iter_form_mutations()))
 
 
 def _lazy_ref(type_name: str, module_path: str) -> object:
