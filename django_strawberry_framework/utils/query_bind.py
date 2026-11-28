@@ -49,6 +49,7 @@ from django_strawberry_framework.utils.errors import (
 )
 from django_strawberry_framework.utils.relations import is_model_class
 from django_strawberry_framework.utils.typing import object_result
+from django_strawberry_framework.utils.write_transaction import pin_write_queryset
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Container, Generator, Mapping
@@ -487,8 +488,8 @@ class _GuardedDateCheck:
         self._default_manager: _GuardedDateCheck = self
 
     def filter(self, *args: object, **kwargs: object) -> QuerySet[models.Model]:
-        """Return the default manager's ``filter(*args, **kwargs)``, its query guarded."""
-        queryset = self.model_class._default_manager.all()
+        """Return the manager's ``filter(*args, **kwargs)``, guarded on the pinned write alias."""
+        queryset = pin_write_queryset(self.model_class._default_manager.all(), self.alias)
         _ = guard_query(
             queryset.query,
             alias=self.alias,

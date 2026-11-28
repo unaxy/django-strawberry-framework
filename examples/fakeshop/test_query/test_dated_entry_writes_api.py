@@ -34,14 +34,17 @@ On SQLite a span at the 64-bit microsecond edge is written and one past it is th
 from __future__ import annotations
 
 import datetime
+import os
 from collections.abc import Mapping
 
 import pytest
 from apps.scalars import models
 from asgiref.sync import sync_to_async
 from config import schema as config_schema
-from django.db import connection
+from django.db import connection, connections
+from django.db.models import Model
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.duration import duration_string
 from graphql_client import JSONObject, SchemaMount, post_graphql, response_json
@@ -261,6 +264,46 @@ def test_year_the_active_zone_bounds_is_written(
 
     assert payload == _written(root, "written")
     assert _slugs() == ["written"]
+
+
+class _DatedEntryWriteRouter:
+    """Route dated-entry writes to shard_b while reads use default."""
+
+    def db_for_read(self, model: type[Model], **_hints: object) -> str | None:
+        return "default" if model is models.DatedEntrySpecimen else None
+
+    def db_for_write(self, model: type[Model], **_hints: object) -> str | None:
+        return "shard_b" if model is models.DatedEntrySpecimen else None
+
+
+@pytest.mark.skipif(
+    os.environ.get("FAKESHOP_SHARDED") != "1",
+    reason="requires FAKESHOP_SHARDED=1",
+)
+@pytest.mark.django_db(databases=["default", "shard_b"])
+@pytest.mark.parametrize("flavor", ["model", "form"])
+def test_bounded_year_date_validation_uses_the_write_alias(flavor: str) -> None:
+    """Ordinary model and form creates validate their dates on the selected write alias."""
+    with (
+        override_settings(DATABASE_ROUTERS=[_DatedEntryWriteRouter()]),
+        timezone.override("UTC"),
+        CaptureQueriesContext(connections["default"]) as default_captured,
+        CaptureQueriesContext(connections["shard_b"]) as shard_captured,
+    ):
+        root, payload = _write(flavor, "create", {})
+
+    assert payload == _written(root, "written")
+    table = models.DatedEntrySpecimen._meta.db_table
+    assert not any(table in query["sql"] for query in default_captured.captured_queries)
+    shard_where_clauses = [
+        query["sql"].partition(" WHERE ")[2]
+        for query in shard_captured.captured_queries
+        if table in query["sql"] and query["sql"].startswith("SELECT")
+    ]
+    assert any("published_at" in where and "slug" in where for where in shard_where_clauses)
+    assert list(
+        models.DatedEntrySpecimen.objects.using("shard_b").values_list("slug", flat=True),
+    ) == ["written"]
 
 
 @pytest.mark.django_db
