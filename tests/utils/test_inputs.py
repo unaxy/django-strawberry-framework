@@ -6,6 +6,7 @@ Shipped filter/order input names live in
 ``examples/fakeshop/test_query/test_connection_pagination_api.py``.
 """
 
+import importlib.util
 import re
 import sys
 from collections.abc import Callable, Collection, Iterator
@@ -52,7 +53,6 @@ from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import (
     FILTERSET_FIELDS_ALIAS,
     GeneratedFieldSources,
-    GeneratedInputArgumentsFactory,
     GeneratedInputFieldSpec,
     InputFieldSpec,
     _PlainNames,
@@ -376,22 +376,17 @@ def test_make_input_namespace_returns_ledger_materialize_clear_trio() -> None:
 def test_make_set_input_namespace_returns_heavy_ledger_field_specs_materialize_clear() -> None:
     """Heavy quartet: materialize writes the ledger; clear empties ledger AND field_specs.
 
-    Unimportable factory / set modules are tolerated (the same cycle-safe skip
+    Unimportable factory / set modules (``tests.utils.factories`` / ``tests.utils.sets``,
+    derived from this module's package) are tolerated (the same cycle-safe skip
     ``clear_generated_input_namespace`` uses). The materialized global stays
     PARKED -- this is the heavy sibling of ``make_input_namespace``, not a
     ``delattr`` teardown.
     """
     module_path = __name__
     module = sys.modules[module_path]
-    namespace: SetInputNamespace = make_set_input_namespace(
-        module_path,
-        "ProbeSet",
-        factory_module="django_strawberry_framework.not_a_real_factory_module",
-        factory_class_name="NoFactory",
-        collision_registry_attr="_type_probeset_registry",
-        set_module="django_strawberry_framework.not_a_real_set_module",
-        set_class_name="ProbeSet",
-    )
+    assert importlib.util.find_spec("tests.utils.factories") is None
+    assert importlib.util.find_spec("tests.utils.sets") is None
+    namespace: SetInputNamespace = make_set_input_namespace(module_path, "ProbeSet")
     ledger, field_specs, materialize, clear = namespace
     assert ledger == {}
     assert field_specs == {}
@@ -1299,44 +1294,6 @@ def test_iter_provided_input_fields_handles_none_and_non_inputs() -> None:
     assert list(iter_provided_input_fields(None)) == []
     assert list(iter_provided_input_fields({})) == []
     assert list(iter_provided_input_fields(42)) == []
-
-
-@pytest.mark.parametrize("related_present", [True, False], ids=["none", "missing"])
-def test_generated_input_arguments_factory_tolerates_none_or_missing_related_attr(
-    *,
-    related_present: bool,
-) -> None:
-    """GeneratedInputArgumentsFactory does not crash when related_attr is None or missing."""
-
-    class _ProbeFactory(GeneratedInputArgumentsFactory[ClassBasedTypeNameMixin]):
-        _factory_label = "ProbeFactory"
-        _family_label = "ProbeSet"
-        _rename_noun = "probe set"
-        _related_attr = "related_probes"
-        _related_target_attr = "target"
-        input_object_types = {}
-        _collision_registry: dict[str, type[ClassBasedTypeNameMixin]] = {}
-        _field_specs = {}
-
-        @override
-        def _build_input_triples(
-            self,
-            set_cls: type[ClassBasedTypeNameMixin],
-            type_name: str,
-            owner_definition: object,
-        ) -> list[tuple[str, object, dict[str, object]]]:
-            return [("id", int | None, {"default": None})]
-
-    class _SetWithNoneRelated(OrderSet):
-        pass
-
-    if related_present:
-        setattr(_SetWithNoneRelated, _ProbeFactory._related_attr, None)
-
-    factory = _ProbeFactory(_SetWithNoneRelated)
-    input_cls = factory.arguments
-    assert input_cls is not None
-    assert input_cls.__name__ == "_SetWithNoneRelatedInputType"
 
 
 def test_build_strawberry_input_class_rejects_empty_specs_with_the_callers_remedy() -> None:

@@ -394,28 +394,26 @@ def test_related_set_target_mixin_gates_resolved_targets_at_the_seam() -> None:
     assert validated == [_FamilyTarget, _Hostile]
 
 
-def test_resolved_target_validates_each_distinct_value_once() -> None:
-    """Two reads validate once; substitution re-validates; failures retry; deepcopy keeps the memo.
+def test_resolved_target_validates_every_read() -> None:
+    """Every read fires the family gate; a failure re-raises on retry; a deep copy resolves.
 
-    The success-only identity memo: a repeat read of an identical slot value
-    returns it without re-firing the family gate, a substituted value
-    re-resolves and re-validates, and a failed value is never memoized so a
-    retry raises again. Classes survive ``deepcopy`` atomically, so a copied
-    memo stays valid.
+    A substituted value is validated on its next read, and a value the gate
+    refuses raises on every retry. Classes survive ``deepcopy`` atomically, so a
+    copy resolves the same target through the gate.
     """
 
-    class _MemoTarget:
+    class _GateTarget:
         pass
 
-    class _MemoOther:
+    class _GateOther:
         pass
 
-    class _MemoHostile:
+    class _GateHostile:
         pass
 
     validations: list[object] = []
 
-    class _MemoCounting(RelatedSetTargetMixin[object]):
+    class _GateCounting(RelatedSetTargetMixin[object]):
         _target_attr = "_target"
         _owner_attr = "bound_owner"
 
@@ -425,41 +423,25 @@ def test_resolved_target_validates_each_distinct_value_once() -> None:
         @override
         def _validate_target(self, resolved: object) -> type[object]:
             validations.append(resolved)
-            if resolved is _MemoHostile:
-                raise ConfigurationError("memo hostile")
+            if resolved is _GateHostile:
+                raise ConfigurationError("gate hostile")
             assert isinstance(resolved, type)
             return resolved
 
-    item = _MemoCounting(_MemoTarget)
-    assert item._resolved_target() is _MemoTarget
-    assert item._resolved_target() is _MemoTarget
-    assert validations == [_MemoTarget]
+    item = _GateCounting(_GateTarget)
+    assert item._resolved_target() is _GateTarget
+    item._set_target(_GateOther)
+    assert item._resolved_target() is _GateOther
+    assert validations == [_GateTarget, _GateOther]
 
-    item._set_target(_MemoOther)
-    assert item._resolved_target() is _MemoOther
-    assert item._resolved_target() is _MemoOther
-    assert validations == [_MemoTarget, _MemoOther]
+    bad = _GateCounting(_GateHostile)
+    for _ in range(2):
+        with pytest.raises(ConfigurationError, match="gate hostile"):
+            bad._resolved_target()
+    assert validations[2:] == [_GateHostile, _GateHostile]
 
-    bad = _MemoCounting(_MemoHostile)
-    with pytest.raises(ConfigurationError, match="memo hostile"):
-        bad._resolved_target()
-    with pytest.raises(ConfigurationError, match="memo hostile"):
-        bad._resolved_target()
-    assert validations == [
-        _MemoTarget,
-        _MemoOther,
-        _MemoHostile,
-        _MemoHostile,
-    ]
-
-    clone = copy.deepcopy(item)
-    assert clone._resolved_target() is _MemoOther
-    assert validations == [
-        _MemoTarget,
-        _MemoOther,
-        _MemoHostile,
-        _MemoHostile,
-    ]
+    assert copy.deepcopy(item)._resolved_target() is _GateOther
+    assert validations[4:] == [_GateOther]
 
 
 def test_both_families_supply_their_own_family_class() -> None:

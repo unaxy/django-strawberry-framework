@@ -27,14 +27,14 @@ from django_strawberry_framework.utils.inputs import (
     DECLARED_MEMBER,
     LISTED_MEMBER,
     GeneratedInputArgumentsFactory,
-    GeneratedInputFieldSpec,
     MemberLever,
 )
 
-from .inputs import _build_input_fields, _field_specs
+from .inputs import _build_input_fields
 from .sets import OrderSet
 
 if TYPE_CHECKING:
+    from django_strawberry_framework.sets_mixins import ActiveInputPermissionAttrs
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
 
 
@@ -72,12 +72,7 @@ class OrderArgumentsFactory(GeneratedInputArgumentsFactory[OrderSet]):
     _type_orderset_registry: ClassVar[dict[str, type[OrderSet]]] = {}
     _collision_registry: dict[str, type[OrderSet]] = _type_orderset_registry
 
-    _factory_label: ClassVar[str] = "OrderArgumentsFactory"
-    _family_label: ClassVar[str] = "OrderSet"
-    _rename_noun: ClassVar[str] = "orderset"
-    _related_attr: ClassVar[str] = "related_orders"
-    _related_target_attr: ClassVar[str] = "orderset"
-    _field_specs: ClassVar[dict[tuple[type[object], str], GeneratedInputFieldSpec]] = _field_specs
+    _permission: ClassVar[ActiveInputPermissionAttrs] = OrderSet._permission
 
     @override
     def _build_input_triples(

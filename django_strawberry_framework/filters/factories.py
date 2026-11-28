@@ -24,14 +24,14 @@ from typing_extensions import override
 
 from django_strawberry_framework.utils.inputs import (
     GeneratedInputArgumentsFactory,
-    GeneratedInputFieldSpec,
     MemberLever,
 )
 
-from .inputs import _build_input_fields, _build_logic_fields, _field_specs, filter_member_lever
+from .inputs import _build_input_fields, _build_logic_fields, filter_member_lever
 from .sets import FilterSet
 
 if TYPE_CHECKING:
+    from django_strawberry_framework.sets_mixins import ActiveInputPermissionAttrs
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
 
 
@@ -65,12 +65,7 @@ class FilterArgumentsFactory(GeneratedInputArgumentsFactory[FilterSet]):
     _type_filterset_registry: ClassVar[dict[str, type[FilterSet]]] = {}
     _collision_registry: dict[str, type[FilterSet]] = _type_filterset_registry
 
-    _factory_label: ClassVar[str] = "FilterArgumentsFactory"
-    _family_label: ClassVar[str] = "FilterSet"
-    _rename_noun: ClassVar[str] = "filterset"
-    _related_attr: ClassVar[str] = "related_filters"
-    _related_target_attr: ClassVar[str] = "filterset"
-    _field_specs: ClassVar[dict[tuple[type[object], str], GeneratedInputFieldSpec]] = _field_specs
+    _permission: ClassVar[ActiveInputPermissionAttrs] = FilterSet._permission
 
     @override
     def _build_input_triples(

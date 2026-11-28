@@ -325,15 +325,7 @@ _materialized_names: dict[str, type[object]]
 _field_specs: dict[tuple[type[object], str], FieldSpec]
 materialize_input_class: MaterializeFn
 clear_filter_input_namespace: Callable[[], None]
-_namespace: SetInputNamespace = make_set_input_namespace(
-    INPUTS_MODULE_PATH,
-    "FilterSet",
-    factory_module="django_strawberry_framework.filters.factories",
-    factory_class_name="FilterArgumentsFactory",
-    collision_registry_attr="_type_filterset_registry",
-    set_module="django_strawberry_framework.filters.sets",
-    set_class_name="FilterSet",
-)
+_namespace: SetInputNamespace = make_set_input_namespace(INPUTS_MODULE_PATH, "FilterSet")
 _materialized_names, _field_specs, materialize_input_class, clear_filter_input_namespace = (
     _namespace
 )

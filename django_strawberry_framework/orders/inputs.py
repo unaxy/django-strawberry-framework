@@ -154,15 +154,7 @@ _materialized_names: dict[str, type[object]]
 _field_specs: dict[tuple[type[object], str], FieldSpec]
 materialize_input_class: MaterializeFn
 clear_order_input_namespace: Callable[[], None]
-_namespace: SetInputNamespace = make_set_input_namespace(
-    INPUTS_MODULE_PATH,
-    "OrderSet",
-    factory_module="django_strawberry_framework.orders.factories",
-    factory_class_name="OrderArgumentsFactory",
-    collision_registry_attr="_type_orderset_registry",
-    set_module="django_strawberry_framework.orders.sets",
-    set_class_name="OrderSet",
-)
+_namespace: SetInputNamespace = make_set_input_namespace(INPUTS_MODULE_PATH, "OrderSet")
 _materialized_names, _field_specs, materialize_input_class, clear_order_input_namespace = (
     _namespace
 )
@@ -227,14 +219,6 @@ def _build_input_fields(
     ``*__lookup`` paths through ``django-filter`` expansion).
     """
     del owner_definition  # every leaf is ``Ordering | None`` (spec-028 Decision 5)
-
-    def _leaf_of(
-        top_name: str,
-        _python_attr: str,
-        _entry: RelatedOrder | None,
-    ) -> tuple[object, str]:
-        return Ordering | None, top_name
-
     # The per-field emission scaffold (python-attr flatten ->
     # optional kwargs -> related lazy-ref with the ``RelatedOrder(None, ...)``
     # placeholder skip vs leaf -> triple + ``FieldSpec``) is single-sited in
@@ -248,7 +232,7 @@ def _build_input_fields(
         related_of=lambda top_name, entry: (
             None if entry is None else (entry.orderset, entry.field_name or top_name)
         ),
-        leaf_of=_leaf_of,
+        leaf_of=lambda top_name, _python_attr, _entry: (Ordering | None, top_name),
         module_path=INPUTS_MODULE_PATH,
         field_specs=_field_specs,
     )

@@ -110,7 +110,10 @@ if TYPE_CHECKING:
     from strawberry.types.field import StrawberryField
     from typing_extensions import TypeIs
 
-    from django_strawberry_framework.sets_mixins import ClassBasedTypeNameMixin
+    from django_strawberry_framework.sets_mixins import (
+        ActiveInputPermissionAttrs,
+        ClassBasedTypeNameMixin,
+    )
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
 
     class _NamedInputSpec(Protocol):
@@ -655,16 +658,7 @@ def make_input_namespace(
     return ledger, materialize_fn, ledger.clear
 
 
-def make_set_input_namespace(
-    module_path: str,
-    family_label: str,
-    *,
-    factory_module: str,
-    factory_class_name: str,
-    collision_registry_attr: str,
-    set_module: str,
-    set_class_name: str,
-) -> SetInputNamespace:
+def make_set_input_namespace(module_path: str, family_label: str) -> SetInputNamespace:
     """Return the set-family ``(ledger, field_specs, materialize_fn, clear_fn)`` quartet.
 
     The heavy spec-027 / spec-028 Decision 9 sibling of ``make_input_namespace``.
@@ -680,8 +674,10 @@ def make_set_input_namespace(
     - ``materialize_fn(name, cls, owner=None)`` - pins ``cls`` as a real global
       of ``module_path`` via ``materialize_generated_input_class``.
     - ``clear_fn()`` - the HEAVY clear: both dicts plus the arguments-factory
-      caches and per-set ``_lifecycle`` binding state named by the factory /
-      set kwargs. Materialized class objects stay PARKED.
+      caches and per-set ``_lifecycle`` binding state. The family package's
+      ``factories`` / ``sets`` modules hold ``<Family>ArgumentsFactory`` (its
+      ``_type_<familyset>_registry``) and the ``family_label`` set base.
+      Materialized class objects stay PARKED.
 
     Write flavors keep using ``make_input_namespace`` (light ``ledger.clear()``
     only): they have neither a BFS factory cache nor per-set lifecycle state.
@@ -691,15 +687,17 @@ def make_set_input_namespace(
     ledger, materialize_fn, _light_clear = make_input_namespace(module_path, family_label)
     field_specs: dict[tuple[type[object], str], GeneratedInputFieldSpec] = {}
 
+    package = module_path.rpartition(".")[0]
+
     def clear_fn() -> None:
         clear_generated_input_namespace(
             materialized_names=ledger,
             field_specs=field_specs,
-            factory_module=factory_module,
-            factory_class_name=factory_class_name,
-            collision_registry_attr=collision_registry_attr,
-            set_module=set_module,
-            set_class_name=set_class_name,
+            factory_module=f"{package}.factories",
+            factory_class_name=f"{family_label.removesuffix('Set')}ArgumentsFactory",
+            collision_registry_attr=f"_type_{family_label.lower()}_registry",
+            set_module=f"{package}.sets",
+            set_class_name=family_label,
         )
 
     return ledger, field_specs, materialize_fn, clear_fn
@@ -2137,7 +2135,7 @@ def clear_generated_input_namespace(
     field_specs.clear()
 
     # The family names its own ``GeneratedInputArgumentsFactory`` subclass and that
-    # factory's collision-registry dict (``make_set_input_namespace``'s kwargs).
+    # factory's collision-registry dict (``make_set_input_namespace`` derives both).
     factory_cls = import_attr_if_importable(factory_module, factory_class_name)
     if factory_cls is not None:
         _ = call_method(read_attr(factory_cls, "input_object_types"), "clear")
@@ -2153,7 +2151,7 @@ def clear_generated_input_namespace(
         lifecycle: object = getattr(set_root, "_lifecycle", None)
         # The set base declares ``_lifecycle`` as a ``SetLifecycleAttrs``.
         binding_attrs: tuple[str, ...] = getattr(lifecycle, "binding_attrs", ())
-        # The family names its own set base class (``make_set_input_namespace``'s kwargs).
+        # The family names its own set base class (``make_set_input_namespace``'s ``family_label``).
         for subclass in iter_set_subclasses(require(set_root, is_class)):
             # ``delattr`` on the subclass so it reads as unbound again: its own
             # slot is gone (``utils/permissions.py::set_bound_definition`` reads
@@ -2190,16 +2188,11 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
       (``_type_filterset_registry`` / ``_type_orderset_registry``, the one dict
       under two names) so ``registry.clear()`` and the test suite address it
       directly; both clear it in place, never rebind it.
-    - ``_factory_label`` / ``_family_label`` / ``_rename_noun`` -- collision
-      error wording so the message still names ``FilterArgumentsFactory`` /
-      ``FilterSet`` / ``filterset`` vs the order equivalents.
-    - ``_related_attr`` / ``_related_target_attr`` -- the related-collection
-      attribute (``related_filters`` / ``related_orders``) and the attribute on
-      each related entry that resolves the target set class (``filterset`` /
-      ``orderset``).
-    - ``_field_specs`` -- the family's ``(set class, python attr)`` provenance
-      table ``emit_set_input_field_triples`` fills, read for the member each root
-      field is generated from (``GeneratedFieldSources``).
+    - ``_permission`` -- the family set base's own ``_permission``: its
+      ``family_label`` (and lower-cased rename noun) words the errors beside the
+      factory's class name, ``traversal.related_attr`` / ``target_attr`` walk
+      the related declarations, and ``traversal.field_specs`` (the table
+      ``emit_set_input_field_triples`` fills) names each root field's member.
 
     The class-level caches are mutable dicts a grand-subclass would inherit
     rather than isolate, so a family factory is extended by composition (wrap an
@@ -2212,12 +2205,7 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
     # instead of silently sharing the base's namespace.
     input_object_types: ClassVar[dict[str, type[object]]]
     _collision_registry: dict[str, type[_FactorySetT]]
-    _factory_label: ClassVar[str]
-    _family_label: ClassVar[str]
-    _rename_noun: ClassVar[str]
-    _related_attr: ClassVar[str]
-    _related_target_attr: ClassVar[str]
-    _field_specs: ClassVar[dict[tuple[type[object], str], GeneratedInputFieldSpec]]
+    _permission: ClassVar[ActiveInputPermissionAttrs]
 
     def __init__(self, set_class: type[_FactorySetT]) -> None:
         """Store the root set class and its class-derived input type name."""
@@ -2255,40 +2243,45 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
             if existing_owner is not None and existing_owner is not set_cls:
                 # The shared duplicate-name skeleton, with the factory-label head
                 # prepended.
+                family_label = self._permission.family_label
                 raise ConfigurationError(
-                    f"{self._factory_label}: input type name "
+                    f"{type(self).__name__}: input type name "
                     + duplicate_name_message(
                         "claimed",
                         target_name,
                         existing_owner,
                         set_cls,
-                        family_label=self._family_label,
-                        rename_noun=self._rename_noun,
+                        family_label=family_label,
+                        rename_noun=family_label.lower(),
                     ),
                 )
 
             if target_name not in self.input_object_types:
                 self._build_class_type(set_cls)
 
-            related_map: object = introspection.mro_attr(set_cls, self._related_attr, {}) or {}
-            if is_mapping(related_map):
-                for related in related_map.values():
-                    # A related declaration's target property admits only ``None`` or the
-                    # family's set class (``RelatedSetTargetMixin._validate_target``).
-                    target: type[_FactorySetT] | None = getattr(
-                        related,
-                        self._related_target_attr,
-                        None,
-                    )
-                    # ``Related*(None, ...)`` placeholder -- skip silently.
-                    if target is not None and id(target) not in seen:
-                        pending.append(target)
+            # The set metaclass stores the related declarations as a name-keyed map.
+            related_attr = self._permission.traversal.related_attr
+            for related in require(
+                introspection.mro_attr(set_cls, related_attr),
+                is_mapping,
+            ).values():
+                # A related declaration's target property admits only ``None`` or the
+                # family's set class (``RelatedSetTargetMixin._validate_target``).
+                target: type[_FactorySetT] | None = getattr(
+                    related,
+                    self._permission.target_attr,
+                    None,
+                )
+                # ``Related*(None, ...)`` placeholder -- skip silently.
+                if target is not None and id(target) not in seen:
+                    pending.append(target)
 
     def _build_class_type(self, set_cls: type[_FactorySetT]) -> None:
         """Build the root input class for ``set_cls`` and stash it in the cache."""
         type_name = set_cls.type_name_for()
         owner_definition = set_bound_definition(set_cls)
         triples = self._build_input_triples(set_cls, type_name, owner_definition)
+        family_label = self._permission.family_label
         # A set whose Layer-4 expansion is empty -- an ``OrderSet`` with an empty /
         # omitted ``Meta.fields`` and no active ``RelatedOrder``, or a related
         # branch that expands to nothing -- would build a zero-field
@@ -2304,19 +2297,19 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
             type_name,
             triples,
             empty_message=(
-                f"{self._factory_label}: {self._family_label} "
+                f"{type(self).__name__}: {family_label} "
                 f"{set_cls.__qualname__} "
                 f"generates the GraphQL input type {type_name!r} with no fields. "
                 "Strawberry rejects a zero-field input object at schema build "
                 f"('Input Object type {type_name} must define one or more fields'). "
-                f"Declare at least one field via the {self._rename_noun}'s Meta.fields "
+                f"Declare at least one field via the {family_label.lower()}'s Meta.fields "
                 "(or add a RelatedOrder / RelatedFilter branch)."
             ),
             sources=self._root_sources(set_cls, triples),
         )
         claim_generated_type_name(
             input_cls,
-            owner=f"{self._family_label} {set_cls.__module__}.{set_cls.__qualname__}",
+            owner=f"{family_label} {set_cls.__module__}.{set_cls.__qualname__}",
             scope=set_cls,
         )
         self.input_object_types[type_name] = input_cls
@@ -2336,13 +2329,13 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
         members: dict[str, str] = {}
         levers: dict[str, MemberLever] = {}
         for attr, _annotation, _kwargs in triples:
-            spec = self._field_specs.get((set_cls, attr))
+            spec = self._permission.traversal.field_specs.get((set_cls, attr))
             if spec is None:
                 members[attr], levers[attr] = attr, MemberLever(RESERVED_KEY)
             else:
                 members[attr], levers[attr] = spec.member, self._member_lever(set_cls, spec.member)
         return GeneratedFieldSources(
-            subject=f"{self._family_label} {set_cls.__qualname__!r}",
+            subject=f"{self._permission.family_label} {set_cls.__qualname__!r}",
             field_noun="members",
             rename_clause="Rename one member",
             members=members,
