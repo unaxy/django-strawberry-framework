@@ -684,14 +684,16 @@ observe that ordering; status `413` alone is never evidence of it.
   the CSRF **class** degrades, while ordering and cap stay intact.
 
 **What recognition reads.** The package marker, a `view_class` that is a class and a
-`view_initkwargs` mapping: Django's own `as_view` bookkeeping, read statically.
-**Forging the package's private marker is outside the threat model** (the [spec-045][spec-045]
-stance that no in-interpreter walk is a trust boundary against a party already executing code
-in the process), so a forged callback over a class that cannot be built from its kwargs, or is
-no Django view, raises out of `process_view`. Running a recognized boundary is deliberately
-unguarded: a boundary that raises anything but `HTTPException` leaves `process_view` uncaught,
-because a guard there would sit across the body cap's own errors and across a package mount's
-genuinely broken boundary.
+`view_initkwargs` mapping: Django's own `as_view` bookkeeping, read statically. When constructing
+the class with those kwargs or narrowing its result to a Django `View` raises `TypeError`, the
+middleware declines the callback. The request stays unstamped and retains the view-local
+arrangement. A dynamic wrapper can copy bookkeeping without the schema it supplies when
+building the actual package view per request. Declining that callback leaves the actual view
+to enforce its own boundary. **Forging the package's private marker remains outside the threat
+model** (the [spec-045][spec-045] stance that no in-interpreter walk is a trust boundary against
+a party already executing code in the process). Errors from `setup` and boundary errors other
+than `HTTPException` propagate. Only a boundary's `HTTPException` becomes a response, because a
+broader guard would sit across the body cap's own errors and a package mount's broken boundary.
 
 ### Decision 19 — A Django-backed WebSocket Host boundary, beside Channels' Origin check
 

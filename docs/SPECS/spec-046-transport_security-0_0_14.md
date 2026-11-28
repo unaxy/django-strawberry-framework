@@ -2146,11 +2146,14 @@ the one its own chain supplies.
 attribute, never by importing the view classes: the marker `views.py::_boundary_view` stamps,
 a `view_class` that is a class and a `view_initkwargs` mapping. It never calls anything that
 is not a class. Every other callback is declined and keeps the view-local arrangement.
-Forging the marker is outside the threat model: a forged callback whose class cannot be built
-from its kwargs, or is no Django view, raises out of the hook. Running a recognized
-boundary is deliberately not guarded either: a boundary that raises anything but
+When constructing the class from those kwargs or narrowing its result to a Django `View`
+raises `TypeError`, the middleware declines the callback. The request stays unstamped and
+retains the view-local arrangement. This includes a dynamic wrapper whose copied `as_view`
+bookkeeping lacks the schema it supplies when building the actual package view per request.
+Forging the marker remains outside the threat model. Errors outside that narrow guard still
+surface. Errors from `setup` propagate, and a recognized boundary that raises anything but
 `HTTPException` surfaces that mount's own failure **exactly as it would with this middleware
-uninstalled**. A guard there would sit across the body cap's own errors.
+uninstalled**. A guard around the boundary would sit across the body cap's own errors.
 
 **The outer exemption is an ORDERING MECHANISM, NOT a CSRF bypass**, and this spec says so in
 those words because it is the single sentence most likely to be misread. Every request that
