@@ -1504,7 +1504,6 @@ def test_consumer_id_unresolved_nodeid_shaped_string_on_relay_node_type_passes_g
         types.new_class("UnresolvedRelayChild", (DjangoType,), {}, _body)
     finally:
         sys.modules.pop(stub_name, None)
-        registry.clear()
 
 
 def test_consumer_id_resolved_relay_nodeid_with_unresolved_sibling_annotation_is_accepted() -> (

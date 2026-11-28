@@ -63,7 +63,7 @@ from typing import TYPE_CHECKING, NewType, NoReturn, get_args, get_origin
 import pytest
 import strawberry
 from apps.library import models as library_models
-from apps.library.models import Book, Genre
+from apps.library.models import Book
 from apps.products import models as product_models
 from apps.scalars import models as scalar_models
 from apps.scalars.models import MediaSpecimen, ScalarSpecimen
@@ -101,7 +101,13 @@ from django_strawberry_framework.utils.inputs import (
     SCALAR,
 )
 from django_strawberry_framework.utils.typing import call_forwarded
-from tests._idioms import ModelSerializerBase, bind_unparented, register_products_types
+from tests._idioms import (
+    ModelSerializerBase,
+    bind_unparented,
+    concrete_field,
+    make_relay_target,
+    register_products_types,
+)
 from tests._postgres_fields import FakeArrayField, patch_array_field
 
 if TYPE_CHECKING:
@@ -111,7 +117,6 @@ if TYPE_CHECKING:
     from django.db.models.expressions import Combinable
 
     from django_strawberry_framework.rest_framework.serializer_converter import DRFField
-    from django_strawberry_framework.utils.typing import ConcreteField
 
     _M = TypeVar("_M", bound=models.Model)
     # DRF's stubs type a related field's constructor as returning it or a ``ManyRelatedField``.
@@ -155,24 +160,6 @@ def _restore_converter_registry() -> Iterator[None]:
 
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
-
-
-def _concrete_field(model: type[models.Model], name: str) -> ConcreteField:
-    """Read ``model``'s concrete column ``name`` (``get_field`` also returns reverse relations)."""
-    field = model._meta.get_field(name)
-    assert isinstance(field, models.Field)
-    return field
-
-
-def _make_relay_target() -> tuple[type[library_models.Genre], type[DjangoType]]:
-    """Register a Relay-Node ``DjangoType`` over ``library.Genre`` and return both."""
-
-    class GenreNode(DjangoType, relay.Node):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
-    return Genre, GenreNode
 
 
 # ---------------------------------------------------------------------------
@@ -316,7 +303,7 @@ def test_serializer_only_many_related_field_maps_to_id_list() -> None:
     no backing column, so the related model resolves from ``child_relation.queryset.model``
     and the id type follows the Relay-vs-raw-pk rule against the target's primary.
     """
-    relay_target, _ = _make_relay_target()
+    relay_target, _ = make_relay_target()
     field: _PkRelation[library_models.Genre] = bind_unparented(
         serializers.PrimaryKeyRelatedField(many=True, queryset=relay_target.objects.all()),
         "targets",
@@ -1585,7 +1572,7 @@ def test_serializer_only_relation_resolves_target_from_queryset_model() -> None:
 
 def test_serializer_only_relation_to_relay_target_uses_id() -> None:
     """A serializer-only relation to a Relay primary becomes ``ID``."""
-    relay_target, _ = _make_relay_target()
+    relay_target, _ = make_relay_target()
 
     class PlainSer(serializers.Serializer[object]):
         target: _PkRelation[library_models.Genre] = serializers.PrimaryKeyRelatedField(
@@ -1662,7 +1649,7 @@ def test_hstore_field_maps_to_json_via_mro() -> None:
 
 def test_model_field_maps_via_wrapped_model_field() -> None:
     """``ModelField`` resolves its scalar through the wrapped Django ``model_field``."""
-    field = serializers.ModelField(model_field=_concrete_field(product_models.Item, "name"))
+    field = serializers.ModelField(model_field=concrete_field(product_models.Item, "name"))
     conversion = convert_serializer_field(bind_unparented(field, "nm"))
     assert conversion.annotation is str
     assert conversion.kind == SCALAR
@@ -2175,7 +2162,7 @@ def test_declared_choice_allow_blank_over_blank_choice_column_accepted() -> None
     assert isinstance(annotation, type)
     assert issubclass(annotation, Enum)
     read_enum = convert_choices_to_enum(
-        _concrete_field(library_models.Shelf, "condition"),
+        concrete_field(library_models.Shelf, "condition"),
         "ShelfReadType",
     )
     assert _enum_members(annotation)["BLANK"] == ""
@@ -2244,7 +2231,7 @@ def test_auto_model_serializer_over_empty_label_column_builds_the_read_enum() ->
     assert None in dict_of(read_attr(field, "choices"))
     _attr, annotation, _spec = resolve_serializer_field(field, library_models.Shelf, "X")
     read_enum = convert_choices_to_enum(
-        _concrete_field(library_models.Shelf, "condition"),
+        concrete_field(library_models.Shelf, "condition"),
         "ShelfReadType",
     )
     assert annotation is read_enum

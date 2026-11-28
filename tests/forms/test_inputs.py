@@ -61,8 +61,7 @@ from django.db import models
 from django.db.models.expressions import Combinable
 from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
-from strawberry import relay
-from strawberry.types.base import StrawberryList, StrawberryOptional, get_object_definition
+from strawberry.types.base import StrawberryList, get_object_definition
 from strawberry.types.enum import StrawberryEnumDefinition
 from strawberry.types.field import StrawberryField
 from typing_extensions import override
@@ -95,7 +94,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.scalars import Upload
 from django_strawberry_framework.types import converters
 from django_strawberry_framework.types.converters import convert_choices_to_enum
-from django_strawberry_framework.utils._narrowing import enum_value, list_of, require
+from django_strawberry_framework.utils._narrowing import enum_value, require
 from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import (
     FILE,
@@ -105,7 +104,16 @@ from django_strawberry_framework.utils.inputs import (
     InputFieldSpec,
 )
 from django_strawberry_framework.utils.relations import is_model_class
-from tests._idioms import module_binding, str_subclass_name
+from tests._idioms import (
+    ListReadingField,
+    MultipartTextarea,
+    field_map,
+    inner_type,
+    is_optional,
+    make_relay_target,
+    module_binding,
+    str_subclass_name,
+)
 from tests._postgres_fields import FakeArrayField, patch_array_field
 from tests._relation_fixtures import RpCompositeParent
 
@@ -137,32 +145,6 @@ def _isolate_registry_and_ledger() -> Iterator[None]:
     yield
     registry.clear()
     clear_form_input_namespace()
-
-
-def _field_map(input_cls: type) -> dict[str, StrawberryField]:
-    """Return ``python_name -> StrawberryField`` for a built input class."""
-    return {f.python_name: f for f in get_object_definition(input_cls, strict=True).fields}
-
-
-def _is_optional(field: StrawberryField) -> bool:
-    """Return whether a Strawberry field's annotation is ``T | None``."""
-    return isinstance(field.type, StrawberryOptional)
-
-
-def _inner_type(field: StrawberryField) -> object:
-    """Return the inner type of a ``StrawberryOptional`` field, else the type itself."""
-    return field.type.of_type if isinstance(field.type, StrawberryOptional) else field.type
-
-
-def _make_relay_target() -> tuple[type[library_models.Genre], type[DjangoType]]:
-    """Register a Relay-Node ``DjangoType`` over ``library.Genre`` and return both."""
-
-    class GenreNode(DjangoType, relay.Node):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
-    return Genre, GenreNode
 
 
 def _make_non_relay_target() -> tuple[type[library_models.Branch], type[DjangoType]]:
@@ -359,8 +341,8 @@ def test_build_form_input_class_with_custom_form_fields_basis() -> None:
     custom = {"title": forms.CharField(required=True), "notes": forms.CharField(required=False)}
     cre, specs = build_form_input_class(DynamicForm, operation_kind=FORM, form_fields=custom)
     par, _ = build_form_input_class(DynamicForm, operation_kind=PARTIAL, form_fields=custom)
-    assert set(_field_map(cre)) == {"title", "notes"}
-    assert set(_field_map(par)) == {"title", "notes"}
+    assert set(field_map(cre)) == {"title", "notes"}
+    assert set(field_map(par)) == {"title", "notes"}
     assert len(specs) == 2
 
 
@@ -408,23 +390,23 @@ def test_create_input_required_and_optional_shapes() -> None:
     """``<FormClass>Input``: required fields non-optional, optional fields ``| None`` + UNSET."""
     cre, specs = build_form_input_class(_item_model_form(), operation_kind=CREATE)
     assert cre.__name__ == "ItemModelFormInput"
-    fields = _field_map(cre)
+    fields = field_map(cre)
 
     # ``name`` (required TextField) is non-optional.
-    assert not _is_optional(fields["name"])
-    assert _inner_type(fields["name"]) is str
+    assert not is_optional(fields["name"])
+    assert inner_type(fields["name"]) is str
 
     # The FK ``category`` -> ``category_id``, required; the schema's converter names it
     # (no ``name=``), and the spec records the default converter's ``categoryId``.
-    assert not _is_optional(fields["category_id"])
+    assert not is_optional(fields["category_id"])
     assert fields["category_id"].graphql_name is None
     assert next(s for s in specs if s.input_attr == "category_id").graphql_name == "categoryId"
 
     # The non-model required ``confirm`` is required in create.
-    assert not _is_optional(fields["confirm"])
+    assert not is_optional(fields["confirm"])
 
     # ``is_private`` (BooleanField, not required) is optional + UNSET.
-    assert _is_optional(fields["is_private"])
+    assert is_optional(fields["is_private"])
     assert fields["is_private"].default_value is UNSET
 
 
@@ -453,8 +435,8 @@ def test_partial_input_leaves_out_the_primary_key_the_create_input_carries(
     cre, _ = build_form_input_class(form_cls, operation_kind=CREATE)
     par, _ = build_form_input_class(form_cls, operation_kind=PARTIAL)
 
-    assert set(_field_map(cre)) == {input_key, other}
-    assert set(_field_map(par)) == {other}
+    assert set(field_map(cre)) == {input_key, other}
+    assert set(field_map(par)) == {other}
     assert par.__name__ == f"{form_cls.__name__}PartialInput"
 
 
@@ -473,8 +455,8 @@ def test_partial_input_leaves_out_every_composite_key_member_the_create_input_ca
     cre, _ = build_form_input_class(form_cls, operation_kind=CREATE)
     par, _ = build_form_input_class(form_cls, operation_kind=PARTIAL)
 
-    assert list(_field_map(cre)) == ["tenant_id", "code", "label"]
-    assert list(_field_map(par)) == ["label"]
+    assert list(field_map(cre)) == ["tenant_id", "code", "label"]
+    assert list(field_map(par)) == ["label"]
     assert list(
         resolve_effective_form_fields(form_cls, exclude=("code",), operation_kind=PARTIAL),
     ) == ["label"]
@@ -520,7 +502,7 @@ def test_partial_input_keeps_a_form_field_named_like_a_non_editable_key() -> Non
 
     par, _ = build_form_input_class(FrozenKeyForm, operation_kind=PARTIAL)
 
-    assert set(_field_map(par)) == {"name", "code"}
+    assert set(field_map(par)) == {"name", "code"}
 
 
 @pytest.mark.parametrize(
@@ -532,15 +514,15 @@ def test_partial_input_model_backed_optional_extra_field_still_required(name: st
     """``<FormClass>PartialInput``: model-backed fields optional, a required extra stays required."""
     par, _ = build_form_input_class(_item_model_form(), operation_kind=PARTIAL)
     assert par.__name__ == "ItemModelFormPartialInput"
-    fields = _field_map(par)
+    fields = field_map(par)
 
     # Model-backed fields are forced optional + UNSET in the partial input.
-    assert _is_optional(fields[name]), name
+    assert is_optional(fields[name]), name
     assert fields[name].default_value is UNSET, name
 
     # The non-model required ``confirm`` keeps its declared ``field.required``
     # (the load-bearing partial assertion).
-    assert not _is_optional(fields["confirm"])
+    assert not is_optional(fields["confirm"])
 
 
 def test_plain_form_only_field_included_in_input() -> None:
@@ -551,10 +533,10 @@ def test_plain_form_only_field_included_in_input() -> None:
         captcha = forms.CharField(required=False)
 
     cre, _ = build_form_input_class(ContactForm, operation_kind=FORM)
-    fields = _field_map(cre)
+    fields = field_map(cre)
     assert set(fields) == {"name", "captcha"}
-    assert not _is_optional(fields["name"])
-    assert _is_optional(fields["captcha"])
+    assert not is_optional(fields["name"])
+    assert is_optional(fields["captcha"])
 
 
 def test_null_boolean_field_is_optional_even_when_django_required() -> None:
@@ -570,10 +552,10 @@ def test_null_boolean_field_is_optional_even_when_django_required() -> None:
         name = forms.CharField()
 
     cre, _ = build_form_input_class(FlagForm, operation_kind=FORM)
-    fields = _field_map(cre)
-    assert _is_optional(fields["flag"])
+    fields = field_map(cre)
+    assert is_optional(fields["flag"])
     assert fields["flag"].default_value is UNSET
-    assert not _is_optional(fields["name"])
+    assert not is_optional(fields["name"])
 
 
 def test_non_null_column_backed_null_boolean_stays_required() -> None:
@@ -590,8 +572,8 @@ def test_non_null_column_backed_null_boolean_stays_required() -> None:
             fields = ("embargoed", "title")
 
     cre, _ = build_form_input_class(IssueForm, operation_kind=CREATE)
-    fields = _field_map(cre)
-    assert not _is_optional(fields["embargoed"])
+    fields = field_map(cre)
+    assert not is_optional(fields["embargoed"])
     with pytest.raises(ConfigurationError, match=r"drops required form field.*embargoed"):
         guard_create_required_fields(IssueForm, ("title",))
 
@@ -616,8 +598,8 @@ def test_column_backed_null_boolean_is_optional() -> None:
             fields = ("flag",)
 
     cre, _ = build_form_input_class(NullableSpecimenForm, operation_kind=CREATE)
-    fields = _field_map(cre)
-    assert _is_optional(fields["flag"])
+    fields = field_map(cre)
+    assert is_optional(fields["flag"])
     assert fields["flag"].default_value is UNSET
 
 
@@ -633,7 +615,7 @@ def test_create_guard_ignores_django_required_null_boolean() -> None:
         name = forms.CharField()
 
     cre, _ = build_form_input_class(FlagForm, operation_kind=FORM, fields=("name",))
-    assert set(_field_map(cre)) == {"name"}
+    assert set(field_map(cre)) == {"name"}
 
 
 def test_json_field_maps_to_json_scalar_in_input() -> None:
@@ -643,8 +625,8 @@ def test_json_field_maps_to_json_scalar_in_input() -> None:
         payload = forms.JSONField()
 
     cre, specs = build_form_input_class(PayloadForm, operation_kind=FORM)
-    fields = _field_map(cre)
-    assert _inner_type(fields["payload"]) is strawberry.scalars.JSON
+    fields = field_map(cre)
+    assert inner_type(fields["payload"]) is strawberry.scalars.JSON
     assert next(s for s in specs if s.target_name == "payload").kind == SCALAR
 
 
@@ -656,10 +638,10 @@ def test_json_field_maps_to_json_scalar_in_input() -> None:
 def test_fk_to_unregistered_products_target_uses_raw_pk_id() -> None:
     """An Item.category target with no registered primary becomes a raw pk id."""
     cre, specs = build_form_input_class(_item_model_form(), operation_kind=CREATE)
-    fields = _field_map(cre)
+    fields = field_map(cre)
     assert registry.get(Category) is None
     # With no primary type registered, the relation input uses its raw pk scalar.
-    assert _inner_type(fields["category_id"]) is int
+    assert inner_type(fields["category_id"]) is int
     # Reverse map: input attr -> form field name + kind (unified InputFieldSpec).
     cat_spec = next(s for s in specs if s.target_name == "category")
     assert isinstance(cat_spec, InputFieldSpec)
@@ -672,14 +654,14 @@ def test_fk_to_unregistered_products_target_uses_raw_pk_id() -> None:
 
 def test_model_choice_field_to_relay_target_uses_id() -> None:
     """A model-less ``ModelChoiceField`` to a Relay primary becomes ``<name>_id: ID``."""
-    relay_target, _ = _make_relay_target()
+    relay_target, _ = make_relay_target()
 
     class PickForm(forms.Form):
         target = forms.ModelChoiceField(queryset=relay_target.objects.all())
 
     cre, specs = build_form_input_class(PickForm, operation_kind=FORM)
-    fields = _field_map(cre)
-    assert _inner_type(fields["target_id"]) is strawberry.ID
+    fields = field_map(cre)
+    assert inner_type(fields["target_id"]) is strawberry.ID
     spec = next(s for s in specs if s.target_name == "target")
     assert spec.input_attr == "target_id"
     assert spec.kind == RELATION_SINGLE
@@ -694,20 +676,20 @@ def test_model_choice_field_to_non_relay_target_uses_raw_pk() -> None:
         target = forms.ModelChoiceField(queryset=plain_target.objects.all())
 
     cre, _ = build_form_input_class(PickForm, operation_kind=FORM)
-    fields = _field_map(cre)
-    assert _inner_type(fields["target_id"]) is int
+    fields = field_map(cre)
+    assert inner_type(fields["target_id"]) is int
 
 
 def test_model_multiple_choice_field_to_relay_target_is_list_of_id() -> None:
     """A ``ModelMultipleChoiceField`` to a Relay primary becomes ``list[ID]``, kind multi."""
-    relay_target, _ = _make_relay_target()
+    relay_target, _ = make_relay_target()
 
     class PickManyForm(forms.Form):
         targets = forms.ModelMultipleChoiceField(queryset=relay_target.objects.all())
 
     cre, specs = build_form_input_class(PickManyForm, operation_kind=FORM)
-    fields = _field_map(cre)
-    inner = _inner_type(fields["targets"])
+    fields = field_map(cre)
+    inner = inner_type(fields["targets"])
     assert inner == list[strawberry.ID]
     spec = next(s for s in specs if s.target_name == "targets")
     assert spec.input_attr == "targets"
@@ -722,8 +704,8 @@ def test_model_multiple_choice_field_to_non_relay_target_is_list_of_raw_pk() -> 
         targets = forms.ModelMultipleChoiceField(queryset=plain_target.objects.all())
 
     cre, _ = build_form_input_class(PickManyForm, operation_kind=FORM)
-    fields = _field_map(cre)
-    assert _inner_type(fields["targets"]) == list[int]
+    fields = field_map(cre)
+    assert inner_type(fields["targets"]) == list[int]
 
 
 # ---------------------------------------------------------------------------
@@ -738,8 +720,8 @@ def test_file_field_maps_to_upload() -> None:
         avatar = forms.FileField()
 
     cre, specs = build_form_input_class(AvatarForm, operation_kind=FORM)
-    fields = _field_map(cre)
-    assert _inner_type(fields["avatar"]) is Upload
+    fields = field_map(cre)
+    assert inner_type(fields["avatar"]) is Upload
     spec = next(s for s in specs if s.target_name == "avatar")
     assert spec.kind == FILE
 
@@ -760,24 +742,18 @@ def test_field_with_a_file_widget_maps_to_upload() -> None:
         scan = _FileWidgetField()
 
     cre, specs = build_form_input_class(ScanForm, operation_kind=FORM)
-    assert _inner_type(_field_map(cre)["scan"]) is Upload
+    assert inner_type(field_map(cre)["scan"]) is Upload
     assert [spec.kind for spec in specs] == [FILE]
-
-
-class _MultipartTextarea(forms.Textarea):
-    """A text widget that asks for a multipart form yet reads ``data``, as every ``Textarea``."""
-
-    needs_multipart_form = True
 
 
 def test_field_with_a_multipart_text_widget_stays_a_string() -> None:
     """A column-less field whose widget only asks for a multipart form still takes a ``String``."""
 
     class NoteForm(forms.Form):
-        note = forms.CharField(widget=_MultipartTextarea)
+        note = forms.CharField(widget=MultipartTextarea)
 
     cre, specs = build_form_input_class(NoteForm, operation_kind=FORM)
-    assert _inner_type(_field_map(cre)["note"]) is str
+    assert inner_type(field_map(cre)["note"]) is str
     assert [spec.kind for spec in specs] == [SCALAR]
 
 
@@ -789,10 +765,10 @@ def test_field_with_a_multipart_text_widget_over_a_text_column_builds(
     form_class = _column_form(
         product_models.Item,
         "description",
-        forms.CharField(widget=_MultipartTextarea, required=False),
+        forms.CharField(widget=MultipartTextarea, required=False),
     )
     built, specs = build_form_input_class(form_class, operation_kind=operation_kind)
-    assert _inner_type(_field_map(built)["description"]) is str
+    assert inner_type(field_map(built)["description"]) is str
     assert [spec.kind for spec in specs] == [SCALAR]
 
 
@@ -801,7 +777,7 @@ def test_field_with_a_file_widget_over_a_file_column_builds(operation_kind: str)
     """A custom field with a file widget over a file column agrees with it on both inputs."""
     form_class = _column_form(product_models.Item, "attachment", _FileWidgetField())
     built, specs = build_form_input_class(form_class, operation_kind=operation_kind)
-    assert _inner_type(_field_map(built)["attachment"]) is Upload
+    assert inner_type(field_map(built)["attachment"]) is Upload
     assert [spec.kind for spec in specs] == [FILE]
 
 
@@ -831,7 +807,7 @@ def test_choices_modelform_field_resolves_to_read_side_enum() -> None:
             fields = ("circulation_status",)
 
     cre, _ = build_form_input_class(BookStatusForm, operation_kind=CREATE)
-    fields = _field_map(cre)
+    fields = field_map(cre)
     circulation_status = Book._meta.get_field("circulation_status")
     assert isinstance(circulation_status, models.Field)
     read_enum = convert_choices_to_enum(circulation_status, "BookType")
@@ -840,7 +816,7 @@ def test_choices_modelform_field_resolves_to_read_side_enum() -> None:
     # mapping. Strawberry wraps the enum class in a ``StrawberryEnumDefinition`` on
     # the resolved field type, so compare its ``wrapped_cls`` against the raw enum
     # ``convert_choices_to_enum`` returns - same object proves the symmetric reuse.
-    inner = _inner_type(fields["circulation_status"])
+    inner = inner_type(fields["circulation_status"])
     assert isinstance(inner, StrawberryEnumDefinition)
     assert inner.wrapped_cls is read_enum
 
@@ -874,7 +850,7 @@ def _shelf_form(name: str, shelf_field: forms.Field) -> FormClass:
 
 def _enum_of(field: StrawberryField) -> type[Enum]:
     """Return the enum class a generated input field publishes."""
-    inner = _inner_type(field)
+    inner = inner_type(field)
     assert isinstance(inner, StrawberryEnumDefinition)
     enum_cls = inner.wrapped_cls
     assert issubclass(enum_cls, Enum)
@@ -929,7 +905,7 @@ def test_choice_field_narrower_than_column_publishes_admitted_values(
         if operation == "create"
         else (par, "BookStatusFormPartialInputCirculationStatusEnum")
     )
-    enum_cls = _enum_of(_field_map(input_cls)["circulation_status"])
+    enum_cls = _enum_of(field_map(input_cls)["circulation_status"])
     assert enum_cls is not read_enum
     assert enum_cls.__name__ == enum_name
     assert _members(enum_cls) == {"available": "available", "repair": "repair"}
@@ -963,7 +939,7 @@ def test_choice_field_admitting_every_column_value_keeps_read_enum(
     assert isinstance(column, models.Field)
     read_enum = convert_choices_to_enum(column, "BookType")
     cre, _ = build_form_input_class(_book_status_form(status_field()), operation_kind=CREATE)
-    assert _enum_of(_field_map(cre)["circulation_status"]) is read_enum
+    assert _enum_of(field_map(cre)["circulation_status"]) is read_enum
 
 
 def _column_form(
@@ -1468,7 +1444,7 @@ def test_scalar_field_over_relation_column_takes_the_relation_id(
     """
     form_class = _column_form(model, name, make_field())
     built, specs = build_form_input_class(form_class, operation_kind=operation_kind)
-    assert list(_field_map(built)) == [attr]
+    assert list(field_map(built)) == [attr]
     assert [spec.kind for spec in specs] == [kind]
 
 
@@ -1492,7 +1468,7 @@ def test_choice_field_narrowing_keeps_blank_only_when_the_form_admits_it(
         forms.ChoiceField(choices=[("good", "G"), ("worn", "W")], required=required),
     )
     cre, _ = build_form_input_class(form_class, operation_kind=CREATE)
-    assert list(_members(_enum_of(_field_map(cre)["condition"]))) == members
+    assert list(_members(_enum_of(field_map(cre)["condition"]))) == members
 
 
 def test_typed_choice_field_narrowing_over_integer_column_keeps_column_values() -> None:
@@ -1507,7 +1483,7 @@ def test_typed_choice_field_narrowing_over_integer_column_keeps_column_values() 
         forms.TypedChoiceField(choices=[("1", "Low"), ("2", "Mid")], coerce=int),
     )
     cre, _ = build_form_input_class(form_class, operation_kind=CREATE)
-    assert _members(_enum_of(_field_map(cre)["tier"])) == {"MEMBER_1": 1, "MEMBER_2": 2}
+    assert _members(_enum_of(field_map(cre)["tier"])) == {"MEMBER_1": 1, "MEMBER_2": 2}
 
 
 def test_choice_field_admitting_no_column_value_is_refused() -> None:
@@ -1544,9 +1520,9 @@ def test_typed_multiple_choice_field_over_text_column_without_choices_is_typed_a
     """
     form_class = _column_form(Branch, "city", forms.TypedMultipleChoiceField(choices=_CITY_PICKS))
     built, specs = build_form_input_class(form_class, operation_kind=operation_kind)
-    city = _field_map(built)["city"]
-    assert _is_optional(city) is optional
-    inner = _inner_type(city)
+    city = field_map(built)["city"]
+    assert is_optional(city) is optional
+    inner = inner_type(city)
     assert isinstance(inner, StrawberryList)
     assert inner.of_type is str
     assert [spec.kind for spec in specs] == [SCALAR]
@@ -1564,7 +1540,7 @@ def test_multiple_choice_field_over_json_column_keeps_the_column_type() -> None:
         _column_form(model, "payload", forms.JSONField(required=False)),
         operation_kind=CREATE,
     )
-    assert _field_map(built)["payload"].type == _field_map(json_built)["payload"].type
+    assert field_map(built)["payload"].type == field_map(json_built)["payload"].type
 
 
 @pytest.mark.parametrize(
@@ -1602,9 +1578,9 @@ def test_single_value_field_over_json_column_is_typed_by_the_form_field(
         _column_form(model, "payload", make_field()),
         operation_kind=operation_kind,
     )
-    payload = _field_map(built)["payload"]
-    assert _is_optional(payload)
-    assert _inner_type(payload) is scalar
+    payload = field_map(built)["payload"]
+    assert is_optional(payload)
+    assert inner_type(payload) is scalar
     assert [spec.kind for spec in specs] == [SCALAR]
 
 
@@ -1628,7 +1604,7 @@ def test_field_reading_any_json_value_over_json_column_keeps_json(
         _column_form(model, "payload", make_field()),
         operation_kind=CREATE,
     )
-    assert _inner_type(_field_map(built)["payload"]) is strawberry.scalars.JSON
+    assert inner_type(field_map(built)["payload"]) is strawberry.scalars.JSON
 
 
 class _PickedJsonRow(models.Model):
@@ -1677,9 +1653,9 @@ def test_choice_field_over_json_column_listing_choices_keeps_the_choice_enum(
         body["pick"] = make_field()
     form_class = type("PickForm", (forms.ModelForm,), body)
     built, specs = build_form_input_class(form_class, operation_kind=operation_kind)
-    pick = _field_map(built)["pick"]
-    assert _is_optional(pick)
-    assert isinstance(_inner_type(pick), StrawberryEnumDefinition)
+    pick = field_map(built)["pick"]
+    assert is_optional(pick)
+    assert isinstance(inner_type(pick), StrawberryEnumDefinition)
     assert [spec.kind for spec in specs] == [SCALAR]
 
 
@@ -1935,7 +1911,7 @@ def test_choice_field_over_non_choice_column_keeps_column_type() -> None:
         },
     )
     cre, _ = build_form_input_class(form_class, operation_kind=CREATE)
-    assert _inner_type(_field_map(cre)["title"]) is str
+    assert inner_type(field_map(cre)["title"]) is str
 
 
 def test_choice_field_over_relation_column_with_choices_keeps_relation_input() -> None:
@@ -1949,13 +1925,13 @@ def test_choice_field_over_relation_column_with_choices_keeps_relation_input() -
     shelf_field = forms.TypedChoiceField(choices=[(1, "First")], coerce=int)
     form_class = type("ShelfPickForm", (forms.ModelForm,), {"shelf": shelf_field, "Meta": meta})
     cre, specs = build_form_input_class(form_class, operation_kind=CREATE)
-    assert list(_field_map(cre)) == ["shelf_id"]
+    assert list(field_map(cre)) == ["shelf_id"]
     assert [spec.kind for spec in specs] == [RELATION_SINGLE]
 
 
 def _list_enum_of(field: StrawberryField) -> type[Enum]:
     """Return the element enum class of a generated ``list[<enum>]`` input field."""
-    outer = _inner_type(field)
+    outer = inner_type(field)
     assert isinstance(outer, StrawberryList)
     element = outer.of_type
     assert isinstance(element, StrawberryEnumDefinition)
@@ -2000,7 +1976,7 @@ def test_array_choice_column_narrows_its_elements(
     meta = type("Meta", (), {"model": _TaggedBook, "fields": ("tags",)})
     form_class = type("TagsForm", (forms.ModelForm,), {"tags": tags_field(), "Meta": meta})
     cre, _ = build_form_input_class(form_class, operation_kind=CREATE)
-    enum_cls = _list_enum_of(_field_map(cre)["tags"])
+    enum_cls = _list_enum_of(field_map(cre)["tags"])
     assert _members(enum_cls) == members
     read_enum = converters.convert_choices_to_enum(column.base_field, "TaggedBookType")
     assert (enum_cls is read_enum) is keeps_read_enum
@@ -2036,13 +2012,13 @@ def test_single_choice_field_over_array_choice_column_takes_one_element(
     assert isinstance(column, FakeArrayField)
     list_form = _column_form(_TaggedBook, "tags", forms.MultipleChoiceField(choices=tags_choices))
     list_enum = _list_enum_of(
-        _field_map(build_form_input_class(list_form, operation_kind=CREATE)[0])["tags"],
+        field_map(build_form_input_class(list_form, operation_kind=CREATE)[0])["tags"],
     )
     form_class = _column_form(_TaggedBook, "tags", forms.ChoiceField(choices=tags_choices))
     built, specs = build_form_input_class(form_class, operation_kind=operation_kind)
-    tags = _field_map(built)["tags"]
-    assert _is_optional(tags) is optional
-    element = _inner_type(tags)
+    tags = field_map(built)["tags"]
+    assert is_optional(tags) is optional
+    element = inner_type(tags)
     assert isinstance(element, StrawberryEnumDefinition)
     enum_cls = element.wrapped_cls
     assert issubclass(enum_cls, Enum)
@@ -2096,25 +2072,17 @@ def test_single_value_field_over_array_column_is_typed_as_the_form_reads_it(
     patch_array_field(monkeypatch)
     form_class = _column_form(_PlainArrays, name, field())
     built, specs = build_form_input_class(form_class, operation_kind=operation_kind)
-    published = _field_map(built)[name]
-    assert _is_optional(published) is optional
-    assert _inner_type(published) is scalar
+    published = field_map(built)[name]
+    assert is_optional(published) is optional
+    assert inner_type(published) is scalar
     assert [spec.kind for spec in specs] == [SCALAR]
-
-
-class _ListReadingField(forms.Field):
-    """A consumer field no registered scalar class covers, reading a list."""
-
-    @override
-    def to_python(self, value: object) -> object:
-        return list_of(value)
 
 
 @pytest.mark.parametrize(
     "field",
     [
         pytest.param(forms.Field, id="bare-field"),
-        pytest.param(_ListReadingField, id="custom-field"),
+        pytest.param(ListReadingField, id="custom-field"),
     ],
 )
 @pytest.mark.parametrize(("operation_kind", "optional"), [(CREATE, False), (PARTIAL, True)])
@@ -2135,9 +2103,9 @@ def test_unregistered_field_over_array_column_keeps_the_column_list(
         _column_form(_PlainArrays, "tags", field()),
         operation_kind=operation_kind,
     )
-    tags = _field_map(built)["tags"]
-    assert _is_optional(tags) is optional
-    inner = _inner_type(tags)
+    tags = field_map(built)["tags"]
+    assert is_optional(tags) is optional
+    inner = inner_type(tags)
     assert isinstance(inner, StrawberryList)
     assert inner.of_type is str
 
@@ -2194,8 +2162,8 @@ def test_form_field_over_a_real_array_column_is_typed_by_the_shape_it_reads(
     body: dict[str, object] = {"Meta": meta} if field is None else {"tags": field(), "Meta": meta}
     form_class = type("PgTagsForm", (forms.ModelForm,), body)
     built, _ = build_form_input_class(form_class, operation_kind=CREATE)
-    tags = _field_map(built)["tags"]
-    assert not _is_optional(tags)
+    tags = field_map(built)["tags"]
+    assert not is_optional(tags)
     if scalar is None:
         assert isinstance(tags.type, StrawberryList)
         assert tags.type.of_type is str
@@ -2223,7 +2191,7 @@ def test_list_reading_field_over_array_column_keeps_the_column_list(
         _column_form(_PlainArrays, "tags", field()),
         operation_kind=CREATE,
     )
-    tags = _inner_type(_field_map(built)["tags"])
+    tags = inner_type(field_map(built)["tags"])
     assert isinstance(tags, StrawberryList)
     assert tags.of_type is str
 
@@ -2254,7 +2222,7 @@ def test_choice_field_over_grouped_column_binds_only_when_narrowed(
             build_form_input_class(form_class, operation_kind=CREATE)
         return
     cre, _ = build_form_input_class(form_class, operation_kind=CREATE)
-    assert _members(_enum_of(_field_map(cre)["status"])) == members
+    assert _members(_enum_of(field_map(cre)["status"])) == members
 
 
 # ---------------------------------------------------------------------------
@@ -2277,7 +2245,7 @@ def test_fields_narrowing_omits_dropped_field(key: str) -> None:
             operation_kind=CREATE,
             exclude=("is_private",),
         )
-    assert set(_field_map(built)) == {"name", "category_id", "confirm"}
+    assert set(field_map(built)) == {"name", "category_id", "confirm"}
 
 
 def test_build_form_input_class_consumes_a_one_shot_narrowing_iterable_once() -> None:
@@ -2305,13 +2273,13 @@ def test_build_form_input_class_consumes_a_one_shot_narrowing_iterable_once() ->
         operation_kind=PARTIAL,
         fields=(name for name in names),
     )
-    assert set(_field_map(create)) == {
+    assert set(field_map(create)) == {
         "name",
         "category_id",
         "is_private",
         "confirm",
     }
-    assert set(_field_map(partial)) == {
+    assert set(field_map(partial)) == {
         "name",
         "category_id",
         "is_private",
@@ -2329,8 +2297,8 @@ def test_build_form_input_class_consumes_a_one_shot_narrowing_iterable_once() ->
         exclude=(name for name in ("is_private",)),
     )
     expected = {"name", "category_id", "confirm"}
-    assert set(_field_map(create)) == expected
-    assert set(_field_map(partial)) == expected
+    assert set(field_map(create)) == expected
+    assert set(field_map(partial)) == expected
 
 
 def test_meta_fields_rejects_bare_string() -> None:
@@ -2438,7 +2406,7 @@ def test_create_input_builds_without_the_guard() -> None:
         operation_kind=CREATE,
         fields=("name", "category"),
     )
-    assert "confirm" not in _field_map(cre)
+    assert "confirm" not in field_map(cre)
 
 
 def test_partial_guard_rejects_dropping_required_column_less_field() -> None:
@@ -2495,7 +2463,7 @@ def test_excluded_unsupported_field_is_never_converted() -> None:
         weird = Unsupported(required=False)
 
     cre, _ = build_form_input_class(WeirdForm, operation_kind=FORM, fields=("name",))
-    assert set(_field_map(cre)) == {"name"}
+    assert set(field_map(cre)) == {"name"}
 
 
 # ---------------------------------------------------------------------------
@@ -2650,10 +2618,10 @@ def test_extra_field_shadowing_reverse_relation_stays_scalar() -> None:
     assert items_spec.graphql_name == "items"
     assert items_spec.kind == SCALAR
     assert items_spec.related_model is None
-    fields = _field_map(cre)
+    fields = field_map(cre)
     assert "items" in fields
     assert "items_id" not in fields
-    assert not _is_optional(fields["items"])
+    assert not is_optional(fields["items"])
 
 
 def test_extra_field_shadowing_generic_foreign_key_stays_scalar() -> None:
@@ -2679,9 +2647,9 @@ def test_extra_field_shadowing_generic_foreign_key_stays_scalar() -> None:
     assert co_spec.graphql_name == "contentObject"
     assert co_spec.kind == SCALAR
     assert co_spec.related_model is None
-    fields = _field_map(cre)
+    fields = field_map(cre)
     assert "content_object" in fields
-    assert not _is_optional(fields["content_object"])
+    assert not is_optional(fields["content_object"])
 
 
 def test_extra_field_shadowing_generic_relation_stays_scalar() -> None:
@@ -2707,7 +2675,7 @@ def test_extra_field_shadowing_generic_relation_stays_scalar() -> None:
     assert tags_spec.graphql_name == "tags"
     assert tags_spec.kind == SCALAR
     assert tags_spec.related_model is None
-    fields = _field_map(cre)
+    fields = field_map(cre)
     assert "tags" in fields
     assert "tags_id" not in fields
 

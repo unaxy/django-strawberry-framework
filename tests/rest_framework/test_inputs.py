@@ -46,9 +46,8 @@ from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from rest_framework import serializers
 from strawberry import relay
-from strawberry.types.base import StrawberryOptional, get_object_definition
+from strawberry.types.base import get_object_definition
 from strawberry.types.enum import StrawberryEnumDefinition
-from strawberry.types.field import StrawberryField
 from typing_extensions import override
 
 import django_strawberry_framework as dsf
@@ -102,7 +101,11 @@ from tests._idioms import (
     ModelSerializerBase,
     bind_unparented,
     canonical_order,
+    concrete_field,
     definition_raises,
+    field_map,
+    inner_type,
+    is_optional,
     module_binding,
     register_products_types,
     scrambled,
@@ -116,7 +119,6 @@ if TYPE_CHECKING:
         DRFField,
         DRFSerializer,
     )
-    from django_strawberry_framework.utils.typing import ConcreteField
 
     _M = TypeVar("_M", bound=models.Model)
     # DRF's stubs type a related field's constructor as returning it or a ``ManyRelatedField``.
@@ -140,28 +142,6 @@ def _isolate_registry_and_ledger() -> Iterator[None]:
     yield
     registry.clear()
     clear_serializer_input_namespace()
-
-
-def _field_map(input_cls: type) -> dict[str, StrawberryField]:
-    """Return ``python_name -> StrawberryField`` for a built input class."""
-    return {f.python_name: f for f in get_object_definition(input_cls, strict=True).fields}
-
-
-def _is_optional(field: StrawberryField) -> bool:
-    """Return whether a Strawberry field's annotation is ``T | None``."""
-    return isinstance(field.type, StrawberryOptional)
-
-
-def _inner_type(field: StrawberryField) -> object:
-    """Return the inner type of a ``StrawberryOptional`` field, else the type itself."""
-    return field.type.of_type if isinstance(field.type, StrawberryOptional) else field.type
-
-
-def _concrete_field(model: type[models.Model], name: str) -> ConcreteField:
-    """Read ``model``'s concrete column ``name`` (``get_field`` also returns reverse relations)."""
-    field = model._meta.get_field(name)
-    assert isinstance(field, models.Field)
-    return field
 
 
 def _build_serializer_inputs(
@@ -350,7 +330,7 @@ def test_schema_hook_stable_field_map_generates_input() -> None:
 
     stable = {"name": bind_unparented(serializers.CharField(), "name")}
     cre, _shape, _par, _pshape = _build_serializer_inputs(CtxSer, field_map=dict(stable))
-    assert set(_field_map(cre)) == {"name"}
+    assert set(field_map(cre)) == {"name"}
 
 
 @pytest.mark.parametrize("operation", ["create", "update"])
@@ -381,7 +361,7 @@ def test_build_serializer_inputs_materializes_one_shot_narrowing(
     dsf.finalize_django_types()
     input_cls = ConsumerMutation._input_class
     assert input_cls is not None
-    assert set(_field_map(input_cls)) == expected
+    assert set(field_map(input_cls)) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -394,15 +374,15 @@ def test_create_input_required_and_optional_shapes() -> None:
     register_products_types()
     cre, cshape, _, _ = _build_serializer_inputs(_item_serializer())
     assert cre.__name__ == "ItemSerInput"
-    fields = _field_map(cre)
+    fields = field_map(cre)
 
     # ``name`` (required TextField) is non-optional.
-    assert not _is_optional(fields["name"])
-    assert _inner_type(fields["name"]) is str
+    assert not is_optional(fields["name"])
+    assert inner_type(fields["name"]) is str
 
     # The FK ``category`` -> ``category_id``, required; the schema's converter names it
     # (no ``name=``), and the spec records the default converter's ``categoryId``.
-    assert not _is_optional(fields["category_id"])
+    assert not is_optional(fields["category_id"])
     assert fields["category_id"].graphql_name is None
     assert (
         next(s for s in cshape.field_specs if s.input_attr == "category_id").graphql_name
@@ -410,7 +390,7 @@ def test_create_input_required_and_optional_shapes() -> None:
     )
 
     # ``is_private`` has a model default, so DRF reports it ``required=False`` -> optional + UNSET.
-    assert _is_optional(fields["is_private"])
+    assert is_optional(fields["is_private"])
     assert fields["is_private"].default_value is UNSET
 
 
@@ -424,8 +404,8 @@ def test_partial_input_all_fields_optional(name: str) -> None:
     register_products_types()
     _, _, par, _ = _build_serializer_inputs(_item_serializer())
     assert par.__name__ == "ItemSerPartialInput"
-    fields = _field_map(par)
-    assert _is_optional(fields[name]), name
+    fields = field_map(par)
+    assert is_optional(fields[name]), name
     assert fields[name].default_value is UNSET, name
 
 
@@ -437,10 +417,10 @@ def test_serializer_only_field_included() -> None:
         captcha = serializers.CharField(required=False)
 
     cre, _, _, _ = _build_serializer_inputs(ContactSer)
-    fields = _field_map(cre)
+    fields = field_map(cre)
     assert set(fields) == {"name", "captcha"}
-    assert not _is_optional(fields["name"])
-    assert _is_optional(fields["captcha"])
+    assert not is_optional(fields["name"])
+    assert is_optional(fields["captcha"])
 
 
 # ---------------------------------------------------------------------------
@@ -452,8 +432,8 @@ def test_fk_to_non_relay_products_target_uses_raw_pk_id() -> None:
     """The products ``Item.category`` FK (non-Relay) becomes a raw pk id; reverse map preserved."""
     register_products_types()
     cre, cshape, _, _ = _build_serializer_inputs(_item_serializer())
-    fields = _field_map(cre)
-    assert _inner_type(fields["category_id"]) is int
+    fields = field_map(cre)
+    assert inner_type(fields["category_id"]) is int
     cat_spec = next(s for s in cshape.field_specs if s.target_name == "category")
     assert cat_spec.input_attr == "category_id"
     assert cat_spec.graphql_name == "categoryId"
@@ -470,8 +450,8 @@ def test_serializer_only_relation_to_relay_target_uses_id() -> None:
         )
 
     cre, _, _, _ = _build_serializer_inputs(PickSer)
-    fields = _field_map(cre)
-    assert _inner_type(fields["target_id"]) is strawberry.ID
+    fields = field_map(cre)
+    assert inner_type(fields["target_id"]) is strawberry.ID
 
 
 # ---------------------------------------------------------------------------
@@ -486,8 +466,8 @@ def test_file_field_maps_to_upload() -> None:
         avatar = serializers.FileField()
 
     cre, _, _, _ = _build_serializer_inputs(AvatarSer)
-    fields = _field_map(cre)
-    assert _inner_type(fields["avatar"]) is Upload
+    fields = field_map(cre)
+    assert inner_type(fields["avatar"]) is Upload
 
 
 # ---------------------------------------------------------------------------
@@ -516,12 +496,12 @@ def test_choices_modelserializer_field_resolves_to_read_side_enum() -> None:
             fields = ("circulation_status",)
 
     cre, _, _, _ = _build_serializer_inputs(BookStatusSer)
-    fields = _field_map(cre)
+    fields = field_map(cre)
     read_enum = convert_choices_to_enum(
-        _concrete_field(Book, "circulation_status"),
+        concrete_field(Book, "circulation_status"),
         "BookStatusSerInput",
     )
-    inner = _inner_type(fields["circulation_status"])
+    inner = inner_type(fields["circulation_status"])
     assert isinstance(inner, StrawberryEnumDefinition)
     assert inner.wrapped_cls is read_enum
 
@@ -568,7 +548,7 @@ def test_read_only_and_hidden_fields_dropped() -> None:
         hid = serializers.HiddenField(default="x")
 
     cre, _, _, _ = _build_serializer_inputs(S)
-    assert set(_field_map(cre)) == {"name"}
+    assert set(field_map(cre)) == {"name"}
 
 
 @pytest.mark.parametrize("selector", ["fields", "exclude"])
@@ -580,7 +560,7 @@ def test_fields_narrowing_omits_dropped_field(selector: str) -> None:
         fields=("name", "category") if selector == "fields" else None,
         exclude=("is_private",) if selector == "exclude" else None,
     )
-    assert set(_field_map(cre)) == {"name", "category_id"}
+    assert set(field_map(cre)) == {"name", "category_id"}
 
 
 def test_meta_fields_rejects_bare_string() -> None:
@@ -660,10 +640,10 @@ def test_serializer_meta_optional_fields_is_not_the_api() -> None:
             optional_fields = ("a",)  # the serializer's own Meta - NOT the input API
 
     cre, _, _, _ = _build_serializer_inputs(S)  # no optional_fields parameter passed
-    fields = _field_map(cre)
+    fields = field_map(cre)
     # ``a`` stays REQUIRED: the serializer-level Meta key has no effect on the input.
-    assert not _is_optional(fields["a"])
-    assert not _is_optional(fields["b"])
+    assert not is_optional(fields["a"])
+    assert not is_optional(fields["b"])
 
 
 def test_optional_fields_all_bare_string_rejected() -> None:
@@ -697,8 +677,8 @@ def test_differing_annotations_yield_distinct_descriptor_names() -> None:
         optional_fields=("x",),
         field_map={"x": bind_unparented(serializers.IntegerField(), "x")},
     )
-    assert _inner_type(_field_map(cre_str)["x"]) is str
-    assert _inner_type(_field_map(cre_int)["x"]) is int
+    assert inner_type(field_map(cre_str)["x"]) is str
+    assert inner_type(field_map(cre_int)["x"]) is int
     assert cre_str.__name__ != cre_int.__name__
 
 
@@ -721,7 +701,7 @@ def test_allow_null_difference_yields_distinct_descriptor_names() -> None:
     class Ser(serializers.Serializer[object]):
         x = serializers.CharField()
 
-    def _field_map(*, allow_null: bool) -> dict[str, DRFField]:
+    def field_map(*, allow_null: bool) -> dict[str, DRFField]:
         class _HookSer(serializers.Serializer[object]):
             x = serializers.CharField()
             note = serializers.CharField(required=True, allow_null=allow_null)
@@ -731,8 +711,8 @@ def test_allow_null_difference_yields_distinct_descriptor_names() -> None:
     # Both hook shapes ({x, note}) diverge from Ser's default ({x}), so each takes a
     # descriptor-derived name; ``note`` is required in both (nullability driven only by
     # allow_null), so the emitted ``str`` vs ``str | None`` is the sole differing axis.
-    cre_non_null, _, _, _ = _build_serializer_inputs(Ser, field_map=_field_map(allow_null=False))
-    cre_nullable, _, _, _ = _build_serializer_inputs(Ser, field_map=_field_map(allow_null=True))
+    cre_non_null, _, _, _ = _build_serializer_inputs(Ser, field_map=field_map(allow_null=False))
+    cre_nullable, _, _, _ = _build_serializer_inputs(Ser, field_map=field_map(allow_null=True))
     assert cre_non_null.__name__ != cre_nullable.__name__
 
 
@@ -768,9 +748,9 @@ def test_description_difference_yields_distinct_descriptor_names() -> None:
     assert shape_a.descriptions != shape_b.descriptions
     assert shape_a != shape_b
     assert cre_a.__name__ != cre_b.__name__
-    assert _field_map(cre_a)["note"].description == "Help A Constraints: max_length=10."
-    assert _field_map(cre_b)["note"].description == "Help B Constraints: max_length=99."
-    assert _field_map(cre_a)["x"].description is None
+    assert field_map(cre_a)["note"].description == "Help A Constraints: max_length=10."
+    assert field_map(cre_b)["note"].description == "Help B Constraints: max_length=99."
+    assert field_map(cre_a)["x"].description is None
 
 
 def test_descriptor_name_distinguishes_relation_target_model() -> None:
@@ -917,7 +897,7 @@ def test_read_only_field_dropped_before_create_guard() -> None:
 
     # ``ro`` is dropped automatically; the guard sees only writable required fields.
     cre, _, _, _ = _build_serializer_inputs(S)  # no raise
-    assert set(_field_map(cre)) == {"name"}
+    assert set(field_map(cre)) == {"name"}
 
 
 def test_excluding_read_only_field_raises_non_writable() -> None:
@@ -945,7 +925,7 @@ def test_create_guard_waiver_does_not_raise() -> None:
         fields=("maybe",),
         guard_required=False,
     )
-    assert "required_scalar" not in _field_map(cre)
+    assert "required_scalar" not in field_map(cre)
 
 
 # ---------------------------------------------------------------------------
@@ -960,8 +940,8 @@ def test_required_non_null_field_is_required_with_no_default() -> None:
         nick = serializers.CharField()  # required=True, allow_null=False
 
     cre, _, _, _ = _build_serializer_inputs(S)
-    field = _field_map(cre)["nick"]
-    assert not _is_optional(field)  # bare T (non-null)
+    field = field_map(cre)["nick"]
+    assert not is_optional(field)  # bare T (non-null)
     # No UNSET default: GraphQL itself enforces presence + non-null for this field.
     assert field.default_value is MISSING
 
@@ -973,8 +953,8 @@ def test_field_with_default_is_optional_no_fabricated_default() -> None:
         note = serializers.CharField(required=False, default="x")
 
     cre, _, _, _ = _build_serializer_inputs(S)
-    field = _field_map(cre)["note"]
-    assert _is_optional(field)
+    field = field_map(cre)["note"]
+    assert is_optional(field)
     # The GraphQL default is UNSET (omittable), NOT the DRF ``"x"`` default.
     assert field.default_value is UNSET
 
@@ -1253,7 +1233,7 @@ def test_column_bound_key_relation_builds_on_update_and_is_refused_on_create(
 
     partial_cls, _shape = build_serializer_input_class(serializer_class, operation_kind=PARTIAL)
 
-    assert set(_field_map(partial_cls)) == {"address_2"}
+    assert set(field_map(partial_cls)) == {"address_2"}
     with pytest.raises(ConfigurationError, match=re.escape(message)):
         build_serializer_input_class(serializer_class, operation_kind=CREATE)
 
@@ -1291,7 +1271,7 @@ def test_relation_over_a_scalar_key_builds_on_update_and_is_refused_on_create(
 
     partial_cls, _shape = build_serializer_input_class(serializer_class, operation_kind=PARTIAL)
 
-    assert set(_field_map(partial_cls)) == {"name"}
+    assert set(field_map(partial_cls)) == {"name"}
     with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
         build_serializer_input_class(serializer_class, operation_kind=CREATE)
 
@@ -1433,7 +1413,7 @@ def test_read_only_field_sharing_source_with_writable_is_accepted() -> None:
 
     # ``name_echo`` is read-only -> dropped, so no source collision.
     cre, _, _, _ = _build_serializer_inputs(MixedSer, guard_required=False)
-    assert set(_field_map(cre)) == {"name"}
+    assert set(field_map(cre)) == {"name"}
 
 
 def test_read_only_relation_bound_to_its_attname_is_accepted() -> None:
@@ -1459,7 +1439,7 @@ def test_read_only_relation_bound_to_its_attname_is_accepted() -> None:
             )
 
     cre, _, _, _ = _build_serializer_inputs(AttnameEchoSer, guard_required=False)
-    assert set(_field_map(cre)) == {"name", "category_id"}
+    assert set(field_map(cre)) == {"name", "category_id"}
 
 
 # ---------------------------------------------------------------------------
@@ -1665,12 +1645,12 @@ def test_schema_fingerprint_sensitive_to_converter_extras() -> None:
 
     class ModelFieldA(serializers.Serializer[object]):
         wrapped = serializers.ModelField(
-            model_field=_concrete_field(product_models.Item, "name"),
+            model_field=concrete_field(product_models.Item, "name"),
         )
 
     class ModelFieldB(serializers.Serializer[object]):
         wrapped = serializers.ModelField(
-            model_field=_concrete_field(product_models.Item, "is_private"),
+            model_field=concrete_field(product_models.Item, "is_private"),
         )
 
     assert serializer_schema_fingerprint(
@@ -1844,7 +1824,7 @@ def test_nested_single_field_builds_recursive_input() -> None:
         operation_kind="create",
         nested_configs={"detail": NestedSerializerConfig()},
     )
-    fields = _field_map(cls)
+    fields = field_map(cls)
     assert set(fields) == {"title", "detail"}
     detail_spec = next(s for s in shape.field_specs if s.target_name == "detail")
     assert detail_spec.kind == NESTED_SINGLE
@@ -1952,10 +1932,10 @@ def test_build_serializer_inputs_materializes_one_shot_nested_selectors(operatio
     dsf.finalize_django_types()
     input_cls = ConsumerMutation._input_class
     assert input_cls is not None
-    assert set(_field_map(input_cls)) == {"name", "detail"}
-    nested_cls = _inner_type(_field_map(input_cls)["detail"])
+    assert set(field_map(input_cls)) == {"name", "detail"}
+    nested_cls = inner_type(field_map(input_cls)["detail"])
     assert isinstance(nested_cls, type)
-    assert set(_field_map(nested_cls)) == {"code"}
+    assert set(field_map(nested_cls)) == {"code"}
 
 
 def test_nested_config_deeper_nesting_opts_in_grandchild() -> None:
@@ -2089,8 +2069,8 @@ def test_identical_nested_shape_dedupes_to_one_class() -> None:
         nested_configs={"detail": NestedSerializerConfig()},
     )
     # The nested field annotation resolves to the SAME cached nested class (the dedupe cache hit).
-    first_nested = _field_map(first)["detail"].type
-    second_nested = _field_map(second)["detail"].type
+    first_nested = field_map(first)["detail"].type
+    second_nested = field_map(second)["detail"].type
 
     def _unwrap(t: object) -> object:
         return getattr(t, "of_type", t)
@@ -2116,12 +2096,12 @@ def test_distinct_nested_shapes_yield_distinct_top_names() -> None:
         nested_configs={"detail": NestedSerializerConfig(fields=("code", "note"))},
     )
     assert shape_a.type_name != shape_b.type_name
-    first_nested = _inner_type(_field_map(first)["detail"])
-    second_nested = _inner_type(_field_map(second)["detail"])
+    first_nested = inner_type(field_map(first)["detail"])
+    second_nested = inner_type(field_map(second)["detail"])
     assert isinstance(first_nested, type)
     assert isinstance(second_nested, type)
-    assert set(_field_map(first_nested)) == {"code"}
-    assert set(_field_map(second_nested)) == {"code", "note"}
+    assert set(field_map(first_nested)) == {"code"}
+    assert set(field_map(second_nested)) == {"code", "note"}
 
 
 def test_build_serializer_inputs_threads_nested_into_both_shapes() -> None:
@@ -2136,8 +2116,8 @@ def test_build_serializer_inputs_threads_nested_into_both_shapes() -> None:
         guard_required=False,
         nested_configs={"detail": NestedSerializerConfig()},
     )
-    assert "detail" in _field_map(create_cls)
-    assert "detail" in _field_map(partial_cls)
+    assert "detail" in field_map(create_cls)
+    assert "detail" in field_map(partial_cls)
     assert (
         next(s for s in create_shape.field_specs if s.target_name == "detail").kind
         == NESTED_SINGLE
@@ -2511,10 +2491,10 @@ def test_build_serializer_inputs_preserves_optional_fields_one_shot_iterator(
     dsf.finalize_django_types()
     input_cls = ConsumerMutation._input_class
     assert input_cls is not None
-    fields = _field_map(input_cls)
-    assert _is_optional(fields["name"])
+    fields = field_map(input_cls)
+    assert is_optional(fields["name"])
     assert fields["name"].default_value is UNSET
-    assert _is_optional(fields["category_id"]) is (operation == "update")
+    assert is_optional(fields["category_id"]) is (operation == "update")
     assert fields["category_id"].default_value is (UNSET if operation == "update" else MISSING)
     if operation == "update":
         assert input_cls.__name__ == "ItemSerPartialInput"

@@ -41,7 +41,6 @@ import pytest
 import strawberry
 from django import forms
 from django.db import models
-from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.forms.converter import (
@@ -55,13 +54,13 @@ from django_strawberry_framework.forms.converter import (
     form_field_required,
     form_field_scalar,
 )
-from django_strawberry_framework.utils._narrowing import list_of
 from django_strawberry_framework.utils.inputs import (
     FILE,
     RELATION_MULTI,
     RELATION_SINGLE,
     SCALAR,
 )
+from tests._idioms import ListReadingField, MultipartTextarea
 
 
 @pytest.mark.parametrize(
@@ -247,12 +246,6 @@ class _FileWidgetField(forms.Field):
     widget = forms.ClearableFileInput
 
 
-class _MultipartTextarea(forms.Textarea):
-    """A text widget that asks for a multipart form yet reads ``data``, as every ``Textarea``."""
-
-    needs_multipart_form = True
-
-
 _MODEL_CHOICE: forms.ModelChoiceField[models.Model] = forms.ModelChoiceField(queryset=None)
 _MODEL_MULTIPLE_CHOICE: forms.ModelMultipleChoiceField[models.Model] = (
     forms.ModelMultipleChoiceField(queryset=None)
@@ -276,7 +269,7 @@ _MODEL_MULTIPLE_CHOICE: forms.ModelMultipleChoiceField[models.Model] = (
         pytest.param(forms.CharField(widget=forms.FileInput), FILE, id="char-file-widget"),
         pytest.param(forms.FileField(widget=forms.TextInput), FILE, id="file-text-widget"),
         pytest.param(
-            forms.CharField(widget=_MultipartTextarea),
+            forms.CharField(widget=MultipartTextarea),
             SCALAR,
             id="multipart-textarea",
         ),
@@ -443,14 +436,6 @@ def test_form_field_reads_list(field: forms.Field, *, reads_list: bool) -> None:
     assert form_field_reads_list(field) is reads_list
 
 
-class _ListReadingField(forms.Field):
-    """A consumer field no registered scalar class covers, reading a list."""
-
-    @override
-    def to_python(self, value: object) -> object:
-        return list_of(value)
-
-
 @pytest.mark.parametrize(
     ("field", "reads_one_value"),
     [
@@ -463,7 +448,7 @@ class _ListReadingField(forms.Field):
         pytest.param(forms.MultipleChoiceField(), False, id="multiple-choice"),
         pytest.param(forms.JSONField(), False, id="json"),
         pytest.param(forms.Field(), False, id="bare-field"),
-        pytest.param(_ListReadingField(), False, id="custom-field"),
+        pytest.param(ListReadingField(), False, id="custom-field"),
     ],
 )
 def test_form_field_reads_one_value(field: forms.Field, *, reads_one_value: bool) -> None:

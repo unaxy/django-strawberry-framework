@@ -704,10 +704,7 @@ def _plan_against_target(
     finalize_django_types()
     assert registry.get(target_model) is RelationTargetType
     assert issubclass(RelationTargetType, relay.Node) is relay_node
-    try:
-        return _relation_plan_shape(plan_optimizations(selections, parent_model))
-    finally:
-        registry.clear()
+    return _relation_plan_shape(plan_optimizations(selections, parent_model))
 
 
 @pytest.mark.parametrize(

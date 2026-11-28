@@ -124,7 +124,7 @@ from django_strawberry_framework.utils.inputs import (
     RELATION_SINGLE,
     SCALAR,
 )
-from tests._idioms import module_binding
+from tests._idioms import concrete_field, is_optional, module_binding
 from tests._relation_fixtures import RpCompositeParent, RpGenericTag
 from tests.optimizer import _link_models
 
@@ -134,8 +134,6 @@ if TYPE_CHECKING:
     from django.db.models.expressions import Combinable
     from strawberry.schema.config import StrawberryConfig
     from strawberry.types.base import WithStrawberryObjectDefinition
-
-    from django_strawberry_framework.utils.typing import ConcreteField
 
     # The field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
@@ -172,13 +170,6 @@ def _build_input(
     return build_mutation_input(model, shape, overrides=overrides)
 
 
-def _concrete_field(model: type[models.Model], name: str) -> ConcreteField:
-    """Read ``model``'s concrete column ``name`` (``get_field`` also returns reverse relations)."""
-    field = model._meta.get_field(name)
-    assert isinstance(field, models.Field)
-    return field
-
-
 _app_label_counter = itertools.count(1)
 
 
@@ -199,11 +190,6 @@ def _default_of(field: dataclasses.Field[object]) -> object:
     directly inherits the unsolved type parameter; read as a ``Field[object]`` it is a value.
     """
     return field.default
-
-
-def _is_optional(field: StrawberryField) -> bool:
-    """Return whether a Strawberry field's annotation is ``T | None``."""
-    return isinstance(field.type, StrawberryOptional)
 
 
 def _inner_type(field: StrawberryField) -> StrawberryType | type:
@@ -546,18 +532,18 @@ def test_create_input_required_and_optional_shapes() -> None:
     cls = _build_input(product_models.Item, operation_kind=CREATE)
     fields = _field_map(cls)
 
-    assert not _is_optional(fields["name"])
+    assert not is_optional(fields["name"])
     assert _inner_type(fields["name"]) is str
 
-    assert not _is_optional(fields["category_id"])
+    assert not is_optional(fields["category_id"])
     assert fields["category_id"].graphql_name is None
     assert NameConverter().from_field(fields["category_id"]) == "categoryId"
 
-    assert _is_optional(fields["description"])
+    assert is_optional(fields["description"])
     assert _inner_type(fields["description"]) is str
     assert _default_of(fields["description"]) is UNSET
 
-    assert _is_optional(fields["is_private"])
+    assert is_optional(fields["is_private"])
     assert _inner_type(fields["is_private"]) is bool
     assert _default_of(fields["is_private"]) is UNSET
     assert NameConverter().from_field(fields["is_private"]) == "isPrivate"
@@ -587,7 +573,7 @@ def test_partial_input_all_fields_optional_and_unset(name: str) -> None:
     """ItemPartialInput: every field optional + UNSET-defaulted, incl. name / categoryId."""
     cls = _build_input(product_models.Item, operation_kind=PARTIAL)
     fields = _field_map(cls)
-    assert _is_optional(fields[name]), name
+    assert is_optional(fields[name]), name
     assert _default_of(fields[name]) is UNSET, name
 
 
@@ -700,14 +686,14 @@ def test_annotate_queryset_relation_packages_id_type_and_related_model() -> None
 def test_model_column_input_annotation_maps_file_and_scalar_columns() -> None:
     """A non-relation column types as ``Upload`` when it is a file, else ``convert_scalar``."""
     python_attr, annotation = model_column_input_annotation(
-        _concrete_field(MediaSpecimen, "attachment"),
+        concrete_field(MediaSpecimen, "attachment"),
         "MediaSpecimenInput",
         primary_of=lambda _model: None,
     )
     assert python_attr == "attachment"
     assert annotation is Upload
 
-    label_field = _concrete_field(MediaSpecimen, "label")
+    label_field = concrete_field(MediaSpecimen, "label")
     python_attr, annotation = model_column_input_annotation(
         label_field,
         "MediaSpecimenInput",
@@ -824,7 +810,7 @@ def test_model_column_write_annotation_maps_file_and_scalar() -> None:
         )
         is Upload
     )
-    label_field = _concrete_field(MediaSpecimen, "label")
+    label_field = concrete_field(MediaSpecimen, "label")
     assert model_column_write_annotation(
         label_field,
         "MediaSpecimenInput",

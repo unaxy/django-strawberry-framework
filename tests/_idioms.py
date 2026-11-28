@@ -164,11 +164,14 @@ from typing import (
 import django
 import pytest
 import strawberry
+from apps.library.models import Genre
 from apps.products import models as product_models
-from django.db.models import Model, QuerySet
+from django import forms
+from django.db.models import Field, Model, QuerySet
 from django.test.testcases import SimpleTestCase
 from rest_framework import serializers
 from strawberry import relay
+from strawberry.types.base import StrawberryOptional, get_object_definition
 from typing_extensions import override
 
 from django_strawberry_framework import DjangoModelPermission, DjangoType
@@ -176,6 +179,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils._narrowing import (
     instance_state,
     is_awaitable,
+    list_of,
     pk_of,
     read_attr,
 )
@@ -191,6 +195,7 @@ if TYPE_CHECKING:
     from typing_extensions import TypeIs
 
     from django_strawberry_framework.rest_framework.serializer_converter import DRFField
+    from django_strawberry_framework.utils.typing import ConcreteField
 
 FETCH_MODES: "dict[str, FetchMode]" = {}
 with suppress(ImportError):
@@ -833,3 +838,50 @@ def declare_products_primaries() -> tuple[type[DjangoType], type[DjangoType]]:
             primary = True
 
     return CategoryT, ItemT
+
+
+def make_relay_target() -> tuple[type[Genre], type[DjangoType]]:
+    """Register a Relay-Node ``DjangoType`` over ``library.Genre`` and return both."""
+
+    class GenreNode(DjangoType, relay.Node):
+        class Meta:
+            model = Genre
+            fields = ("id", "name")
+
+    return Genre, GenreNode
+
+
+def concrete_field(model: type[Model], name: str) -> "ConcreteField":
+    """Read ``model``'s concrete column ``name`` (``get_field`` also returns reverse relations)."""
+    field = model._meta.get_field(name)
+    assert isinstance(field, Field)
+    return field
+
+
+def field_map(input_cls: type) -> "dict[str, StrawberryField]":
+    """Return ``python_name -> StrawberryField`` for a built input class."""
+    return {f.python_name: f for f in get_object_definition(input_cls, strict=True).fields}
+
+
+def is_optional(field: "StrawberryField") -> bool:
+    """Return whether a Strawberry field's annotation is ``T | None``."""
+    return isinstance(field.type, StrawberryOptional)
+
+
+def inner_type(field: "StrawberryField") -> object:
+    """Return the inner type of a ``StrawberryOptional`` field, else the type itself."""
+    return field.type.of_type if isinstance(field.type, StrawberryOptional) else field.type
+
+
+class MultipartTextarea(forms.Textarea):
+    """A text widget that asks for a multipart form yet reads ``data``, as every ``Textarea``."""
+
+    needs_multipart_form = True
+
+
+class ListReadingField(forms.Field):
+    """A consumer field no registered scalar class covers, reading a list."""
+
+    @override
+    def to_python(self, value: object) -> object:
+        return list_of(value)
