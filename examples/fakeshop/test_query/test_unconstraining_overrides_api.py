@@ -28,7 +28,7 @@ from django.db.models import FilteredRelation, Model, Q, QuerySet, Window
 from django.db.models.functions import RowNumber
 from django.http import HttpRequest
 from django.test.utils import CaptureQueriesContext
-from django_filters import CharFilter, Filter, ModelChoiceFilter
+from django_filters import CharFilter, Filter, ModelChoiceFilter, ModelMultipleChoiceFilter
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -860,3 +860,107 @@ def test_a_public_alias_over_a_composite_relation_keeps_native_membership(
     assert names == ["reference-label"]
     assert len(queries) == 1
     assert 'INNER JOIN "library_shelf"' in queries[0]["sql"]
+
+
+class _PresentRelatedRows(ModelMultipleChoiceFilter):
+    """An empty consumer key means rows with a related target, read through its view."""
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        if not value:
+            return qs.filter(**{f"{self.field_name}__isnull": False})
+        return super().filter(qs, value)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["native", "select-related", "ordering"])
+@pytest.mark.parametrize("path", ["forward", "reverse", "through"])
+@pytest.mark.parametrize("direct", [False, True], ids=["apply-sync", "form"])
+def test_walked_key_views_retain_the_targets_ordinary_compiler_joins(
+    mode: str,
+    path: str,
+    *,
+    direct: bool,
+) -> None:
+    """Positive native rows keep the target INNER join within each ON membership subquery."""
+    for name in ("alpha", "beta"):
+        branch = models.Branch.objects.create(name=name)
+        shelf = models.Shelf.objects.create(branch=branch, code=name, topic=name)
+        book = models.Book.objects.create(shelf=shelf, title=name)
+        models.ShelfLabel.objects.create(branch=branch, shelf_code=name, text=name)
+        genre = models.Genre.objects.create(name=name)
+        book.genres.add(genre)
+        shelf.alt_branches.add(branch)
+    model, label, relation, target, joined = (
+        (
+            models.Book,
+            "title",
+            "shelf__alt_branches",
+            models.Shelf,
+            "branch",
+        )
+        if path == "forward"
+        else (
+            models.Branch,
+            "name",
+            "shelf_labels",
+            models.ShelfLabel,
+            "shelf",
+        )
+        if path == "reverse"
+        else (
+            models.Genre,
+            "name",
+            "books",
+            models.Book,
+            "shelf",
+        )
+    )
+
+    def scope(rows: QuerySet[Model]) -> QuerySet[Model]:
+        if mode == "native":
+            return rows
+        return (
+            rows.order_by(f"{joined}__{'name' if joined == 'branch' else 'topic'}")
+            if mode == "ordering"
+            else rows.select_related(joined)
+        )
+
+    _node(target, scope)
+    choices = models.Branch if path == "forward" else target
+    filters = type(
+        "PresentRelatedSet",
+        (FilterSet,),
+        {
+            "probe": _PresentRelatedRows(
+                field_name=relation,
+                queryset=choices._default_manager.all(),
+            ),
+            "Meta": type("Meta", (), {"model": model, "fields": []}),
+        },
+    )
+    shape = _Shape(
+        model,
+        label,
+        relation,
+        target,
+        relation,
+        target,
+        scope,
+        ["alpha", "beta"],
+        "alpha",
+    )
+    schema = _schema(filters, shape, direct=direct)
+    with CaptureQueriesContext(connection) as queries:
+        names = _names(schema, shape, {"probe": []})
+    assert names == ["alpha", "beta"]
+    assert len(queries) == 1
+    sql = queries[0]["sql"]
+    joined_table = "library_branch" if path == "forward" else "library_shelf"
+    if mode != "native":
+        assert f'INNER JOIN "{joined_table}"' in sql, sql
+    assert " IN (SELECT " in sql, sql
+    if mode == "select-related":
+        assert "EXISTS(" in sql.upper(), sql
+    if mode == "native":
+        assert "EXISTS(" not in sql.upper(), sql

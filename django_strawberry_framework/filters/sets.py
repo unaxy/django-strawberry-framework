@@ -2172,8 +2172,20 @@ def _visible_join_condition(
     targets = lookup_target_fields(Query(model), segment)
     if len(targets) == 1:
         column = require_instance(read_attr(targets[0], "attname"), str)
-        return Q(**{f"{relation_name}{LOOKUP_SEP}in": Subquery(rows.values(column))})
-    return Q(**{f"{relation_name}{LOOKUP_SEP}pk{LOOKUP_SEP}in": Subquery(rows.values("pk"))})
+    else:
+        column = "pk"
+        segment = f"{segment}{LOOKUP_SEP}pk"
+        relation_name = f"{relation_name}{LOOKUP_SEP}pk"
+    return Q(
+        **{
+            f"{relation_name}{LOOKUP_SEP}in": _visible_membership_rows(
+                model,
+                segment,
+                rows,
+                column,
+            ),
+        },
+    )
 
 
 def _names_every_through(model: type[models.Model], hops: tuple[RelationHop, ...]) -> bool:
@@ -2220,14 +2232,38 @@ def _inner_joins(
 
 
 def _native_membership_query(
-    outer: models.QuerySet[models.Model, object],
+    outer: Query,
     relation: str,
-    rows: models.QuerySet[models.Model, object],
+    rows: models.QuerySet[models.Model, object] | Subquery,
 ) -> Query:
     """Ask the actual native IN lookup how it prepares this membership's right side."""
-    condition, _ = outer.query.clone().build_filter((f"{relation}{LOOKUP_SEP}in", rows))
+    condition, _ = outer.clone().build_filter((f"{relation}{LOOKUP_SEP}in", rows))
     lookup = require_instance(condition, WhereNode).children[0]
-    return require_instance(read_attr(lookup, "rhs"), Query)
+    rhs = read_attr(lookup, "rhs")
+    return rhs.query if isinstance(rhs, Subquery) else require_instance(rhs, Query)
+
+
+def _visible_membership_rows(
+    model: type[models.Model],
+    relation: str,
+    rows: models.QuerySet[models.Model, object],
+    column: str,
+) -> Subquery:
+    """Project an ON condition's native column without dropping target-row constraints.
+
+    Keep the native Subquery/IN path unless its actual preparation loses an INNER
+    join. Then select the same column from fresh target rows whose own pk reaches
+    the retained rowset. The correlation stays inside that projection, never in
+    the FilteredRelation alias Django is still resolving.
+    """
+    native = Subquery(rows.values(column))
+    narrowed = _native_membership_query(Query(model), relation, native)
+    if not validate_retained_rowset(rows, narrowed):
+        return native
+    retained = related_queryset(rows.model, using=rows.db).filter(
+        rowset_exists(rows.filter(pk=OuterRef("pk")), retain=True),
+    )
+    return Subquery(retained.values(column))
 
 
 def _pk_membership(
@@ -2239,7 +2275,7 @@ def _pk_membership(
     native = Q(pk__in=keys)
     if queryset_db(rows) not in (None, outer.db):
         return native
-    narrowed = _native_membership_query(outer, "pk", keys)
+    narrowed = _native_membership_query(outer.query, "pk", keys)
     if validate_retained_rowset(rows, narrowed, using=outer.db):
         return Q(rowset_exists(rows.filter(pk=OuterRef("pk")), retain=True))
     return native
@@ -2254,7 +2290,7 @@ def _relation_membership(
     native = Q(**{f"{relation}{LOOKUP_SEP}in": rows})
     if queryset_db(rows) not in (None, outer.db):
         return native
-    narrowed = _native_membership_query(outer, relation, rows)
+    narrowed = _native_membership_query(outer.query, relation, rows)
     if not validate_retained_rowset(rows, narrowed, using=outer.db):
         return native
     columns = [
@@ -8235,7 +8271,9 @@ class FilterSet(
                         target = require(read_attr(field, "target_field"), is_concrete_field)
                         source = require_instance(read_attr(field, "attname"), str)
                         identity &= Q(
-                            Exists(condition_rows.filter(**{target.attname: OuterRef(source)})),
+                            rowset_exists(
+                                condition_rows.filter(**{target.attname: OuterRef(source)}),
+                            ),
                         )
                     names_back = alias(
                         f"{segment}_round",
@@ -8272,8 +8310,11 @@ class FilterSet(
                         if condition_rows is None
                         else Q(
                             **{
-                                f"{link_name}{LOOKUP_SEP}{onto}{LOOKUP_SEP}in": Subquery(
-                                    condition_rows.values(column),
+                                f"{link_name}{LOOKUP_SEP}{onto}{LOOKUP_SEP}in": _visible_membership_rows(
+                                    model,
+                                    segment,
+                                    condition_rows,
+                                    column,
                                 ),
                             },
                         )
