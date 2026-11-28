@@ -2317,6 +2317,142 @@ def test_rm_evidence_of_a_saved_copy_deletes_it_though_its_saves_stay(repo: Path
     assert dict(grave.pins) == {"start": note["start"], **_pins(repo)["spike-saved"]}
 
 
+def test_rm_evidence_accepts_exact_ownership_of_a_local_retained_save(repo: Path) -> None:
+    path = _new("spike-retained")
+    _ = _write(path / "new.txt", "kept in a local save\n")
+    assert work.main(["save", "spike-retained"]) == 0
+    before = _pins(repo)["spike-retained"]
+    proof = _write(_evidence(repo, "spike-retained") / "proof.txt", "proof\n")
+    assert work.main(["rm", "spike-retained"]) == 0
+    (grave,) = work.tombstones(repo)
+    assert dict(grave.dropped_pins) == {"start": before["start"]}
+    assert dict(grave.owned_pins) == {"save-1": before["save-1"]}
+    assert work.Tombstone.parse(grave.as_json()) == grave
+    assert work.pins_published_here(repo, "spike-retained")
+    assert proof.is_file()
+    assert work.main(["rm", "spike-retained", "--evidence"]) == 0
+    assert not proof.exists()
+    assert _pins(repo)["spike-retained"] == {"save-1": before["save-1"]}
+
+
+@pytest.mark.parametrize("attribution", [{}, {"save-1": 7}, None])
+def test_optional_pin_attribution_preserves_legacy_tombstone_removal(
+    attribution: object,
+) -> None:
+    grave = work.Tombstone(
+        "spike-record",
+        "here",
+        "copy-incarnation",
+        1.0,
+        "here",
+        dropped_pins=(("start", "a" * 40),),
+    )
+    document = grave.as_json()
+    _ = document.pop("ownedpins")
+    assert work.Tombstone.parse(document) == grave
+    assert work.Tombstone.parse({**document, "ownedpins": attribution}) == grave
+    assert grave.buries(
+        "spike-record",
+        {"home": "here", "incarnation": "copy-incarnation"},
+    )
+
+
+@pytest.mark.parametrize("held", [{}, {"save-1": "a" * 40, "save-2": "b" * 40}])
+def test_pin_attribution_requires_nonempty_fully_covered_current_pins(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[str, str],
+) -> None:
+    here = work.machine_id()
+    grave = work.Tombstone(
+        "spike-record",
+        here,
+        "copy-incarnation",
+        1.0,
+        here,
+        owned_pins=(("save-1", "a" * 40),),
+    )
+
+    def pinned(_repo: Path) -> dict[str, dict[str, str]]:
+        return {"spike-record": held}
+
+    def graves(_repo: Path) -> list[work.Tombstone]:
+        return [grave]
+
+    monkeypatch.setattr(work, "pins", pinned)
+    monkeypatch.setattr(work, "tombstones", graves)
+    assert not work.pins_published_here(tmp_path, "spike-record")
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {},
+        {"ownedpins": {"save-2": "a" * 40}},
+        {"ownedpins": {"save-1": "b" * 40}},
+        {"ownedpins": {"save-1": "a" * 40}, "home": "other-machine"},
+        {"ownedpins": {"save-1": "a" * 40}, "removedby": "other-machine"},
+        {"ownedpins": {"save-1": "a" * 40}, "identity": "pins@other"},
+    ],
+    ids=[
+        "legacy-unknown",
+        "other-leaf",
+        "other-commit",
+        "foreign-home",
+        "foreign-remover",
+        "pins-only",
+    ],
+)
+def test_pins_only_evidence_refuses_unproven_metadata_under_the_evidence_locks(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    metadata: dict[str, object],
+) -> None:
+    name = "spike-metadata"
+    here = work.machine_id()
+    grave = work.Tombstone.parse(
+        {**work.Tombstone(name, here, "copy-incarnation", 1.0, here).as_json(), **metadata},
+    )
+    assert grave is not None
+    locked = False
+    looked_up: list[bool] = []
+
+    @contextlib.contextmanager
+    def locks(_repo: Path, stem: str) -> Generator[None]:
+        nonlocal locked
+        assert (_repo, stem) == (repo, name)
+        locked = True
+        try:
+            yield
+        finally:
+            locked = False
+
+    def locate(_repo: Path, requested: str) -> work.Copy:
+        assert (_repo, requested) == (repo, name)
+        looked_up.append(locked)
+        return work.Copy(name, "pins", None, {})
+
+    def held(_repo: Path) -> dict[str, dict[str, str]]:
+        assert _repo == repo
+        assert locked
+        return {name: {"save-1": "a" * 40}}
+
+    def graves(_repo: Path) -> list[work.Tombstone]:
+        assert _repo == repo
+        assert locked
+        return [grave]
+
+    monkeypatch.setattr(work, "evidence_locks", locks)
+    monkeypatch.setattr(work, "locate", locate)
+    monkeypatch.setattr(work, "pins", held)
+    monkeypatch.setattr(work, "tombstones", graves)
+    assert work.main(["rm", name, "--evidence"]) == 1
+    assert "evidence is deleted from the copy's home" in capsys.readouterr().err
+    assert looked_up == [False, True]
+    assert not locked
+
+
 def test_rm_evidence_writes_a_tombstone_of_exactly_the_deleted_files_before_trashing(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,

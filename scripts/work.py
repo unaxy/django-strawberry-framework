@@ -410,9 +410,9 @@ Commands
         the folder to ``.work/trash/evidence-<stem>-<seconds>-kept``, in that
         order, as ``evidence-rm`` does. ``--evidence`` on a replica is refused with
         nothing removed: evidence is deleted from the copy's home. So is a name
-        holding pins alone whose pins this machine cannot vouch it published (no
-        tombstone of its own removal of that copy, made after every pin under the
-        name: a replica's ``rm --discard`` leaves the home's pins and no tombstone).
+        holding pins alone unless a local copy's removal tombstone explicitly
+        attributes every currently held pin's leaf and commit to that copy; legacy
+        tombstones without attribution leave provenance unknown.
         On the copy's home (``--discard`` included) it leaves a tombstone; on a
         replica (``--discard``) it removes this machine's replica alone and keeps
         it in ``.work/trash/<name>-<seconds>-kept`` for 7 days (a replica may be
@@ -963,6 +963,8 @@ class Tombstone:
     missed; ``saves_dropped`` says ``rm --drop-saves`` dropped its saves, and
     ``dropped_pins`` (``(leaf, commit)`` pairs) are the pins the removal dropped, which no
     sync carries back and which a machine holding no copy under the name drops too.
+    ``owned_pins`` optionally records retained pins the live note explicitly attributed to
+    this copy, so its home can authorize evidence cleanup after the note is gone.
     ``home`` and ``removed_by`` are the names the file stores (its digest covers ``home``):
     compare them through :func:`canonical`, never as stored.
     """
@@ -976,6 +978,7 @@ class Tombstone:
     former_homes: tuple[str, ...] = ()
     saves_dropped: bool = False
     dropped_pins: tuple[tuple[str, str], ...] = ()
+    owned_pins: tuple[tuple[str, str], ...] = ()
 
     @property
     def file_name(self) -> str:
@@ -1024,6 +1027,7 @@ class Tombstone:
             "formerhomes": list(self.former_homes),
             "savesdropped": self.saves_dropped,
             "droppedpins": dict(self.dropped_pins),
+            "ownedpins": dict(self.owned_pins),
         }
 
     @classmethod
@@ -1062,6 +1066,15 @@ class Tombstone:
         pairs = [(leaf, sha) for leaf, sha in pinned.items() if isinstance(sha, str)]
         if len(homes) != len(formers) or len(pairs) != len(pinned):
             return None
+        # Optional attribution cannot change an older tombstone's removal applicability.
+        owned = raw.get("ownedpins", {})
+        ownership = (
+            [(leaf, sha) for leaf, sha in owned.items() if isinstance(sha, str)]
+            if fleet.is_json_object(owned)
+            else []
+        )
+        if not fleet.is_json_object(owned) or len(ownership) != len(owned):
+            ownership = []
         return cls(
             name,
             home,
@@ -1072,6 +1085,7 @@ class Tombstone:
             tuple(homes),
             dropped,
             tuple(sorted(pairs)),
+            tuple(sorted(ownership)),
         )
 
 
@@ -1166,15 +1180,16 @@ def _publish_once(folder: Path, file_name: str, document: Mapping[str, object]) 
 def _bury(
     repo: Path,
     copy: Copy,
+    held: Mapping[str, str],
     dropped: Mapping[str, str],
     *,
     saves_dropped: bool,
 ) -> None:
     """Leave a tombstone for a copy its home removes; a replica or another's copy gets none.
 
-    ``dropped`` are the pins the removal drops (leaf to commit). A name holding pins alone
-    has no home: when its ``rm`` drops pins, a tombstone of identity ``pins@<digest of
-    them>`` (no copy's) records them, so no sync brings them back.
+    ``held`` are the current pins (leaf to commit), ``dropped`` those the removal drops.
+    A name holding pins alone has no home: when its ``rm`` drops pins, a tombstone of
+    identity ``pins@<digest of them>`` (no copy's) records them, so no sync brings them back.
     """
     here = machine_id()
     pinned = tuple(sorted(dropped.items()))
@@ -1194,6 +1209,13 @@ def _bury(
         former_homes(copy.note),
         saves_dropped,
         pinned,
+        tuple(
+            sorted(
+                (leaf, sha)
+                for leaf, sha in held.items()
+                if leaf not in dropped and pin_belongs(copy.note, leaf, sha)
+            ),
+        ),
     )
     _ = write_tombstone(repo, tombstone)
 
@@ -6516,14 +6538,11 @@ def remove(
             undeleted = (
                 f"cannot delete {trash}: {error.strerror or error}; it stays in .work/trash"
             )
-    wanted = {
-        leaf: sha
-        for leaf, sha in pins(repo).get(copy.name, {}).items()
-        if leaf == START_PIN or drop_saves
-    }
+    held = pins(repo).get(copy.name, {})
+    wanted = {leaf: sha for leaf, sha in held.items() if leaf == START_PIN or drop_saves}
     kept = {} if copy.form == "pins" else foreign_pins(attributed_note(repo, copy.note), wanted)
     dropped = {leaf: sha for leaf, sha in wanted.items() if leaf not in kept}
-    _bury(repo, copy, dropped, saves_dropped=drop_saves)
+    _bury(repo, copy, held, dropped, saves_dropped=drop_saves)
     if copy.admin is not None and _is_kind(copy.admin.parent, copy.admin, stat.S_ISDIR):
         delete_tree(copy.admin)
     for leaf, sha in dropped.items():
@@ -6553,19 +6572,22 @@ def cmd_rm(args: _Args) -> int:
     repo = REPO_ROOT
     _ = ensure_sentinel(repo)
     copy = locate(repo, args.name)
-    if (
-        copy.adopted
-        and copy.path is not None
-        and not _is_within(copy.path.resolve(), work_dir(repo).resolve())
-    ):
-        msg = f"{copy.name} is a harness copy at {copy.path}; its harness removes it, not this script"
-        raise WorkError(msg)
     stem = stem_of(copy.name)
-    if args.evidence:
-        refuse_replica_evidence(repo, stem, [copy])
-    if not args.discard:
-        refuse_replica(copy, "remove (or `rm --discard`, which drops the replica alone)")
     with evidence_locks(repo, stem) if args.evidence else contextlib.nullcontext():
+        if args.evidence:
+            # A fleet handoff may have changed the note or pins while waiting for the locks.
+            copy = locate(repo, args.name)
+        if (
+            copy.adopted
+            and copy.path is not None
+            and not _is_within(copy.path.resolve(), work_dir(repo).resolve())
+        ):
+            msg = f"{copy.name} is a harness copy at {copy.path}; its harness removes it, not this script"
+            raise WorkError(msg)
+        if args.evidence:
+            refuse_replica_evidence(repo, stem, [copy])
+        if not args.discard:
+            refuse_replica(copy, "remove (or `rm --discard`, which drops the replica alone)")
         removed = removed_copy(repo, copy) if args.evidence else None
         kept = remove(repo, copy, discard=args.discard, drop_saves=args.drop_saves)
         days = TRASH_RETENTION_SECONDS // 86400
@@ -6628,32 +6650,27 @@ def refuse_replica_evidence(repo: Path, stem: str, copies: Iterable[Copy]) -> No
 
 
 def pins_published_here(repo: Path, name: str) -> bool:
-    """Return whether this machine published the pins the name holding them alone keeps.
+    """Return whether every currently held pin has exact local publication attribution.
 
-    The copy's note, which recorded them, went with the copy; what remains is the tombstone
-    its home's ``rm`` or ``gc`` left (a replica's removal leaves none). One whose home and
-    remover are this machine, of a copy (not ``pins@``) and made no earlier than every pin
-    under the name, vouches for them: a later copy reusing the name pins only after it.
+    A local copy's removal preserves its note's explicit ownership of retained pins in
+    its tombstone. Legacy tombstones without that proof leave provenance unknown; commit
+    timestamps cannot tell which machine published a pin. Callers authorizing a deletion
+    hold the fleet and evidence-stem locks while reading the current pins and records.
     """
     here = machine_id()
-    store = pin_store(repo)
-    if store is None:
+    held = pins(repo).get(name, {})
+    if not held:
         return False
-    listing = _git(
-        store,
-        "for-each-ref",
-        "--format=%(committerdate:unix)",
-        f"{PIN_PREFIX}{name}/",
-    )
-    stamps = [int(stamp) for stamp in listing.split() if stamp.isdigit()]
-    return any(
-        grave.name == name
+    owned = {
+        pair
+        for grave in tombstones(repo)
+        if grave.name == name
         and not grave.identity.startswith("pins@")
         and canonical(grave.home) == here
         and canonical(grave.removed_by) == here
-        and all(stamp <= grave.removed_at for stamp in stamps)
-        for grave in tombstones(repo)
-    )
+        for pair in grave.owned_pins
+    }
+    return all((leaf, sha) in owned for leaf, sha in held.items())
 
 
 def _discarded(grave: EvidenceTombstone, entry: Path | None) -> str:
