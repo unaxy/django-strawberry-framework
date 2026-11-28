@@ -109,8 +109,8 @@ from django.urls import include, path
 from graphql import GraphQLScalarType, get_named_type
 from graphql_client import (
     JSONObject,
+    error_extension,
     graphql_payload,
-    is_json_object,
     json_at,
     json_int,
     json_list,
@@ -1239,13 +1239,6 @@ def _rejection(payload: JSONObject) -> JSONObject:
     return extensions
 
 
-def _error_extension(error: object, key: str) -> object:
-    """One wire error's ``extensions[key]``, ``None`` when either level is absent."""
-    assert is_json_object(error), error
-    extensions = error.get("extensions")
-    return extensions.get(key) if is_json_object(extensions) else None
-
-
 def _no_rejection(payload: JSONObject) -> None:
     """Assert ``payload`` carries no resource rejection (it may carry other errors).
 
@@ -1255,7 +1248,7 @@ def _no_rejection(payload: JSONObject) -> None:
     bound must not silently start asserting the auth contract instead.
     """
     for error in json_list(payload.get("errors") or []):
-        assert _error_extension(error, "code") != RESOURCE_LIMIT_ERROR_CODE, payload
+        assert error_extension(error, "code") != RESOURCE_LIMIT_ERROR_CODE, payload
 
 
 # ---------------------------------------------------------------------------

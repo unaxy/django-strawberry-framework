@@ -532,11 +532,8 @@ assert _TENANT_TOKEN == _EQUAL_DISTINCT_TOKEN
 assert _TENANT_TOKEN is not _EQUAL_DISTINCT_TOKEN
 
 
-class _IdentitySensitiveRouter:
-    """Routes reads carrying THE tenant token object to ``shard_b``; equal copies stay on default."""
-
-    def db_for_read(self, _model: type[Model], **hints: object) -> str | None:
-        return "shard_b" if hints.get("tenant") is _TENANT_TOKEN else None
+class _ReadOnlyRouter:
+    """Base of the read routers here: no opinion on writes, relations or migrations."""
 
     def db_for_write(self, _model: type[Model], **_hints: object) -> str | None:
         return None
@@ -551,6 +548,13 @@ class _IdentitySensitiveRouter:
         **_hints: object,
     ) -> bool | None:
         return None
+
+
+class _IdentitySensitiveRouter(_ReadOnlyRouter):
+    """Routes reads carrying THE tenant token object to ``shard_b``; equal copies stay on default."""
+
+    def db_for_read(self, _model: type[Model], **hints: object) -> str | None:
+        return "shard_b" if hints.get("tenant") is _TENANT_TOKEN else None
 
 
 @pytest.fixture
@@ -657,7 +661,7 @@ def _is_exact_dict(value: object) -> TypeGuard[dict[object, object]]:
     return type(value) is dict
 
 
-class _NestedTenantRouter:
+class _NestedTenantRouter(_ReadOnlyRouter):
     """Routes by state INSIDE the tenant hint object, which is ordinary router code.
 
     ``ConnectionRouter`` hands hint values to a router untouched, and a standard
@@ -672,20 +676,6 @@ class _NestedTenantRouter:
         alias = token["alias"]
         assert type(alias) is str, token
         return alias
-
-    def db_for_write(self, _model: type[Model], **_hints: object) -> str | None:
-        return None
-
-    def allow_relation(self, _obj1: Model, _obj2: Model, **_hints: object) -> bool | None:
-        return None
-
-    def allow_migrate(
-        self,
-        _db: str,
-        _app_label: str,
-        **_hints: object,
-    ) -> bool | None:
-        return None
 
 
 @pytest.fixture
@@ -1351,25 +1341,11 @@ def _pinned_refusal(owner: str, pinned: str, read: str) -> str:
     )
 
 
-class _LibraryReadsToShardBRouter:
+class _LibraryReadsToShardBRouter(_ReadOnlyRouter):
     """Route every library read no ``.using()`` pins to ``shard_b``."""
 
     def db_for_read(self, model: type[Model], **_hints: object) -> str | None:
         return "shard_b" if model._meta.app_label == "library" else None
-
-    def db_for_write(self, _model: type[Model], **_hints: object) -> str | None:
-        return None
-
-    def allow_relation(self, _obj1: Model, _obj2: Model, **_hints: object) -> bool | None:
-        return None
-
-    def allow_migrate(
-        self,
-        _db: str,
-        _app_label: str,
-        **_hints: object,
-    ) -> bool | None:
-        return None
 
 
 @pytest.fixture

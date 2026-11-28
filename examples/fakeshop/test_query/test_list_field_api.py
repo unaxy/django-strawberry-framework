@@ -61,8 +61,8 @@ from django.urls import clear_url_caches, path
 from graphql_client import (
     JSONObject,
     assert_graphql_success,
+    error_extension,
     graphql_payload,
-    is_json_object,
     json_at,
     json_list,
     json_object,
@@ -108,13 +108,6 @@ if TYPE_CHECKING:
 # The surface-specific SyncMisuseError recourse the visibility helpers require; these
 # tests never assert on its wording.
 _TEST_ASYNC_RECOURSE = "Test recourse: redefine get_queryset as a sync method."
-
-
-def _error_extension(error: object, key: str) -> object:
-    """One wire error's ``extensions[key]``, ``None`` when either level is absent."""
-    assert is_json_object(error), error
-    extensions = error.get("extensions")
-    return extensions.get(key) if is_json_object(extensions) else None
 
 
 _ShelfCarry: TypeAlias = Callable[
@@ -4307,7 +4300,7 @@ def test_holder_nullability_propagation_over_none_source(
     payload = _post_sync(schema, query)
     assert payload["data"] == data, payload
     assert [
-        (json_at(error, "message"), _error_extension(error, "reason"))
+        (json_at(error, "message"), error_extension(error, "reason"))
         for error in json_list(payload.get("errors", []))
     ] == errors, payload
 

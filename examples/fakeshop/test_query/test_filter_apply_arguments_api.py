@@ -2175,13 +2175,7 @@ def test_reading_a_projected_field_reuses_the_active_siblings_awaited_annotation
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     calls: list[str] = []
 
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_async = _async_annotating_hook(calls)
 
     target = make_django_type(
         "ReadThenAnnotatedTarget",
@@ -2212,6 +2206,32 @@ def _annotating_target(cls: type[object], rows: QuerySet[Model], info: object) -
     """A target type's ``get_queryset`` adding the annotations its branch's filters name."""
     del cls, info
     return _with_annotations(rows)
+
+
+def _annotating_hook(
+    log: list[str],
+    entry: str | None = None,
+) -> Callable[[type[object], QuerySet[Model], object], QuerySet[Model]]:
+    """``_annotating_target`` logging ``entry`` to ``log`` first, the rows' alias when ``None``."""
+
+    def hook(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
+        log.append(rows.db if entry is None else entry)
+        return _annotating_target(cls, rows, info)
+
+    return hook
+
+
+def _async_annotating_hook(
+    log: list[str],
+    entry: str | None = None,
+) -> Callable[[type[object], QuerySet[Model], object], Awaitable[QuerySet[Model]]]:
+    """The ``async def`` form of ``_annotating_hook``."""
+
+    async def hook(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
+        log.append(rows.db if entry is None else entry)
+        return _annotating_target(cls, rows, info)
+
+    return hook
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2621,9 +2641,7 @@ def test_undeclared_scoped_target_annotation_uses_its_visible_query_to_ask_the_b
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     calls: list[str] = []
 
-    def annotated_once(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_once = _annotating_hook(calls)
 
     target = make_django_type(
         "UndeclaredAnnotatedPartnerTarget",
@@ -2720,13 +2738,7 @@ def test_complete_undeclared_annotation_owner_runs_after_consumer_form(
             if deny:
                 raise GraphQLError("denied-undeclared-annotation")
 
-    def annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_target = _annotating_hook(events, "hook")
 
     target = make_django_type(
         "OrderedUndeclaredAnnotationTarget",
@@ -2774,13 +2786,7 @@ def test_undeclared_complete_invalid_member_wins_async_only_owner() -> None:
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     calls: list[str] = []
 
-    async def async_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    async_target = _async_annotating_hook(calls)
 
     target = make_django_type(
         "UndeclaredAsyncOnlyAnnotationTarget",
@@ -2822,13 +2828,7 @@ def test_unrelated_form_error_precedes_uncached_complete_async_owner() -> None:
     class Criteria(_UndeclaredAnnotationCriteriaSet):
         bad_number = NumberFilter(field_name="signed_big")
 
-    async def annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_target = _async_annotating_hook(calls)
 
     target = make_django_type(
         "UnrelatedErrorBeforeCompleteOwnerTarget",
@@ -2878,13 +2878,7 @@ def test_logical_native_error_precedes_complete_annotation_owner_in_both_arm_ord
     class Criteria(_UndeclaredAnnotationCriteriaSet):
         bad_number = NumberFilter(field_name="signed_big")
 
-    def annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_target = _annotating_hook(calls)
 
     target = make_django_type(
         "LogicalNativeErrorBeforeCompleteOwnerTarget",
@@ -2951,9 +2945,7 @@ def test_root_clean_created_annotation_waits_for_later_logical_native_error(
         class Meta(_UndeclaredAnnotationCriteriaSet.Meta):
             form = DefaultsForm
 
-    def annotated(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated = _annotating_hook(calls)
 
     target = make_django_type(
         "RootDefaultWaitsForLogicalNativeErrorTarget",
@@ -3006,13 +2998,7 @@ def test_valid_complete_value_reports_sync_misuse_after_actual_form_clean() -> N
         class Meta(_UndeclaredAnnotationCriteriaSet.Meta):
             form = RecordingForm
 
-    async def annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_target = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "ValidCompleteAsyncOnlyTarget",
@@ -3232,9 +3218,7 @@ def test_raw_scoped_annotation_form_asks_before_bare_qs(
             fields = []
             form = RawForm
 
-    def annotated_once(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_once = _annotating_hook(calls)
 
     target = make_django_type(
         "RawScopedAnnotationTarget",
@@ -3344,9 +3328,7 @@ def test_raw_invalid_form_skips_only_uncached_bind_source_and_keeps_partial_qs(
             model = scalar_models.NullableScalarSpecimen
             fields = []
 
-    def annotated(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated = _annotating_hook(calls)
 
     target = make_django_type(
         "RawInvalidPostcleanTarget",
@@ -3463,9 +3445,7 @@ def test_complete_disabled_initial_binds_after_form_clean() -> None:
             del request
             events.append("gate")
 
-    def annotated_once(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_once = _annotating_hook(events, "hook")
 
     target = make_django_type(
         "InitialAnnotationTarget",
@@ -3598,17 +3578,8 @@ def test_disabled_initial_uses_actual_owner_and_cleaner_on_both_colors(
             if expected == "denied":
                 raise GraphQLError("denied-initial")
 
-    def annotated_sync(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
-
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_sync = _annotating_hook(events, "hook")
+    annotated_async = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "BothColorInitialAnnotationTarget",
@@ -3759,17 +3730,8 @@ def test_cached_declared_child_enriches_own_disabled_initial_field(
             if preinspect:
                 _ = self.form
 
-    def annotated_sync(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
-
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_sync = _annotating_hook(events, "hook")
+    annotated_async = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "CachedDeclaredInitialTarget",
@@ -3982,17 +3944,8 @@ def test_unchanged_empty_permitted_initial_skips_its_annotation_owner(
             fields = []
             form = EmptyInitialForm
 
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
-
-    def annotated_sync(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_async = _async_annotating_hook(events, "hook")
+    annotated_sync = _annotating_hook(events, "hook")
 
     target = make_django_type(
         "EmptyPermittedInitialTarget",
@@ -4068,17 +4021,8 @@ def test_unchanged_form_post_super_active_value_joins_postclean_bind_phase(
         class Meta(_UndeclaredAnnotationCriteriaSet.Meta):
             form = PostSuperForm
 
-    def annotated_sync(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
-
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_sync = _annotating_hook(events, "hook")
+    annotated_async = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "UnchangedPostSuperAddedAnnotationTarget",
@@ -4144,13 +4088,7 @@ def test_async_logical_arm_awaits_its_own_disabled_initial_on_the_same_form() ->
             del request
             events.append("gate")
 
-    async def annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_target = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "LogicalInitialAnnotationTarget",
@@ -4228,13 +4166,7 @@ def test_async_nested_child_awaits_its_disabled_initial_before_clean() -> None:
             model = scalar_models.NullableScalarSpecimen
             fields = []
 
-    async def annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_target = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "NestedInitialAnnotationTarget",
@@ -4319,9 +4251,7 @@ def test_projected_child_to_undeclared_annotation_asks_final_source(
             model = scalar_models.NullableScalarSpecimen
             fields = []
 
-    def annotated_once(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_once = _annotating_hook(calls)
 
     target = make_django_type(
         "ProjectedUndeclaredAnnotationTarget",
@@ -4542,13 +4472,7 @@ def test_child_queryset_clone_keeps_its_inner_validator_and_one_installed_contex
         )
     calls: list[str] = []
 
-    async def annotated_once(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_once = _async_annotating_hook(calls)
 
     target = make_django_type(
         "ClonedAnnotatedPartnerTarget",
@@ -4760,13 +4684,7 @@ def test_sync_flat_annotation_runs_after_gate_and_before_the_actual_form_clean(
             if deny:
                 raise GraphQLError("denied-annotation-partner")
 
-    def annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_target = _annotating_hook(events, "hook")
 
     target = make_django_type(
         "OrderedAnnotationTarget",
@@ -4816,13 +4734,7 @@ def test_sync_invalid_annotation_input_reaches_async_hook_before_form_errors() -
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     calls: list[str] = []
 
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_async = _async_annotating_hook(calls)
 
     target = make_django_type(
         "InvalidSyncAnnotationTarget",
@@ -4877,13 +4789,7 @@ def test_whole_consumer_invalid_value_precedes_unresolved_annotation_owner() -> 
             model = scalar_models.NullableScalarSpecimen
             fields = []
 
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_async = _async_annotating_hook(calls)
 
     target = make_django_type(
         "WholeFieldAsyncTarget",
@@ -4985,17 +4891,8 @@ def test_clean_created_complete_annotation_binds_after_the_whole_actual_form(
             del request
             events.append("gate")
 
-    def annotated_sync(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
-
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_sync = _annotating_hook(events, "hook")
+    annotated_async = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "CleanCreatedAnnotationTarget",
@@ -5103,9 +5000,7 @@ def test_raw_clean_created_complete_annotation_uses_one_form_and_source(
             fields = []
             form = DefaultsForm
 
-    def annotated(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated = _annotating_hook(events, "hook")
 
     target = make_django_type(
         "RawCleanCreatedAnnotationTarget",
@@ -5222,9 +5117,7 @@ def test_raw_unchanged_form_post_super_value_is_bound_on_the_same_instance(
         class Meta(_UndeclaredAnnotationCriteriaSet.Meta):
             form = PostSuperForm
 
-    def annotated(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated = _annotating_hook(events, "hook")
 
     target = make_django_type(
         "RawUnchangedPostSuperAnnotationTarget",
@@ -5290,9 +5183,7 @@ def test_raw_logical_domain_error_suppresses_new_bind_owner_and_keeps_safe_sibli
         bad_number = NumberFilter(field_name="signed_big")
         label = CharFilter(field_name="label")
 
-    def annotated(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated = _annotating_hook(calls)
 
     target = make_django_type(
         "RawLogicalErrorSuppressesBindOwnerTarget",
@@ -5363,9 +5254,7 @@ def test_raw_logical_child_error_wins_complete_owner_in_both_arm_orders(
     class RawSet(_UndeclaredAnnotationCriteriaSet):
         bad_number = NumberFilter(field_name="signed_big")
 
-    def annotated(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated = _annotating_hook(calls)
 
     target = make_django_type(
         "RawLogicalChildErrorBeforeBindOwnerTarget",
@@ -5449,13 +5338,7 @@ def test_whole_consumer_field_on_resolved_flat_column_cleans_before_async_target
             model = scalar_models.NullableScalarSpecimen
             fields = []
 
-    async def target_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    target_async = _async_annotating_hook(calls)
 
     target = make_django_type(
         "WholeResolvedAsyncTarget",
@@ -5624,13 +5507,7 @@ def test_preinspected_projected_child_is_promoted_without_losing_constructor_val
             super().__init__(data, queryset, request=request, prefix=prefix)
             _ = self.filters["partner__lag_among"].field
 
-    def annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_target = _annotating_hook(calls)
 
     target = make_django_type(
         "PreinspectedAnnotationTarget",
@@ -5741,21 +5618,8 @@ def test_projected_method_values_keep_ordinary_sync_flat_hook_timing(
         events.append("hook")
         return rows
 
-    def recording_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
-
-    async def async_annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    recording_target = _annotating_hook(events, "hook")
+    async_annotated_target = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "MethodTimingTarget",
@@ -5881,17 +5745,8 @@ def test_filter_or_materialized_form_keeps_its_owned_range_bound_validator(
             bound.validators.append(_reject_one_day)
             _ = self.form
 
-    def annotated_sync(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
-
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_sync = _annotating_hook(events, "hook")
+    annotated_async = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "MaterializedRangeTarget",
@@ -5996,13 +5851,7 @@ def test_projected_child_inner_range_validator_survives_sibling_promotion(
             fields = []
             form = RecordingForm
 
-    def annotated_target(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    annotated_target = _annotating_hook(events, "hook")
 
     target = make_django_type(
         "OwnedChildPromotionTarget",
@@ -6173,9 +6022,7 @@ def test_flat_nested_and_logical_annotation_leaves_share_one_target_hook(
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     calls: list[str] = []
 
-    def annotated_once(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_once = _annotating_hook(calls)
 
     target = make_django_type(
         "OnceAnnotatedPartnerTarget",
@@ -6221,13 +6068,7 @@ def test_a_flat_annotation_field_awaits_its_async_only_target_hook() -> None:
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     calls: list[str] = []
 
-    async def annotated_async(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    annotated_async = _async_annotating_hook(calls)
 
     target = make_django_type(
         "AsyncAnnotatedPartnerTarget",
@@ -6912,17 +6753,8 @@ def test_consumer_range_parser_owns_native_validation_before_annotation_hook(
             model = scalar_models.NullableScalarSpecimen
             fields = []
 
-    async def async_owner(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
-
-    def sync_owner(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    async_owner = _async_annotating_hook(events, "hook")
+    sync_owner = _annotating_hook(events, "hook")
 
     target = make_django_type(
         "CompleteRangeParserOwner",
@@ -6993,9 +6825,7 @@ def test_inactive_missing_inner_parser_never_acquires_annotation_owner(
             fields = []
             form = EmptyForm
 
-    async def owner(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    owner = _async_annotating_hook(calls)
 
     target = make_django_type(
         "InactiveMissingParserOwner",
@@ -7050,9 +6880,7 @@ def test_invalid_root_stops_logical_construction_before_missing_parser_owner(
             super().__init__(data, queryset, request=request, prefix=prefix)
             constructed.append(self)
 
-    async def owner(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    owner = _async_annotating_hook(calls)
 
     target = make_django_type(
         "InvalidRootParserOwner",
@@ -7133,17 +6961,8 @@ def test_raw_reused_generated_form_binds_only_after_outer_full_clean(mode: str) 
         class Meta(_UndeclaredAnnotationCriteriaSet.Meta):
             form = OuterForm
 
-    def owner(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
-
-    async def async_owner(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    owner = _annotating_hook(events, "hook")
+    async_owner = _async_annotating_hook(events, "hook")
 
     target = make_django_type(
         "ReusedOuterFormOwner",
@@ -7207,17 +7026,8 @@ def test_absent_disabled_multiple_choice_initial_obeys_native_noop_before_owner(
             fields = []
             form = InitialForm
 
-    def owner(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
-
-    async def async_owner(
-        cls: type[object],
-        rows: QuerySet[Model],
-        info: object,
-    ) -> QuerySet[Model]:
-        calls.append(rows.db)
-        return _annotating_target(cls, rows, info)
+    owner = _annotating_hook(calls)
+    async_owner = _async_annotating_hook(calls)
 
     target = make_django_type(
         "AbsentMultipleChoiceOwner",
@@ -7486,9 +7296,7 @@ def test_accepted_native_field_error_keeps_active_annotation_binding(
         class Meta(_UndeclaredAnnotationCriteriaSet.Meta):
             form = AcceptingForm
 
-    def owner(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
-        events.append("hook")
-        return _annotating_target(cls, rows, info)
+    owner = _annotating_hook(events, "hook")
 
     async def async_owner(
         cls: type[object],

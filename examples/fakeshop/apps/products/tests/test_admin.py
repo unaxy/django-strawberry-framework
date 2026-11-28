@@ -58,15 +58,6 @@ def test_user_admin_create_users_zero_does_not_create() -> None:
 
 
 @pytest.mark.django_db
-def test_user_admin_create_users_invalid() -> None:
-    create_users(1)
-    admin_client = _admin_client()
-    response = admin_client.get("/admin/auth/user/?create_users=abc", follow=True)
-    assert response.status_code == 200
-    assert b"Invalid value for create_users" in response.content
-
-
-@pytest.mark.django_db
 def test_user_admin_delete_users_int_mode_success() -> None:
     create_users(1)  # 6 non-superusers
     admin_client = _admin_client()
@@ -89,15 +80,6 @@ def test_user_admin_delete_users_no_data_warns() -> None:
     assert response.status_code == 302
     # No non-superusers to delete; admin survives
     assert set(User.objects.values_list("pk", flat=True)) == before
-
-
-@pytest.mark.django_db
-def test_user_admin_delete_users_invalid() -> None:
-    create_users(1)
-    admin_client = _admin_client()
-    response = admin_client.get("/admin/auth/user/?delete_users=garbage", follow=True)
-    assert response.status_code == 200
-    assert b"Invalid value for delete_users" in response.content
 
 
 # ---------------------------------------------------------------------------
@@ -129,15 +111,6 @@ def test_item_admin_seed_data_zero_does_not_create() -> None:
     response = admin_client.get("/admin/products/item/?seed_data=0")
     assert response.status_code == 302
     assert Category.objects.count() == 0
-
-
-@pytest.mark.django_db
-def test_item_admin_seed_data_invalid() -> None:
-    create_users(1)
-    admin_client = _admin_client()
-    response = admin_client.get("/admin/products/item/?seed_data=abc", follow=True)
-    assert response.status_code == 200
-    assert b"Invalid value for seed_data" in response.content
 
 
 @pytest.mark.django_db
@@ -178,10 +151,30 @@ def test_item_admin_delete_data_nothing_to_delete() -> None:
     assert Item.objects.count() == 0
 
 
+# ---------------------------------------------------------------------------
+# Both admins: an unparsable query-param value is reported, not acted on
+# ---------------------------------------------------------------------------
+
+
 @pytest.mark.django_db
-def test_item_admin_delete_data_invalid() -> None:
+@pytest.mark.parametrize(
+    ("url", "param"),
+    [
+        ("/admin/auth/user/?create_users=abc", "create_users"),
+        ("/admin/auth/user/?delete_users=garbage", "delete_users"),
+        ("/admin/products/item/?seed_data=abc", "seed_data"),
+        ("/admin/products/item/?delete_data=garbage", "delete_data"),
+    ],
+    ids=[
+        "user_admin_create_users",
+        "user_admin_delete_users",
+        "item_admin_seed_data",
+        "item_admin_delete_data",
+    ],
+)
+def test_admin_invalid(url: str, param: str) -> None:
     create_users(1)
     admin_client = _admin_client()
-    response = admin_client.get("/admin/products/item/?delete_data=garbage", follow=True)
+    response = admin_client.get(url, follow=True)
     assert response.status_code == 200
-    assert b"Invalid value for delete_data" in response.content
+    assert f"Invalid value for {param}".encode() in response.content

@@ -137,6 +137,13 @@ def json_bool(value: object, *path: str | int) -> bool:
     return found
 
 
+def error_extension(error: object, key: str) -> object:
+    """One wire error's ``extensions[key]``, ``None`` when either level is absent."""
+    assert is_json_object(error), error
+    extensions = error.get("extensions")
+    return extensions.get(key) if is_json_object(extensions) else None
+
+
 def database_answer(labels: Iterable[str]) -> list[str] | Exception:
     """Read ``labels`` in a savepoint: the labels the database returns, or what it raised.
 
