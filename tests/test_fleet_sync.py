@@ -1548,6 +1548,76 @@ def test_handoff_carries_a_home_save_no_sync_carried_to_the_promoted_machine(
     assert work.pins(fleet.repo_b)[NAME]["save-2"] == second
 
 
+def test_handoff_carries_landing_metadata_to_an_edited_replica_without_overwriting_it(
+    fleet: Fleet,
+) -> None:
+    copy = _new()
+    _ = _write(copy / "landed.txt", "work to land\n")
+    _age(copy)
+    assert fleet.run("sync", "--copy", NAME)[0] == 0
+    replica = fleet.repo_b / ".work" / "clones" / NAME
+    _ = _write(replica / "from-b.txt", "edited on the replica\n")
+    _age(replica)
+    tree = work.content_tree(replica)
+    assert work.main(["land", NAME]) == 0
+    home_note = _note(copy)
+    assert not set(fleet_sync.LANDING_MARKER) & set(_note(replica))
+    code, document = fleet.run("handoff", NAME, "--to", "b")
+    assert code == 0, document
+    note = _note(replica)
+    assert (note["home"], note["replica"]) == ("b", "false")
+    assert work.content_tree(replica) == tree
+    assert (replica / "from-b.txt").read_text(encoding="utf-8") == "edited on the replica\n"
+    assert {key: note[key] for key in fleet_sync.LANDING_MARKER} == {
+        key: home_note[key] for key in fleet_sync.LANDING_MARKER
+    }
+    assert work.recorded_pins(note) == work.recorded_pins(home_note)
+    assert {work.LANDED_PIN, work.LANDED_COPY_PIN} <= set(work.recorded_pins(note))
+    assert work.pins(fleet.repo_b)[NAME] == work.pins(fleet.repo_a)[NAME]
+
+
+@pytest.mark.parametrize("missing", fleet_sync.LANDING_MARKER)
+def test_sync_repairs_a_clean_replicas_missing_landing_marker_without_carrying_gate_stamps(
+    fleet: Fleet,
+    missing: str,
+) -> None:
+    copy = _new()
+    _ = _write(copy / "landed.txt", "landed work\n")
+    assert work.main(["land", NAME]) == 0
+    tree = work.content_tree(copy)
+    work.write_note(copy, "clone", {"gated": tree, "gatedat": "1"})
+    _age(copy)
+    assert fleet.run("sync", "--copy", NAME)[0] == 0
+    replica = fleet.repo_b / ".work" / "clones" / NAME
+    assert "gated" not in _note(replica)
+    assert "gatedat" not in _note(replica)
+    work.write_note(replica, "clone", {"gated": tree, "gatedat": "2"})
+    _ = _git_out(replica, "config", "--local", "--unset", f"{work.NOTE_SECTION}.{missing}")
+    pins = work.recorded_pins(_note(replica))
+    head = work._head(replica)
+    code, document = fleet.run("sync", "--copy", NAME)
+    assert code == 0, document
+    assert ("synced", NAME, "synced a -> b") in _results(document)
+    note = _note(replica)
+    assert {key: note[key] for key in fleet_sync.LANDING_MARKER} == {
+        key: _note(copy)[key] for key in fleet_sync.LANDING_MARKER
+    }
+    assert work.content_tree(replica) == tree
+    assert work._head(replica) == head
+    assert work.recorded_pins(note) == pins
+    assert (note["gated"], note["gatedat"]) == (tree, "2")
+    for key in fleet_sync.LANDING_MARKER:
+        _ = _git_out(copy, "config", "--local", "--unset", f"{work.NOTE_SECTION}.{key}")
+    for _run in range(2):
+        code, document = fleet.run("sync", "--copy", NAME)
+        assert code == 0, document
+        assert ("fresh", NAME, "replica on b is fresh") in _results(document)
+    assert work.recorded_pins(_note(replica)) == pins
+    assert {key: _note(replica)[key] for key in fleet_sync.LANDING_MARKER} == {
+        key: note[key] for key in fleet_sync.LANDING_MARKER
+    }
+
+
 def _land_commit_and_hand_off(fleet: Fleet) -> Path:
     """Land a new file from a's copy, commit it on both mains, sync, and hand the copy to b."""
     copy = _new()

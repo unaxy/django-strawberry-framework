@@ -1852,6 +1852,11 @@ def _prune_stem(folder: Path, stem: str, applied: _Applied) -> None:
             applied.failed[stem] = f"its emptied folder stays: {error}"
 
 
+def _promotion_note(note: Mapping[str, str]) -> dict[str, str]:
+    """Return the home's attributed pins and advisory landing marker for a promotion."""
+    return {key: note[key] for key in (work.PINS_NOTE, *LANDING_MARKER) if key in note}
+
+
 def agent_set_home(
     repo: Path,
     name: str,
@@ -1894,9 +1899,7 @@ def agent_set_home(
             raise FleetError(msg)
         values = {"home": home, "replica": "false", **marks}
         if carried is not None:
-            values.update(
-                {key: carried[key] for key in (work.PINS_NOTE, *LANDING_MARKER) if key in carried},
-            )
+            values.update(_promotion_note(carried))
         work.write_note(copy_root, copy.form, values)
         _unset_syncing(copy_root, copy.form)
         return {"tree": tree}
@@ -3027,18 +3030,22 @@ class CopyInfo:
         )
 
     def fresh_against(self, home: CopyInfo) -> bool:
-        """Return whether this replica holds exactly ``home``'s content, ``HEAD`` and pin record.
+        """Return whether this replica holds the home's content, ``HEAD`` and landing metadata.
 
         The pin record (``work.recorded_pins`` of the carried note) is what tells the copy's
         own pins from another's once this replica is its home (a handoff): a home ``save`` of
         unchanged content adds a pin but changes neither content nor ``HEAD``, so a replica
-        lacking it is refreshed.
+        lacking it is refreshed. Landing markers the home supplies must match too. Omitted
+        markers stay advisory, as finishing a transfer overlays rather than clears the note.
         """
         return (
             not self.syncing
             and self.syncedtree == home.tree
             and self.head == home.head
             and work.recorded_pins(self.note) == work.recorded_pins(home.note)
+            and all(
+                self.note.get(key) == home.note[key] for key in LANDING_MARKER if key in home.note
+            )
         )
 
     def may_be_unchanged(self, home: CopyInfo) -> bool:
@@ -5476,13 +5483,12 @@ def handoff(
     target_info = held.get(target.id, (target, None))[1]
     rows: list[Row] = []
     lineage = ("", "")
-    #: The home's pin record, for the promoted target to attribute what the home published.
-    pinned: dict[str, str] = {}
+    #: The home's attributed pins and landing marker, including for an edited target.
+    carried: dict[str, str] = {}
     if homes:
         home_machine, home_info = held[homes[0]]
         lineage = _next_lineage(home_info)
-        if work.PINS_NOTE in home_info.note:
-            pinned[work.PINS_NOTE] = home_info.note[work.PINS_NOTE]
+        carried = _promotion_note(home_info.note)
         if here.id not in {home_machine.id, target.id}:
             return [
                 Row(
@@ -5594,7 +5600,7 @@ def handoff(
         "--replica",
         "no",
         "--note",
-        json.dumps(pinned),
+        json.dumps(carried),
         *_lineage_args(lineage),
         "--token",
         tokens[_endpoint(target).machine],
