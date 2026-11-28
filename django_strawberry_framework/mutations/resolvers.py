@@ -178,6 +178,7 @@ from django_strawberry_framework.utils.querysets import (
 )
 from django_strawberry_framework.utils.relations import is_row_key_column
 from django_strawberry_framework.utils.typing import (
+    object_result,
     published_argument_wire_name,
     strawberry_schema_from_info,
 )
@@ -567,6 +568,10 @@ def run_write_pipeline_sync(
                 return payload_cls(ok=True, errors=[])
             # A model-backed flavor's ``write_step`` answers the saved model instance.
             saved_row = require_instance(saved, Model)
+            # A returned multi-table child may declare its own independent primary key.
+            # Compare and re-fetch the row of the backing model, whose key Django reads
+            # from the corresponding inherited field on the returned instance.
+            saved_pk = object_result(target.model._meta.pk.value_from_object, saved_row)
 
             # The flavor-independent backstop over the snapshot: whatever the
             # flavor's own validation concluded, an update result whose pk
@@ -577,11 +582,11 @@ def run_write_pipeline_sync(
             if meta.operation == "update":
                 reject_substituted_row(
                     target.model,
-                    pk_of(saved_row),
+                    saved_pk,
                     authorized_pk,
                     message=(
                         f"{mutation_cls.__name__}: the write step returned "
-                        f"{target.model.__name__} pk={pk_of(saved_row)!r}, but the located, "
+                        f"{target.model.__name__} pk={saved_pk!r}, but the located, "
                         f"authorized row is pk={authorized_pk!r}; an update must write "
                         "the row that was "
                         "authorized, never a substituted one."
@@ -590,7 +595,7 @@ def run_write_pipeline_sync(
 
             obj = refetch_optimized(
                 target.primary_type,
-                pk_of(saved_row),
+                saved_pk,
                 info,
                 alias=using,
                 force_load=False,

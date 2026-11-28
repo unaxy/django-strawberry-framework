@@ -87,6 +87,7 @@ from apps.products.services import create_users
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
+from django.db import models as db_models
 from django.db.models import Model, QuerySet
 from django.db.models.signals import pre_save
 from django.test import Client
@@ -2314,7 +2315,7 @@ def _family_write(instance: models.Venue | None) -> models.Venue:
         if instance is None:
             row = cls(name="Saved", opened_on=_FAMILY_DAY, **_child_values(cls))
         else:
-            row = cls._base_manager.get(pk=instance.pk)
+            row = cls._base_manager.get(**{instance._meta.pk.attname: instance.pk})
             row.name = "Saved"
         row.save()
         return row
@@ -2453,23 +2454,27 @@ _FAMILY_BACKINGS = {
 }
 
 
-def _post_family(backing: str, located: int | None) -> tuple[JSONObject, list[str], int]:
+def _post_family(
+    backing: str,
+    located: int | None,
+    *,
+    result_fields: str = "name",
+) -> tuple[JSONObject, list[str], int]:
     """POST ``backing``'s create, or its update of ``located``.
 
     Returns the payload, the SQL and the root field's 1-based column in the document.
     """
     suffix, serializer = _FAMILY_BACKINGS[backing]
+    result = f"result {{ {result_fields} }} errors {{ field messages codes }}"
     if located is None:
         root = f"create{suffix}"
-        document = (
-            f"mutation($d: {serializer}Input!) {{ {root}(data: $d) {{ {_FAMILY_RESULT} }} }}"
-        )
+        document = f"mutation($d: {serializer}Input!) {{ {root}(data: $d) {{ {result} }} }}"
         variables: JSONObject = {"d": {"name": "Sent"}}
     else:
         root = f"update{suffix}"
         document = (
             f"mutation($id: ID!, $d: {serializer}PartialInput!) "
-            f"{{ {root}(id: $id, data: $d) {{ {_FAMILY_RESULT} }} }}"
+            f"{{ {root}(id: $id, data: $d) {{ {result} }} }}"
         )
         variables = {"id": located, "d": {"name": "Sent"}}
     _install_family_classes()
@@ -2488,9 +2493,6 @@ def _post_family(backing: str, located: int | None) -> tuple[JSONObject, list[st
 def _family_writes(sql: list[str]) -> list[str]:
     """The ``INSERT`` and ``UPDATE`` shapes of ``sql``, in order."""
     return [shape for shape in statement_shapes(sql) if shape.split()[0] in {"INSERT", "UPDATE"}]
-
-
-_FAMILY_RESULT = "result { name } errors { field messages codes }"
 
 
 def _stored_venues() -> tuple[list[tuple[int | None, str]], list[int | None], list[int | None]]:
@@ -2514,6 +2516,66 @@ def family_scenario() -> Generator[dict[str, str], None, None]:
         yield _FAMILY
     finally:
         _FAMILY.clear()
+
+
+@pytest.fixture
+def independent_venue_child(transactional_db: None) -> Generator[type[models.Venue]]:
+    """Give a test-local venue child its own key/table; the root fixture restores its registry."""
+    _ = transactional_db
+    meta = type(
+        "Meta",
+        (),
+        {"app_label": "library", "managed": False, "db_table": "live_independent_venue_child"},
+    )
+    child = type(
+        "IndependentVenueChild",
+        (models.Venue,),
+        {
+            "__module__": __name__,
+            "Meta": meta,
+            "desk_number": db_models.IntegerField(primary_key=True, default=101),
+        },
+    )
+    assert issubclass(child, models.Venue)
+    with connection.schema_editor() as editor:
+        editor.create_model(child)
+    try:
+        yield child
+    finally:
+        _ = _FAMILY_CLASSES.pop("independent", None)
+        with connection.schema_editor() as editor:
+            editor.delete_model(child)
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True, reset_sequences=True)
+@pytest.mark.parametrize("op", ["create", "update"])
+def test_a_serializer_returning_a_child_with_its_own_key_answers_the_backing_row(
+    op: str,
+    independent_venue_child: type[models.Venue],
+    family_scenario: dict[str, str],
+) -> None:
+    """A saved child's independent key does not replace its backing venue's identity."""
+    child = independent_venue_child
+    stored = child.objects.create(name="Before", opened_on=_FAMILY_DAY) if op == "update" else None
+    located = None if stored is None else models.Venue._meta.pk.value_from_object(stored)
+    _FAMILY_CLASSES["independent"] = child
+    family_scenario.update(scenario="save", saved="independent")
+
+    payload, _sql, _column = _post_family("venue", located, result_fields="id name")
+
+    saved = child.objects.get()
+    venue = models.Venue.objects.get()
+    assert saved.pk != venue.pk
+    assert models.Venue._meta.pk.value_from_object(saved) == venue.pk
+    if op == "update":
+        assert venue.pk == located
+    assert venue.name == "Saved"
+    assert payload == {
+        "data": {
+            f"{op}VenueFamily": {"result": {"id": venue.pk, "name": "Saved"}, "errors": []},
+        },
+    }
 
 
 @pytest.mark.usefixtures("private_registry")
