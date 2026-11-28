@@ -5299,7 +5299,7 @@ def schedule_files(home: Path, every: int, platform: str = sys.platform) -> dict
         SetupError: ``platform`` is neither.
 
     """
-    log = REPO_ROOT / ".work" / SCHEDULE_LOG
+    log = work.work_dir(REPO_ROOT) / SCHEDULE_LOG
     if platform == "darwin":
         command = ["/bin/sh", "-c", schedule_line(SCHEDULE_JITTER)]
         agent = {
@@ -5395,6 +5395,8 @@ def cmd_schedule(args: _Args) -> int:
         for command in commands:
             print(shlex.join(command))
         return 0
+    # The scheduler opens the log before sync can initialize its .work directory.
+    _ = work.ensure_sentinel(REPO_ROOT)
     for path, text in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         _ = path.write_text(text, encoding="utf-8")

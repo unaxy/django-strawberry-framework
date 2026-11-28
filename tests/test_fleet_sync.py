@@ -4044,17 +4044,25 @@ def test_schedule_prints_by_default_and_installs_only_when_asked(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
+    repo = tmp_path / "checkout"
+    home = tmp_path / "home"
+    repo.mkdir()
+    home.mkdir()
+    monkeypatch.setattr(fleet_sync, "REPO_ROOT", repo)
+    monkeypatch.setenv("HOME", str(home))
     ran: list[list[str]] = []
 
     def record(commands: Sequence[Sequence[str]]) -> None:
+        assert work.work_dir(repo).is_dir()
+        assert (work.work_dir(repo) / ".git").read_text(encoding="utf-8") == work.SENTINEL_TEXT
         ran.extend(list(command) for command in commands)
 
     monkeypatch.setattr(fleet_sync, "load_schedule", record)
     assert fleet_sync.main(["schedule"]) == 0
     printed = capsys.readouterr().out
     assert "sync --timer --json" in printed
-    assert not list(tmp_path.rglob("*"))
+    assert not list(repo.iterdir())
+    assert not list(home.iterdir())
     assert not ran
     assert fleet_sync.main(["schedule", "--every", "10"]) == 2
     assert (
@@ -4068,9 +4076,9 @@ def test_schedule_prints_by_default_and_installs_only_when_asked(
         )
         == 0
     )
-    written = list(fleet_sync.schedule_files(tmp_path, 60))
+    written = list(fleet_sync.schedule_files(home, 60))
     assert all(path.is_file() for path in written)
-    assert ran == fleet_sync.schedule_commands(fleet_sync.schedule_files(tmp_path, 60))
+    assert ran == fleet_sync.schedule_commands(fleet_sync.schedule_files(home, 60))
 
 
 def test_a_stopped_fleet_refuses_sync_and_fetch_pins(
