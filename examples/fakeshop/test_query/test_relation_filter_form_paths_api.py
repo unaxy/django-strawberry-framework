@@ -14,7 +14,12 @@ from apps.library import models
 from asgiref.sync import sync_to_async
 from django.db.models import Model, QuerySet
 from django.http import HttpRequest
-from django_filters import CharFilter, ModelChoiceFilter, ModelMultipleChoiceFilter
+from django_filters import (
+    CharFilter,
+    ModelChoiceFilter,
+    ModelMultipleChoiceFilter,
+    MultipleChoiceFilter,
+)
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -368,6 +373,93 @@ def test_authored_model_choice_filters_skip_their_supplied_empty_value_without_r
     assert len(root_sql) == 2, statements
     assert all("EXISTS" not in statement.upper() for statement in root_sql), statements
     assert all(" JOIN " not in statement.upper() for statement in root_sql), statements
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("choices", "values", "expected_codes"),
+    [
+        pytest.param(
+            [("sub", "sub")],
+            ["null", "sub", "sub"],
+            ["empty", "null", "sub"],
+            id="active-mixed-repeated-selection",
+        ),
+        pytest.param(
+            [],
+            ["null", "null"],
+            ["empty", "null"],
+            id="active-sentinel-only-repeated-selection",
+        ),
+        pytest.param(
+            [("sub", "sub")],
+            ["null", "sub"],
+            [
+                "empty",
+                "null",
+                "sub",
+                "other",
+            ],
+            id="mixed-whole-value-noop",
+        ),
+        pytest.param(
+            [],
+            ["null"],
+            [
+                "empty",
+                "null",
+                "sub",
+                "other",
+            ],
+            id="sentinel-only-whole-value-noop",
+        ),
+    ],
+)
+def test_a_raw_multiple_choice_null_sentinel_keeps_the_whole_values_native_noop_decision(
+    choices: list[tuple[str, str]],
+    values: list[str],
+    expected_codes: list[str],
+) -> None:
+    """Raw form selections retain repeats before django-filter decides whether the whole value is active."""
+    branch = models.Branch.objects.create(name="Choice shelves")
+    shelves = {
+        code: models.Shelf.objects.create(branch=branch, code=code)
+        for code in (
+            "empty",
+            "null",
+            "sub",
+            "other",
+        )
+    }
+    for code, subtitle in (("null", None), ("sub", "sub"), ("other", "other")):
+        models.Book.objects.create(title=code, shelf=shelves[code], subtitle=subtitle)
+
+    class ShelfChoices(FilterSet):
+        subtitles = MultipleChoiceFilter(
+            field_name="books__subtitle",
+            choices=choices,
+            null_label="NONE",
+            required=True,
+        )
+        subtitles.always_filter = False
+
+        class Meta:
+            model = models.Shelf
+            fields = []
+
+    class BookOutput(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+
+    schema = _schema(ShelfChoices, models.Shelf, "code", (BookOutput,), direct=True)
+    payload = _post(schema, {"subtitles": values}, "code")
+    expected = _expected(
+        [shelves[code] for code in expected_codes],
+        list(shelves.values()),
+        "code",
+    )
+    assert payload == expected, payload
 
 
 def _method_world() -> list[models.Branch]:

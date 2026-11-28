@@ -1686,12 +1686,13 @@ def _null_sentinel_reading(
     such member, ORed with the others (``conjoined``: chained). Whether ``None`` is a null
     test is Django's to say: it builds ``<path>__exact=None`` (``iexact`` on a column too)
     as ``<path>__isnull=True`` (``Query.build_lookup``), raises for most other lookups, and
-    reads it as a value elsewhere (a JSON key's ``exact``). So the leaf's own positive
-    comparison runs on a fresh queryset of the model it is declared on, which runs no query
-    (Django raises what it raises unwalked): with the whole value first when it holds other
-    members, which the comparison may skip, returning that queryset by identity
-    (django-filter's ``is_noop``), so the leaf constrains nothing and runs as cleaned; then
-    with the sentinel alone, read as the null test only when it adds lookups and Django
+    reads it as a value elsewhere (a JSON key's ``exact``). The leaf's own positive
+    comparison first builds the whole value on a fresh queryset of the model it is declared
+    on (Django raises what it raises unwalked). If it returns that queryset by identity
+    (django-filter's ``is_noop``), the leaf constrains nothing and runs as cleaned. An active
+    mixed value is then split with ``always_filter`` on, keeping the whole value's no-op
+    decision for both parts. The sentinel
+    alone is read as the null test only when the comparison adds lookups and Django
     built every one of them as ``IsNull(True)`` (the lookups its default manager's own
     filter holds are not the comparison's).
     The walk then runs a test of the leaf's walked path with ``isnull`` and ``True``: the
@@ -1714,14 +1715,15 @@ def _null_sentinel_reading(
     # A default manager's own filter is no part of the comparison: only the lookups the
     # comparison adds are read (Django's ``WhereNode.clone`` carries each lookup over as is).
     seeded = {id(lookup) for lookup in _where_lookups(seed.query.where)}
-    if others and twin.filter(seed, value) is seed:
+    built = require(twin.filter(seed, value), is_queryset)
+    if built is seed:
         # The comparison skips the whole value (``MultipleChoiceFilter.is_noop``): the leaf
         # constrains nothing, as unwalked.
         return None
-    built = require(
-        twin.filter(seed, [null_value] if _sentinel_comparison(filter_instance) else null_value),
-        is_queryset,
-    )
+    if others:
+        if isinstance(twin, MultipleChoiceFilter):
+            twin.always_filter = True
+        built = require(twin.filter(seed, [null_value]), is_queryset)
     tested = [lookup for lookup in _where_lookups(built.query.where) if id(lookup) not in seeded]
     if not tested or not all(
         isinstance(lookup, model_lookups.IsNull) and read_attr(lookup, "rhs", None) is True
@@ -1737,7 +1739,7 @@ def _null_sentinel_reading(
     )
     if not others:
         return _NullSentinelReading(null_test, None, None)
-    return _NullSentinelReading(null_test, filter_instance, others)
+    return _NullSentinelReading(null_test, twin, others)
 
 
 def _where_lookups(node: WhereNode) -> Iterator[object]:
