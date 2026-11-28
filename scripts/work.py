@@ -3200,9 +3200,11 @@ CENSUS_SKIPPED_DAEMONS: dict[str, re.Pattern[str]] = {
     "sshd-session": re.compile(r"sshd-session: \S+@(?:pts/\d+|notty)"),
     # The same process before OpenSSH 9.8.
     "sshd": re.compile(r"sshd: \S+@(?:pts/\d+|notty)"),
+    # OpenSSH also runs project-local agents. Only this known GCR session invocation, with
+    # its socket in the user's XDG runtime folder, is a login helper; other forms stay gaps.
+    "ssh-agent": re.compile(r"/usr/bin/ssh-agent -D -a /run/user/[0-9]+/gcr/\.ssh"),
     # Key agents: setgid, not dumpable or holding a capability to guard the keys they keep in
     # memory; their sockets live in the runtime or GnuPG folder; a forking start moves to /.
-    "ssh-agent": re.compile(r"(?:\S*/)?ssh-agent(?: .*)?"),
     "gpg-agent": re.compile(r"(?:\S*/)?gpg-agent(?: .*)?"),
     "gnome-keyring-d": re.compile(r"(?:\S*/)?gnome-keyring-daemon(?: .*)?"),
 }
