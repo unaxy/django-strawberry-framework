@@ -208,7 +208,8 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
     the owning set ONCE (a second, possibly divergent, bind is a no-op - strict
     cross-owner mismatch is caught later at finalize), and a lazy ``.<target>``
     property that resolves a string / callable target through
-    ``resolve_lazy_class`` and validates it through the family gate on every read.
+    ``resolve_lazy_class`` and validates it through the family gate. Later reads
+    and declaration copies can reuse the accepted class by identity.
 
     Parameterized by class attributes a subclass sets:
 
@@ -225,7 +226,7 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
     ``base``). ``_validate_target`` is the resolved-target TYPE gate (a
     ``ConfigurationError`` for anything outside the family, else the set class
     it proved). Firing it inside ``_resolved_target`` -- not inline in each
-    family's property getter -- means every read is family-checked
+    family's property getter -- means each new target is family-checked
     at the one seam all of them share (the Layer-5 BFS enqueue in
     ``utils/inputs.py::GeneratedInputArgumentsFactory._ensure_built``, the
     families' expansions, the finalizer's target audit, the permission
@@ -244,6 +245,7 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
     _target_attr: str
     _owner_attr: str
     _gate_words: tuple[str, str, str, str]
+    _validated_target_memo: type[_SetT_co] | None = None
 
     def _bind_owner(self, owner: FilterSetMetaclass | OrderSetMetaclass) -> None:
         """Bind the owning set once; a second (possibly divergent) bind is a no-op."""
@@ -251,12 +253,15 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
             setattr(self, self._owner_attr, owner)
 
     def _resolved_target(self) -> type[_SetT_co] | None:
-        """Resolve the (possibly-lazy) target class, re-store it, and validate it.
+        """Resolve and validate the target, reusing the previous successful class by identity.
 
-        The family gate (``_validate_target``) fires here, AFTER the re-store:
-        a failed read leaves the slot resolved and re-raises on every retry.
+        A substituted target goes through the family gate after resolution. A
+        failed read leaves the slot resolved and raises again on every retry.
         """
         current = read_attr(self, self._target_attr)
+        memo = self._validated_target_memo
+        if memo is not None and current is memo:
+            return memo
         # ``_bind_owner`` is the one writer of the owner slot, and it stores a set class.
         owner: type[object] | None = getattr(self, self._owner_attr, None)
         resolved = self.resolve_lazy_class(current, owner)
@@ -266,7 +271,9 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
             # skipped at input emission and BFS enqueue) -- it never reaches
             # the family gate.
             return None
-        return self._validate_target(resolved)
+        validated = self._validate_target(resolved)
+        self._validated_target_memo = validated
+        return validated
 
     def _family_class(self) -> type[_SetT_co]:
         """Family hook: return the family's set base for the target gate."""

@@ -394,13 +394,8 @@ def test_related_set_target_mixin_gates_resolved_targets_at_the_seam() -> None:
     assert validated == [_FamilyTarget, _Hostile]
 
 
-def test_resolved_target_validates_every_read() -> None:
-    """Every read fires the family gate; a failure re-raises on retry; a deep copy resolves.
-
-    A substituted value is validated on its next read, and a value the gate
-    refuses raises on every retry. Classes survive ``deepcopy`` atomically, so a
-    copy resolves the same target through the gate.
-    """
+def test_resolved_target_reuses_successful_validation() -> None:
+    """Warm reads and deep copies reuse a success, while substitutions are still checked."""
 
     class _GateTarget:
         pass
@@ -428,20 +423,36 @@ def test_resolved_target_validates_every_read() -> None:
             assert isinstance(resolved, type)
             return resolved
 
-    item = _GateCounting(_GateTarget)
+    resolutions: list[None] = []
+
+    def target() -> type[_GateTarget]:
+        resolutions.append(None)
+        return _GateTarget
+
+    item = _GateCounting(target)
     assert item._resolved_target() is _GateTarget
-    item._set_target(_GateOther)
-    assert item._resolved_target() is _GateOther
+    assert item._resolved_target() is _GateTarget
+    replica = copy.deepcopy(item)
+    assert replica._resolved_target() is _GateTarget
+    assert resolutions == [None]
+    assert validations == [_GateTarget]
+
+    replica._set_target(_GateOther)
+    assert replica._resolved_target() is _GateOther
+    assert replica._resolved_target() is _GateOther
+    assert item._resolved_target() is _GateTarget
     assert validations == [_GateTarget, _GateOther]
 
-    bad = _GateCounting(_GateHostile)
+    replica._set_target(_GateHostile)
     for _ in range(2):
         with pytest.raises(ConfigurationError, match="gate hostile"):
-            bad._resolved_target()
-    assert validations[2:] == [_GateHostile, _GateHostile]
-
-    assert copy.deepcopy(item)._resolved_target() is _GateOther
-    assert validations[4:] == [_GateOther]
+            replica._resolved_target()
+    assert validations == [
+        _GateTarget,
+        _GateOther,
+        _GateHostile,
+        _GateHostile,
+    ]
 
 
 def test_both_families_supply_their_own_family_class() -> None:
