@@ -126,6 +126,7 @@ def array_consumer() -> Iterator[_ArrayConsumer]:
             joined_contain = ArrayFilter(field_name="joined", lookup_expr="contains")
             prices_after = ArrayFilter(field_name="prices", lookup_expr="gt")
             grid_contain = ArrayFilter(field_name="grid", lookup_expr="contains")
+            grid_among = ListFilter(field_name="grid", lookup_expr="in")
             matrix_contain = ArrayFilter(field_name="matrix", lookup_expr="contains")
             matrix_are = ArrayFilter(field_name="matrix", lookup_expr="exact")
             matrix_among = ListFilter(field_name="matrix", lookup_expr="in")
@@ -435,6 +436,24 @@ def test_numeric_array_members_check_the_real_binding_type_and_keep_non_element_
         pytest.param("matrix_among", [[[1], 2]], _INVALID_LIST, id="nested-in-row-beside-a-leaf"),
         pytest.param("matrix_among", [[1]], _INVALID_LIST, id="nested-in-member-too-shallow"),
         pytest.param("counts_among", [[1], None], _INVALID_LIST, id="flat-in-none-member"),
+        pytest.param(
+            "grid_among",
+            [[[["2021-01-01T00:00:00Z"]]]],
+            {"message": "Enter a valid date/time.", "code": "invalid"},
+            id="nested-datetime-in-list-leaf",
+        ),
+        pytest.param(
+            "grid_among",
+            [[["2021-01-01T00:00:00Z", ["2022-01-01T00:00:00Z"]]]],
+            {"message": "Enter a valid date/time.", "code": "invalid"},
+            id="nested-datetime-in-ragged-leaf",
+        ),
+        pytest.param(
+            "grid_among",
+            [[["2021-01-01T00:00:00Z"]]],
+            ["Match"],
+            id="nested-datetime-in-valid-leaf",
+        ),
         pytest.param(
             "grid_contain",
             [["nope"]],

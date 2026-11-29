@@ -8101,6 +8101,8 @@ class _GriddedShelf(django_models.Model):
     counts = FakeArrayField(django_models.IntegerField())
     grid = FakeArrayField(FakeArrayField(django_models.IntegerField()))
     calendar = FakeArrayField(FakeArrayField(django_models.DateField()))
+    clocks = FakeArrayField(FakeArrayField(django_models.TimeField()))
+    stamps = FakeArrayField(FakeArrayField(django_models.DateTimeField()))
     labels = FakeArrayField(FakeArrayField(django_models.TextField()))
 
     class Meta:
@@ -8108,7 +8110,10 @@ class _GriddedShelf(django_models.Model):
         app_label = "test_nested_array_leaf"
 
 
-def _gridded_shelf_filter_classes() -> tuple[type[FilterSet], type[django_filters.FilterSet]]:
+def _gridded_shelf_filter_classes(
+    *,
+    iso: bool = False,
+) -> tuple[type[FilterSet], type[django_filters.FilterSet]]:
     """A package and a plain django-filter filterset reaching ``_GriddedShelf``'s arrays.
 
     Each declares the whole-array ``exact`` on each column, the first element of ``grid``
@@ -8116,6 +8121,7 @@ def _gridded_shelf_filter_classes() -> tuple[type[FilterSet], type[django_filter
     ``lookup_expr``, and an ``in`` over ``grid`` and over ``counts``, each member a whole
     array value.
     """
+    temporal_filter = django_filters.IsoDateTimeFilter if iso else django_filters.DateTimeFilter
 
     class GriddedShelfFilter(FilterSet):
         counts_are = ArrayFilter(field_name="counts", lookup_expr="exact")
@@ -8125,11 +8131,16 @@ def _gridded_shelf_filter_classes() -> tuple[type[FilterSet], type[django_filter
         grid_among = ListFilter(field_name="grid", lookup_expr="in")
         counts_among = ListFilter(field_name="counts", lookup_expr="in")
         calendar_are = ArrayFilter(field_name="calendar", lookup_expr="exact")
+        calendar_among = ListFilter(field_name="calendar", lookup_expr="in")
+        clocks_among = ListFilter(field_name="clocks", lookup_expr="in")
+        stamps_among = ListFilter(field_name="stamps", lookup_expr="in")
+        labels_among = ListFilter(field_name="labels", lookup_expr="in")
         labels_are = ArrayFilter(field_name="labels", lookup_expr="exact")
 
         class Meta:
             model = _GriddedShelf
             fields = []
+            filter_overrides = {django_models.DateTimeField: {"filter_class": temporal_filter}}
 
     class PlainGriddedShelfFilter(django_filters.FilterSet):
         counts_are = ArrayFilter(field_name="counts", lookup_expr="exact")
@@ -8139,11 +8150,16 @@ def _gridded_shelf_filter_classes() -> tuple[type[FilterSet], type[django_filter
         grid_among = ListFilter(field_name="grid", lookup_expr="in")
         counts_among = ListFilter(field_name="counts", lookup_expr="in")
         calendar_are = ArrayFilter(field_name="calendar", lookup_expr="exact")
+        calendar_among = ListFilter(field_name="calendar", lookup_expr="in")
+        clocks_among = ListFilter(field_name="clocks", lookup_expr="in")
+        stamps_among = ListFilter(field_name="stamps", lookup_expr="in")
+        labels_among = ListFilter(field_name="labels", lookup_expr="in")
         labels_are = ArrayFilter(field_name="labels", lookup_expr="exact")
 
         class Meta:
             model = _GriddedShelf
             fields = []
+            filter_overrides = {django_models.DateTimeField: {"filter_class": temporal_filter}}
 
     return GriddedShelfFilter, PlainGriddedShelfFilter
 
@@ -8251,6 +8267,174 @@ def test_nested_array_leaf_the_innermost_column_cannot_hold_is_a_form_error(
     form = _gridded_shelf_filterset(parent, {form_key: value}).form
     assert not form.is_valid()
     assert form.errors.get_json_data() == {form_key: [{"message": message, "code": "invalid"}]}
+
+
+@pytest.mark.parametrize("parent", ["package", "django-filter"])
+@pytest.mark.parametrize(
+    (
+        "form_key",
+        "value",
+        "message",
+        "iso",
+    ),
+    [
+        pytest.param(
+            "calendar_among",
+            [[[["2026-10-01"]]]],
+            "Enter a valid date.",
+            False,
+            id="date-list",
+        ),
+        pytest.param(
+            "calendar_among",
+            [[[("2026-10-01",)]]],
+            "Enter a valid date.",
+            False,
+            id="date-tuple",
+        ),
+        pytest.param(
+            "clocks_among",
+            [[[["09:30"]]]],
+            "Enter a valid time.",
+            False,
+            id="time-list",
+        ),
+        pytest.param(
+            "clocks_among",
+            [[[("09:30",)]]],
+            "Enter a valid time.",
+            False,
+            id="time-tuple",
+        ),
+        pytest.param(
+            "stamps_among",
+            [[[["2026-10-01T09:30:00Z"]]]],
+            "Enter a valid date/time.",
+            False,
+            id="datetime-list",
+        ),
+        pytest.param(
+            "stamps_among",
+            [[[("2026-10-01T09:30:00Z",)]]],
+            "Enter a valid date/time.",
+            False,
+            id="datetime-tuple",
+        ),
+        pytest.param(
+            "stamps_among",
+            [[[["2026-10-01T09:30:00Z"]]]],
+            "Enter a valid date/time.",
+            True,
+            id="iso-datetime-list",
+        ),
+        pytest.param(
+            "stamps_among",
+            [[[("2026-10-01T09:30:00Z",)]]],
+            "Enter a valid date/time.",
+            True,
+            id="iso-datetime-tuple",
+        ),
+    ],
+)
+def test_nested_temporal_membership_refuses_lists_at_the_scalar_leaf(
+    monkeypatch: pytest.MonkeyPatch,
+    parent: str,
+    *,
+    iso: bool,
+    form_key: str,
+    value: object,
+    message: str,
+) -> None:
+    """Stock temporal leaves refuse excess nesting with their own invalid form error.
+
+    The documented filter_overrides seam selects django-filter's ISO field too.
+    """
+    patch_array_field(monkeypatch)
+    package, plain = _gridded_shelf_filter_classes(iso=iso)
+    shelf_filter = package if parent == "package" else plain
+    filterset = shelf_filter(data={form_key: value}, queryset=_GriddedShelf.objects.all())
+    errors = {form_key: [{"message": message, "code": "invalid"}]}
+    assert filterset.form.errors.get_json_data() == errors
+    if isinstance(filterset, FilterSet):
+        with pytest.raises(GraphQLError) as excinfo:
+            FilterSet._validate_form_or_raise(filterset)
+        assert excinfo.value.extensions == {"code": "FILTER_INVALID", "errors": errors}
+    assert "WHERE" not in str(filterset.qs.query)
+
+
+@pytest.mark.parametrize("parent", ["package", "django-filter"])
+@pytest.mark.parametrize(
+    ("form_key", "value", "cleaned"),
+    [
+        pytest.param(
+            "calendar_among",
+            [[["2026-10-01", None, list[object]()]]],
+            [[[datetime.date(2026, 10, 1), None, None]]],
+            id="date-and-empty-list",
+        ),
+        pytest.param(
+            "clocks_among",
+            [[[datetime.time(9, 30), ()]]],
+            [[[datetime.time(9, 30), None]]],
+            id="time-and-empty-tuple",
+        ),
+        pytest.param(
+            "stamps_among",
+            [[[datetime.datetime(2026, 10, 1, tzinfo=datetime.timezone.utc)]]],
+            [[[datetime.datetime(2026, 10, 1, tzinfo=datetime.timezone.utc)]]],
+            id="datetime-value",
+        ),
+        pytest.param("labels_among", [[[["ab"]]]], [[["['ab']"]]], id="text-list-coercion"),
+    ],
+)
+def test_nested_temporal_membership_keeps_native_values_and_empty_handling(
+    monkeypatch: pytest.MonkeyPatch,
+    parent: str,
+    form_key: str,
+    value: object,
+    cleaned: object,
+) -> None:
+    """Native empty values and temporal objects still clean as Django specifies."""
+    patch_array_field(monkeypatch)
+    form = _gridded_shelf_filterset(parent, {form_key: value}).form
+    assert form.is_valid(), form.errors
+    assert form.cleaned_data[form_key] == cleaned
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_custom_temporal_membership_field_keeps_its_list_parser_and_exceptions(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    raises: bool,
+) -> None:
+    """A consumer's custom field owns both accepted list values and parser exceptions."""
+    patch_array_field(monkeypatch)
+
+    class DatePartsField(forms.DateField):
+        @override
+        def to_python(self, value: object) -> datetime.date | None:
+            if raises:
+                raise AttributeError("consumer parser failed")
+            return datetime.date(2026, 10, 1)
+
+    class DatePartsFilter(django_filters.DateFilter):
+        field_class = DatePartsField
+
+    class ShelfFilter(FilterSet):
+        dates = ListFilter(field_name="calendar", lookup_expr="in")
+
+        class Meta:
+            model = _GriddedShelf
+            fields = []
+            filter_overrides = {django_models.DateField: {"filter_class": DatePartsFilter}}
+
+    form = ShelfFilter(data={"dates": [[[[2026, 10, 1]]]]}).form
+    if raises:
+        with pytest.raises(AttributeError, match="consumer parser failed"):
+            form.is_valid()
+        return
+    assert form.is_valid(), form.errors
+    assert form.cleaned_data["dates"] == [[[datetime.date(2026, 10, 1)]]]
 
 
 #: Django's own error for a value that is no list.

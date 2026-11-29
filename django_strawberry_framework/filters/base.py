@@ -47,12 +47,15 @@ from django.db.models.lookups import Transform
 from django.db.models.sql import Query
 from django.forms import (
     CharField,
+    DateField,
+    DateTimeField,
     Field,
     ModelChoiceField,
     MultipleChoiceField,
     MultiWidget,
     SelectMultiple,
     TextInput,
+    TimeField,
     Widget,
 )
 from django.utils.choices import BaseChoiceIterator, CallableChoiceIterator, normalize_choices
@@ -67,7 +70,7 @@ from django_filters import (
     NumberFilter,
 )
 from django_filters import constants as _filter_constants
-from django_filters.fields import BaseCSVField, BaseRangeField, ChoiceField
+from django_filters.fields import BaseCSVField, BaseRangeField, ChoiceField, IsoDateTimeField
 from django_filters.filters import (
     BaseInFilter,
     BaseRangeFilter,
@@ -1477,9 +1480,33 @@ class _ElementField(Field):
             if below is None and is_list_or_tuple(element)
             else self._cleaned(element_field, _array_value(element), below - 1)
             if below
-            else element_field.clean(element)
+            else self._clean_leaf(element_field, element)
             for element in elements
         ]
+
+    @staticmethod
+    def _clean_leaf(element_field: Field, element: object) -> object:
+        """Refuse a list the stock temporal parsers cannot read with their own error.
+
+        Django's DateField/TimeField (through BaseTemporalField.to_python) and
+        DateTimeField.to_python, inherited by django-filter's IsoDateTimeField, strip
+        nonempty input before parsing it. A list at the column's leaf is invalid input,
+        not an AttributeError from that string operation. Keep native empty handling and
+        every custom field's clean/parsing behavior; no application exception is caught.
+        """
+        if (
+            is_list_or_tuple(element)
+            and type(element_field)
+            in (
+                DateField,
+                TimeField,
+                DateTimeField,
+                IsoDateTimeField,
+            )
+            and element not in element_field.empty_values
+        ):
+            raise ValidationError(element_field.error_messages["invalid"], code="invalid")
+        return object_result(element_field.clean, element)
 
 
 def _array_value(member: object) -> list[object] | tuple[object, ...]:
