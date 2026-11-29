@@ -8554,7 +8554,11 @@ class FilterSet(
                     using=built.db,
                 )
             )
-            return terminal.filter(rows, value) is not rows
+            try:
+                return terminal.filter(rows, value) is not rows
+            except FieldError:
+                # A lookup needing the unresolved target's annotation still activates the hop.
+                return True
         # A caller passes only a leaf ``_flat_leaf_walk`` reads or a ``ProjectedChildFilter``,
         # which always carries its projection hop.
         chain, _named = self._request_chain(

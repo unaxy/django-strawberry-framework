@@ -313,19 +313,33 @@ def _placeholder(
     return BranchParent, child
 
 
-def _forward_placeholder(*, leaf: str | None = None) -> type[FilterSet]:
+def _forward_placeholder(
+    *,
+    leaf: str | None = None,
+    default: str | None = None,
+) -> type[FilterSet]:
     """A book set whose ``shelf`` branch is the ``None`` placeholder, plus one walked ``leaf``.
 
     ``model-column`` and ``listed`` compare the shelf's ``code`` column; the
-    ``annotation-*`` leaves name ``label``, a column no ``Shelf`` row stores, so only a
+    annotation leaves name ``label``, a column no ``Shelf`` row stores, so only a
     target type's ``get_queryset`` could supply it.
     """
     leaves: dict[str, Filter] = {
         "model-column": CharFilter(field_name="shelf__code"),
+        "annotation": CharFilter(field_name="shelf__label"),
         "listed": ListFilter(field_name="shelf__code", lookup_expr="in"),
         "annotation-list": ListFilter(field_name="shelf__label", lookup_expr="in"),
         "annotation-range": RangeFilter(field_name="shelf__label", lookup_expr="range"),
     }
+
+    class DefaultForm(forms.Form):
+        @override
+        def clean(self) -> dict[str, object] | None:
+            cleaned = super().clean()
+            if cleaned is not None:
+                cleaned["shelf_leaf"] = cleaned.get("shelf_leaf") or default
+            return cleaned
+
     return type(
         "BookParent",
         (FilterSet,),
@@ -335,7 +349,11 @@ def _forward_placeholder(*, leaf: str | None = None) -> type[FilterSet]:
             "Meta": type(
                 "Meta",
                 (),
-                {"model": models.Book, "fields": {"title": ["exact"], "shelf__code": ["exact"]}},
+                {
+                    "model": models.Book,
+                    "fields": {"title": ["exact"], "shelf__code": ["exact"]},
+                    **({"form": DefaultForm} if default is not None else {}),
+                },
             ),
         },
     )
@@ -377,12 +395,19 @@ def test_active_branch_requires_a_registered_target_type_over_http(spelling: str
 
 
 @pytest.mark.django_db
-def test_forward_placeholder_refuses_its_supplied_raw_form_leaf_over_http() -> None:
+@pytest.mark.parametrize("leaf", [None, "annotation"])
+def test_forward_placeholder_refuses_its_supplied_raw_form_leaf_over_http(
+    record_compiled_sql: RecordCompiledSql,
+    leaf: str | None,
+) -> None:
     """A direct consumer form cannot filter through its unresolved forward branch."""
     _world()
-    filterset = _forward_placeholder()
+    filterset = _forward_placeholder(leaf=leaf)
     schema = _holder(filterset, model=models.Book, label="title", direct=True)
-    _refused(_post(schema, {"shelf__code": "match"}, label="title"), _message(filterset, "shelf"))
+    sql = record_compiled_sql()
+    key = "shelf__code" if leaf is None else "shelf_leaf"
+    _refused(_post(schema, {key: "match"}, label="title"), _message(filterset, "shelf"))
+    assert sql == [], sql
 
 
 @pytest.mark.django_db
@@ -420,10 +445,16 @@ def test_a_raw_form_list_leaf_through_a_forward_placeholder_refuses_only_when_cl
     ("leaf", "value"),
     [
         ("model-column", "match"),
+        ("annotation", "match"),
         ("annotation-list", ["match"]),
         ("annotation-range", {"start": "a", "end": "z"}),
     ],
-    ids=["model-column", "annotation-list", "annotation-range"],
+    ids=[
+        "model-column",
+        "annotation",
+        "annotation-list",
+        "annotation-range",
+    ],
 )
 @pytest.mark.parametrize("supplied", [True, False], ids=["supplied", "absent"])
 @pytest.mark.parametrize("transport", ["sync", "async"])
@@ -464,6 +495,69 @@ def test_a_pipeline_leaf_through_a_forward_placeholder_refuses_only_when_supplie
     else:
         # The sync pipeline stops at the refusal; an absent leaf reads the universe too.
         assert len(universe) == (0 if supplied else 1), sql
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", ["direct", "sync", "async"])
+@pytest.mark.parametrize("leaf", ["model-column", "annotation"])
+@pytest.mark.parametrize("default", ["match", ""], ids=["active-default", "empty-default"])
+def test_an_own_form_default_through_a_forward_placeholder_refuses_only_when_active(
+    record_compiled_sql: RecordCompiledSql,
+    mode: str,
+    leaf: str,
+    default: str,
+) -> None:
+    """An omitted shipped CharFilter reads its own form's cleaned default before deriving the hop."""
+    _world()
+    filterset = _forward_placeholder(leaf=leaf, default=default)
+    transport = "async" if mode == "async" else "sync"
+    schema = _holder(
+        filterset,
+        model=models.Book,
+        label="title",
+        direct=mode == "direct",
+        transport=transport,
+    )
+    sql = record_compiled_sql()
+    payload = _post(schema, {"title": "alpha"}, label="title", transport=transport)
+    if default:
+        _refused(payload, _message(filterset, "shelf"))
+    else:
+        assert payload == _expected(["alpha"], universe=["alpha", "beta"]), payload
+    assert len(_table_sql(sql, "library_book")) == len(sql), sql
+    filtered = [statement for statement in sql if " WHERE " in statement]
+    universe = [statement for statement in sql if " WHERE " not in statement]
+    assert len(filtered) == (0 if default else 1), sql
+    if default and transport == "async":
+        assert len(universe) <= 1, sql
+    else:
+        assert len(universe) == (0 if default else 1), sql
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_native_invalid_input_precedes_an_own_form_default_through_a_forward_placeholder(
+    record_compiled_sql: RecordCompiledSql,
+    transport: str,
+) -> None:
+    """An invalid required root leaf refuses validation before probing the cleaned annotation default."""
+    _world()
+    base = _forward_placeholder(leaf="annotation", default="match")
+
+    class RequiredTitle(base):
+        title = CharFilter(field_name="title", required=True)
+
+    schema = _holder(RequiredTitle, model=models.Book, label="title", transport=transport)
+    sql = record_compiled_sql()
+    payload = _post(schema, {}, label="title", transport=transport)
+    _refused(payload, "Invalid filter input")
+    assert json_at(json_list(payload, "errors")[0], "extensions") == {
+        "code": "FILTER_INVALID",
+        "errors": {"title": [{"message": "This field is required.", "code": "required"}]},
+    }, payload
+    assert len(_table_sql(sql, "library_book")) == len(sql), sql
+    assert all(" WHERE " not in statement for statement in sql), sql
+    assert len(sql) <= (1 if transport == "async" else 0), sql
 
 
 @pytest.mark.django_db
