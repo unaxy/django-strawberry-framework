@@ -419,7 +419,12 @@ def _query_aliases(queryset: models.QuerySet[models.Model, object]) -> Mapping[s
     target through them (``_globalid_target``). Read from ``Query._filtered_relations``,
     the dict Django resolves a path's first name against (``Query.names_to_path``).
     """
-    filtered = require(read_attr(queryset.query, "_filtered_relations", None), is_dict)
+    return _query_relation_aliases(queryset.query)
+
+
+def _query_relation_aliases(query: Query) -> Mapping[str, str]:
+    """Return the relation paths of ``query``'s ``FilteredRelation`` aliases."""
+    filtered = require(read_attr(query, "_filtered_relations", None), is_dict)
     return {
         str(alias): require_instance(relation, models.FilteredRelation).relation_name
         for alias, relation in filtered.items()
@@ -570,24 +575,44 @@ def _model_unresolved_query(
     return queryset.query if query is None else query
 
 
+def _query_relation_field(
+    query: Query,
+    names: tuple[str, ...],
+    start: models.ForeignObjectRel,
+) -> ModelField:
+    """Read a resolved relation by its model descriptor, expanding its first alias.
+
+    Django's join field can be the reverse descriptor of a ``GenericRelation``, whose
+    path points back to the source model. The model's descriptor carries the compared
+    target columns. Read it only after Django resolves the actual path as a relation;
+    lookup selection still uses that actual join field's registry.
+    """
+    first, *rest = names
+    aliases = _query_relation_aliases(query)
+    if first not in aliases:
+        return start
+    path = LOOKUP_SEP.join((alias_relation_path(first, aliases), *rest))
+    return _model_resolved_field(require(query.model, is_model_class), path).field or start
+
+
 def _query_path_field(query: Query, field_path: str) -> ModelField | None:
     """Return the field ``field_path`` names over ``query``, ``None`` where it names none.
 
     Split as ``Query.build_filter`` splits a filter argument
     (``utils/querysets.py::split_lookup``): a path naming an annotation or alias
     ``query`` holds answers its ``output_field``, one crossing a ``FilteredRelation``
-    alias the field it ends on, an alias of a reverse relation that relation (its
-    ``ForeignObjectRel``, as the model's walk answers the relation's own name). ``None``
+    alias the field it ends on, an alias of a reverse relation that relation's model
+    descriptor (``_query_relation_field``). ``None``
     where Django refuses the path (``FieldError``),
     where a part of it is left over as a transform (``_query_lookup_operand`` reads that
     output), and for an expression whose output Django cannot resolve.
     """
     try:
-        _names, start, leftover = split_lookup(query, field_path)
+        names, start, leftover = split_lookup(query, field_path)
         if leftover:
             return None
         if isinstance(start, models.ForeignObjectRel):
-            return start
+            return _query_relation_field(query, names, start)
         output = start if is_concrete_field(start) else read_attr(start, "output_field", None)
     except FieldError:
         return None
@@ -614,7 +639,7 @@ def _query_lookup_operand(
     accepts the leftover (``FieldError``, ``LookupValidationError``).
     """
     try:
-        _names, start, leftover = split_lookup(
+        names, start, leftover = split_lookup(
             query,
             LOOKUP_SEP.join((field_path, lookup_expr)),
         )
@@ -623,7 +648,11 @@ def _query_lookup_operand(
             return _lookup_operand(start, expression)
         walk = _walk_lookup_expr(start, expression)
         if isinstance(start, models.ForeignObjectRel):
-            return _LookupOperand.resolved(start, walk.lookup, walk.node_types)
+            return _LookupOperand.resolved(
+                _query_relation_field(query, names, start),
+                walk.lookup,
+                walk.node_types,
+            )
         output = read_attr(walk.lhs, "output_field", None)
     except (FieldError, LookupValidationError):
         return None

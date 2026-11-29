@@ -531,7 +531,7 @@ def test_an_unserved_globalid_filter_on_a_generic_foreign_key_is_refused_at_firs
     assert str(exc_info[1]).startswith(_generic_foreign_key_refusal(GlobalIDFilter)), exc_info[1]
 
 
-def _generic_relation_schema(leaf: Filter) -> DjangoSchema:
+def _generic_relation_schema(leaf: Filter, *, conditioned: bool = False) -> DjangoSchema:
     """A Relay ``Branch`` type filtering by ``leaf``, one of its ``tags``.
 
     ``Branch.tags`` is a ``GenericRelation`` (the reverse of ``TaggedItem.content_object``)
@@ -561,7 +561,10 @@ def _generic_relation_schema(leaf: Filter) -> DjangoSchema:
             info: Info[object, object],
             where: JSON | None = None,
         ) -> QuerySet[models.Branch]:
-            rows = models.Branch.objects.order_by("pk")
+            condition = Q(tags__tag="t") if conditioned else Q()
+            rows = models.Branch.objects.alias(
+                vtags=FilteredRelation("tags", condition=condition),
+            ).order_by("pk")
             return rows if where is None else BranchTagFilter.apply_sync(where, rows, info)
 
         branches: QuerySet[models.Branch] = strawberry.field(
@@ -574,27 +577,62 @@ def _generic_relation_schema(leaf: Filter) -> DjangoSchema:
 
 
 @pytest.mark.django_db
-def test_a_globalid_filter_through_a_generic_relation_compares_the_tag_key() -> None:
+@pytest.mark.parametrize("field_name", ["tags", "vtags"])
+@pytest.mark.parametrize("listed", [False, True], ids=["single", "multiple"])
+@pytest.mark.parametrize("conditioned", [False, True], ids=["unconditioned", "conditioned"])
+def test_a_globalid_filter_through_a_generic_relation_compares_the_tag_key(
+    field_name: str,
+    *,
+    listed: bool,
+    conditioned: bool,
+) -> None:
     """The reverse of a ``GenericForeignKey`` is a relation Django joins, so it stays filterable.
 
     A ``TaggedItem`` node id keeps the branch that tag is attached to; a node id the
-    tag's key cannot hold answers ``GLOBALID_INVALID``.
+    tag's key cannot hold answers ``GLOBALID_INVALID``, naming ``TaggedItem`` through
+    the relation and a filtered alias alike. A conditioned
+    alias keeps Django's own join condition.
     """
     target = models.Branch.objects.create(name="Target", city="Boston")
     sibling = models.Branch.objects.create(name="Sibling", city="Boston")
+    models.TaggedItem.objects.create(content_object=sibling, tag="extra")
     tag = models.TaggedItem.objects.create(content_object=target, tag="t")
-    models.TaggedItem.objects.create(content_object=sibling, tag="s")
-    schema = _generic_relation_schema(GlobalIDFilter(field_name="tags"))
+    sibling_tag = models.TaggedItem.objects.create(content_object=sibling, tag="s")
+    leaf = (
+        GlobalIDMultipleChoiceFilter(field_name=field_name)
+        if listed
+        else GlobalIDFilter(field_name=field_name)
+    )
+    schema = _generic_relation_schema(leaf, conditioned=conditioned)
     query = "query($where: JSON!) { branches(where: $where) { name } }"
 
     value = str(relay.GlobalID(type_name="library.taggeditem", node_id=str(tag.pk)))
-    payload = _post(schema, query, {"where": {"tagged": value}})
+    payload = _post(schema, query, {"where": {"tagged": [value] if listed else value}})
     assert payload == {"data": {"branches": [{"name": "Target"}]}}, payload
 
+    sibling_value = str(
+        relay.GlobalID(type_name="library.taggeditem", node_id=str(sibling_tag.pk)),
+    )
+    payload = _post(
+        schema,
+        query,
+        {"where": {"tagged": [sibling_value] if listed else sibling_value}},
+    )
+    expected = [] if conditioned and field_name != "tags" else [{"name": "Sibling"}]
+    assert payload == {"data": {"branches": expected}}, payload
+
     malformed = str(relay.GlobalID(type_name="library.taggeditem", node_id="abc"))
-    payload = _post(schema, query, {"where": {"tagged": malformed}})
+    payload = _post(
+        schema,
+        query,
+        {"where": {"tagged": [value, malformed] if listed else malformed}},
+    )
     assert payload["data"] is None, payload
     assert json_at(payload, "errors", 0, "extensions", "code") == "GLOBALID_INVALID", payload
+    message = json_str(json_at(payload, "errors", 0, "message"))
+    assert "not a valid TaggedItem key value" in message, payload
+    if listed:
+        assert "at index 1" in message, payload
 
 
 def _tagged_object_method_filter() -> type[FilterSet]:
