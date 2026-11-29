@@ -681,7 +681,7 @@ referenced symbols. Key parameterize-don't-average obligations, restated:
   the divergent order).
 - D3: model decode rides `decode_provided_fields`. Bind stashes total-coverage
   `InputFieldSpec`s (merged dataclass included) plus a Django-field index for
-  `extra(spec)` (`relation_field.null`) and `_provided_attr_names` reversal.
+  `extra(spec)` (`relation_field.null`) and `_model_decode_step`'s FK reversal.
   Exclusion is a bind-time `EXCLUDED` kind + capture handler, not a request-time
   `excluded_input_fields` flag. Scalar handler is `decoded_into` composed as
   null-reject → `decode_scalar_leaf` → `_make_aware_if_naive`. The handler map
@@ -735,7 +735,7 @@ symbol before closing each item): `ActiveInputPermissionMixin`
 - **D3 merged-input coverage**: bind must produce a spec for every field on
   the merged dataclass (`decode_provided_fields` KeyErrors on a miss). A
   non-column override attr is a bind-time `ConfigurationError`.
-  `_provided_attr_names` reverses FK attrs via the bind-time Django-field
+  `_model_decode_step` reverses FK attrs via the bind-time Django-field
   index.
 - **B1 dead-delegate deletion** is gated on the cookbook-parity check (see
   Risks): if the delegates are documented consumer surface, they are

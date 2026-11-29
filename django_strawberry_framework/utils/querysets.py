@@ -1282,7 +1282,7 @@ async def run_in_one_sync_boundary(
 def _concrete_or_none(candidate: object) -> type[models.Model] | None:
     """Return ``candidate._meta.concrete_model`` if ``candidate`` is a model class, else ``None``.
 
-    ``types/base.py::_hinted_prefetch_seed_defect`` compares a hinted ``Prefetch``
+    ``types/base.py::_validate_optimizer_hints`` compares a hinted ``Prefetch``
     seed's model with the relation's target by their concrete models; a value that is
     not a model class answers ``None``. ``_meta`` is read statically
     (``utils/introspection.py::mro_attr``).

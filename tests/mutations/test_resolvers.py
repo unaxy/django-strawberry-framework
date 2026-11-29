@@ -54,6 +54,7 @@ from apps.products import models as product_models
 from apps.products.services import seed_data
 from asgiref.sync import sync_to_async
 from django import forms
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
@@ -1987,12 +1988,13 @@ def test_raw_pk_m2m_existence_check_coerces_out_of_range_pk_no_overflow() -> Non
 # ---------------------------------------------------------------------------
 
 
-def test_provided_attr_names_keeps_scalar_id_suffix_field() -> None:
-    """``_provided_attr_names`` keeps a scalar ``<x>_id`` field under its real name (spec-036).
+@pytest.mark.django_db
+def test_model_decode_step_keeps_scalar_id_suffix_field_provided() -> None:
+    """``_model_decode_step`` keeps a scalar ``<x>_id`` field under its real name (spec-036).
 
     The FK reversal is index-driven: ``content_type_id`` (a real FK attr) maps to
     ``content_type``, while ``object_id`` (a scalar) stays ``object_id`` - never
-    mangled to ``object``.
+    mangled to ``object`` - so neither provided column lands in the ``full_clean`` exclude.
     """
 
     @strawberry.input
@@ -2001,14 +2003,21 @@ def test_provided_attr_names_keeps_scalar_id_suffix_field() -> None:
         tag: str
         content_type_id: int
 
+    content_type = ContentType.objects.get_for_model(library_models.TaggedItem)
+    data = Probe(object_id=5, tag="x", content_type_id=saved_pk(content_type))
     assert has_object_definition(Probe)
-    _specs, model_fields = mutation_input_field_specs(library_models.TaggedItem, Probe)
-    provided = resolvers._provided_attr_names(
-        model_fields,
-        {"object_id": 5, "tag": "x", "content_type_id": 1},
-        [],
+    specs, model_fields = mutation_input_field_specs(library_models.TaggedItem, Probe)
+    decoded = resolvers._model_decode_step(
+        library_models.TaggedItem,
+        data,
+        make_info(),
+        instance=None,
+        specs=specs,
+        model_fields=model_fields,
     )
-    assert provided == {"object_id", "tag", "content_type"}
+    assert isinstance(decoded, tuple)
+    assert "id" in decoded[2].fields
+    assert {"object_id", "tag", "content_type"}.isdisjoint(decoded[2].fields)
 
 
 def test_relation_field_index_excludes_generic_foreign_key() -> None:

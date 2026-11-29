@@ -98,7 +98,6 @@ if TYPE_CHECKING:
     from typing_extensions import TypeIs
 
     from django_strawberry_framework.filters.sets import FilterSet
-    from django_strawberry_framework.optimizer.hints import _PrefetchAny
     from django_strawberry_framework.orders.sets import OrderSet
     from django_strawberry_framework.utils.typing import ModelField
 
@@ -1369,8 +1368,7 @@ def _validate_optimizer_hints(
        entering the relation branch.
     3. Every hint value is an ``OptimizerHint`` instance.
     4. Every ``OptimizerHint.prefetch(Prefetch(lookup, queryset=seed))``
-       without ``to_attr`` seeds rows the lookup's relation can serve
-       (``_hinted_prefetch_seed_defect``).
+       without ``to_attr`` seeds rows the lookup's relation can serve.
 
     Field-name error sites route through ``_refuse_unknown_fields``
     so the consumer-visible shape matches ``Meta.fields`` /
@@ -1424,60 +1422,38 @@ def _validate_optimizer_hints(
             f"got non-OptimizerHint for: {sorted(set(hints) - set(validated))}",
         )
     for key, hint in validated.items():
-        if hint.prefetch_obj is None:
+        prefetch = hint.prefetch_obj
+        # Only a ``Prefetch`` without ``to_attr`` is checked: a ``to_attr`` lands its rows on
+        # that attribute, which only a consumer-assigned resolver reads, never on the
+        # relation's cache, and a ``Prefetch`` with no queryset has no seed.
+        if prefetch is None or prefetch.queryset is None or prefetch.to_attr:
             continue
-        defect = _hinted_prefetch_seed_defect(model, hint.prefetch_obj)
-        if defect is not None:
-            raise ConfigurationError(f"OptimizerHint.prefetch(obj) on {type_name}.{key}: {defect}")
+        lookup = introspection.text(prefetch.prefetch_through)
+        # A lookup it cannot resolve (a generic relation, a lazy string target) is left to
+        # Django at fetch.
+        target = _prefetch_relation_target_or_none(model, lookup)
+        if target is None:
+            continue
+        concrete = _concrete_or_none(target)
+        # Django builds a prefetch's rows from its queryset's ``Query.model`` and hands them to
+        # the relation as they are: the seed serves it only when its model is the target or a
+        # proxy of it, and both the public ``QuerySet.model`` and ``Query.model`` must pass.
+        for row_model in (prefetch.queryset.query.model, prefetch.queryset.model):
+            if not (
+                is_class(row_model)
+                and issubclass(row_model, target)
+                and _concrete_or_none(row_model) is concrete
+            ):
+                served, wanted = introspection.name(row_model), target.__name__
+                raise ConfigurationError(
+                    f"OptimizerHint.prefetch(obj) on {type_name}.{key}: the hinted "
+                    f"Prefetch({lookup!r}) queryset is over {served} rows, but the "
+                    f"{lookup!r} relation targets {wanted} rows. Django builds the prefetched "
+                    f"rows from the queryset's model, so the relation would serve {served} "
+                    f"instances in place of {wanted} ones. Pass a queryset over {wanted} "
+                    "(or a proxy model of it).",
+                )
     return validated
-
-
-def _hinted_prefetch_seed_defect(
-    model: type[models.Model],
-    prefetch: "_PrefetchAny",
-) -> str | None:
-    """Return why a hinted seed cannot serve its relation, or ``None`` when it can.
-
-    Django builds a prefetch's rows from its queryset's ``Query.model`` and
-    hands them to the lookup's final relation as they are, so a seed serves the
-    relation only when its model is the relation's target or a proxy of it: a
-    subclass sharing the target's concrete model reads the target's table and
-    yields instances the target type's ``is_type_of`` accepts. The target's
-    concrete model under a proxy target, a sibling proxy, a multi-table child or
-    parent and an unrelated model are refused, and both the public
-    ``QuerySet.model`` and the row-building ``Query.model`` must pass, a model
-    slot that holds no model class failing closed. The target comes from
-    Django's relation metadata through
-    ``utils/querysets.py::_prefetch_relation_target_or_none``, over the lookup
-    read as exact text (a ``TextChoices`` / ``StrEnum`` member resolves as its
-    text); a lookup it cannot resolve (a generic
-    relation, a lazy string target) is left to Django at fetch. Only a
-    ``Prefetch`` without ``to_attr`` is checked: a ``to_attr`` lands its rows on
-    that attribute, which only a consumer-assigned resolver reads, never on the
-    relation's cache, and a ``Prefetch`` with no queryset has no seed.
-    """
-    queryset = prefetch.queryset
-    if queryset is None or prefetch.to_attr:
-        return None
-    lookup = introspection.text(prefetch.prefetch_through)
-    target = _prefetch_relation_target_or_none(model, lookup)
-    if target is None:
-        return None
-    concrete = _concrete_or_none(target)
-    for row_model in (queryset.query.model, queryset.model):
-        if not (
-            is_class(row_model)
-            and issubclass(row_model, target)
-            and _concrete_or_none(row_model) is concrete
-        ):
-            served, wanted = introspection.name(row_model), target.__name__
-            return (
-                f"the hinted Prefetch({lookup!r}) queryset is over {served} rows, but the "
-                f"{lookup!r} relation targets {wanted} rows. Django builds the prefetched rows "
-                f"from the queryset's model, so the relation would serve {served} instances in "
-                f"place of {wanted} ones. Pass a queryset over {wanted} (or a proxy model of it)."
-            )
-    return None
 
 
 def _selected_meta_targets(

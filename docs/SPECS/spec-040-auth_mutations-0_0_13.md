@@ -1140,7 +1140,7 @@ to `Register`** with:
   without pairing it to a flavor write step that knows what the value MEANS raises
   there instead of silently discarding it. **The seam must preserve the provided-marker**: `_model_decode_step`
   computes the create-path `full_clean` exclude from the
-  *provided* attrs (`_provided_attr_names` → `_unprovided_exclude`), so naively
+  *provided* attrs (`_model_decode_step`'s provided set → `_unprovided_exclude`), so naively
   popping `password` before the walk would mark it
   **unprovided** and silently drop the `password` column from `full_clean`
   validation. The seam therefore extracts the excluded value while the exclude

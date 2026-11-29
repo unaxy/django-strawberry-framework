@@ -64,7 +64,7 @@ from django_strawberry_framework.utils.execution_mode import async_execution
 from django_strawberry_framework.utils.input_values import UNSET
 
 from .inputs import INPUTS_MODULE_PATH, payload_type_name
-from .operations import operation_takes_data, operation_takes_id
+from .operations import ID_OPERATIONS
 from .sets import iter_mutations
 
 if TYPE_CHECKING:
@@ -224,9 +224,9 @@ def _synthesized_mutation_signature(mutation_cls: WriteMutationClass) -> inspect
     operation = meta.operation
 
     arguments: list[tuple[str, object]] = []
-    if operation_takes_id(operation):
+    if operation in ID_OPERATIONS:
         arguments.append(("id", strawberry.ID))
-    if operation_takes_data(operation):
+    if operation in {"create", "update", "form"}:
         data_ann = _lazy_ref(mutation_cls.input_type_name(meta), mutation_cls.input_module_path)
         arguments.append(("data", data_ann))
 

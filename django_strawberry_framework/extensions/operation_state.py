@@ -440,30 +440,6 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
         return self.__dict__.get("_compatibility_state")
 
 
-def _operation_states(
-    extensions: Iterable[SchemaExtension],
-    execution_context: ExecutionContext,
-) -> _OperationStates:
-    """Build the state each operation-bound extension answers this operation from.
-
-    Only the package's own operation-bound extensions are selected: a consumer
-    extension is neither wrapped, copied, nor proxied, and keeps whatever
-    upstream assigned it.
-
-    Building the state also drops whatever a plain ``strawberry.Schema`` left on
-    the instance, so a read outside an operation never answers with an earlier
-    schema's context. Every supported spelling arrives here - a class entry
-    resolved fresh, an accepted instance, a factory's singleton - so this is the
-    one point that sees them all.
-    """
-    selected = tuple(extension for extension in extensions if _is_operation_bound(extension))
-    for extension in selected:
-        extension.__dict__.pop("_compatibility_state", None)
-    return tuple(
-        (extension, extension._new_operation_state(execution_context)) for extension in selected
-    )
-
-
 def _bind_resumed(variable: ContextVar[_ValueT], value: _ValueT) -> _Binding:
     """Bind ``variable`` to ``value`` again for one resume."""
     return functools.partial(variable.reset, variable.set(value))
@@ -695,9 +671,15 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
     ) -> None:
         """Build the runner and file each operation-bound extension's state for this operation."""
         super().__init__(execution_context=execution_context, extensions=extensions)
-        self._operation_states: _OperationStates = _operation_states(
-            self.extensions,
-            execution_context,
+        # Only the package's own operation-bound extensions get state; a consumer extension
+        # keeps whatever upstream assigned it. Building the state also drops whatever a plain
+        # ``strawberry.Schema`` left on the instance, so a read outside an operation never
+        # answers with an earlier schema's context.
+        bound = tuple(extension for extension in self.extensions if _is_operation_bound(extension))
+        for extension in bound:
+            extension.__dict__.pop("_compatibility_state", None)
+        self._operation_states: _OperationStates = tuple(
+            (extension, extension._new_operation_state(execution_context)) for extension in bound
         )
         self._operation_mode: OperationMode | None = _declared_operation_mode(self.extensions)
         self._runner_scope: _RunnerScope | None = None

@@ -217,7 +217,7 @@ from django_strawberry_framework.utils.write_values import (
 
 from . import inputs
 from .inputs import EXCLUDED, payload_object_slot
-from .operations import operation_takes_id
+from .operations import ID_OPERATIONS
 from .permissions import _require_sync_bool_auth_result
 
 if TYPE_CHECKING:
@@ -428,7 +428,7 @@ def run_write_pipeline_sync(
         if primary_type is None
         else _WriteTarget(primary_type, payload_object_slot(primary_type), model_for(primary_type))
     )
-    locate_target = None if target is None or not operation_takes_id(meta.operation) else target
+    locate_target = None if target is None or meta.operation not in ID_OPERATIONS else target
 
     # The managed-transaction gate + the pinned write alias (mutation atomicity): the
     # completion-spanning ``DjangoSchema`` transaction must already be open on the
@@ -933,35 +933,6 @@ def locate_instance(
     return instance
 
 
-def _provided_attr_names(
-    model_fields: ModelFieldIndex,
-    scalar_and_fk_attrs: dict[str, object],
-    m2m_assignments: _M2MAssignments,
-) -> set[str]:
-    """Return the model field names a partial input provided (for the exclude carve-out).
-
-    Maps each decoded ``<field>_id`` FK attr back to its model field name
-    (``category_id`` -> ``category``) so ``_unprovided_exclude`` reasons over
-    model field names, and includes provided M2M field names.
-
-    The FK-to-field reversal uses the bind-time Django-field index
-    (``_model_fields_by_attr``) as the source of truth - ``model_fields[attr].name``
-    is ``category`` for a forward FK stored under ``category_id``, and ``object_id``
-    for a scalar literally named ``<x>_id``. A blind string-suffix strip
-    (``attr[:-3] if attr.endswith("_id")``) would mangle
-    ``library.TaggedItem.object_id`` to ``object``, so the real scalar field would
-    read as unprovided, be added to both ``CleanExcludes`` sets, and skip
-    validation - surfacing later as a mis-labeled ``IntegrityError``. Scalar attrs
-    (including any ending in ``_id``) therefore stay under their real name.
-    """
-    names: set[str] = set()
-    for attr in scalar_and_fk_attrs:
-        names.add(model_fields[attr].name)
-    for m2m_name, _keys in m2m_assignments:
-        names.add(m2m_name)
-    return names
-
-
 def _column_field_names(model: type[models.Model]) -> set[str]:
     """Return the name of every field of ``model`` that carries a column."""
     return {field.name for field in model._meta.get_fields() if hasattr(field, "column")}
@@ -1287,7 +1258,12 @@ def _model_decode_step(
         for attr, value in scalar_and_fk_attrs.items():
             setattr(target, attr, value)
 
-    provided = _provided_attr_names(model_fields, scalar_and_fk_attrs, m2m_assignments)
+    # FK attrs map back through the bind-time index (``category_id`` -> ``category``); a blind
+    # ``_id`` suffix strip would mangle a scalar such as ``library.TaggedItem.object_id``, so its
+    # column would read as unprovided and skip ``full_clean`` validation.
+    provided = {model_fields[attr].name for attr in scalar_and_fk_attrs} | {
+        name for name, _keys in m2m_assignments
+    }
     # The exclusion seam preserves the provided-marker: an excluded
     # input WAS provided, so it still counts for the exclude calculation.
     provided |= {model_fields[attr].name for attr in excluded_values}

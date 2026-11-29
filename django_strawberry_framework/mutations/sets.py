@@ -534,7 +534,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         if input_cls is not None:
             # The decode's bind-time hand-off: total-coverage specs (merged
             # dataclass, consumer overrides included) + the Django-field index
-            # (``relation_field.null`` and the ``_provided_attr_names``
+            # (``relation_field.null`` and ``_model_decode_step``'s
             # FK-to-field-name reversal).
             cls._input_field_specs, cls._model_fields_by_attr = mutation_input_field_specs(
                 backing_model_of(meta),
@@ -557,7 +557,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         ``mutations/fields.py::_synthesized_mutation_signature`` consults this
         seam, so this is the single source for the model ``data:``
         lazy-ref name. A delete is id-only and materializes no input, so the field
-        factory never consults this seam for one (``operation_takes_data`` gates the
+        factory never consults this seam for one (that signature's operation test gates the
         ``data:`` ref).
         """
         return mutation_input_shape(

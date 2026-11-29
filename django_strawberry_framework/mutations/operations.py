@@ -18,16 +18,6 @@ from .inputs import CREATE, PARTIAL
 ID_OPERATIONS: frozenset[str] = frozenset({"update", "delete"})
 
 
-def operation_takes_id(name: str) -> bool:
-    """Return whether an operation takes a root ``id: ID!`` argument."""
-    return name in ID_OPERATIONS
-
-
-def operation_takes_data(name: str) -> bool:
-    """Return whether an operation takes a root ``data: ...`` argument."""
-    return name in {"create", "update", "form"}
-
-
 #: Mapping of operation name to input generator kind (``CREATE`` / ``PARTIAL``)
 #: for operations that materialize an input class.
 NON_DELETE_OPERATION_INPUT_KIND: dict[str, str] = {"create": CREATE, "update": PARTIAL}
