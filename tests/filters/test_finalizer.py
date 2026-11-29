@@ -4610,6 +4610,21 @@ def test_a_lookup_registered_before_the_set_publishes_builds(path: str) -> None:
     assert hasattr(sys.modules[INPUTS_MODULE_PATH], "SpecimenFilterInputType")
 
 
+def test_a_relation_lookup_does_not_inherit_its_target_keys_transform() -> None:
+    """A transform in ``lookup_expr`` must resolve on the relation that owns the lookup."""
+    with register_lookup(BigIntegerField, Abs), pytest.raises(ConfigurationError) as exc_info:
+        _build_at_root(
+            _specimen_set(
+                [],
+                {"probe": ListFilter(field_name="branch", lookup_expr="abs__in")},
+                model=Shelf,
+            ),
+        )
+    assert "field_name 'branch' and lookup_expr 'abs__in'" in str(exc_info.value)
+    assert "no transform or lookup 'abs'" in str(exc_info.value)
+    assert isinstance(exc_info.value.__cause__, LookupValidationError)
+
+
 def test_a_lookup_registered_after_a_set_publishes_is_not_seen_by_the_next_set() -> None:
     """Nothing is kept between sets: a registration gone when the next set publishes refuses it.
 

@@ -147,7 +147,6 @@ from django_strawberry_framework.utils.querysets import (
     _names_to_path,
     base_queryset,
     coerce_field_value_or_none,
-    lookup_target_fields,
     split_lookup,
     truncates_to_integer,
 )
@@ -605,9 +604,11 @@ def _query_lookup_operand(
     Split as ``Query.build_filter`` splits the argument (``utils/querysets.py::split_lookup``)
     and the leftover walked from where the path ends as ``Query.build_lookup`` walks it
     (``utils/relations.py::_walk_lookup_expr``): the field is the output of the lookup's
-    left-hand side, an annotation's own or a transform's of it. Uncached: the query is
-    the request's. A path ending on a reverse relation (a ``FilteredRelation`` alias of
-    one) answers it as ``_model_lookup_operand`` answers the relation's own name on the
+    left-hand side, an annotation's own or a transform's of it. Uncached: the query may
+    carry per-request annotations. A concrete starting field delegates to ``_lookup_operand``,
+    preserving its generated-column normalization. A path ending on a reverse relation
+    (a ``FilteredRelation`` alias of one) answers it as ``_model_lookup_operand`` answers
+    the relation's own name on the
     model: the relation and the lookup its forward field registers. ``None`` where Django
     refuses the path or no walk
     accepts the leftover (``FieldError``, ``LookupValidationError``).
@@ -617,7 +618,10 @@ def _query_lookup_operand(
             query,
             LOOKUP_SEP.join((field_path, lookup_expr)),
         )
-        walk = _walk_lookup_expr(start, LOOKUP_SEP.join(leftover) or "exact")
+        expression = LOOKUP_SEP.join(leftover) or "exact"
+        if is_concrete_field(start):
+            return _lookup_operand(start, expression)
+        walk = _walk_lookup_expr(start, expression)
         if isinstance(start, models.ForeignObjectRel):
             return _LookupOperand.resolved(start, walk.lookup, walk.node_types)
         output = read_attr(walk.lhs, "output_field", None)
@@ -905,13 +909,13 @@ def _filterset_lookup_operand(
 
     A ``field_name`` naming a model field is resolved by ``_filterset_resolved_field``
     (``pk`` read as the column its key stores). One naming none is split as
-    ``Query.build_filter`` splits a filter argument (``Query.solve_lookup_type``), its
-    column the one the field part names (``utils/querysets.py::lookup_target_fields``)
-    and its transforms walked ahead of the ``lookup_expr``. ``None`` for a filterset with
+    ``Query.build_filter`` splits a filter argument (``Query.solve_lookup_type``),
+    starting at the final field Django resolves (``_query_lookup_operand``), with its
+    transforms walked ahead of the ``lookup_expr``. ``None`` for a filterset with
     no model, a path Django refuses (a name naming nothing, a ``FilteredRelation`` alias
     only the queryset a filter runs on holds), or one whose remainder is no transform of
-    the column its field part reaches (a field part ending on a relation reaches its key,
-    so ``tag__year`` and a queryset annotation past a relation, ``series__handle``, read
+    the field its path reaches (a relation takes its own lookups, never its target key's
+    transforms, so ``tag__year`` and a queryset annotation past a relation, ``series__handle``, read
     none). The path is the one Django walks (``_filterset_walked_lookup``): a
     ``lookup_expr`` continuing it across a relation (``field_name="shelf",
     lookup_expr="topic__icontains"``) answers the column it reaches, as
@@ -961,17 +965,7 @@ def _model_lookup_operand(
     """
     column = _model_resolved_field(model, field_path).field
     if column is None:
-        query = Query(model)
-        try:
-            transforms, field_parts, _expression = query.solve_lookup_type(field_path)
-        except FieldError:
-            return _LookupOperand(None, _names_null_test(lookup_expr))
-        # The field part is the one Django's split just walked, so it names a column.
-        path_column = require(
-            lookup_target_fields(query, LOOKUP_SEP.join(field_parts))[0],
-            is_concrete_field,
-        )
-        operand = _lookup_operand(path_column, LOOKUP_SEP.join((*transforms, lookup_expr)))
+        operand = _query_lookup_operand(Query(model), field_path, lookup_expr)
         return _LookupOperand(None, _names_null_test(lookup_expr)) if operand is None else operand
     if not is_concrete_field(column):
         try:

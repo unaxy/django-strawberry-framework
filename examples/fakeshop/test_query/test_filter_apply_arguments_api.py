@@ -33,7 +33,7 @@ import copy
 import datetime
 import logging
 import os
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, ClassVar, NamedTuple, NoReturn
 
@@ -93,6 +93,7 @@ from django_strawberry_framework.filters import (
     RangeFilter,
     RelatedFilter,
 )
+from django_strawberry_framework.filters.base import _lookup_operand, _model_lookup_operand
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import (
     is_list_or_tuple,
@@ -8305,3 +8306,151 @@ def test_an_alias_condition_reading_an_annotation_its_joins_would_rebind_is_refu
         _post(schema, {"leaf": "bk2"}, transport=transport, selection=selected.column),
         selected.message,
     )
+
+
+@pytest.fixture
+def branch_abs_lookup() -> Iterator[None]:
+    """Register Django's native transform on the key for this test's schema lifetime only."""
+    _lookup_operand.cache_clear()
+    _model_lookup_operand.cache_clear()
+    try:
+        with register_lookup(django_models.BigIntegerField, Abs):
+            yield
+    finally:
+        _lookup_operand.cache_clear()
+        _model_lookup_operand.cache_clear()
+
+
+def _branch_names_as_abs(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """An ordinary text annotation named like a transform registered on the branch key."""
+    return rows.annotate(abs=django_models.F("name"))
+
+
+def _branch_abs_target(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
+    del cls, info
+    return _branch_names_as_abs(rows)
+
+
+def _branch_abs_criteria() -> tuple[type[FilterSet], type[FilterSet]]:
+    """Own and expanded leaves comparing the same text annotation on each shelf's branch."""
+
+    class BranchCriteria(FilterSet):
+        keys = ListFilter(field_name="id__abs", lookup_expr="in")
+        names = ListFilter(field_name="abs", lookup_expr="in")
+
+        class Meta:
+            model = models.Branch
+            fields = []
+
+    class ShelfCriteria(FilterSet):
+        names = ListFilter(field_name="branch__abs", lookup_expr="in")
+        native_names = ListFilter(field_name="branch__name", lookup_expr="in")
+        lengths = ListFilter(field_name="code_length__abs", lookup_expr="in")
+        branch = RelatedFilter(BranchCriteria, field_name="branch")
+
+        class Meta:
+            model = models.Shelf
+            fields = []
+
+    return BranchCriteria, ShelfCriteria
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("branch_abs_lookup")
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "own-flat",
+        "child-flat",
+        "child-nested",
+        "native-field",
+        "generated-transform",
+        "scalar-transform",
+        "own-annotation",
+    ],
+)
+def test_a_last_hop_annotation_is_not_guessed_from_the_related_keys_transform(
+    spelling: str,
+    transport: str,
+) -> None:
+    """A flat and nested leaf read the same target annotation, while native transforms still work."""
+    north = models.Branch.objects.create(name="north")
+    south = models.Branch.objects.create(name="southern")
+    for branch in (north, south):
+        models.Shelf.objects.create(branch=branch, code=branch.name)
+    branch_criteria, shelf_criteria = _branch_abs_criteria()
+    if spelling in {"scalar-transform", "own-annotation"}:
+        schema = _schema(
+            branch_criteria,
+            models.Branch,
+            transport=transport,
+            annotated=_branch_names_as_abs,
+        )
+        where = (
+            {"keys": {"in_": [str(north.pk)]}}
+            if spelling == "scalar-transform"
+            else {"names": {"in_": ["north"]}}
+        )
+        selection = "name"
+    else:
+        selection = "code"
+        branch_type = make_django_type(
+            "BranchAbsAnnotationTarget",
+            models.Branch,
+            ("name",),
+            node=False,
+            namespace_extra={"get_queryset": classmethod(_branch_abs_target)},
+        )
+        schema = _schema(
+            shelf_criteria,
+            models.Shelf,
+            transport=transport,
+            fields=(selection,),
+            targets=(branch_type,),
+        )
+        value: JSONObject = {"in_": ["north"]}
+        where = (
+            {"branch": {"names": value}}
+            if spelling == "child-nested"
+            else {"branch__names": value}
+            if spelling == "child-flat"
+            else {"lengths": {"in_": ["5"]}}
+            if spelling == "generated-transform"
+            else {"native_names" if spelling == "native-field" else "names": value}
+        )
+    assert _post(schema, where, transport=transport, selection=selection) == {
+        "data": {"rows": [{selection: "north"}]},
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("branch_abs_lookup")
+@pytest.mark.parametrize("child", [False, True], ids=["own-flat", "child-flat"])
+def test_raw_last_hop_annotation_members_use_the_target_form_field(*, child: bool) -> None:
+    """Raw `.qs` filters text members rather than rejecting them as the related key's integers."""
+    for name in ("north", "south"):
+        branch = models.Branch.objects.create(name=name)
+        models.Shelf.objects.create(branch=branch, code=name)
+    _branch_criteria, shelf_criteria = _branch_abs_criteria()
+    branch_type = make_django_type(
+        "RawBranchAbsAnnotationTarget",
+        models.Branch,
+        ("name",),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(_branch_abs_target)},
+    )
+    schema = _schema(
+        shelf_criteria,
+        models.Shelf,
+        transport="sync",
+        fields=("code",),
+        targets=(branch_type,),
+        direct=True,
+    )
+    assert _post(
+        schema,
+        {"branch__names" if child else "names": ["north"]},
+        transport="sync",
+        selection="code",
+    ) == {"data": {"rows": [{"code": "north"}]}}
