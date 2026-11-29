@@ -38,9 +38,10 @@ when ``tests/`` is collected:
    an autouse plugin so function-local model declarations in every test tree
    are removed before later tests inspect Django's relation graph.
 
-5. The shared-checkout guard. A run rooted at the shared checkout (the folder that
-   holds ``.work/``) stops before collection unless a person started it at a
-   terminal: agents test in a private copy through ``scripts/work.py run``
+5. The shared-checkout guard. Loading the shared checkout's conftest (in the
+   folder that holds ``.work/``) stops pytest before collection unless the
+   maintainer explicitly overrides the guard. Agents run pytest in a private
+   copy through ``scripts/work.py``
    (``scripts/shared_checkout_guard.py::pytest_refusal``).
 """
 
