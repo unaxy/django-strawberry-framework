@@ -230,7 +230,7 @@ class FieldMeta:
         # reports the same forward M2M as ``concrete = True`` with
         # ``attname == name``, so ``concrete is False`` alone misses the floor.
         # The walker appends ``attname`` to ``plan.only_fields`` verbatim
-        # (``walker.py::_record_relation_access``); a non-column name poisons
+        # (``walker.py::_record_relation_carriers``); a non-column name poisons
         # the projection Django silently drops at compile time. Drop the
         # poisoned value when the field POSITIVELY declares itself non-concrete
         # OR is many-to-many (no source-table column on any supported Django).

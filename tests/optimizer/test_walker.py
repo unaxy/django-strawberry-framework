@@ -79,7 +79,6 @@ from django_strawberry_framework.optimizer.nested_planner import (
     _aliased_arguments_diverge,
     _concrete_order_columns,
     _divergent_key_windows,
-    _record_accounted_keys,
     _response_key_arguments_conflict,
 )
 from django_strawberry_framework.optimizer.plans import (
@@ -3216,20 +3215,6 @@ def test_non_windowable_relation_still_records_a_malformed_pagination_identity(
     )
     assert not plan.prefetch_related
     assert list(plan.planned_resolver_keys) == ["category@categoryConnection"]
-
-
-@pytest.mark.parametrize("divergent", [False, True], ids=["shared", "divergent"])
-def test_record_accounted_keys_with_no_keys_records_nothing(*, divergent: bool) -> None:
-    """An empty key list records no identity, even under the shared-window scheme."""
-    plan = OptimizationPlan()
-    _record_accounted_keys(
-        plan,
-        [],
-        divergent=divergent,
-        runtime_paths=(("objs", "booksConnection"),),
-        resolver_identities=("GenreType.books@objs.booksConnection",),
-    )
-    assert list(plan.planned_resolver_keys) == []
 
 
 def test_relation_connections_slot_recorded() -> None:

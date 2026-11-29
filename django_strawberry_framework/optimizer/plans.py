@@ -151,12 +151,7 @@ class _IndexedList(list[_T]):
 
     __slots__: tuple[str, ...] = ("_key", "_seen")
 
-    def __init__(
-        self,
-        values: Iterable[_T] = (),
-        *,
-        key: Callable[[_T], object] | None = None,
-    ) -> None:
+    def __init__(self, *, key: Callable[[_T], object] | None = None) -> None:
         # ``key=None`` means "index by the value itself". ``append_unique``
         # is the walker's single hottest call (one per scalar projection, connector
         # column, and resolver key), so the identity branch is inlined rather than
@@ -165,8 +160,6 @@ class _IndexedList(list[_T]):
         super().__init__()
         self._key: Callable[[_T], object] | None = key
         self._seen: set[object] = set()
-        for value in values:
-            self.append_unique(value)
 
     def append_unique(self, value: _T) -> None:
         """Append ``value`` once, using the sidecar index (every key is a ``str``)."""
@@ -433,7 +426,7 @@ class OptimizationPlan:
             finalized_fk_id_elisions=frozenset(self.fk_id_elisions),
             finalized_planned_resolver_keys=frozenset(self.planned_resolver_keys),
             finalized_lookup_paths=frozenset(
-                _lookup_paths_from_parts(select_related, prefetch_related),
+                (*select_related, *_prefetch_lookup_paths(prefetch_related)),
             ),
         )
 
@@ -727,37 +720,6 @@ def _loads(select_mask: dict[object, object], entry: str, model: type[models.Mod
     return _mask_covers(select_mask, entry_mask)
 
 
-def merged_projection(
-    queryset: QuerySet[_M, _RowT],
-    names: Sequence[str],
-) -> tuple[list[str], bool]:
-    """Union the queryset's own projection with ``names`` as loaded column sets.
-
-    Returns ``(entries, defer_mode)``: the entries to write with ``.only()``
-    (``defer_mode=False``) or ``.defer()`` (``defer_mode=True``). Neither side's
-    entries are dropped:
-
-    - no projection on the queryset: ``names`` as given;
-    - a consumer ``.only(C)``: ``names`` first (plan order), then ``C``'s extra
-      entries in sorted order - Django's ``.only()`` chaining REPLACES the set, so
-      the union has to be spelled out;
-    - a consumer ``.defer(D)``: the consumer loads every column but ``D``, so the
-      union defers ``D`` minus every column ``names`` loads, as Django's select
-      mask reads both (``_loads``).
-    """
-    entries = list(dict.fromkeys(names))
-    loading = _consumer_projection(queryset)
-    if loading is None:
-        return entries, False
-    existing, defer_flag = loading
-    if not defer_flag:
-        append_unique_many(entries, sorted(existing))
-        return entries, False
-    model = queryset.model
-    read = _select_mask(model, entries)
-    return [entry for entry in sorted(existing) if not _loads(read, entry, model)], True
-
-
 def _consumer_projection(
     queryset: QuerySet[models.Model, object],
 ) -> tuple[frozenset[str], bool] | None:
@@ -840,7 +802,8 @@ def apply_projection(
     resolver, a default manager) are reconciled with ``names``:
 
     - its ``.only()`` / ``.defer()``: the loaded set becomes the UNION of what it
-      loads and what ``names`` reads (``merged_projection``). Django's ``.only()``
+      loads and what ``names`` reads (``names`` first, then the queryset's own
+      ``.only()`` entries in sorted order). Django's ``.only()``
       chaining replaces the set, so a plain ``.only(*names)`` would drop the
       queryset's columns, and leaving its set in place would lazy-load every
       selected column once per row;
@@ -863,13 +826,19 @@ def apply_projection(
     ``.defer()`` unchanged, every column loaded; a queryset that carries one is
     widened exactly as under ``introduce=True``.
     """
-    if not introduce and _consumer_projection(queryset) is None:
+    loading = _consumer_projection(queryset)
+    if loading is None and not introduce:
         return queryset
-    entries, defer_mode = merged_projection(queryset, names)
-    if defer_mode:
-        cleared = queryset.defer(None)
-        return cleared.defer(*entries) if entries else cleared
     model = queryset.model
+    entries = list(dict.fromkeys(names))
+    if loading is not None:
+        existing, defer_flag = loading
+        if defer_flag:
+            read = _select_mask(model, entries)
+            kept = [entry for entry in sorted(existing) if not _loads(read, entry, model)]
+            cleared = queryset.defer(None)
+            return cleared.defer(*kept) if kept else cleared
+        append_unique_many(entries, sorted(existing))
     select_mask = _select_mask(model, entries)
     extras: list[str] = []
     for path in sorted(_flatten_select_related(queryset.query.select_related)):
@@ -1830,7 +1799,7 @@ def diff_plan_for_queryset(
 
     ``only_fields`` - otherwise never diffed. A consumer ``.only(...)`` / ``.defer(...)``
     is reconciled where the projection is written
-    (``apply_projection`` -> ``merged_projection``): the applied
+    (``apply_projection``): the applied
     queryset loads the union of the consumer's columns and the
     selection's, so neither side's columns lazy-load per row.
 
@@ -2142,16 +2111,6 @@ def _sealed_consumer_prefetch(
     if instance_state(seed).get("model") is not seal.model or seed.query.is_sliced:
         return None
     return Prefetch(path, queryset=seal.seal(seed, info))
-
-
-def _lookup_paths_from_parts(
-    select_related: Iterable[str],
-    prefetch_related: Iterable[PrefetchLookup],
-) -> set[str]:
-    """Return relation lookup paths from finalized or construction-time fields."""
-    paths = set(select_related)
-    paths.update(_prefetch_lookup_paths(prefetch_related))
-    return paths
 
 
 def _prefetch_lookup_paths(entries: Iterable[PrefetchLookup], prefix: str = "") -> set[str]:

@@ -673,12 +673,11 @@ def _plan_select_relation(
     JOIN in both spellings, the accessor one for every prefetch lookup planned
     beneath it (``_walk_selections``).
     """
-    _record_relation_access(
-        plan,
-        django_field,
-        prefix,
-        resolver_identities,
-    )
+    # The carrier append MUST run before the FK-id elision check below: the
+    # elided relation resolves to a pk-only stub built from ``obj.<fk>_id``, so
+    # dropping the FK column on that path reintroduces the N+1.
+    _record_relation_carriers(plan, django_field, prefix)
+    append_unique_many(plan.planned_resolver_keys, resolver_identities)
     # Both outcomes below serve the relation without a prefetch, so a consumer
     # ``Prefetch`` that takes this path over withdraws these keys with them.
     _record_path_resolver_keys(plan.select_path_resolver_keys, full_path, resolver_identities)
@@ -750,12 +749,8 @@ def _plan_prefetch_relation(
     identities stay in field-name vocabulary; the lookup string Django consumes
     and the ledgers keyed by it use the accessor.
     """
-    _record_relation_access(
-        plan,
-        django_field,
-        prefix,
-        resolver_identities,
-    )
+    _record_relation_carriers(plan, django_field, prefix)
+    append_unique_many(plan.planned_resolver_keys, resolver_identities)
     lookup_path = f"{lookup_prefix}{instance_accessor(django_field)}"
     has_custom_get_queryset = _target_has_custom_get_queryset(target_type, target_definition)
     if has_custom_get_queryset:
@@ -848,39 +843,6 @@ def _record_prefetch_seal(
             model=django_field.related_model,
             seal=seal,
         ),
-    )
-
-
-def _record_relation_access(
-    plan: OptimizationPlan,
-    django_field: FieldMeta,
-    prefix: str,
-    resolver_identities: tuple[str, ...],
-) -> None:
-    """Record the shared connector and resolver metadata for a relation.
-
-    MUST run before the FK-id elision check in ``_plan_select_relation``:
-    the FK ``attname`` appended to ``plan.only_fields`` here is the column
-    Django still needs to materialise the relation when the JOIN is elided
-    (the elided relation resolves to a pk-only stub built from ``obj.<fk>_id``,
-    whose ``resolve_id`` reads that pk instead of triggering a lazy load
-    through ``obj.<fk>``). Moving this call
-    after the elision check would silently drop the FK column on the
-    elided path and reintroduce the N+1.
-
-    The connector columns are ``FieldMeta.source_link_attnames``: a forward
-    relation's carrier columns on the source row (its FK column, every
-    ``from_fields`` member of a ``ForeignObject``); for every other relation, the
-    non-pk source columns its link targets - a reverse FK / reverse one-to-one
-    link's ``to_field`` / ``to_fields``, an M2M through table's source FK
-    ``to_field`` in either direction, nothing for a ``GenericRelation`` (whose
-    link always targets the pk). Django's prefetch attach reads them on every
-    source row.
-    """
-    _record_relation_carriers(plan, django_field, prefix)
-    append_unique_many(
-        plan.planned_resolver_keys,
-        resolver_identities,
     )
 
 
@@ -1039,12 +1001,8 @@ def _apply_hint(
             full_path=f"{lookup_prefix}{instance_accessor(django_field)}",
             type_name=introspection.name(type_cls),
         )
-        _record_relation_access(
-            plan,
-            django_field,
-            prefix,
-            resolver_identities,
-        )
+        _record_relation_carriers(plan, django_field, prefix)
+        append_unique_many(plan.planned_resolver_keys, resolver_identities)
         # Consumer-supplied Prefetch objects commonly close over a queryset
         # built with request- or user-scoped filters; matching the
         # has_custom_get_queryset discipline in _plan_prefetch_relation, mark
@@ -1126,29 +1084,7 @@ def _scoped_hint_prefetch(
     records as optimizer-planned, are as scoped as a planned relation's. That
     seal also serves a combined hinted queryset as its primary-key set and fails
     a sliced one closed, because the hook narrows what it is handed. Any other
-    target keeps the hinted queryset, rewritten only when it is combined
-    (``_hint_prefetch_over_pk_set``).
-    """
-    if not _target_has_custom_get_queryset(target_type, target_definition):
-        return _hint_prefetch_over_pk_set(prefetch, django_name=django_name, type_name=type_name)
-    scoped = _build_child_queryset(
-        django_field,
-        target_type,
-        info,
-        target_definition=target_definition,
-        seed=prefetch.queryset,
-    )
-    return Prefetch(prefetch.prefetch_through, queryset=scoped, to_attr=prefetch.to_attr)
-
-
-def _hint_prefetch_over_pk_set(
-    prefetch: _PrefetchAny,
-    *,
-    django_name: str,
-    type_name: str,
-) -> _PrefetchAny:
-    """Return ``prefetch`` with a combined queryset rewritten to its primary-key set.
-
+    target keeps the hinted queryset, rewritten only when it is combined:
     Django's reverse-FK prefetch adds the parent-batch predicate to the child
     queryset with ``query.add_q()``, which the combinator compiler drops, so a
     hinted ``Prefetch(..., queryset=<union>)`` would scan the whole table and then
@@ -1159,20 +1095,29 @@ def _hint_prefetch_over_pk_set(
     rewrite would serve different rows for fails at plan time. Any other ``Prefetch`` is returned
     unchanged.
     """
-    inner = prefetch.queryset
-    if inner is None or not inner.query.combinator:
-        return prefetch
-    rewritten = _pk_membership_query_or_defect(inner.query, inner.model)
-    if rewritten[1] is not None:
-        detail = rewritten[1][1]
-        raise ConfigurationError(
-            f"OptimizerHint.prefetch(obj) on {type_name}.{django_name}: the hinted "
-            f"Prefetch queryset is combined ({detail}); "
-            + _COMBINED_WHAT.format(model=introspection.name(inner.model), detail=detail),
+    if _target_has_custom_get_queryset(target_type, target_definition):
+        scoped = _build_child_queryset(
+            django_field,
+            target_type,
+            info,
+            target_definition=target_definition,
+            seed=prefetch.queryset,
         )
-    queryset = inner.all()
-    queryset.query = rewritten[0]
-    return Prefetch(prefetch.prefetch_through, queryset=queryset, to_attr=prefetch.to_attr)
+    else:
+        inner = prefetch.queryset
+        if inner is None or not inner.query.combinator:
+            return prefetch
+        rewritten = _pk_membership_query_or_defect(inner.query, inner.model)
+        if rewritten[1] is not None:
+            detail = rewritten[1][1]
+            raise ConfigurationError(
+                f"OptimizerHint.prefetch(obj) on {type_name}.{django_name}: the hinted "
+                f"Prefetch queryset is combined ({detail}); "
+                + _COMBINED_WHAT.format(model=introspection.name(inner.model), detail=detail),
+            )
+        scoped = inner.all()
+        scoped.query = rewritten[0]
+    return Prefetch(prefetch.prefetch_through, queryset=scoped, to_attr=prefetch.to_attr)
 
 
 def _prefetch_hint_for_path(

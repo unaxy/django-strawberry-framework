@@ -1235,7 +1235,7 @@ def test_scalars_optimizer_fk_id_elision_query_count_is_flat_across_row_counts()
     carrying a non-null FK.
 
     The elision only stays batched while the FK column is actually
-    projected: ``optimizer/walker.py::_record_relation_access`` appends the
+    projected: ``optimizer/walker.py::_record_relation_carriers`` appends the
     FK ``attname`` to ``plan.only_fields``, and
     ``types/resolvers.py::_build_fk_id_stub`` reads exactly that column off
     the source row. A plan that elides the JOIN without projecting the

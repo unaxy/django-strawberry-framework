@@ -440,14 +440,6 @@ class TestPlanHelperRelocations:
         assert plan.prefetch_related == [first]
 
 
-class TestIndexedList:
-    """Direct coverage of ``_IndexedList`` mutators and the unhashable fallback."""
-
-    def test_constructor_dedupes_initial_values(self) -> None:
-        indexed = _IndexedList(["a", "b", "a"])
-        assert indexed == ["a", "b"]
-
-
 class TestFlattenSelectRelated:
     """``_flatten_select_related`` normalizes Django's three select_related shapes."""
 

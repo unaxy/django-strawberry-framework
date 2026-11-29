@@ -10,7 +10,7 @@ cannot leak partial directives into the walker's parent plan.
 
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import lru_cache, partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypeVar, cast
 
@@ -525,28 +525,6 @@ _INDEX_ABSENT = "absent"
 _INDEX_UNKNOWN = "unknown"
 
 
-def _terms_serve_order(
-    rest: Sequence[tuple[str, bool]],
-    order_terms: Sequence[tuple[str, bool]],
-) -> bool:
-    """Whether index terms ``rest`` serve ``order_terms`` exactly or fully reversed.
-
-    After the equality-constrained prefix columns, a B-tree yields rows in the
-    requested order only when its remaining leading terms equal the requested
-    ``(attname, direction)`` sequence, or equal that sequence with EVERY
-    direction flipped (a backward index scan). A partial flip cannot be served
-    without a sort - the false-negative the advisory must still flag.
-    """
-    order_terms = list(order_terms)
-    if len(rest) < len(order_terms):
-        return False
-    head = list(rest[: len(order_terms)])
-    if head == order_terms:
-        return True
-    flipped = [(attname, not descending) for attname, descending in order_terms]
-    return head == flipped
-
-
 def _index_serves_window(
     index_terms: Sequence[tuple[str, bool]],
     equality: Sequence[str],
@@ -557,8 +535,11 @@ def _index_serves_window(
     The window equality-constrains the ``equality`` columns (the partition
     column, and for a ``GenericRelation`` the ``content_type_id`` morph column),
     so any permutation of them at the index head is acceptable; direction on an
-    equality column is irrelevant. The index's terms AFTER that prefix must then
-    serve the requested order (``_terms_serve_order``).
+    equality column is irrelevant. A B-tree then yields rows in the requested
+    order only when its terms AFTER that prefix equal the requested
+    ``(attname, direction)`` sequence, or equal it with EVERY direction flipped
+    (a backward index scan). A partial flip cannot be served without a sort -
+    the false-negative the advisory must still flag.
     """
     prefix_len = len(equality)
     lead = list(index_terms[:prefix_len])
@@ -566,7 +547,10 @@ def _index_serves_window(
         return False
     if {attname for attname, _ in lead} != set(equality):
         return False
-    return _terms_serve_order(index_terms[prefix_len:], order_terms)
+    wanted = list(order_terms)
+    head = list(index_terms[prefix_len:][: len(wanted)])
+    flipped = [(attname, not descending) for attname, descending in wanted]
+    return len(head) == len(wanted) and head in (wanted, flipped)
 
 
 def _plain_field_terms(meta: _OptionsAny, names: Sequence[str]) -> list[tuple[str, bool]] | None:
@@ -575,7 +559,7 @@ def _plain_field_terms(meta: _OptionsAny, names: Sequence[str]) -> list[tuple[st
     For ``UniqueConstraint`` / ``unique_together`` entries, which carry no
     per-column direction (and for an ``Index``'s names with their ``-`` prefix
     stripped, ``_index_leading_terms``): the unique btree is ascending, and
-    ``_terms_serve_order`` still admits a FULL backward scan, so ascending terms
+    ``_index_serves_window`` still admits a FULL backward scan, so ascending terms
     correctly cover the requested order or its full reverse. ``None`` when any
     name does not resolve to a field (a migration lag), so the caller leaves
     absence unproven rather than trusting a stale shape.
@@ -1121,72 +1105,6 @@ def _identities_for_response_keys(
     )
 
 
-def _settle_window_pass(
-    window_pass: _WindowPass,
-    plan: OptimizationPlan,
-    sel: FieldSelection,
-    *,
-    relation_field_name: str,
-    divergent: bool,
-    runtime_paths: tuple[tuple[str, ...], ...],
-    resolver_identities: tuple[str, ...],
-) -> list[_KeyedWindow]:
-    """Log one window pass's fallbacks, record its malformed keys, return its windows.
-
-    Malformed pagination emits NO window so the connection pipeline raises its
-    pagination error at the field, but RECORDS the identities as planned so
-    strictness does not preempt that error (spec-033 Decision 8). Per-key under the
-    divergent scheme (that alias's own error locality; siblings plan
-    independently); every identity for the shared window (``None`` is not a
-    runtime_path suffix, so the filter would drop them all).
-    """
-    keyed_windows, malformed_keys, fallback_keys = window_pass
-    for fallback_key, reason in fallback_keys:
-        _log_connection_fallback(
-            relation_field_name,
-            [fallback_key] if fallback_key is not None else response_keys(sel),
-            reason,
-        )
-    if malformed_keys:
-        _log_connection_fallback(
-            relation_field_name,
-            malformed_keys if divergent else response_keys(sel),
-            "malformed pagination",
-        )
-        _record_accounted_keys(
-            plan,
-            malformed_keys,
-            divergent=divergent,
-            runtime_paths=runtime_paths,
-            resolver_identities=resolver_identities,
-        )
-    return keyed_windows
-
-
-def _record_accounted_keys(
-    plan: OptimizationPlan,
-    response_keys: list[str | None],
-    *,
-    divergent: bool,
-    runtime_paths: tuple[tuple[str, ...], ...],
-    resolver_identities: tuple[str, ...],
-) -> None:
-    """Record ``response_keys`` as accounted for: the field raises its own error per parent.
-
-    Per-key under the divergent scheme; every identity for the shared window
-    (``None`` is not a runtime_path suffix, so the filter would drop them all).
-    An empty ``response_keys`` records nothing.
-    """
-    if not response_keys:
-        return
-    append_unique_many(
-        plan.planned_resolver_keys,
-        _identities_for_response_keys(runtime_paths, resolver_identities, response_keys)
-        if divergent
-        else resolver_identities,
-    )
-
-
 def plan_connection_relation(
     sel: FieldSelection,
     definition: DjangoTypeDefinition | None,
@@ -1231,6 +1149,7 @@ def plan_connection_relation(
     visibility hook runs before the window is built.
     """
     plan = OptimizationPlan(introduce_projection=introduce_projection)
+    fallback = partial(_log_connection_fallback, relation_field_name)
     django_field = field_map.get(relation_field_name)
     if django_field is None:
         return plan
@@ -1249,11 +1168,7 @@ def plan_connection_relation(
         return plan
     # (b) Refusal arms detectable before any queryset is built -> UNPLANNED.
     if _response_key_arguments_conflict(sel):
-        _log_connection_fallback(
-            relation_field_name,
-            response_keys(sel),
-            "conflicting arguments for one response key",
-        )
+        fallback(response_keys(sel), "conflicting arguments for one response key")
         # ONE response key carries two different argument payloads - reachable
         # only when different parent-alias subtrees were union-merged (their
         # same-named children land in one merged selection). Neither scheme
@@ -1303,11 +1218,7 @@ def plan_connection_relation(
     # sidecar shapes.
     filterset_class = None if target_definition is None else target_definition.filterset_class
     if filterset_class is not None and filterset_class._requires_bound_form():
-        _log_connection_fallback(
-            relation_field_name,
-            response_keys(sel),
-            "target filter set has a required filter",
-        )
+        fallback(response_keys(sel), "target filter set has a required filter")
         return plan
 
     # (e/f) Slice window(s) from the selection's resolved pagination arguments.
@@ -1330,16 +1241,30 @@ def plan_connection_relation(
     )
     argument_pass = _divergent_key_windows(response_key_arguments, info, keyset_context)
 
+    def account(keys: list[str | None]) -> None:
+        # Record ``keys`` as planned: per-key under the divergent scheme; every
+        # identity for the shared window (``None`` is not a runtime_path suffix,
+        # so the filter would drop them all). No keys records nothing.
+        if keys:
+            append_unique_many(
+                plan.planned_resolver_keys,
+                _identities_for_response_keys(runtime_paths, resolver_identities, keys)
+                if divergent
+                else resolver_identities,
+            )
+
     def settle(window_pass: _WindowPass) -> list[_KeyedWindow]:
-        return _settle_window_pass(
-            window_pass,
-            plan,
-            sel,
-            relation_field_name=relation_field_name,
-            divergent=divergent,
-            runtime_paths=runtime_paths,
-            resolver_identities=resolver_identities,
-        )
+        # Log one window pass's fallbacks and return its windows. Malformed
+        # pagination emits NO window so the connection pipeline raises its
+        # pagination error at the field, but its identities are recorded as
+        # planned so strictness does not preempt that error (spec-033 Decision 8).
+        keyed_windows, malformed_keys, fallback_keys = window_pass
+        for fallback_key, reason in fallback_keys:
+            fallback([fallback_key] if fallback_key is not None else response_keys(sel), reason)
+        if malformed_keys:
+            fallback(malformed_keys if divergent else response_keys(sel), "malformed pagination")
+            account(malformed_keys)
+        return keyed_windows
 
     # The offset vocabulary is fixed, so its pass settles here. A keyset pass
     # decodes cursors under the DECLARED vocabulary, which is the window's only
@@ -1493,11 +1418,7 @@ def plan_connection_relation(
             )
         except GraphQLError:
             _ = settle(argument_pass)
-            _log_connection_fallback(
-                relation_field_name,
-                response_keys(sel),
-                "keyset order cannot anchor cursors",
-            )
+            fallback(response_keys(sel), "keyset order cannot anchor cursors")
             # Every key this order governs raises that keyset error per parent,
             # so it is recorded as accounted for (like malformed pagination):
             # strictness must not preempt the field's own error with an N+1
@@ -1506,13 +1427,7 @@ def plan_connection_relation(
             sidecar_keys = {
                 key for key, reason in argument_pass[2] if reason == "sidecar arguments"
             }
-            _record_accounted_keys(
-                plan,
-                [key for key in response_key_arguments if key not in sidecar_keys],
-                divergent=divergent,
-                runtime_paths=runtime_paths,
-                resolver_identities=resolver_identities,
-            )
+            account([key for key in response_key_arguments if key not in sidecar_keys])
             return plan
         if cursor_annotations:
             child_queryset = child_queryset.annotate(**cursor_annotations)
@@ -1541,7 +1456,7 @@ def plan_connection_relation(
     # leave the relation to it. A keyset order never reaches here random - the
     # cursor vocabulary above refuses it first, with its own error.
     if has_random_term(order_by, child_queryset):
-        _log_connection_fallback(relation_field_name, response_keys(sel), "random order")
+        fallback(response_keys(sel), "random order")
         return plan
 
     # A scalar-only (pageInfo/totalCount) selection unwrapped to [] node children,
@@ -1682,8 +1597,7 @@ def plan_connection_relation(
                 _advise_composite_index(django_field.related_model, join, order_by)
                 advised = True
         else:
-            _log_connection_fallback(
-                relation_field_name,
+            fallback(
                 [resp_key] if resp_key is not None else response_keys(sel),
                 f"strategy {getattr(strategy, 'name', introspection.name(type(strategy)))!r} "
                 "refused the window",
@@ -1702,14 +1616,5 @@ def plan_connection_relation(
     # planned - all identities for the shared window; only the planned keys'
     # identities under the divergent scheme (an unplanned sibling alias stays
     # strictness-visible as a real per-parent access).
-    if divergent:
-        append_unique_many(
-            plan.planned_resolver_keys,
-            _identities_for_response_keys(runtime_paths, resolver_identities, planned_keys),
-        )
-    else:
-        append_unique_many(
-            plan.planned_resolver_keys,
-            resolver_identities,
-        )
+    account(planned_keys)
     return plan

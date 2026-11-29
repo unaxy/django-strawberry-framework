@@ -522,7 +522,7 @@ def test_walker_plan_never_projects_non_column_relation_names() -> None:
     definition-backed map uses, so the walker audit exercises the real
     projection writers: before the stamp fix, selecting a forward M2M
     (``genres``) or a ``GenericRelation`` (``tags``) appended those relation
-    names to ``plan.only_fields`` (``walker.py::_record_relation_access``
+    names to ``plan.only_fields`` (``walker.py::_record_relation_carriers``
     reads the attname verbatim), producing dead entries Django drops at
     compile time. A forward FK keeps its real connector column.
     """

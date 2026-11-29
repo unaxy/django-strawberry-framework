@@ -47,7 +47,7 @@ Spec: [Prefetch-boundary recursion for many-side and downgraded paths][spec-003-
   through FK's `to_field`) is attached by Django reading those columns off each parent. Leaving either
   out of the parent projection costs a deferred load per parent row. A link onto the source pk
   appends nothing, since every projection loads the pk. The append is
-  `django_strawberry_framework/optimizer/walker.py::_record_relation_access`, shared with the
+  `django_strawberry_framework/optimizer/walker.py::_record_relation_carriers`, shared with the
   same-query branch.
 - **The `Prefetch` lookup segment is the instance accessor.** Django's `prefetch_related` resolves a
   lookup by `getattr` on the instance, so a reverse relation declared without `related_name` (field
