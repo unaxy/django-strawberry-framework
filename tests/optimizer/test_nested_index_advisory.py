@@ -1294,7 +1294,6 @@ class TestAdviseCompositeIndex:
             windowable=column is not None,
             partition_expr=column,
             parent_join_columns=(),
-            through_model=None,
             lateral_shape=LateralJoinShape.DIRECT_FK,
             content_type_column=content_type_column,
         )

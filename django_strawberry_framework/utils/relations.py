@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 from dataclasses import dataclass
 from functools import lru_cache
@@ -60,10 +61,6 @@ RelationKind: TypeAlias = Literal[
     "generic",
     "reverse_generic",
 ]
-
-MANY_SIDE_RELATION_KINDS: frozenset[RelationKind] = frozenset(
-    {"many", "reverse_many_to_one", "generic"},
-)
 
 
 def relation_bool(field: object, name: str, *, default: bool = False) -> bool:
@@ -193,7 +190,7 @@ def relation_kind(field: object) -> RelationKind:
 
 def is_many_side_relation_kind(kind: RelationKind | None) -> bool:
     """Return ``True`` for relation kinds represented as GraphQL lists."""
-    return kind in MANY_SIDE_RELATION_KINDS
+    return kind in ("many", "reverse_many_to_one", "generic")
 
 
 def is_source_carried_relation_kind(kind: RelationKind | None) -> bool:
@@ -594,9 +591,8 @@ def leading_relation_hops(
     """
     segments = field_path.split(LOOKUP_SEP)
     for end in range(len(segments), 0, -1):
-        hops = _classified_hops(model, LOOKUP_SEP.join(segments[:end]))
-        if hops is not None:
-            return hops
+        with contextlib.suppress(PathResolutionError):
+            return _classify_path_cached(model, LOOKUP_SEP.join(segments[:end])).hops
     return ()
 
 
@@ -659,17 +655,6 @@ def descendant_relation_path(
         return relation_path
     names = [require_instance(read_attr(link, "name"), str) for link in links]
     return LOOKUP_SEP.join((relation_path, *names))
-
-
-def _classified_hops(
-    model: type[models.Model],
-    field_path: str,
-) -> tuple[RelationPathHop, ...] | None:
-    """Return the cached classification's hops for ``field_path``, ``None`` when it does not classify."""
-    try:
-        return _classify_path_cached(model, field_path).hops
-    except PathResolutionError:
-        return None
 
 
 @lru_cache(maxsize=2048)
@@ -872,29 +857,18 @@ def relation_link(field: object) -> RelationLink:
     """
     link = field
     carriers: object = getattr(field, "local_related_fields", None)
-    if carriers is None and relation_bool(field, "many_to_many"):
-        link, _target_side = m2m_through_link_fields(field)
-        if link is None:
-            return RelationLink()
-        carriers = getattr(link, "local_related_fields", None)
-    elif carriers is None:
-        link = read_attr(field, "field", None)
-        if link is None:
-            return RelationLink()
+    if carriers is None:
+        link = (
+            m2m_through_link_fields(field)[0]
+            if relation_bool(field, "many_to_many")
+            else read_attr(field, "field", None)
+        )
         carriers = getattr(link, "local_related_fields", None)
     carrier_fields = _link_field_tuple(carriers)
     target_fields = _link_field_tuple(getattr(link, "foreign_related_fields", None))
     if not carrier_fields or target_fields is None or len(carrier_fields) != len(target_fields):
         return RelationLink()
     return RelationLink(carriers=carrier_fields, targets=target_fields)
-
-
-def m2m_through_model(field: object) -> type[models.Model] | None:
-    """Return the M2M join table: ``field.through`` (rel side) or ``remote_field.through``."""
-    through: type[models.Model] | None = getattr(field, "through", None)
-    if through is None:
-        through = getattr(getattr(field, "remote_field", None), "through", None)
-    return through
 
 
 def _is_foreign_key(value: object) -> TypeIs[ForeignKeyField]:
@@ -945,38 +919,24 @@ def is_single_column_foreign_key(field: object) -> TypeGuard[ForeignKeyField]:
 
 
 @overload
-def stored_value_column(field: ConcreteField) -> ConcreteField: ...
-@overload
-def stored_value_column(field: ModelField) -> ModelField: ...
-def stored_value_column(field: ModelField) -> ModelField:
-    """Return the column whose values ``field`` stores: itself, or the column a key references.
-
-    A ``ForeignKey`` / ``OneToOneField`` holds the value of the column it references
-    (``ForeignKey.target_field``: the related pk, or its ``to_field``), and that column
-    may itself be a key: a one-to-one primary key, a multi-table-inheritance parent
-    link (one link per inheritance level), a ``to_field`` naming another key. The walk
-    follows each link to the first column that is not a key, the walk
-    ``ForeignKey.get_col`` makes to pick a key's output field, so a value typed or
-    range-checked against the result is held to the column that stores it. Every
-    other field (a plain column, a composite primary key, a reverse relation) is
-    returned as is. The column of :func:`stored_value_link`.
-    """
-    return stored_value_link(field)[0]
-
-
-@overload
 def stored_value_link(field: ConcreteField) -> tuple[ConcreteField, tuple[str, ...]]: ...
 @overload
 def stored_value_link(field: ModelField) -> tuple[ModelField, tuple[str, ...]]: ...
 def stored_value_link(field: ModelField) -> tuple[ModelField, tuple[str, ...]]:
     """Return the column ``field`` stores and the target-field names the walk to it crosses.
 
-    The walk :func:`stored_value_column` describes: each ``ForeignKey`` /
-    ``OneToOneField`` link is followed to its ``target_field``, whose name is recorded,
-    until a field that is not a key. Appended to a path ending on ``field``, the names
+    A ``ForeignKey`` / ``OneToOneField`` holds the value of the column it references
+    (``ForeignKey.target_field``: the related pk, or its ``to_field``), and that column
+    may itself be a key: a one-to-one primary key, a multi-table-inheritance parent
+    link (one link per inheritance level), a ``to_field`` naming another key. Each
+    link is followed to its ``target_field``, whose name is recorded, to the first
+    column that is not a key, the walk ``ForeignKey.get_col`` makes to pick a key's
+    output field, so a value typed or range-checked against the column (``[0]``) is
+    held to the column that stores it. Appended to a path ending on ``field``, the names
     reach the column (``pk`` + ``("id",)`` is ``pk__id``), which Django reads on the
-    key's own column with no join. A field that is not a key walks no link: itself and
-    ``()``. A ``GeneratedField`` reached is answered as the column it computes
+    key's own column with no join. A field that is not a key (a plain column, a
+    composite primary key, a reverse relation) walks no link: itself and ``()``. A
+    ``GeneratedField`` reached is answered as the column it computes
     (``generated_column``), whose name is the generated field's own.
     """
     names: list[str] = []

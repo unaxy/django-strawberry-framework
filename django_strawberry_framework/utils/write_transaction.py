@@ -9,7 +9,7 @@ discipline instead of three drifting copies:
   completion* (``schema.py::DjangoMutationExecutionContext``), so a payload
   that cannot be serialized rolls the write back instead of committing behind a
   ``data: null`` response. The pipeline refuses to write without it (this
-  module's ``require_managed_write``): a generated mutation executed through a plain
+  module's ``open_write_pipeline``): a generated mutation executed through a plain
   ``strawberry.Schema`` fails loudly BEFORE any database work, directing the
   consumer to ``DjangoSchema``.
 - **One router write alias.** ``resolve_write_alias`` asks the router once per
@@ -46,7 +46,7 @@ discipline instead of three drifting copies:
   same envelope (``rest_framework/resolvers.py::_guarded_serializer_write``).
 - **One nested write boundary.** ``open_write_pipeline`` is the substrate every
   write flavor (model create/update, delete, ModelForm, serializer, plain form)
-  enters: ``require_managed_write`` then ``transaction.atomic`` nested with
+  enters: the managed-transaction check, then ``transaction.atomic`` nested with
   ``write_pipeline``. ``reject_substituted_row`` is the canonical pk-drift
   backstop over ``pks_match`` (callers keep operation-specific error wording).
 
@@ -174,7 +174,7 @@ class WriteAliasContext:
     ``True`` via ``pipeline_write_phase()`` for exactly the duration of their
     actual save / delete call.
 
-    ``auth_phase`` / ``auth_aliases`` scope the ONE narrow non-pinned exception
+    ``auth_aliases`` scopes the ONE narrow non-pinned exception
     the guard grants: while ``authorization_phase()`` is open (only around the
     single permission-evaluation call), statements are permitted on the explicitly
     identified ``auth_aliases`` - the aliases the auth machinery (the user model,
@@ -193,7 +193,6 @@ class WriteAliasContext:
     authorized_pk: object = None
     id_name: str = "id"
     write_phase: bool = False
-    auth_phase: bool = False
     auth_aliases: frozenset[str] = frozenset()
 
 
@@ -217,7 +216,7 @@ def managed_write_transaction(alias: str) -> Generator[None, None, None]:
 
     Entered by ``DjangoMutationExecutionContext`` around each generated
     top-level mutation field (AFTER it opened ``transaction.atomic(using=alias)``)
-    and consulted by ``require_managed_write``. Also the documented seam a
+    and consulted by ``open_write_pipeline``. Also the documented seam a
     direct-pipeline test wraps its call in (with its own ``transaction.atomic``)
     when it bypasses the schema.
     """
@@ -226,23 +225,6 @@ def managed_write_transaction(alias: str) -> Generator[None, None, None]:
         yield
     finally:
         _MANAGED_WRITE_ALIAS.reset(token)
-
-
-def require_managed_write(mutation_cls: WriteMutationClass) -> str:
-    """Return the managed transaction's alias, or refuse the write (fail-before-write).
-
-    The pipeline calls this FIRST - before the locate, before authorization,
-    before any query - so a generated mutation reached through a plain
-    ``strawberry.Schema`` (whose execution never opened the completion-spanning
-    transaction) is a loud ``ConfigurationError`` naming the fix, never a write
-    that could commit behind a failed response.
-    """
-    alias = _MANAGED_WRITE_ALIAS.get()
-    if alias is None:
-        raise ConfigurationError(
-            _UNMANAGED_SCHEMA_MESSAGE.format(name=introspection.name(mutation_cls)),
-        )
-    return alias
 
 
 @contextmanager
@@ -259,13 +241,20 @@ def write_pipeline(alias: str, *, lock: bool) -> Generator[None, None, None]:
 def open_write_pipeline(mutation_cls: WriteMutationClass) -> Generator[str, None, None]:
     """Open the nested atomic + pinned write-pipeline context for one mutation.
 
-    Shared substrate for every write flavor: resolve the managed alias, then
-    nest ``transaction.atomic(using=alias)`` with ``write_pipeline`` so locate,
+    Shared substrate for every write flavor: resolve the managed alias FIRST, before
+    any query, so a generated mutation reached through a plain ``strawberry.Schema``
+    (which never opened the completion-spanning transaction) is a loud
+    ``ConfigurationError`` naming the fix, never a write that could commit behind a
+    failed response; then nest ``transaction.atomic(using=alias)`` with ``write_pipeline`` so locate,
     decode, write, and rollback all pin to the same alias. Yields that alias.
     The cooperative deadline check stays at the caller (GraphQL ``info`` is not
     this module's concern).
     """
-    using = require_managed_write(mutation_cls)
+    using = _MANAGED_WRITE_ALIAS.get()
+    if using is None:
+        raise ConfigurationError(
+            _UNMANAGED_SCHEMA_MESSAGE.format(name=introspection.name(mutation_cls)),
+        )
     lock = mutation_cls._mutation_meta.select_for_update
     with transaction.atomic(using=using), write_pipeline(using, lock=lock):
         yield using
@@ -412,15 +401,13 @@ def authorization_phase(auth_aliases: Iterable[str]) -> Generator[None, None, No
     # The pinned alias is already transactional (the mutation's own atomic); only
     # NON-pinned auth aliases need the rolled-back read-only barrier transaction.
     barrier_aliases = [alias for alias in aliases if alias != context.alias]
-    prev_phase = context.auth_phase
     prev_aliases = context.auth_aliases
-    context.auth_phase = True
     context.auth_aliases = aliases
     disarms: list[Callable[[], None]] = []
     try:
         try:
             with ExitStack() as stack:
-                # Opened AFTER auth_phase is set so the barrier's own BEGIN + read-only
+                # Opened AFTER auth_aliases is set so the barrier's own BEGIN + read-only
                 # arming pass the guard. A rejected write poisons the atomic (Django
                 # forbids further queries until it ends), so the connection-level
                 # disarm (e.g. SQLite ``PRAGMA query_only = OFF``) must run only AFTER
@@ -442,7 +429,6 @@ def authorization_phase(auth_aliases: Iterable[str]) -> Generator[None, None, No
             for disarm in disarms:
                 disarm()
     finally:
-        context.auth_phase = prev_phase
         context.auth_aliases = prev_aliases
 
 
@@ -629,7 +615,7 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
             # is deliberately NOT used - a keyword test cannot safely authorize
             # cross-alias execution. This trusts permission backends to read only; it
             # does not sandbox deliberate volatile side effects (see authorization_phase).
-            if pipeline is not None and pipeline.auth_phase and other in pipeline.auth_aliases:
+            if pipeline is not None and other in pipeline.auth_aliases:
                 return execute(sql, params, many, context)
             del execute, sql, params, many, context
             raise ConfigurationError(

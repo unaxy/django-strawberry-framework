@@ -62,7 +62,6 @@ from django_strawberry_framework.utils.inputs import (
     build_strawberry_input_class,
     canonicalize_set_meta_fields,
     claim_generated_type_name,
-    clear_generated_input_namespace,
     duplicate_name_message,
     emit_set_input_field_triples,
     generated_type_name_collision,
@@ -280,7 +279,7 @@ def test_materialize_generated_input_class_names_family_in_collision() -> None:
 
 
 # ---------------------------------------------------------------------------
-# clear_generated_input_namespace: the set-subclass walk
+# make_set_input_namespace clear: the set-subclass walk
 # ---------------------------------------------------------------------------
 
 
@@ -301,19 +300,14 @@ class _DiamondD(_DiamondB, _DiamondC):
     pass
 
 
-def test_clear_generated_input_namespace_resets_each_diamond_subclass_once() -> None:
+def test_set_input_namespace_clear_resets_each_diamond_subclass_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A diamond hierarchy is walked to every subclass, the one reached twice cleared once."""
     for subclass in (_DiamondB, _DiamondD):
         subclass._bound = "bound"
-    clear_generated_input_namespace(
-        materialized_names={},
-        field_specs={},
-        factory_module="tests.utils._no_such_factory_module",
-        factory_class_name="Factory",
-        collision_registry_attr="collisions",
-        set_module=__name__,
-        set_class_name="_DiamondRoot",
-    )
+    monkeypatch.setitem(sys.modules, "tests.utils.sets", sys.modules[__name__])
+    make_set_input_namespace(__name__, "_DiamondRoot")[3]()
     assert "_bound" not in vars(_DiamondB)
     assert "_bound" not in vars(_DiamondD)
 
@@ -356,7 +350,7 @@ def test_make_input_namespace_returns_ledger_materialize_clear_trio() -> None:
     """``make_input_namespace`` returns ``(ledger, materialize, clear)``; clear empties the ledger.
 
     ``materialize`` writes a real module global; ``clear`` empties only the ledger
-    (the one-ledger shape, NOT the heavy ``clear_generated_input_namespace``). Uses
+    (the one-ledger shape, NOT the heavy ``make_set_input_namespace`` clear). Uses
     THIS test module as the ``setattr`` target so the global slot exists.
     """
     module_path = __name__
@@ -392,7 +386,7 @@ def test_make_set_input_namespace_returns_heavy_ledger_field_specs_materialize_c
 
     Unimportable factory / set modules (``tests.utils.factories`` / ``tests.utils.sets``,
     derived from this module's package) are tolerated (the same cycle-safe skip
-    ``clear_generated_input_namespace`` uses). The materialized global stays
+    ``make_set_input_namespace``'s clear uses). The materialized global stays
     PARKED -- this is the heavy sibling of ``make_input_namespace``, not a
     ``delattr`` teardown.
     """

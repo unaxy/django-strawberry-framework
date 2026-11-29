@@ -26,7 +26,7 @@ from ``orders/`` per spec-036 Decision 4). The divergence from the set families:
 mutation inputs derive from one model's editable columns, not a related-set BFS,
 so there is no ``GeneratedInputArgumentsFactory`` subclass and no per-set
 ``_lifecycle`` binding state - ``clear_mutation_input_namespace`` clears only the
-module-level ledger it owns (it does NOT call ``clear_generated_input_namespace``,
+module-level ledger it owns (it is NOT ``make_set_input_namespace``'s clear,
 which assumes a factory + a set-base ``_lifecycle``).
 
 The scalar / relation mapping routes through the SAME read-side converters
@@ -84,7 +84,7 @@ from django_strawberry_framework.utils.relations import (
     non_pk_relation_key_attname,
     relation_bool,
     relation_kind,
-    stored_value_column,
+    stored_value_link,
 )
 from django_strawberry_framework.utils.write_values import relation_takes_global_id
 
@@ -400,7 +400,7 @@ def relation_id_scalar(
     Relay-Node-shaped (``utils/write_values.py::relation_takes_global_id``); otherwise
     the scalar of the column storing the related model's primary key via
     ``scalar_for_field`` (a one-to-one primary key or a parent-link chain is followed to
-    the column it references, ``utils/relations.py::stored_value_column``). This is the
+    the column it references, ``utils/relations.py::stored_value_link``). This is the
     one id-type rule the three write flavors share: model-backed
     ``relation_input_annotation`` and column-less ``annotate_queryset_relation`` (form +
     serializer). Primary-required vs raw-pk fallback stays at those call sites (the
@@ -415,7 +415,7 @@ def relation_id_scalar(
     """
     if relation_takes_global_id(related_primary_type):
         return strawberry.ID
-    return scalar_for_field(stored_value_column(related_model._meta.pk))
+    return scalar_for_field(stored_value_link(related_model._meta.pk)[0])
 
 
 def relation_id_annotation(

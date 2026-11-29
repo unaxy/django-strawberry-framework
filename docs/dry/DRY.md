@@ -130,8 +130,8 @@ the system less DRY.
 - **After.** Family declares ONE `SetLifecycleAttrs` on its set class (`_lifecycle` on
   [filters/sets.py][filters-sets]`::FilterSet`, [orders/sets.py][orders-sets]`::OrderSet`).
   `binding_attrs` derives the reset population incl. `extra`. `sets_mixins.py::expanded_once`
-  consumes cache + guard names; [utils/inputs.py][utils-inputs]`::clear_generated_input_namespace`
-  consumes `binding_attrs`. Neither path spells a slot.
+  consumes cache + guard names; [utils/inputs.py][utils-inputs]`::make_set_input_namespace`
+  clear consumes `binding_attrs`. Neither path spells a slot.
 - **Change challenge.** Add a family-specific cached slot → only the declaration gains its
   identity; generic reset discovers it. Independent regression test proves the clear removes the
   new state (the oracle spells its own slot expectation — reading the slot list from the

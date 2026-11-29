@@ -105,7 +105,6 @@
 "django_strawberry_framework/types/converters.py::_HSTORE_FIELD_CLS" = { cast = 1 }
 "django_strawberry_framework/types/relay.py::_install_typename_closure" = { cast = 1, reportAttributeAccessIssue = 1 }
 "django_strawberry_framework/utils/_array_field.py::ARRAY_FIELD_CLS" = { cast = 1 }
-"django_strawberry_framework/utils/_queryset_private.py::chain_queryset" = { reportAttributeAccessIssue = 1, reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
 "django_strawberry_framework/utils/_queryset_private.py::queryset_db" = { reportAttributeAccessIssue = 1, reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
 "django_strawberry_framework/utils/_queryset_private.py::queryset_hints" = { reportAttributeAccessIssue = 1, reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
 "django_strawberry_framework/utils/_queryset_private.py::queryset_prefetch_lookups" = { reportAttributeAccessIssue = 1, reportUnknownMemberType = 1, reportUnknownVariableType = 1 }

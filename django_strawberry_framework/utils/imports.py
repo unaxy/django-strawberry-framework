@@ -6,7 +6,7 @@ shape route through here:
 
 - ``registry.py::TypeRegistry.unregister`` (best-effort per-type co-clear);
 - ``types/finalizer.py`` auth bind (opt-in-preserving ``loaded_attr``);
-- ``utils/inputs.py::clear_generated_input_namespace`` (generated-input
+- ``utils/inputs.py::make_set_input_namespace`` (generated-input
   namespace clearing via ``import_attr_if_importable``);
 - ``types/converters.py`` (postgres-only soft symbols via ``import_attr_if_importable``),
   ``optimizer/nested_planner.py``, ``forms/converter.py`` and ``utils/widgets.py`` (via its

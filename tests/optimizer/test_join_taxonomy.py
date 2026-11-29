@@ -66,7 +66,6 @@ def test_reverse_fk_classifies_direct_fk() -> None:
         windowable=True,
         partition_expr="category_id",
         parent_join_columns=("category_id",),
-        through_model=None,
         lateral_shape=LateralJoinShape.DIRECT_FK,
         # The resolved child-side FK object (the lateral join's link field).
         parent_link_field=category_fk,
@@ -83,7 +82,6 @@ def test_forward_m2m_classifies_through_table() -> None:
     assert descriptor.partition_expr == "books"
     # The join table owns the attach; the child only needs its pk.
     assert descriptor.parent_join_columns == (Genre._meta.pk.attname,)
-    assert descriptor.through_model is Book.genres.through
     assert descriptor.lateral_shape is LateralJoinShape.THROUGH_TABLE
     # Through-link FK pair: parent side (Book) / child side (Genre).
     assert descriptor.parent_link_field is not None
@@ -99,7 +97,6 @@ def test_reverse_m2m_classifies_through_table() -> None:
     assert descriptor.windowable is True
     assert descriptor.partition_expr == "genres"
     assert descriptor.parent_join_columns == (Book._meta.pk.attname,)
-    assert descriptor.through_model is Book.genres.through
     assert descriptor.lateral_shape is LateralJoinShape.THROUGH_TABLE
     # The sides swap on the reverse rel: parent is Genre, child is Book.
     assert descriptor.parent_link_field is not None
@@ -117,7 +114,6 @@ def test_forward_single_classifies_unsupported() -> None:
     # The connector column still resolves (list-prefetch projection uses it).
     assert descriptor.parent_join_columns == ("id",)
     assert descriptor.lateral_shape is LateralJoinShape.UNSUPPORTED
-    assert descriptor.through_model is None
 
 
 def test_reverse_one_to_one_classifies_direct_fk() -> None:
@@ -184,7 +180,6 @@ def test_generic_relation_classifies_direct_fk_partitioned_by_object_id() -> Non
     # ``(object_id, content_type_id)`` key from one derived property.
     assert descriptor.prefetch_attach_columns == (object_id_attname, content_type_attname)
     assert descriptor.lateral_shape is LateralJoinShape.DIRECT_FK
-    assert descriptor.through_model is None
     assert descriptor.parent_link_field is None
     assert descriptor.through_child_field is None
 
@@ -206,7 +201,6 @@ def test_non_pk_to_field_reverse_hop_stays_windowable() -> None:
         windowable=True,
         partition_expr="favorite_genre_id",
         parent_join_columns=("favorite_genre_id",),
-        through_model=None,
         lateral_shape=LateralJoinShape.DIRECT_FK,
         parent_link_field=favorite_genre_fk,
         through_child_field=None,
@@ -227,7 +221,6 @@ def test_composite_fk_forward_hop_classifies_forward_single_on_every_target() ->
         windowable=False,
         partition_expr=None,
         parent_join_columns=("tenant_id", "code"),
-        through_model=None,
         lateral_shape=LateralJoinShape.UNSUPPORTED,
         parent_link_field=None,
         through_child_field=None,

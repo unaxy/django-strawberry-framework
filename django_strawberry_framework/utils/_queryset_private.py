@@ -148,9 +148,3 @@ def super_clone_queryset(owner: type[_QuerySetT], queryset: _QuerySetT) -> _Quer
     """
     # basedpyright: django-stubs omits QuerySet._clone, reported as an unknown attribute
     return super(owner, queryset)._clone()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
-
-
-def chain_queryset(queryset: _QuerySetT) -> _QuerySetT:
-    """Return Django's ``_chain()`` clone of ``queryset``: same class, same state."""
-    # basedpyright: django-stubs omits QuerySet._chain, reported as an unknown attribute
-    return queryset._chain()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]

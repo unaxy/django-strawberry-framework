@@ -520,7 +520,7 @@ def test_plain_strawberry_schema_refuses_generated_mutations_before_writing() ->
 
     Only ``DjangoSchema``'s execution context holds the write transaction open through
     response completion, so the write pipeline refuses to run under any other schema
-    (``django_strawberry_framework/utils/write_transaction.py::require_managed_write``):
+    (``django_strawberry_framework/utils/write_transaction.py::open_write_pipeline``):
     the permitted ``updateItem`` is a top-level error naming the fix, and the row keeps
     its name. A plain schema installs no error policy, so the message travels as raised.
     """

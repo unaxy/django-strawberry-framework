@@ -330,7 +330,7 @@ on the shared seams by then ([Risks](#risks-and-open-questions)).
         So a `relay.NodeID` over a generated column refetches through `node` /
         `nodes` and their reorder, and a key whose `to_field` is a unique
         generated column codes through it too; the storage-domain checks read
-        the column `stored_value_column` answers.
+        the column `stored_value_link` answers.
   - [ ] The write-side exclusion pinned (Django forces `editable=False`, so
         `django_strawberry_framework/mutations/inputs.py::editable_input_fields`
         already drops it — a test, not code).
@@ -485,9 +485,9 @@ on card `TODO-ALPHA-059-0.1.0` (the beta cut) true rather than asserted.
   `django_strawberry_framework/auth/mutations.py::derive_register_fields`
   (with `fields=`) call it narrowed for validation, and `django_strawberry_framework/mutations/sets.py::DjangoMutation._validate_meta`
   calls it narrowed at class creation, where the mutation's name is known.
-  `django_strawberry_framework/utils/relations.py::m2m_through_model`
-  and `::m2m_through_link_fields` already resolve the through model and its
-  two link fields (honoring `through_fields`); nothing reads the remaining
+  `django_strawberry_framework/utils/relations.py::m2m_through_link_fields`
+  already resolves the through model's two link fields (honoring
+  `through_fields`); nothing reads the remaining
   columns. The form flavor admits the column through
   `django_strawberry_framework/forms/inputs.py::_model_column_for`, a
   pre-narrowing lookup also used by content-identity hashing,

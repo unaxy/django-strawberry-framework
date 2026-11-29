@@ -78,7 +78,6 @@ from django_strawberry_framework.utils.relations import (
     is_source_carried_relation_kind,
     is_stored_column,
     m2m_through_link_fields,
-    m2m_through_model,
     non_pk_forward_link,
     non_pk_relation_key_attname,
     order_column_paths,
@@ -88,7 +87,7 @@ from django_strawberry_framework.utils.relations import (
     relation_link,
     respell_relation_path,
     reverse_relation_by_accessor,
-    stored_value_column,
+    stored_value_link,
     validate_lookup_expr,
 )
 from tests._relation_fixtures import (
@@ -1616,12 +1615,6 @@ def test_non_pk_forward_link_refuses_an_unresolved_related_model(
         non_pk_forward_link(field)
 
 
-def test_m2m_through_model_reads_the_join_table() -> None:
-    """A join table is read off the relation; a field without one answers ``None``."""
-    assert m2m_through_model(SimpleNamespace(through=None, remote_field=None)) is None
-    assert m2m_through_model(Book._meta.get_field("genres")) is not None
-
-
 @pytest.mark.parametrize(
     ("field", "key"),
     [
@@ -1814,12 +1807,12 @@ def test_validate_lookup_expr_forward_fk_column_answers_related_lookups(
         "composite_pk",
     ],
 )
-def test_stored_value_column_follows_each_key_to_the_column_storing_its_value(
+def test_stored_value_link_follows_each_key_to_the_column_storing_its_value(
     field: "Callable[[], ModelField]",
     column: Callable[[], object],
 ) -> None:
     """A key resolves to the first non-key column down its chain; anything else is itself."""
-    assert stored_value_column(field()) is column()
+    assert stored_value_link(field())[0] is column()
 
 
 _stored_column_apps = Apps([AppConfig("test_relations_stored_column", sys.modules[__name__])])

@@ -73,10 +73,7 @@ from django_strawberry_framework.optimizer.plans import (
     apply_window_pagination,
 )
 from django_strawberry_framework.utils._narrowing import read_attr
-from django_strawberry_framework.utils._queryset_private import (
-    chain_queryset,
-    super_clone_queryset,
-)
+from django_strawberry_framework.utils._queryset_private import super_clone_queryset
 from tests._idioms import saved_pk
 from tests.optimizer._builders import filter_prefetch_queryset
 from tests.optimizer._builders import nested_connection_request as _request
@@ -1092,10 +1089,10 @@ def test_extract_returns_none_for_a_mutated_root_node() -> None:
     """A negated or OR-connected root is not the planner's shape - fall back."""
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
     spec = _lateral_spec(queryset)
-    or_root = chain_queryset(queryset)
+    or_root = queryset.all()
     or_root.query.where.connector = "OR"
     assert _recognize_lateral_fetch(or_root, spec) is None
-    negated_root = chain_queryset(queryset)
+    negated_root = queryset.all()
     negated_root.query.where.negated = True
     assert _recognize_lateral_fetch(negated_root, spec) is None
 

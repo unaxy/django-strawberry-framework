@@ -125,12 +125,6 @@ if TYPE_CHECKING:
 
         fields: object
 
-    class _Clearable(Protocol):
-        """A ledger the namespace reset empties and otherwise never reads."""
-
-        def clear(self) -> None:
-            """Drop every entry the ledger holds."""
-
     class MaterializeFn(Protocol):
         """A family's ``materialize_fn``: pin ``cls`` under ``name``, claimed for ``owner``."""
 
@@ -625,7 +619,7 @@ def make_input_namespace(
     - ``clear_fn()`` - resets the ledger via ``ledger.clear()`` ONLY.
 
     This is deliberately the LIGHT clear shape, NOT
-    ``clear_generated_input_namespace`` (which also resets an arguments-factory
+    ``make_set_input_namespace``'s (which also resets an arguments-factory
     cache + per-set ``_lifecycle`` binding state): the mutation / form / serializer
     flavors derive their input fields from one declaration's field set, not a
     related-set BFS graph, so they have neither a factory cache nor per-set
@@ -672,10 +666,14 @@ def make_set_input_namespace(module_path: str, family_label: str) -> SetInputNam
     - ``materialize_fn(name, cls, owner=None)`` - pins ``cls`` as a real global
       of ``module_path`` via ``materialize_generated_input_class``.
     - ``clear_fn()`` - the HEAVY clear: both dicts plus the arguments-factory
-      caches and per-set ``_lifecycle`` binding state. The family package's
-      ``factories`` / ``sets`` modules hold ``<Family>ArgumentsFactory`` (its
-      ``_type_<familyset>_registry``) and the ``family_label`` set base.
-      Materialized class objects stay PARKED.
+      caches (``input_object_types`` and the collision registry) and every set
+      subclass's phase-2.5 binding state, the attrs the set base's ``_lifecycle``
+      descriptor names (``SetLifecycleAttrs.binding_attrs``). The family
+      package's ``factories`` / ``sets`` modules hold ``<Family>ArgumentsFactory``
+      (its ``_type_<familyset>_registry``) and the ``family_label`` set base;
+      each lookup is best-effort (``utils/imports.py::import_attr_if_importable``)
+      and independent, so an unreachable module never prevents the reachable
+      resets. Materialized class objects stay PARKED.
 
     Write flavors keep using ``make_input_namespace`` (light ``ledger.clear()``
     only): they have neither a BFS factory cache nor per-set lifecycle state.
@@ -688,15 +686,45 @@ def make_set_input_namespace(module_path: str, family_label: str) -> SetInputNam
     package = module_path.rpartition(".")[0]
 
     def clear_fn() -> None:
-        clear_generated_input_namespace(
-            materialized_names=ledger,
-            field_specs=field_specs,
-            factory_module=f"{package}.factories",
-            factory_class_name=f"{family_label.removesuffix('Set')}ArgumentsFactory",
-            collision_registry_attr=f"_type_{family_label.lower()}_registry",
-            set_module=f"{package}.sets",
-            set_class_name=family_label,
+        ledger.clear()
+        field_specs.clear()
+        factory_cls = import_attr_if_importable(
+            f"{package}.factories",
+            f"{family_label.removesuffix('Set')}ArgumentsFactory",
         )
+        if factory_cls is not None:
+            _ = call_method(read_attr(factory_cls, "input_object_types"), "clear")
+            registry_attr = f"_type_{family_label.lower()}_registry"
+            collision_registry = read_attr(factory_cls, registry_attr, None)
+            if collision_registry is not None:
+                _ = call_method(collision_registry, "clear")
+        set_root = import_attr_if_importable(f"{package}.sets", family_label)
+        if set_root is not None:
+            # The per-family binding-state attrs (owner / expansion cache / reentry
+            # guard) come from the set base's ``_lifecycle`` descriptor, so the names
+            # are not re-spelled at the call site.
+            lifecycle: object = getattr(set_root, "_lifecycle", None)
+            # The set base declares ``_lifecycle`` as a ``SetLifecycleAttrs``.
+            binding_attrs: tuple[str, ...] = getattr(lifecycle, "binding_attrs", ())
+            # Every live subclass, depth-first through the base ``type.__subclasses__`` slot (a
+            # metaclass override never runs), each once by identity (a diamond reaches one twice);
+            # a garbage-collected definition has no binding state to reset.
+            seen: set[int] = set()
+            pending: list[type[object]] = [require(set_root, is_class)]
+            while pending:
+                for subclass in type.__subclasses__(pending.pop()):
+                    if id(subclass) in seen:
+                        continue
+                    seen.add(id(subclass))
+                    pending.append(subclass)
+                    # ``delattr`` on the subclass so it reads as unbound again: its own
+                    # slot is gone (``utils/permissions.py::set_bound_definition`` reads
+                    # only that one). Each attribute is removed only when set directly
+                    # on the subclass (its own real namespace) so a subclass that never
+                    # had a binding tolerates the clear.
+                    for attr in binding_attrs:
+                        if attr in class_namespace(subclass):
+                            delattr(subclass, attr)
 
     return ledger, field_specs, materialize_fn, clear_fn
 
@@ -2040,81 +2068,6 @@ def build_lazy_input_annotation(
         module_path,
     )
     return lazy_input
-
-
-def clear_generated_input_namespace(
-    *,
-    materialized_names: dict[str, type[object]],
-    field_specs: _Clearable,
-    factory_module: str,
-    factory_class_name: str,
-    collision_registry_attr: str,
-    set_module: str,
-    set_class_name: str,
-) -> None:
-    """Reset a family's generated-input ledger and per-set binding state.
-
-    Clears the bookkeeping that prevents stale-state leakage across
-    consumer-side autouse-reload fixtures:
-
-    - ``materialized_names`` -- forces the materialization helper to re-emit on
-      the next finalize.
-    - ``field_specs`` -- per-(set, field) provenance for the runtime normalizer.
-    - the arguments factory's class-level caches (``input_object_types`` and the
-      family collision registry named by ``collision_registry_attr``).
-    - every set subclass's phase-2.5 binding state. The reset attrs come from the
-      resolved set base's ``_lifecycle`` descriptor (``SetLifecycleAttrs``) rather
-      than a re-spelled tuple, so the family names them in ONE place.
-
-    Ledgers only: materialized class objects stay parked in the family
-    ``inputs`` module ``__dict__`` per the parked-globals lifecycle stated on
-    ``make_input_namespace``.
-
-    Each subsystem lookup is best-effort (``utils/imports.py::import_attr_if_importable``):
-    an unreachable factory / set module never prevents the reachable ledger reset. The two
-    lookups are independent so a partial-load build state still clears whatever
-    is reachable.
-    """
-    materialized_names.clear()
-    field_specs.clear()
-
-    # The family names its own ``GeneratedInputArgumentsFactory`` subclass and that
-    # factory's collision-registry dict (``make_set_input_namespace`` derives both).
-    factory_cls = import_attr_if_importable(factory_module, factory_class_name)
-    if factory_cls is not None:
-        _ = call_method(read_attr(factory_cls, "input_object_types"), "clear")
-        collision_registry = read_attr(factory_cls, collision_registry_attr, None)
-        if collision_registry is not None:
-            _ = call_method(collision_registry, "clear")
-
-    set_root = import_attr_if_importable(set_module, set_class_name)
-    if set_root is not None:
-        # The per-family binding-state attrs (owner / expansion cache / reentry
-        # guard) come from the set base's ``_lifecycle`` descriptor, so the names
-        # are not re-spelled at the call site.
-        lifecycle: object = getattr(set_root, "_lifecycle", None)
-        # The set base declares ``_lifecycle`` as a ``SetLifecycleAttrs``.
-        binding_attrs: tuple[str, ...] = getattr(lifecycle, "binding_attrs", ())
-        # The family names its own set base class (``make_set_input_namespace``'s ``family_label``).
-        # Every live subclass, depth-first through the base ``type.__subclasses__`` slot (a
-        # metaclass override never runs), each once by identity (a diamond reaches one twice);
-        # a garbage-collected definition has no binding state to reset.
-        seen: set[int] = set()
-        pending: list[type[object]] = [require(set_root, is_class)]
-        while pending:
-            for subclass in type.__subclasses__(pending.pop()):
-                if id(subclass) in seen:
-                    continue
-                seen.add(id(subclass))
-                pending.append(subclass)
-                # ``delattr`` on the subclass so it reads as unbound again: its own
-                # slot is gone (``utils/permissions.py::set_bound_definition`` reads
-                # only that one). Each attribute is removed only when set directly
-                # on the subclass (its own real namespace) so a subclass that never
-                # had a binding tolerates the clear.
-                for attr in binding_attrs:
-                    if attr in class_namespace(subclass):
-                        delattr(subclass, attr)
 
 
 class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):

@@ -589,8 +589,8 @@ and returns it; the factory captures the target's model (`definition.model`) and
 `Meta.orderset_class` (`definition.orderset_class`) off it, and those two values are what the default resolver seeds
 (`django_strawberry_framework/utils/querysets.py::base_queryset`, never the type-keyed
 `initial_queryset`), what both visibility seals and the post-sidecar seal validate against
-(the visibility seals through the captured-model seam
-`django_strawberry_framework/utils/querysets.py::_captured_model`, which type-keyed callers
+(the visibility seals through the captured-model seam, the `model=` parameter of
+`django_strawberry_framework/utils/querysets.py::apply_type_visibility_sync`, which type-keyed callers
 omit; the post-sidecar seal through its required `model=`), what the signature builder
 publishes, and what every resolver dispatch runs through. The validator rejects anything that
 is not the registry's own definition. A

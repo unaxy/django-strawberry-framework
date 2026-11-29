@@ -832,7 +832,7 @@ class SetLifecycleAttrs:
     Single source for the attr-name strings otherwise re-spelled across a
     family's class body, its ``get_filters`` / ``get_fields`` expansion, and the
     ``registry.clear()`` binding-state reset (the tuple
-    ``utils/inputs.py::clear_generated_input_namespace`` consumes). Each family
+    ``utils/inputs.py::make_set_input_namespace``'s clear consumes). Each family
     declares ONE instance on its set class.
     """
 
@@ -851,7 +851,7 @@ class SetLifecycleAttrs:
 
     @property
     def binding_attrs(self) -> tuple[str, ...]:
-        """The ``(owner, cache, guard, *extra)`` tuple ``clear_generated_input_namespace`` resets."""
+        """The ``(owner, cache, guard, *extra)`` tuple ``make_set_input_namespace``'s clear resets."""
         return (
             self.owner,
             self.cache,

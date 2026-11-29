@@ -389,7 +389,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     the form flavor, plus the `source` axis, with the conversion result a shared
     shape too); the input namespace is the shared `make_input_namespace(...)`
     **one-ledger** trio (the form/mutation clear shape, NOT the heavier
-    `clear_generated_input_namespace`); the `SerializerInputShape` cache + clear is
+    `make_set_input_namespace` clear); the `SerializerInputShape` cache + clear is
     the shared `make_shape_build_cache()` plumbing; and the divergent-shape
     suffix reuses `utils/inputs.py::pascalize_token`.
 
@@ -1772,7 +1772,7 @@ knowable after the build, the per-shape dedupe stays an inline lookup-or-store r
 a pre-build key lookup like `forms/sets.py::_cached_build_form_input` (which would force building the shape twice); the
 input namespace is the
 shared `make_input_namespace(...)` **one-ledger** trio — the form / mutation clear
-shape, **not** the heavier `clear_generated_input_namespace`; the
+shape, **not** the heavier `make_set_input_namespace` clear; the
 divergent-shape suffix reuses `utils/inputs.py::pascalize_token`.
 Required-field injection is declaration-scoped through `Meta.injected_fields`; constructor
 hook identity is not part of guard behavior.
@@ -2626,7 +2626,7 @@ held by the identity ratchet where a symbol is shared:
   + `clear_*_input_namespace`) comes from
   `utils/inputs.py::make_input_namespace(module_path, family_label) -> (ledger, materialize_fn, clear_fn)`.
   **The serializer clear is the one-ledger `_materialized_names.clear()` (the form /
-  mutation shape), NOT the heavier `utils/inputs.py::clear_generated_input_namespace`**
+  mutation shape), NOT the heavier `utils/inputs.py::make_set_input_namespace` clear**
   (which also resets factory caches + per-subclass binding state the filter / order
   families have and the mutation / form / serializer flavors do not).
   ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) / Slice 2.)

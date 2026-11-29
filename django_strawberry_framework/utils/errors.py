@@ -1027,12 +1027,7 @@ def unstorable_temporal(column: object, value: object, using: Callable[[], str])
         return True
     in_array = depth > 0
     if (
-        any(
-            isinstance(answer, int)
-            and not isinstance(answer, bool)
-            and not binds_integer(connection, column, answer)
-            for answer in asked
-        )
+        refuses_integer_range(connection, column, asked)
         or refuses_utc_offset(connection, asked, bound_as_text=in_array)
         or (in_array and _psycopg_refuses_list(connection, prepared, stored_type))
     ):

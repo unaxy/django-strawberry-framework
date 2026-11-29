@@ -161,7 +161,6 @@ from django_strawberry_framework.utils.relations import (
     lookup_registry,
     lookup_transform_parts,
     relation_bool,
-    stored_value_column,
     stored_value_link,
 )
 from django_strawberry_framework.utils.typing import object_result, strawberry_schema_from_info
@@ -3433,7 +3432,7 @@ def _model_identity_column(
     ``model``.
     """
     field = choice_key_field(model, to_field_name)
-    return None if field is None else stored_value_column(field)
+    return None if field is None else stored_value_link(field)[0]
 
 
 def model_choice_model(
@@ -3490,7 +3489,7 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
 
     ``field`` is what ``filter_instance``'s ORM path names (``_bound_model_field``). A
     key column compares the value it stores, so its identity is the column that value
-    lives in (``stored_value_column``): a plain column, or a forward ``ForeignKey`` /
+    lives in (``stored_value_link``): a plain column, or a forward ``ForeignKey`` /
     ``OneToOneField`` followed through each link to the column it references (its
     ``to_field`` included). That covers a single-valued key leaf compared through its
     own key and the target key column a to-many key leaf walking a visibility hop names
@@ -3518,7 +3517,7 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
         if field.is_relation and marked:
             column = relation_identity_column(field)
             return () if column is None else (column,)
-        column = stored_value_column(field)
+        column = stored_value_link(field)[0]
         return (column,) if isinstance(column, models.Field) else ()
     related = getattr(field, "related_model", None)
     if not is_model_class(related) or not isinstance(
@@ -3527,7 +3526,7 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
     ):
         return ()
     targets = related._meta.pk_fields if marked else field.path_infos[-1].target_fields
-    return tuple(stored_value_column(target) for target in targets)
+    return tuple(stored_value_link(target)[0] for target in targets)
 
 
 def _compared_value_column(filter_instance: Filter, field: ModelField) -> ModelField | None:

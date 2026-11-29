@@ -1060,7 +1060,7 @@ def test_clear_order_input_namespace_tolerates_unimportable_submodules() -> None
     """Covers both best-effort submodule lookups in ONE test.
 
     ``clear_order_input_namespace`` is a thin wrapper over
-    ``utils/inputs.py::clear_generated_input_namespace``, which resolves
+    ``utils/inputs.py::make_set_input_namespace``'s clear, which resolves
     the arguments factory and the set root through two independent
     ``utils/imports.py::import_attr_if_importable`` calls. Setting
     ``sys.modules[name] = None`` makes each lookup return ``None``, so

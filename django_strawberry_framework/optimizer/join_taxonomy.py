@@ -75,14 +75,11 @@ from django_strawberry_framework.utils.relations import (
     RelationKind,
     is_single_column_foreign_key,
     m2m_through_link_fields,
-    m2m_through_model,
     relation_kind,
     relation_link,
 )
 
 if TYPE_CHECKING:
-    from django.db import models
-
     from django_strawberry_framework.utils.typing import ForeignKeyField, ModelField
 
     from .field_meta import FieldMeta
@@ -119,8 +116,7 @@ class RelationJoinDescriptor:
     ``parent_join_columns`` are the child columns a prefetch ``.only()`` must
     load for the attach (one per link carrier for a reverse link, the related
     pk for an M2M, the link's target columns for a forward relation; ``()``
-    when none resolves - the caller logs and degrades); ``through_model`` is
-    the M2M join table when ``lateral_shape`` is ``THROUGH_TABLE``.
+    when none resolves - the caller logs and degrades).
 
     ``parent_link_field`` / ``through_child_field`` are the resolved LINK
     FIELD OBJECTS a correlated fetch joins on (the lateral backend today;
@@ -152,7 +148,6 @@ class RelationJoinDescriptor:
     windowable: bool
     partition_expr: str | None
     parent_join_columns: tuple[str, ...]
-    through_model: type[models.Model] | None
     lateral_shape: LateralJoinShape
     parent_link_field: ForeignKeyField | None = None
     through_child_field: ForeignKeyField | None = None
@@ -290,7 +285,6 @@ def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescrip
     parent_link_field = None
     through_child_field = None
     content_type_column = None
-    through = None
     partition: str | None = None
     if kind == "generic":
         # GenericRelation: partition by the child ``object_id`` COLUMN and
@@ -311,7 +305,6 @@ def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescrip
         partition = _partition_expr(field)
         parent_join_columns = _m2m_join_columns(field)
         lateral_shape = LateralJoinShape.THROUGH_TABLE
-        through = m2m_through_model(field)
         parent_link_field, through_child_field = m2m_through_link_fields(field)
     elif windowable:
         # Reverse FK / reverse O2O: the child rows carry the parent key in the
@@ -337,7 +330,6 @@ def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescrip
         windowable=windowable and partition is not None,
         partition_expr=partition,
         parent_join_columns=parent_join_columns,
-        through_model=through,
         lateral_shape=lateral_shape,
         parent_link_field=parent_link_field,
         through_child_field=through_child_field,

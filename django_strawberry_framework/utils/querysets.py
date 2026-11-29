@@ -134,7 +134,7 @@ from .relations import (
     leading_relation_hops,
     order_column_paths,
     reverse_relation_by_accessor,
-    stored_value_column,
+    stored_value_link,
 )
 from .typing import is_async_callable, object_result
 from .write_transaction import (
@@ -928,7 +928,7 @@ def column_python_value(field: ConcreteField, value: object) -> object:
 
     The cast is ``_value_codecs``': the declared field's own ``to_python``, so a consumer
     key subclass's cast holds, then for a value stored in a ``GeneratedField`` the column it
-    computes. When the column the value is stored in (``relations.py::stored_value_column``)
+    computes. When the column the value is stored in (``relations.py::stored_value_link``)
     is a ``DateTimeField``, a date or naive datetime (one ``to_python`` returns for a
     spelling without an offset, a date-only spelling as its midnight) is the datetime
     Django's lookup and save bind for it: under ``USE_TZ``, aware in the default time zone
@@ -937,7 +937,7 @@ def column_python_value(field: ConcreteField, value: object) -> object:
     keys a naive request apart from the aware row it matched. Every other value is
     ``to_python``'s.
     """
-    if not isinstance(stored_value_column(field), models.DateTimeField):
+    if not isinstance(stored_value_link(field)[0], models.DateTimeField):
         return _cast_value(field, value)
     stamp = value if isinstance(value, datetime.date) else _cast_value(field, value)
     if not isinstance(stamp, datetime.date):
@@ -1024,7 +1024,7 @@ def coerce_field_value_or_none(field: ModelField | None, value: object, *, alias
     it; a ``BigIntegerField``'s for a column that is no ``IntegerField`` yet binds
     an integer, as a ``DurationField`` binds its microsecond count on a backend
     without a native interval, so a duration past 64 bits of microseconds names
-    no row there). That column is the one ``relations.py::stored_value_column`` walks
+    no row there). That column is the one ``relations.py::stored_value_link`` walks
     a key to, so a one-to-one primary key, a parent link or a ``ForeignKey`` is
     held to its referenced column's range. A fractional number on an integer column
     (``Decimal("1.5")``, ``0.9``) names no row and is ``None`` (``truncates_to_integer``),
@@ -1062,7 +1062,7 @@ def coerce_field_value_or_none(field: ModelField | None, value: object, *, alias
     connection = connections[alias]
     # The declared field casts and prepares the value, then for a generated column the
     # column it computes (``_value_codecs``); the storage-domain checks below read the
-    # column the value is stored in (``stored_value_column``).
+    # column the value is stored in (``stored_value_link``).
     try:
         coerced = column_python_value(field, unwrap_lazy_object(value))
         if is_str(coerced):
@@ -1077,7 +1077,7 @@ def coerce_field_value_or_none(field: ModelField | None, value: object, *, alias
         OverflowError,
     ):
         return None
-    column = stored_value_column(field)
+    column = stored_value_link(field)[0]
     if truncates_to_integer(column, value):
         return None
     if unbindable_temporal(column, coerced, lambda: alias):
@@ -2391,23 +2391,6 @@ def _visibility_result_error(
     )
 
 
-def _captured_model(
-    type_cls: type[DjangoType],
-    model: type[models.Model] | None,
-) -> type[models.Model]:
-    """Return the caller's already-captured model, else read one for ``type_cls``.
-
-    The seam that lets a surface holding its target's ``DjangoTypeDefinition``
-    spend its ONE definition read at construction and hand the model down,
-    while every type-keyed caller keeps the convenience of naming only the
-    type. Both seals of one visibility call take the same value, so the source
-    seal and the result seal cannot be validated against two different models -
-    which is precisely what a second read of a stateful target's
-    ``__django_strawberry_definition__`` could arrange.
-    """
-    return model_for(type_cls) if model is None else model
-
-
 @overload
 def _prepared_visibility_source(
     type_cls: type[DjangoType],
@@ -2465,7 +2448,7 @@ def _prepared_visibility_source(
     to the call the consumer actually made. Surfaces without bespoke prose take
     the defaults below.
 
-    ``model`` is the caller's captured model (``_captured_model``): a field that
+    ``model`` is the caller's captured model: a field that
     already holds its target's definition passes it so no request-time read of
     ``__django_strawberry_definition__`` decides which table this seal validates
     against. Omitted, the model is read from ``type_cls``.
@@ -2481,7 +2464,7 @@ def _prepared_visibility_source(
     class, the model nor the row type changes. Only an untyped ``object`` source
     is typed ``QuerySet[Model, object]``.
     """
-    model = _captured_model(type_cls, model)
+    model = model_for(type_cls) if model is None else model
     candidate = _seal_or_defect(queryset, model, None, policy)
     if candidate[1] is not None:
         defect = candidate[1]
@@ -2574,12 +2557,12 @@ def _normalized_visibility_result(
     alias the hook's own ``_db`` is preserved. Normalization composes lazy query
     state only and executes zero SQL.
 
-    ``model`` is the caller's captured model (``_captured_model``), the SAME
+    ``model`` is the caller's captured model, the SAME
     value ``_prepared_visibility_source`` took for this call: the source seal
     and the result seal of one resolution validate against one model, never two
     answers to two reads.
     """
-    model = _captured_model(type_cls, model)
+    model = model_for(type_cls) if model is None else model
     result = normalize_query_source(result)[0]
     sealed = _seal_or_defect(result, model, required_alias, policy)
     if sealed[1] is not None:
@@ -2655,7 +2638,7 @@ def apply_type_visibility_sync(
     (``spec-045-visibility_boundary-0_0_14`` Decision 5 degrade-to-unplanned,
     plus the shared-alias requirement) and ``_LIST_RELATION_CHILD_POLICY`` for a
     plain list relation, which differs only in keeping the slice rejection.
-    ``model`` is the captured-model seam (``_captured_model``): the field
+    ``model`` is the captured-model seam: the field
     factories hand down the model off the ONE definition they read at
     construction, so neither seal of this call re-reads
     ``__django_strawberry_definition__``. Type-keyed callers omit it.

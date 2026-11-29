@@ -92,10 +92,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils._queryset_private import (
-    chain_queryset,
-    super_clone_queryset,
-)
+from django_strawberry_framework.utils._queryset_private import super_clone_queryset
 
 from ._context import active_nested_strategy
 from .plans import OptimizationPlan, append_prefetch_unique, apply_window_pagination
@@ -214,7 +211,7 @@ class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
         # break the same way.
         from .lateral_fetch import window_predicate_signature  # noqa: PLC0415 - import cycle
 
-        clone = chain_queryset(queryset)
+        clone = queryset.all()
         clone.__class__ = cls  # a write that rebinds a framework-built clone, not a read
         rebound = require_instance(clone, cls)
         setattr(rebound, cls._dst_spec_attr, spec)

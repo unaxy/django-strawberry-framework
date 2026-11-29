@@ -2691,11 +2691,10 @@ def test_pipeline_alias_guard_auth_alias_access_is_scoped_to_the_authorization_p
             # BEFORE the phase: every statement on the non-pinned alias is rejected.
             with pytest.raises(ConfigurationError, match="SQL statement was issued"):
                 guard(_execute, "SELECT 1", None, False, {})  # noqa: FBT003 - mirrors execute_wrapper(execute, sql, params, many, context)
-            # DURING the phase (flag toggled directly here; the rolled-back barrier
+            # DURING the phase (aliases set directly here; the rolled-back barrier
             # that makes this safe is proven separately): statements pass - read AND
             # write-shaped, since the barrier transaction, not lexical classification,
             # is the boundary.
-            ctx.auth_phase = True
             ctx.auth_aliases = frozenset({"auth_mirror"})
             try:
                 assert guard(_execute, "SELECT 1", None, False, {}) is sentinel  # noqa: FBT003 - mirrors execute_wrapper(execute, sql, params, many, context)
@@ -2704,7 +2703,6 @@ def test_pipeline_alias_guard_auth_alias_access_is_scoped_to_the_authorization_p
                     is sentinel
                 )
             finally:
-                ctx.auth_phase = False
                 ctx.auth_aliases = frozenset()
             # AFTER the phase closes: rejected again.
             with pytest.raises(ConfigurationError, match="SQL statement was issued"):
