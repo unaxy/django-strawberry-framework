@@ -466,42 +466,6 @@ if TYPE_CHECKING:
         @property
         def ws_consumer(self) -> _RevalidatedConsumer: ...
 
-    class _ContainedHandler(Protocol):
-        """A protocol handler as the message-loop containment reads it."""
-
-        @property
-        def websocket(self) -> _ClosableSocket: ...
-
-    class _AdmissionHandler(Protocol):
-        """A protocol handler as the admission checkpoint reads it."""
-
-        @property
-        def connection_acknowledged(self) -> bool: ...
-
-        @property
-        def view(self) -> _RevalidatedConsumer: ...
-
-        @property
-        def websocket(self) -> _GatedSocket: ...
-
-    class _SchemaSeat(Protocol):
-        """A protocol handler as ``_install_stop_aware_schema`` reads and writes it.
-
-        Read once, right after upstream's ``__init__`` stored its ``schema=``
-        keyword, so the read is upstream's schema and the write is the wrapper.
-        """
-
-        @property
-        def view(self) -> _RevocationOwner: ...
-
-        @property
-        def schema(self) -> BaseSchema: ...
-
-        # basedpyright: the slot is read as upstream's schema and overwritten with the wrapper,
-        # which answers only the result-source names upstream reads from it
-        @schema.setter
-        def schema(self, value: _StopAwareSchema, /) -> None: ...  # pyright: ignore[reportPropertyTypeMismatch]
-
     # The three upstream classes ``build_revalidating_consumer_class`` derives from, as the
     # subclasses it builds use them. The factory reads each off the base consumer at run
     # time and proves the hooks it overrides are there (``_declares_hooks``) before
@@ -973,7 +937,7 @@ class _ConnectionRevocation:
         self.state = _REVOCATION_CLOSED
 
 
-async def revalidate_operation_actor(handler: _AdmissionHandler) -> bool:
+async def revalidate_operation_actor(handler: _HandlerShape) -> bool:
     """Admission checkpoint: return whether a NEW operation may start on this connection.
 
     Returns ``True`` to let upstream run the operation. Returns ``False`` after
@@ -1326,7 +1290,7 @@ class _StopAwareSchema:
         return _stop_aware_results(source, self._consumer, self._schema)
 
 
-def _install_stop_aware_schema(handler: _SchemaSeat) -> None:
+def _install_stop_aware_schema(handler: _HandlerShape) -> None:
     """Give one protocol handler the connection's stop-aware schema.
 
     Called by both handler subclasses after ``super().__init__`` has stored
@@ -1338,7 +1302,7 @@ def _install_stop_aware_schema(handler: _SchemaSeat) -> None:
 
 
 async def _contain_message_loop_failure(
-    handler: _ContainedHandler,
+    handler: _HandlerShape,
     loop: Callable[[], Awaitable[None]],
     protocol: str,
 ) -> None:

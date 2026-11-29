@@ -105,7 +105,6 @@ from django_strawberry_framework.optimizer.nested_planner import (
     _plain_field_terms,
 )
 from django_strawberry_framework.utils._narrowing import list_of, require, require_instance
-from django_strawberry_framework.utils.imports import import_attr_if_importable
 from django_strawberry_framework.utils.relations import is_model_class
 from tests._relation_fixtures import RpCompositeParent
 
@@ -125,14 +124,6 @@ def _reset_index_advisory_dedup() -> Iterator[None]:
     _emit_index_advisory.cache_clear()
     yield
     _emit_index_advisory.cache_clear()
-
-
-def test_btree_index_soft_import_uses_shared_optional_import_owner() -> None:
-    """``_PostgresBTreeIndex`` is the shared ``import_attr_if_importable`` result, not a local try/except."""
-    expected = import_attr_if_importable("django.contrib.postgres.indexes", "BTreeIndex")
-    assert nested_planner._PostgresBTreeIndex is expected
-    assert nested_planner._PostgresBTreeIndex is BTreeIndex
-    assert list(nested_planner._BTREE_INDEX_TYPES) == [models.Index, BTreeIndex]
 
 
 class _IdxParent(models.Model):

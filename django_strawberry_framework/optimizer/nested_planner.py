@@ -14,6 +14,7 @@ from functools import lru_cache, partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, TypeVar, cast
 
+from django.contrib.postgres.indexes import BTreeIndex
 from django.core.exceptions import FieldDoesNotExist, FieldError
 from django.db import connections, models
 from django.db.models.expressions import Col
@@ -47,7 +48,6 @@ from django_strawberry_framework.utils.connections import (
     relation_connection_to_attr,
     window_range_plan,
 )
-from django_strawberry_framework.utils.imports import import_class_if_importable
 from django_strawberry_framework.utils.querysets import expand_relation_order
 from django_strawberry_framework.utils.relations import instance_accessor, is_model_class
 
@@ -120,21 +120,8 @@ _M = TypeVar("_M", bound=models.Model)
 # ``.fields`` API but back a non-ordering access method, and a custom ``Index``
 # subclass's method we cannot vouch for; all are excluded so the inventory
 # degrades them to UNKNOWN rather than trusting them to serve the window's
-# ``ORDER BY`` (the false-``covered`` defect for non-B-tree indexes). Soft-import
-# ``BTreeIndex`` through the shared optional-import owner (same policy as
-# ``types/converters.py``'s postgres field classes): ``None`` when
-# ``django.contrib.postgres`` is unimportable; loud ``AttributeError`` if the
-# module loads but the class is missing. Absence leaves plain ``models.Index``
-# as the sole B-tree-backed type (the safe default).
-_PostgresBTreeIndex = import_class_if_importable(
-    "django.contrib.postgres.indexes",
-    "BTreeIndex",
-    models.Index,
-)
-
-_BTREE_INDEX_TYPES: tuple[type[object], ...] = (
-    (models.Index,) if _PostgresBTreeIndex is None else (models.Index, _PostgresBTreeIndex)
-)
+# ``ORDER BY`` (the false-``covered`` defect for non-B-tree indexes).
+_BTREE_INDEX_TYPES: tuple[type[object], ...] = (models.Index, BTreeIndex)
 
 
 def _every_backend_supports_index_column_ordering() -> bool:

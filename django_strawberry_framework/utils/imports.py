@@ -9,7 +9,7 @@ shape route through here:
 - ``utils/inputs.py::make_set_input_namespace`` (generated-input
   namespace clearing via ``import_attr_if_importable``);
 - ``types/converters.py`` (postgres-only soft symbols via ``import_attr_if_importable``),
-  ``optimizer/nested_planner.py``, ``forms/converter.py`` and ``utils/widgets.py`` (via its
+  ``forms/converter.py`` and ``utils/widgets.py`` (via its
   class-narrowing ``import_class_if_importable``);
 - soft-dependency ``require_*`` guards (``require_optional_module``).
 

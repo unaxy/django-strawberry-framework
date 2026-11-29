@@ -60,7 +60,7 @@ attachment.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, TypeVar
 
 from django.core.exceptions import FieldDoesNotExist
 from django.db.models import (
@@ -112,7 +112,6 @@ from django_strawberry_framework.utils.typing import object_result
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from django.contrib.contenttypes.fields import GenericRelation
     from django.db import models
     from django.db.models import QuerySet
 
@@ -581,9 +580,8 @@ def _correlation_steps(
             outer_restriction: tuple[type[models.Model], str, str, str] | None = None
             if kind == "generic":
                 # ``relation_kind`` reads ``"generic"`` off ``GenericRelation``'s own slots.
-                generic = cast("GenericRelation", field)
-                content_type_field = generic.content_type_field_name
-                declaring = _generic_declaring_model(generic)
+                content_type_field = relation_name(field, "content_type_field_name")
+                declaring = _generic_declaring_model(field)
                 # The content type by natural key, not ``get_extra_restriction``'s pk:
                 # pks differ per database and the join resolves on the statement's
                 # alias, and this also runs at declaration time, where a lookup is I/O.
