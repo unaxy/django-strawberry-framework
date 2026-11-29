@@ -109,6 +109,13 @@ jobs:
         # made with hooks skipped.
         run: uv run python scripts/check_annotation_subscripts.py
 
+      - name: Package line count (hard limit on django_strawberry_framework)
+        # Every line of every package `.py` file counts toward the limit the
+        # script holds (AGENTS.md). The `package-line-count` pre-commit hook runs
+        # the same gate; this step is the backstop for commits made with hooks
+        # skipped.
+        run: uv run python scripts/check_package_line_count.py
+
       - name: Citations resolve (AGENTS.md source-refs rule, path::Symbol refs)
         # Every `path.py::Symbol` reference in first-party source must name a file
         # that exists and a symbol that file still defines; on the board and in the

@@ -457,6 +457,7 @@ LINT_COMMANDS = (
     "python scripts/check_trailing_commas.py --check",
     "python scripts/check_truthful_reads.py --check",
     "python scripts/check_annotation_subscripts.py",
+    "python scripts/check_package_line_count.py",
     "python scripts/check_citations.py --check --substrings",
     "python scripts/build_kanban_tracked_path_constants.py --check",
     "python scripts/check_kanban_anchors.py",

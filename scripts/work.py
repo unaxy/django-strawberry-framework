@@ -5736,6 +5736,10 @@ GATE_HINTS = (
         "re-raise what the handler caught; leave a finally by falling out of it",
     ),
     ("check_annotation_subscripts.py", "move the subscript into an `if TYPE_CHECKING:` alias"),
+    (
+        "check_package_line_count.py",
+        "remove package lines: call the dependency, share one helper, delete dead code",
+    ),
     ("check_citations.py", "fix the citations it names"),
     (
         "build_kanban_tracked_path_constants.py",

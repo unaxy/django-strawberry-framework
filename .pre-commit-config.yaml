@@ -127,6 +127,16 @@ repos:
         files: ^(django_strawberry_framework/.*\.py|scripts/check_annotation_subscripts\.py|pyproject\.toml)$
         require_serial: true
 
+      - id: package-line-count
+        name: package line count (hard limit on django_strawberry_framework)
+        entry: uv run python scripts/check_package_line_count.py
+        language: system
+        # `pass_filenames: false`: the limit is on the whole package, so a staged
+        # package file or the gate itself (which holds the limit) only triggers the run.
+        pass_filenames: false
+        files: ^(django_strawberry_framework/.*\.py|scripts/check_package_line_count\.py)$
+        require_serial: true
+
       - id: check-kanban-anchors
         name: kanban anchors collision-free (card vs card, card vs glossary, render ids)
         entry: uv run python scripts/check_kanban_anchors.py
