@@ -59,7 +59,6 @@ from django_strawberry_framework.forms.converter import FORM_FIELD_SCALARS, form
 from django_strawberry_framework.registry import register_subsystem_clear
 from django_strawberry_framework.relay import _node_id_slot
 from django_strawberry_framework.scalars import BigInt
-from django_strawberry_framework.sets_mixins import declaration_map
 from django_strawberry_framework.types.converters import (
     _field_label,
     _generated_output_issue,
@@ -78,7 +77,6 @@ from django_strawberry_framework.utils._narrowing import (
     is_class,
     is_concrete_field,
     is_list_or_tuple,
-    is_mapping,
     is_queryset,
     list_of,
     optional_annotation,
@@ -1316,12 +1314,6 @@ def _is_hidden_flat_copy(filterset_cls: type[FilterSet], filter_instance: Filter
     return bool(hide_flat_filters_setting()) and _is_flat_copy(filterset_cls, filter_instance)
 
 
-def _related_filters(filterset_cls: type[object]) -> dict[str, RelatedFilter]:
-    """Return the ``RelatedFilter`` map ``sets_mixins.py::collect_related_declarations`` stores."""
-    stored = introspection.mro_attr(filterset_cls, "related_filters", OrderedDict[str, object]())
-    return declaration_map(stored, RelatedFilter)
-
-
 def _served_reach(
     served: Iterable[type[FilterSet]],
 ) -> Iterator[tuple[type[FilterSet], type[FilterSet], tuple[str, ...]]]:
@@ -1359,7 +1351,7 @@ def _served_reach(
             if (record := _expansion_record(leaf)) is not None
             and not _is_hidden_flat_copy(filterset_cls, leaf)
         ]
-        related_filters = _related_filters(filterset_cls)
+        related_filters = filterset_cls.related_filters
         branches.extend(
             (related_filter.filterset, name)
             for name, related_filter in related_filters.items()
@@ -1837,16 +1829,11 @@ def _element_scalar(
         filterset_cls,
         list_operand=False,
     )
-    if model_field is not None and getattr(model_field, "choices", None):
+    if model_field is None:
+        return _scalar_from_form_field(_declared_form_field(filter_instance))
+    if getattr(model_field, "choices", None):
         return None
-    if model_field is not None:
-        return _scalar_from_model_field(model_field, filter_instance, filterset_cls)
-    form_field = _declared_form_field(filter_instance)
-    return (
-        _scalar_from_form_field(form_field)
-        if form_field is not None
-        else _scalar_from_model_field(model_field, filter_instance, filterset_cls)
-    )
+    return _scalar_from_model_field(model_field, filter_instance, filterset_cls)
 
 
 def _catchall_element(
@@ -2338,15 +2325,6 @@ def normalize_input_value(
     convert does. ``None`` from unwrap (an enum member whose ``.value`` is
     ``None``) is a successful result, not a continue signal.
     """
-    # Defensive short-circuit against ``strawberry.UNSET`` reaching the
-    # branches below: every branch indexes / iterates / coerces
-    # ``raw_value`` and would either raise ``TypeError`` (UNSET is not
-    # iterable) or silently pass the UNSET sentinel into ``data``. Every
-    # caller MUST treat UNSET as "not supplied" - same as ``None`` - so
-    # this entry point is the single defensive line every future caller
-    # benefits from.
-    if is_inactive_value(raw_value):
-        return None
 
     def _list_of(
         label: str,
@@ -2375,13 +2353,10 @@ def normalize_input_value(
     def _range(matched: Filter) -> object:
         return _normalize_range_value(matched, raw_value, field_name=field_name)
 
-    def _typed(matched: Filter) -> object:
-        return _scalar(matched)
-
     def _scalar(matched: Filter) -> object:
-        # Shared by the ``ChoiceFilter`` and catch-all arms. A generated choice-column
-        # filter takes each enum member as a typed value no form-data sentinel can
-        # reinterpret; a raw value (not a member) keeps django-filter's handling.
+        # Shared by the ``TypedFilter``, ``ChoiceFilter`` and catch-all arms. A generated
+        # choice-column filter takes each enum member as a typed value no form-data sentinel
+        # can reinterpret; a raw value (not a member) keeps django-filter's handling.
         if isinstance(matched, _EnumMemberFilterMixin) and isinstance(raw_value, enum.Enum):
             return EnumMemberValue(enum_value(raw_value))
         return _unwrap_enum_member(raw_value)
@@ -2397,7 +2372,7 @@ def normalize_input_value(
             _list_of("CSV membership list"),
             _range,
             _list_of("list input"),
-            _typed,
+            _scalar,
             _scalar,
             _list_of("multiple-choice list"),
             _scalar,
@@ -2629,8 +2604,7 @@ def _normalize_range_value(
     # ``None``-valued one, but emitting ``{<start key>: None}`` or
     # ``{<start key>: UNSET}`` to the form-data dict surfaces "axis supplied, value
     # is inactive" to any caller walking ``data.keys()`` and leaks ``UNSET`` into
-    # form-field cleaning -- the same ``is_inactive_value`` test as
-    # ``normalize_input_value``'s entry guard.
+    # form-field cleaning -- the ``is_inactive_value`` test every input walk applies.
     patch = _RangeFormPatch()
     patch.axis_keys = (start_key, end_key)
     if not is_inactive_value(start):
@@ -2795,12 +2769,7 @@ def _is_declared_head(filterset_cls: type[FilterSet], name: str, filter_instance
     """
     from .sets import _expansion_record, _projection_child_filter  # noqa: PLC0415 - import cycle
 
-    # django-filter's metaclass stores ``declared_filters`` as the name-keyed declared map.
-    declared_filters = require(
-        introspection.mro_attr(filterset_cls, "declared_filters", {}),
-        is_mapping,
-    )
-    if name in declared_filters:
+    if name in filterset_cls.declared_filters:
         return True
     record = _expansion_record(filter_instance)
     return record is not None and _is_declared_head(
@@ -3029,7 +2998,7 @@ def _build_input_fields(
     paths, one bag attr per lookup the table holds. Populates ``_field_specs``
     for the active-field walk and the permission gates.
     """
-    related_filters = _related_filters(filterset_cls)
+    related_filters = filterset_cls.related_filters
     lookup_table = filter_lookup_table(filterset_cls)
 
     # ``HIDE_FLAT_FILTERS`` (default ``False``, the default of
@@ -3048,9 +3017,7 @@ def _build_input_fields(
     # (``_visible_entries``), so a copy a ``get_filters()`` override re-keys is
     # hidden and the set's own filter spelled under a branch's name is not; the
     # hidden operator-bag lookups are never built in the first place. The key is
-    # read through its ``conf.py`` named reader; truthiness coercion is this
-    # consumer's own semantics (the reader stays thin).
-    hide_flat_filters = bool(hide_flat_filters_setting())
+    # read through ``_is_hidden_flat_copy``, which owns its truthiness coercion.
 
     def _visible_entries() -> Iterator[tuple[str, Mapping[str, FormKeyedFilter]]]:
         """Yield the grouped entries minus the ``HIDE_FLAT_FILTERS`` expanded copies.
@@ -3066,9 +3033,6 @@ def _build_input_fields(
         pre-filter stays filter-family semantics, BEFORE the shared emission
         scaffold.
         """
-        if not hide_flat_filters:
-            yield from lookup_table.heads.items()
-            return
         for top_name, lookup_bag in lookup_table.heads.items():
             own_lookups = {
                 token: entry

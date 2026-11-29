@@ -2299,18 +2299,11 @@ class IntegerInFilter(MembershipInFilter, NumberFilter):
             # lookup prepares it, so one past the integer range the database stores for
             # the output is refused by the filter form's bind ask, never dropped. A
             # fractional member equals no integer output and is dropped.
-            kept = [member for member in value if not truncates_to_integer(output, member)]
-            if not kept:
-                return _match_none_queryset(self, qs)
-            return super().filter(qs, kept)
-        model_field = _bound_model_field(self)
-        if model_field is not None:
-            kept = _identifying_members(model_field, value, qs.db)
-            if not kept:
-                # An empty membership list, or one whose every value is out of range,
-                # matches no row; never the empty-value skip that would return all rows.
-                return _match_none_queryset(self, qs)
-            return super().filter(qs, kept)
+            value = [member for member in value if not truncates_to_integer(output, member)]
+        elif (model_field := _bound_model_field(self)) is not None:
+            value = _identifying_members(model_field, value, qs.db)
+        # An empty membership list, or one whose every value drops, matches no row
+        # (``MembershipInFilter``); never the empty-value skip that would return all rows.
         return super().filter(qs, value)
 
 
