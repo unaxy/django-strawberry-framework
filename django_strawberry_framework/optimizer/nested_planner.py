@@ -114,15 +114,6 @@ if TYPE_CHECKING:
 
 _M = TypeVar("_M", bound=models.Model)
 
-# The exact ``Index`` types proven to build an ordinary ORDER-serving B-tree:
-# the plain ``models.Index`` and PostgreSQL's ``BTreeIndex``. ``GinIndex`` /
-# ``GistIndex`` / ``HashIndex`` / ``BrinIndex`` / ``SpGistIndex`` share the base
-# ``.fields`` API but back a non-ordering access method, and a custom ``Index``
-# subclass's method we cannot vouch for; all are excluded so the inventory
-# degrades them to UNKNOWN rather than trusting them to serve the window's
-# ``ORDER BY`` (the false-``covered`` defect for non-B-tree indexes).
-_BTREE_INDEX_TYPES: tuple[type[object], ...] = (models.Index, BTreeIndex)
-
 
 def _every_backend_supports_index_column_ordering() -> bool:
     """Whether EVERY configured database can store per-column index directions.
@@ -454,7 +445,7 @@ def _index_leading_terms(meta: _OptionsAny, index: object) -> list[tuple[str, bo
       ``HashIndex`` / ``BrinIndex`` / ``SpGistIndex`` (and any custom ``Index``
       subclass) all inherit ``.fields`` yet do not build an ordinary ordered
       B-tree, so only the exact ``models.Index`` / PostgreSQL ``BTreeIndex``
-      types may claim to serve a multi-column ``ORDER BY``;
+      types may claim to serve a multi-column ``ORDER BY`` (else a false ``covered``);
     - a NON-DEFAULT OPCLASS (``varchar_pattern_ops`` etc.): an explicit opclass
       is chosen for a lookup semantics (prefix search) that need not provide the
       query's ordinary ordering, so the term cannot be PROVEN covering;
@@ -470,7 +461,7 @@ def _index_leading_terms(meta: _OptionsAny, index: object) -> list[tuple[str, bo
       so the direction is trusted only when EVERY alias supports it -
       ``_every_backend_supports_index_column_ordering``).
     """
-    if type(index) not in _BTREE_INDEX_TYPES:
+    if type(index) not in (models.Index, BTreeIndex):
         return None
     if getattr(index, "condition", None) is not None:
         return None

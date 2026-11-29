@@ -1260,13 +1260,11 @@ def _model_decode_step(
 
     # FK attrs map back through the bind-time index (``category_id`` -> ``category``); a blind
     # ``_id`` suffix strip would mangle a scalar such as ``library.TaggedItem.object_id``, so its
-    # column would read as unprovided and skip ``full_clean`` validation.
-    provided = {model_fields[attr].name for attr in scalar_and_fk_attrs} | {
+    # column would read as unprovided and skip ``full_clean`` validation. The exclusion seam
+    # preserves the provided-marker: an excluded input WAS provided and counts toward ``exclude``.
+    provided = {model_fields[attr].name for attr in (*scalar_and_fk_attrs, *excluded_values)} | {
         name for name, _keys in m2m_assignments
     }
-    # The exclusion seam preserves the provided-marker: an excluded
-    # input WAS provided, so it still counts for the exclude calculation.
-    provided |= {model_fields[attr].name for attr in excluded_values}
     exclude = CleanExcludes(
         fields=sorted(_column_field_names(model) - provided),
         checks=_unprovided_exclude(model, provided),
