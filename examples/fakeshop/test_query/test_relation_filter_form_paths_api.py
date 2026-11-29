@@ -42,6 +42,7 @@ from django_strawberry_framework.filters import FilterSet, ListFilter, RangeFilt
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import (
     is_list_or_tuple,
+    list_of,
     read_attr,
     require,
     require_instance,
@@ -460,6 +461,79 @@ def test_a_raw_multiple_choice_null_sentinel_keeps_the_whole_values_native_noop_
         "code",
     )
     assert payload == expected, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("values", "noop"),
+    [
+        (["null", "sub"], False),
+        (["sub", "other"], False),
+        (["null", "other"], True),
+        (["sub"], True),
+    ],
+    ids=[
+        "split-null",
+        "split-values",
+        "skip-mixed",
+        "skip-single",
+    ],
+)
+def test_a_walked_conjoined_choice_asks_the_consumer_once(
+    values: list[str],
+    *,
+    noop: bool,
+) -> None:
+    calls: list[list[object]] = []
+
+    class WholeSelection(MultipleChoiceFilter):
+        @override
+        def is_noop(self, qs: QuerySet[Model], value: object) -> bool:
+            del qs
+            members = list_of(value)
+            calls.append(members)
+            return len(members) == 1 or members == ["null", "other"]
+
+    class ShelfChoices(FilterSet):
+        subtitles = WholeSelection(
+            field_name="books__subtitle",
+            choices=[("sub", "sub"), ("other", "other")],
+            null_label="NONE",
+            conjoined=True,
+        )
+
+        class Meta:
+            model = models.Shelf
+            fields = []
+
+    branch = models.Branch.objects.create(name="Choice shelves")
+    both = models.Shelf.objects.create(branch=branch, code="both")
+    single = models.Shelf.objects.create(branch=branch, code="single")
+    empty = models.Shelf.objects.create(branch=branch, code="empty")
+    for shelf, subtitle in (
+        (both, None),
+        (both, "sub"),
+        (both, "other"),
+        (single, "sub"),
+    ):
+        models.Book.objects.create(
+            title=f"{shelf.code}-{subtitle}",
+            shelf=shelf,
+            subtitle=subtitle,
+        )
+
+    shelves = [both, single, empty]
+    schema = _schema(
+        ShelfChoices,
+        models.Shelf,
+        "code",
+        (_scope(models.Book, title="hidden"),),
+        direct=True,
+    )
+    payload = _post(schema, {"subtitles": values}, "code")
+
+    assert payload == _expected(shelves if noop else [both], shelves, "code"), payload
+    assert calls == [values]
 
 
 def _method_world() -> list[models.Branch]:

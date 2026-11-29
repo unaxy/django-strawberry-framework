@@ -1662,12 +1662,23 @@ class _NullSentinelReading:
     key_value: object
 
 
+def _replay_active_choice(reader: MultipleChoiceFilter) -> None:
+    """Keep the whole selection's verdict while django-filter builds a part's predicate."""
+
+    def is_noop(qs: object, value: object) -> bool:
+        del qs, value
+        return False
+
+    reader.always_filter = True
+    reader.is_noop = is_noop
+
+
 def _null_sentinel_reading(
     filter_instance: Filter,
     value: object,
     source: models.QuerySet[models.Model, object],
-) -> _NullSentinelReading | None:
-    """Return how a walked leaf running shipped code reads ``value``'s null sentinel, else ``None``.
+) -> _NullSentinelReading | Literal[False] | None:
+    """Return the null reading, ``False`` for a skipped selection, or ``None`` to walk normally.
 
     django-filter's ``ChoiceFilter.filter`` sends a value equal to the filter's
     ``null_value`` (the sentinel its ``ChoiceField`` / ``ModelChoiceField`` cleans to under
@@ -1678,10 +1689,9 @@ def _null_sentinel_reading(
     reads it as a value elsewhere (a JSON key's ``exact``). The leaf's own positive
     comparison first builds the whole value on a fresh queryset of the model it is declared
     on (Django raises what it raises unwalked). If it returns that queryset by identity
-    (django-filter's ``is_noop``), the leaf constrains nothing and runs as cleaned. An active
-    mixed value is then split with ``always_filter`` on, keeping the whole value's no-op
-    decision for both parts. The sentinel
-    alone is read as the null test only when the comparison adds lookups and Django
+    (django-filter's ``is_noop``), the leaf leaves the queryset unchanged. An active mixed
+    value is then split, keeping the whole value's no-op decision for both parts.
+    The sentinel alone is read as the null test only when the comparison adds lookups and Django
     built every one of them as ``IsNull(True)`` (the lookups its default manager's own
     filter holds are not the comparison's).
     The walk then runs a test of the leaf's walked path with ``isnull`` and ``True``: the
@@ -1708,10 +1718,10 @@ def _null_sentinel_reading(
     if built is seed:
         # The comparison skips the whole value (``MultipleChoiceFilter.is_noop``): the leaf
         # constrains nothing, as unwalked.
-        return None
+        return False
     if others:
         if isinstance(twin, MultipleChoiceFilter):
-            twin.always_filter = True
+            _replay_active_choice(twin)
         built = require(twin.filter(seed, [null_value]), is_queryset)
     tested = [lookup for lookup in _where_lookups(built.query.where) if id(lookup) not in seeded]
     if not tested or not all(
@@ -2944,10 +2954,8 @@ class _ConjoinedReading:
     items in order, each once, as django-filter's loop iterates ``set(value)``, once that
     call has read (or refused) them. ``reader`` is a copy of the
     filter whose ``filter``, handed one of ``values`` in a list, runs that value's turn of the
-    loop: django-filter asks ``is_noop`` once, of the whole value, before it loops, so the
-    copy has ``always_filter`` on and the default ``is_noop`` never compares a one-value list
-    against the field's choices (a count query on a model-choice field, and a skipped value
-    for a required filter offering one choice).
+    loop. The copy reuses the whole value's no-op decision, so neither the native nor a
+    consumer ``is_noop`` can skip part of the already active selection.
     """
 
     reader: MultipleChoiceFilter
@@ -2989,7 +2997,7 @@ def _conjoined_reading(
     ):
         return None
     reader = copy.copy(filter_instance)
-    reader.always_filter = True
+    _replay_active_choice(reader)
     return _ConjoinedReading(reader, value)
 
 
@@ -8839,6 +8847,8 @@ class FilterSet(
             if projected
             else queryset,
         )
+        if reading is False:
+            return queryset
         if reading is None:
             return self._apply_relation_leaf(
                 queryset,
