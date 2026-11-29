@@ -79,6 +79,7 @@ SQLite ``PRAGMA query_only`` reentrancy argument, which is unique to
 
 from __future__ import annotations
 
+import re
 import threading
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -446,6 +447,10 @@ _READ_ONLY_SQL_PREFIXES = (
     "ROLLBACK",
 )
 
+#: What ``_sql_statement_token`` skips (whitespace, ``(``, ``--`` line and ``/* */`` block
+#: comments), then the first word, which group 1 keeps; the rest of the statement is dropped.
+_SQL_STATEMENT_OPENER = re.compile(r"(?:\s|\(|--[^\n]*\n|/\*.*?\*/)*(\w*).*", re.DOTALL)
+
 
 def _sql_statement_token(sql: object) -> str:
     """Return the first meaningful (comment-stripped, uppercased) token of ``sql``.
@@ -464,28 +469,7 @@ def _sql_statement_token(sql: object) -> str:
     # adapter sees, never consumer-controlled string behavior.
     if not is_str(sql):
         return ""
-    text = introspection.text(sql)
-    index = 0
-    length = len(text)
-    while index < length:
-        if text[index].isspace() or text[index] == "(":
-            index += 1
-        elif text.startswith("--", index):
-            newline = text.find("\n", index)
-            if newline == -1:
-                return ""
-            index = newline + 1
-        elif text.startswith("/*", index):
-            end = text.find("*/", index + 2)
-            if end == -1:
-                return ""
-            index = end + 2
-        else:
-            break
-    start = index
-    while index < length and (text[index].isalnum() or text[index] == "_"):
-        index += 1
-    return text[start:index].upper()
+    return _SQL_STATEMENT_OPENER.sub(r"\1", introspection.text(sql), count=1).upper()
 
 
 def is_read_only_sql(sql: object) -> bool:

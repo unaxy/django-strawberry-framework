@@ -1485,11 +1485,10 @@ def _connection_type_for(
         # ``resolve_connection`` override - Strawberry's schema-build generic
         # specialization copies the alias into a plain specialized class whose
         # ``resolve_connection`` is ``ListConnection``'s, so the ``first`` +
-        # ``last`` guard would never run through-schema (the defect spec-032
-        # records). A concrete class is used as-is by the schema build,
-        # so the override survives. The description is read from the parent's
-        # strawberry definition (never copied as a package literal), so the SDL
-        # is byte-for-byte the bare alias's.
+        # ``last`` guard would never run through-schema. A concrete class is used
+        # as-is by the schema build, so the override survives. The description is
+        # read from the parent's strawberry definition (never copied as a package
+        # literal), so the SDL is byte-for-byte the bare alias's.
         connection_type = _generate_connection_class(
             target_type,
             definition,
@@ -1545,7 +1544,7 @@ def _guard_source_not_pre_sliced(
     QuerySet to the requested cursor window. Both are illegal on a QuerySet the
     resolver already sliced (``Category.objects.all()[:5]``) - Django forbids
     reordering or re-slicing a sliced query (``Cannot reorder a query once a slice
-    has been taken``). Left unguarded the pipeline's ``order_by`` leaked that as a
+    has been taken``). Unguarded, the pipeline's ``order_by`` would raise that as a
     raw ``TypeError`` at the GraphQL boundary; this converts it to a clear,
     actionable ``GraphQLError`` naming the cause and the fix. Fires regardless of
     ``filter:`` / ``orderBy:`` input (the connection reorders and slices on every

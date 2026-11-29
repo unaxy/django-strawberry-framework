@@ -306,10 +306,7 @@ def _declared_operation_mode(extensions: Iterable[SchemaExtension]) -> Operation
     ``mode`` attribute declares nothing, and a chain the package built carries
     exactly one marker.
     """
-    for extension in extensions:
-        if type(extension) is _OperationModeMarker:
-            return extension.mode
-    return None
+    return next((ext.mode for ext in extensions if type(ext) is _OperationModeMarker), None)
 
 
 def operation_scope() -> object | None:

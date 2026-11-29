@@ -1,6 +1,6 @@
 """``DjangoSchema`` - the schema whose mutation transactions span response completion.
 
-The mutation-atomicity commit-gap fix. A generated mutation's write pipeline runs inside
+A generated mutation's write pipeline runs inside
 ``transaction.atomic()``, but graphql-core *completes* (serializes) the returned
 payload only after the resolver returns - after a transaction scoped to the resolver
 has already committed. A completion failure (a non-nullable field resolving ``null``,

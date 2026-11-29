@@ -636,8 +636,8 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
     chain did not run it for this request, because the package view's callback is
     exempt from that middleware at its outer dispatch callback and re-enters CSRF
     *after* this boundary (see
-    :func:`_run_after_csrf_check`; before that ordering fix, Django's
-    ``CsrfViewMiddleware.process_view`` had already parsed the form to look for
+    :func:`_run_after_csrf_check`; ahead of the boundary, Django's
+    ``CsrfViewMiddleware.process_view`` would parse the form to look for
     ``csrfmiddlewaretoken``). What the gate does NOT bound is a multipart body
     whose declared length is absent or understated: the counted check is skipped
     for multipart, so such a request is parsed by Django under Django's own
@@ -948,8 +948,8 @@ def _run_after_csrf_check(
 ) -> _ResponseT:
     """Call ``delegate`` - and be the function ``csrf_protect`` wraps.
 
-    The whole ordering fix for the multipart declared cap (spec-046 Decision 7)
-    is which side of this function the CSRF check falls on.
+    The multipart declared cap's ordering (spec-046 Decision 7) is which side of
+    this function the CSRF check falls on.
 
     Django's ``CsrfViewMiddleware.process_view`` reads
     ``request.POST.get("csrfmiddlewaretoken", "")`` for every cookie-bearing POST,
@@ -970,7 +970,7 @@ def _run_after_csrf_check(
     Django's ``csrf_processing_done``. Everything below describes the arrangement
     that applies when it is not installed.
 
-    The fix is composition Django documents rather than machinery the package
+    The ordering is composition Django documents rather than machinery the package
     invents: the shared mixin's ``as_view`` marks the callback the URL resolver
     holds - exactly the object ``process_view`` reads the mark off - so
     the project's global ``CsrfViewMiddleware.process_view`` skips the callback
@@ -1028,7 +1028,7 @@ def _run_after_csrf_check(
       loses nothing; a project without it gets an error response with no cookie
       refresh. That is left as-is deliberately - papering over it would mean
       re-implementing part of the middleware chain to catch and re-raise, which is
-      exactly the ownership this fix refuses to take.
+      exactly the ownership this function refuses to take.
     """
     return delegate(request, *args, **kwargs)
 
