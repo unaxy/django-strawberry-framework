@@ -315,7 +315,9 @@ async def test_scope_lock_rejects_an_immutable_scope_loudly() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_signed_cookie_detection_follows_a_subclassed_engine() -> None:
+def test_signed_cookie_detection_follows_a_subclassed_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A deployment subclassing the signed-cookie engine shares its no-record limit.
 
     ``logout_supported`` resolves the engine's ``SessionStore`` and tests
@@ -330,17 +332,14 @@ def test_signed_cookie_detection_follows_a_subclassed_engine() -> None:
         pass
 
     module = stub_module(module_name, SessionStore=SessionStore)
-    sys.modules[module_name] = module
-    try:
-        with override_settings(SESSION_ENGINE=module_name):
-            assert logout_supported(Transport.CHANNELS_WEBSOCKET) is False
-    finally:
-        del sys.modules[module_name]
+    monkeypatch.setitem(sys.modules, module_name, module)
+    with override_settings(SESSION_ENGINE=module_name):
+        assert logout_supported(Transport.CHANNELS_WEBSOCKET) is False
 
 
-def test_a_custom_client_side_engine_outside_the_signed_cookie_hierarchy_reads_as_server_side() -> (
-    None
-):
+def test_a_custom_client_side_engine_outside_the_signed_cookie_hierarchy_reads_as_server_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Only the signed-cookie store's subclasses count as signed-cookie sessions.
 
     The detection is a subclass test against Django's signed-cookie store, never a
@@ -357,12 +356,9 @@ def test_a_custom_client_side_engine_outside_the_signed_cookie_hierarchy_reads_a
         pass
 
     module = stub_module(module_name, SessionStore=SessionStore)
-    sys.modules[module_name] = module
-    try:
-        with override_settings(SESSION_ENGINE=module_name):
-            assert logout_supported(Transport.CHANNELS_WEBSOCKET) is True
-    finally:
-        del sys.modules[module_name]
+    monkeypatch.setitem(sys.modules, module_name, module)
+    with override_settings(SESSION_ENGINE=module_name):
+        assert logout_supported(Transport.CHANNELS_WEBSOCKET) is True
 
 
 def test_login_supported_everywhere_except_websocket() -> None:

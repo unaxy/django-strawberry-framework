@@ -1482,28 +1482,25 @@ def test_consumer_id_resolved_string_relay_nodeid_annotation_on_relay_node_type_
     assert require(id_type["ofType"], is_object_dict)["name"] == "ID"
 
 
-def test_consumer_id_unresolved_nodeid_shaped_string_on_relay_node_type_passes_guard_only() -> (
-    None
-):
+def test_consumer_id_unresolved_nodeid_shaped_string_on_relay_node_type_passes_guard_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Unresolved-but-NodeID-shaped string passes the guard; downstream resolution is consumer's."""
     stub_name = f"spec015_unresolved_relay_stub_{uuid.uuid4().hex}"
-    sys.modules[stub_name] = types.ModuleType(stub_name)
+    monkeypatch.setitem(sys.modules, stub_name, types.ModuleType(stub_name))
     assert "relay" not in sys.modules[stub_name].__dict__
-    try:
 
-        def _body(ns: dict[str, object]) -> None:
-            ns["__module__"] = stub_name
-            ns["__annotations__"] = {"id": "relay.NodeID[int]"}
+    def _body(ns: dict[str, object]) -> None:
+        ns["__module__"] = stub_name
+        ns["__annotations__"] = {"id": "relay.NodeID[int]"}
 
-            class _Meta:
-                model = Category
-                interfaces = (relay.Node,)
+        class _Meta:
+            model = Category
+            interfaces = (relay.Node,)
 
-            ns["Meta"] = _Meta
+        ns["Meta"] = _Meta
 
-        types.new_class("UnresolvedRelayChild", (DjangoType,), {}, _body)
-    finally:
-        sys.modules.pop(stub_name, None)
+    types.new_class("UnresolvedRelayChild", (DjangoType,), {}, _body)
 
 
 def test_consumer_id_resolved_relay_nodeid_with_unresolved_sibling_annotation_is_accepted() -> (

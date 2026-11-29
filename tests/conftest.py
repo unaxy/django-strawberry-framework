@@ -41,7 +41,7 @@ def isolate_global_registry() -> Iterator[None]:
     The shared test-isolation invariant for modules that declare fresh
     function-scope ``DjangoType`` classes: connection classes are cached on
     ``target_type`` identity, so a discarded class must not leak into a later
-    test's identity check (the ``tests/test_connection.py`` fixture shape).
+    test's identity check (``tests/test_connection.py`` is one such module).
     Opt-in - a module declares ``pytestmark =
     pytest.mark.usefixtures("isolate_global_registry")`` so the invariant has
     ONE implementation without imposing the clears on suites that use the

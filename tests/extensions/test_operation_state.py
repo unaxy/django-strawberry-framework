@@ -38,7 +38,7 @@ from collections.abc import (
     Iterator,
 )
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NoReturn, TypedDict
+from typing import NoReturn, TypedDict
 
 import pytest
 import strawberry
@@ -67,14 +67,7 @@ from django_strawberry_framework.utils.execution_mode import (
     current_operation_mode,
 )
 from tests._execution import make_execution_context
-
-if TYPE_CHECKING:
-    from typing_extensions import TypeIs
-
-
-def _is_list(value: object) -> TypeIs[list[object]]:
-    """Return whether a recorded slot holds a ``list`` (subclasses included)."""
-    return isinstance(value, list)
+from tests._idioms import is_object_list
 
 
 class _NestingSeen(TypedDict):
@@ -643,7 +636,7 @@ def _ticking_schema(
                     if held is not None and index:
                         _ = await held.wait()
                     frame_rows = seen["rows"]
-                    assert _is_list(frame_rows)
+                    assert is_object_list(frame_rows)
                     frame_rows.append(
                         (
                             operation_is_nested(),
@@ -955,7 +948,7 @@ def _mode_schema(seen: dict[str, object]) -> tuple[DjangoSchema, type]:
         @strawberry.field
         def mode(self) -> str:
             rows = seen.setdefault("rows", [])
-            assert _is_list(rows)
+            assert is_object_list(rows)
             rows.append(current_operation_mode())
             return "read"
 
@@ -1030,7 +1023,7 @@ async def test_every_frame_of_a_stream_carries_the_operations_mode() -> None:
             """Record the mode this frame is produced under, then yield it."""
             for index in range(2):
                 rows = seen["rows"]
-                assert _is_list(rows)
+                assert is_object_list(rows)
                 rows.append(current_operation_mode())
                 yield f"tick-{index}"
 
@@ -1063,7 +1056,7 @@ async def test_a_cancelled_stream_leaves_no_mode_bound() -> None:
             """Yield forever, so cancellation is the only way out."""
             while True:
                 rows = seen["rows"]
-                assert _is_list(rows)
+                assert is_object_list(rows)
                 rows.append(current_operation_mode())
                 yield "tick"
 

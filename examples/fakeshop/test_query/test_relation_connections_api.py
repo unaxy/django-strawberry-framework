@@ -55,6 +55,7 @@ from tests._relation_connection_schemas import (
     _genres_expression_ordered_schema,
     _genres_filterable_book_schema,
     _genres_list_schema,
+    _ordered_genres,
     _schema_with_root,
     _seed_library_books,
     _shelves_with_consumer_books_schema,
@@ -1931,7 +1932,7 @@ def _genres_schemas_sharing_one_optimizer(
             (),
             {
                 "__annotations__": {"objs": list[genre_type]},
-                "objs": DjangoListField(genre_type, resolver=_ordered_genres_root),
+                "objs": DjangoListField(genre_type, resolver=_ordered_genres),
             },
         ),
     )
@@ -1947,11 +1948,6 @@ def _genres_schemas_sharing_one_optimizer(
         for cap in caps
     ]
     return optimizer, schemas
-
-
-def _ordered_genres_root(_root: object, _info: strawberry.Info) -> djmodels.QuerySet[Genre]:
-    """Every genre in pk order, so the parent order is the consumer's, not the plan's."""
-    return Genre.objects.order_by("pk")
 
 
 def _capped_page(cap: int) -> dict[str, object]:
@@ -2119,7 +2115,7 @@ def test_a_per_operation_resource_policy_plans_each_operations_window(strictness
             (),
             {
                 "__annotations__": {"objs": list[genre_type]},
-                "objs": DjangoListField(genre_type, resolver=_ordered_genres_root),
+                "objs": DjangoListField(genre_type, resolver=_ordered_genres),
             },
         ),
     )

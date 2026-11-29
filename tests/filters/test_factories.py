@@ -10,7 +10,7 @@ internals a request cannot name.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING
 
 import pytest
 import strawberry
@@ -40,13 +40,8 @@ from django_strawberry_framework.types.relay import apply_interfaces
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import is_tuple, read_attr, require
 from django_strawberry_framework.utils.typing import peel_strawberry_containers
-from tests._idioms import declare_django_type
+from tests._idioms import declare_django_type, type_args
 from tests.filters.fixtures.filtersets import SelfReferentialBranchFilter
-
-
-def _args(annotation: object) -> tuple[object, ...]:
-    """``typing.get_args`` with each member typed ``object`` (typeshed declares them ``Any``)."""
-    return get_args(annotation)
 
 
 @pytest.fixture(autouse=True)
@@ -309,7 +304,7 @@ def test_filter_arguments_factory_input_shape_matches_runtime_filter_for_relay_t
     # accepted here so the test is robust to Strawberry version changes.
     assert genres_field.type_annotation is not None
     type_annotation = genres_field.type_annotation.annotation
-    non_none = [arg for arg in _args(type_annotation) if arg is not type(None)]
+    non_none = [arg for arg in type_args(type_annotation) if arg is not type(None)]
     assert non_none, type_annotation
     inner = non_none[0]
     if hasattr(inner, "__metadata__"):
@@ -355,7 +350,7 @@ def test_filter_arguments_factory_input_shape_matches_runtime_filter_for_non_rel
     fields = {f.python_name: f for f in get_object_definition(input_cls, strict=True).fields}
     assert fields["shelf"].type_annotation is not None
     bag_annotation = fields["shelf"].type_annotation.annotation
-    (bag_cls,) = [arg for arg in _args(bag_annotation) if arg is not type(None)]
+    (bag_cls,) = [arg for arg in type_args(bag_annotation) if arg is not type(None)]
     bag = {f.python_name: f for f in get_object_definition(bag_cls, strict=True).fields}
     exact_annotation = bag["exact"].type_annotation
     in_annotation = bag["in_"].type_annotation

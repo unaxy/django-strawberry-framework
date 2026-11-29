@@ -97,7 +97,7 @@ from django_strawberry_framework.utils.connections import (
     window_range_plan,
 )
 from tests._definition import make_definition
-from tests._idioms import saved_pk
+from tests._idioms import concrete_field, saved_pk
 from tests._info import make_info, raw_info_of
 from tests._soft_dependency import simulated_absence
 
@@ -417,24 +417,17 @@ def test_decode_without_secret_key_fallbacks_attribute(monkeypatch: pytest.Monke
     assert decoded.values[0] == 1
 
 
-def _concrete_field(model: type[Model], name: str) -> "ConcreteField":
-    """Read ``model``'s concrete column ``name`` (``get_field`` also returns reverse relations)."""
-    field = model._meta.get_field(name)
-    assert isinstance(field, Field)
-    return field
-
-
 def test_serialize_cursor_value_uses_field_codec() -> None:
-    number_field = _concrete_field(Issue, "number")
+    number_field = concrete_field(Issue, "number")
     assert serialize_cursor_value(number_field, 7) == "7"
 
 
 def test_serialize_cursor_value_rejects_null() -> None:
     """NULL must not reach ``value_to_string`` (Char/Text would mint ``"None"``)."""
-    title_field = _concrete_field(Issue, "title")
+    title_field = concrete_field(Issue, "title")
     with pytest.raises(ValueError, match="NULL value for keyset cursor column"):
         serialize_cursor_value(title_field, None)
-    number_field = _concrete_field(Issue, "number")
+    number_field = concrete_field(Issue, "number")
     with pytest.raises(ValueError, match="NULL value for keyset cursor column"):
         serialize_cursor_value(number_field, None)
 

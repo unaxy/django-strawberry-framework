@@ -39,7 +39,6 @@ from typing import (
     NamedTuple,
     Protocol,
     TypeAlias,
-    get_args,
     get_origin,
     runtime_checkable,
 )
@@ -172,6 +171,7 @@ from tests._idioms import (
     consumer_module,
     consumer_query,
     is_object_list,
+    type_args,
 )
 from tests._info import make_info
 from tests._postgres_fields import FakeArrayField, patch_array_field, real_array_of
@@ -197,14 +197,9 @@ if TYPE_CHECKING:
     _M2M: TypeAlias = models.ManyToManyField[_M, models.Model]
 
 
-def _args(annotation: object) -> tuple[object, ...]:
-    """``typing.get_args`` with each member typed ``object`` (typeshed declares them ``Any``)."""
-    return get_args(annotation)
-
-
 def _class_arg(annotation: object) -> type:
     """The one non-``None`` member of ``annotation`` (``X | None``), asserted to be a class."""
-    (member,) = (arg for arg in _args(annotation) if arg is not type(None))
+    (member,) = (arg for arg in type_args(annotation) if arg is not type(None))
     assert isinstance(member, type), member
     return member
 
@@ -297,14 +292,14 @@ def test_build_logic_fields_places_the_forward_reference_inside_its_container(
     """Each optional logic field has a lazy forward reference, inside a list only for sequences."""
     triples = _build_logic_fields("DemoFilterInputType")
     by_attr = {python_attr: annotation for python_attr, annotation, _kwargs in triples}
-    non_none_args = [arg for arg in _args(by_attr[attr]) if arg is not type(None)]
+    non_none_args = [arg for arg in type_args(by_attr[attr]) if arg is not type(None)]
     assert len(non_none_args) == 1
     inner = non_none_args[0]
     if sequence:
         assert get_origin(inner) is list
-        inner = _args(inner)[0]
+        inner = type_args(inner)[0]
     assert get_origin(inner) is typing.Annotated or hasattr(inner, "__metadata__")
-    reference = _args(inner)[0]
+    reference = type_args(inner)[0]
     assert reference == "DemoFilterInputType" or (
         read_attr(reference, "__forward_arg__", None) == "DemoFilterInputType"
     )
@@ -895,7 +890,7 @@ def test_convert_filter_to_input_annotation_handles_range_filter() -> None:
     f = RangeFilter(field_name="value")
     model_field: _Int = models.IntegerField()
     annotation = convert_filter_to_input_annotation(f, model_field, None, FilterSet)
-    non_none = [arg for arg in _args(annotation) if arg is not type(None)]
+    non_none = [arg for arg in type_args(annotation) if arg is not type(None)]
     assert len(non_none) == 1
     range_cls = non_none[0]
     assert hasattr(range_cls, "__strawberry_definition__")
@@ -951,7 +946,7 @@ def test_convert_filter_to_input_annotation_handles_choice_filter_via_converter_
     f = ChoiceFilter(choices=library_models.Book.CirculationStatus.choices)
     model_field: ModelField = library_models.Book._meta.get_field("circulation_status")
     annotation = convert_filter_to_input_annotation(f, model_field, None, FilterSet)
-    non_none = [arg for arg in _args(annotation) if arg is not type(None)]
+    non_none = [arg for arg in type_args(annotation) if arg is not type(None)]
     assert len(non_none) == 1
     enum_cls = non_none[0]
     # The converter pipeline yields a Strawberry-decorated enum.
@@ -1172,7 +1167,7 @@ def test_a_choice_filter_whose_form_may_accept_a_member_publishes_the_column_enu
     """
     column = _SHELF._meta.get_field("condition")
     annotation = convert_filter_to_input_annotation(make_filter(), column, None, FilterSet)
-    (enum_cls,) = (arg for arg in _args(annotation) if arg is not type(None))
+    (enum_cls,) = (arg for arg in type_args(annotation) if arg is not type(None))
     assert isinstance(enum_cls, type)
     assert issubclass(enum_cls, Enum)
     assert [member.name for member in enum_cls] == [
@@ -1298,10 +1293,10 @@ def test_lazy_choices_reading_the_database_are_not_evaluated_at_schema_build(
     """
     column = _SHELF._meta.get_field("condition")
     annotation = convert_filter_to_input_annotation(make_filter(), column, None, FilterSet)
-    (member,) = (arg for arg in _args(annotation) if arg is not type(None))
+    (member,) = (arg for arg in type_args(annotation) if arg is not type(None))
     if is_list:
         assert get_origin(member) is list
-        (member,) = _args(member)
+        (member,) = type_args(member)
     assert isinstance(member, type)
     assert issubclass(member, Enum)
     assert [choice.name for choice in member] == [
@@ -3751,9 +3746,9 @@ def test_convert_filter_to_input_annotation_derives_enum_for_choice_fields_on_li
     # ListFilter
     lf = ListFilter(field_name="circulation_status")
     lf_anno = convert_filter_to_input_annotation(lf, model_field, None, FilterSet)
-    lf_list = next(arg for arg in _args(lf_anno) if arg is not type(None))
+    lf_list = next(arg for arg in type_args(lf_anno) if arg is not type(None))
     assert get_origin(lf_list) is list
-    lf_member = _args(lf_list)[0]
+    lf_member = type_args(lf_list)[0]
     assert isinstance(lf_member, type)
     assert issubclass(lf_member, Enum)
 
@@ -3763,9 +3758,9 @@ def test_convert_filter_to_input_annotation_derives_enum_for_choice_fields_on_li
 
     csv_f = CSVFilter(field_name="circulation_status")
     csv_anno = convert_filter_to_input_annotation(csv_f, model_field, None, FilterSet)
-    csv_list = next(arg for arg in _args(csv_anno) if arg is not type(None))
+    csv_list = next(arg for arg in type_args(csv_anno) if arg is not type(None))
     assert get_origin(csv_list) is list
-    csv_member = _args(csv_list)[0]
+    csv_member = type_args(csv_list)[0]
     assert isinstance(csv_member, type)
     assert issubclass(csv_member, Enum)
 
@@ -3966,7 +3961,7 @@ def test_direct_range_conversion_does_not_poison_owned_input_build() -> None:
     owned_cls = next(
         arg
         for annotation in _annotations(bag).values()
-        for arg in _args(annotation)
+        for arg in type_args(annotation)
         if isinstance(arg, type) and arg.__name__.endswith("RangeInputType")
     )
     assert owned_cls.__name__ == "OwnedPriceFilterPriceRangeInputType"
@@ -4090,9 +4085,9 @@ def _list_member(annotation: object) -> object:
     """The member type of ``list[X]`` / ``list[X] | None``, failing on any other shape."""
     listed = annotation
     if get_origin(annotation) is not list:
-        (listed,) = (arg for arg in _args(annotation) if arg is not type(None))
+        (listed,) = (arg for arg in type_args(annotation) if arg is not type(None))
     assert get_origin(listed) is list, annotation
-    (member,) = _args(listed)
+    (member,) = type_args(listed)
     return member
 
 
@@ -4525,7 +4520,7 @@ def test_an_overridden_array_columns_listed_whole_array_lookups_build(
 
     input_cls = FilterArgumentsFactory.input_object_types["ArraySpecimenFilterInputType"]
     bag = _class_arg(_annotations(input_cls)["ints"])
-    published = {name: _args(annotation) for name, annotation in _annotations(bag).items()}
+    published = {name: type_args(annotation) for name, annotation in _annotations(bag).items()}
     assert published == expected
 
 
@@ -4551,7 +4546,7 @@ def _served_arr_annotation(served: type[DjangoType]) -> object:
     input_cls = FilterArgumentsFactory.input_object_types["ArraySpecimenFilterInputType"]
     bag = _class_arg(_annotations(input_cls)["arr"])
     (annotation,) = _annotations(bag).values()
-    (member,) = (arg for arg in _args(annotation) if arg is not type(None))
+    (member,) = (arg for arg in type_args(annotation) if arg is not type(None))
     return member
 
 
@@ -5203,7 +5198,7 @@ def test_a_range_filter_running_consumer_code_over_an_array_takes_element_bounds
 
     range_input = _served_arr_annotation(served)
     assert isinstance(range_input, type)
-    assert {name: _args(bound) for name, bound in _annotations(range_input).items()} == {
+    assert {name: type_args(bound) for name, bound in _annotations(range_input).items()} == {
         "start": (int, type(None)),
         "end": (int, type(None)),
     }

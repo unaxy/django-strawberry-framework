@@ -187,7 +187,6 @@
 "tests/_postgresql_stand_in.py::StoringOperations.adapt_datetimefield_value" = { reportIncompatibleMethodOverride = 1 }
 "tests/_postgresql_stand_in.py::StoringOperations.adapt_durationfield_value" = { reportIncompatibleMethodOverride = 1 }
 "tests/_postgresql_stand_in.py::StoringOperations.adapt_timefield_value" = { reportIncompatibleMethodOverride = 1 }
-"tests/_soft_dependency.py::blocked_modules" = { reportArgumentType = 1 }
 "tests/auth/test_mutations.py::_channels_router" = { reportArgumentType = 2, reportCallIssue = 2, reportUnknownArgumentType = 2 }
 "tests/auth/test_mutations.py::_privilege_required_user.PrivilegeRequiredUser" = { reportAssignmentType = 1 }
 "tests/auth/test_mutations.py::test_auth_permission_holder_head_is_sealed" = { reportAttributeAccessIssue = 1 }

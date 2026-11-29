@@ -58,7 +58,7 @@ import tempfile
 import uuid
 from collections.abc import Callable, Iterator
 from enum import Enum
-from typing import TYPE_CHECKING, NewType, NoReturn, get_args, get_origin
+from typing import TYPE_CHECKING, NewType, NoReturn, get_origin
 
 import pytest
 import strawberry
@@ -107,6 +107,7 @@ from tests._idioms import (
     concrete_field,
     make_relay_target,
     register_products_types,
+    type_args,
 )
 from tests._postgres_fields import FakeArrayField, patch_array_field
 
@@ -131,11 +132,6 @@ if TYPE_CHECKING:
     # because the checker runs without the django-stubs mypy plugin that would infer them.
     _Char: TypeAlias = models.CharField[str | int | Combinable, str]
     _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
-
-
-def _type_args(annotation: object) -> tuple[object, ...]:
-    """``typing.get_args(annotation)``, its members typed ``object`` (typeshed declares ``Any``)."""
-    return get_args(annotation)
 
 
 def _enum_members(enum_cls: object) -> dict[str, object]:
@@ -1842,7 +1838,7 @@ def test_serializer_only_multiple_choicefield_becomes_list_enum() -> None:
     field = bound_fields(MultiSer())["tags"]
     _attr, annotation, _spec = resolve_serializer_field(field, None, "X")
     assert get_origin(annotation) is list
-    (inner,) = _type_args(annotation)
+    (inner,) = type_args(annotation)
     assert isinstance(inner, type)
     assert issubclass(inner, Enum)
     assert set(_enum_members(inner).values()) == {"a", "b"}
@@ -1856,7 +1852,7 @@ def test_serializer_only_multiple_choicefield_allow_blank_enum_has_blank_member(
 
     field = bound_fields(MultiSer())["tags"]
     _attr, annotation, _spec = resolve_serializer_field(field, None, "X")
-    (inner,) = _type_args(annotation)
+    (inner,) = type_args(annotation)
     assert _enum_members(inner) == {"BLANK": "", "a": "a"}
 
 
@@ -1870,8 +1866,8 @@ def test_listfield_choice_child_allow_null_makes_the_enum_element_nullable() -> 
 
     field = bound_fields(ListSer())["tags"]
     _attr, annotation, _spec = resolve_serializer_field(field, None, "X")
-    (element,) = _type_args(annotation)
-    inner, none_type = _type_args(element)
+    (element,) = type_args(annotation)
+    inner, none_type = type_args(element)
     assert none_type is type(None)
     assert isinstance(inner, type)
     assert issubclass(inner, Enum)
@@ -2284,7 +2280,7 @@ def test_serializer_only_multiple_choice_over_empty_label_choices_keeps_a_non_nu
     field = bound_fields(TagsSer())["tags"]
     _attr, annotation, _spec = resolve_serializer_field(field, None, "EmptyLabelTagsX")
     assert get_origin(annotation) is list
-    (inner,) = _type_args(annotation)
+    (inner,) = type_args(annotation)
     assert _enum_members(inner) == {"good": "good", "worn": "worn"}
 
 
@@ -2431,7 +2427,7 @@ def test_multiple_choice_over_column_without_choices_accepted(
     field = bound_fields(serializer_cls())[column_name]
     _attr, annotation, _spec = resolve_serializer_field(field, model, "X")
     assert get_origin(annotation) is list
-    (inner,) = _type_args(annotation)
+    (inner,) = type_args(annotation)
     assert set(_enum_members(inner).values()) == {"a", "b"}
 
 
@@ -2478,7 +2474,7 @@ def test_multiple_choice_over_array_choice_column_accepted(
     field = make_field(choices=[("a", "A"), ("b", "B")])
     annotation = serializer_converter._model_backed_scalar_annotation(field, column, "X")
     assert get_origin(annotation) is list
-    (inner,) = _type_args(annotation)
+    (inner,) = type_args(annotation)
     assert set(_enum_members(inner).values()) == {"a", "b"}
 
 
@@ -2538,7 +2534,7 @@ def test_multiple_choice_blank_element_over_blank_array_base_accepted(
     column = _array_choice_column(monkeypatch, blank=True)
     field = _multi_tags_field(choices=[("a", "A")], allow_blank=True)
     annotation = serializer_converter._model_backed_scalar_annotation(field, column, "X")
-    (inner,) = _type_args(annotation)
+    (inner,) = type_args(annotation)
     assert _enum_members(inner) == {"BLANK": "", "a": "a"}
 
 
@@ -2558,7 +2554,7 @@ def test_multiple_choice_over_empty_label_array_base_accepted(
         model_field.model = product_models.Category
     field = _multi_tags_field(choices=_Condition.choices)
     annotation = serializer_converter._model_backed_scalar_annotation(field, column, "X")
-    (inner,) = _type_args(annotation)
+    (inner,) = type_args(annotation)
     assert _enum_members(inner) == {"good": "good", "worn": "worn"}
 
 
@@ -2743,7 +2739,7 @@ def test_multiple_choice_over_grouped_array_base_accepted(
     field = make_field(choices=[("a", "A")])
     annotation = serializer_converter._model_backed_scalar_annotation(field, column, "X")
     assert get_origin(annotation) is list
-    (inner,) = _type_args(annotation)
+    (inner,) = type_args(annotation)
     assert list(_enum_members(inner).values()) == ["a"]
 
 

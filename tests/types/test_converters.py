@@ -1098,17 +1098,14 @@ def test_choice_field_with_null_widens_to_enum_or_none(
 
 def test_convert_choices_to_enum_raises_on_empty_choices(
     choice_fixture_model: type[models.Model],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A field with ``choices=()`` raises rather than producing an empty enum."""
     field = choice_fixture_model._meta.get_field("status")
     assert isinstance(field, models.Field)
-    original = field.choices
-    field.choices = ()
-    try:
-        with pytest.raises(ConfigurationError, match="empty"):
-            convert_choices_to_enum(field, "FixtureType")
-    finally:
-        field.choices = original
+    monkeypatch.setattr(field, "choices", ())
+    with pytest.raises(ConfigurationError, match="empty"):
+        convert_choices_to_enum(field, "FixtureType")
 
 
 @pytest.mark.parametrize(
@@ -1133,6 +1130,7 @@ def test_convert_choices_to_enum_raises_on_empty_choices(
 def test_convert_choices_to_enum_raises_on_sanitized_member_collision(
     choice_fixture_model: type[models.Model],
     choices: tuple[tuple[str, str], ...],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two choice values that land on the same enum member raise ``ConfigurationError``.
 
@@ -1143,13 +1141,9 @@ def test_convert_choices_to_enum_raises_on_sanitized_member_collision(
     """
     field = choice_fixture_model._meta.get_field("status")
     assert isinstance(field, models.Field)
-    original = field.choices
-    field.choices = choices
-    try:
-        with pytest.raises(ConfigurationError, match="sanitize to the same enum member"):
-            convert_choices_to_enum(field, "FixtureType")
-    finally:
-        field.choices = original
+    monkeypatch.setattr(field, "choices", choices)
+    with pytest.raises(ConfigurationError, match="sanitize to the same enum member"):
+        convert_choices_to_enum(field, "FixtureType")
 
 
 # ---------------------------------------------------------------------------

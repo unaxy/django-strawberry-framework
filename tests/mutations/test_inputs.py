@@ -60,16 +60,12 @@ from django.db import models
 from django.db.models import Value
 from django.db.models.fields import AutoFieldMixin
 from rest_framework import serializers
-from strawberry import relay
 from strawberry.schema.name_converter import NameConverter
 from strawberry.types.base import (
     StrawberryList,
-    StrawberryOptional,
-    StrawberryType,
     get_object_definition,
     has_object_definition,
 )
-from strawberry.types.field import StrawberryField
 
 import django_strawberry_framework
 from django_strawberry_framework import DjangoSchema, DjangoType, strawberry_config
@@ -123,7 +119,14 @@ from django_strawberry_framework.utils.inputs import (
     RELATION_SINGLE,
     SCALAR,
 )
-from tests._idioms import concrete_field, is_optional, module_binding
+from tests._idioms import (
+    concrete_field,
+    field_map,
+    inner_type,
+    is_optional,
+    make_relay_target,
+    module_binding,
+)
 from tests._relation_fixtures import RpCompositeParent, RpGenericTag
 from tests.optimizer import _link_models
 
@@ -177,11 +180,6 @@ def _unique_app_label() -> str:
     return f"test_mutation_inputs__{next(_app_label_counter)}"
 
 
-def _field_map(input_cls: type[object]) -> dict[str, StrawberryField]:
-    """Return ``python_name -> StrawberryField`` for a built input class."""
-    return {f.python_name: f for f in get_object_definition(input_cls, strict=True).fields}
-
-
 def _default_of(field: dataclasses.Field[object]) -> object:
     """The dataclass default the input's generated constructor fills an omitted field with.
 
@@ -189,11 +187,6 @@ def _default_of(field: dataclasses.Field[object]) -> object:
     directly inherits the unsolved type parameter; read as a ``Field[object]`` it is a value.
     """
     return field.default
-
-
-def _inner_type(field: StrawberryField) -> StrawberryType | type:
-    """Return the inner type of a ``StrawberryOptional`` field, else the type itself."""
-    return field.type.of_type if isinstance(field.type, StrawberryOptional) else field.type
 
 
 # ---------------------------------------------------------------------------
@@ -529,21 +522,21 @@ def test_create_input_required_and_optional_shapes() -> None:
     injecting ``relay.Node`` into the products types' ``__bases__``.
     """
     cls = _build_input(product_models.Item, operation_kind=CREATE)
-    fields = _field_map(cls)
+    fields = field_map(cls)
 
     assert not is_optional(fields["name"])
-    assert _inner_type(fields["name"]) is str
+    assert inner_type(fields["name"]) is str
 
     assert not is_optional(fields["category_id"])
     assert fields["category_id"].graphql_name is None
     assert NameConverter().from_field(fields["category_id"]) == "categoryId"
 
     assert is_optional(fields["description"])
-    assert _inner_type(fields["description"]) is str
+    assert inner_type(fields["description"]) is str
     assert _default_of(fields["description"]) is UNSET
 
     assert is_optional(fields["is_private"])
-    assert _inner_type(fields["is_private"]) is bool
+    assert inner_type(fields["is_private"]) is bool
     assert _default_of(fields["is_private"]) is UNSET
     assert NameConverter().from_field(fields["is_private"]) == "isPrivate"
 
@@ -571,7 +564,7 @@ def test_create_input_required_and_optional_shapes() -> None:
 def test_partial_input_all_fields_optional_and_unset(name: str) -> None:
     """ItemPartialInput: every field optional + UNSET-defaulted, incl. name / categoryId."""
     cls = _build_input(product_models.Item, operation_kind=PARTIAL)
-    fields = _field_map(cls)
+    fields = field_map(cls)
     assert is_optional(fields[name]), name
     assert _default_of(fields[name]) is UNSET, name
 
@@ -616,7 +609,7 @@ def test_relation_id_scalar_types_a_relation_valued_pk_from_the_column_storing_i
 
 def test_relation_id_annotation_wraps_multi_as_list_of_the_same_scalar() -> None:
     """Cardinality wrap is the only extra axis on top of ``relation_id_scalar``."""
-    relay_model, relay_type = _make_relay_target()
+    relay_model, relay_type = make_relay_target()
     assert relation_id_annotation(relay_model, relay_type, many=False) is strawberry.ID
     assert relation_id_annotation(relay_model, relay_type, many=True) == list[strawberry.ID]
     plain_model, _plain_type = _make_non_relay_target()
@@ -656,7 +649,7 @@ def test_annotate_queryset_relation_raises_flavor_error_when_untyped() -> None:
 
 def test_annotate_queryset_relation_packages_id_type_and_related_model() -> None:
     """Column-less wrap returns ``(python_attr, annotation, related_model)`` over the shared id type."""
-    relay_model, relay_type = _make_relay_target()
+    relay_model, relay_type = make_relay_target()
     python_attr, annotation, related_model = annotate_queryset_relation(
         _QuerySet(relay_model),
         many=False,
@@ -828,17 +821,6 @@ def test_model_column_write_annotation_maps_file_and_scalar() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _make_relay_target() -> tuple[type[library_models.Genre], type[DjangoType]]:
-    """Register a Relay-Node ``DjangoType`` over ``library.Genre`` and return both."""
-
-    class GenreNode(DjangoType, relay.Node):
-        class Meta:
-            model = library_models.Genre
-            fields = ("id", "name")
-
-    return library_models.Genre, GenreNode
-
-
 def _make_non_relay_target() -> tuple[type[library_models.Branch], type[DjangoType]]:
     """Register a non-Relay ``DjangoType`` over ``library.Branch`` (raw int pk) and return both."""
 
@@ -862,7 +844,7 @@ def test_consumer_override_skips_generated_field() -> None:
         operation_kind=CREATE,
         overrides=frozenset({"category_id"}),
     )
-    fields = _field_map(cls)
+    fields = field_map(cls)
     assert "category_id" not in fields
     # The non-overridden columns still generate.
     assert "name" in fields
@@ -872,7 +854,7 @@ def _input_signature(input_cls: type) -> tuple[str, list[tuple[str, str | None, 
     """Return a built input class's name and ordered ``(attr, graphql name, type)`` rows."""
     return (
         input_cls.__name__,
-        [(f.python_name, f.graphql_name, f.type) for f in _field_map(input_cls).values()],
+        [(f.python_name, f.graphql_name, f.type) for f in field_map(input_cls).values()],
     )
 
 
@@ -937,7 +919,7 @@ def test_fk_id_attr_collision_with_m2m_is_fail_loud() -> None:
     carries, and it alone drives the input-attr arm of
     ``django_strawberry_framework/mutations/inputs.py::build_mutation_input``.
     """
-    _make_relay_target()
+    make_relay_target()
 
     class Owner(models.Model):
         category: models.ForeignKey[library_models.Genre | Combinable, library_models.Genre] = (
@@ -974,7 +956,7 @@ def test_no_false_positive_collision_on_ordinary_model() -> None:
     generated attrs or GraphQL names, so the full editable create input still builds.
     """
     cls = _build_input(product_models.Item, operation_kind=CREATE)
-    assert set(_field_map(cls)) == {
+    assert set(field_map(cls)) == {
         "name",
         "description",
         "category_id",
@@ -1305,7 +1287,7 @@ def test_optional_file_column_defaults_to_unset(column: str) -> None:
         MediaSpecimen,
         operation_kind=CREATE,
     )
-    assert _default_of(_field_map(cls)[column]) is UNSET
+    assert _default_of(field_map(cls)[column]) is UNSET
 
 
 def test_file_field_narrowed_by_meta_fields_and_exclude() -> None:
@@ -1316,7 +1298,7 @@ def test_file_field_narrowed_by_meta_fields_and_exclude() -> None:
         operation_kind=CREATE,
         fields=("label",),
     )
-    assert "attachment" not in _field_map(only_label)
+    assert "attachment" not in field_map(only_label)
 
     # ``fields`` naming the file column keeps it as ``Upload``.
     with_file = _build_input(
@@ -1324,7 +1306,7 @@ def test_file_field_narrowed_by_meta_fields_and_exclude() -> None:
         operation_kind=CREATE,
         fields=("label", "attachment"),
     )
-    assert _inner_type(_field_map(with_file)["attachment"]) is Upload
+    assert inner_type(field_map(with_file)["attachment"]) is Upload
 
     # ``exclude`` of the file column drops it too.
     excluded = _build_input(
@@ -1332,7 +1314,7 @@ def test_file_field_narrowed_by_meta_fields_and_exclude() -> None:
         operation_kind=CREATE,
         exclude=("attachment",),
     )
-    assert "attachment" not in _field_map(excluded)
+    assert "attachment" not in field_map(excluded)
 
 
 def test_file_field_consumer_override_skips_generated_upload_field() -> None:
@@ -1347,7 +1329,7 @@ def test_file_field_consumer_override_skips_generated_upload_field() -> None:
         operation_kind=CREATE,
         overrides=frozenset({"attachment"}),
     )
-    fields = _field_map(cls)
+    fields = field_map(cls)
     assert "attachment" not in fields  # overridden -> skipped, not clobbered
     assert "label" in fields  # the non-overridden column still generates
 
@@ -1397,7 +1379,7 @@ def test_field_error_wire_name_set_on_a_generated_payload_is_frozen() -> None:
     assertion covers the type as it actually reaches a client, and the two rows
     fail independently.
     """
-    _, relay_type = _make_relay_target()
+    _, relay_type = make_relay_target()
     payload = build_payload_type("CreateThing", object_type=relay_type)
     errors_field = {f.python_name: f for f in payload.__strawberry_definition__.fields}["errors"]
     assert isinstance(errors_field.type, StrawberryList)
@@ -1475,7 +1457,7 @@ def test_payload_slot_is_the_uniform_one_for_the_object_type() -> None:
     exactly the slot plus ``errors``, so no model-named field (``genre``, ``branch``)
     rides beside it.
     """
-    _, relay_type = _make_relay_target()
+    _, relay_type = make_relay_target()
     payload_relay = build_payload_type("CreateRelayAuto", object_type=relay_type)
     fields_relay = {f.python_name for f in payload_relay.__strawberry_definition__.fields}
     assert fields_relay == {"node", "errors"}
@@ -1721,7 +1703,7 @@ def test_generated_input_over_a_foreign_object_model_binds_its_carriers() -> Non
         _link_models.LnkPairChild,
         operation_kind=CREATE,
     )
-    assert list(_field_map(input_cls)) == ["p_tenant", "p_code", "name"]
+    assert list(field_map(input_cls)) == ["p_tenant", "p_code", "name"]
     specs, _model_fields = mutation_input_field_specs(_link_models.LnkPairChild, input_cls)
     assert {spec.input_attr: spec.kind for spec in specs} == dict.fromkeys(
         ("p_tenant", "p_code", "name"),
@@ -1742,7 +1724,7 @@ def test_mutation_input_field_specs_covers_generated_input() -> None:
     )
     specs, model_fields = mutation_input_field_specs(product_models.Item, input_cls)
     by_attr = {spec.input_attr: spec for spec in specs}
-    assert set(by_attr) == set(_field_map(input_cls))
+    assert set(by_attr) == set(field_map(input_cls))
     assert by_attr["name"].kind == SCALAR
     assert by_attr["name"].target_name == "name"
     assert by_attr["category_id"].kind == RELATION_SINGLE

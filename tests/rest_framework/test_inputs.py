@@ -22,7 +22,7 @@ substrate):
 - module-global materialization.
 
 System-under-test runs against the products ``Item`` / ``Category`` fixtures per
-``AGENTS.md``, a package-local Relay ``DjangoType`` over library ``Genre``, and
+``AGENTS.md``, the shared ``tests._idioms`` Relay ``DjangoType`` over library ``Genre``, and
 ``Book.circulation_status`` as the choices column.
 Consumer round-trips live in ``examples/fakeshop/test_query/test_library_api.py``
 and ``examples/fakeshop/test_query/test_products_api.py`` (serializer mutations).
@@ -45,7 +45,6 @@ from django.db import models
 from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from rest_framework import serializers
-from strawberry import relay
 from strawberry.types.base import get_object_definition
 from strawberry.types.enum import StrawberryEnumDefinition
 from typing_extensions import override
@@ -106,6 +105,7 @@ from tests._idioms import (
     field_map,
     inner_type,
     is_optional,
+    make_relay_target,
     module_binding,
     register_products_types,
     scrambled,
@@ -207,17 +207,6 @@ def _build_serializer_inputs(
     ]
     (create_cls, create_shape), (partial_cls, partial_shape) = built
     return create_cls, create_shape, partial_cls, partial_shape
-
-
-def _make_relay_target() -> tuple[type[models.Model], type[DjangoType]]:
-    """Register a Relay-Node ``DjangoType`` over ``library.Genre`` and return both."""
-
-    class GenreNode(DjangoType, relay.Node):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
-    return Genre, GenreNode
 
 
 def _item_serializer() -> type[ModelSerializerBase[product_models.Item]]:
@@ -442,7 +431,7 @@ def test_fk_to_non_relay_products_target_uses_raw_pk_id() -> None:
 
 def test_serializer_only_relation_to_relay_target_uses_id() -> None:
     """A serializer-only relation to a Relay primary becomes ``<name>_id: ID``."""
-    relay_target, _ = _make_relay_target()
+    relay_target, _ = make_relay_target()
 
     class PickSer(serializers.Serializer[object]):
         target: _PkRelation[library_models.Genre] = serializers.PrimaryKeyRelatedField(

@@ -64,7 +64,6 @@ from django.utils.translation import gettext_lazy
 from rest_framework import serializers
 from strawberry.types.base import get_object_definition
 from strawberry.types.enum import StrawberryEnumDefinition
-from strawberry.types.field import StrawberryField
 from typing_extensions import override
 
 import django_strawberry_framework
@@ -112,6 +111,7 @@ from tests._idioms import (
     bind_unparented,
     canonical_order,
     definition_raises,
+    field_map,
     is_object_dict,
     module_binding,
     scrambled,
@@ -1384,7 +1384,7 @@ def test_update_keeps_a_nested_serializer_sourced_on_the_key_relation() -> None:
     assert registry.get(library_models.PatronProfile) is ProfileT
     finalize_django_types()
     assert UpdateProfileNesting._input_class is not None
-    assert set(_input_fields(UpdateProfileNesting._input_class)) == {"patron", "address_2"}
+    assert set(field_map(UpdateProfileNesting._input_class)) == {"patron", "address_2"}
 
 
 @pytest.mark.parametrize(
@@ -2014,11 +2014,6 @@ def test_update_relation_over_the_scalar_key_builds_without_it() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _input_fields(input_cls: type) -> dict[str, StrawberryField]:
-    """Return ``python_name -> StrawberryField`` for a materialized input class."""
-    return {f.python_name: f for f in get_object_definition(input_cls, strict=True).fields}
-
-
 def test_serializer_meta_optional_fields_is_not_the_public_api() -> None:
     """``optional_fields`` on the SERIALIZER's own ``Meta`` is IGNORED at bind.
 
@@ -2041,7 +2036,7 @@ def test_serializer_meta_optional_fields_is_not_the_public_api() -> None:
     finalize_django_types()
     input_cls = CreateItem._input_class
     assert input_cls is not None
-    fields = _input_fields(input_cls)
+    fields = field_map(input_cls)
     # ``name`` stays REQUIRED: the serializer-level optional_fields has no effect.
     assert fields["name"].default_value is MISSING
 
@@ -2098,7 +2093,7 @@ def test_get_serializer_for_schema_classmethod_override_drives_bind() -> None:
 
     finalize_django_types()
     assert CreateCtxItem._input_class is not None
-    field_names = set(_input_fields(CreateCtxItem._input_class))
+    field_names = set(field_map(CreateCtxItem._input_class))
     assert "name" in field_names
     assert "category_id" in field_names  # FK relation, the 036 <name>_id scheme
 
@@ -2393,7 +2388,7 @@ def test_serializer_input_field_may_carry_a_soft_keyword_name(key: str) -> None:
 
     finalize_django_types()
     assert SoftKeywordNameMutation._input_class is not None
-    assert key in _input_fields(SoftKeywordNameMutation._input_class)
+    assert key in field_map(SoftKeywordNameMutation._input_class)
 
 
 class _IsIdentifierRaisesStr(str):
@@ -2435,7 +2430,7 @@ def test_input_field_name_check_reads_the_base_str_slot() -> None:
 
     finalize_django_types()
     assert BaseSlotNameMutation._input_class is not None
-    assert set(_input_fields(BaseSlotNameMutation._input_class)) == {"name", "child"}
+    assert set(field_map(BaseSlotNameMutation._input_class)) == {"name", "child"}
 
 
 # NOTE: the same-serializer hook-shape collision (two mutations over one serializer whose
@@ -2498,7 +2493,7 @@ def test_subclass_redefining_serializer_validates_against_child_serializer() -> 
     finalize_django_types()
     input_cls = CreateItemViaSubclass._input_class
     assert input_cls is not None
-    field_names = set(_input_fields(input_cls))
+    field_names = set(field_map(input_cls))
     assert "category_id" in field_names  # the child serializer's FK, the 036 <name>_id scheme
 
 

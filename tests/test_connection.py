@@ -11,7 +11,7 @@ import asyncio
 import functools
 import gc
 import warnings
-from collections.abc import AsyncIterator, Awaitable, Iterable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterable
 from typing import NoReturn, get_origin
 
 import pytest
@@ -72,20 +72,7 @@ from tests._connection_field_schemas import (
 from tests._idioms import declare_django_type
 from tests._info import make_info
 
-
-@pytest.fixture(autouse=True)
-def _isolate_global_registry() -> Iterator[None]:
-    """Clear the global registry and the connection-type cache around each test.
-
-    Connection classes are cached on ``target_type`` identity; function-scope
-    ``DjangoType`` fixtures are recreated fresh each test, so clearing the cache
-    keeps a discarded class from leaking into a later test's identity check.
-    """
-    registry.clear()
-    _connection_type_cache.clear()
-    yield
-    registry.clear()
-    _connection_type_cache.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # =============================================================================

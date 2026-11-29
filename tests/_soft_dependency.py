@@ -29,6 +29,8 @@ import sys
 from collections.abc import Generator
 from types import ModuleType
 
+import pytest
+
 from django_strawberry_framework.utils._narrowing import instance_state
 
 
@@ -78,23 +80,14 @@ def blocked_modules(*names: str) -> Generator[None, None, None]:
 
     A ``None`` entry in ``sys.modules`` makes both a statement ``import`` and
     ``importlib.import_module`` raise ``ImportError`` for that name. On exit, normal or by
-    exception, each name that held a module before the block gets that module back and every
-    other name is removed, so no sentinel outlives the block (under ``--dist loadscope`` a
+    exception, each name gets back the value it held before the block and a name absent before
+    is removed, so no sentinel outlives the block (under ``--dist loadscope`` a
     stranded one poisons every later import of that name in the worker).
     """
-    saved = {name: sys.modules.get(name) for name in names}
-    try:
+    with pytest.MonkeyPatch.context() as patch:
         for name in names:
-            # basedpyright: typeshed types sys.modules values as ModuleType, but the import
-            # system reads a None value as "blocked" and raises ImportError for that name
-            sys.modules[name] = None  # pyright: ignore[reportArgumentType]
+            patch.setitem(sys.modules, name, None)
         yield
-    finally:
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
 
 
 @contextlib.contextmanager
