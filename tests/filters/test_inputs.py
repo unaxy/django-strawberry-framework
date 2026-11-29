@@ -59,6 +59,7 @@ from django.db.models import QuerySet
 from django.db.models.functions import ExtractYear
 from django.db.models.lookups import Exact, GreaterThan, GreaterThanOrEqual
 from django.http import HttpRequest
+from django.test import override_settings
 from django.test.utils import isolate_apps, register_lookup
 from django.utils.choices import CallableChoiceIterator
 from django.utils.functional import SimpleLazyObject, lazy
@@ -140,6 +141,7 @@ from django_strawberry_framework.filters.inputs import (
     _filter_input_prechecks,
     _scalar_from_form_field,
     _scalar_from_model_field,
+    _served_reach,
     _unexpected_filter_dispatch,
     build_input_class,
     clear_filter_input_namespace,
@@ -412,6 +414,41 @@ def test_build_input_class_emits_strawberry_field_name_alias() -> None:
 # ---------------------------------------------------------------------------
 # _build_input_fields
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("hide", [False, True], ids=["shown", "hidden"])
+def test_flat_filter_setting_is_read_once_per_input_walk(*, hide: bool) -> None:
+    """Both schema walks read the setting once, even with several flat lookups."""
+
+    class CountedSetting:
+        reads: int = 0
+
+        def __bool__(self) -> bool:
+            self.reads += 1
+            return hide
+
+    class Shelves(FilterSet):
+        class Meta:
+            model = library_models.Shelf
+            fields = {"code": ["exact", "icontains"], "topic": ["exact"]}
+
+    class Books(FilterSet):
+        shelf = RelatedFilter(Shelves, field_name="shelf")
+
+        class Meta:
+            model = library_models.Book
+            fields = {"title": ["exact", "icontains"]}
+
+    setting = CountedSetting()
+    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"HIDE_FLAT_FILTERS": setting}):
+        names = {name for name, _annotation, _options in _build_input_fields(Books)}
+        assert setting.reads == 1
+        reached = list(_served_reach([Books]))
+        assert setting.reads == 2
+
+    assert {"title", "shelf"} <= names
+    assert ("shelf_code" in names) is not hide
+    assert reached == [(Books, Books, ()), (Books, Shelves, ("Books.shelf",))]
 
 
 @pytest.mark.django_db

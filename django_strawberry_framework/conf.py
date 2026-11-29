@@ -524,10 +524,10 @@ def hide_flat_filters_setting() -> object:
     """Whether generated filter inputs hide a ``RelatedFilter`` expansion's flat copies.
 
     Reads ``DJANGO_STRAWBERRY_FRAMEWORK["HIDE_FLAT_FILTERS"]``, defaulting to
-    ``False`` when the key (or the whole settings dict) is absent. Consumed by
-    ``filters/inputs.py::_is_hidden_flat_copy`` at input-class build time,
-    which owns the truthiness coercion and the skip semantics (a hidden copy
-    stays reachable through its nested ``RelatedFilter`` branch).
+    ``False`` when the key (or the whole settings dict) is absent.
+    ``filters/inputs.py::_build_input_fields`` and ``filters/inputs.py::_served_reach``
+    each coerce its truthiness once per walk. A hidden copy stays reachable
+    through its nested ``RelatedFilter`` branch.
     """
     return getattr(settings, HIDE_FLAT_FILTERS_KEY, False)
 

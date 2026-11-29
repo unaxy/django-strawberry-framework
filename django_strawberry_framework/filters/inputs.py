@@ -1300,18 +1300,14 @@ def _refuse_form_serving_no_value(
 
 
 def _is_hidden_flat_copy(filterset_cls: type[FilterSet], filter_instance: Filter) -> bool:
-    """Whether ``HIDE_FLAT_FILTERS`` keeps ``filter_instance`` out of ``filterset_cls``'s input.
+    """Whether the enabled flat-filter setting hides a leaf of this set.
 
-    A ``RelatedFilter`` expansion's copy of one of the set's own declarations
-    (``filters/sets.py::_is_flat_copy``) is hidden when the key is set (its truthiness is
-    this consumer's own semantics); every other filter of the set's table is published.
-    The input builder (``_build_input_fields``) and the reach of a served set
-    (``_served_reach``) read the one answer, so the set the build checks is the set the
-    schema publishes.
+    The input builder and the served reach walk each read the setting once
+    and use the same rule for recognizing an expansion's own copies.
     """
     from .sets import _is_flat_copy  # noqa: PLC0415 - import cycle
 
-    return bool(hide_flat_filters_setting()) and _is_flat_copy(filterset_cls, filter_instance)
+    return _is_flat_copy(filterset_cls, filter_instance)
 
 
 def _served_reach(
@@ -1332,6 +1328,7 @@ def _served_reach(
     """
     from .sets import _expansion_record  # noqa: PLC0415 - import cycle
 
+    hide_flat = bool(hide_flat_filters_setting())
     # The list grows while it is walked.
     pending: list[tuple[type[FilterSet], type[FilterSet], tuple[str, ...]]] = [
         (filterset_cls, filterset_cls, ()) for filterset_cls in served
@@ -1349,7 +1346,7 @@ def _served_reach(
             (record.filterset, record.branch)
             for leaf in table.values()
             if (record := _expansion_record(leaf)) is not None
-            and not _is_hidden_flat_copy(filterset_cls, leaf)
+            and (not hide_flat or not _is_hidden_flat_copy(filterset_cls, leaf))
         ]
         related_filters = filterset_cls.related_filters
         branches.extend(
@@ -3016,8 +3013,8 @@ def _build_input_fields(
     # A copy is named by the record its expansion stamped, never by its key
     # (``_visible_entries``), so a copy a ``get_filters()`` override re-keys is
     # hidden and the set's own filter spelled under a branch's name is not; the
-    # hidden operator-bag lookups are never built in the first place. The key is
-    # read through ``_is_hidden_flat_copy``, which owns its truthiness coercion.
+    # hidden operator-bag lookups are never built in the first place.
+    hide_flat = bool(hide_flat_filters_setting())
 
     def _visible_entries() -> Iterator[tuple[str, Mapping[str, FormKeyedFilter]]]:
         """Yield the grouped entries minus the ``HIDE_FLAT_FILTERS`` expanded copies.
@@ -3101,7 +3098,7 @@ def _build_input_fields(
     # closures above carry the filter-family semantics.
     return emit_set_input_field_triples(
         filterset_cls,
-        _visible_entries(),
+        _visible_entries() if hide_flat else lookup_table.heads.items(),
         related_of=_related_of,
         leaf_of=_leaf_of,
         module_path=INPUTS_MODULE_PATH,
