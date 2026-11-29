@@ -18,6 +18,8 @@ Rules of the road:
 - `scripts/check_type_suppressions.py` (pre-commit and the CI lint job) holds the line:
   - It refuses an ignore naming a rule `pyproject.toml` marks `# Locked`.
   - It refuses any file-level `# pyright:` directive.
+  - It refuses an environment layout that would hand a new file the tests' leniency: the lenient environment rooted
+    at `.` must be listed last, and no tracked file outside tests/ may fall through to it.
   - It refuses any per-site count above the generated ledger `scripts/type_suppressions.toml`. A count may only
     fall.
   - In CI, a commit that raises a total (casts, or one rule's ignores) fails unless it carries the maintainer's
@@ -145,7 +147,9 @@ exists to send. The package's `reportExplicitAny` / `reportAny` lines are `Any`s
 Off by design, everywhere: `reportImplicitStringConcatenation`, `reportPrivateUsage`, `reportUnusedFunction`,
 `reportImportCycles`, `reportUninitializedInstanceVariable`. The reasons are in `pyproject.toml`.
 
-Off by design in tests/ and examples/:
+Off by design in tests/ and examples/. The root table turns both rules on, and each environment that relaxes one
+says so in `pyproject.toml`. tests/ takes the last environment, rooted at the repo root, and
+`check_type_suppressions.py` refuses a tracked file outside tests/ that only that environment claims:
 
 - `reportUnannotatedClassAttribute`. The flagged attributes are declarative configuration a framework reads by name
   (`Meta`, admin options, declared filters, migrations, `AppConfig`) on classes nothing subclasses. Satisfying the
@@ -159,14 +163,6 @@ imports `typing.Self` (3.11), so at 3.10 every stub `-> Self` reads as `Unknown`
 
 Do the items in order; each lands as its own commit.
 
-- [ ] 42. Strict by default for a new file. The root `[tool.basedpyright]` sets `reportUnannotatedClassAttribute`
-  and `reportUnusedCallResult` to `"none"`, so a `.py` outside every listed environment gets the tests' leniency.
-  - Set both to `"error"` at the root, and give tests/ and the example test folders explicit environments that turn
-    them off.
-  - Drop the root-file environments that exist only to turn them on (`conftest.py`, `line_count.py`,
-    `docs/dry/export_dry_review.py`), where import roots allow it.
-  - Both passes stay at 0 errors. The off-by-default count must match before and after: about 18,100 with both rules
-    forced on in tests and examples.
 - [ ] 43. Lazy-export typing parity. The package root's `__getattr__` returns `Any`, so a lazy export missing from
   its `TYPE_CHECKING` mirror types a consumer import as `Any`.
   - Add a test row asserting that the `_DRF_SOFT_EXPORTS` keys equal the names the `TYPE_CHECKING` block imports,
@@ -182,7 +178,7 @@ Do the items in order; each lands as its own commit.
   - a gate refusing a `getattr` default on a declared attribute;
   - a ledger kind for parameterized predicate claims (`TypeIs[...]` / `TypeGuard[...]` over a generic, 43 sites).
 - [ ] 48. Re-measure the pre-commit hooks, every hook with today's scope and timing (the last table was
-  4ce779e1, nine hooks). Do it after items 42 and 45, which change hook scope.
+  4ce779e1, nine hooks). Do it after item 45, which changes hook scope.
 - [ ] 49. Public reads that infer `Any`. A consumer gets `Any` rows from each of these, and none can be pinned
   without a `reportExplicitAny` ignore:
   - `DjangoType.get_queryset` on a type that does not override it returns `QuerySet[Any, Any]`. The base's comment
@@ -260,6 +256,10 @@ These approaches were measured and rejected. Each needs new evidence before it i
   the DRF / `FieldMap` / `ModelForm` narrowings give 348, 2 and 81.
 - **A runtime check on the `_User` / `SESSION_ENGINE` casts.** Django admits both without a type check, so a check
   would refuse projects that work today.
+- **An environment rooted at tests/, a test subpackage or a test file.** An environment's root is its first import
+  root, and nothing else selects an environment (no glob, no separate match root). Rooted at tests/,
+  `tests/rest_framework` wins over DRF (1,675 errors); per-folder and per-file roots would take about 130 tables and
+  give each tests folder a false import root. tests/ takes the last environment, rooted at the repo root, instead.
 - **Not taken, by cost:**
   - a mypy cross-check;
   - typing at the declared dependency floors;
@@ -319,6 +319,11 @@ Each item's commit holds the detail (`git log --grep 'item <N>'` or `git log -S`
 39. `reportUntypedFunctionDecorator` and `reportOptionalMemberAccess` locked.
 40. CI installs exactly the lock (`uv sync --locked` everywhere but the Postgres Django bump).
 41. `Typing :: Typed` classifier; `**/hunt-ws` excluded; whole-repo readers skip ruff-excluded trees.
+42. Strict by default. The root table turns `reportUnannotatedClassAttribute` and `reportUnusedCallResult` on; the
+    example project, its test folders and a last environment rooted at `.` for tests/ relax them by name.
+    `check_type_suppressions.py` refuses that `.` environment anywhere but last and any tracked file outside tests/
+    that falls through to it; `tests/test_check_type_suppressions.py` pins its matching against a basedpyright run.
+    Both passes stayed at 0 errors, and the off-by-design site set was identical before and after (19,672).
 44. `tests/test_public_inference.py` pins what a consumer's checker infers, with `assert_type` (a no-op at run
     time, so both basedpyright passes are the check). It covers:
     - the field factories (`DjangoListField`, `DjangoConnectionField`, `DjangoNodeField`, `DjangoNodesField`, bare

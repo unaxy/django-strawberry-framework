@@ -443,9 +443,9 @@ convention = "google"
 [tool.basedpyright]
 # Every .py in the repo (the package's annotations are public via ``py.typed``) minus the
 # trees `exclude` lists: basedpyright does not read .gitignore, so each scratch or evidence
-# tree is named there. tests/ stays in the root environment, importing fakeshop through the
-# extra path as pytest's `pythonpath` does: an environment rooted at tests/ lets
-# tests/rest_framework and tests/types shadow DRF and the stdlib.
+# tree is named there. tests/ takes the last environment, rooted at the repo root, importing
+# fakeshop through the extra path as pytest's `pythonpath` does: an environment's root is its
+# first import root, so one rooted at tests/ lets tests/rest_framework shadow DRF.
 include = ["."]
 extraPaths = ["examples/fakeshop"]
 exclude = [
@@ -556,95 +556,108 @@ reportImportCycles = "none"
 reportUninitializedInstanceVariable = "none"
 # On everywhere; its remaining ignores are held per site by scripts/type_suppressions.toml.
 reportAny = "error"
-# Off by design for tests/ and the example project, on in the scripts/, root-file and package
-# environments below: `reportUnannotatedClassAttribute` (the flagged attributes are declarative
-# configuration a framework reads by name on classes nothing subclasses: `Meta`, admin options,
-# declared filters, migrations, `AppConfig`) and `reportUnusedCallResult` (also on for the example
-# project outside its tests; a test calls for side effects).
-reportUnannotatedClassAttribute = "none"
-reportUnusedCallResult = "none"
+# On by default: an environment that relaxes either rule says so below, and
+# scripts/check_type_suppressions.py refuses a tracked file outside tests/ that only the last,
+# lenient environment claims. Off by design for tests/ and the example project:
+# `reportUnannotatedClassAttribute` (the flagged attributes are declarative configuration a
+# framework reads by name on classes nothing subclasses: `Meta`, admin options, declared
+# filters, migrations, `AppConfig`) and `reportUnusedCallResult` (on for the example project
+# outside its tests; a test calls for side effects: fixture rows, `delete()`, a call inside
+# `pytest.raises`).
+reportUnannotatedClassAttribute = "error"
+reportUnusedCallResult = "error"
 
-# An environment's root resolves imports first. Scripts run as `python
-# scripts/<name>.py`: sibling imports from the root, plus the repo root (first-party, not
-# the editable install) and fakeshop (resolved statically, never executed). The fleet
-# scripts run as `python docs/fleet/scripts/<name>.py` and import each other and scripts/
-# by bare name, both ways, so each folder is the other's extra path.
+# The first environment whose root holds a file checks it, and an environment's root resolves
+# imports first. Scripts run as `python scripts/<name>.py`: sibling imports from the root, plus
+# the repo root (first-party, not the editable install) and fakeshop (resolved statically,
+# never executed). The fleet scripts run as `python docs/fleet/scripts/<name>.py` and import
+# each other and scripts/ by bare name, both ways, so each folder is the other's extra path.
 [[tool.basedpyright.executionEnvironments]]
 root = "scripts"
 extraPaths = ["docs/fleet/scripts", "examples/fakeshop", "."]
-reportUnannotatedClassAttribute = "error"
-reportUnusedCallResult = "error"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "docs/fleet/scripts"
 extraPaths = ["scripts", "examples/fakeshop", "."]
-reportUnannotatedClassAttribute = "error"
-reportUnusedCallResult = "error"
 
 # Listed before the package root: rooted at the package, rest_framework/ would shadow
 # DRF for its own modules.
 [[tool.basedpyright.executionEnvironments]]
 root = "django_strawberry_framework/rest_framework"
 extraPaths = ["."]
-reportUnannotatedClassAttribute = "error"
-reportUnusedCallResult = "error"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "django_strawberry_framework"
 extraPaths = ["."]
-reportUnannotatedClassAttribute = "error"
-reportUnusedCallResult = "error"
 
-# Python files outside the package, scripts/, tests/ and examples/ each take an
+# Python files outside the package, scripts/, tests/ and examples/fakeshop each take an
 # environment rooted at the file: a file root adds no import root, so with these extra
-# paths they resolve as the root environment does (a docs/dry root would search docs/dry
-# first and name the module export_dry_review).
+# paths they resolve as the repo root does (a docs/dry root would search docs/dry first and
+# name the module export_dry_review).
 [[tool.basedpyright.executionEnvironments]]
 root = "conftest.py"
 extraPaths = [".", "examples/fakeshop"]
-reportUnannotatedClassAttribute = "error"
-reportUnusedCallResult = "error"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "line_count.py"
 extraPaths = [".", "examples/fakeshop"]
-reportUnannotatedClassAttribute = "error"
-reportUnusedCallResult = "error"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "docs/dry/export_dry_review.py"
 extraPaths = [".", "examples/fakeshop"]
-reportUnannotatedClassAttribute = "error"
-reportUnusedCallResult = "error"
 
-# The example project's test folders, listed before the project root: tests keep the root
-# environment's rules (a test calls for side effects: fixture rows, `delete()`, a call inside
-# `pytest.raises`).
+[[tool.basedpyright.executionEnvironments]]
+root = "examples/__init__.py"
+extraPaths = [".", "examples/fakeshop"]
+
+# The example project's test folders, listed before the project root, relax both rules.
 [[tool.basedpyright.executionEnvironments]]
 root = "examples/fakeshop/tests"
+reportUnannotatedClassAttribute = "none"
+reportUnusedCallResult = "none"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "examples/fakeshop/test_query"
 extraPaths = [".", "examples/fakeshop"]
+reportUnannotatedClassAttribute = "none"
+reportUnusedCallResult = "none"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "examples/fakeshop/apps/glossary/tests"
+reportUnannotatedClassAttribute = "none"
+reportUnusedCallResult = "none"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "examples/fakeshop/apps/kanban/tests"
+reportUnannotatedClassAttribute = "none"
+reportUnusedCallResult = "none"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "examples/fakeshop/apps/library/tests"
+reportUnannotatedClassAttribute = "none"
+reportUnusedCallResult = "none"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "examples/fakeshop/apps/products/tests"
+reportUnannotatedClassAttribute = "none"
+reportUnusedCallResult = "none"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "examples/fakeshop/apps/scalars/tests"
+reportUnannotatedClassAttribute = "none"
+reportUnusedCallResult = "none"
 
 [[tool.basedpyright.executionEnvironments]]
 root = "examples/fakeshop"
-reportUnusedCallResult = "error"
+reportUnannotatedClassAttribute = "none"
+
+# Listed last: tests/, rooted at the repo root (see `include` above), relaxes both rules.
+# scripts/check_type_suppressions.py refuses this environment anywhere but last, and any
+# tracked file outside tests/ that falls through to it.
+[[tool.basedpyright.executionEnvironments]]
+root = "."
+reportUnannotatedClassAttribute = "none"
+reportUnusedCallResult = "none"
 
 [tool.coverage.run]
 source = ["django_strawberry_framework"]

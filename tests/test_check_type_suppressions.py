@@ -6,7 +6,9 @@ rules or after another comment; every file-level ``pyright:`` directive; a site'
 site the ledger does not list), what it leaves alone (an unlocked rule's ignore, a bare
 ignore, which basedpyright's own ``reportIgnoreCommentWithoutRule`` refuses, comment text
 quoted in a string or docstring, a ``cast`` that is not ``typing``'s), how a suppression
-is keyed to its site, how the ledger is read and written (``--write`` only lowers it;
+is keyed to its site, the execution-environment layout (the lenient ``.`` environment
+listed last and claiming tests/ alone, matched as basedpyright itself matches, which a run
+of basedpyright pins), how the ledger is read and written (``--write`` only lowers it;
 ``--allow-new`` records growth), the ``--since`` walk (a commit raising a kind's total needs
 the consent trailer; a move between sites or a fall does not), the exit codes, and that the tree
 itself passes. The
@@ -15,6 +17,8 @@ script inspects source files, not a GraphQL request, so there is no live sibling
 """
 
 import re
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -22,6 +26,7 @@ import pytest
 
 from scripts import _git
 from scripts import check_type_suppressions as cts
+from tests._idioms import json_at, json_list, json_loads, json_object
 
 _LOCKED = frozenset({"reportUnusedVariable", "reportRedeclaration"})
 
@@ -34,7 +39,17 @@ reportRedeclaration = "error"  # Locked
 reportAny = "none"
 
 [[tool.basedpyright.executionEnvironments]]
+root = "bad.py"
 reportAfter = "error"  # Locked
+
+[[tool.basedpyright.executionEnvironments]]
+root = "good.py"
+
+[[tool.basedpyright.executionEnvironments]]
+root = "more.py"
+
+[[tool.basedpyright.executionEnvironments]]
+root = "."
 """
 
 _FIX = "fix the new diagnostic instead of suppressing it"
@@ -283,6 +298,159 @@ def test_load_locked_reads_only_the_marked_basedpyright_lines(
     else:
         with pytest.raises(cts.LedgerError, match="marks no rule"):
             cts.load_locked(pyproject)
+
+
+def _environments(*roots: str) -> list[cts.Environment]:
+    return [cts.Environment(line, root) for line, root in enumerate(roots, start=1)]
+
+
+def test_load_environments_reads_each_root_in_order(tmp_path: Path) -> None:
+    """Each table's header line and its root, normalized as basedpyright resolves it."""
+    pyproject = tmp_path / "pyproject.toml"
+    _ = pyproject.write_text(_PYPROJECT.replace('root = "more.py"', 'root = "./lib/"'))
+    assert cts.load_environments(pyproject) == [
+        cts.Environment(8, "bad.py"),
+        cts.Environment(12, "good.py"),
+        cts.Environment(15, "lib"),
+        cts.Environment(18, "."),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (
+            '[tool.basedpyright]\n\n[[tool.basedpyright.executionEnvironments]]\nextraPaths = ["."]\n',
+            "pyproject.toml:3: the execution environment has no `root`",
+        ),
+        (
+            '[tool.basedpyright]\n\n[[tool.basedpyright.executionEnvironments]]\nroot = ""\n',
+            "pyproject.toml:3: the execution environment has no `root`",
+        ),
+        (
+            '[tool.basedpyright]\nexecutionEnvironments = [{ root = "." }]\n',
+            "spell each basedpyright execution environment as its own",
+        ),
+    ],
+    ids=["missing-root", "empty-root", "inline-array"],
+)
+def test_load_environments_refuses_an_unreadable_layout(
+    tmp_path: Path,
+    text: str,
+    message: str,
+) -> None:
+    """A rootless table is basedpyright's project root in disguise; an inline array has no lines."""
+    pyproject = tmp_path / "pyproject.toml"
+    _ = pyproject.write_text(text)
+    with pytest.raises(cts.LedgerError, match=re.escape(message)):
+        _ = cts.load_environments(pyproject)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("lib/a.py", "lib"),
+        ("lib/sub/b.py", "lib/sub"),
+        ("library/a.py", "."),
+        ("top.py", "top.py"),
+        ("top.pyx.py", "."),
+        ("tests/test_a.py", "."),
+    ],
+)
+def test_environment_of_takes_the_first_root_holding_the_path(path: str, expected: str) -> None:
+    """Whole segments only, first listed wins, a file root claims itself alone."""
+    assert (
+        cts.environment_of(
+            path,
+            [
+                "lib/sub",
+                "lib",
+                "top.py",
+                ".",
+            ],
+        )
+        == expected
+    )
+    assert cts.environment_of(path, ["lib"]) == ("lib" if path.startswith("lib/") else None)
+
+
+def test_environment_violations_refuse_a_misplaced_catch_all_and_a_stray_file() -> None:
+    """The ``.`` environment goes last and claims tests/ alone; a layout fault skips the files."""
+    paths = ["lib/a.py", "tests/test_a.py", "docs/probe.py"]
+    assert list(cts.environment_violations(_environments("lib", "."), paths)) == [
+        cts.Violation(
+            "docs/probe.py",
+            1,
+            "only the lenient `.` environment, kept for tests/, claims this file: give it "
+            "an execution environment in pyproject.toml",
+        ),
+    ]
+    assert list(cts.environment_violations(_environments("lib", "docs", "."), paths)) == []
+    assert [v.message for v in cts.environment_violations(_environments(".", "lib"), paths)] == [
+        "the environment rooted at `.` claims every file below it: list it last",
+        "list an environment rooted at `.` last: the one tests/ falls through to",
+    ]
+    assert [(v.path, v.line) for v in cts.environment_violations([], paths)] == [
+        ("pyproject.toml", 1),
+    ]
+
+
+def test_environment_of_matches_basedpyright(tmp_path: Path) -> None:
+    """Basedpyright reports a probe rule exactly in the files the mirror gives a strict root.
+
+    Every environment but ``.`` turns ``reportUnusedCallResult`` on; the decoys share a
+    prefix with a root without sharing its segments.
+    """
+    roots = [
+        "lib/sub",
+        "lib",
+        "pkg",
+        "top.py",
+        "examples/__init__.py",
+        ".",
+    ]
+    files = [
+        "lib/a.py",
+        "lib/sub/b.py",
+        "lib/other/c.py",
+        "pkg/d.py",
+        "pkgextra/e.py",
+        "top.py",
+        "top.pyx.py",
+        "examples/__init__.py",
+        "tests/test_f.py",
+    ]
+    tables = "".join(
+        f'\n[[tool.basedpyright.executionEnvironments]]\nroot = "{root}"\n'
+        + ("" if root == "." else 'reportUnusedCallResult = "error"\n')
+        for root in roots
+    )
+    _ = (tmp_path / "pyproject.toml").write_text(
+        '[tool.basedpyright]\ntypeCheckingMode = "off"\nreportUnusedCallResult = "none"\n'
+        + tables,
+    )
+    for path in files:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        _ = (tmp_path / path).write_text("def f() -> int:\n    return 1\n\n\nf()\n")
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "basedpyright",
+            "--outputjson",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    reported = {
+        Path(str(json_at(diagnostic, "file"))).resolve().relative_to(tmp_path.resolve()).as_posix()
+        for diagnostic in json_list(json_loads(run.stdout), "generalDiagnostics")
+        if json_object(diagnostic).get("rule") == "reportUnusedCallResult"
+    }
+    assert reported == {path for path in files if cts.environment_of(path, roots) != "."}
+    assert len(reported) == 6
 
 
 def _tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]) -> Path:

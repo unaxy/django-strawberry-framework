@@ -76,11 +76,11 @@ repos:
         require_serial: true
 
       - id: check-type-suppressions
-        name: type suppressions (no ignore on a locked rule, no file-level directive, on the site ledger)
+        name: type suppressions (no ignore on a locked rule, no file-level directive, no file falling to the tests' environment, on the site ledger)
         entry: uv run python scripts/check_type_suppressions.py
         language: system
         # Every tracked file, as in CI: the ledger covers the whole tree. Fires on any
-        # staged `.py`, the config that holds the locks, or the ledger.
+        # staged `.py`, the config that holds the locks and environments, or the ledger.
         files: ^(.*\.py|pyproject\.toml|scripts/type_suppressions\.toml)$
         pass_filenames: false
 

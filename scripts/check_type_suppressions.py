@@ -2,7 +2,8 @@
 
 basedpyright can only be told whether ignore comments are read at all: it has no
 per-rule switch, keeps no count, and a file-level ``pyright:`` comment can lower any
-rule for a whole file. This gate closes all three over every git-tracked ``.py`` file:
+rule for a whole file, and a file no execution environment claims takes the root table's
+levels. This gate closes all four over every git-tracked ``.py`` file:
 
 1. an ignore comment naming a rule ``[tool.basedpyright]`` marks ``# Locked``. Each
    locked rule is on and has no suppression in the tree, so its diagnostics are fixed
@@ -17,7 +18,13 @@ rule for a whole file. This gate closes all three over every git-tracked ``.py``
    a suppression cannot move to new code by giving one up elsewhere. A count above its
    ledger entry, or at a site the ledger does not list, is a new suppression: fix the
    diagnostic instead. A count below it is a cleared one: ``--write`` lowers the entry
-   so the cleared suppression cannot come back.
+   so the cleared suppression cannot come back;
+4. the environment layout. The root table turns every rule on, and the environments that
+   relax one say so; the last environment, rooted at ``.``, relaxes the rules tests/ is
+   exempt from and catches whatever no earlier environment claims. A ``.`` environment
+   listed anywhere but last, a last one rooted elsewhere, and a tracked file outside
+   ``tests/`` that only the ``.`` environment claims are refused, so a new file never takes
+   the tests' leniency by falling through: give it an environment of its own.
 
 The ledger is generated, never edited by hand. ``--write`` rewrites it from the tree and
 only ever lowers or drops an entry; it refuses to record a new or larger one unless
@@ -45,8 +52,8 @@ Usage::
     uv run python scripts/check_type_suppressions.py --since REV [--until REV]
 
 Exit code ``1`` (each violation listed) on any violation, ``2`` when a file cannot be
-read or parsed, ``pyproject.toml`` locks no rule, the ledger is invalid, or git cannot
-read the ``--since`` range.
+read or parsed, ``pyproject.toml`` locks no rule or lists an environment without a root,
+the ledger is invalid, or git cannot read the ``--since`` range.
 """
 
 from __future__ import annotations
@@ -55,6 +62,7 @@ import argparse
 import ast
 import io
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -90,6 +98,15 @@ _LOCKED_LINE = re.compile(r'^(report\w+)\s*=\s*"\w+"\s*#\s*Locked\b', re.MULTILI
 _PYRIGHT_COMMENT = re.compile(r"(?:^|#)\s*pyright:\s*(?P<body>.*)")
 _IGNORE = re.compile(r"ignore\s*(?:\[(?P<rules>[^\]]*)\])?")
 
+#: The root of the last, lenient execution environment, which only tests/ may fall through to.
+CATCH_ALL = "."
+#: The tree the ``.`` environment checks.
+TESTS = "tests/"
+_ENVIRONMENT_HEADER = re.compile(
+    r"^\[\[tool\.basedpyright\.executionEnvironments\]\]",
+    re.MULTILINE,
+)
+
 #: The modules whose ``cast`` the ledger counts.
 _CAST_MODULES = frozenset({"typing", "typing_extensions"})
 #: The ledger kind of a ``typing.cast`` call; every other kind is a rule name.
@@ -112,7 +129,14 @@ class _Args(argparse.Namespace):
 
 
 class LedgerError(ValueError):
-    """``pyproject.toml`` locks no rule, or the ledger is invalid."""
+    """An invalid ledger, or a ``pyproject.toml`` locking no rule or listing a rootless environment."""
+
+
+class Environment(NamedTuple):
+    """One ``[[tool.basedpyright.executionEnvironments]]`` table: its line and its root."""
+
+    line: int
+    root: str
 
 
 class Violation(NamedTuple):
@@ -153,6 +177,84 @@ def load_locked(pyproject: Path) -> frozenset[str]:
     if not locked:
         raise LedgerError("`[tool.basedpyright]` marks no rule `# Locked`")
     return locked
+
+
+def _is_toml_array(value: object) -> TypeIs[list[object]]:
+    """Return whether a decoded TOML value is an array."""
+    return isinstance(value, list)
+
+
+def load_environments(pyproject: Path) -> list[Environment]:
+    """Return the execution environments ``[tool.basedpyright]`` in ``pyproject`` lists, in order.
+
+    Raises:
+        LedgerError: An environment has no ``root`` (basedpyright reads it as the project
+            root and logs the omission), or one is not spelled as its own table.
+
+    """
+    text = pyproject.read_text(encoding="utf-8")
+    # ``tomli.loads`` returns ``dict[str, Any]``; this alias hands the walk an ``object``.
+    toml_loads: Callable[[str], dict[str, object]] = tomli.loads
+    tool = toml_loads(text).get("tool")
+    config = tool.get("basedpyright") if _is_toml_table(tool) else None
+    none: list[object] = []
+    tables = config.get("executionEnvironments", none) if _is_toml_table(config) else none
+    headers = [text.count("\n", 0, m.start()) + 1 for m in _ENVIRONMENT_HEADER.finditer(text)]
+    if not _is_toml_array(tables) or len(tables) != len(headers):
+        raise LedgerError(
+            "spell each basedpyright execution environment as its own "
+            "`[[tool.basedpyright.executionEnvironments]]` table",
+        )
+    environments: list[Environment] = []
+    for line, table in zip(headers, tables, strict=True):
+        root = table.get("root") if _is_toml_table(table) else None
+        if not isinstance(root, str) or not root:
+            raise LedgerError(f"pyproject.toml:{line}: the execution environment has no `root`")
+        environments.append(Environment(line, posixpath.normpath(root)))
+    return environments
+
+
+def environment_of(path: str, roots: Sequence[str]) -> str | None:
+    """Return the root of the environment checking ``path``; ``None`` is the root table.
+
+    Mirrors pyright's ``ConfigOptions.findExecEnvironment`` (``configOptions.ts``) with
+    ``Uri.startsWith``: the first root that is ``path`` itself or a folder above it, compared
+    whole segment by whole segment, so ``lib`` claims ``lib/a.py`` but not ``library/a.py``.
+    """
+    for root in roots:
+        if root in {CATCH_ALL, path} or path.startswith(f"{root}/"):
+            return root
+    return None
+
+
+def environment_violations(
+    environments: Sequence[Environment],
+    paths: Iterable[str],
+) -> Iterator[Violation]:
+    """Refuse a misplaced ``.`` environment and a non-test file only the ``.`` one claims."""
+    for environment in environments[:-1]:
+        if environment.root == CATCH_ALL:
+            yield Violation(
+                "pyproject.toml",
+                environment.line,
+                "the environment rooted at `.` claims every file below it: list it last",
+            )
+    if not environments or environments[-1].root != CATCH_ALL:
+        yield Violation(
+            "pyproject.toml",
+            environments[-1].line if environments else 1,
+            "list an environment rooted at `.` last: the one tests/ falls through to",
+        )
+        return
+    roots = [environment.root for environment in environments]
+    for path in paths:
+        if not path.startswith(TESTS) and environment_of(path, roots) == CATCH_ALL:
+            yield Violation(
+                path,
+                1,
+                "only the lenient `.` environment, kept for tests/, claims this file: give it "
+                "an execution environment in pyproject.toml",
+            )
 
 
 def load_ledger(ledger: Path, locked: frozenset[str]) -> Counter[Entry]:
@@ -434,7 +536,7 @@ def tracked_python_files() -> list[str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Check (or ``--write``) every tracked ``.py`` file against the locks and the ledger."""
+    """Check (or ``--write``) every tracked ``.py`` file: locks, environment layout, ledger."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     _ = parser.add_argument(
         "--write",
@@ -459,12 +561,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ledger_path = REPO_ROOT / LEDGER
     try:
         locked = load_locked(REPO_ROOT / "pyproject.toml")
+        environments = load_environments(REPO_ROOT / "pyproject.toml")
         ledger = load_ledger(ledger_path, locked)
     except (OSError, ValueError, tomli.TOMLDecodeError) as error:
         print(f"{error}", file=sys.stderr)
         return 2
     paths = tracked_python_files()
-    violations: list[Violation] = []
+    violations = list(environment_violations(environments, paths))
     measured: list[tuple[str, int, Entry]] = []
     for path in paths:
         try:
