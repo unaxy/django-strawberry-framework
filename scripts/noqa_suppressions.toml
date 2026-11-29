@@ -19,13 +19,13 @@
 "django_strawberry_framework/consumers.py::_refreshed_actor" = { PLC0415 = 1 }
 "django_strawberry_framework/exceptions.py::_model_label" = { PLC0415 = 1 }
 "django_strawberry_framework/exceptions.py::_terminal_label" = { PLC0415 = 1 }
-"django_strawberry_framework/extensions/operation_state.py::_binds_operation_state" = { PLC0415 = 1 }
+"django_strawberry_framework/extensions/operation_state.py::_OperationBoundExtension.execution_context" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/base.py::RangeField.default_validators" = { RUF012 = 1 }
 "django_strawberry_framework/filters/base.py::_filter_set_class" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/base.py::_filterset_lookup_operand" = { PLC0415 = 1 }
+"django_strawberry_framework/filters/base.py::_filterset_walked_lookup" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/base.py::_global_id_from_filter_text" = { TRY004 = 1 }
 "django_strawberry_framework/filters/base.py::_refuses_deep_copy" = { BLE001 = 1 }
-"django_strawberry_framework/filters/base.py::_walks_declared_lookup" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_answers_sample" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_build_input_fields" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_declaration_of" = { PLC0415 = 1 }
@@ -93,7 +93,7 @@
 "django_strawberry_framework/types/resolvers.py::_build_fk_id_stub" = { BLE001 = 1 }
 "django_strawberry_framework/utils/connections.py::UnwindowableConnection" = { N818 = 1 }
 "django_strawberry_framework/utils/errors.py::_refused_read_back" = { S608 = 1 }
-"django_strawberry_framework/utils/permissions.py::_permission_mixin" = { PLC0415 = 1 }
+"django_strawberry_framework/utils/permissions.py::run_active_input_permission_checks" = { PLC0415 = 1 }
 "django_strawberry_framework/utils/write_transaction.py::pipeline_alias_guard._reject_statements._reject" = { FBT001 = 1 }
 "django_strawberry_framework/utils/write_transaction.py::pipeline_alias_guard._reject_writes_outside_write_phase" = { FBT001 = 1 }
 "django_strawberry_framework/utils/write_values.py::decode_visible_relation_ids" = { PLC0415 = 1 }

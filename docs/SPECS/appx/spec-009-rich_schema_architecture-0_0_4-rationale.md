@@ -62,7 +62,7 @@ dataclass field for field lost: the slots later specs added would bury the ones 
 for, and this spec owns none of them, so a copy would drift the first time a slot is added.
 
 - A sidecar slot is a plain `type | None`, never a lazy class reference:
-  the `types/base.py::_validate_set_sidecar` gate behind both sidecar keys accepts only an
+  the sidecar gate in `types/base.py::_validate_meta` behind both sidecar keys accepts only an
   already-resolved subclass at class creation, so no unresolved reference reaches the slot. What
   the finalizer resolves lazily is a `RelatedFilter`'s or `RelatedOrder`'s target inside an
   already-resolved set class, never the `Meta` value itself.

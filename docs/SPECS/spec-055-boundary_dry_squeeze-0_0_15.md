@@ -62,7 +62,7 @@ convert/normalize pair walks one `convert_with_mro` table in
 `optimizer/`), B1 (as `ActiveInputPermissionMixin` +
 `SetInputTraversal`), B3 (`relation_id_scalar`, `name_set_input_type_name`),
 B4's `open_write_pipeline`, B5's `require_subclass` / `_target_pk_name` /
-`resolve_unvisited_fragment` / `_validate_set_sidecar`, and D1–D3.
+`resolve_unvisited_fragment` / the sidecar gate in `_validate_meta`, and D1–D3.
 Outstanding (absent from the tree): all of Slice 1 (no `import-linter`, no
 extras block), `PermissionClassesMixin`, `coerce_pks`,
 `strawberry_schema_config`, `validate_relay_page_bound`,
@@ -188,7 +188,7 @@ independently verifiable; the weight is breadth, not depth.
   - [ ] B5 root/optimizer/types small batch (`strawberry_schema_config`,
         `validate_relay_page_bound`, `keyset_context_for`, `_target_pk_name`
         delegation, keyed `resolve_unvisited_fragment`,
-        `_graphql_surface_names`, `_relay_node_gate`, `_validate_set_sidecar`,
+        `_graphql_surface_names`, `_relay_node_gate`, the sidecar gate in `_validate_meta`,
         `_attach_generated_resolvers`, relay node-default routing,
         `require_subclass`).
 - [ ] **Slice 3 — Structural DRY batch (WP-C, ~500–600 lines)**

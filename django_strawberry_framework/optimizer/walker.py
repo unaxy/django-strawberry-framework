@@ -39,10 +39,8 @@ from django_strawberry_framework.utils.querysets import (
 )
 from django_strawberry_framework.utils.relations import (
     instance_accessor,
-    is_many_side_relation_kind,
     is_model_class,
     is_source_carried_relation_kind,
-    relation_kind,
 )
 from django_strawberry_framework.utils.typing import graphql_fields, schema_config_from_info
 
@@ -575,7 +573,7 @@ def _walk_selections(
         if (
             (hint is not None and hint.force_prefetch)
             or _target_has_custom_get_queryset(target_type, target_definition)
-            or is_many_side_relation_kind(relation_kind(django_field))
+            or django_field.is_many_side
         ):
             _plan_prefetch_relation(
                 sel,
@@ -993,11 +991,10 @@ def _apply_hint(
             rebased_prefetch,
         )
         return True
-    kind = relation_kind(django_field)
-    if hint.force_select and is_many_side_relation_kind(kind):
+    if hint.force_select and django_field.is_many_side:
         raise ConfigurationError(
             f"OptimizerHint.select_related() on {introspection.name(type_cls)}.{django_name}: "
-            f"Django requires prefetch_related for {kind} relations; "
+            f"Django requires prefetch_related for {django_field.relation_kind} relations; "
             "use OptimizerHint.prefetch_related() or OptimizerHint.prefetch(obj) instead.",
         )
     return False

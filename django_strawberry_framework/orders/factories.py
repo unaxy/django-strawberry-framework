@@ -88,5 +88,5 @@ class OrderArgumentsFactory(GeneratedInputArgumentsFactory[OrderSet]):
     @override
     def _member_lever(self, set_cls: type[OrderSet], member: str) -> MemberLever:
         """Tell a declared ``RelatedOrder`` branch from a ``Meta.fields`` entry."""
-        declared = member in set_cls._declared_order_names()
+        declared = member in set_cls.related_orders
         return MemberLever(DECLARED_MEMBER if declared else LISTED_MEMBER)

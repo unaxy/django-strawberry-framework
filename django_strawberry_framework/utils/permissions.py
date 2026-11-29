@@ -837,21 +837,6 @@ def _key_gate_path(target: type[object]) -> str | None:
     return name if isinstance(name, str) else None
 
 
-def _permission_mixin() -> type[ActiveInputPermissionMixin]:
-    """Return the permission facade both set families inherit.
-
-    Deferred so the ``sets_mixins -> utils.permissions`` module-load edge stays
-    one-directional: ``sets_mixins`` imports this module at module scope, so a
-    module-level import back would re-enter a partially-initialized
-    ``sets_mixins`` at import time.
-    """
-    from django_strawberry_framework.sets_mixins import (  # noqa: PLC0415 - import cycle
-        ActiveInputPermissionMixin,
-    )
-
-    return ActiveInputPermissionMixin
-
-
 def run_active_input_permission_checks(
     cls: type[ActiveInputPermissionMixin],
     input_value: object,
@@ -929,7 +914,12 @@ def run_active_input_permission_checks(
         # any gate below fires, never skipped as a branch with no child set to check.
         child_target: object = getattr(related_obj, cls._permission.target_attr, None)
         if child_target is not None:
-            child_set = require_class(child_target, _permission_mixin())
+            # Deferred: ``sets_mixins`` imports this module at module scope.
+            from django_strawberry_framework.sets_mixins import (  # noqa: PLC0415 - import cycle
+                ActiveInputPermissionMixin,
+            )
+
+            child_set = require_class(child_target, ActiveInputPermissionMixin)
             # Child set is (usually) a different class; it keys its own per-class
             # set inside the shared ``fired`` map and allocates its own bare.
             # Thread the shared depth budget so a self-referential related branch

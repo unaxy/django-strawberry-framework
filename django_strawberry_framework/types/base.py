@@ -52,7 +52,6 @@ from typing import (
     NamedTuple,
     NoReturn,
     TypeAlias,
-    TypeVar,
 )
 
 from django.db import models
@@ -104,8 +103,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.typing import ModelField
 
     from .definition import GlobalIDStrategy
-
-_SidecarT = TypeVar("_SidecarT")
 
 DEFERRED_META_KEYS: frozenset[str] = frozenset(
     {"aggregate_class", "fields_class", "search_fields"},
@@ -184,30 +181,6 @@ def _require_relay_shape(
 # validated separately (arity + sync-ness), so they are not part of the string set.
 STRING_GLOBALID_STRATEGIES: frozenset[str] = frozenset({"model", "type", "type+model"})
 DEFAULT_GLOBALID_STRATEGY = "model"
-
-
-def _validate_set_sidecar(
-    model: type[models.Model],
-    sidecar_class: object,
-    *,
-    expected: type[_SidecarT],
-    meta_key: str,
-    article: str,
-) -> type[_SidecarT]:
-    """Return ``sidecar_class`` if it is an ``expected`` subclass, else raise.
-
-    The type gate ``Meta.filterset_class`` and ``Meta.orderset_class`` share.
-    ``_validate_meta`` keeps the cycle-safe local import of ``FilterSet`` /
-    ``OrderSet`` and the ``None``-means-unset short-circuit; this owns only
-    the subclass check and the ``must be {article} {expected.__name__} subclass``
-    wording.
-    """
-    if not (is_class(sidecar_class) and issubclass(sidecar_class, expected)):
-        raise ConfigurationError(
-            f"{model.__name__}.Meta.{meta_key} must be {article} {expected.__name__} subclass; "
-            f"got {sidecar_class!r}",
-        )
-    return sidecar_class
 
 
 def _validate_connection(
@@ -1307,24 +1280,20 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
     if filterset_class is not None:
         from django_strawberry_framework.filters.sets import FilterSet  # noqa: PLC0415 - import cycle
 
-        filterset_class = _validate_set_sidecar(
-            model,
-            filterset_class,
-            expected=FilterSet,
-            meta_key="filterset_class",
-            article="a",
-        )
+        if not (is_class(filterset_class) and issubclass(filterset_class, FilterSet)):
+            raise ConfigurationError(
+                f"{model_name}.Meta.filterset_class must be a FilterSet subclass; "
+                f"got {filterset_class!r}",
+            )
     orderset_class = read_attr(meta, "orderset_class", None)
     if orderset_class is not None:
         from django_strawberry_framework.orders.sets import OrderSet  # noqa: PLC0415 - import cycle
 
-        orderset_class = _validate_set_sidecar(
-            model,
-            orderset_class,
-            expected=OrderSet,
-            meta_key="orderset_class",
-            article="an",
-        )
+        if not (is_class(orderset_class) and issubclass(orderset_class, OrderSet)):
+            raise ConfigurationError(
+                f"{model_name}.Meta.orderset_class must be an OrderSet subclass; "
+                f"got {orderset_class!r}",
+            )
     connection = _validate_connection(
         model,
         read_attr(meta, "connection", None),

@@ -554,8 +554,6 @@ def _resolve_real_pks_batched(
             results[index] = pending[index][1]
             continue
         groups.setdefault((resolved_type, id_attr), []).append(index)
-    if not groups:
-        return results
     for (resolved_type, id_attr), indices in groups.items():
         wanted_values = [pending[i][1] for i in indices]
         source = _real_pk_source(resolved_type).filter(**{f"{id_attr}__in": wanted_values})

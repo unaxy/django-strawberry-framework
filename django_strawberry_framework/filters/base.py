@@ -4068,24 +4068,16 @@ def _filterset_walked_lookup(
         query = _model_unresolved_query(filter_instance, operand)
         if query is not None:
             walked = _query_walked_lookup(query, field_name, lookup_expr)
-    if walked[1] == lookup_expr or not _walks_declared_lookup(filter_instance):
-        return field_name, lookup_expr
-    return walked
-
-
-def _walks_declared_lookup(filter_instance: Filter) -> bool:
-    """Whether the path ``filter_instance``'s package reads walk is the one Django walks.
-
-    A leaf holding no ``filter`` of its own (``_own_filter``), the rule
-    ``filters/sets.py::FilterSet._flat_leaf_walk`` walks by, a ``RelatedFilter`` head
-    included; never a ``ProjectedChildFilter`` (``_filterset_walked_lookup``).
-    """
+    # ``filters/sets.py`` imports this module, so the projected-child class is read here.
     from .sets import ProjectedChildFilter  # noqa: PLC0415 - import cycle
 
-    return (
-        not isinstance(filter_instance, ProjectedChildFilter)
-        and _own_filter(filter_instance) is None
-    )
+    if (
+        walked[1] == lookup_expr
+        or isinstance(filter_instance, ProjectedChildFilter)
+        or _own_filter(filter_instance) is not None
+    ):
+        return field_name, lookup_expr
+    return walked
 
 
 @cache

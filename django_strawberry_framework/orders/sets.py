@@ -31,7 +31,7 @@ On top of that skeleton the module carries:
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import TYPE_CHECKING, ClassVar, TypeVar
 
 from django.db import models
@@ -428,7 +428,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
                 subject="OrderSet",
                 model=model,
                 listed=listed,
-                declared=cls._declared_order_names(),
+                declared=cls.related_orders,
                 declared_kind="RelatedOrder branches",
             )
         for field_path in _get_concrete_field_names_for_order(model) if sweep else listed:
@@ -474,11 +474,6 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
                 meta_attr="exclude",
             ),
         )
-
-    @classmethod
-    def _declared_order_names(cls) -> Iterable[str]:
-        """Return the names of the ``RelatedOrder`` branches this class declares or inherits."""
-        return cls.related_orders.keys()
 
     # ------------------------------------------------------------------
     # Resolver-facing API (spec-028 Decision 8)

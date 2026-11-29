@@ -118,13 +118,6 @@ _ALLOWED_MUTATION_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | fro
 )
 
 
-#: The model flavor's resolver module and its two entries, which ``DjangoMutation``'s
-#: ``resolve_sync`` / ``resolve_async`` seams dispatch to.
-_MUTATION_RESOLVERS_MODULE = "django_strawberry_framework.mutations.resolvers"
-_MUTATION_SYNC_ENTRY = "resolve_mutation_sync"
-_MUTATION_ASYNC_ENTRY = "resolve_mutation_async"
-
-
 # Per-finalize-pass build cache keyed by generated-input shape identity
 # (``(model, operation_kind, frozenset(effective field names))``, spec-036
 # Decision 6 #"Type identity and naming"). The key is the EFFECTIVE field set, NOT the raw
@@ -594,8 +587,8 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     ) -> object:
         """Dispatch the mutation synchronously."""
         return dispatch_resolver_entry(
-            _MUTATION_RESOLVERS_MODULE,
-            _MUTATION_SYNC_ENTRY,
+            "django_strawberry_framework.mutations.resolvers",
+            "resolve_mutation_sync",
             cls,
             info,
             data=data,
@@ -612,8 +605,8 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     ) -> object:
         """Dispatch the mutation asynchronously."""
         return dispatch_resolver_entry(
-            _MUTATION_RESOLVERS_MODULE,
-            _MUTATION_ASYNC_ENTRY,
+            "django_strawberry_framework.mutations.resolvers",
+            "resolve_mutation_async",
             cls,
             info,
             data=data,

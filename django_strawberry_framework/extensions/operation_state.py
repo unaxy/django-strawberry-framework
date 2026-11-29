@@ -337,21 +337,6 @@ def _is_operation_bound(extension: object) -> TypeIs[_OperationBoundExtension[Op
     return issubclass(type(extension), _OperationBoundExtension)
 
 
-def _binds_operation_state(execution_context: object) -> bool:
-    """Whether a package runner will build this context's operation state.
-
-    Only a ``DjangoSchema`` overrides the runner factory, so only a context
-    belonging to one gets its state from the runner. The import is deferred
-    because the schema module builds on this one. The context is an engine
-    object on the supported path; its ``schema`` is read as it answers and
-    judged by its real class.
-    """
-    from django_strawberry_framework.schema import DjangoSchema  # noqa: PLC0415 - import cycle
-
-    schema = getattr(execution_context, "schema", None)
-    return issubclass(type(schema), DjangoSchema)
-
-
 class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
     """A ``SchemaExtension`` whose per-operation state is bound, not stored on it.
 
@@ -423,7 +408,12 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
         that builds a fresh extension - because the instance itself is per
         operation.
         """
-        if _binds_operation_state(value):
+        # Deferred: ``schema.py`` builds on this module. ``schema`` is read as the context
+        # answers and judged by its real class.
+        from django_strawberry_framework.schema import DjangoSchema  # noqa: PLC0415 - import cycle
+
+        schema = getattr(value, "schema", None)
+        if issubclass(type(schema), DjangoSchema):
             return
         namespace = self.__dict__
         namespace["_compatibility_state"] = (
@@ -503,21 +493,19 @@ def _bind(
     # Identity, not equality: one runner has one scope object.
     if _RUNNER_SCOPES.get() is scope:
         return []
-    bindings: list[_Binding] = []
-    bindings.append(functools.partial(_RUNNER_SCOPES.reset, _RUNNER_SCOPES.set(scope)))
+    bindings: list[_Binding] = [_bind_resumed(_RUNNER_SCOPES, scope)]
     if scope.mode is not None:
         mode_variable, mode_token = bind_operation_mode(scope.mode)
         bindings.append(functools.partial(mode_variable.reset, mode_token))
     for extension, state in states:
-        carrier = extension._operation_carrier
-        bindings.append(functools.partial(carrier.reset, carrier.set(ref(state))))
+        bindings.append(_bind_resumed(extension._operation_carrier, ref(state)))
         bindings.extend(rebind() for rebind in state.resumed_bindings())
     if registrar or _RESUME_REGISTRARS.get() is not None:
         # A different runner owns its registrations. In particular, a nested
         # operation in a copied context must not hand its tokens to the outer
         # resume's mutable registrar, whose context cannot reset them.
         value = bindings if registrar else None
-        bindings.append(functools.partial(_RESUME_REGISTRARS.reset, _RESUME_REGISTRARS.set(value)))
+        bindings.append(_bind_resumed(_RESUME_REGISTRARS, value))
     return bindings
 
 
