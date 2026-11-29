@@ -7776,6 +7776,29 @@ _ALIAS_CASES: dict[str, _AliasCase] = {
         [],
         ["bk2"],
     ),
+    "condition-lookup-reading-a-value-annotation": _AliasCase(
+        models.Book,
+        _shelf_reading(
+            django_models.Q(django_models.Q(want__exact="reference")),
+            want=django_models.Value("reference"),
+        ),
+        partial(CharFilter, field_name="vshelf__code"),
+        "B-2",
+        [],
+        ["bk2"],
+    ),
+    "condition-reading-an-exact-annotation-name": _AliasCase(
+        models.Book,
+        _shelf_reading(
+            django_models.Q(shelf__code=django_models.F("want__code")),
+            want=django_models.Value("reference"),
+            want__code=django_models.F("shelf__code"),
+        ),
+        partial(CharFilter, field_name="vshelf__code"),
+        "B-2",
+        [],
+        ["bk2"],
+    ),
     "condition-reading-a-joined-annotation": _AliasCase(
         models.Book,
         _shelf_reading(
@@ -8175,6 +8198,29 @@ def _genre_shelf_reading_its_book(rows: QuerySet[Model]) -> QuerySet[Model]:
     )
 
 
+def _genre_shelf_reading_a_lookup_annotation(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Alias the shelf with a nested lookup reading the book's annotation."""
+    return rows.annotate(want__title=django_models.F("books__title")).alias(
+        vb=django_models.FilteredRelation(
+            "books__shelf",
+            condition=django_models.Q(django_models.Q(want__title__exact="reference")),
+        ),
+    )
+
+
+def _genre_shelf_reading_an_exact_annotation(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Read an exact annotation name before a shorter annotation's transform path."""
+    return rows.annotate(
+        want=django_models.Value("reference"),
+        want__title=django_models.F("books__title"),
+    ).alias(
+        vb=django_models.FilteredRelation(
+            "books__shelf",
+            condition=django_models.Q(books__shelf__code=django_models.F("want__title")),
+        ),
+    )
+
+
 def _branch_books_reading_their_shelf(rows: QuerySet[Model]) -> QuerySet[Model]:
     """Alias each branch's shelves, then their books under a condition reading the shelf alias."""
     return (
@@ -8231,6 +8277,30 @@ _REBOUND_CASES: dict[str, _ReboundCase] = {
             "would rebind the annotation to that join, so no filter can scope the alias."
         ),
     ),
+    "a-nested-lookup-key": _ReboundCase(
+        models.Genre,
+        _genre_shelf_reading_a_lookup_annotation,
+        "vb__code",
+        "name",
+        (
+            "FilteredRelation alias 'vb' reads annotation 'want__title', which reads "
+            "'library_book'; a filter over the alias joins 'library_book' again to reach "
+            "'books__shelf', which would rebind the annotation to that join, so no filter "
+            "can scope the alias."
+        ),
+    ),
+    "an-exact-annotation-name": _ReboundCase(
+        models.Genre,
+        _genre_shelf_reading_an_exact_annotation,
+        "vb__code",
+        "name",
+        (
+            "FilteredRelation alias 'vb' reads annotation 'want__title', which reads "
+            "'library_book'; a filter over the alias joins 'library_book' again to reach "
+            "'books__shelf', which would rebind the annotation to that join, so no filter "
+            "can scope the alias."
+        ),
+    ),
     "the-alias-it-starts-at": _ReboundCase(
         models.Branch,
         _branch_books_reading_their_shelf,
@@ -8284,6 +8354,12 @@ def test_an_alias_condition_reading_an_annotation_its_joins_would_rebind_is_refu
     create_users(1)
     _alias_world()
     selected = _REBOUND_CASES[case]
+    if case in {"a-nested-lookup-key", "an-exact-annotation-name"}:
+        # Native registration and compilation accept these conditions; the package
+        # refuses their rebound annotations. No native rows execute.
+        assert str(
+            selected.alias(selected.model.objects.all()).filter(**{selected.leaf: "bk2"}).query,
+        )
     schema = _schema(
         _alias_set(
             _AliasCase(

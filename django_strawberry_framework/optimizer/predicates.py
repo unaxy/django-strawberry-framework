@@ -77,6 +77,7 @@ from django.db.models import (
 from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import Col
 from django.db.models.fields.reverse_related import ForeignObjectRel
+from django.db.models.query_utils import refs_expression
 from django.db.models.sql.constants import INNER
 from django.db.models.sql.datastructures import Join
 from django.db.models.sql.query import Query
@@ -88,6 +89,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
     is_dict,
     is_str,
+    is_tuple,
     list_of,
     read_attr,
     require,
@@ -325,7 +327,7 @@ def refuse_rebound_annotations(
     joined = {str(name) for name in rows.query.alias_map} - {base, rows.model._meta.db_table}
     for alias, relation in filtered.items():
         filtered_relation = require_instance(relation, FilteredRelation)
-        for name in sorted(_condition_names(filtered_relation.condition)):
+        for name in sorted(_condition_names(filtered_relation.condition, source.query)):
             annotation = annotations.get(name)
             if annotation is None:
                 continue
@@ -369,13 +371,25 @@ def _same_forward_chain(
     return True
 
 
-def _condition_names(condition: Q) -> set[str]:
-    """Return the first name of each ``F()`` ``condition`` reads."""
-    return {
-        require(read_attr(node, "name"), is_str).split(LOOKUP_SEP)[0]
-        for node in list_of(call_method(condition, "flatten"))
-        if isinstance(node, F)
-    }
+def _condition_names(condition: Q, query: Query) -> set[str]:
+    """Read annotation names with Django's distinct lookup-key and ``F()`` precedence."""
+    names: set[str] = set()
+    for node in list_of(call_method(condition, "flatten")):
+        if isinstance(node, F):
+            # Adapted from django/db/models/sql/query.py::Query.resolve_ref (BSD; LICENSE.django):
+            # first read the exact name, then a leading annotation followed by transforms.
+            # Lookup keys instead use refs_expression's prefixes.
+            name = require(read_attr(node, "name"), is_str)
+            names.add(name if name in query.annotations else name.split(LOOKUP_SEP)[0])
+        elif isinstance(node, Q):
+            # Q.flatten visits nested Q nodes and expressions but drops tuple keys.
+            for child in list_of(read_attr(node, "children")):
+                if is_tuple(child):
+                    lookup = require(child[0], is_str)
+                    claimed, _rest = refs_expression(lookup.split(LOOKUP_SEP), query.annotations)
+                    if claimed:
+                        names.add(require(claimed, is_str))
+    return names
 
 
 def _read_tables(expression: object) -> set[str]:
