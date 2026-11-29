@@ -6272,12 +6272,12 @@ class FilterSet(
                         form_key in table.json_text_fields
                         and table.json_text_fields[form_key] is None
                     ):
-                        pending_json = PendingJSONValue(patch[form_key], members=False)
+                        pending_json = PendingJSONValue.capture(patch[form_key], members=False)
                     elif (
                         form_key in table.json_text_member_fields
                         and table.json_text_member_fields[form_key] is None
                     ):
-                        pending_json = PendingJSONValue(patch[form_key], members=True)
+                        pending_json = PendingJSONValue.capture(patch[form_key], members=True)
                     _bindings[form_key] = NormalizedFormValue(
                         form_key,
                         filter_instance,

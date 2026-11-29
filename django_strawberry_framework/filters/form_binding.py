@@ -8,6 +8,8 @@ logical-arm forms finish native cleaning. Every refusal enters the actual form e
 
 from __future__ import annotations
 
+import contextlib
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
@@ -52,12 +54,36 @@ def present_json_value(field: forms.Field, value: object, *, members: bool = Fal
     )
 
 
+def _json_container_contents(value: object) -> str | None:
+    """Record ordinary JSON containers by value, with booleans distinct from numbers."""
+    if type(value) in (dict, list, tuple):
+        # Like Django's JSONField.has_changed, compare JSON with sorted object keys.
+        # A programmatic value needing a custom field encoder keeps the identity path.
+        with contextlib.suppress(TypeError, ValueError, RecursionError):
+            return json.dumps(value, sort_keys=True)
+    return None
+
+
 @dataclass(frozen=True)
 class PendingJSONValue:
     """An untouched normalized JSON value awaiting the actual bound field's presentation."""
 
     value: object
     members: bool
+    contents: str | None
+
+    @classmethod
+    def capture(cls, value: object, *, members: bool) -> PendingJSONValue:
+        """Remember the contents before the consumer form can copy or edit its data."""
+        return cls(value, members, _json_container_contents(value))
+
+    def matches(self, current: object) -> bool:
+        """Preserve presentation through copies and leave edited data to the widget."""
+        if self.contents is None:
+            return current is self.value
+        return type(current) is type(self.value) and self.contents == _json_container_contents(
+            current,
+        )
 
 
 @dataclass(frozen=True)
@@ -281,9 +307,9 @@ class _BoundFilterForm(forms.Form):
                     field
                     if binding.pending_json is not None
                     and binding.name in current
-                    and bound_value(current, binding.name) is binding.pending_json.value
                     and reads_json_text(field)
                     and actual_keys == [html_name]
+                    and binding.pending_json.matches(bound_value(current, binding.name))
                     else None
                 )
                 if (

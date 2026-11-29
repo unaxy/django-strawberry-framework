@@ -12,6 +12,7 @@ classes over the same column are declared on fakeshop's ``ScalarSpecimenFilter``
 """
 
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 
 import pytest
 import strawberry
@@ -37,7 +38,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils._narrowing import dict_of, read_attr
+from django_strawberry_framework.utils._narrowing import dict_of, is_list, read_attr
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
     graphql_input_fields,
@@ -522,3 +523,40 @@ def test_bound_only_json_presentation_uses_the_current_actual_form(
     expected = ("other",) if style == "edit" else tuple(rows) if style == "remove" else ("word",)
     assert payload == _expected(row_type, rows, expected), payload
     assert cleaned == ([None] if style == "remove" else [{"n": 6}] if style == "edit" else ["hi"])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("plain_form", [False, True], ids=["native-form", "plain-form"])
+@pytest.mark.parametrize(
+    ("edit", "labels"),
+    [(False, ("other", "word")), (True, ("other",))],
+    ids=["deep-copy", "in-place-edit"],
+)
+def test_bound_only_json_members_keep_the_form_constructors_edits(
+    *,
+    plain_form: bool,
+    edit: bool,
+    labels: tuple[str, ...],
+) -> None:
+    rows = _seed()
+
+    class PayloadForm(forms.Form):
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            *,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, prefix=prefix)
+            current = self.data
+            if edit:
+                members = dict_of(current)["bound_payloads"]
+                assert is_list(members)
+                members[:] = ['{"n": 6}']
+            else:
+                self.data = deepcopy(dict(current))
+
+    schema, row_type = _holder(PayloadForm, plain_form=plain_form)
+    where = _where(schema, ("bound_payloads", "in_"), ["hi", {"n": 6}])
+    payload = _post(schema, where)
+    assert payload == _expected(row_type, rows, labels), payload
