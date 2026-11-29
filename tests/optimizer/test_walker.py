@@ -2676,7 +2676,6 @@ def test_apply_hint_prefetch_obj_misconfigured_lookup_leaves_plan_clean() -> Non
     ):
         _apply_hint(
             hint,
-            sel=_sel("category", selections=[_sel("name")]),
             django_field=django_field,
             django_name="category",
             type_cls=ItemType,
@@ -2685,9 +2684,7 @@ def test_apply_hint_prefetch_obj_misconfigured_lookup_leaves_plan_clean() -> Non
             plan=plan,
             prefix="",
             lookup_prefix="",
-            full_path="category",
             info=None,
-            runtime_paths=((),),
             resolver_identities=("ItemType.category@category",),
         )
 

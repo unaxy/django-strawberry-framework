@@ -1015,7 +1015,7 @@ The **owner is threaded, never looked up**: `_build_child_queryset` carries
 no owner today and `field.model` is refused as a substitute (a secondary
 type over the same model would resolve to the primary — Decision 6). The
 owner travels as `type_cls` (the `nested_planner` vocabulary) through
-`_walk_selections` → `_dispatch_single_relation` → `_plan_prefetch_relation`
+`_walk_selections` → `_plan_prefetch_relation`
 → `_build_child_queryset`, and joins the
 injected `build_child_queryset` callable signature.
 

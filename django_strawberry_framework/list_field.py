@@ -1510,11 +1510,15 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
     # running loop owes the return value the same completion the executor gives
     # it.
     # One binding of the field's closed-over pipeline arguments for every resolver shape.
-    normalize = functools.partial(
-        _normalize_list_arguments,
-        max_rows=max_rows,
-        trusted_max_rows=trusted_max_rows,
-    )
+    def normalize(info: Info[object, object], arguments: dict[str, object]) -> _ListArguments:
+        return _normalize_list_arguments(
+            info.field_name,
+            info,
+            max_rows,
+            trusted_max_rows=trusted_max_rows,
+            **arguments,
+        )
+
     pipeline_async = functools.partial(
         _execute_queryset_pipeline_async,
         node_type,
@@ -1547,19 +1551,11 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
             root: object = None,
             *,
             info: Info[object, object],
-            offset: object = None,
-            limit: object = None,
-            order_by: object = UNSET,
+            **arguments: object,
         ) -> object:
             # The published signature carries ``root``; the default reads the model instead.
             del root
-            args_record = normalize(
-                info.field_name,
-                info,
-                offset=offset,
-                limit=limit,
-                order_by=order_by,
-            )
+            args_record = normalize(info, arguments)
             return _run_pipeline(base_queryset(target_model), info, args_record)
 
         wrapped = _default
@@ -1596,17 +1592,9 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
                 root: object = None,
                 *,
                 info: Info[object, object],
-                offset: object = None,
-                limit: object = None,
-                order_by: object = UNSET,
+                **arguments: object,
             ) -> object:
-                args_record = normalize(
-                    info.field_name,
-                    info,
-                    offset=offset,
-                    limit=limit,
-                    order_by=order_by,
-                )
+                args_record = normalize(info, arguments)
                 prepared = prepared_resolver_source(
                     await async_resolver(root, info),
                     node_type,
@@ -1624,17 +1612,9 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
                 root: object = None,
                 *,
                 info: Info[object, object],
-                offset: object = None,
-                limit: object = None,
-                order_by: object = UNSET,
+                **arguments: object,
             ) -> object:
-                args_record = normalize(
-                    info.field_name,
-                    info,
-                    offset=offset,
-                    limit=limit,
-                    order_by=order_by,
-                )
+                args_record = normalize(info, arguments)
                 source = user_resolver(root, info)
                 if is_async_only_iterable(source):
                     reject_async_iterable_in_sync_context(

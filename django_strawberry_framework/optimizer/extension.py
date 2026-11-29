@@ -309,37 +309,27 @@ def _walk_cache_relevant_vars(
     # wrapper does not, so its body inherits the field node's depth here.
     child_depth = depth + 1 if isinstance(node, FieldNode) else depth
     for child in ast_child_selections(node):
-        # Recurse into the child first so directives attached to the child
-        # itself are collected (a FragmentSpreadNode has no ``selection_set``,
-        # so this tail is just the directive sweep for spread-node directives).
-        _walk_cache_relevant_vars(
-            child,
-            fragments,
-            visited_fragments,
-            child_depth,
-            names,
-            pagination_wire_names,
-        )
-        # Resolve the fragment spread depth-aware: pass ``depth=child_depth`` so
-        # the shared AST-adapter guard keys ``visited_fragments`` on
-        # ``(name, depth)`` rather than name alone. A name-only key would drop
-        # nested pagination variables when an earlier root-depth spread visited
-        # the fragment first (spec-033 Decision 7).
+        # Resolve the spread depth-aware: ``depth=child_depth`` keys ``visited_fragments`` on
+        # ``(name, depth)``, so an earlier root-depth spread cannot drop nested pagination
+        # variables (spec-033 Decision 7).
         frag_def = resolve_unvisited_fragment(
             child,
             fragments,
             visited_fragments,
             depth=child_depth,
         )
-        if frag_def is not None:
-            _walk_cache_relevant_vars(
-                frag_def,
-                fragments,
-                visited_fragments,
-                child_depth,
-                names,
-                pagination_wire_names,
-            )
+        # The child is walked for its own directives (a spread node has no ``selection_set``);
+        # the fragment it names is walked at the spread-site depth.
+        for target in (child, frag_def):
+            if target is not None:
+                _walk_cache_relevant_vars(
+                    target,
+                    fragments,
+                    visited_fragments,
+                    child_depth,
+                    names,
+                    pagination_wire_names,
+                )
 
 
 def _collect_cache_relevant_var_names(

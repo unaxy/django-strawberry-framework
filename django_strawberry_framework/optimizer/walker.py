@@ -558,7 +558,6 @@ def _walk_selections(
                 )
             if _apply_hint(
                 hint,
-                sel=sel,
                 django_field=django_field,
                 django_name=django_name,
                 type_cls=type_cls,
@@ -567,85 +566,43 @@ def _walk_selections(
                 plan=plan,
                 prefix=prefix,
                 lookup_prefix=lookup_prefix,
-                full_path=full_path,
                 info=info,
-                runtime_paths=runtime_paths,
                 resolver_identities=resolver_identities,
                 consumer_assigned=consumer_assigned,
             ):
                 continue
 
-        _dispatch_single_relation(
-            prefer_prefetch=_target_has_custom_get_queryset(target_type, target_definition)
-            or is_many_side_relation_kind(relation_kind(django_field)),
-            sel=sel,
-            django_field=django_field,
-            target_type=target_type,
-            target_definition=target_definition,
-            plan=plan,
-            prefix=prefix,
-            lookup_prefix=lookup_prefix,
-            full_path=full_path,
-            info=info,
-            runtime_paths=runtime_paths,
-            resolver_identities=resolver_identities,
-        )
-
-
-def _dispatch_single_relation(
-    *,
-    prefer_prefetch: bool,
-    sel: FieldSelection,
-    django_field: FieldMeta,
-    target_type: type[DjangoType] | None,
-    target_definition: DjangoTypeDefinition | None,
-    plan: OptimizationPlan,
-    prefix: str,
-    lookup_prefix: str,
-    full_path: str,
-    info: GraphQLResolveInfo[object] | None,
-    runtime_paths: tuple[tuple[str, ...], ...],
-    resolver_identities: tuple[str, ...],
-) -> None:
-    """Route one relation selection to the prefetch or the select planner.
-
-    The single owner of the ``_plan_prefetch_relation`` /
-    ``_plan_select_relation`` argument threading its two deciders share:
-    the cardinality dispatch in ``_walk_selections`` (a custom target
-    ``get_queryset`` or a many-side relation prefetches), and the
-    ``force_select`` / ``force_prefetch`` hint branch in ``_apply_hint``
-    (``force_select``'s custom-``get_queryset`` downgrade included). Only the
-    DECISION (``prefer_prefetch``) differs per site; ``full_path`` is a
-    select-only concern (``select_related`` resolves query paths), and
-    ``lookup_prefix`` the accessor spelling of ``prefix`` (``_walk_selections``).
-    """
-    if prefer_prefetch:
-        _plan_prefetch_relation(
-            sel,
-            django_field,
-            target_type,
-            target_definition,
-            plan,
-            prefix,
-            info,
-            runtime_paths,
-            resolver_identities,
-            lookup_prefix=lookup_prefix,
-        )
-    else:
-        _plan_select_relation(
-            sel,
-            django_field,
-            target_type,
-            target_definition,
-            plan,
-            prefix,
-            full_path,
-            info,
-            runtime_paths,
-            resolver_identities,
-            lookup_prefix=lookup_prefix,
-        )
+        if (
+            (hint is not None and hint.force_prefetch)
+            or _target_has_custom_get_queryset(target_type, target_definition)
+            or is_many_side_relation_kind(relation_kind(django_field))
+        ):
+            _plan_prefetch_relation(
+                sel,
+                django_field,
+                target_type,
+                target_definition,
+                plan,
+                prefix,
+                info,
+                runtime_paths,
+                resolver_identities,
+                lookup_prefix=lookup_prefix,
+            )
+        else:
+            _plan_select_relation(
+                sel,
+                django_field,
+                target_type,
+                target_definition,
+                plan,
+                prefix,
+                full_path,
+                info,
+                runtime_paths,
+                resolver_identities,
+                lookup_prefix=lookup_prefix,
+            )
 
 
 def _plan_select_relation(
@@ -916,7 +873,6 @@ def _build_prefetch_child_queryset_from_base(
 def _apply_hint(
     hint: OptimizerHint,
     *,
-    sel: FieldSelection,
     django_field: FieldMeta,
     django_name: str,
     type_cls: type[DjangoType],
@@ -925,22 +881,20 @@ def _apply_hint(
     plan: OptimizationPlan,
     prefix: str,
     lookup_prefix: str,
-    full_path: str,
     info: GraphQLResolveInfo[object] | None,
-    runtime_paths: tuple[tuple[str, ...], ...],
     resolver_identities: tuple[str, ...],
     consumer_assigned: bool = False,
 ) -> bool:
     """Apply a Meta-level ``OptimizerHint`` to ``plan``; return ``True`` when handled.
 
-    Dispatches the four configurable hint shapes (``SKIP``,
-    ``prefetch_obj``, ``force_select``, ``force_prefetch``) plus the
-    no-op empty form. Returns ``True`` when one of the configurable
-    shapes is matched. Returns ``False`` for an ``OptimizerHint()`` with
-    no flag set - the caller falls back to the default cardinality
-    dispatch in that case. ``OptimizerHint.__post_init__`` already
-    rejects conflicting flag combinations, so the priority order here
-    is documentation, not collision arbitration.
+    Plans the ``SKIP`` and ``prefetch_obj`` shapes (returns ``True``) and
+    refuses ``force_select`` on a many-side relation. Every other hint returns
+    ``False`` to the caller's cardinality dispatch, which reads
+    ``force_prefetch`` itself; a ``force_select`` on a single relation selects
+    there unless the target's custom ``get_queryset`` downgrades it, and an
+    ``OptimizerHint()`` with no flag set plans as no hint.
+    ``OptimizerHint.__post_init__`` already rejects conflicting flag
+    combinations, so the priority order is documentation, not collision arbitration.
 
     ``consumer_assigned`` marks a relation whose resolver the consumer
     supplied (``definition.consumer_assigned_relation_fields``) - the one
@@ -1039,30 +993,13 @@ def _apply_hint(
             rebased_prefetch,
         )
         return True
-    if hint.force_select or hint.force_prefetch:
-        kind = relation_kind(django_field)
-        if hint.force_select and is_many_side_relation_kind(kind):
-            raise ConfigurationError(
-                f"OptimizerHint.select_related() on {introspection.name(type_cls)}.{django_name}: "
-                f"Django requires prefetch_related for {kind} relations; "
-                "use OptimizerHint.prefetch_related() or OptimizerHint.prefetch(obj) instead.",
-            )
-        _dispatch_single_relation(
-            prefer_prefetch=hint.force_prefetch
-            or _target_has_custom_get_queryset(target_type, target_definition),
-            sel=sel,
-            django_field=django_field,
-            target_type=target_type,
-            target_definition=target_definition,
-            plan=plan,
-            prefix=prefix,
-            lookup_prefix=lookup_prefix,
-            full_path=full_path,
-            info=info,
-            runtime_paths=runtime_paths,
-            resolver_identities=resolver_identities,
+    kind = relation_kind(django_field)
+    if hint.force_select and is_many_side_relation_kind(kind):
+        raise ConfigurationError(
+            f"OptimizerHint.select_related() on {introspection.name(type_cls)}.{django_name}: "
+            f"Django requires prefetch_related for {kind} relations; "
+            "use OptimizerHint.prefetch_related() or OptimizerHint.prefetch(obj) instead.",
         )
-        return True
     return False
 
 

@@ -175,7 +175,7 @@ class OptimizerHint:
         mistakes at ``Meta.optimizer_hints`` build time instead of query time.
         The walker's own priority order
         (``skip`` -> ``prefetch_obj`` -> ``force_select`` -> ``force_prefetch``
-        in ``optimizer/walker.py::_apply_hint``) is therefore documentation
+        in ``optimizer/walker.py::_apply_hint`` and its caller) is therefore documentation
         of the dispatch sequence, not collision arbitration - every
         conflict the priority order would have arbitrated has already
         been rejected here.

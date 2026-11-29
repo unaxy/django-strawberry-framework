@@ -8048,6 +8048,8 @@ class FilterSet(
         value, default and path (``<field_name>__pk__in``, ``<field_name>__code``) through
         the relation as Django's related lookups read it, over visible rows only.
         """
+        if not hops:
+            return rows, terminal
         aliases: dict[str, FilteredRelation] = {}
         # Every name the query already resolves: its annotations and aliases, and the
         # ``FilteredRelation`` aliases Django keeps beside them. ``Query._filtered_relations``
@@ -8387,8 +8389,7 @@ class FilterSet(
             related_queryset(_hop_model(chain.hops[-1]), using=built.db) if chain.hops else built
         )
         terminal = chain.terminal
-        if chain.view:
-            rows, terminal = self._relation_view(chain.view, terminal, rows, None)
+        rows, terminal = self._relation_view(chain.view, terminal, rows, None)
         try:
             return terminal.filter(rows, chain.terminal_value(value, built)) is not rows
         except FieldError:
@@ -8787,13 +8788,7 @@ class FilterSet(
         if not chain.hops and key_hop is not None:
             if negate:
                 inner_root = correlated_inner_root(queryset)
-                if chain.view:
-                    inner_root, terminal = self._relation_view(
-                        chain.view,
-                        terminal,
-                        inner_root,
-                        using,
-                    )
+                inner_root, terminal = self._relation_view(chain.view, terminal, inner_root, using)
                 inner = refuse_rebound_annotations(
                     self._filter_child_rows(terminal, inner_root, value),
                     queryset,
@@ -8809,8 +8804,7 @@ class FilterSet(
             # The parent's own rows: the filter's original invocation, consumer
             # ``distinct`` included, as for a leaf walking no hop.
             source = queryset
-            if chain.view:
-                source, terminal = self._relation_view(chain.view, terminal, queryset, using)
+            source, terminal = self._relation_view(chain.view, terminal, queryset, using)
             matched = terminal.filter(source, value)
             _ = _returned_queryset(
                 matched,
@@ -8826,8 +8820,7 @@ class FilterSet(
             owned = chain.owned_rows[index] if index < len(chain.owned_rows) else None
             visible.append(owned if owned is not None else self._hop_visible_rows(hop, using))
         source = visible[-1]
-        if chain.view:
-            source, terminal = self._relation_view(chain.view, terminal, source, using)
+        source, terminal = self._relation_view(chain.view, terminal, source, using)
         # A conjoined leaf reads each value alone, as its ``filter`` chains one call per value
         # over the parent's relation: one row set per value, each folded to the parent on its
         # own. The call with every value stays the one that skips or refuses the value.
