@@ -67,6 +67,7 @@ from django_strawberry_framework.filters import FilterSet, GlobalIDFilter, Relat
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import list_of, read_attr, require_instance
+from tests._idioms import respelled_filter, rows_node
 
 _M = TypeVar("_M", bound=Model)
 if TYPE_CHECKING:
@@ -215,17 +216,6 @@ def _pks(model: type[Model], field: str, *names: str) -> list[str]:
     return [str(read_attr(model._default_manager.get(**{field: name}), "pk")) for name in names]
 
 
-def _respelled(filter_instance: Filter, **values: object) -> Filter:
-    """``filter_instance`` with each of ``values`` set on it as a consumer may set a lazy value.
-
-    The stubs type ``field_name`` and ``lookup_expr`` as ``str``; a project hands Django's lazy
-    text (``gettext_lazy``, ``SimpleLazyObject``) where a ``str`` is read.
-    """
-    for name, value in values.items():
-        setattr(filter_instance, name, value)
-    return filter_instance
-
-
 def _shelf_gid(code: str) -> str:
     return str(relay.GlobalID("library.shelf", _pks(models.Shelf, "code", code)[0]))
 
@@ -281,7 +271,7 @@ _CASES: dict[str, _Case] = {
     ),
     "reverse-fk-lazy-field-name": _Case(
         _SHELVES,
-        lambda: _respelled(
+        lambda: respelled_filter(
             _PkReader(queryset=models.Shelf.objects.all()),
             field_name=SimpleLazyObject(lambda: "shelves"),
         ),
@@ -381,7 +371,7 @@ _CASES: dict[str, _Case] = {
     ),
     "two-hop-to-field-lazy-lookup": _Case(
         _FAVORITE_GENRE,
-        lambda: _respelled(
+        lambda: respelled_filter(
             _RecordedText(field_name="profile__favorite_genre"),
             lookup_expr=gettext_lazy("exact"),
         ),
@@ -424,30 +414,6 @@ def _world() -> None:
     models.Patron.objects.create(name="cy")
 
 
-def _node(
-    model: type[Model],
-    scope: Callable[[QuerySet[Model]], QuerySet[Model]] | None = None,
-) -> None:
-    attrs: dict[str, object] = {
-        "Meta": type(
-            "Meta",
-            (),
-            {"model": model, "fields": (model._meta.pk.name,), "interfaces": (relay.Node,)},
-        ),
-    }
-    if scope is not None:
-
-        def get_queryset(
-            _cls: type[DjangoType],
-            queryset: QuerySet[Model],
-            _info: object,
-        ) -> QuerySet[Model]:
-            return scope(queryset)
-
-        attrs["get_queryset"] = classmethod(get_queryset)
-    type(f"{model.__name__}Rows", (DjangoType,), attrs)
-
-
 def _filterset(case: _Case, walk: str) -> type[FilterSet]:
     key = case.key
     attrs: dict[str, object] = {
@@ -463,11 +429,11 @@ def _filterset(case: _Case, walk: str) -> type[FilterSet]:
         attrs["hop"] = RelatedFilter(child, field_name=key.first)
     filterset = type("KeyOverrides", (FilterSet,), attrs)
     if walk == "hiding":
-        _node(key.hidden_model, key.hidden)
+        rows_node(key.hidden_model, key.hidden)
     else:
-        _node(key.hidden_model)
+        rows_node(key.hidden_model)
     if walk == "related-filter" and key.first_target is not key.hidden_model:
-        _node(key.first_target)
+        rows_node(key.first_target)
     return filterset
 
 
@@ -690,8 +656,8 @@ def test_a_key_override_on_a_related_filter_child_runs_as_its_child_declares_it(
             model = models.Branch
             fields = ["name"]
 
-    _node(models.Shelf)
-    _node(
+    rows_node(models.Shelf)
+    rows_node(
         models.Book,
         (lambda rows: rows.exclude(title="secret-book")) if walk == "hiding" else None,
     )
@@ -1173,7 +1139,7 @@ _UNNAMED: dict[str, _Unnamed] = {
     ),
     "lazy-field-name-pk-in-default-hidden": _Unnamed(
         _SHELVES,
-        lambda: _respelled(
+        lambda: respelled_filter(
             _PkInDefault(
                 field_name="shelves",
                 queryset=models.Shelf.objects.all(),
@@ -1726,12 +1692,12 @@ def test_a_key_override_default_through_a_declared_hop_over_two_relations_reads_
             model = models.Branch
             fields = ["name"]
 
-    _node(
+    rows_node(
         models.Shelf,
         (lambda rows: rows.exclude(topic="secret")) if scope == "hidden-shelves" else None,
     )
-    _node(models.Book)
-    _node(
+    rows_node(models.Book)
+    rows_node(
         models.Genre,
         (lambda rows: rows.exclude(name="secret")) if scope == "hidden-genres" else None,
     )
@@ -1777,7 +1743,7 @@ def test_a_key_override_default_pages_counts_and_orders_its_visible_parents(walk
             model = models.Branch
             fields = ["name"]
 
-    _node(models.Shelf, _SHELVES.hidden if walk == "hiding" else None)
+    rows_node(models.Shelf, _SHELVES.hidden if walk == "hiding" else None)
     root = type(
         "BranchPages",
         (DjangoType,),
@@ -1892,12 +1858,12 @@ def test_a_to_many_view_through_a_key_no_round_trip_reaches_keeps_its_inner_join
     """
     _inner_first_world()
     model, label, field_name, target, rows = _INNER_FIRST[first]
-    _node(models.Venue)
-    _node(models.LendingDesk)
-    _node(models.SelfServeDesk, lambda desks: desks.exclude(name="secret"))
-    _node(models.Shelf, _SHELVES.hidden)
-    _node(models.Book)
-    _node(models.RepairTicket)
+    rows_node(models.Venue)
+    rows_node(models.LendingDesk)
+    rows_node(models.SelfServeDesk, lambda desks: desks.exclude(name="secret"))
+    rows_node(models.Shelf, _SHELVES.hidden)
+    rows_node(models.Book)
+    rows_node(models.RepairTicket)
 
     inner = type(
         "Inner",

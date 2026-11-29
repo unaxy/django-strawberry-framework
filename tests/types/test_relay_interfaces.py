@@ -58,7 +58,13 @@ from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import class_namespace, read_attr, require
 from django_strawberry_framework.utils.querysets import SyncMisuseError, model_for
 from django_strawberry_framework.utils.typing import call_forwarded, object_result
-from tests._idioms import async_relay_hooks, comparing_metaclass, relay_hooks, saved_pk
+from tests._idioms import (
+    as_django_type,
+    async_relay_hooks,
+    comparing_metaclass,
+    relay_hooks,
+    saved_pk,
+)
 from tests._info import make_info
 
 if TYPE_CHECKING:
@@ -82,13 +88,6 @@ def _meta(**attrs: object) -> type:
     """Build a throw-away ``Meta`` class with ``model=Category`` plus extras."""
     attrs.setdefault("model", Category)
     return type("Meta", (), attrs)
-
-
-def _as_django_type(cls: type[object]) -> type[DjangoType]:
-    """Hand a plain host class to a builder that takes a ``DjangoType``."""
-    # basedpyright: a bare host whose bases cannot take the interface is the input under test;
-    # apply_interfaces types the parameter as type[DjangoType]
-    return cls  # pyright: ignore[reportReturnType]
 
 
 def _as_definition(stand_in: object) -> DjangoTypeDefinition:
@@ -1504,7 +1503,7 @@ def test_apply_interfaces_wraps_typeerror_as_configuration_error() -> None:
         interfaces = (_BadInterface,)
 
     with pytest.raises(ConfigurationError, match="cannot add interface") as exc_info:
-        apply_interfaces(_as_django_type(_Host), _as_definition(_SyntheticDef))
+        apply_interfaces(as_django_type(_Host), _as_definition(_SyntheticDef))
     assert str(exc_info.value).startswith(
         "_Host: cannot add interface(s) _BadInterface to bases. Python rejected the resulting "
         "MRO (TypeError(",
@@ -1731,7 +1730,7 @@ def test_apply_interfaces_propagates_a_name_hook_the_interpreter_runs() -> None:
         interfaces = (BadInterface,)
 
     with pytest.raises(RuntimeError, match="hostile __name__"):
-        apply_interfaces(_as_django_type(Host), _as_definition(Definition))
+        apply_interfaces(as_django_type(Host), _as_definition(Definition))
 
 
 # ---------------------------------------------------------------------------

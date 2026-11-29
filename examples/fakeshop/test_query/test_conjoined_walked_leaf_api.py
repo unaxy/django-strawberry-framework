@@ -60,10 +60,10 @@ from django_strawberry_framework.filters import (
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.typing import (
-    graphql_fields,
     graphql_input_fields,
     graphql_type_of,
 )
+from tests._idioms import rows_filter_input
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -404,17 +404,9 @@ def _schema(
     return schema, types
 
 
-def _input(schema: DjangoSchema) -> GraphQLInputObjectType:
-    query = schema._schema.query_type
-    assert query is not None
-    named = get_named_type(graphql_type_of(graphql_fields(query)["rows"].args["filter"]))
-    assert isinstance(named, GraphQLInputObjectType)
-    return named
-
-
 def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
     """``value`` under the published names of ``python_path``, read from the executing schema."""
-    current = _input(schema)
+    current = rows_filter_input(schema)
     names: list[str] = []
     for index, name in enumerate(python_path):
         definition = schema.get_type_by_name(current.name)
@@ -442,7 +434,7 @@ def _post(
     """The sorted labels of the parents ``where`` keeps, and the statements the request ran."""
     selection = f"label: {_LABELS[parent]}"
     query = (
-        f"query($where: {_input(schema).name}!) {{ rows(filter: $where) {{ "
+        f"query($where: {rows_filter_input(schema).name}!) {{ rows(filter: $where) {{ "
         f"edges {{ node {{ {selection} }} }} }} }}"
         if typed
         else f"query($where: JSON!) {{ rows(where: $where) {{ {selection} }} }}"
@@ -698,7 +690,7 @@ def test_a_conjoined_child_leaf_answers_per_child_row_nested_and_over_the_parent
     )
     flat_name = next(
         field.python_name
-        for field in require_definition(schema, _input(schema).name).fields
+        for field in require_definition(schema, rows_filter_input(schema).name).fields
         if field.python_name
         not in {
             "shelves",
@@ -859,7 +851,7 @@ def test_a_conjoined_method_filter_copied_from_a_child_set_receives_the_whole_va
     )
     flat_name = next(
         field.python_name
-        for field in require_definition(schema, _input(schema).name).fields
+        for field in require_definition(schema, rows_filter_input(schema).name).fields
         if field.python_name
         not in {
             "shelves",

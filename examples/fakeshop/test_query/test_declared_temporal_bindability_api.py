@@ -57,11 +57,10 @@ from django_strawberry_framework import (
 from django_strawberry_framework.filters import FilterSet, ListFilter, RangeFilter, TypedFilter
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils.typing import (
-    graphql_fields,
     graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import saved_pk
+from tests._idioms import rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _UNBINDABLE = [{"message": "Enter a value the database can represent.", "code": "invalid"}]
@@ -171,17 +170,9 @@ def _holder() -> tuple[DjangoSchema, type[DjangoType]]:
     return DjangoSchema(query=Query, config=strawberry_config()), DeclaredTemporalSpecimen
 
 
-def _input(schema: DjangoSchema) -> GraphQLInputObjectType:
-    query = schema._schema.query_type
-    assert query is not None
-    named = get_named_type(graphql_type_of(graphql_fields(query)["rows"].args["filter"]))
-    assert isinstance(named, GraphQLInputObjectType)
-    return named
-
-
 def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
     """Ask the published definitions and NameConverter for each input field's actual name."""
-    current = _input(schema)
+    current = rows_filter_input(schema)
     names: list[str] = []
     for index, name in enumerate(python_path):
         definition = schema.get_type_by_name(current.name)
@@ -223,7 +214,7 @@ def _case_input(schema: DjangoSchema, case: "_TemporalCase") -> JSONObject:
 
 def _post(schema: DjangoSchema, where: JSONObject) -> JSONObject:
     document = (
-        f"query($where: {_input(schema).name}!) {{ rows(filter: $where) "
+        f"query($where: {rows_filter_input(schema).name}!) {{ rows(filter: $where) "
         "{ edges { node { id label } } } }"
     )
     with _MOUNT.serving(schema):
@@ -653,7 +644,7 @@ def _leaf_type_name(schema: DjangoSchema, python_path: tuple[str, str]) -> str:
     where = _where(schema, python_path, None)
     head = next(iter(where))
     lookup = next(iter(json_object(where, head)))
-    bag = get_named_type(graphql_type_of(graphql_input_fields(_input(schema))[head]))
+    bag = get_named_type(graphql_type_of(graphql_input_fields(rows_filter_input(schema))[head]))
     assert isinstance(bag, GraphQLInputObjectType)
     return get_named_type(graphql_type_of(graphql_input_fields(bag)[lookup])).name
 
@@ -663,7 +654,7 @@ def _range_axis_type_names(schema: DjangoSchema, python_path: tuple[str, str]) -
     where = _where(schema, python_path, None)
     head = next(iter(where))
     lookup = next(iter(json_object(where, head)))
-    bag = get_named_type(graphql_type_of(graphql_input_fields(_input(schema))[head]))
+    bag = get_named_type(graphql_type_of(graphql_input_fields(rows_filter_input(schema))[head]))
     assert isinstance(bag, GraphQLInputObjectType)
     axes = get_named_type(graphql_type_of(graphql_input_fields(bag)[lookup]))
     assert isinstance(axes, GraphQLInputObjectType)

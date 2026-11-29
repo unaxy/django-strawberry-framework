@@ -62,3 +62,32 @@ def cleaned_specimen(label: str, *, kept: bool) -> scalar_models.ScalarSpecimen:
         external_id=KEPT_EXTERNAL_ID if kept else uuid.uuid4(),
         signed_big=7 if kept else 900,
     )
+
+
+def priced_filter_class() -> type[FilterSet]:
+    """A specimen filterset reaching a bounded and an unbounded decimal column.
+
+    Generated ``exact`` / ``in`` / ``range`` / ``gt`` / ``lt`` leaves on ``price`` (a
+    ``DecimalField(20, 4)``), the package's declared ``ListFilter`` / ``RangeFilter`` on
+    it, and a ``NumberFilter`` over ``loose_price``, an annotation whose output field is a
+    ``DecimalField`` with no ``max_digits``.
+    """
+
+    class PricedSpecimenFilter(FilterSet):
+        prices_among = ListFilter(field_name="price", lookup_expr="in")
+        price_span = RangeFilter(field_name="price", lookup_expr="range")
+        loose_price = django_filters.NumberFilter(field_name="loose_price")
+
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = {
+                "price": [
+                    "exact",
+                    "in",
+                    "range",
+                    "gt",
+                    "lt",
+                ],
+            }
+
+    return PricedSpecimenFilter

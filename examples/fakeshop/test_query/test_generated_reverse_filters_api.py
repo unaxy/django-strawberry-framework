@@ -42,11 +42,10 @@ from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils.typing import (
-    graphql_fields,
     graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import saved_pk
+from tests._idioms import rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -130,17 +129,9 @@ def _holder(
     )
 
 
-def _filter_input(schema: DjangoSchema) -> GraphQLInputObjectType:
-    query = schema._schema.query_type
-    assert query is not None
-    named = get_named_type(graphql_type_of(graphql_fields(query)["rows"].args["filter"]))
-    assert isinstance(named, GraphQLInputObjectType)
-    return named
-
-
 def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
     """Read each input's actual definition and configured converter, including logic keys."""
-    current = _filter_input(schema)
+    current = rows_filter_input(schema)
     names: list[str] = []
     for index, python_name in enumerate(python_path):
         definition = schema.get_type_by_name(current.name)
@@ -161,7 +152,7 @@ def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> J
 
 def _document(schema: DjangoSchema, scalar: str) -> str:
     return (
-        f"query($where: {_filter_input(schema).name}!) {{ rows(filter: $where) {{ "
+        f"query($where: {rows_filter_input(schema).name}!) {{ rows(filter: $where) {{ "
         f"totalCount edges {{ node {{ id name: {scalar} }} }} }} }}"
     )
 

@@ -39,7 +39,6 @@ from graphql_client import (
     json_object,
     response_json,
 )
-from strawberry import relay
 from strawberry.scalars import JSON
 from typing_extensions import override
 
@@ -54,6 +53,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import read_attr, require_instance
+from tests._idioms import rows_node
 
 _M = TypeVar("_M", bound=Model)
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -237,30 +237,6 @@ def _repeating(model: type[Model]) -> QuerySet[Model]:
     )
 
 
-def _node(
-    model: type[Model],
-    scope: Callable[[QuerySet[Model]], QuerySet[Model]] | None = None,
-) -> None:
-    attrs: dict[str, object] = {
-        "Meta": type(
-            "Meta",
-            (),
-            {"model": model, "fields": (model._meta.pk.name,), "interfaces": (relay.Node,)},
-        ),
-    }
-    if scope is not None:
-
-        def get_queryset(
-            _cls: type[DjangoType],
-            queryset: QuerySet[Model],
-            _info: object,
-        ) -> QuerySet[Model]:
-            return scope(queryset)
-
-        attrs["get_queryset"] = classmethod(get_queryset)
-    type(f"{model.__name__}Rows", (DjangoType,), attrs)
-
-
 def _declare(shape: _Shape, body: str, *, exclude: bool) -> Filter:
     if shape.choice_of is None:
         text = _EveryRowWhenEmptyText(field_name=shape.field_name, exclude=exclude)
@@ -296,9 +272,9 @@ def _filterset(
         attrs["hop"] = RelatedFilter(child, field_name=shape.first)
     filterset = type("EveryRowOverrides", (FilterSet,), attrs)
     if walk == "hiding":
-        _node(shape.first_target, shape.hidden)
+        rows_node(shape.first_target, shape.hidden)
     elif walk == "related-filter":
-        _node(shape.first_target)
+        rows_node(shape.first_target)
     return filterset
 
 
@@ -616,7 +592,7 @@ def test_a_method_answering_with_every_row_it_was_given_constrains_nothing(
     _world()
     shape = _SHAPES["column-through-to-many"]
     if walk == "hiding":
-        _node(shape.first_target, shape.hidden)
+        rows_node(shape.first_target, shape.hidden)
     schema = _schema(_AnyByMethod, shape)
     where: JSONObject = (
         {"or_": [{"probe": "any"}, {"named": shape.named}]}
@@ -706,7 +682,7 @@ def _joined_label_set(
         "Meta": type("Meta", (), {"model": model, "fields": []}),
     }
     if walked:
-        _node(models.ShelfLabel, lambda rows: rows)
+        rows_node(models.ShelfLabel, lambda rows: rows)
     if alias:
         probe.field_name = "joined__text"
 
@@ -852,7 +828,7 @@ def test_a_public_alias_over_a_composite_relation_keeps_native_membership(
         shelf_code="reference",
         text="satellite-label",
     )
-    _node(models.Shelf, lambda rows: rows.select_related("branch") if retained else rows)
+    rows_node(models.Shelf, lambda rows: rows.select_related("branch") if retained else rows)
     shape = _joined_label_shape(walked=False)
     schema = _schema(_CompositeAliasLabels, shape, direct=direct)
     with CaptureQueriesContext(connection) as queries:
@@ -926,7 +902,7 @@ def test_walked_key_views_retain_the_targets_ordinary_compiler_joins(
             else rows.select_related(joined)
         )
 
-    _node(target, scope)
+    rows_node(target, scope)
     choices = models.Branch if path == "forward" else target
     filters = type(
         "PresentRelatedSet",

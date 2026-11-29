@@ -74,6 +74,7 @@ from tests._idioms import (
     str_subclass_name,
 )
 from tests._relation_fixtures import RpGenericTag, generic_fixture_rows, relation_fixture_tables
+from tests._relation_fixtures import _RpUnmanagedProductsModel as _OsUnmanagedModel
 
 if TYPE_CHECKING:
     from django.db.models.expressions import Combinable
@@ -2159,20 +2160,6 @@ def test_apply_refuses_a_declared_hop_whose_unwired_owner_names_an_unscopable_ta
     with pytest.raises(ConfigurationError) as exc_info:
         book_order.apply_sync({"shelf": {"code": Ordering.ASC}}, Book.objects.all(), _make_info())
     assert str(exc_info.value) == _DESK_PROFILE_REFUSAL
-
-
-class _OsUnmanagedModel(models.Model):
-    """The abstract base whose ``Meta`` the multi-table child below subclasses.
-
-    No fakeshop model has a foreign key onto a column only a multi-table child
-    declares, so these models stand in for it; ``managed = False`` and the tests
-    create the tables (``relation_fixture_tables``).
-    """
-
-    class Meta:
-        abstract = True
-        app_label = "products"
-        managed = False
 
 
 class _OsDesk(_OsUnmanagedModel):

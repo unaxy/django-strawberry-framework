@@ -169,12 +169,14 @@ from apps.products import models as product_models
 from django import forms
 from django.db.models import Field, Model, QuerySet
 from django.test.testcases import SimpleTestCase
+from django_filters import Filter
+from graphql import GraphQLInputObjectType, get_named_type
 from rest_framework import serializers
 from strawberry import relay
 from strawberry.types.base import StrawberryOptional, get_object_definition
 from typing_extensions import override
 
-from django_strawberry_framework import DjangoModelPermission, DjangoType
+from django_strawberry_framework import DjangoModelPermission, DjangoSchema, DjangoType
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils._narrowing import (
     instance_state,
@@ -185,7 +187,7 @@ from django_strawberry_framework.utils._narrowing import (
 )
 from django_strawberry_framework.utils.canonical import canonical_sort_key
 from django_strawberry_framework.utils.querysets import model_for
-from django_strawberry_framework.utils.typing import object_result
+from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of, object_result
 
 if TYPE_CHECKING:
     from asgiref.typing import WebSocketScope
@@ -885,3 +887,56 @@ class ListReadingField(forms.Field):
     @override
     def to_python(self, value: object) -> object:
         return list_of(value)
+
+
+def rows_filter_input(schema: DjangoSchema) -> GraphQLInputObjectType:
+    """The filter input type of ``schema``'s root ``rows`` field."""
+    query = schema._schema.query_type
+    assert query is not None
+    named = get_named_type(graphql_type_of(graphql_fields(query)["rows"].args["filter"]))
+    assert isinstance(named, GraphQLInputObjectType)
+    return named
+
+
+def as_django_type(cls: type[object]) -> type[DjangoType]:
+    """Hand a plain stand-in class to an entry point that takes a ``DjangoType``."""
+    # basedpyright: the stand-in is the input under test (a registry key, a class with no
+    # definition, a host the interface cannot apply to, an async or unstamped ``get_queryset``);
+    # the entry points type the parameter as type[DjangoType]
+    return cls  # pyright: ignore[reportReturnType]
+
+
+def rows_node(
+    model: type[Model],
+    scope: Callable[[QuerySet[Model]], QuerySet[Model]] | None = None,
+) -> None:
+    """Declare a Relay ``DjangoType`` over ``model``'s key, read through ``scope`` when given."""
+    attrs: dict[str, object] = {
+        "Meta": type(
+            "Meta",
+            (),
+            {"model": model, "fields": (model._meta.pk.name,), "interfaces": (relay.Node,)},
+        ),
+    }
+    if scope is not None:
+
+        def get_queryset(
+            _cls: type[DjangoType],
+            queryset: QuerySet[Model],
+            _info: object,
+        ) -> QuerySet[Model]:
+            return scope(queryset)
+
+        attrs["get_queryset"] = classmethod(get_queryset)
+    type(f"{model.__name__}Rows", (DjangoType,), attrs)
+
+
+def respelled_filter(filter_instance: Filter, **values: object) -> Filter:
+    """``filter_instance`` with each of ``values`` set on it as a consumer may set a lazy value.
+
+    The stubs type ``field_name`` and ``lookup_expr`` as ``str``; a project hands Django's lazy
+    text (``gettext_lazy``, ``SimpleLazyObject``) where a ``str`` is read.
+    """
+    for name, value in values.items():
+        setattr(filter_instance, name, value)
+    return filter_instance

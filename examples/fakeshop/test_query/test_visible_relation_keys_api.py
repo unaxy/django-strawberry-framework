@@ -46,11 +46,10 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils.typing import (
-    graphql_fields,
     graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import saved_pk
+from tests._idioms import rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _MOUNT = SchemaMount(__name__, "graphql-visible-keys/")
@@ -59,24 +58,16 @@ urlpatterns = _MOUNT.urlpatterns
 
 def _post(schema: DjangoSchema, where: JSONObject) -> JSONObject:
     query = (
-        f"query($where: {_input(schema).name}!) {{ rows(filter: $where) {{ "
+        f"query($where: {rows_filter_input(schema).name}!) {{ rows(filter: $where) {{ "
         "totalCount edges { node { id name } } } }"
     )
     with _MOUNT.serving(schema):
         return graphql_payload(query, variables={"where": where}, url="/graphql-visible-keys/")
 
 
-def _input(schema: DjangoSchema) -> GraphQLInputObjectType:
-    query = schema._schema.query_type
-    assert query is not None
-    named = get_named_type(graphql_type_of(graphql_fields(query)["rows"].args["filter"]))
-    assert isinstance(named, GraphQLInputObjectType)
-    return named
-
-
 def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
     """Use the executing definitions and configured NameConverter for every published name."""
-    current = _input(schema)
+    current = rows_filter_input(schema)
     names: list[str] = []
     for index, name in enumerate(python_path):
         definition = schema.get_type_by_name(current.name)

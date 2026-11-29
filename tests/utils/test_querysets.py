@@ -168,6 +168,7 @@ from tests._idioms import (
     TEST_ASYNC_RECOURSE,
     ClaimsClassBase,
     ClassReadRaisesBase,
+    as_django_type,
     requires_fetch_modes,
     saved_pk,
 )
@@ -201,19 +202,6 @@ def _compiled_sql(query: SqlQuery) -> tuple[str, tuple[str | int, ...]]:
     """``query`` compiled against the default connection: its SQL text and params."""
     compiler = require_instance(object_result(query.get_compiler, using="default"), SQLCompiler)
     return compiler.as_sql()
-
-
-def _as_stand_in_hook_type(cls: type[object]) -> type[DjangoType]:
-    """Hand a plain stand-in class carrying a ``get_queryset`` to the visibility substrate.
-
-    The stand-in is either a class whose ``get_queryset`` is ``async def`` or one that
-    carries no ``DjangoType`` default stamp at all.
-    """
-    # basedpyright: an async ``get_queryset`` is a supported consumer hook the sync base signature
-    # does not admit, and a DjangoType subclass declaring one is reported as an incompatible
-    # override; an unstamped class is by definition not a DjangoType; the visibility substrate
-    # types the parameter as type[DjangoType]
-    return cls  # pyright: ignore[reportReturnType]
 
 
 # Every type declared here registers; the shared fixture clears it after each test.
@@ -251,7 +239,7 @@ def _sync_type() -> type[DjangoType]:
     )
 
 
-@_as_stand_in_hook_type
+@as_django_type
 class _AsyncType:
     """Plain class with an ``async def`` ``get_queryset``."""
 
@@ -1522,7 +1510,7 @@ def _unstamped_sync_type() -> type[DjangoType]:
     ) -> models.QuerySet[Category]:
         return queryset
 
-    return _as_stand_in_hook_type(
+    return as_django_type(
         type(
             "_UnstampedSyncType",
             (),
@@ -1916,7 +1904,7 @@ def test_hook_manager_result_is_coerced_sync() -> None:
 async def test_hook_manager_result_is_coerced_async() -> None:
     """An async-path ``Manager`` return is coerced too, never passed through verbatim."""
 
-    @_as_stand_in_hook_type
+    @as_django_type
     class _ManagerAsyncType:
         __django_strawberry_definition__ = SimpleNamespace(model=Category)
 
@@ -2554,7 +2542,7 @@ async def test_async_custom_awaitable_hook_is_awaited_once() -> None:
 async def test_async_nested_awaitable_fails_closed() -> None:
     """An async hook resolving to ANOTHER awaitable fails closed after exactly one await."""
 
-    @_as_stand_in_hook_type
+    @as_django_type
     class _NestedType:
         __django_strawberry_definition__ = SimpleNamespace(model=Category)
 
@@ -2576,7 +2564,7 @@ async def test_async_nested_awaitable_fails_closed() -> None:
 async def test_async_generator_hook_result_fails_closed() -> None:
     """An async hook resolving to an async generator is not awaitable - a type rejection."""
 
-    @_as_stand_in_hook_type
+    @as_django_type
     class _AgenType:
         __django_strawberry_definition__ = SimpleNamespace(model=Category)
 
@@ -2603,7 +2591,7 @@ async def test_identity_hook_result_is_resealed_dropping_injected_cache_async() 
     await sync_to_async(seed_data)(0)
     await sync_to_async(categories_from_seed)(("visible_row", False))
 
-    @_as_stand_in_hook_type
+    @as_django_type
     class _CaptureAsyncType:
         __django_strawberry_definition__ = SimpleNamespace(model=Category)
 

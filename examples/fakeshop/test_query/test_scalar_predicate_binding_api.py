@@ -81,7 +81,7 @@ from django_strawberry_framework.filters import (
 from django_strawberry_framework.filters.base import _lookup_operand, _model_lookup_operand
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils.typing import object_result
-from tests._cleaned_filter_sets import cleaned_specimen
+from tests._cleaned_filter_sets import cleaned_specimen, priced_filter_class
 from tests._idioms import saved_pk
 
 if TYPE_CHECKING:
@@ -452,35 +452,6 @@ class _ChildCustomizingSpecimenFilter(FilterSet):
         _value: object,
     ) -> QuerySet[scalar_models.ScalarSpecimen]:
         return queryset
-
-
-def _priced_filter_class() -> type[FilterSet]:
-    """A specimen filterset reaching a bounded and an unbounded decimal column.
-
-    Generated ``exact`` / ``in`` / ``range`` / ``gt`` / ``lt`` leaves on ``price`` (a
-    ``DecimalField(20, 4)``), the package's declared ``ListFilter`` / ``RangeFilter`` on
-    it, and a ``NumberFilter`` over ``loose_price``, an annotation whose output field is a
-    ``DecimalField`` with no ``max_digits``.
-    """
-
-    class PricedSpecimenFilter(FilterSet):
-        prices_among = ListFilter(field_name="price", lookup_expr="in")
-        price_span = RangeFilter(field_name="price", lookup_expr="range")
-        loose_price = django_filters.NumberFilter(field_name="loose_price")
-
-        class Meta:
-            model = scalar_models.ScalarSpecimen
-            fields = {
-                "price": [
-                    "exact",
-                    "in",
-                    "range",
-                    "gt",
-                    "lt",
-                ],
-            }
-
-    return PricedSpecimenFilter
 
 
 @pytest.mark.django_db
@@ -2410,7 +2381,7 @@ def test_decimal_format_refusals_keep_their_logical_and_related_form_paths(
     )
     scalar_models.NullableScalarSpecimen.objects.create(label="without-partner", partner=None)
     if branch == "not":
-        schema = _scalar_holder(_priced_filter_class())
+        schema = _scalar_holder(priced_filter_class())
         where: JSONObject = {"not_": {"price": {"exact": "1e-1000000"}}}
         key = "not__price"
         model = scalar_models.ScalarSpecimen
@@ -2434,7 +2405,7 @@ def test_decimal_format_refusals_keep_their_logical_and_related_form_paths(
                 fields = ("label",)
 
         class PartnerFilter(FilterSet):
-            partner = RelatedFilter(_priced_filter_class(), field_name="partner")
+            partner = RelatedFilter(priced_filter_class(), field_name="partner")
 
             class Meta:
                 model = scalar_models.NullableScalarSpecimen

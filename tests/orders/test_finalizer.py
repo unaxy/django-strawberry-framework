@@ -79,6 +79,7 @@ from django_strawberry_framework.types.finalizer import _bind_orderset_owner
 from django_strawberry_framework.types.relay import apply_interfaces
 from django_strawberry_framework.utils._narrowing import class_namespace, read_attr
 from tests._idioms import definition_raises
+from tests._relation_fixtures import _RpUnmanagedProductsModel as _OtUnmanagedModel
 
 if TYPE_CHECKING:
     from django.db.models.expressions import Combinable
@@ -1094,20 +1095,6 @@ def test_phase_2_5_runs_under_relay_node_interface() -> None:
 # Subpass 2.5 -- every RelatedOrder a wired set reaches names a path of
 # relations and a target its hop can scope by
 # ---------------------------------------------------------------------------
-
-
-class _OtUnmanagedModel(models.Model):
-    """The abstract base whose ``Meta`` the multi-table children below subclass.
-
-    Fakeshop's ``Venue`` line has no sibling children and no child keyed on a
-    column of its own, so these models stand in for those shapes. ``managed =
-    False``: the audit reads model metadata and no table.
-    """
-
-    class Meta:
-        abstract = True
-        app_label = "products"
-        managed = False
 
 
 class _OtRoot(_OtUnmanagedModel):

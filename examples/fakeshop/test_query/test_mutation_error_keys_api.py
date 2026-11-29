@@ -59,7 +59,7 @@ from django_strawberry_framework.auth import register_mutation
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
-from tests._idioms import ModelSerializerBase, is_object_dict, is_object_list, saved_pk
+from tests._idioms import AllowAll, ModelSerializerBase, is_object_dict, is_object_list, saved_pk
 
 if TYPE_CHECKING:
     from django_strawberry_framework.rest_framework.serializer_converter import DRFSerializer
@@ -83,20 +83,6 @@ def _isolate_registry() -> Iterator[None]:
     registry.clear()
     yield
     registry.clear()
-
-
-class _AllowAll:
-    """A permission class that authorizes every write (isolates keying from auth)."""
-
-    def has_permission(
-        self,
-        _info: object,
-        _mutation: type[object],
-        _operation: str,
-        _data: object,
-        _instance: object = None,
-    ) -> bool:
-        return True
 
 
 @strawberry.type
@@ -212,7 +198,7 @@ def _run_model(
     meta: dict[str, object] = {
         "model": product_models.Item,
         "operation": "create",
-        "permission_classes": [_AllowAll],
+        "permission_classes": [AllowAll],
     }
     name_input = "name"
     if shape == "rename":
@@ -257,7 +243,7 @@ def _run_model_update_save(
                 {
                     "model": product_models.Item,
                     "operation": "update",
-                    "permission_classes": [_AllowAll],
+                    "permission_classes": [AllowAll],
                 },
             ),
         },
@@ -300,7 +286,7 @@ def _run_modelform(
     meta: dict[str, object] = {
         "form_class": KeyedItemForm,
         "operation": "create",
-        "permission_classes": [_AllowAll],
+        "permission_classes": [AllowAll],
     }
     if shape == "unexposed":
         meta["fields"] = ("name", "category")
@@ -340,7 +326,7 @@ def _run_plain_form(
     def perform_mutate(_self: object, _form: forms.Form, _info: object) -> NoReturn:
         raise _django_error(raised)
 
-    meta: dict[str, object] = {"form_class": KeyedContactForm, "permission_classes": [_AllowAll]}
+    meta: dict[str, object] = {"form_class": KeyedContactForm, "permission_classes": [AllowAll]}
     if shape == "unexposed":
         meta["fields"] = ("full_name", "category")
     namespace: dict[str, object] = {"Meta": type("Meta", (), meta)}
@@ -367,7 +353,7 @@ def _serializer_mutation(serializer_class: type[DRFSerializer]) -> type[Serializ
                 {
                     "serializer_class": serializer_class,
                     "operation": "create",
-                    "permission_classes": [_AllowAll],
+                    "permission_classes": [AllowAll],
                 },
             ),
         },
@@ -445,7 +431,7 @@ def _run_register(
     monkeypatch.setattr(User, "REQUIRED_FIELDS", ["email", "first_name"])
     _raise_at(User, seam, raised, monkeypatch)
     return _execute(
-        register_mutation(permission_classes=[_AllowAll]),
+        register_mutation(permission_classes=[AllowAll]),
         lambda: (
             'username: "keyed", email: "keyed@example.com", firstName: "Keyed", '
             'password: "S0me-long-pass-phrase-9"'
@@ -816,7 +802,7 @@ def test_rename_onto_an_unexposed_model_name_shares_one_key(
             operation = "create"
             input_class = ItemNameAsCategory
             fields = ("name", "description")
-            permission_classes = [_AllowAll]
+            permission_classes = [AllowAll]
 
     def clean(_self: product_models.Item) -> None:
         raise DjangoValidationError({"name": "on name", "category": "on category"})
@@ -854,7 +840,7 @@ def test_decode_error_keeps_its_input_name_under_a_swapped_rename(
             model = product_models.Item
             operation = "create"
             input_class = ItemSwap
-            permission_classes = [_AllowAll]
+            permission_classes = [AllowAll]
 
     decoded = _execute(
         DjangoMutationField(CreateItem),
@@ -875,7 +861,7 @@ def test_decode_error_keeps_its_input_name_under_a_swapped_rename(
             model = product_models.Item
             operation = "create"
             input_class = ItemSwapAgain
-            permission_classes = [_AllowAll]
+            permission_classes = [AllowAll]
 
     def clean(_self: product_models.Item) -> None:
         raise DjangoValidationError({"name": "on name"})
@@ -916,7 +902,7 @@ def test_constraint_listing_a_forward_key_column_keys_to_its_input(
         class Meta:
             model = product_models.Item
             operation = "create"
-            permission_classes = [_AllowAll]
+            permission_classes = [AllowAll]
 
     errors = _execute(
         DjangoMutationField(CreateItem),

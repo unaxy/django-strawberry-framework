@@ -94,7 +94,7 @@ from django.test import Client, override_settings
 from django.test.utils import register_lookup
 from django.urls import path
 from django.utils.translation import gettext_lazy
-from django_filters import CharFilter, Filter
+from django_filters import CharFilter
 from django_filters.filterset import BaseFilterSet
 from django_filters.rest_framework import DjangoFilterBackend
 from django_filters.views import FilterView
@@ -146,7 +146,7 @@ from tests._cleaned_filter_sets import (
     PlainCleanedScalarSet,
     cleaned_specimen,
 )
-from tests._idioms import saved_pk
+from tests._idioms import respelled_filter, saved_pk
 
 if TYPE_CHECKING:
     from django.db.models.sql.compiler import _AsSqlType
@@ -322,17 +322,6 @@ class _ChoicePastKeyOntoGenericSet(FilterSet):
         fields = ("name",)
 
 
-def _respelled(filter_instance: Filter, **values: object) -> Filter:
-    """``filter_instance`` with each of ``values`` set on it as a consumer may set a lazy value.
-
-    The stubs type ``field_name`` and ``lookup_expr`` as ``str``; a project hands Django's lazy
-    text (``gettext_lazy``) where a ``str`` is read.
-    """
-    for name, value in values.items():
-        setattr(filter_instance, name, value)
-    return filter_instance
-
-
 class _CharPastGenericSet(FilterSet):
     """A ``CharFilter`` whose ``field_name`` continues past a ``GenericForeignKey``."""
 
@@ -379,7 +368,7 @@ class _LookupExprOntoGenericSet(FilterSet):
 class _LazyPastGenericSet(FilterSet):
     """A lazy ``field_name`` past a key onto the desk's ``GenericForeignKey``, then past it."""
 
-    desk_object = _respelled(
+    desk_object = respelled_filter(
         django_filters.CharFilter(field_name="desk__content_object__name"),
         field_name=gettext_lazy("desk__content_object__name"),
     )
@@ -392,7 +381,7 @@ class _LazyPastGenericSet(FilterSet):
 class _LazyLookupExprOntoGenericSet(FilterSet):
     """A lazy ``lookup_expr`` carrying a key's path onto the desk's ``GenericForeignKey``."""
 
-    desk_object = _respelled(
+    desk_object = respelled_filter(
         django_filters.NumberFilter(field_name="desk", lookup_expr="content_object__id"),
         lookup_expr=gettext_lazy("content_object__id"),
     )

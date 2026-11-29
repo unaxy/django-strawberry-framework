@@ -128,7 +128,7 @@ from django_strawberry_framework.utils.connections import (
 )
 from django_strawberry_framework.utils.querysets import _COMBINED_WHAT
 from tests._definition import make_definition
-from tests._idioms import saved_pk
+from tests._idioms import as_django_type, saved_pk
 from tests._info import make_info, raw_info_of
 
 from ._link_models import LnkPairChild, LnkParent, LnkSlugChild
@@ -211,14 +211,6 @@ def _sel(
 def _global_id() -> SimpleNamespace:
     """A selection of a Relay type's GlobalID: the field ``relay.Node`` declares as ``_id``."""
     return _sel("id", python_name=_RELAY_ID_PYTHON_NAME)
-
-
-def _as_definitionless_django_type(cls: type[object]) -> type[DjangoType]:
-    """Hand a class that never went through ``DjangoType`` declaration to a planner entry point."""
-    # basedpyright: a class carrying no ``__django_strawberry_definition__`` is the input under
-    # test (the planner must tolerate a registered type with no definition); the planner entry
-    # points type the parameter as type[DjangoType]
-    return cls  # pyright: ignore[reportReturnType]
 
 
 class _HookStrategy:
@@ -1586,12 +1578,12 @@ def test_has_custom_id_resolver_fallback_matches_definition_path() -> None:
     Strawberry Relay default does not.
     """
 
-    @_as_definitionless_django_type
+    @as_django_type
     class PlainCustomTarget:
         def resolve_id(self) -> str:
             return "custom"
 
-    @_as_definitionless_django_type
+    @as_django_type
     class FrameworkDefaultTarget(relay.Node):
         pass
 
@@ -1814,7 +1806,7 @@ def test_child_builder_spends_the_passed_definition_not_a_class_reread() -> None
             del info, kwargs
             return queryset.order_by("pk")[:1]
 
-    diverged = _as_definitionless_django_type(DivergedItemType)
+    diverged = as_django_type(DivergedItemType)
     # basedpyright: a definition carrying only the two slots the child builder reads is the
     # input under test; the builder types the parameter as DjangoTypeDefinition
     resolved: DjangoTypeDefinition = SimpleNamespace(  # pyright: ignore[reportAssignmentType]
@@ -2550,7 +2542,7 @@ def test_plan_prefetch_obj_hint_dedupes_repeat_lookups() -> None:
 def test_plan_tolerates_registered_type_without_definition() -> None:
     """Shape guard: a stale registered type without definition metadata has no hints."""
 
-    @_as_definitionless_django_type
+    @as_django_type
     class ItemType:
         @classmethod
         def has_custom_get_queryset(cls) -> bool:

@@ -176,7 +176,7 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils.permissions import set_bound_definition
 from django_strawberry_framework.utils.typing import object_result
 from tests._cleaned_filter_sets import cleaned_specimen
-from tests._idioms import json_at, json_list, saved_pk
+from tests._idioms import json_at, json_list, respelled_filter, saved_pk
 from tests._relation_fixtures import RpCompositeParent
 from tests._subprocess import run_in_fresh_process
 
@@ -6287,30 +6287,19 @@ def test_a_declared_leaf_of_a_set_with_no_model_publishes() -> None:
     assert "probe" in modelless.get_filters()
 
 
-def _respelled(filter_instance: Filter, **values: object) -> Filter:
-    """``filter_instance`` with each of ``values`` set on it as a consumer may set a lazy value.
-
-    The stubs type ``field_name`` and ``lookup_expr`` as ``str``; a project hands Django's lazy
-    text (``gettext_lazy``, ``SimpleLazyObject``) where a ``str`` is read.
-    """
-    for name, value in values.items():
-        setattr(filter_instance, name, value)
-    return filter_instance
-
-
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "declare",
     [
         pytest.param(
-            lambda: _respelled(
+            lambda: respelled_filter(
                 NumberFilter(field_name="signed_big"),
                 lookup_expr=gettext_lazy("gt"),
             ),
             id="lazy-lookup-expr",
         ),
         pytest.param(
-            lambda: _respelled(
+            lambda: respelled_filter(
                 NumberFilter(lookup_expr="gt"),
                 field_name=SimpleLazyObject(lambda: "signed_big"),
             ),
@@ -6343,7 +6332,7 @@ def test_a_method_the_set_names_receives_a_lazily_spelled_field_name_as_text() -
     received: list[object] = []
 
     class MethodSpecimenFilter(FilterSet):
-        probe = _respelled(CharFilter(method="by_label"), field_name=gettext_lazy("label"))
+        probe = respelled_filter(CharFilter(method="by_label"), field_name=gettext_lazy("label"))
 
         class Meta:
             model = ScalarSpecimen
@@ -6377,7 +6366,7 @@ def test_publication_reads_a_lazy_name_as_text_on_a_copy_of_the_shared_declarati
     _ = cleaned_specimen("small", kept=True)
     field_name = gettext_lazy("label")
     lookup_expr = gettext_lazy("exact")
-    declared = _respelled(
+    declared = respelled_filter(
         django_filters.MultipleChoiceFilter(choices=[("small", "small")]),
         field_name=field_name,
         lookup_expr=lookup_expr,
@@ -6415,7 +6404,7 @@ def test_a_set_that_cannot_publish_reads_a_lazy_name_as_text() -> None:
     table would, and the declaration keeps its lazy object.
     """
     field_name = gettext_lazy("name")
-    declared = _respelled(
+    declared = respelled_filter(
         CharFilter(),
         field_name=field_name,
         lookup_expr=gettext_lazy("icontains"),
@@ -6469,7 +6458,7 @@ def test_a_str_subclass_field_name_reaches_a_filter_override_as_declared(
             return qs.none()
 
     if lazy_field_name:
-        declared = _respelled(
+        declared = respelled_filter(
             DispatchingFilter(lookup_expr=_SpecimenColumn.EXACT),
             field_name=gettext_lazy("label"),
         )
@@ -6494,7 +6483,7 @@ def test_a_lazily_spelled_lookup_django_resolves_nowhere_is_refused_naming_its_t
     filterset_cls = _specimen_set(
         [],
         {
-            "probe": _respelled(
+            "probe": respelled_filter(
                 NumberFilter(field_name="signed_big"),
                 lookup_expr=gettext_lazy("unknown"),
             ),
@@ -6521,7 +6510,7 @@ def test_a_lazily_spelled_to_many_key_lookup_is_refused_naming_its_text(
 ) -> None:
     """A lazy ``field_name`` or ``lookup_expr`` on a to-many key is refused as its text would be."""
     case = _UNRESOLVABLE_LEAVES["reverse-key-lookup-its-target-key-resolves"]
-    filterset_cls = _specimen_set([], {"probe": _respelled(case.declare(), **lazy)})
+    filterset_cls = _specimen_set([], {"probe": respelled_filter(case.declare(), **lazy)})
     with pytest.raises(ConfigurationError) as exc_info:
         _build_at_root(filterset_cls)
     assert str(exc_info.value) == _unresolvable_refusal(case)
@@ -6572,7 +6561,7 @@ def test_a_lazily_spelled_raw_to_many_key_leaf_answers_walked_as_unwalked(
 
     def declare() -> Filter:
         probe = ModelMultipleChoiceFilter(field_name="children", queryset=_scalar_specimens())
-        return _respelled(probe, **lazy)
+        return respelled_filter(probe, **lazy)
 
     unwalked = _raw_outcome(_raw_key_set(key, "unwalked", declare()), data)
     registry.clear()

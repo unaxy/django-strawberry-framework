@@ -53,16 +53,8 @@ from django_strawberry_framework.registry import (
 from django_strawberry_framework.types import finalizer as finalizer_module
 from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.types.relations import PendingRelation, PendingRelationAnnotation
-from tests._idioms import definition_raises
+from tests._idioms import as_django_type, definition_raises
 from tests._soft_dependency import blocked_modules
-
-
-def _as_django_type(cls: type[object]) -> type[DjangoType]:
-    """Hand a plain stand-in class to a registry method that takes a ``DjangoType``."""
-    # basedpyright: the class is only a registry key (a real DjangoType would declare a Meta model
-    # contradicting the model each test registers it against); the registry mutators type the
-    # parameter as type[DjangoType]
-    return cls  # pyright: ignore[reportReturnType]
 
 
 def _as_definition(stand_in: object) -> DjangoTypeDefinition:
@@ -219,7 +211,7 @@ def test_register_and_get_round_trips(fresh_registry: TypeRegistry) -> None:
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -247,7 +239,7 @@ def test_register_same_class_against_two_models_raises(fresh_registry: TypeRegis
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class SharedType:
         pass
 
@@ -290,7 +282,7 @@ def test_model_for_type_round_trips(fresh_registry: TypeRegistry) -> None:
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -363,7 +355,7 @@ def test_clear_drops_all_state(fresh_registry: TypeRegistry) -> None:
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -428,7 +420,7 @@ def test_type_teardowns_run_in_reverse_order_once_before_registration_drops(
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -467,7 +459,7 @@ def test_failed_type_teardown_remains_registered_for_retry(
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -504,7 +496,7 @@ def test_register_type_teardown_rejects_invalid_registration(fresh_registry: Typ
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -548,11 +540,11 @@ def test_iter_types_yields_registered_pairs(fresh_registry: TypeRegistry) -> Non
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -580,7 +572,7 @@ def test_register_definition_rejects_different_definition_for_same_type(
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -967,7 +959,7 @@ def test_discard_pending_uses_identity_match_with_real_pending_relation(
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
     live sibling.
     """
-    source_type = _as_django_type(type("SharedSource", (), {}))
+    source_type = as_django_type(type("SharedSource", (), {}))
     build_record = functools.partial(
         PendingRelation,
         source_type=source_type,
@@ -1000,7 +992,7 @@ def test_mutators_reject_calls_after_mark_finalized(fresh_registry: TypeRegistry
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -1066,7 +1058,7 @@ def test_register_with_definition_rolls_back_register_on_definition_failure(
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -1105,11 +1097,11 @@ def test_register_two_types_same_model_without_primary_allows_both_in_types_for(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemTypeA:
         pass
 
-    @_as_django_type
+    @as_django_type
     class ItemTypeB:
         pass
 
@@ -1128,11 +1120,11 @@ def test_register_second_type_for_same_model_does_not_raise(fresh_registry: Type
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemTypeA:
         pass
 
-    @_as_django_type
+    @as_django_type
     class ItemTypeB:
         pass
 
@@ -1150,7 +1142,7 @@ def test_register_same_type_twice_is_idempotent(fresh_registry: TypeRegistry) ->
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1169,7 +1161,7 @@ def test_register_primary_flag_sets_primary_for(fresh_registry: TypeRegistry) ->
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1194,11 +1186,11 @@ def test_register_two_primaries_for_same_model_raises_configuration_error(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
-    @_as_django_type
+    @as_django_type
     class AdminItemType:
         pass
 
@@ -1224,7 +1216,7 @@ def test_register_same_type_re_register_with_flipped_primary_false_raises(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1244,7 +1236,7 @@ def test_register_same_type_re_register_with_flipped_primary_true_raises(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1262,7 +1254,7 @@ def test_register_with_definition_rollback_clears_primary(fresh_registry: TypeRe
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1302,11 +1294,11 @@ def test_register_with_definition_rollback_restores_pre_existing_primary(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
-    @_as_django_type
+    @as_django_type
     class AdminItemType:
         pass
 
@@ -1340,7 +1332,7 @@ def test_register_with_definition_idempotent_re_register_does_not_corrupt_state(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1370,7 +1362,7 @@ def test_register_with_definition_idempotent_re_register_preserves_primary(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1393,7 +1385,7 @@ def test_register_returns_true_for_new_state(fresh_registry: TypeRegistry) -> No
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1407,7 +1399,7 @@ def test_register_returns_false_for_idempotent_re_register(fresh_registry: TypeR
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1426,7 +1418,7 @@ def test_get_returns_single_type_when_one_registered_no_primary(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1445,11 +1437,11 @@ def test_get_returns_primary_when_multiple_and_primary_declared(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
-    @_as_django_type
+    @as_django_type
     class AdminItemType:
         pass
 
@@ -1467,11 +1459,11 @@ def test_get_returns_none_when_multiple_and_no_primary(fresh_registry: TypeRegis
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
-    @_as_django_type
+    @as_django_type
     class AdminItemType:
         pass
 
@@ -1493,7 +1485,7 @@ def test_primary_for_returns_none_when_only_implicit_single_type(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1511,15 +1503,15 @@ def test_types_for_preserves_registration_order(fresh_registry: TypeRegistry) ->
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class A:
         pass
 
-    @_as_django_type
+    @as_django_type
     class B:
         pass
 
-    @_as_django_type
+    @as_django_type
     class C:
         pass
 
@@ -1540,11 +1532,11 @@ def test_iter_types_yields_each_type_once_when_multiple_registered_for_same_mode
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class A:
         pass
 
-    @_as_django_type
+    @as_django_type
     class B:
         pass
 
@@ -1561,7 +1553,7 @@ def test_register_same_type_against_two_models_still_raises(fresh_registry: Type
     live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class SharedType:
         pass
 
@@ -1577,7 +1569,7 @@ def test_clear_resets_primaries(fresh_registry: TypeRegistry) -> None:
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1598,27 +1590,27 @@ def test_models_with_multiple_types_yields_only_models_with_two_or_more(
     Ambiguity at finalize cannot ship.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
-    @_as_django_type
+    @as_django_type
     class ItemTypeA:
         pass
 
-    @_as_django_type
+    @as_django_type
     class ItemTypeB:
         pass
 
-    @_as_django_type
+    @as_django_type
     class PropertyTypeA:
         pass
 
-    @_as_django_type
+    @as_django_type
     class PropertyTypeB:
         pass
 
-    @_as_django_type
+    @as_django_type
     class PropertyTypeC:
         pass
 
@@ -1758,7 +1750,7 @@ def test_unregister_removes_from_types_models_primaries_definitions(
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1785,11 +1777,11 @@ def test_unregister_evicts_connection_type_cache_entry(fresh_registry: TypeRegis
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -1811,7 +1803,7 @@ def test_unregister_refuses_a_connection_cache_that_is_not_a_dict(
 ) -> None:
     """The eviction reads ``connection._connection_type_cache`` by name; another shape raises."""
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1834,7 +1826,7 @@ def test_unregister_tolerates_unimportable_connection_submodule(
     """
     connection_name = "django_strawberry_framework.connection"
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1854,11 +1846,11 @@ def test_unregister_removes_pending_relations_sourced_from_type(
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
-    @_as_django_type
+    @as_django_type
     class ItemType:
         pass
 
@@ -1896,15 +1888,15 @@ def test_unregister_keeps_siblings_intact_in_multi_type_case(fresh_registry: Typ
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class ItemTypeA:
         pass
 
-    @_as_django_type
+    @as_django_type
     class ItemTypeB:
         pass
 
-    @_as_django_type
+    @as_django_type
     class ItemTypeC:
         pass
 
@@ -1982,7 +1974,7 @@ def test_unregister_is_noop_on_unknown_type(fresh_registry: TypeRegistry) -> Non
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @_as_django_type
+    @as_django_type
     class NotRegistered:
         pass
 
@@ -2030,7 +2022,7 @@ def test_clear_tolerates_unimportable_filter_submodules(fresh_registry: TypeRegi
     inputs_name = "django_strawberry_framework.filters.inputs"
     filters_name = "django_strawberry_framework.filters"
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 
@@ -2065,7 +2057,7 @@ def test_clear_tolerates_unimportable_order_submodules(fresh_registry: TypeRegis
     inputs_name = "django_strawberry_framework.orders.inputs"
     orders_name = "django_strawberry_framework.orders"
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         pass
 

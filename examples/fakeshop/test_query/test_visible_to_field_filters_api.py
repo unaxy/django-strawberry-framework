@@ -33,11 +33,10 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.filters import FilterInput, FilterSet, RelatedFilter
 from django_strawberry_framework.utils.typing import (
-    graphql_fields,
     graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import saved_pk
+from tests._idioms import rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -46,17 +45,9 @@ _MOUNT = SchemaMount(__name__, "graphql-visible-to-field/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _input(schema: DjangoSchema) -> GraphQLInputObjectType:
-    query = schema._schema.query_type
-    assert query is not None
-    named = get_named_type(graphql_type_of(graphql_fields(query)["rows"].args["filter"]))
-    assert isinstance(named, GraphQLInputObjectType)
-    return named
-
-
 def _where(schema: DjangoSchema, path: Sequence[str], value: object) -> JSONObject:
     """Ask the actual schema definitions and configured NameConverter at each input level."""
-    current = _input(schema)
+    current = rows_filter_input(schema)
     names: list[str] = []
     for index, name in enumerate(path):
         definition = schema.get_type_by_name(current.name)
@@ -76,7 +67,7 @@ def _where(schema: DjangoSchema, path: Sequence[str], value: object) -> JSONObje
 
 
 def _post(schema: DjangoSchema, where: JSONObject, selection: str) -> JSONObject:
-    query = f"query($where: {_input(schema).name}!) {{ rows(filter: $where) {{ {selection} }} }}"
+    query = f"query($where: {rows_filter_input(schema).name}!) {{ rows(filter: $where) {{ {selection} }} }}"
     with _MOUNT.serving(schema):
         return graphql_payload(
             query,

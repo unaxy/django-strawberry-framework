@@ -130,6 +130,7 @@ from tests._idioms import (
 )
 from tests._info import make_info, unread_info
 from tests._postgresql_stand_in import numeric_refusing_postgresql
+from tests._relation_fixtures import _RpUnmanagedProductsModel as _UnmanagedProductsModel
 from tests.optimizer import _link_models
 
 if TYPE_CHECKING:
@@ -472,15 +473,6 @@ class TwiceSavedKeyedRow(models.Model):
         call_forwarded(super().save, args, kwargs)
         self.slug = f"saved-{pk_of(self)}"
         call_forwarded(super().save, args, kwargs)
-
-
-class _UnmanagedProductsModel(models.Model):
-    """Abstract base whose ``Meta`` the two models below inherit instead of declaring one."""
-
-    class Meta:
-        abstract = True
-        app_label = "products"
-        managed = False
 
 
 class LinkedVenue(_UnmanagedProductsModel):

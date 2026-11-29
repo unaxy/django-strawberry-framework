@@ -70,7 +70,7 @@ from django_strawberry_framework.utils.connections import (
 )
 from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of
 from tests._definition import make_definition
-from tests._idioms import json_at, json_list
+from tests._idioms import as_django_type, json_at, json_list
 from tests._info import make_info, raw_info_of, response_path
 from tests._relation_connection_schemas import (
     _genres_filterable_book_schema,
@@ -78,14 +78,6 @@ from tests._relation_connection_schemas import (
     _schema_with_root,
     _seed_library_books,
 )
-
-
-def _as_django_type(cls: type[object]) -> type[DjangoType]:
-    """Hand a plain class whose ``__annotations__`` dict the test controls to a teardown seam."""
-    # basedpyright: a class carrying no definition whose ``__annotations__`` dict identity is the
-    # input under test (a declared DjangoType owns its own); the teardown seam types the
-    # parameter as type[DjangoType]
-    return cls  # pyright: ignore[reportReturnType]
 
 
 def _window_rows(*row_numbers: int) -> list[djmodels.Model]:
@@ -339,7 +331,7 @@ def test_relation_connection_teardown_restores_owned_annotations_in_place() -> N
 
     field_obj = _synthesized_field()
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         __annotations__ = annotations
         items_connection = field_obj
@@ -384,7 +376,7 @@ def test_relation_connection_teardown_inverts_a_replaced_annotations_dict() -> N
 
     field_obj = _synthesized_field()
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         __annotations__ = replaced
         items_connection = field_obj
@@ -423,7 +415,7 @@ def test_relation_connection_teardown_keeps_a_present_relation_annotation() -> N
 
     field_obj = _synthesized_field()
 
-    @_as_django_type
+    @as_django_type
     class CategoryType:
         __annotations__ = replaced
         items_connection = field_obj
@@ -459,7 +451,7 @@ def test_relation_connection_teardown_refuses_a_non_dict_annotations_entry() -> 
     field_obj = _synthesized_field()
 
     # Built through ``type()``: a class statement types ``__annotations__`` as a dict.
-    category_type = _as_django_type(
+    category_type = as_django_type(
         type("CategoryType", (), {"__annotations__": "not-a-dict", "items_connection": field_obj}),
     )
 

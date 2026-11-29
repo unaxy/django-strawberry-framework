@@ -121,6 +121,7 @@ from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter
 from django_strawberry_framework.utils.querysets import SyncMisuseError
 from django_strawberry_framework.utils.sessions import connection_actor_state
 from tests._idioms import (
+    AllowAll,
     InheritingModelPermission,
     OverridingModelPermission,
     PingQuery,
@@ -195,20 +196,6 @@ def _declared_holder(surface: str) -> auth_mutations._SealedAuthHolderMeta:
     # the one ledger entry that subclasses ``DjangoMutation``.
     assert not issubclass(holder, DjangoMutation)
     return holder
-
-
-class _AllowAll:
-    """A permission class that authorizes every request (a non-default gate fixture)."""
-
-    def has_permission(
-        self,
-        _info: object,
-        _mutation: type[object],
-        _operation: str,
-        _data: object,
-        _instance: object = None,
-    ) -> bool:
-        return True
 
 
 class _DenyAll:
@@ -366,7 +353,7 @@ def test_conflicting_permission_classes_second_call_raises() -> None:
     """A different-``permission_classes`` repeat is the loud one-declaration raise."""
     login_mutation()
     with pytest.raises(ConfigurationError, match=r"auth login_mutation\(\) is already declared"):
-        login_mutation(permission_classes=[_AllowAll])
+        login_mutation(permission_classes=[AllowAll])
 
 
 # The model-less fixed auth factories, each with the site its refusals open with.
@@ -462,11 +449,11 @@ def test_registry_clear_drains_ledger_and_resets_conflict_state() -> None:
     assert iter_auth_mutations() == ()
     # The prior declaration (and so the conflict state) did not survive the clear:
     # a different-``permission_classes`` re-declaration succeeds with a NEW holder.
-    login_mutation(permission_classes=[_AllowAll])
+    login_mutation(permission_classes=[AllowAll])
     fresh_holder = _declared_auth_surface("login")
     assert fresh_holder is not stale_holder
     assert fresh_holder is not None
-    assert fresh_holder._mutation_meta.permission_classes == (_AllowAll,)
+    assert fresh_holder._mutation_meta.permission_classes == (AllowAll,)
 
 
 def test_auth_permission_holder_snapshot_is_frozen() -> None:
@@ -628,7 +615,7 @@ def test_register_factory_recache_and_reregister_on_every_call() -> None:
         ConfigurationError,
         match=r"auth register_mutation\(\) is already declared",
     ):
-        register_mutation(permission_classes=[_AllowAll])
+        register_mutation(permission_classes=[AllowAll])
 
 
 # ---------------------------------------------------------------------------
@@ -1761,7 +1748,7 @@ def test_register_full_clean_errors_key_to_the_input_fields_sent(
 
     @strawberry.type
     class Mutation:
-        register = register_mutation(permission_classes=[_AllowAll])
+        register = register_mutation(permission_classes=[AllowAll])
 
     schema = _finalize_schema(Mutation)
     query = (

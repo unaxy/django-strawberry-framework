@@ -206,6 +206,7 @@ from django_strawberry_framework.utils.querysets import SyncMisuseError, joinles
 from django_strawberry_framework.utils.relations import ClassifiedPath, classify_path
 from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.utils.widgets import multi_widget_keys
+from tests._cleaned_filter_sets import priced_filter_class
 from tests._filter_key_models import _DecimalKeyedHolder
 from tests._idioms import (
     STR_ENUM,
@@ -231,6 +232,7 @@ from tests._relation_fixtures import (
     RpGenericTag,
     generic_fixture_rows,
 )
+from tests._relation_fixtures import _RpUnmanagedProductsModel as _CrUnmanagedModel
 from tests.optimizer import _link_models
 
 if TYPE_CHECKING:
@@ -378,21 +380,6 @@ class CrLampKiosk(django_models.Model):
     )
 
     class Meta:
-        app_label = "products"
-        managed = False
-
-
-class _CrUnmanagedModel(django_models.Model):
-    """The abstract base whose ``Meta`` an MTI child below subclasses.
-
-    Django keeps the ``Meta`` of an abstract model only, so a child of a concrete
-    model spells its own ``Meta`` as a subclass of this one (Django's documented
-    abstract-``Meta`` inheritance), and the checker reads that ``Meta`` as a
-    compatible override.
-    """
-
-    class Meta:
-        abstract = True
         app_label = "products"
         managed = False
 
@@ -7902,35 +7889,6 @@ def test_array_leaf_list_parameter_is_held_to_the_text_rule_in_every_binding_mod
     }
 
 
-def _priced_filter_class() -> type[FilterSet]:
-    """A specimen filterset reaching a bounded and an unbounded decimal column.
-
-    Generated ``exact`` / ``in`` / ``range`` / ``gt`` / ``lt`` leaves on ``price`` (a
-    ``DecimalField(20, 4)``), the package's declared ``ListFilter`` / ``RangeFilter`` on
-    it, and a ``NumberFilter`` over ``loose_price``, an annotation whose output field is a
-    ``DecimalField`` with no ``max_digits``.
-    """
-
-    class PricedSpecimenFilter(FilterSet):
-        prices_among = ListFilter(field_name="price", lookup_expr="in")
-        price_span = RangeFilter(field_name="price", lookup_expr="range")
-        loose_price = django_filters.NumberFilter(field_name="loose_price")
-
-        class Meta:
-            model = scalar_models.ScalarSpecimen
-            fields = {
-                "price": [
-                    "exact",
-                    "in",
-                    "range",
-                    "gt",
-                    "lt",
-                ],
-            }
-
-    return PricedSpecimenFilter
-
-
 def _specimens_priced() -> QuerySet[scalar_models.ScalarSpecimen]:
     """Every specimen, annotated with its ``price`` as an unbounded ``DecimalField``."""
     return scalar_models.ScalarSpecimen.objects.annotate(
@@ -8000,7 +7958,7 @@ def test_decimal_filter_value_compares_as_a_double_on_sqlite(
         specimen = _make_scalar_specimen(label)
         specimen.price = Decimal(price)
         specimen.save(update_fields=["price"])
-    priced_filter = _priced_filter_class()
+    priced_filter = priced_filter_class()
     filterset = priced_filter(data=data, queryset=_specimens_priced())
     priced_filter._validate_form_or_raise(filterset)
     assert sorted(filterset.qs.values_list("label", flat=True)) == labels

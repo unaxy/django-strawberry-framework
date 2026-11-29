@@ -37,11 +37,10 @@ from django_strawberry_framework import (
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils.typing import (
-    graphql_fields,
     graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import saved_pk
+from tests._idioms import rows_filter_input, saved_pk
 from tests.optimizer import _link_models
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -87,17 +86,9 @@ def _schema(
     )
 
 
-def _filter_input(schema: DjangoSchema) -> GraphQLInputObjectType:
-    query = schema._schema.query_type
-    assert query is not None
-    named = get_named_type(graphql_type_of(graphql_fields(query)["rows"].args["filter"]))
-    assert isinstance(named, GraphQLInputObjectType)
-    return named
-
-
 def _published_path(schema: DjangoSchema, python_path: Sequence[str]) -> tuple[str, ...]:
     """Ask Strawberry's definitions/converter for every actual input field spelling."""
-    current = _filter_input(schema)
+    current = rows_filter_input(schema)
     published: list[str] = []
     for index, python_name in enumerate(python_path):
         definition = schema.get_type_by_name(current.name)
@@ -123,7 +114,7 @@ def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> J
 
 def _document(schema: DjangoSchema, selection: str) -> str:
     return (
-        f"query($where: {_filter_input(schema).name}!) {{ rows(filter: $where) {{ "
+        f"query($where: {rows_filter_input(schema).name}!) {{ rows(filter: $where) {{ "
         f"edges {{ node {{ {selection} }} }} }} }}"
     )
 

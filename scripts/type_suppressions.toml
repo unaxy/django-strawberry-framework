@@ -181,6 +181,7 @@
 "tests/_idioms.py::ClassReadRaisesBase.__class__" = { reportIncompatibleMethodOverride = 1 }
 "tests/_idioms.py::ModelSerializerBase.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/_idioms.py::STR_ENUM" = { cast = 1 }
+"tests/_idioms.py::as_django_type" = { reportReturnType = 1 }
 "tests/_idioms.py::bind_unparented" = { reportArgumentType = 1, reportUnknownMemberType = 1 }
 "tests/_info.py::make_info" = { reportArgumentType = 1 }
 "tests/_mti_relations.py::declare_mti_tag_models.MtiShop.Meta" = { reportIncompatibleVariableOverride = 1 }
@@ -279,7 +280,6 @@
 "tests/optimizer/test_nested_index_advisory.py::_IdxMtiGrandchild.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/optimizer/test_nested_index_advisory.py::_IdxMtiNote.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/optimizer/test_nested_index_advisory.py::_IdxMtiTag.Meta" = { reportIncompatibleVariableOverride = 1 }
-"tests/optimizer/test_walker.py::_as_definitionless_django_type" = { reportReturnType = 1 }
 "tests/optimizer/test_walker.py::test_child_builder_spends_the_passed_definition_not_a_class_reread" = { reportAssignmentType = 1 }
 "tests/optimizer/test_walker.py::test_prefetch_hint_for_path_rejects_prefetch_without_lookup" = { reportArgumentType = 1 }
 "tests/orders/test_base.py::test_related_order_gate_rejection_message_is_pinned.Owner" = { reportArgumentType = 1 }
@@ -353,8 +353,6 @@
 "tests/test_permissions.py::test_mti_multiple_parent_links_both_cascade.MtiBoth.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/test_permissions.py::test_root_queryset_shape_rejections" = { reportArgumentType = 1 }
 "tests/test_registry.py::_as_definition" = { reportReturnType = 1 }
-"tests/test_registry.py::_as_django_type" = { reportReturnType = 1 }
-"tests/test_relay_connection.py::_as_django_type" = { reportReturnType = 1 }
 "tests/test_relay_connection.py::_consumer_edge_book_connection_class" = { cast = 1 }
 "tests/test_relay_connection.py::test_consume_window_serves_the_connections_own_prefix_cursor" = { cast = 1 }
 "tests/test_resource_policy.py::_AmountNoBoundCanExceed.__radd__" = { reportIncompatibleMethodOverride = 1 }
@@ -404,7 +402,6 @@
 "tests/types/test_finalizer.py::test_incomplete_registry_registration_is_typed_at_finalize" = { reportArgumentType = 2 }
 "tests/types/test_relations.py::test_pending_relation_is_frozen_dataclass" = { reportAttributeAccessIssue = 1 }
 "tests/types/test_relay_interfaces.py::_as_definition" = { reportReturnType = 1 }
-"tests/types/test_relay_interfaces.py::_as_django_type" = { reportReturnType = 1 }
 "tests/types/test_relay_interfaces.py::_build_seeded_category_node_with_async_get_queryset.CategoryNode.get_queryset" = { reportIncompatibleMethodOverride = 1 }
 "tests/types/test_relay_interfaces.py::_plant_resolve_typename" = { reportAttributeAccessIssue = 1 }
 "tests/types/test_relay_interfaces.py::test_concrete_relay_child_of_concrete_parent_records_own_strategy.AdminItemNode.Meta" = { reportIncompatibleVariableOverride = 1 }
@@ -434,7 +431,6 @@
 "tests/utils/test_policies.py::_resolve_through" = { reportArgumentType = 1 }
 "tests/utils/test_policies.py::test_a_hashable_non_string_key_is_typed_rejected_at_the_key_guard" = { reportArgumentType = 1 }
 "tests/utils/test_policies.py::test_a_non_mapping_override_is_rejected_with_the_derived_article" = { reportArgumentType = 1 }
-"tests/utils/test_querysets.py::_as_stand_in_hook_type" = { reportReturnType = 1 }
 "tests/utils/test_querysets.py::test_coerce_field_value_or_none_returns_none_for_non_field" = { reportArgumentType = 1 }
 "tests/utils/test_querysets.py::test_extra_order_by_none_and_string_sequence_seal" = { reportAttributeAccessIssue = 1 }
 "tests/utils/test_querysets.py::test_manager_result_degrading_to_list_fails_closed._ListManager.all" = { reportIncompatibleMethodOverride = 1 }

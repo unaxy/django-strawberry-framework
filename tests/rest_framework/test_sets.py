@@ -110,6 +110,7 @@ from tests._idioms import (
     PingQuery,
     bind_unparented,
     canonical_order,
+    declare_products_primaries,
     definition_raises,
     field_map,
     is_object_dict,
@@ -164,24 +165,6 @@ def _item_serializer() -> type[ModelSerializerBase[product_models.Item]]:
             )
 
     return ItemSerializer
-
-
-def _declare_products_primaries() -> tuple[type[DjangoType], type[DjangoType]]:
-    """Register primary ``DjangoType``s for ``Item`` + ``Category`` (Relay-shaped)."""
-
-    class CategoryT(DjangoType, strawberry.relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-    class ItemT(DjangoType, strawberry.relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name")
-            primary = True
-
-    return CategoryT, ItemT
 
 
 # ---------------------------------------------------------------------------
@@ -595,7 +578,7 @@ def test_bind_materializes_serializer_input_into_rest_framework_namespace() -> N
     ``mutations.inputs`` (the ``DjangoMutation`` payload path, with a ``node`` /
     ``result`` slot). The reverse-map ``_input_field_specs`` is stashed for the decode.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer()
 
     class CreateItem(SerializerMutation):
@@ -631,7 +614,7 @@ def test_bind_materializes_serializer_input_into_rest_framework_namespace() -> N
 
 def test_bind_materializes_one_shot_meta_field_selector() -> None:
     """A one-shot Meta selector survives class validation and phase-2.5 bind."""
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer()
 
     class CreateItem(SerializerMutation):
@@ -654,7 +637,7 @@ def test_bind_materializes_one_shot_meta_field_selector() -> None:
 
 def test_update_binds_partial_input() -> None:
     """An ``update`` serializer mutation materializes the PARTIAL-shaped input."""
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer()
 
     class UpdateItem(SerializerMutation):
@@ -705,7 +688,7 @@ def test_bind_is_retry_idempotent_after_fixable_later_phase_failure(
     makes a recover-in-place re-finalize clean instead of raising a spurious
     distinct-class collision that masks the original error.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer()
 
     class CreateItem(SerializerMutation):
@@ -764,7 +747,7 @@ def test_create_required_guard_fires_through_build_input() -> None:
     per-shape descriptor dedupe. Dropping the required column-less ``confirm`` via
     ``Meta.fields`` makes the guard fire.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer_with_required_extra()
 
     class CreateItem(SerializerMutation):
@@ -1011,7 +994,7 @@ def test_get_serializer_kwargs_override_does_not_waive_create_required_guard() -
     coverage. The same narrowed shape that raises without an override still raises WITH one;
     the sanctioned path is ``Meta.injected_fields`` + ``get_serializer_injected_data``.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer_with_required_extra()
 
     class CreateItem(SerializerMutation):
@@ -1055,7 +1038,7 @@ def test_build_input_runs_required_guard_per_declaration() -> None:
     Driven at the ``finalize_django_types()`` integration level, with BOTH declarations
     in the same build so they share the per-shape cache.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer_with_required_extra()
 
     # The INJECTING declaration narrows `confirm` away and (because injected_fields
@@ -1792,7 +1775,7 @@ def test_lone_relation_bound_to_its_attname_fails_the_bind(
     input of either operation, a ``Meta.injected_fields`` entry, and a child of an opted-in
     nested serializer.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     mutation_meta = type("Meta", (), {"permission_classes": [], **meta_factory()})
     mutation = type("LoneAttnameMut", (SerializerMutation,), {"Meta": mutation_meta})
     assert mutation in iter_mutations()
@@ -1910,7 +1893,7 @@ def test_relation_over_a_scalar_column_fails_the_bind(operation: str) -> None:
     no write could store it; ``finalize_django_types`` refuses the mutation instead, the field
     named by the walk.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     mutation_meta = type(
         "Meta",
         (),
@@ -1941,7 +1924,7 @@ def test_schema_hook_field_of_another_kind_fails_the_bind() -> None:
     column there fails the bind even though the runtime ``serializer_class`` declares a
     matching ``CharField`` under the same name.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     probe: DRFField = serializers.CharField(source="description")
     runtime_serializer = _alias_serializer(
         product_models.Item,
@@ -1988,7 +1971,7 @@ def test_update_relation_over_the_scalar_key_builds_without_it() -> None:
     The update input drops every field that writes the key before any field converts, so the
     kind mismatch the create refuses never reaches the update.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     mutation_meta = type(
         "Meta",
         (),
@@ -2020,7 +2003,7 @@ def test_serializer_meta_optional_fields_is_not_the_public_api() -> None:
     The spec documents ``optional_fields`` on the MUTATION's ``Meta``, so a serializer-level key must have
     NO effect on the generated input.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
 
     class S(ModelSerializerBase[product_models.Item]):
         class Meta:
@@ -2068,7 +2051,7 @@ def test_get_serializer_for_schema_classmethod_override_drives_bind() -> None:
     input, proving they consult the OVERRIDABLE classmethod (no monkeypatching of the
     module-level discovery).
     """
-    _declare_products_primaries()
+    declare_products_primaries()
 
     class CtxItemSerializer(ModelSerializerBase[product_models.Item]):
         class Meta:
@@ -2375,7 +2358,7 @@ def test_serializer_input_field_may_carry_a_soft_keyword_name(key: str) -> None:
 
     Soft keywords are valid attribute names: only hard keywords break the generated input.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _category_serializer_with(
         lambda: {key: serializers.CharField(required=False, write_only=True)},
     )
@@ -2403,7 +2386,7 @@ class _IsIdentifierRaisesStr(str):
 
 def test_input_field_name_check_reads_the_base_str_slot() -> None:
     """The identifier test asks the base ``str`` method, so a key's own override never runs."""
-    _declare_products_primaries()
+    declare_products_primaries()
 
     class Child(serializers.Serializer[object]):
         @override
@@ -2458,7 +2441,7 @@ def test_subclass_redefining_serializer_validates_against_child_serializer() -> 
     Reading the OWN snapshot from the class namespace (``None`` until assigned) falls back to
     ``cls.Meta``, so the child validates against its OWN serializer.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
 
     class CategorySer(ModelSerializerBase[product_models.Category]):
         class Meta:
@@ -2539,7 +2522,7 @@ def test_model_flavor_base_keeps_its_allowed_keys_and_binds() -> None:
         == _ALLOWED_MUTATION_META_KEYS
     )
 
-    _declare_products_primaries()
+    declare_products_primaries()
 
     class DeleteItem(DjangoMutation):
         class Meta:
@@ -2568,7 +2551,7 @@ def test_djangotype_meta_key_sets_carry_no_serializer_mutation_key() -> None:
 
 def test_nondeterministic_schema_hook_raises_at_bind() -> None:
     """A ``get_serializer_for_schema()`` that DRIFTS between class validation and bind fails loud."""
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer()
     drift = {"drop": False}
 
@@ -2597,7 +2580,7 @@ def test_nondeterministic_schema_hook_raises_at_bind() -> None:
 
 def test_deterministic_schema_hook_binds_without_drift_error() -> None:
     """A stable ``get_serializer_for_schema()`` binds without the drift error (its happy path)."""
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer()
 
     class StableMut(SerializerMutation):
@@ -2622,7 +2605,7 @@ def test_deterministic_schema_hook_binds_without_drift_error() -> None:
 
 def test_meta_injected_fields_lets_narrowing_drop_required_field() -> None:
     """``Meta.injected_fields`` lets a narrowing drop a required field WITHOUT the blanket waiver."""
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer()  # `name` + `category` are required.
 
     class InjectMut(SerializerMutation):
@@ -2639,7 +2622,7 @@ def test_meta_injected_fields_lets_narrowing_drop_required_field() -> None:
 
 def test_narrowing_dropping_required_without_injected_still_raises() -> None:
     """Dropping a required field with NEITHER an override nor ``injected_fields`` still fails loud."""
-    _declare_products_primaries()
+    declare_products_primaries()
 
     class BadMut(SerializerMutation):
         class Meta:
@@ -2747,7 +2730,7 @@ def test_data_reference_resolves_the_bound_input_through_the_mutation_slot() -> 
     The slot is all the field factory reads before finalization: nothing is materialized
     there until the bind, which pins the bound class under the slot beside its own name.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     serializer_cls = _item_serializer()
 
     class CreateItemViaSerializer(SerializerMutation):
@@ -3166,7 +3149,7 @@ def test_unopted_writable_nested_reports_opt_in_error_not_materialization() -> N
     is a shallow marker, so class creation succeeds and the phase-2.5 bind's field walk raises the
     canonical opt-in error instead.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
 
     class RaisingChild(serializers.Serializer[object]):
         @override
@@ -3225,7 +3208,7 @@ def _nested_category_serializer() -> type[ModelSerializerBase[product_models.Cat
 
 def test_nested_input_materialized_in_ledger_after_finalize() -> None:
     """Exposing the mutation before finalization builds nothing; the bind materializes every input."""
-    _declare_products_primaries()
+    declare_products_primaries()
 
     class CreateCategory(SerializerMutation):
         class Meta:
@@ -3397,7 +3380,7 @@ def test_nested_input_rematerialized_after_recover_in_place(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A failed finalization cannot leave a cache that suppresses nested re-emission."""
-    _declare_products_primaries()  # Category + Item primaries (Category needed for the parent).
+    declare_products_primaries()  # Category + Item primaries (Category needed for the parent).
 
     class CreateCategory(SerializerMutation):
         class Meta:

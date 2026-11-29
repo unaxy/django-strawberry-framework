@@ -92,6 +92,7 @@ from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
 from tests._idioms import (
     InheritingModelPermission,
     OverridingModelPermission,
+    declare_products_primaries,
     definition_raises,
     module_binding,
 )
@@ -135,24 +136,6 @@ def _contact_form() -> type[forms.Form]:
         message = forms.CharField()
 
     return ContactForm
-
-
-def _declare_products_primaries() -> tuple[type[DjangoType], type[DjangoType]]:
-    """Register primary ``DjangoType``s for ``Item`` + ``Category`` (Relay-shaped)."""
-
-    class CategoryT(DjangoType, strawberry.relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-    class ItemT(DjangoType, strawberry.relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name")
-            primary = True
-
-    return CategoryT, ItemT
 
 
 # ---------------------------------------------------------------------------
@@ -904,7 +887,7 @@ def test_modelform_bind_materializes_form_input_into_forms_namespace() -> None:
     ``mutations.inputs`` (the ``DjangoMutation`` payload path, with a ``node`` /
     ``result`` slot).
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     form_cls = _item_model_form()
 
     class CreateItem(DjangoModelFormMutation):
@@ -1052,7 +1035,7 @@ def test_default_get_form_refuses_a_snapshot_with_no_form_class() -> None:
 
 def test_modelform_get_form_fields_hook_controls_input_basis() -> None:
     """The ModelForm mutation hook follows the same schema-time discovery contract."""
-    _declare_products_primaries()
+    declare_products_primaries()
     form_cls = _item_model_form()
 
     class CreateItem(DjangoModelFormMutation):
@@ -1166,7 +1149,7 @@ def test_zero_arg_and_staticmethod_get_form_fields_hooks_are_accepted(
 
     Both are callable zero-arg, and the returned mapping drives the input.
     """
-    _declare_products_primaries()
+    declare_products_primaries()
     form_cls = _contact_form() if mutation_base is DjangoFormMutation else _item_model_form()
     meta_attrs: dict[str, object] = (
         {"form_class": form_cls, "permission_classes": []}
@@ -1581,7 +1564,7 @@ def test_shared_hook_intermediate_base_siblings_dedupe() -> None:
 
 def test_modelform_shared_hook_siblings_dedupe() -> None:
     """The shared-hook dedupe contract holds on the ModelForm flavor too."""
-    _declare_products_primaries()
+    declare_products_primaries()
     form_cls = _item_model_form()
 
     class BaseCreateItem(DjangoModelFormMutation):
