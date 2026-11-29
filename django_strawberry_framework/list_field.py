@@ -75,7 +75,6 @@ from django.db.models.lookups import (
     YearLt,
     YearLte,
 )
-from django.db.models.options import Options
 from django.db.models.sql.where import AND, OR, XOR, WhereNode
 from graphql import GraphQLError
 from strawberry.types import Info
@@ -132,11 +131,10 @@ from .utils.querysets import (
     take_order_expansion_step,
     wrap_async_queryset_adapter,
 )
-from .utils.typing import is_async_callable
+from .utils.typing import _OptionsAny, is_async_callable
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
-    from typing import TypeAlias
 
     from django.db.models.sql.query import Query
     from typing_extensions import Never
@@ -144,12 +142,6 @@ if TYPE_CHECKING:
     from .orders.sets import OrderSet
     from .types.definition import DjangoTypeDefinition
     from .utils.querysets import ResolvedOrderName
-
-    #: Any model's ``Options``.
-    _OptionsAny: TypeAlias = Options[models.Model]
-else:
-    # ``Options`` has no ``__class_getitem__`` at runtime: the hint stays the class.
-    _OptionsAny = Options
 
 __all__ = ("DjangoListField", "ListArgumentError")
 

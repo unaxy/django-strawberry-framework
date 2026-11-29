@@ -69,13 +69,14 @@ from django_strawberry_framework.mutations.sets import (
 )
 from django_strawberry_framework.registry import register_subsystem_clear, registry
 from django_strawberry_framework.resource_policy import check_deadline
-from django_strawberry_framework.types.base import _is_django_type_class
+from django_strawberry_framework.types.base import DjangoType
 from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
     is_str,
     iter_of,
     read_attr,
     require,
+    require_class,
     require_instance,
 )
 from django_strawberry_framework.utils.directives import validated_field_directives
@@ -114,7 +115,6 @@ if TYPE_CHECKING:
         _GeneratedPayload,
         _M2MAssignments,
     )
-    from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.utils.inputs import InputFieldSpec
     from django_strawberry_framework.write_mixins import (
         DeclarationRegistry,
@@ -583,7 +583,7 @@ def _login_authenticate(
     payload_cls = resolvers.payload_cls_for(holder_cls)
     # The login holder's primary is bound at finalize (``bind_auth_mutations``), before
     # any request reaches this prologue.
-    slot = payload_object_slot(require(holder_cls._primary_type, _is_django_type_class))
+    slot = payload_object_slot(require_class(holder_cls._primary_type, DjangoType))
     unstorable = (
         unstorable_text_error("username", username) is not None
         or unstorable_text_error("password", password) is not None
@@ -1468,7 +1468,7 @@ def bind_auth_mutations() -> None:
         # A ``current_user`` holder is user-typed, so ``primary`` was resolved above.
         materialize_current_user_alias(
             CURRENT_USER_ALIAS_NAME,
-            require(primary, _is_django_type_class),
+            require_class(primary, DjangoType),
         )
     # ``register`` needs no auth-side emit work: the rider is an ordinary
     # ``DjangoMutation``, so ``bind_mutations()`` (next in the pinned order)

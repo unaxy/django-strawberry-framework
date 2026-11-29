@@ -67,7 +67,7 @@ call site narrows the answer like any other consumer value.
 guarantees its class but types it loosely: each checks the guarantee (``isinstance``,
 or a ``TypeIs`` / ``TypeGuard`` predicate for a generic class) and raises ``TypeError`` the moment it
 stops holding. ``optional_instance`` is ``require_instance`` for a slot that may hold
-``None``.
+``None``; ``require_class`` is ``require`` for a value that must BE a ``cls`` subclass.
 """
 
 from __future__ import annotations
@@ -325,6 +325,7 @@ __all__ = (
     "pk_of",
     "read_attr",
     "require",
+    "require_class",
     "require_instance",
     "set_item",
     "set_iter",
@@ -371,6 +372,13 @@ def require_instance(value: object, cls: type[_InstanceT], /) -> _InstanceT:
 def optional_instance(value: object, cls: type[_InstanceT], /) -> _InstanceT | None:
     """``require_instance`` for an optional slot: ``None`` stays ``None``, anything else must be a ``cls``."""
     return None if value is None else require_instance(value, cls)
+
+
+def require_class(value: object, cls: type[_InstanceT], /) -> type[_InstanceT]:
+    """``require`` for a class: ``value`` must BE a ``cls`` subclass, asked of its real type."""
+    if is_class(value) and issubclass(value, cls):
+        return value
+    raise TypeError(f"expected the type the source guarantees, got {_kind(value)}")
 
 
 @overload

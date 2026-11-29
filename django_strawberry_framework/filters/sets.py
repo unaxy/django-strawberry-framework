@@ -132,6 +132,7 @@ from django_strawberry_framework.utils._narrowing import (
     optional_instance,
     read_attr,
     require,
+    require_class,
     require_instance,
 )
 from django_strawberry_framework.utils._queryset_private import queryset_db
@@ -321,7 +322,7 @@ if TYPE_CHECKING:
     from django.db.models.fields.mixins import FieldCacheMixin
     from django.forms import Field as FormField
     from django.http import HttpRequest
-    from typing_extensions import Self, TypeIs
+    from typing_extensions import Self
 
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
@@ -1896,7 +1897,7 @@ def _stands_for_own_key(set_cls: type[FilterSet], filter_instance: Filter) -> bo
     its path, as Django walks it, is one segment (a leaf ending on a primary key: that key).
     """
     declaration = _leaf_declaration(filter_instance, set_cls)
-    declaring = require(declaration.filterset, _is_filterset_class)
+    declaring = require_class(declaration.filterset, FilterSet)
     return LOOKUP_SEP not in _filterset_walked_lookup(declaring, declaration.declared)[0]
 
 
@@ -2543,7 +2544,7 @@ def _hop_model(hop: RelationHop) -> type[models.Model]:
     if isinstance(hop, UndeclaredHop):
         return hop.model
     # A resolved branch target is a ``FilterSet`` declaring ``Meta.model``.
-    return require(require(hop.target, _is_filterset_class)._meta.model, is_model_class)
+    return require(require_class(hop.target, FilterSet)._meta.model, is_model_class)
 
 
 def _hop_relation(hop: RelationHop) -> str:
@@ -2608,7 +2609,7 @@ def _hop_source_model(hops: tuple[RelationHop, ...], index: int) -> type[models.
     owner = hops[index].owner
     if owner is not None:
         # The walk's owner is the walking ``FilterSet`` or one declaring a branch: model-backed.
-        return require(require(owner, _is_filterset_class)._meta.model, is_model_class)
+        return require(require_class(owner, FilterSet)._meta.model, is_model_class)
     # Only an undeclared hop following another undeclared hop has no owner.
     return _hop_model(hops[index - 1])
 
@@ -3515,21 +3516,13 @@ def _own_related_filters(filterset: type[object]) -> Mapping[str, RelatedFilter]
     return declaration_map(class_namespace(filterset).get("related_filters", {}), RelatedFilter)
 
 
-def _is_filterset_class(value: object) -> TypeIs[type[FilterSet]]:
-    """Whether ``value`` is a ``FilterSet`` subclass.
-
-    Asked of a walked hop's owner, and of the set a declared hop's declaration resolves.
-    """
-    return is_class(value) and issubclass(value, FilterSet)
-
-
 def _filter_declaration(hop: DeclaredHop) -> tuple[type[FilterSet], RelatedFilter]:
     """Return the ``FilterSet`` declaring ``hop`` and its ``RelatedFilter`` declaration.
 
     A filter set's walk reads its ``related_filters``, which hold only
     ``RelatedFilter`` declarations on ``FilterSet`` classes; anything else raises ``TypeError``.
     """
-    return require(hop.owner, _is_filterset_class), require_instance(
+    return require_class(hop.owner, FilterSet), require_instance(
         hop.related_obj,
         RelatedFilter,
     )
@@ -6613,7 +6606,7 @@ class FilterSet(
                 hop_visibility,
                 parent_db,
             )
-            result[field_name] = require(related_filter.filterset, _is_filterset_class).apply_sync(
+            result[field_name] = require_class(related_filter.filterset, FilterSet).apply_sync(
                 child_input,
                 scoped,
                 info,
@@ -6657,9 +6650,9 @@ class FilterSet(
                 hop_visibility,
                 parent_db,
             )
-            result[field_name] = await require(
+            result[field_name] = await require_class(
                 related_filter.filterset,
-                _is_filterset_class,
+                FilterSet,
             ).apply_async(
                 child_input,
                 scoped,
@@ -7758,7 +7751,7 @@ class FilterSet(
         """
         target_set = (
             # The walk continues only past a declared hop whose target resolved to a set class.
-            self._projection_child(require(hop.target, _is_filterset_class), hop)
+            self._projection_child(require_class(hop.target, FilterSet), hop)
             if isinstance(hop, DeclaredHop)
             else _UndeclaredHopSet(hop, self.request, self)
         )
@@ -7784,7 +7777,7 @@ class FilterSet(
 
         def bind(leaf: Filter, hop: RelationHop, field_name: str) -> Filter:
             face = (
-                object.__new__(require(hop.target, _is_filterset_class))
+                object.__new__(require_class(hop.target, FilterSet))
                 if isinstance(hop, DeclaredHop)
                 else _UndeclaredHopSet(hop, None)
             )
@@ -7925,7 +7918,7 @@ class FilterSet(
             if (
                 target_path in {target_pk.name, "pk"}
                 and isinstance(last, DeclaredHop)
-                and set_bound_definition(require(last.target, _is_filterset_class)) is None
+                and set_bound_definition(require_class(last.target, FilterSet)) is None
                 and not _stands_for_own_key(cls, filter_instance)
             ):
                 # A leaf walking a relation onto the target's primary key names a row of the

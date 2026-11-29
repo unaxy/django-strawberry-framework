@@ -155,7 +155,6 @@ from django_strawberry_framework.filters.inputs import (
     range_form_keys,
 )
 from django_strawberry_framework.filters.sets import (
-    _is_filterset_class,
     _widget_keys,
     filter_generation_provenance,
 )
@@ -163,7 +162,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.sets_mixins import ClassBasedTypeNameMixin
 from django_strawberry_framework.types import converters as converters_mod
 from django_strawberry_framework.types.finalizer import finalize_django_types
-from django_strawberry_framework.utils._narrowing import dict_of, read_attr, require
+from django_strawberry_framework.utils._narrowing import dict_of, read_attr, require_class
 from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.typing import object_result
 from tests._cleaned_filter_sets import cleaned_specimen
@@ -6897,7 +6896,7 @@ def test_relation_generation_hook_advice_follows_its_actual_selection(
     }
     if not replacement:
         attrs["leaf"] = CharFilter(field_name="branch")
-    filterset = require(type("ShelfHooked", (base,), attrs), _is_filterset_class)
+    filterset = require_class(type("ShelfHooked", (base,), attrs), FilterSet)
 
     _serve_on_a_column(library_models.Shelf, filterset)
     if replacement and delegating:

@@ -1,8 +1,8 @@
 """Tests for ``django_strawberry_framework/utils/_narrowing.py``'s checked narrowings.
 
-``require_instance`` and ``require`` are the checked narrowings the package applies to a
-value whose source guarantees its class but types it loosely. They inspect a Python
-value, not a GraphQL request, so there is no live sibling in
+``require_instance``, ``require`` and ``require_class`` are the checked narrowings the package
+applies to a value whose source guarantees its class but types it loosely. They inspect a
+Python value, not a GraphQL request, so there is no live sibling in
 ``examples/fakeshop/test_query/``.
 """
 
@@ -16,6 +16,7 @@ from django.db.models.sql.where import WhereNode
 from django.utils.functional import Promise, SimpleLazyObject, lazy
 from django.utils.translation import gettext_lazy
 
+from django_strawberry_framework import DjangoType
 from django_strawberry_framework.utils._narrowing import (
     del_item,
     get_item,
@@ -30,6 +31,7 @@ from django_strawberry_framework.utils._narrowing import (
     iter_of,
     optional_annotation,
     require,
+    require_class,
     require_instance,
     set_item,
 )
@@ -60,6 +62,20 @@ def test_require_refuses_a_value_the_predicate_rejects() -> None:
     """A value the predicate rejects raises ``TypeError`` naming the value's type."""
     with pytest.raises(TypeError, match=r"^expected the type the source guarantees, got int$"):
         _ = require(1, is_str)
+
+
+def test_require_class_answers_by_the_real_mro() -> None:
+    """``cls`` or a subclass comes back unchanged; another class or a non-class raises."""
+
+    class _AbstractType(DjangoType):
+        """A ``Meta``-less ``DjangoType`` subclass: an abstract base, registered nowhere."""
+
+    assert require_class(_AbstractType, DjangoType) is _AbstractType
+    assert require_class(DjangoType, DjangoType) is DjangoType
+    with pytest.raises(TypeError, match=r"^expected the type the source guarantees, got Model$"):
+        _ = require_class(models.Model, DjangoType)
+    with pytest.raises(TypeError, match=r", got NoneType$"):
+        _ = require_class(None, DjangoType)
 
 
 class _StrSubclass(str):

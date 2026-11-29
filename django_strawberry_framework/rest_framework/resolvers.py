@@ -154,7 +154,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, TypeGuard, TypeVar, cast
 
 from django.db import transaction
-from django.db.models import Field, QuerySet
+from django.db.models import QuerySet
 from django.db.models.signals import post_save, pre_save
 from rest_framework import serializers
 from rest_framework.exceptions import ErrorDetail
@@ -217,7 +217,7 @@ from django_strawberry_framework.utils.relations import (
     is_model_class,
     written_model_field,
 )
-from django_strawberry_framework.utils.typing import call_forwarded
+from django_strawberry_framework.utils.typing import _FieldAny, call_forwarded
 from django_strawberry_framework.utils.write_transaction import (
     base_locked_queryset,
     conflict_error,
@@ -305,13 +305,6 @@ if TYPE_CHECKING:
         """A DRF validator that reads the database through a ``queryset`` (``UniqueValidator`` and kin)."""
 
         queryset: _RowSource
-
-    #: Any model field, its set and get types unread.
-    _FieldAny: TypeAlias = models.Field[object, object]
-else:
-    # ``Field`` has no ``__class_getitem__`` at runtime (only the ``django_stubs_ext``
-    # patch adds one): the hint stays the class.
-    _FieldAny = Field
 
 
 #: One serializer's validators, kept in their own type through the queryset pinning.

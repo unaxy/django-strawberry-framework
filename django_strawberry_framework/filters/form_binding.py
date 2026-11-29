@@ -21,11 +21,10 @@ from typing_extensions import override
 
 from django_strawberry_framework.utils._narrowing import (
     instance_state,
-    is_class,
     is_list_or_tuple,
     list_of,
     read_attr,
-    require,
+    require_class,
     require_instance,
 )
 from django_strawberry_framework.utils.typing import object_result
@@ -42,7 +41,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from django_filters import Filter
-    from typing_extensions import TypeIs
 
 
 def present_json_value(field: forms.Field, value: object, *, members: bool = False) -> object:
@@ -331,11 +329,6 @@ class _BoundFilterForm(forms.Form):
         return object_result(widget.value_from_datadict, reads, self.files, html_name)
 
 
-def _is_form_class(value: object) -> TypeIs[type[forms.Form]]:
-    """Whether ``value`` is a Django ``Form`` subclass; asked of the class ``type()`` built."""
-    return is_class(value) and issubclass(value, forms.Form)
-
-
 def bound_filter_form_class(
     actual: type[forms.Form],
     bindings: FilterFormBindings,
@@ -348,14 +341,14 @@ def bound_filter_form_class(
     if issubclass(actual, _BoundFilterForm) and actual._filter_bindings is bindings:
         return actual
     bases = (_BoundFilterForm,) if actual is forms.Form else (actual, _BoundFilterForm)
-    return require(
+    return require_class(
         object_result(
             type,
             actual.__name__,
             bases,
             {"_filter_bindings": bindings, "__module__": actual.__module__},
         ),
-        _is_form_class,
+        forms.Form,
     )
 
 
@@ -533,11 +526,6 @@ def cleaning_route(form: forms.BaseForm) -> bool | None:
     return form.is_bound and not (form.empty_permitted and not form.has_changed())
 
 
-def _is_bind_asking_form_class(value: object) -> TypeIs[type[BindAskingFilterForm]]:
-    """Whether ``value`` is a ``BindAskingFilterForm`` subclass; asked of the class ``type()`` built."""
-    return is_class(value) and issubclass(value, BindAskingFilterForm)
-
-
 def bind_asking_form_class(
     actual: type[forms.Form],
     asks: FilterFormAsks,
@@ -549,22 +537,22 @@ def bind_asking_form_class(
         def full_clean(self: BindAskingFilterForm) -> None:
             self._ask_full_clean(lambda: super(owned, self).full_clean())
 
-        owned = require(
+        owned = require_class(
             object_result(
                 type,
                 actual.__name__,
                 (actual,),
                 {"_filter_asks": asks, "full_clean": full_clean, "__module__": actual.__module__},
             ),
-            _is_bind_asking_form_class,
+            BindAskingFilterForm,
         )
         return owned
-    return require(
+    return require_class(
         object_result(
             type,
             actual.__name__,
             (BindAskingFilterForm, actual),
             {"_filter_asks": asks, "__module__": actual.__module__},
         ),
-        _is_bind_asking_form_class,
+        BindAskingFilterForm,
     )

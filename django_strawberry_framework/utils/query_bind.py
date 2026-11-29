@@ -36,6 +36,7 @@ from django_strawberry_framework.utils._narrowing import (
     list_iter,
     read_attr,
     require,
+    require_class,
     require_instance,
 )
 from django_strawberry_framework.utils.errors import (
@@ -57,7 +58,6 @@ if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper
     from django.db.models import QuerySet
     from django.db.models.sql.query import Query
-    from typing_extensions import TypeIs
 
     from django_strawberry_framework.utils.typing import ConcreteField
 
@@ -322,7 +322,7 @@ def _driver_array_cast_refuses(connection: BaseDatabaseWrapper, param: object) -
     transformer_type = read_attr(adapt, "Transformer", None)
     if not isinstance(transformer_type, type):
         return False
-    data_error = require(read_attr(driver, "DataError"), _is_exception_class)
+    data_error = require_class(read_attr(driver, "DataError"), Exception)
     raw_connection = read_attr(connection, "connection")
     adapters = read_attr(driver if raw_connection is None else raw_connection, "adapters")
     try:
@@ -342,11 +342,6 @@ def _driver_array_cast_refuses(connection: BaseDatabaseWrapper, param: object) -
         if oid == read_attr(info, "array_oid"):
             return refuses_integer_range(connection, signed, (param,))
     return False
-
-
-def _is_exception_class(value: object) -> TypeIs[type[Exception]]:
-    """Whether ``value`` is an ``Exception`` class, as a DB-API driver's ``DataError`` is."""
-    return isinstance(value, type) and issubclass(value, Exception)
 
 
 #: The ``Model`` method ``validate_unique()`` runs the date checks through.

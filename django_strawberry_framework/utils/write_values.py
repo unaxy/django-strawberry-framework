@@ -45,7 +45,6 @@ from typing import TYPE_CHECKING
 
 from django.db import Error as DatabaseError
 from django.db.models.deletion import ProtectedError, RestrictedError
-from django.db.models.fields import Field
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import Signal
 from strawberry import relay
@@ -81,7 +80,7 @@ from .querysets import (
     visible_related_object,
     visible_related_objects,
 )
-from .typing import strawberry_schema_from_info
+from .typing import _FieldAny, strawberry_schema_from_info
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Container, Generator
@@ -101,14 +100,9 @@ if TYPE_CHECKING:
     _FieldHandler: TypeAlias = Callable[[InputFieldSpec, object], FieldError | None]
     #: One flavor relation decoder, called with the shared keyword arguments.
     _RelationDecoder: TypeAlias = Callable[..., tuple[object, FieldError | None]]
-    #: Any model field, its set and get types unread.
-    _FieldAny: TypeAlias = Field[object, object]
     #: One ``attempted_saves`` record: (instance, the save's ``update_fields``, the frame
     #: of the call that sent its ``pre_save``).
     AttemptedSave: TypeAlias = tuple[models.Model, frozenset[str] | None, FrameType | None]
-else:
-    # ``Field`` has no ``__class_getitem__`` at runtime: the hint stays the class.
-    _FieldAny = Field
 
 
 def unstorable_text_error(field_name: str, value: object) -> FieldError | None:
@@ -710,7 +704,7 @@ def unstorable_columns(
     column's ``attname`` is read, so a foreign key with no related row reads ``None``
     instead of raising.
     """
-    columns: list[models.Field[object, object]] = []
+    columns: list[_FieldAny] = []
     for field in instance._meta.concrete_fields:
         if field.name not in names or not field.editable or field.primary_key:
             continue

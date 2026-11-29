@@ -274,7 +274,7 @@ from django_strawberry_framework.utils.relations import (
     is_model_class,
     is_single_column_foreign_key,
 )
-from django_strawberry_framework.utils.typing import object_result
+from django_strawberry_framework.utils.typing import _FieldAny, object_result
 from django_strawberry_framework.utils.widgets import bound_value as _bound_value
 from django_strawberry_framework.utils.widgets import reads_json_text, widget_entries, widget_keys
 from django_strawberry_framework.utils.write_transaction import (
@@ -360,16 +360,12 @@ _FORM_ASYNC_RECOURSE = sync_pipeline_recourse("form mutation")
 
 
 if TYPE_CHECKING:
-    # Each model parameter is read-only here, so the ``Model`` bound covers every form
-    # and field.
+    # Each model parameter is read-only here, so the ``Model`` bound covers every form.
     _ModelFormAny: TypeAlias = forms.ModelForm[models.Model]
-    #: Any model field, its set and get types unread.
-    _FieldAny: TypeAlias = models.Field[object, object]
 else:
-    # Neither has a ``__class_getitem__`` at runtime (only the
-    # ``django_stubs_ext`` patch adds one): each hint stays the bare class.
+    # ``ModelForm`` has no ``__class_getitem__`` at runtime (only the ``django_stubs_ext``
+    # patch adds one): the hint stays the bare class.
     _ModelFormAny = forms.ModelForm
-    _FieldAny = models.Field
 
 
 def _stored_key_is_form_key(link: ForeignKeyField, form_field: _ModelChoiceFieldAny) -> bool:
@@ -1918,7 +1914,7 @@ def _coerced_null_fields(form: _ModelFormAny, *, creating: bool) -> list[_FieldA
     instance = form.instance
     options = form._meta
     cleaned_data: Mapping[str, object] = form.cleaned_data
-    coerced_fields: list[models.Field[object, object]] = []
+    coerced_fields: list[_FieldAny] = []
     for field in instance._meta.concrete_fields:
         name = field.name
         form_field = form.fields.get(name)

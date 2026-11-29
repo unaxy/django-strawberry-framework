@@ -93,7 +93,6 @@ from django.db.models.expressions import (
     OrderBy,
 )
 from django.db.models.manager import BaseManager
-from django.db.models.options import Options
 from django.db.models.query import (
     ModelIterable,
 )
@@ -136,7 +135,7 @@ from .relations import (
     reverse_relation_by_accessor,
     stored_value_link,
 )
-from .typing import is_async_callable, object_result
+from .typing import _OptionsAny, is_async_callable, object_result
 from .write_transaction import (
     current_write_pipeline,
     pin_write_queryset,
@@ -158,8 +157,6 @@ if TYPE_CHECKING:
     from ._queryset_private import PrefetchLookup
     from .typing import ConcreteField, ModelField
 
-    #: Any model's ``Options``.
-    _OptionsAny: TypeAlias = Options[models.Model]
     #: A resolver source after ``Manager`` coercion: a ``QuerySet`` flagged ``True``, or
     #: any other value (a list, a generator) flagged ``False``. The flag discriminates
     #: the union, so ``source[1] is True`` narrows ``source[0]`` to the queryset.
@@ -185,7 +182,7 @@ if TYPE_CHECKING:
         """One ``PathInfo`` step of ``Query.names_to_path``, as the order-name readers read it."""
 
         @property
-        def to_opts(self) -> Options[models.Model]: ...
+        def to_opts(self) -> _OptionsAny: ...
 
         @property
         def join_field(self) -> _JoiningRelation: ...
@@ -206,9 +203,6 @@ if TYPE_CHECKING:
         ...
 
 else:
-    # ``Options`` has no ``__class_getitem__`` at runtime (only the ``django_stubs_ext``
-    # patch adds one): the hint stays the class.
-    _OptionsAny = Options
     is_manager = BaseManager.__instancecheck__
 
 _T = TypeVar("_T")
@@ -643,7 +637,7 @@ def resolve_order_name(query: sql.Query, name: str, opts: _OptionsAny) -> Resolv
     always expands.
     """
     path, final_field, _targets, rest = _names_to_path(query, name.split(LOOKUP_SEP), opts)
-    related_opts: Options[models.Model] | None = path[-1].to_opts if path and not rest else None
+    related_opts: _OptionsAny | None = path[-1].to_opts if path and not rest else None
     substitute = (
         related_opts.ordering
         if related_opts is not None

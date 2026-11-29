@@ -194,19 +194,6 @@ CHECKER_ONLY: frozenset[str] = frozenset(
 
 #: Sites nothing evaluates that subscript a ``False`` target: ``(site, target)`` -> count.
 AUDITED_SITES: dict[tuple[str, str], int] = {
-    # Function-local variable annotations: never evaluated or stored (PEP 526).
-    (
-        "django_strawberry_framework/forms/resolvers.py::_coerced_null_fields",
-        "django.db.models.Field",
-    ): 1,
-    (
-        "django_strawberry_framework/utils/querysets.py::resolve_order_name",
-        "django.db.models.options.Options",
-    ): 1,
-    (
-        "django_strawberry_framework/utils/write_values.py::unstorable_columns",
-        "django.db.models.Field",
-    ): 1,
     # ``if TYPE_CHECKING:`` bodies: never executed.
     (
         "django_strawberry_framework/forms/sets.py::_ModelFormConstructionHooks.get_form",
@@ -215,10 +202,6 @@ AUDITED_SITES: dict[tuple[str, str], int] = {
     (
         "django_strawberry_framework/utils/lazy.py::_LAZY_OBJECT",
         "django.utils.functional.LazyObject",
-    ): 1,
-    (
-        "django_strawberry_framework/utils/querysets.py::_PathStep.to_opts",
-        "django.db.models.options.Options",
     ): 1,
 }
 

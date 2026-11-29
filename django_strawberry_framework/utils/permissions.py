@@ -54,6 +54,7 @@ from ._narrowing import (
     optional_instance,
     read_attr,
     require,
+    require_class,
     require_instance,
 )
 from .input_values import (
@@ -71,7 +72,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, MutableMapping
 
     from django.db import models
-    from typing_extensions import TypeIs
 
     from django_strawberry_framework.sets_mixins import ActiveInputPermissionMixin
     from django_strawberry_framework.types.base import DjangoType
@@ -852,11 +852,6 @@ def _permission_mixin() -> type[ActiveInputPermissionMixin]:
     return ActiveInputPermissionMixin
 
 
-def _is_permission_set(value: object) -> TypeIs[type[ActiveInputPermissionMixin]]:
-    """Return whether ``value`` is a set class carrying the shared permission facade (real MRO)."""
-    return is_class(value) and issubclass(value, _permission_mixin())
-
-
 def run_active_input_permission_checks(
     cls: type[ActiveInputPermissionMixin],
     input_value: object,
@@ -934,7 +929,7 @@ def run_active_input_permission_checks(
         # any gate below fires, never skipped as a branch with no child set to check.
         child_target: object = getattr(related_obj, cls._permission.target_attr, None)
         if child_target is not None:
-            child_set = require(child_target, _is_permission_set)
+            child_set = require_class(child_target, _permission_mixin())
             # Child set is (usually) a different class; it keys its own per-class
             # set inside the shared ``fired`` map and allocates its own bare.
             # Thread the shared depth budget so a self-referential related branch

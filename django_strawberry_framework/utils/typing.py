@@ -37,6 +37,8 @@ import operator
 from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar
 
 from asgiref.sync import iscoroutinefunction
+from django.db.models import Field
+from django.db.models.options import Options
 from graphql import GraphQLList, GraphQLNonNull
 from strawberry.schema import Schema
 from strawberry.schema.schema_converter import GraphQLCoreConverter
@@ -72,8 +74,8 @@ if TYPE_CHECKING:
     from strawberry.types.base import StrawberryType
     from typing_extensions import TypeIs
 
-    # The package's shared type aliases (type-checking only; nothing imports them
-    # at runtime).
+    # The package's shared type aliases (type-checking only, except the two the ``else:``
+    # arm binds to their bare classes).
     #: A concrete or forward-relation model ``Field`` of any column class. The read
     #: type is covariant, so ``object`` admits every column; the contravariant set
     #: type has no such bound (``Never`` makes basedpyright type a dataclass slot
@@ -92,6 +94,10 @@ if TYPE_CHECKING:
     #: Both resolver ``info`` flavors: the resolve-time Strawberry ``Info`` and the
     #: plan-time graphql-core ``GraphQLResolveInfo``.
     EitherInfo: TypeAlias = Info[object, object] | GraphQLResolveInfo[object]
+    #: Any model's ``Options``.
+    _OptionsAny: TypeAlias = Options[models.Model]
+    #: Any model field, its set and get types unread.
+    _FieldAny: TypeAlias = Field[object, object]
 
     #: What a ``GraphQLNonNull`` wraps: graphql-core's ``GraphQLNullableType``, with
     #: the list member it leaves bare parametrized by ``GraphQLList``'s own bound.
@@ -120,6 +126,9 @@ if TYPE_CHECKING:
 else:
     graphql_fields = operator.attrgetter("fields")
     graphql_input_fields = operator.attrgetter("fields")
+    # ``Options`` and ``Field`` have no ``__class_getitem__`` at runtime: each hint stays the class.
+    _OptionsAny = Options
+    _FieldAny = Field
 
 __all__ = (
     "MAX_TYPE_WRAPPER_DEPTH",

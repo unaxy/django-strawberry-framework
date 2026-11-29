@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, TypeVar, cast
 from django.core.exceptions import FieldDoesNotExist, FieldError
 from django.db import connections, models
 from django.db.models.expressions import Col
-from django.db.models.options import Options
 from django.db.models.sql.query import Query
 from graphql import GraphQLError
 from strawberry import relay
@@ -96,7 +95,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.keyset import CursorColumn
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
-    from django_strawberry_framework.utils.typing import ConcreteField
+    from django_strawberry_framework.utils.typing import ConcreteField, _OptionsAny
 
     from .field_meta import FieldMeta
     from .hints import OptimizerHint
@@ -112,11 +111,6 @@ if TYPE_CHECKING:
         list[str | None],
         list[tuple[str | None, str]],
     ]
-    #: Any model's ``Options``.
-    _OptionsAny: TypeAlias = Options[models.Model]
-else:
-    # ``Options`` has no ``__class_getitem__`` at runtime: the hint stays the class.
-    _OptionsAny = Options
 
 _M = TypeVar("_M", bound=models.Model)
 

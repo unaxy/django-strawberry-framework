@@ -81,7 +81,7 @@ import uuid
 from dataclasses import dataclass
 from enum import Enum, EnumMeta
 from types import GenericAlias
-from typing import TYPE_CHECKING, TypeAlias, TypeGuard, TypeVar, cast
+from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast
 
 import strawberry
 from django.db import models
@@ -932,18 +932,6 @@ def build_enum_from_choices(
     return strawberry.enum(enum_cls)
 
 
-def _is_choice_group(label: object) -> TypeGuard[list[object] | tuple[object, ...]]:
-    """Return whether a choice entry's second slot holds a group's inner pairs.
-
-    Django's grouped-choices form is ``(group_label, [(value, label), ...])``. In the flat form
-    the second element is always a label; in the grouped form it is a sequence of
-    ``(value, label)`` pairs. Detecting on the second slot rather than the first is the
-    load-bearing distinction: in the grouped form the first slot is the human-readable group
-    name (a string), so testing it produces a false negative.
-    """
-    return isinstance(label, (list, tuple))
-
-
 def _unpack_choice_entry(entry: object, *, source_label: str) -> tuple[object, object]:
     """Return one choice entry as its ``(value, label)`` pair, refusing a malformed entry.
 
@@ -1010,7 +998,7 @@ def _normalize_choice_pairs(
         )
 
     for _value, label in normalized_pairs:
-        if _is_choice_group(label):
+        if is_list_or_tuple(label):
             raise ConfigurationError(
                 f"{source_label} uses Django's grouped-choices "
                 "form (nested tuples for option groups). Only the flat "
@@ -1099,14 +1087,14 @@ def choice_column_values(field: "ConcreteField") -> list[object]:
 def choice_column_is_grouped(field: "ConcreteField") -> bool:
     """Return whether a column declares Django's grouped-choices form, which has no read enum.
 
-    An entry is a group when its second slot holds the group's inner pairs (``_is_choice_group``);
+    An entry is a group when its second slot holds the group's inner pairs (a list or tuple);
     a malformed entry is no group here and is refused by whichever check reads it next.
     """
     entries: tuple[object, ...] = tuple(field.choices or [])
     return any(
         is_list_or_tuple(entry)
         and len(entry) == _CHOICE_ENTRY_LENGTH
-        and _is_choice_group(entry[1])
+        and is_list_or_tuple(entry[1])
         for entry in entries
     )
 

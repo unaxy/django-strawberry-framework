@@ -960,11 +960,6 @@ class DjangoType:
         return not read_attr(cls, "_is_default_get_queryset", True)
 
 
-def _is_django_type_class(value: object) -> "TypeIs[type[DjangoType]]":
-    """Return whether ``value`` is a ``DjangoType`` subclass, asked of its real MRO."""
-    return is_class(value) and issubclass(value, DjangoType)
-
-
 def _normalize_fields_spec(value: object) -> tuple[str, ...] | Literal["__all__"] | None:
     """Normalize ``Meta.fields`` for storage on ``DjangoTypeDefinition``."""
     if value is None:
