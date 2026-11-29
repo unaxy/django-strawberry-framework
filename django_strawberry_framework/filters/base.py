@@ -3752,8 +3752,8 @@ def refuse_identityless_relation(
     )
 
 
-#: The packages whose form-field code the queryset ask trusts: Django's, django-filter's and
-#: this one's.
+#: The packages whose form-field classes the queryset ask trusts: Django's, django-filter's
+#: and this one's.
 _SHIPPED_FORM_PACKAGES = frozenset({"django", "django_filters", __name__.partition(".")[0]})
 
 
@@ -3761,17 +3761,26 @@ def _field_needs_a_queryset(field_class: object) -> bool:
     """Whether building ``field_class`` runs Django's ``ModelChoiceField.__init__`` with no queryset.
 
     Django's ``ModelChoiceField`` (and ``ModelMultipleChoiceField``, its subclass) takes its
-    ``queryset`` as a required argument. Every ``__init__`` its real MRO defines before
-    Django's one (read through each class's own namespace) is
-    shipped code that forwards the keyword arguments it is given (django-filter's
-    ``ChoiceIteratorMixin`` and ``BaseCSVField``), so a filter supplying no queryset builds
-    the field without one. A consumer ``__init__`` before it can supply one, and is trusted.
+    ``queryset`` as a required argument. When each ``__init__`` its real MRO defines before
+    Django's one (read through each class's own namespace) is shipped code, it forwards the
+    keyword arguments it is given (django-filter's ``ChoiceIteratorMixin`` and
+    ``BaseCSVField``), so a filter supplying no queryset builds the field without one.
+    A consumer ``__init__`` before it can supply one, and is trusted.
+    Its defining class answers ownership: ``functools.wraps`` copies a native constructor's
+    module onto a distinct consumer function. Directly reusing a shipped initializer from
+    the same MRO still forwards the arguments unchanged.
     """
     if not (is_class(field_class) and issubclass(field_class, ModelChoiceField)):
         return False
+    shipped_initializers = tuple(
+        init
+        for klass in field_class.__mro__
+        if introspection.defined_in(klass, _SHIPPED_FORM_PACKAGES)
+        and (init := class_namespace(klass).get("__init__")) is not None
+    )
     before = takewhile(lambda klass: klass is not ModelChoiceField, field_class.__mro__)
     return all(
-        introspection.defined_in(init, _SHIPPED_FORM_PACKAGES)
+        any(init is shipped for shipped in shipped_initializers)
         for klass in before
         if (init := class_namespace(klass).get("__init__")) is not None
     )

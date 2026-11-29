@@ -5,15 +5,22 @@ and reads its qs property. No target DjangoType is registered, so generated
 relation leaves keep their raw-key form behavior rather than Relay conversion.
 """
 
+from functools import wraps
+
 import pytest
 import strawberry
 from apps.library import models
+from django import forms
 from django.db.models import Model, QuerySet
 from django.http import HttpRequest
+from django_filters import ModelChoiceFilter
 from graphql_client import JSONObject, SchemaMount, graphql_payload, json_object
+from strawberry import relay
 from strawberry.scalars import JSON
 
 from django_strawberry_framework import (
+    DjangoConnection,
+    DjangoConnectionField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
@@ -79,6 +86,82 @@ def _post(schema: DjangoSchema, where: JSONObject, label: str) -> JSONObject:
             variables={"where": where},
             url="/graphql-raw-relation-form/",
         )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("served", [False, True], ids=["raw-unserved", "typed-served"])
+def test_a_wrapped_project_field_initializer_supplies_its_own_queryset(*, served: bool) -> None:
+    """Copied Django metadata never hides a project constructor supplying its branch rows."""
+    selected = models.Branch.objects.create(name="selected")
+    other = models.Branch.objects.create(name="other")
+    models.Shelf.objects.create(branch=selected, code="selected")
+    models.Shelf.objects.create(branch=other, code="other")
+    constructions: list[str | None] = []
+
+    class BranchChoiceField(forms.ModelChoiceField[models.Branch]):
+        @wraps(forms.ModelChoiceField[models.Branch].__init__)
+        def __init__(
+            self,
+            *,
+            label: str | None,
+            empty_label: str,
+            required: bool,
+        ) -> None:
+            constructions.append(label)
+            super().__init__(
+                queryset=models.Branch.objects.all(),
+                label=label,
+                empty_label=empty_label,
+                required=required,
+            )
+
+    branch_choice_filter = type(
+        "BranchChoiceFilter",
+        (ModelChoiceFilter,),
+        {"field_class": BranchChoiceField},
+    )
+    assert issubclass(branch_choice_filter, ModelChoiceFilter)
+
+    class ShelfChoices(FilterSet):
+        branch = branch_choice_filter(field_name="branch")
+
+        class Meta:
+            model = models.Shelf
+            fields = []
+
+    if served:
+
+        class ChoiceShelf(DjangoType):
+            class Meta:
+                model = models.Shelf
+                fields = ("id", "code")
+                interfaces = (relay.Node,)
+                filterset_class = ShelfChoices
+
+        @strawberry.type
+        class Query:
+            rows: DjangoConnection[ChoiceShelf] = DjangoConnectionField(ChoiceShelf)
+
+        finalize_django_types()
+        schema = DjangoSchema(query=Query, config=strawberry_config())
+        assert constructions == []
+        with _MOUNT.serving(schema):
+            payload = graphql_payload(
+                f"{{ rows(filter: {{branch: {{exact: {saved_pk(selected)}}}}}) "
+                "{ edges { node { code } } } }",
+                url="/graphql-raw-relation-form/",
+            )
+        assert payload == {"data": {"rows": {"edges": [{"node": {"code": "selected"}}]}}}
+    else:
+        schema = _schema(ShelfChoices, models.Shelf, "code")
+        assert constructions == []
+        assert _post(schema, {"branch": str(saved_pk(selected))}, "code") == {
+            "data": {
+                "rows": [{"code": "selected"}],
+                "allRows": [{"code": "other"}, {"code": "selected"}],
+            },
+        }
+    assert constructions
 
 
 @pytest.mark.django_db

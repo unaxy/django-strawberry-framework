@@ -5074,6 +5074,18 @@ class _PlainSpecimenMultipleChoiceField(forms.ModelMultipleChoiceField[ScalarSpe
     """A multiple model-choice form field of the project's own with no ``__init__``."""
 
 
+class _ReusedSpecimenChoiceField(forms.ModelChoiceField[ScalarSpecimen]):
+    """Reusing Django's initializer supplies no queryset."""
+
+    __init__ = forms.ModelChoiceField[ScalarSpecimen].__init__
+
+
+class _ReusedSpecimenMultipleChoiceField(forms.ModelMultipleChoiceField[ScalarSpecimen]):
+    """Reusing Django's multiple-choice initializer supplies no queryset."""
+
+    __init__ = forms.ModelMultipleChoiceField[ScalarSpecimen].__init__
+
+
 def _is_model_choice_filter_class(value: object) -> TypeIs[type[ModelChoiceFilter]]:
     return isinstance(value, type) and issubclass(value, ModelChoiceFilter)
 
@@ -5165,6 +5177,21 @@ _QUERYSETLESS_CHOICES: dict[str, tuple[Callable[[], type[FilterSet]], str, str, 
         lambda: _specimen_set(
             [],
             {"probe": _multiple_choice_over(_PlainSpecimenMultipleChoiceField)},
+        ),
+        "FieldClassMultipleChoice",
+        "probe",
+        "children",
+    ),
+    "field-class-reuses-native-init": (
+        lambda: _specimen_set([], {"probe": _choice_over(_ReusedSpecimenChoiceField)}),
+        "FieldClassChoice",
+        "probe",
+        "parent",
+    ),
+    "multiple-field-class-reuses-native-init": (
+        lambda: _specimen_set(
+            [],
+            {"probe": _multiple_choice_over(_ReusedSpecimenMultipleChoiceField)},
         ),
         "FieldClassMultipleChoice",
         "probe",
