@@ -480,21 +480,9 @@ def _operation_states(
     )
 
 
-def _binding(variable: ContextVar[_ValueT], token: Token[_ValueT]) -> _Binding:
-    """Record one binding as the reset that undoes it.
-
-    Every binding is reset where it was created: a scope spanning a ``yield``
-    binds nothing (:func:`_bind`), so no token crosses a task, and one that
-    cannot be reset here is a bookkeeping defect Python's own ``ValueError`` /
-    ``RuntimeError`` answers. A binding handed over by another scope resets
-    through :func:`_reset_adopted_binding` instead.
-    """
-    return functools.partial(variable.reset, token)
-
-
 def _bind_resumed(variable: ContextVar[_ValueT], value: _ValueT) -> _Binding:
     """Bind ``variable`` to ``value`` again for one resume."""
-    return _binding(variable, variable.set(value))
+    return functools.partial(variable.reset, variable.set(value))
 
 
 def _bind(
@@ -522,26 +510,29 @@ def _bind(
     if _RUNNER_SCOPES.get() is scope:
         return []
     bindings: list[_Binding] = []
-    bindings.append(_binding(_RUNNER_SCOPES, _RUNNER_SCOPES.set(scope)))
+    bindings.append(functools.partial(_RUNNER_SCOPES.reset, _RUNNER_SCOPES.set(scope)))
     if scope.mode is not None:
-        bindings.append(_binding(*bind_operation_mode(scope.mode)))
+        mode_variable, mode_token = bind_operation_mode(scope.mode)
+        bindings.append(functools.partial(mode_variable.reset, mode_token))
     for extension, state in states:
         carrier = extension._operation_carrier
-        bindings.append(_binding(carrier, carrier.set(ref(state))))
+        bindings.append(functools.partial(carrier.reset, carrier.set(ref(state))))
         bindings.extend(rebind() for rebind in state.resumed_bindings())
     if registrar or _RESUME_REGISTRARS.get() is not None:
         # A different runner owns its registrations. In particular, a nested
         # operation in a copied context must not hand its tokens to the outer
         # resume's mutable registrar, whose context cannot reset them.
         value = bindings if registrar else None
-        bindings.append(_binding(_RESUME_REGISTRARS, _RESUME_REGISTRARS.set(value)))
+        bindings.append(functools.partial(_RESUME_REGISTRARS.reset, _RESUME_REGISTRARS.set(value)))
     return bindings
 
 
 def _unbind(bindings: list[_Binding]) -> None:
     """Reset every binding this scope made, last first.
 
-    The reset is what gives THIS context its enclosing operation back.
+    The reset is what gives THIS context its enclosing operation back. A reset that
+    cannot run here is a bookkeeping defect Python's own ``ValueError`` /
+    ``RuntimeError`` answers.
     """
     for reset in reversed(bindings):
         reset()

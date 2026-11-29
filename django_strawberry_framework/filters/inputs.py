@@ -1299,17 +1299,6 @@ def _refuse_form_serving_no_value(
     )
 
 
-def _is_hidden_flat_copy(filterset_cls: type[FilterSet], filter_instance: Filter) -> bool:
-    """Whether the enabled flat-filter setting hides a leaf of this set.
-
-    The input builder and the served reach walk each read the setting once
-    and use the same rule for recognizing an expansion's own copies.
-    """
-    from .sets import _is_flat_copy  # noqa: PLC0415 - import cycle
-
-    return _is_flat_copy(filterset_cls, filter_instance)
-
-
 def _served_reach(
     served: Iterable[type[FilterSet]],
 ) -> Iterator[tuple[type[FilterSet], type[FilterSet], tuple[str, ...]]]:
@@ -1319,14 +1308,14 @@ def _served_reach(
     the set's published filter table still holds (the declared ``RelatedFilter`` itself or
     one held under its declared name, never an expansion copy) or a flat copy the schema
     publishes (each copy's child set, ``ChildProjection.filterset``, unless
-    ``HIDE_FLAT_FILTERS`` hides the copy: ``_is_hidden_flat_copy``, the input builder's own
+    ``HIDE_FLAT_FILTERS`` hides the copy: ``_is_flat_copy``, the input builder's own
     rule); a ``get_filters`` override that drops both serves no request through the branch.
     Breadth first, each set once, the served sets first, each yielded before its branches
     are read, so a caller refusing a set's leaf stops before a later set builds: ``root``
     is the served set it was first reached from and ``through`` the ``RelatedFilter``
     attributes crossed, ``<Set>.<attribute>`` outermost first (empty for a served set).
     """
-    from .sets import _expansion_record  # noqa: PLC0415 - import cycle
+    from .sets import _expansion_record, _is_flat_copy  # noqa: PLC0415 - import cycle
 
     hide_flat = bool(hide_flat_filters_setting())
     # The list grows while it is walked.
@@ -1346,7 +1335,7 @@ def _served_reach(
             (record.filterset, record.branch)
             for leaf in table.values()
             if (record := _expansion_record(leaf)) is not None
-            and (not hide_flat or not _is_hidden_flat_copy(filterset_cls, leaf))
+            and (not hide_flat or not _is_flat_copy(filterset_cls, leaf))
         ]
         related_filters = filterset_cls.related_filters
         branches.extend(
@@ -2995,6 +2984,8 @@ def _build_input_fields(
     paths, one bag attr per lookup the table holds. Populates ``_field_specs``
     for the active-field walk and the permission gates.
     """
+    from .sets import _is_flat_copy  # noqa: PLC0415 - import cycle
+
     related_filters = filterset_cls.related_filters
     lookup_table = filter_lookup_table(filterset_cls)
 
@@ -3034,7 +3025,7 @@ def _build_input_fields(
             own_lookups = {
                 token: entry
                 for token, entry in lookup_bag.items()
-                if not _is_hidden_flat_copy(filterset_cls, entry[1])
+                if not _is_flat_copy(filterset_cls, entry[1])
             }
             if own_lookups:
                 yield top_name, own_lookups

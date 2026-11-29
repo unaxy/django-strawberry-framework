@@ -50,7 +50,6 @@ from django_strawberry_framework.sets_mixins import (
     ClassBasedTypeNameMixin,
     SetLifecycleAttrs,
     collect_related_declarations,
-    declaration_map,
     expanded_once,
     reject_captured_branches,
     reject_unknown_exclude_names,
@@ -316,17 +315,10 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
 
         def _build() -> OrderedDict[str, RelatedOrder | None]:
             fields = cls._expand_meta_fields()
-            # The metaclass stores ``related_orders`` from
-            # ``sets_mixins.py::collect_related_declarations`` (``RelatedOrder`` only).
-            related_orders = declaration_map(
-                introspection.mro_attr(cls, "related_orders", {}),
-                RelatedOrder,
-            )
-            for k, v in related_orders.items():
-                fields[k] = v
+            fields.update(cls.related_orders)
             reject_captured_branches(
                 cls,
-                related_orders,
+                cls.related_orders,
                 family=OrderSet,
                 related_attr="related_orders",
                 target_attr="orderset",
@@ -486,10 +478,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
     @classmethod
     def _declared_order_names(cls) -> Iterable[str]:
         """Return the names of the ``RelatedOrder`` branches this class declares or inherits."""
-        return declaration_map(
-            introspection.mro_attr(cls, "related_orders", {}),
-            RelatedOrder,
-        ).keys()
+        return cls.related_orders.keys()
 
     # ------------------------------------------------------------------
     # Resolver-facing API (spec-028 Decision 8)

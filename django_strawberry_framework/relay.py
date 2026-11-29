@@ -317,7 +317,7 @@ def _coerce_pk_or_none(
     resolved_type: type[_RelayDjangoType],
     node_id: object,
     *,
-    alias: str,
+    alias: str | None = None,
 ) -> object:
     """Coerce ``node_id`` to the resolution field's Python type; ``None`` if uncoercible.
 
@@ -328,7 +328,8 @@ def _coerce_pk_or_none(
     as "identifies no row" -> ``null`` (single) / positional ``null`` hole
     (batch), with no query issued, so the no-existence-oracle property is
     unaffected (Decision 5). The coercion mechanics (``to_python``, then the bind
-    the lookup makes on the database ``alias`` it reads and the column's storage
+    the lookup makes on the database ``alias`` it reads, by default the read alias of the
+    type's model (``utils/querysets.py::lookup_read_alias``), and the column's storage
     domain, so neither the node lookup nor the relation ``pk__in`` visibility query
     can raise a backend error; the field's own validators are not run, so an id
     they would refuse still resolves a row that holds it) are the shared
@@ -349,10 +350,11 @@ def _coerce_pk_or_none(
     skips coercion and passes the raw string) is the shared
     ``_node_id_slot`` rule.
     """
+    using = lookup_read_alias(model_for(resolved_type)) if alias is None else alias
     field = _node_id_slot(resolved_type)[1]
     if field is None:
         return node_id
-    return coerce_field_value_or_none(field, node_id, alias=alias)
+    return coerce_field_value_or_none(field, node_id, alias=using)
 
 
 def _check_typed_match(
@@ -521,11 +523,7 @@ def _decode_and_coerce(
         return DecodeRefusal(GlobalIDDecode.DECODE_FAILED, None, None)
     if model_for(resolved_type) is not expected_model:
         return DecodeRefusal(GlobalIDDecode.WRONG_MODEL, None, resolved_type)
-    pk = _coerce_pk_or_none(
-        resolved_type,
-        node_id,
-        alias=lookup_read_alias(model_for(resolved_type)),
-    )
+    pk = _coerce_pk_or_none(resolved_type, node_id)
     if pk is None:
         return DecodeRefusal(GlobalIDDecode.UNCOERCIBLE_PK, None, resolved_type)
     return DecodeOk(GlobalIDDecode.OK, pk, resolved_type)
@@ -867,10 +865,7 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
         # ``SyncMisuseError`` surfaces as itself (see ``_decode_or_graphql_error``).
         _check_typed_match(pinned, resolved, schema)
         _require_published(resolved, id_, schema, info)
-        if (
-            _coerce_pk_or_none(resolved, node_id, alias=lookup_read_alias(model_for(resolved)))
-            is None
-        ):
+        if _coerce_pk_or_none(resolved, node_id) is None:
             # Uncoercible literal -> null with no query issued.
             return None
         # Mode first: an async override called before a refusal leaves its coroutine unawaited.
@@ -1012,8 +1007,7 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
         groups: dict[type[_RelayDjangoType], list[str]] = {}
         positions: list[tuple[type[_RelayDjangoType], int] | None] = []
         for resolved, node_id in decoded:
-            alias = lookup_read_alias(model_for(resolved))
-            if _coerce_pk_or_none(resolved, node_id, alias=alias) is None:
+            if _coerce_pk_or_none(resolved, node_id) is None:
                 positions.append(None)
                 continue
             node_ids = groups.setdefault(resolved, [])

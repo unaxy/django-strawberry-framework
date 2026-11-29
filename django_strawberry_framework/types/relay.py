@@ -59,7 +59,6 @@ from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_sync,
     identity_key,
     initial_queryset,
-    lookup_read_alias,
     model_for,
 )
 from django_strawberry_framework.utils.typing import object_result
@@ -355,7 +354,6 @@ def _node_values(
         _coerce_pk_or_none(
             cls,
             node_id.node_id if isinstance(node_id, relay.GlobalID) else node_id,
-            alias=lookup_read_alias(model_for(cls)),
         )
         for node_id in raw_ids
     ]

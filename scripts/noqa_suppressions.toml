@@ -27,10 +27,10 @@
 "django_strawberry_framework/filters/base.py::_refuses_deep_copy" = { BLE001 = 1 }
 "django_strawberry_framework/filters/base.py::_walks_declared_lookup" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_answers_sample" = { PLC0415 = 1 }
+"django_strawberry_framework/filters/inputs.py::_build_input_fields" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_declaration_of" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_flat_copy_record" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_is_declared_head" = { PLC0415 = 1 }
-"django_strawberry_framework/filters/inputs.py::_is_hidden_flat_copy" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_refuse_form_serving_no_value" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_served_reach" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_unscalared_field_refusal" = { PLC0415 = 1 }
