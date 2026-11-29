@@ -51,14 +51,7 @@ if TYPE_CHECKING:
     from django.contrib.auth.models import _User
     from django.http.response import HttpResponseBase
     from django.test.client import _MonkeyPatchedASGIResponse, _MonkeyPatchedWSGIResponse
-    from graphql import GraphQLFormattedError
-
-    class _ResponseBody(TypedDict, total=False):
-        """A decoded GraphQL response body, as the engine's typed triple takes its members."""
-
-        errors: list[GraphQLFormattedError] | None
-        data: dict[str, object] | None
-        extensions: dict[str, object] | None
+    from graphql import FormattedExecutionResult
 
     class _ClientPostKwargs(TypedDict, total=False):
         """The keyword arguments the clients' ``request()`` forwards to ``Client.post``."""
@@ -180,7 +173,7 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
         # JSON object, whose members the engine's typed triple takes as they were decoded, so
         # the cast names that shape rather than checking it.
         body = cast(
-            "_ResponseBody",
+            "FormattedExecutionResult",
             object_result(self._decode, resp, type="multipart" if files else "json"),
         )
         response = Response(

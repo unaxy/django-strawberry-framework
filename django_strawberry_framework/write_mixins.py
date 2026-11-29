@@ -793,21 +793,8 @@ if TYPE_CHECKING:
     # The payload object type one ledger's drain resolves: the primary
     # ``DjangoType`` for the model-backed ledger, ``None`` for the model-less one.
     _ObjectTypeT = TypeVar("_ObjectTypeT", bound="type[DjangoType] | None")
-    _ObjectTypeT_co = TypeVar("_ObjectTypeT_co", bound="type[DjangoType] | None", covariant=True)
 
-    class _BindTarget(Protocol[_ObjectTypeT_co]):
-        """A declaration class as ``bind_write_declarations`` stashes the bind outputs on it.
-
-        ``_primary_type`` holds the payload's object type: the primary
-        ``DjangoType`` on the model-backed ledger, ``None`` on the model-less one.
-        """
-
-        __name__: str
-        _primary_type: _ObjectTypeT_co
-        _input_class: type[object] | None
-        _payload_type_name: str
-
-    class _BoundDeclaration(_BindTarget[_ObjectTypeT], Protocol[_ObjectTypeT]):
+    class _BoundDeclaration(Protocol[_ObjectTypeT]):
         """A registered declaration as the phase-2.5 drain reads and stashes it.
 
         Registration follows the metaclass's validated-snapshot stash, so
@@ -815,6 +802,10 @@ if TYPE_CHECKING:
         object type its own ledger's ``resolve_object_type`` answers.
         """
 
+        __name__: str
+        _primary_type: _ObjectTypeT
+        _input_class: type[object] | None
+        _payload_type_name: str
         _mutation_meta: _ValidatedMutationMeta
 
         def build_input(

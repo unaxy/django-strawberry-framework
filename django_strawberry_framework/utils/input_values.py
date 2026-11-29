@@ -50,9 +50,6 @@ if TYPE_CHECKING:
 
     from .inputs import GeneratedInputFieldSpec
 
-    #: A set family's field-spec map, keyed by ``(set class, python attr)``. Declared over
-    #: ``type[object]`` keys: any class is a sound identity probe.
-    FieldSpecMap: TypeAlias = Mapping[tuple[type[object], str], GeneratedInputFieldSpec]
     #: One active related branch: ``(field_name, related_obj, child_input)``. The
     #: declaration is read reflectively off the set class, so it is ``object`` here.
     RelatedBranch: TypeAlias = tuple[str, object, object]
@@ -161,7 +158,7 @@ class SetInputTraversal:
       shape; when set, a list ``input_value`` is flattened element-by-element.
     """
 
-    field_specs: FieldSpecMap
+    field_specs: Mapping[tuple[type[object], str], GeneratedInputFieldSpec]
     related_attr: str
     logic_keys: frozenset[str] = frozenset()
     handle_top_level_list: bool = False

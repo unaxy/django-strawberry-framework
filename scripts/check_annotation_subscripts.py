@@ -187,7 +187,6 @@ CHECKER_ONLY: frozenset[str] = frozenset(
         "django_strawberry_framework.forms.resolvers._FormBuilder",
         "django_strawberry_framework.mutations.resolvers._AsyncResolverEntry",
         "django_strawberry_framework.mutations.resolvers._SyncResolverEntry",
-        "django_strawberry_framework.write_mixins._BindTarget",
         "django_strawberry_framework.write_mixins._BoundDeclaration",
     },
 )
