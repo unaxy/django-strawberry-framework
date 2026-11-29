@@ -175,6 +175,7 @@ from django_strawberry_framework.filters.sets import (
     _normalize_policy_entry,
     _pk_membership,
     _queryset_integer_column,
+    _relation_membership,
     _release_is_audited,
     _stamp_generation_provenance,
     filter_generation_provenance,
@@ -21347,10 +21348,15 @@ def test_inert_comparison_accepts_an_inner_filtered_relation() -> None:
     assert _constrains_nothing(rows.all(), rows)
 
 
-def test_retained_membership_preserves_native_cross_database_refusal() -> None:
+@pytest.mark.parametrize("membership", ["pk", "relation"])
+def test_retained_membership_preserves_native_cross_database_refusal(membership: str) -> None:
     """A compiler-only join never changes native IN's explicit database boundary."""
     outer = library_models.ShelfLabel.objects.all()
-    rows = outer.select_related("shelf").using("shard_b")
-    combined = outer.filter(_pk_membership(outer, rows))
+    if membership == "pk":
+        condition = _pk_membership(outer, outer.select_related("shelf").using("shard_b"))
+    else:
+        rows = library_models.Shelf.objects.select_related("branch").using("shard_b")
+        condition = _relation_membership(outer, "branch__shelves", rows)
+    combined = outer.filter(condition)
     with pytest.raises(ValueError, match="Subqueries aren't allowed across different databases"):
         str(combined.query)

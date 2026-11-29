@@ -38,7 +38,15 @@ from django.db import connection as db_connection
 from django.db import models as db_models
 from django.db.models import Model, QuerySet
 from django.db.models.expressions import Combinable
-from django.forms import CharField, DecimalField, Field, Form, SelectMultiple, TextInput
+from django.forms import (
+    CharField,
+    DecimalField,
+    Field,
+    Form,
+    ModelChoiceField,
+    SelectMultiple,
+    TextInput,
+)
 from django.http import HttpRequest, JsonResponse, QueryDict
 from django.test import RequestFactory
 from django.test.utils import CaptureQueriesContext, isolate_apps
@@ -89,6 +97,7 @@ from django_strawberry_framework.filters.base import (
     _declared_field_name,
     _decode_and_validate_global_id,
     _ElementField,
+    _field_needs_a_queryset,
     _filter_schema,
     _filterset_lookup_operand,
     _filterset_model_field,
@@ -4360,3 +4369,19 @@ def test_the_typed_path_reads_the_set_forms_widget_once_per_ask(value: str) -> N
     with contextlib.suppress(GraphQLError):
         CountingWidgetSet._validate_form_or_raise(filterset)
     assert (["tagged", "tagged"] if value == "sent" else ["tagged"]) == _WIDGET_READS
+
+
+@pytest.mark.parametrize("shape", ["field-class", "factory"])
+def test_only_a_model_choice_field_class_is_judged_for_a_missing_queryset(shape: str) -> None:
+    """``_field_needs_a_queryset`` reads a ``ModelChoiceField`` class, never a non-class factory.
+
+    Django's own ``ModelChoiceField`` needs the queryset no filter passed; a ``field_class``
+    that is no class (a ``partial`` supplying its own queryset) has no MRO to read, so it is
+    never judged.
+    """
+    field_class = (
+        partial(ModelChoiceField, queryset=models.Branch.objects.all())
+        if shape == "factory"
+        else ModelChoiceField
+    )
+    assert _field_needs_a_queryset(field_class) is (shape == "field-class")

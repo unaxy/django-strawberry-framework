@@ -5486,7 +5486,8 @@ def test_a_flat_copy_into_a_descendant_json_column_publishes_and_binds_as_declar
     ``JsonKiosk``, whose ``payload`` a bare ``TypedFilter`` publishes as ``JSON``. The flat
     copy reads ``venue__jsonkiosk__payload``, but ``venue__payload``, the path its
     declaration spells, names no ``JsonTicket`` column, so its input is ``String`` and an
-    object sent to it is no ``JSON`` value (``publishes_json_value``).
+    object sent to it is no ``JSON`` value (``publishes_json_value``); nor is one sent to a
+    ``ModelMultipleChoiceFilter``, whose form field cleans a list.
     """
 
     class JsonModel(models.Model):
@@ -5513,6 +5514,10 @@ def test_a_flat_copy_into_a_descendant_json_column_publishes_and_binds_as_declar
 
     class JsonTicketFilter(FilterSet):
         venue = RelatedFilter(JsonKioskFilter, field_name="venue")
+        venues = django_filters.ModelMultipleChoiceFilter(
+            field_name="venue",
+            queryset=JsonVenue.objects.all(),
+        )
 
         class Meta:
             model = JsonTicket
@@ -5529,6 +5534,7 @@ def test_a_flat_copy_into_a_descendant_json_column_publishes_and_binds_as_declar
     assert publishes_json_value(JsonKioskFilter._filter_table()["payload"], JsonKioskFilter)
     assert published["venue_payload"] == {"exact": str | None}
     assert not publishes_json_value(leaf, JsonTicketFilter)
+    assert not publishes_json_value(JsonTicketFilter.base_filters["venues"], JsonTicketFilter)
 
 
 def test_a_filter_override_over_a_json_column_types_values_by_its_text_form() -> None:
