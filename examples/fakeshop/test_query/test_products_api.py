@@ -584,7 +584,7 @@ def test_create_item_hold_null_item_is_a_field_error(
     explicit ``null`` at decode
     (``django_strawberry_framework/mutations/resolvers.py::_decode_single_relation_id``)
     and names an omitted one from the row its INSERT was refused on
-    (``django_strawberry_framework/mutations/resolvers.py::_created_row_integrity_errors``);
+    (``django_strawberry_framework/mutations/resolvers.py::_model_write_step``);
     the ``ModelForm``'s optional ``ModelChoiceField`` cleans either to ``None``, and the
     refused save is diagnosed by
     ``django_strawberry_framework/forms/resolvers.py::_unstorable_cleaned_fields``; the

@@ -271,17 +271,10 @@ def _bare_form_field(field: forms.Field) -> FormFieldConversion | MroContinue:
 # The relation / file kinds ``form_field_kind`` answers, each converted before the scalar
 # walk could reach a parent class (``ModelChoiceField`` subclasses ``ChoiceField`` -> ``str``).
 # Relation / file annotations are finalized at the build site (``annotation=None``).
-_CONVERT_RELATION_MULTI = _kind_converter(RELATION_MULTI)
-_CONVERT_RELATION_SINGLE = _kind_converter(RELATION_SINGLE)
-_CONVERT_FILE = _kind_converter(FILE)
 _CONVERT_KIND: dict[str, FormFieldConverter] = {
-    RELATION_MULTI: _CONVERT_RELATION_MULTI,
-    RELATION_SINGLE: _CONVERT_RELATION_SINGLE,
-    FILE: _CONVERT_FILE,
+    kind: _kind_converter(kind) for kind in (RELATION_MULTI, RELATION_SINGLE, FILE)
 }
-# ``MultipleChoiceField`` subclasses ``ChoiceField``, so its ``list[str]`` must win before
-# the scalar walk reaches ``ChoiceField`` -> ``str``.
-_CONVERT_MULTIPLE_CHOICE = _kind_converter(SCALAR, list[str])
+_CONVERT_FILE = _CONVERT_KIND[FILE]
 
 
 def convert_form_field(field: forms.Field) -> FormFieldConversion:
@@ -330,7 +323,7 @@ def convert_form_field(field: forms.Field) -> FormFieldConversion:
     result = convert_with_mro(
         field,
         isinstance_prechecks=[
-            (forms.MultipleChoiceField, _CONVERT_MULTIPLE_CHOICE),
+            (forms.MultipleChoiceField, _kind_converter(SCALAR, list[str])),
             (forms.Field, _bare_form_field),
         ],
         scalar_registry=_SCALAR_FORM_FIELDS,

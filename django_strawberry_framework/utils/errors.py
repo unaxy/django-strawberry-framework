@@ -63,7 +63,7 @@ write flavors):
   double rounded past a bounded column's digits), which the re-fetch would raise on;
 - ``unstorable_value`` - the one write-side storability rule, ``unstorable_temporal`` or
   ``unstorable_decimal``, applied by every write flavor before the save
-  (``utils/write_values.py::unstorable_value_error`` on the model flavor);
+  (``mutations/resolvers.py::_decode_relations`` on the model flavor);
 - ``utils/query_bind.py::guard_query`` guards the actual ORM compilation of a
   uniqueness query (a DRF uniqueness validator's, a model's ``unique_for_date`` /
   ``unique_for_year`` date check), retaining the check's own decisions and recoverable
@@ -383,7 +383,7 @@ def null_field_error(path: str, column: ConcreteField) -> FieldError:
     (``mutations/resolvers.py``) returns when a non-nullable column arrives explicitly
     null, and its create returns for a ``blank=True, null=False`` column with no default
     the input left out, after its INSERT fails
-    (``mutations/resolvers.py::_created_row_integrity_errors``). The message is the
+    (``mutations/resolvers.py::_model_write_step``). The message is the
     column's own Django ``error_messages["null"]``, so a custom or translated message is
     sent as is: the message the ``ModelForm`` flavor answers a ``null=False`` column its
     form neither refuses nor resolves with (``forms/resolvers.py::_column_null_error``),

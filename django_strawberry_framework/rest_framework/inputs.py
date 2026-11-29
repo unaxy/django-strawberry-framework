@@ -700,46 +700,6 @@ def runtime_validated_data_fields(
     }
 
 
-def writable_source_collisions(
-    field_sources: Mapping[str, str | None],
-    *,
-    model: type[models.Model] | None,
-) -> dict[str, list[str]]:
-    """Return duplicate writable-source ownership, excluding DRF's whole-object ``"*"``.
-
-    Ownership is keyed by the model attribute a source writes
-    (``write_source_key`` against ``model``), so ``category`` and
-    ``source="category_id"``, or a primary key ``code`` and ``source="pk"``, are one
-    key with two owners. ``model`` is required so no caller can fall back to
-    spelling comparison by omission; ``model=None`` (a model-less serializer)
-    compares sources as spelled. ``source="*"`` is excluded here because it is not a single-key
-    collision: a star field owns NO declared key - DRF merges the mapping it returns
-    straight into root ``validated_data``, so it can write (or overwrite) any key.
-    That is a distinct, stronger failure mode reported by ``writable_star_sources``.
-    """
-    source_owners: dict[str, list[str]] = {}
-    for name, source in field_sources.items():
-        write_source = source or name
-        if write_source == "*":
-            continue
-        source_owners.setdefault(write_source_key(model, write_source), []).append(name)
-    return {source: owners for source, owners in source_owners.items() if len(owners) > 1}
-
-
-def writable_star_sources(field_sources: Mapping[str, str | None]) -> list[str]:
-    """Return the names of writable fields declaring the whole-object ``source="*"``.
-
-    A ``source="*"`` field's ``to_internal_value`` returns a mapping that DRF
-    merges into root ``validated_data`` (last-write-wins), so it can silently
-    replace client-supplied or injected keys regardless of its declared field
-    name. An EXPOSED star field is already rejected by the model-column converter,
-    but a narrowed-out / ``HiddenField`` / defaulted runtime field never reaches
-    the converter yet still contributes during validation - so a runtime-field
-    caller must reject it explicitly rather than treat it as collision-exempt.
-    """
-    return sorted(name for name, source in field_sources.items() if source == "*")
-
-
 def raise_writable_source_ownership_errors(
     mutation_name: str,
     field_sources: Mapping[str, str | None],
@@ -750,16 +710,23 @@ def raise_writable_source_ownership_errors(
     """Raise ``ConfigurationError`` when writable sources collide or use ``source='*'``.
 
     The raise path for the schema-time ownership check (``rest_framework/sets.py``),
-    root and nested - detection stays in ``writable_star_sources`` /
-    ``writable_source_collisions``; callers only supply the mutation name, the source
+    root and nested; callers only supply the mutation name, the source
     map, the serializer's backing ``model`` (required: the model each source resolves
     through; an explicit ``None`` for a model-less serializer compares sources as
     spelled), and an optional path phrase (e.g. ``"nested serializer path 'items'"``).
     Omit ``location`` for the top-level schema surface. A collision names the owners by
     their declared sources when those differ from the shared attribute
     (``'cat' (source 'category_id')``).
+
+    A ``source="*"`` field owns no declared key: DRF merges the mapping its
+    ``to_internal_value`` returns into root ``validated_data``, so it can overwrite any
+    key, even as a narrowed-out / ``HiddenField`` / defaulted runtime field the column
+    converter never sees. It is refused first, as its own failure. Every other source is
+    keyed by the model attribute it writes (``write_source_key``), so ``category`` and
+    ``source="category_id"``, or a primary key ``code`` and ``source="pk"``, are one key
+    with two owners.
     """
-    star_fields = writable_star_sources(field_sources)
+    star_fields = sorted(name for name, source in field_sources.items() if source == "*")
     if star_fields:
         where = (
             f"{location} has writable field(s) {star_fields!r} declaring"
@@ -774,7 +741,10 @@ def raise_writable_source_ownership_errors(
             "the column converter). Remove the field, make it read_only, or give "
             "it a concrete single-column source.",
         )
-    colliding = writable_source_collisions(field_sources, model=model)
+    source_owners: dict[str, list[str]] = {}
+    for name, source in field_sources.items():
+        source_owners.setdefault(write_source_key(model, source or name), []).append(name)
+    colliding = {source: owners for source, owners in source_owners.items() if len(owners) > 1}
     if not colliding:
         return
 
@@ -1346,7 +1316,7 @@ def _collect_input_attr_collision_messages(
       ``spec.source or spec.target_name`` through ``write_source_key`` against the
       serializer's model, so a bare declared name (``source is None``) still collides
       with an alias that names it as ``source``, and a primary key field with
-      ``source="pk"`` - the same key ``writable_source_collisions`` applies for sets /
+      ``source="pk"`` - the same key ``raise_writable_source_ownership_errors`` applies for sets /
       resolvers (star sources and a relation bound to its ``attname`` never reach this
       schema-time walk; the converter rejects them before a spec is built).
 

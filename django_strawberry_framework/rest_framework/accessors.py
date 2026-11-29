@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from rest_framework import serializers
 
-from django_strawberry_framework.utils._narrowing import dict_of, read_attr
+from django_strawberry_framework.utils._narrowing import dict_of, read_attr, require
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -81,14 +81,12 @@ def child_relation_of(field: serializers.ManyRelatedField) -> DRFRelatedField:
 
 def list_child_of(field: serializers.ListField) -> DRFField:
     """Return ``field.child``: the field each element of a ``ListField`` is validated by."""
-    # basedpyright: drf-stubs types ``ListField.child`` as the bare generic ``Field``
-    return field.child  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    return require(read_attr(field, "child"), is_drf_field)
 
 
 def serializer_errors(serializer: DRFSerializer) -> object:
     """Return ``serializer.errors``: DRF's nested error tree, read as the ``object`` it is walked as."""
-    # basedpyright: drf-stubs types ``Serializer.errors`` as the bare ``ReturnDict``
-    return serializer.errors  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    return read_attr(serializer, "errors")
 
 
 def is_serializer(value: object) -> TypeIs[DRFSerializer]:

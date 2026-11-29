@@ -868,7 +868,7 @@ def build_enum_from_choices(
     serializer-only ``ChoiceField`` / ``MultipleChoiceField`` path
     (``rest_framework/serializer_converter.py``, keyed by the descriptor-derived name),
     and a ``ModelForm`` choice field admitting fewer of its column's values
-    (``forms/inputs.py::_form_choice_annotation``, one enum per input class). All build a
+    (``forms/inputs.py::_field_triple_and_spec``, one enum per input class). All build a
     GraphQL-safe enum from the SAME rules, so the grouped-form rejection, the
     value-not-label sanitization, and the sanitize-collision guard cannot drift between
     the flavors:
@@ -1074,7 +1074,7 @@ def choice_column_pairs(field: "ConcreteField") -> list[tuple[object, object]]:
     column has pairs but no read enum. No enum is built or registered, so a write-side caller
     cannot claim the column enum's GraphQL name; a caller publishing a subset of the pairs builds
     its own enum through ``build_enum_from_choices``
-    (``forms/inputs.py::_form_choice_annotation``).
+    (``forms/inputs.py::_field_triple_and_spec``).
     """
     include_blank = _column_admits_empty_string(field)
     choice_source = field.choices or []

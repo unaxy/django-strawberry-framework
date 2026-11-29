@@ -83,7 +83,6 @@ from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._array_field import array_element_field
 from django_strawberry_framework.utils._narrowing import (
     dict_of,
-    is_class,
     is_concrete_field,
     is_instance,
     is_real_instance,
@@ -359,7 +358,7 @@ def resolve_effective_form_fields(
     ``exclude`` cases; honors the caller's order for ``fields``.
 
     For the ``PARTIAL`` (update) ``operation_kind`` the basis leaves out every field
-    that writes the row's primary key (``_form_row_identity``): an omitted field is
+    that writes the row's primary key: an omitted field is
     rebound from the located row by the partial reconstruction, so the bound form
     still validates it, at its stored value. ``None`` (and every create-shaped kind)
     keeps the full basis.
@@ -369,8 +368,9 @@ def resolve_effective_form_fields(
     serializer flavor; this thin wrapper supplies the form basis (``base_fields``)
     and the form-flavor message knobs (the ``seq_flavor`` arg).
     """
+    basis = _form_field_basis(form_class, form_fields)
     return resolve_effective_fields(
-        _form_field_basis(form_class, form_fields),
+        basis,
         fields=fields,
         exclude=exclude,
         subject=f"DjangoFormMutation for {form_class.__name__}",
@@ -381,42 +381,18 @@ def resolve_effective_form_fields(
             "Meta.fields / Meta.exclude narrowed the form field set to empty (or the "
             "form declares no fields). A form input must define at least one field."
         ),
-        row_identity=_form_row_identity(
-            form_class,
-            form_fields,
-            operation_kind=operation_kind,
+        # An editable primary-key column (``utils/relations.py::is_row_key_column``) is
+        # never written by an update: ``construct_instance`` would assign it to the located
+        # instance and ``save()`` would write a different row. ``editable=False`` keys are
+        # never assigned, and a create keeps its client-assigned key.
+        row_identity=frozenset(
+            name
+            for name in basis
+            if operation_kind == PARTIAL
+            and (column := _model_column_for(form_class, name)) is not None
+            and is_row_key_column(column)
+            and column.editable
         ),
-    )
-
-
-def _form_row_identity(
-    form_class: FormClass,
-    form_fields: Mapping[str, forms.Field] | None = None,
-    *,
-    operation_kind: str | None,
-) -> frozenset[str]:
-    """Return the form fields an ``operation_kind`` input leaves out as the row's identity.
-
-    Only the ``PARTIAL`` (update) input has any: the declared fields whose backing
-    model column (``_model_column_for``) is an editable primary key
-    (``utils/relations.py::is_row_key_column``) - a ``OneToOneField(primary_key=True)``, a
-    client-assigned text key, an inherited parent key, or a member of a
-    ``CompositePrimaryKey``. ``construct_instance`` would assign a provided value to the
-    located instance and ``save()`` would then update or insert a different row, so the
-    update input never carries it (the model flavor's
-    ``mutations/inputs.py::editable_input_fields`` rule). An
-    ``editable=False`` key is no such field: ``construct_instance`` never writes a
-    non-editable column, so a declared form field named like one is an ordinary input. A
-    create input keeps every field: a client-assigned key is how a create names its row.
-    """
-    if operation_kind != PARTIAL:
-        return frozenset()
-    return frozenset(
-        name
-        for name in _form_field_basis(form_class, form_fields)
-        if (column := _model_column_for(form_class, name)) is not None
-        and is_row_key_column(column)
-        and column.editable
     )
 
 
@@ -694,9 +670,7 @@ def form_binds_class_fields(form_class: FormClass) -> bool:
     queryset model its class declares; an override of either may rebuild a field.
     """
     construction_base = (
-        forms.BaseModelForm
-        if is_class(form_class) and issubclass(form_class, forms.BaseModelForm)
-        else forms.BaseForm
+        forms.BaseModelForm if issubclass(form_class, forms.BaseModelForm) else forms.BaseForm
     )
     return not (
         introspection.overrides(form_class, construction_base, "__init__")
@@ -804,47 +778,6 @@ def require_readable_choice_keys(
                 "(unique=True, a one-field unique_together, or a UniqueConstraint over it "
                 "alone with no condition).",
             )
-
-
-def _model_less_relation_annotation(
-    name: str,
-    field: _ModelChoiceFieldAny,
-    form_class: FormClass,
-) -> tuple[str, object, type[models.Model]]:
-    """Map a column-LESS relation form field to its ``(python_attr, annotation, related_model)``.
-
-    A plain ``Form`` ``ModelChoiceField`` / ``ModelMultipleChoiceField`` has no
-    backing model column, so it cannot reach ``relation_input_annotation`` (which
-    is ``models.Field``-keyed). Its related model is its ``queryset.model``; the
-    id type rides ``annotate_queryset_relation`` (the same Relay-``GlobalID``-vs-raw-pk
-    rule as the model-backed path). The ``<name>_id`` (single) / ``list[<id>]``
-    (multi) ``036`` scheme is reused so the wire contract is uniform across the
-    model-backed and model-less relation paths. A missing primary still falls
-    back to the raw pk scalar (unlike the serializer flavor, which raises when
-    the relation target has no registered primary ``DjangoType``).
-
-    A ``ModelChoiceField`` whose ``queryset`` is assigned in ``__init__`` (a valid
-    Django idiom) has ``queryset is None`` in the uninstantiated ``base_fields``
-    that schema-time discovery reads, so its related model cannot be resolved. That
-    is a fail-loud ``ConfigurationError`` naming the form / field rather than a bare
-    ``AttributeError`` on ``None.model``, keeping the package's fail-loud contract.
-    """
-    many = isinstance(field, _MODEL_MULTIPLE_CHOICE_FIELD)
-    return annotate_queryset_relation(
-        field.queryset,
-        many=many,
-        python_attr=name if many else f"{name}_id",
-        primary_of=registry.get,
-        missing=lambda: ConfigurationError(
-            f"Form {form_class.__name__!r} field {name!r} is a "
-            f"{introspection.kind(field)} whose queryset is None at class definition. "
-            "Schema-time input generation reads base_fields WITHOUT instantiating the "
-            "form, so a queryset assigned in __init__ is not visible and the relation "
-            "id type cannot be resolved. Declare the field with a concrete queryset "
-            "(e.g. ModelChoiceField(queryset=Model.objects.all())), or drop it from "
-            "the generated input via Meta.fields / Meta.exclude.",
-        ),
-    )
 
 
 def _form_admits_choice_value(
@@ -1135,31 +1068,6 @@ def _form_choice_narrowing(
     return admitted, writes_list
 
 
-def _form_choice_annotation(
-    name: str,
-    pairs: list[tuple[object, object]],
-    *,
-    writes_list: bool,
-    type_name: str,
-    form_class: FormClass,
-) -> object:
-    """Return the generated enum annotation for a form choice field's narrowed column choices.
-
-    The enum is ``<InputTypeName><FieldName>Enum`` (``types/converters.py::choice_enum_name``, the
-    naming every flavor's generated choice enum shares), built by the shared
-    ``build_enum_from_choices`` core from the ``_form_choice_narrowing`` pairs, so member
-    sanitization and ``BLANK`` follow the read enum's rules; a list-writing field publishes
-    ``list[<enum>]`` with a non-null element. One input class references it, and the per-shape
-    build cache builds each input once.
-    """
-    enum_cls = build_enum_from_choices(
-        pairs,
-        choice_enum_name(type_name, name),
-        source_label=f"Form {form_class.__name__} field {name!r}",
-    )
-    return GenericAlias(list, (enum_cls,)) if writes_list else enum_cls
-
-
 def _choice_narrowing_identity(
     name: str,
     field: forms.Field,
@@ -1247,13 +1155,14 @@ def _field_triple_and_spec(
     if narrowing is not None:
         pairs, writes_list = narrowing
         python_attr, kind = name, SCALAR
-        annotation = _form_choice_annotation(
-            name,
+        # ``<InputTypeName><FieldName>Enum`` over the admitted pairs; a list-writing field
+        # publishes ``list[<enum>]`` with a non-null element.
+        enum_cls = build_enum_from_choices(
             pairs,
-            writes_list=writes_list,
-            type_name=type_name,
-            form_class=form_class,
+            choice_enum_name(type_name, name),
+            source_label=f"Form {form_class.__name__} field {name!r}",
         )
+        annotation = GenericAlias(list, (enum_cls,)) if writes_list else enum_cls
     elif typed_column is not None:
         # ModelForm field with a backing model column: the shared column mapper
         # types the GraphQL id / Upload / scalar; kind comes from
@@ -1279,11 +1188,26 @@ def _field_triple_and_spec(
             python_attr, annotation, kind = name, Upload, FILE
         elif conversion.kind in (RELATION_SINGLE, RELATION_MULTI):
             # ``convert_form_field`` answers a relation kind only for a
-            # ``ModelChoiceField`` (the multi variant subclasses it).
-            python_attr, annotation, related_model = _model_less_relation_annotation(
-                name,
-                require_instance(field, _MODEL_CHOICE_FIELD),
-                form_class,
+            # ``ModelChoiceField`` (the multi variant subclasses it). With no backing
+            # column its related model is its ``queryset.model``, under the model-backed
+            # path's ``<name>_id`` / ``list[<id>]`` naming and id-type rule; a queryset
+            # assigned in ``__init__`` is ``None`` in the ``base_fields`` read here.
+            relation_field = require_instance(field, _MODEL_CHOICE_FIELD)
+            many = isinstance(relation_field, _MODEL_MULTIPLE_CHOICE_FIELD)
+            python_attr, annotation, related_model = annotate_queryset_relation(
+                relation_field.queryset,
+                many=many,
+                python_attr=name if many else f"{name}_id",
+                primary_of=registry.get,
+                missing=lambda: ConfigurationError(
+                    f"Form {form_class.__name__!r} field {name!r} is a "
+                    f"{introspection.kind(field)} whose queryset is None at class definition. "
+                    "Schema-time input generation reads base_fields WITHOUT instantiating the "
+                    "form, so a queryset assigned in __init__ is not visible and the relation "
+                    "id type cannot be resolved. Declare the field with a concrete queryset "
+                    "(e.g. ModelChoiceField(queryset=Model.objects.all())), or drop it from "
+                    "the generated input via Meta.fields / Meta.exclude.",
+                ),
             )
             kind = conversion.kind
         else:

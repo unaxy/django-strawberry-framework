@@ -86,8 +86,6 @@
 "django_strawberry_framework/rest_framework/accessors.py::base_fields" = { reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
 "django_strawberry_framework/rest_framework/accessors.py::child_relation_of" = { reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
 "django_strawberry_framework/rest_framework/accessors.py::declared_fields_of" = { reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
-"django_strawberry_framework/rest_framework/accessors.py::list_child_of" = { reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
-"django_strawberry_framework/rest_framework/accessors.py::serializer_errors" = { reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
 "django_strawberry_framework/rest_framework/resolvers.py::_scope_specs_over_serializer" = { cast = 1, reportAttributeAccessIssue = 1 }
 "django_strawberry_framework/rest_framework/serializer_converter.py::DRFBaseSerializer" = { reportExplicitAny = 1 }
 "django_strawberry_framework/rest_framework/serializer_converter.py::DRFField" = { reportExplicitAny = 1 }

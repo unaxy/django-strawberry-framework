@@ -955,8 +955,6 @@ def _bind_omitted_shape_disagreeing_initials(
         bound_field = form.fields.get(name)
         if bound_field is not None:
             initials[name] = form.get_initial_for_field(bound_field, name)
-    if not initials:
-        return {}
     return _bind_form_values(form, initials)
 
 
@@ -1005,8 +1003,6 @@ def _bind_omitted_json_presentations(
             continue
         bindings[name] = form_field.prepare_value(form.get_initial_for_field(form_field, name))
         presented[name] = form_field.prepare_value(column.value_from_object(instance))
-    if not bindings:
-        return {}, {}
     return presented, _bind_form_values(form, bindings)
 
 
@@ -1047,8 +1043,6 @@ def _bind_provided_presentations(
         ):
             continue
         bindings[name] = form_field.prepare_value(value)
-    if not bindings:
-        return {}
     return _bind_form_values(form, bindings)
 
 
@@ -1134,8 +1128,10 @@ def _bind_form_values(
     of values (``setlist``), each part as its one entry, since unpacking it into a ``dict``
     would bind every other field's raw value list; any other mapping is merged into a
     ``dict``. Returns the error of each value its widget cannot read, keyed by field name;
-    such a value is left unbound.
+    such a value is left unbound. No ``values`` leaves the bound data as it is.
     """
+    if not values:
+        return {}
     errors: dict[str, list[ValidationError]] = {}
     bindings: dict[str, tuple[str, dict[str, object]]] = {}
     for name, value in values.items():
@@ -1858,19 +1854,6 @@ def _is_unstorable_blank(field: _FieldAny, value: object) -> bool:
     )
 
 
-def _omission_stores_null(field: _FieldAny) -> bool:
-    """Whether a create omitting ``field`` stores ``NULL`` in place of its form field's cleaning.
-
-    A ``null=True`` column with no ``default``: Django's ``construct_instance`` keeps a
-    default only for a column that has one, so it writes the form field's cleaning of the
-    absent key over every other column. Django's own ``formfield()`` for such a column
-    cleans the absent key to ``None``, the ``NULL`` the model flavor and
-    ``SerializerMutation`` also store for the omitted optional column. A ``null=False``
-    column keeps its form field's cleaning (a checkbox's ``False``), plain Django's answer.
-    """
-    return field.null and not field.has_default()
-
-
 def _binds_nothing(form: forms.BaseForm, name: str) -> bool:
     """Whether the bound form holds nothing, in ``data`` or ``files``, for its field ``name``.
 
@@ -1897,7 +1880,7 @@ def _coerced_null_fields(form: _ModelFormAny, *, creating: bool) -> list[_FieldA
     (``_keep_omitted_columns``), so such a column is named only where consumer code set a
     value that skipped the restore. A ``creating`` form binds nothing under any key the
     field's widget reads for a field the input omitted (``_binds_nothing``); on a
-    ``null=True`` column with no ``default`` (``_omission_stores_null``) that absent key
+    ``null=True`` column with no ``default`` that absent key
     counts as the ``None``. A value a hook binds under the widget's own part keys, and an
     upload bound through ``files=``, are never an omission. The column's
     form field may clean that ``None`` or absent key to a value instead of ``None``:
@@ -1946,7 +1929,9 @@ def _coerced_null_fields(form: _ModelFormAny, *, creating: bool) -> list[_FieldA
         if options.exclude is not None and name in options.exclude:
             continue
         bound = _bound_form_value(form, name)
-        omitted = creating and _binds_nothing(form, name) and _omission_stores_null(field)
+        omitted = (
+            creating and _binds_nothing(form, name) and field.null and not field.has_default()
+        )
         if bound is not None and not omitted:
             continue
         value = read_attr(instance, field.attname)
@@ -2121,7 +2106,7 @@ def _modelform_save_or_field_errors(
     error carries the field, code ``null``, path and message the model flavor gives the
     same input (``mutations/resolvers.py::_explicit_null_error`` for an explicit
     ``null`` scalar, ``mutations/resolvers.py::_decode_single_relation_id``
-    for an explicit ``null`` foreign key, ``mutations/resolvers.py::_created_row_integrity_errors``
+    for an explicit ``null`` foreign key, ``mutations/resolvers.py::_model_write_step``
     for a column a create omitted): the column's Django ``error_messages["null"]``, so a
     custom or translated message is sent as is. A ``""`` consumer code set on a
     ``null=True`` column (a ``clean_<field>``, a ``get_form_kwargs`` binding) is named

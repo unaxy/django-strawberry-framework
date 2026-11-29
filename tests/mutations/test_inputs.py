@@ -103,7 +103,6 @@ from django_strawberry_framework.mutations.inputs import (
     relation_id_scalar,
     relation_input_annotation,
     relation_input_python_attr,
-    require_queryset_related_model,
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.rest_framework.inputs import (
@@ -643,11 +642,14 @@ def test_related_model_of_queryset_reads_model_or_none() -> None:
     assert related_model_of_queryset(_QuerySet(None)) is None
 
 
-def test_require_queryset_related_model_raises_flavor_error_when_untyped() -> None:
+def test_annotate_queryset_relation_raises_flavor_error_when_untyped() -> None:
     """Missing ``queryset.model`` raises the caller's configuration error, not AttributeError."""
     with pytest.raises(ConfigurationError, match="missing qs"):
-        require_queryset_related_model(
+        _ = annotate_queryset_relation(
             None,
+            many=False,
+            python_attr="x",
+            primary_of=lambda _model: None,
             missing=lambda: ConfigurationError("missing qs"),
         )
 

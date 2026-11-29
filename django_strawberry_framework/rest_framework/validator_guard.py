@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING, TypeVar
 
 from django.db.models import Q, Value
@@ -64,82 +65,55 @@ def guard_uniqueness_validator(
         )
 
     provenance: list[tuple[object, object, str | None, str]] = []
-    queryset = require(read_attr(validator, "queryset"), is_queryset).all()
-    _ = guard_query(
-        queryset.query,
+    guard = functools.partial(
+        guard_query,
         alias=alias,
         sources=sources,
         refusal=_refusal,
         provenance=provenance,
     )
+    queryset = require(read_attr(validator, "queryset"), is_queryset).all()
+    _ = guard(queryset.query)
     validator.queryset = queryset
 
     if isinstance(validator, UniqueTogetherValidator):
         condition = read_attr(validator, "condition", None)
         if isinstance(condition, Q):
+            # DRF's combined conditional ``(condition & Exists(queryset.filter(condition)))``
+            # keeps this per-validator subtype (``Q._combine`` creates the result through
+            # ``self.create``). Its ``check`` calls the installed Django's ``Q.check`` on the
+            # pinned write alias, so that release's own body (its nullable-boolean handling,
+            # its ``DatabaseError`` reading) decides; a ``_GuardInstaller`` among ``against``
+            # installs the per-query compiler guard on the query that body builds, before it
+            # adds the condition or compiles.
+            condition_type = type(condition)
+
+            def _check(self: Q, against: Mapping[str, object], using: str = "default") -> bool:
+                del using
+                installer = _GuardInstaller(guard)
+                installer_name = _GUARD_ANNOTATION
+                suffix = 0
+                while installer_name in against:
+                    suffix += 1
+                    installer_name = f"{_GUARD_ANNOTATION}_{suffix}"
+                checked = condition_type.check(
+                    self,
+                    {installer_name: installer, **against},
+                    using=alias,
+                )
+                # A body that never resolved the installer ran unguarded: fail loudly.
+                _ = require_instance(installer.query, Query)
+                return checked
+
+            guarded = condition.copy()
+            guarded.__class__ = type(
+                f"_Guarded{introspection.name(condition_type)}",
+                (condition_type,),
+                {"check": _check},
+            )
             validator_object: object = validator
-            object.__setattr__(
-                validator_object,
-                "condition",
-                _guarded_condition(condition, alias, sources, _refusal, provenance),
-            )
+            object.__setattr__(validator_object, "condition", guarded)
     return validator
-
-
-def _guarded_condition(
-    condition: Q,
-    alias: str,
-    sources: Mapping[str, str],
-    refusal: Callable[[str | None], Exception],
-    provenance: list[tuple[object, object, str | None, str]],
-) -> Q:
-    """Make DRF's combined conditional ``Q.check`` run Django's own body, guarded, on its alias.
-
-    ``Q._combine`` creates the result through ``self.create``. Thus DRF's
-    ``(condition & Exists(queryset.filter(condition))).check(against)`` retains this
-    per-validator subtype. Its ``check`` calls the installed Django's ``Q.check`` on the
-    pinned write alias, so that release's own body (its nullable-boolean handling, its
-    ``DatabaseError`` reading) decides; a ``_GuardInstaller`` among ``against`` installs
-    the per-query compiler guard on the query that body builds, before it adds the
-    condition or compiles.
-    """
-    condition_type = type(condition)
-
-    def _check(self: Q, against: Mapping[str, object], using: str = "default") -> bool:
-        del using
-
-        def _install(query: Query) -> Query:
-            return guard_query(
-                query,
-                alias=alias,
-                sources=sources,
-                refusal=refusal,
-                provenance=provenance,
-            )
-
-        installer = _GuardInstaller(_install)
-        installer_name = _GUARD_ANNOTATION
-        suffix = 0
-        while installer_name in against:
-            suffix += 1
-            installer_name = f"{_GUARD_ANNOTATION}_{suffix}"
-        checked = condition_type.check(
-            self,
-            {installer_name: installer, **against},
-            using=alias,
-        )
-        # A body that never resolved the installer ran unguarded: fail loudly.
-        _ = require_instance(installer.query, Query)
-        return checked
-
-    guarded_type = type(
-        f"_Guarded{introspection.name(condition_type)}",
-        (condition_type,),
-        {"check": _check},
-    )
-    guarded = condition.copy()
-    guarded.__class__ = guarded_type
-    return guarded
 
 
 class _GuardInstaller:

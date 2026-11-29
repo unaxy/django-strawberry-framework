@@ -738,7 +738,7 @@ def test_create_omitting_a_column_a_save_override_fills_in_writes() -> None:
     """An omitted ``blank=True, null=False`` column a model ``save()`` fills in writes.
 
     The create diagnoses an omitted column only after its INSERT fails
-    (``_created_row_integrity_errors``), never before the save (django-trac 13776): the
+    (``_model_write_step``), never before the save (django-trac 13776): the
     row reaches ``save()`` holding ``None``, the override stores ``5`` and the row is
     written with no error. No fakeshop model fills a column in from ``save()``.
     """

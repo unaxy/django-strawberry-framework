@@ -981,18 +981,32 @@ def test_relation_id_attr_collision_is_fail_loud() -> None:
     assert "collide" in message
 
 
-def test_writable_source_collisions_excludes_star_and_flags_duplicates() -> None:
-    """The shared helper skips whole-object ``"*"`` and reports genuine single-key duplicates."""
-    assert serializer_inputs.writable_source_collisions(
-        {
-            "a": "*",
-            "b": "*",
-            "c": "name",
-            "d": "name",
-            "e": None,
-        },
-        model=None,
-    ) == {"name": ["c", "d"]}
+def test_writable_source_ownership_refuses_star_before_flagging_duplicates() -> None:
+    """Whole-object ``"*"`` is its own refusal; single-key duplicates name only their owners."""
+    with pytest.raises(
+        ConfigurationError,
+        match=re.escape("field(s) ['a', 'b'] declare source='*'"),
+    ):
+        serializer_inputs.raise_writable_source_ownership_errors(
+            "StarDupMut",
+            {
+                "a": "*",
+                "b": "*",
+                "c": "name",
+                "d": "name",
+                "e": None,
+            },
+            model=None,
+        )
+    with pytest.raises(
+        ConfigurationError,
+        match=re.escape("bind one serializer source: source 'name' <- fields ['c', 'd']. DRF"),
+    ):
+        serializer_inputs.raise_writable_source_ownership_errors(
+            "DupMut",
+            {"c": "name", "d": "name", "e": None},
+            model=None,
+        )
 
 
 @pytest.mark.parametrize(
@@ -1276,30 +1290,45 @@ def test_relation_over_a_scalar_key_builds_on_update_and_is_refused_on_create(
         build_serializer_input_class(serializer_class, operation_kind=CREATE)
 
 
-def test_writable_source_collisions_keys_by_resolved_model_attribute() -> None:
+def test_writable_source_ownership_keys_by_resolved_model_attribute() -> None:
     """With a model, the attname and ``pk`` spellings collide with the field they alias."""
-    assert serializer_inputs.writable_source_collisions(
-        {
-            "category": None,
-            "cat": "category_id",
-            "id": None,
-            "ident": "pk",
-            "name": None,
-        },
-        model=product_models.Item,
-    ) == {"category": ["category", "cat"], "id": ["id", "ident"]}
+    detail = (
+        "source 'category' <- fields ['category', 'cat' (source 'category_id')]; "
+        "source 'id' <- fields ['id', 'ident' (source 'pk')]. DRF"
+    )
+    with pytest.raises(
+        ConfigurationError,
+        match=re.escape(f"bind one serializer source: {detail}"),
+    ):
+        serializer_inputs.raise_writable_source_ownership_errors(
+            "AliasMut",
+            {
+                "category": None,
+                "cat": "category_id",
+                "id": None,
+                "ident": "pk",
+                "name": None,
+            },
+            model=product_models.Item,
+        )
 
 
-def test_writable_star_sources_lists_every_star_field_sorted() -> None:
-    """The star helper names ONLY the whole-object fields, sorted, ignoring concrete sources."""
-    assert serializer_inputs.writable_star_sources(
-        {
-            "zeta": "*",
-            "alpha": "*",
-            "keep": "name",
-            "bare": None,
-        },
-    ) == ["alpha", "zeta"]
+def test_writable_source_ownership_names_every_star_field_sorted() -> None:
+    """The star refusal names ONLY the whole-object fields, sorted, ignoring concrete sources."""
+    with pytest.raises(
+        ConfigurationError,
+        match=re.escape("writable field(s) ['alpha', 'zeta'] declare source='*'"),
+    ):
+        serializer_inputs.raise_writable_source_ownership_errors(
+            "StarMut",
+            {
+                "zeta": "*",
+                "alpha": "*",
+                "keep": "name",
+                "bare": None,
+            },
+            model=None,
+        )
 
 
 def test_raise_writable_source_ownership_errors_star_and_collision() -> None:

@@ -69,7 +69,7 @@ import typing
 import uuid
 from collections.abc import Callable
 from types import GenericAlias
-from typing import TYPE_CHECKING, Any, TypeGuard, cast
+from typing import TYPE_CHECKING, Any, NoReturn, TypeGuard, cast
 
 import strawberry
 from django.core.exceptions import FieldDoesNotExist, ValidationError
@@ -264,11 +264,6 @@ _SERIALIZER_FIELD_CONVERTERS: dict[type[DRFField], SerializerFieldConverter] = d
 
 
 _CONVERT_FILE: SerializerFieldConverter = make_kind_converter(SerializerFieldConversion, FILE)
-_CONVERT_MULTIPLE_CHOICE: SerializerFieldConverter = make_kind_converter(
-    SerializerFieldConversion,
-    SCALAR,
-    annotation=list[str],
-)
 
 
 def _is_field_class(value: object) -> TypeGuard[type[DRFField]]:
@@ -383,8 +378,8 @@ def _bound_field_name(field: DRFField) -> str:
     return require_instance(field.field_name, str)
 
 
-def _reject_nested_serializer(field: DRFField) -> None:
-    """Raise if ``field`` is a nested ``Serializer`` / ``ListSerializer`` NOT explicitly opted in.
+def _reject_nested_serializer(field: DRFField) -> NoReturn:
+    """Raise for a nested ``Serializer`` / ``ListSerializer`` field NOT explicitly opted in.
 
     Nested serializer writes are OPT-IN ONLY: a ``Serializer`` /
     ``ModelSerializer`` field or a ``ListSerializer`` (a ``many=True`` nested serializer) has no
@@ -394,15 +389,14 @@ def _reject_nested_serializer(field: DRFField) -> None:
     in the ``inputs.py`` walk (which never routes an opted-in nested field through this
     converter); this raise is the fail-loud default for an un-opted-in nested field.
     """
-    if isinstance(field, serializers.BaseSerializer):
-        raise ConfigurationError(
-            f"Serializer field {field.field_name!r} is a nested "
-            f"{type(field).__name__}; nested serializer writes are opt-in only. Declare it in "
-            f"the mutation's Meta.nested_fields ({{{field.field_name!r}: "
-            "NestedSerializerConfig(...)}) - the serializer must implement create()/update() "
-            "for the nested write - drop it via Meta.fields / Meta.exclude, or model the "
-            "relation with a PrimaryKeyRelatedField.",
-        )
+    raise ConfigurationError(
+        f"Serializer field {field.field_name!r} is a nested "
+        f"{type(field).__name__}; nested serializer writes are opt-in only. Declare it in "
+        f"the mutation's Meta.nested_fields ({{{field.field_name!r}: "
+        "NestedSerializerConfig(...)}) - the serializer must implement create()/update() "
+        "for the nested write - drop it via Meta.fields / Meta.exclude, or model the "
+        "relation with a PrimaryKeyRelatedField.",
+    )
 
 
 def _reject_unsupported_relation_field(field: DRFField) -> None:
@@ -587,12 +581,6 @@ def convert_serializer_field(
     """
     del is_input  # graphene-parity, accepted-and-ignored.
 
-    def _nested(field_: DRFField) -> SerializerFieldConversion:
-        # A nested ``Serializer`` / ``ListSerializer`` always raises; the handler
-        # never returns, so the skeleton never falls through on it.
-        _reject_nested_serializer(field_)
-        raise AssertionError("unreachable")  # pragma: no cover - _reject_ always raises here.
-
     result = convert_with_mro(
         field,
         isinstance_prechecks=[
@@ -600,11 +588,11 @@ def convert_serializer_field(
             # ``RelatedField`` covers the single ``PrimaryKeyRelatedField``. Both
             # precede any scalar match. ``ListSerializer`` / ``Serializer`` reject
             # before ``ListField`` so a nested serializer is named, not list-mapped.
-            ((serializers.BaseSerializer, serializers.ListSerializer), _nested),
+            (serializers.BaseSerializer, _reject_nested_serializer),
             ((serializers.ManyRelatedField, serializers.RelatedField), _convert_relation),
             (serializers.FileField, _CONVERT_FILE),
             (serializers.ListField, _list_child_conversion),
-            (serializers.MultipleChoiceField, _CONVERT_MULTIPLE_CHOICE),
+            (serializers.MultipleChoiceField, _scalar_converter(list[str])),
         ],
         scalar_registry=_SERIALIZER_FIELD_CONVERTERS,
         fallthrough_error_factory=_unsupported_serializer_field,
@@ -925,7 +913,7 @@ def serializer_only_relation_annotation(
     """Map a column-LESS serializer relation field to ``(python_attr, annotation, related_model)``.
 
     The serializer-flavor analog of
-    ``forms/inputs.py::_model_less_relation_annotation``: a relation field with no
+    ``forms/inputs.py::_field_triple_and_spec``'s column-less arm: a relation field with no
     backing model column (a relation on a plain ``Serializer``, a relation
     whose ``source`` names no concrete column, or one over a ``GenericForeignKey``,
     which names no target model) resolves its related model from
@@ -1383,7 +1371,8 @@ def resolve_serializer_field(
     # relation-id input) instead of failing loud. An EXPLICITLY-opted-in nested field never
     # reaches here (``inputs.py``'s walk routes it to the recursive nested build first); this
     # raise is the fail-loud default for an un-opted-in nested field.
-    _reject_nested_serializer(field)
+    if is_nested_serializer_field(field):
+        _reject_nested_serializer(field)
     field_name = _bound_field_name(field)
     column = backing_model_field(model, field)
     # ``source`` axis: the resolved one-segment source (``None`` when it equals

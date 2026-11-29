@@ -1523,6 +1523,7 @@ def test_omitted_list_field_binds_the_initial_of_the_field_the_bound_form_declar
     """
     branch = library_models.Branch.objects.create(name=_uniq("Br"), city="north")
     form = _CityPicksForm(data={"name": "Renamed"}, instance=branch)
+    original = form.data
     if dropped:
         del form.fields["city"]
     form_resolvers._bind_omitted_shape_disagreeing_initials(
@@ -1531,6 +1532,7 @@ def test_omitted_list_field_binds_the_initial_of_the_field_the_bound_form_declar
         {"name": "Renamed"},
     )
     assert dict(form.data) == {"name": "Renamed", **bound}
+    assert (form.data is original) is dropped
 
 
 @pytest.mark.django_db

@@ -441,26 +441,9 @@ def related_model_of_queryset(queryset: object) -> type[models.Model] | None:
     ``PrimaryKeyRelatedField``) type their GraphQL id from the queryset's model.
     A ``None`` queryset (assigned in ``__init__``) or a queryset with no
     ``model`` cannot be typed. Schema-time builders raise via
-    ``require_queryset_related_model``; runtime probes use this non-raising form.
+    ``annotate_queryset_relation``; runtime probes use this non-raising form.
     """
     return getattr(queryset, "model", None)
-
-
-def require_queryset_related_model(
-    queryset: object,
-    *,
-    missing: Callable[[], ConfigurationError],
-) -> type[models.Model]:
-    """Return ``queryset.model``, or raise the flavor's configuration error.
-
-    The fail-loud half of column-less relation typing. Form and serializer each
-    name their own missing-queryset diagnostic; the ``None`` check is one rule
-    so a missing model cannot leak as ``AttributeError``.
-    """
-    related_model = related_model_of_queryset(queryset)
-    if related_model is None:
-        raise missing()
-    return related_model
 
 
 def annotate_queryset_relation(
@@ -473,7 +456,7 @@ def annotate_queryset_relation(
 ) -> tuple[str, object, type[models.Model]]:
     """Return ``(python_attr, id-annotation, related_model)`` for a column-less relation.
 
-    Form ``_model_less_relation_annotation`` and serializer
+    Form ``forms/inputs.py::_field_triple_and_spec`` and serializer
     ``serializer_only_relation_annotation`` both type a relation with no backing
     model column from ``queryset.model``. This helper owns that shared spine:
     resolve the related model (fail-loud via ``missing``), apply the flavor's
@@ -484,7 +467,9 @@ def annotate_queryset_relation(
     ``child_relation``), missing-queryset wording, primary-required vs raw-pk
     fallback, and naming (``<name>_id`` vs id-like-suffix) stay at each flavor.
     """
-    related_model = require_queryset_related_model(queryset, missing=missing)
+    related_model = related_model_of_queryset(queryset)
+    if related_model is None:
+        raise missing()
     annotation = relation_id_annotation(
         related_model,
         primary_of(related_model),
