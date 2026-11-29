@@ -761,9 +761,10 @@ def visible_row_exists(
     Such a row fails the test, so its value reads as a missing related row's; a
     value read from the related row's other columns takes the join from the value
     itself, exactly where the plain term takes it. Rows of a model that does not
-    carry every target column (``_carries``: a multi-table-inheritance ancestor of
-    a related model keyed by a column it declares below them) cannot be correlated
-    to the carriers directly; their test keeps the rows whose key is the key of the
+    carry every target column, or of a proper multi-table-inheritance ancestor of
+    the related model, cannot be correlated to the carriers directly: even when
+    an ancestor carries the target columns, its matching row need not have a
+    related child. Their test keeps the rows whose key is the key of the
     related row the carriers name, read from the related model's base manager
     inside the subquery, so it adds no join either. The related model, not the
     model declaring a target column: a ``ForeignObject`` whose ``to_fields`` name
@@ -776,13 +777,17 @@ def visible_row_exists(
     head, _sep, _tail = joined_path.rpartition(LOOKUP_SEP)
     prefix = f"{head}{LOOKUP_SEP}" if head else ""
     pairs = list(zip(link.carriers, link.targets, strict=True))
-    if all(_carries(rows.model, target) for _carrier, target in pairs):
+    related = require(read_attr(relation, "related_model", None), is_model_class)
+    related_concrete = require(related._meta.concrete_model, is_model_class)
+    rows_concrete = require(rows.model._meta.concrete_model, is_model_class)
+    if related_concrete._meta.get_ancestor_link(rows_concrete) is None and all(
+        _carries(rows.model, target) for _carrier, target in pairs
+    ):
         return VisibleRowExists(
             rows.filter(
                 **{target.name: OuterRef(f"{prefix}{carrier.name}") for carrier, target in pairs},
             ),
         )
-    related = require(read_attr(relation, "related_model", None), is_model_class)
     keys = related._base_manager.filter(
         **{
             target.name: OuterRef(OuterRef(f"{prefix}{carrier.name}")) for carrier, target in pairs

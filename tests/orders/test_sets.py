@@ -2447,8 +2447,8 @@ class _OsTierLamp(_OsUnmanagedModel):
     )
 
 
-def _tier_lamp_orders() -> dict[str, type[OrderSet]]:
-    """The tier-lamp sets ordering by ``leaf`` through a set bound to a root type hiding ``"hidden"``."""
+def _tier_lamp_orders(authority_model: type[Model]) -> dict[str, type[OrderSet]]:
+    """The tier-lamp sets ordering by ``leaf`` through an ancestor type hiding ``"hidden"``."""
 
     def get_queryset(
         _cls: type[DjangoType],
@@ -2462,11 +2462,11 @@ def _tier_lamp_orders() -> dict[str, type[OrderSet]]:
         "HidingTierType",
         (DjangoType,),
         {
-            "Meta": type("Meta", (), {"model": _OsTier, "fields": ("id", "name")}),
+            "Meta": type("Meta", (), {"model": authority_model, "fields": ("id", "name")}),
             "get_queryset": classmethod(get_queryset),
         },
     )
-    tier_order = _set_named("TierOrder", _OsTier, ["name"])
+    tier_order = _set_named("TierOrder", authority_model, ["name"])
     tier_order._owner_definition = tier_type.__django_strawberry_definition__
 
     class OverrideTierLampOrder(OrderSet):
@@ -2498,24 +2498,27 @@ def _tier_lamp_orders() -> dict[str, type[OrderSet]]:
 
 @pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("authority_model", [_OsTier, _OsTierMid])
 @pytest.mark.parametrize(
     "shape",
     ["column-term-ending-on-the-relation", "override-ending-on-the-relation"],
 )
 def test_a_hop_through_an_inherited_to_field_reads_only_rows_of_the_related_model(
     shape: str,
+    authority_model: type[Model],
 ) -> None:
     """A code only an intermediate parent's row holds names no related row, so it reads as missing.
 
     ``_OsTierLamp.leaf`` reaches ``_OsTierLeaf`` by ``code``, which ``_OsTierMid``
-    declares; the root type's rows carry no ``code``, so the test matches the
-    related row the carriers name. It reads that row from the related model
+    declares; the authority is either the root, which carries no ``code``, or
+    that intermediate parent, which does. Both match the related row the
+    carriers name. The test reads that row from the related model
     (``_OsTierLeaf``), not the model declaring the column: ``L2``'s code belongs
     to a ``_OsTierMid`` row no leaf extends, and orders as a lamp with no leaf,
     as ``L3``'s unknown code does. ``L4``'s leaf is hidden from the anonymous
     actor. One statement per apply.
     """
-    lamp_order = _tier_lamp_orders()[shape]
+    lamp_order = _tier_lamp_orders(authority_model)[shape]
     tables = (
         _OsTier,
         _OsTierMid,
