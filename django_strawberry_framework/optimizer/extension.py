@@ -122,7 +122,6 @@ from .selections import (
     ast_child_selections,
     ast_to_converted_selections,
     connection_node_children,
-    directive_variable_names,
     named_children,
     node_children_with_runtime_prefix,
     resolve_unvisited_fragment,
@@ -131,11 +130,17 @@ from .selections import (
 from .walker import plan_optimizations
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from collections.abc import Set as AbstractSet
     from types import SimpleNamespace
     from typing import TypeAlias
 
-    from graphql.language.ast import FragmentDefinitionNode, Node, OperationDefinitionNode
+    from graphql.language.ast import (
+        DirectiveNode,
+        FragmentDefinitionNode,
+        Node,
+        OperationDefinitionNode,
+    )
     from graphql.type.definition import GraphQLResolveInfo, GraphQLType
     from strawberry.types.execution import ExecutionContext
     from strawberry.types.nodes import Selection
@@ -287,10 +292,14 @@ def _walk_cache_relevant_vars(
     identical, and keeping them apart would risk a future fragment-depth or cycle
     fix landing on only one path.
     """
-    # Directive variables: collected on every node, depth-independent. The
-    # ``@skip`` / ``@include`` variable extraction is the shared AST-adapter
-    # primitive (``optimizer/selections.py::directive_variable_names``).
-    names.update(directive_variable_names(node))
+    # Directive variables: collected on every node, depth-independent. Only a variable
+    # inside ``@skip`` / ``@include`` changes the selection tree.
+    directives: Iterable[DirectiveNode] = getattr(node, "directives", ()) or ()
+    for directive in directives:
+        if directive.name.value in ("skip", "include"):
+            for arg in directive.arguments or ():
+                if isinstance(arg.value, VariableNode):
+                    names.add(arg.value.name.value)
     # Nested pagination variables: only on a field node at depth >= 1.
     if depth >= 1 and isinstance(node, FieldNode):
         for arg in node.arguments or ():

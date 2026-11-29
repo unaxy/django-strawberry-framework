@@ -17,10 +17,10 @@ adapters rather than one over-generic polymorphic walker: the adapters stay
 explicit, while the recursion and directive/fragment policies are shared so the
 contracts cannot drift:
 
-- **AST adapter** (``ast_child_selections`` / ``resolve_unvisited_fragment`` /
-  ``directive_variable_names``) - operates on graphql-core AST nodes for
-  ``optimizer/extension.py``. ``resolve_unvisited_fragment`` keys its visits
-  on ``(name, depth)`` for the depth-sensitive cache-relevant-variable walk.
+- **AST adapter** (``ast_child_selections`` / ``resolve_unvisited_fragment``) -
+  operates on graphql-core AST nodes for ``optimizer/extension.py``.
+  ``resolve_unvisited_fragment`` keys its visits on ``(name, depth)`` for the
+  depth-sensitive cache-relevant-variable walk.
 - **Converted-selection adapter** (``should_include`` / ``is_fragment`` /
   ``response_key`` / ``response_keys`` / ``included_field_selections`` /
   ``named_children`` / ``with_runtime_prefix`` /
@@ -42,15 +42,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
-from graphql import GraphQLError, GraphQLInterfaceType, GraphQLObjectType, get_named_type
+from graphql import GraphQLError, get_named_type, is_composite_type
 from graphql.execution.values import VariableValues, get_argument_values
-from graphql.language.ast import (
-    DirectiveNode,
-    FieldNode,
-    FragmentSpreadNode,
-    InlineFragmentNode,
-    VariableNode,
-)
+from graphql.language.ast import FieldNode, FragmentSpreadNode, InlineFragmentNode
 
 # basedpyright: Strawberry annotates both helpers' ``info`` as graphql-core's bare generic
 # ``GraphQLResolveInfo``, so each reads as partially Unknown
@@ -65,11 +59,7 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require_instance,
 )
-from django_strawberry_framework.utils.typing import (
-    graphql_fields,
-    graphql_type_of,
-    published_python_name,
-)
+from django_strawberry_framework.utils.typing import graphql_type_of, published_python_name
 
 from ._context import converted_selections_memo
 
@@ -127,8 +117,8 @@ def selection_python_name(selection: object) -> str | None:
     reader matches a selection to a model field, a synthesized connection or a
     connection's own ``edges`` / ``node`` / ``page_info`` / ``total_count`` /
     ``has_next_page`` by the name it was declared under, never by the wire name
-    a ``NameConverter`` gave it. ``None`` for a selection the converter could not
-    resolve to a field of the schema (a meta field such as ``__typename``).
+    a ``NameConverter`` gave it. ``None`` for a selection whose field Strawberry did
+    not declare (a meta field such as ``__typename``).
     """
     name = read_attr(selection, PYTHON_NAME_ATTR, None)
     return name if is_str(name) else None
@@ -141,8 +131,7 @@ def python_arguments(selection: object) -> Mapping[str, object]:
     graphql-core coerced for each argument the field declares (a literal and a
     variable alike), keyed by the Python name the schema published it from, so
     no reader depends on the names a ``NameConverter`` gave the arguments on the
-    wire. Empty for a selection the converter could not resolve to a field of
-    the schema.
+    wire. Empty for a selection whose field Strawberry did not declare.
     """
     arguments = read_attr(selection, PYTHON_ARGUMENTS_ATTR, None)
     if not is_dict(arguments):
@@ -182,17 +171,6 @@ def _coerced_python_arguments(
         if python_name is not None and out_name in coerced:
             by_python_name[python_name] = coerced[out_name]
     return by_python_name
-
-
-def _published_field(parent: GraphQLNamedType | None, name: str) -> GraphQLField | None:
-    """Return the field ``parent`` publishes under ``name``, ``None`` when it has no such field.
-
-    Only object and interface types carry fields; a meta field such as
-    ``__typename`` is in no type's map.
-    """
-    if isinstance(parent, (GraphQLObjectType, GraphQLInterfaceType)):
-        return graphql_fields(parent).get(name)
-    return None
 
 
 # Per-execution memo for the converted-selection tree, keyed by the field
@@ -286,7 +264,11 @@ def _stamp(
             _stamp(info, selection.selections, ast_child_selections(fragment), below)
         else:
             field_node = require_instance(node, FieldNode)
-            field_def = _published_field(read_on, field_node.name.value)
+            field_def = (
+                info.schema.get_field(read_on, field_node.name.value)
+                if is_composite_type(read_on)
+                else None
+            )
             below = None
             if field_def is not None:
                 python_name = published_python_name(field_def)
@@ -357,26 +339,6 @@ def resolve_unvisited_fragment(
         return None
     visited_fragments.add(visit_key)
     return fragments[frag_name]
-
-
-def directive_variable_names(node: Node) -> set[str]:
-    """Return the variable names referenced in ``@skip`` / ``@include`` on ``node``.
-
-    Only variables inside the ``if`` argument of ``@skip`` / ``@include`` affect
-    the selection tree (and therefore the plan cache); every other variable is
-    excluded. The single
-    directive-variable extraction the AST cache-key walk shares, so the
-    ``("skip", "include")`` membership and the ``VariableNode`` check live once.
-    """
-    names: set[str] = set()
-    directives: Iterable[DirectiveNode] = getattr(node, "directives", ()) or ()
-    for directive in directives:
-        if directive.name.value not in ("skip", "include"):
-            continue
-        for arg in directive.arguments or ():
-            if isinstance(arg.value, VariableNode):
-                names.add(arg.value.name.value)
-    return names
 
 
 # ---------------------------------------------------------------------------

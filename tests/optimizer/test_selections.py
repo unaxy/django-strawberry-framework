@@ -39,7 +39,6 @@ from django_strawberry_framework.optimizer.selections import (
     connection_node_children,
     connection_total_count_selected,
     direct_child_selected,
-    directive_variable_names,
     included_field_selections,
     is_fragment,
     named_children,
@@ -185,19 +184,6 @@ def test_resolve_unvisited_fragment_depth_keys_visits_per_spread_site() -> None:
     # Different depth -> resolves again (nested spread site).
     assert resolve_unvisited_fragment(spread, fragments, visited, depth=1) is fragment_def
     assert visited == {("F", 0), ("F", 1)}
-
-
-def test_directive_variable_names_collects_skip_include_vars_only() -> None:
-    """Only ``@skip`` / ``@include`` ``if`` variables are collected."""
-    doc = parse(
-        "query Q($x: Boolean!, $y: Boolean!, $z: Boolean!) { a @skip(if: $x) @other(if: $z) }",
-    )
-    field_a = _operation(doc).selection_set.selections[0]
-    assert directive_variable_names(field_a) == {"x"}
-
-    doc2 = parse("query Q($y: Boolean!) { b @include(if: $y) }")
-    field_b = _operation(doc2).selection_set.selections[0]
-    assert directive_variable_names(field_b) == {"y"}
 
 
 # ---------------------------------------------------------------------------

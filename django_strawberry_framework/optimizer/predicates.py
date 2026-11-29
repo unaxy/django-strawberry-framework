@@ -173,26 +173,6 @@ def _compound_compiler_inner_joins(query: Query, using: str) -> bool:
     )
 
 
-def needs_retained_rowset(
-    rows: QuerySet[models.Model, object],
-    narrowed: Query | None = None,
-    *,
-    using: str | None = None,
-) -> bool:
-    """Whether native EXISTS would discard an INNER join contributing to ``rows``.
-
-    Compiler setup is read on independent clones, never carried into execution.
-    Django's native membership rewrite owns the comparison statement: EXISTS by default,
-    or the actual IN lookup's prepared right side supplied by the caller.
-    """
-    alias = rows.db if using is None else using
-    if rows.query.combinator is not None:
-        return _compound_compiler_inner_joins(rows.query, alias)
-    original = inner_join_chains(rows.query, alias)
-    retained = inner_join_chains(Exists(rows).query if narrowed is None else narrowed, alias)
-    return any(chain not in retained for chain in original)
-
-
 def validate_retained_rowset(
     rows: QuerySet[models.Model, object],
     narrowed: Query | None = None,
@@ -205,9 +185,20 @@ def validate_retained_rowset(
     Window qualification, DISTINCT ON, explicit grouping/projection, slicing and set
     operations instead select a result before membership, so that correlation is not
     an equivalent replacement for native IN. Spec-027 documents this narrow limit.
+
+    Whether native EXISTS would discard a contributing INNER join is read on independent
+    compiler clones, never carried into execution. Django's native membership rewrite owns
+    the comparison statement: EXISTS by default, or the IN lookup's prepared right side
+    the caller supplies as ``narrowed``.
     """
-    needed = needs_retained_rowset(rows, narrowed, using=using)
+    alias = rows.db if using is None else using
     query = rows.query
+    if query.combinator is not None:
+        needed = _compound_compiler_inner_joins(query, alias)
+    else:
+        original = inner_join_chains(query, alias)
+        retained = inner_join_chains(Exists(rows).query if narrowed is None else narrowed, alias)
+        needed = any(chain not in retained for chain in original)
     if needed and (
         query.is_sliced
         or query.combinator is not None
