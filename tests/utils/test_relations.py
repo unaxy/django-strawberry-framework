@@ -1446,22 +1446,11 @@ def test_relation_link_reads_the_link_column_pairs(
 @pytest.mark.parametrize(
     "double",
     [
-        SimpleNamespace(local_related_fields="p_id", foreign_related_fields=()),
-        SimpleNamespace(
-            local_related_fields=(SimpleNamespace(attname="a"), SimpleNamespace(attname="b")),
-            foreign_related_fields=(SimpleNamespace(attname="id"),),
-        ),
         SimpleNamespace(local_related_fields=(), foreign_related_fields=()),
         SimpleNamespace(field=SimpleNamespace(local_related_fields=None)),
         SimpleNamespace(field=None),
     ],
-    ids=[
-        "carriers_not_a_sequence",
-        "unequal_sides",
-        "empty_sides",
-        "reverse_link_without_pairs",
-        "no_link",
-    ],
+    ids=["empty_sides", "reverse_link_without_pairs", "no_link"],
 )
 def test_relation_link_answers_empty_for_malformed_links(double: SimpleNamespace) -> None:
     """A link shape the reader cannot pair column-for-column answers no pairs."""

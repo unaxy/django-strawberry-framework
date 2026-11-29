@@ -52,12 +52,6 @@ if TYPE_CHECKING:
 
 __all__ = ("decode_json",)
 
-#: The ``JSONDecodeError`` message for the translated refusal. Never on the wire:
-#: upstream's callers answer with their own literal.
-_INTEGER_LIMIT_MESSAGE = (
-    "Integer literal exceeds the interpreter's integer string conversion limit"
-)
-
 
 def decode_json(decode: Callable[[str | bytes], object], data: str | bytes) -> object:
     """Return ``decode(data)``, re-raising the integer digit-limit refusal as ``JSONDecodeError``.
@@ -71,4 +65,4 @@ def decode_json(decode: Callable[[str | bytes], object], data: str | bytes) -> o
     except ValueError as exc:
         if type(exc) is not ValueError:
             raise
-        raise json.JSONDecodeError(_INTEGER_LIMIT_MESSAGE, "", 0) from exc
+        raise json.JSONDecodeError(str(exc), "", 0) from exc

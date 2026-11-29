@@ -13,7 +13,6 @@ from typing import (
     Protocol,
     TypeAlias,
     TypeGuard,
-    cast,
     overload,
 )
 
@@ -31,7 +30,6 @@ from django_strawberry_framework.exceptions import (
 from django_strawberry_framework.utils._narrowing import (
     is_class,
     is_concrete_field,
-    is_list_or_tuple,
     is_str,
     read_attr,
     require,
@@ -830,13 +828,6 @@ class RelationLink:
         return tuple(field.attname for field in self.targets)
 
 
-def _link_field_tuple(value: object) -> tuple[ConcreteField, ...] | None:
-    """Return ``value`` as a tuple of column fields, or ``None`` when it is not a sequence."""
-    if not is_list_or_tuple(value):
-        return None
-    return cast("tuple[ConcreteField, ...]", tuple(value))
-
-
 def relation_link(field: object) -> RelationLink:
     """Return the column pairs of the link ``field`` is, or is the reverse of.
 
@@ -852,11 +843,10 @@ def relation_link(field: object) -> RelationLink:
     ``column`` ``None``, and its columns exist only as these pairs, so a
     consumer deriving a column from ``attname`` reads a name no table carries.
 
-    Shapes that carry no pairs, and unequal or empty sides, answer the empty
-    ``RelationLink``.
+    Shapes that carry no pairs answer the empty ``RelationLink``.
     """
     link = field
-    carriers: object = getattr(field, "local_related_fields", None)
+    carriers: tuple[ConcreteField, ...] | None = getattr(field, "local_related_fields", None)
     if carriers is None:
         link = (
             m2m_through_link_fields(field)[0]
@@ -864,11 +854,10 @@ def relation_link(field: object) -> RelationLink:
             else read_attr(field, "field", None)
         )
         carriers = getattr(link, "local_related_fields", None)
-    carrier_fields = _link_field_tuple(carriers)
-    target_fields = _link_field_tuple(getattr(link, "foreign_related_fields", None))
-    if not carrier_fields or target_fields is None or len(carrier_fields) != len(target_fields):
+    if not carriers:
         return RelationLink()
-    return RelationLink(carriers=carrier_fields, targets=target_fields)
+    targets: tuple[ConcreteField, ...] = getattr(link, "foreign_related_fields", ())
+    return RelationLink(carriers=carriers, targets=targets)
 
 
 def _is_foreign_key(value: object) -> TypeIs[ForeignKeyField]:

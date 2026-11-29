@@ -114,7 +114,6 @@
 "django_strawberry_framework/utils/inputs.py::promote_set_meta_fields" = { cast = 1 }
 "django_strawberry_framework/utils/querysets.py::_snapshot_routing_intent" = { cast = 2 }
 "django_strawberry_framework/utils/querysets.py::_validate_post_orderset_result" = { cast = 1 }
-"django_strawberry_framework/utils/relations.py::_link_field_tuple" = { cast = 1 }
 "django_strawberry_framework/utils/sessions.py::session_store_class" = { cast = 1 }
 "django_strawberry_framework/utils/typing.py::ConcreteField" = { reportExplicitAny = 1 }
 "django_strawberry_framework/utils/typing.py::ForeignKeyField" = { reportExplicitAny = 1 }

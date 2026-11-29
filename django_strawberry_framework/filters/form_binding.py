@@ -216,6 +216,7 @@ class _ListedWidgetData(_WidgetData):
         return self._getter(key, *args, **kwargs)
 
 
+@dataclass(eq=False, repr=False)
 class _AliasedWidgetData(Mapping[str, object]):
     """Re-key one raw input without reading, copying or regrouping any values."""
 
@@ -223,18 +224,6 @@ class _AliasedWidgetData(Mapping[str, object]):
     _alias: str
     _source: str
     _getter: Callable[..., object]
-
-    def __init__(
-        self,
-        current: Mapping[str, object],
-        alias: str,
-        source: str,
-        getter: Callable[..., object],
-    ) -> None:
-        self._current = current
-        self._alias = alias
-        self._source = source
-        self._getter = getter
 
     def _key(self, key: str) -> str:
         return self._source if key == self._alias else key

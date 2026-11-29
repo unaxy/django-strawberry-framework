@@ -97,6 +97,7 @@ from __future__ import annotations
 import contextlib
 import functools
 from contextvars import ContextVar, Token
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, NamedTuple, TypeVar, cast, final
 from weakref import ref
 
@@ -565,6 +566,7 @@ def _bound(
 
 
 @final
+@dataclass(slots=True, eq=False, repr=False)
 class _BoundScope:
     """One upstream extension scope, with this runner's bindings around it.
 
@@ -579,23 +581,11 @@ class _BoundScope:
     bindings are reset only once nothing is left to read them.
     """
 
-    __slots__: tuple[str, ...] = (
-        "_aexit",
-        "_exit",
-        "_runner_scope",
-        "_scope",
-        "_states",
-    )
-
-    def __init__(
-        self,
-        runner_scope: _RunnerScope,
-        states: _OperationStates,
-        scope: ExtensionContextManagerBase,
-    ) -> None:
-        self._runner_scope: _RunnerScope = runner_scope
-        self._states: _OperationStates = states
-        self._scope: ExtensionContextManagerBase = scope
+    _runner_scope: _RunnerScope
+    _states: _OperationStates
+    _scope: ExtensionContextManagerBase
+    _exit: contextlib.ExitStack = field(init=False)
+    _aexit: contextlib.AsyncExitStack = field(init=False)
 
     def __enter__(self) -> None:
         with contextlib.ExitStack() as stack:
@@ -626,6 +616,7 @@ class _BoundScope:
         _ = await self._aexit.__aexit__(exc_type, exc_val, exc_tb)
 
 
+@dataclass(slots=True, eq=False, repr=False)
 class _ResumedStream(Generic[_FrameT]):
     """A streamed operation's frames, each produced with the runner bound.
 
@@ -643,19 +634,12 @@ class _ResumedStream(Generic[_FrameT]):
     inside the generator are upstream's, they run exactly as often as upstream
     runs them, and they bind nothing while this wrapper's bindings are in force.
 
-    ``__slots__`` because this object stands where a transport expects an async
+    ``slots=True`` because this object stands where a transport expects an async
     generator, and an attribute it grows by accident is one nobody reads back.
     """
 
-    __slots__: tuple[str, ...] = ("_runner", "_source")
-
-    def __init__(
-        self,
-        runner: DjangoExtensionsRunner,
-        source: AsyncGenerator[_FrameT, None],
-    ) -> None:
-        self._runner: DjangoExtensionsRunner = runner
-        self._source: AsyncGenerator[_FrameT, None] = source
+    _runner: DjangoExtensionsRunner
+    _source: AsyncGenerator[_FrameT, None]
 
     def __aiter__(self) -> _ResumedStream[_FrameT]:
         """Answer for itself, so the bindings cover every frame the caller pulls."""
