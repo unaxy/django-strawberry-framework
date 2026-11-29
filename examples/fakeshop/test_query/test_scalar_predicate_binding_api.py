@@ -653,6 +653,86 @@ def _post_typed_queryset_path(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
+    "value",
+    [pytest.param({"kind": "chosen"}, id="object"), pytest.param("chosen", id="string")],
+)
+def test_callable_model_choice_json_key_keeps_the_native_form_value(value: object) -> None:
+    """A typed JSON key reaches the callable's form and the method as its selected model row."""
+    chosen = scalar_models.NullableScalarSpecimen.objects.create(label="chosen", payload=value)
+    scalar_models.NullableScalarSpecimen.objects.create(label="other", payload={"kind": "other"})
+    requests: list[HttpRequest | None] = []
+    selected: list[scalar_models.NullableScalarSpecimen] = []
+
+    def choices(request: HttpRequest | None) -> QuerySet[scalar_models.NullableScalarSpecimen]:
+        requests.append(request)
+        return scalar_models.NullableScalarSpecimen.objects.all()
+
+    class PayloadChoice(FilterSet):
+        # django-filter supports callable querysets; its constructor stub lists only QuerySet.
+        payload_is = object_result(
+            django_filters.ModelChoiceFilter,
+            field_name="payload",
+            to_field_name="payload",
+            queryset=choices,
+            method="pick_payload",
+        )
+
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = []
+
+        def pick_payload(
+            self,
+            queryset: QuerySet[scalar_models.NullableScalarSpecimen],
+            name: str,
+            choice: scalar_models.NullableScalarSpecimen,
+        ) -> QuerySet[scalar_models.NullableScalarSpecimen]:
+            selected.append(choice)
+            return queryset.filter(**{name: choice.payload})
+
+    class PayloadChoiceOutput(DjangoType):
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label",)
+            filterset_class = PayloadChoice
+
+    @strawberry.type
+    class Query:
+        def _rows(
+            self,
+            info: Info[object, object],
+            where: FilterInput[PayloadChoice],
+        ) -> QuerySet[scalar_models.NullableScalarSpecimen]:
+            return PayloadChoice.apply_sync(
+                where,
+                scalar_models.NullableScalarSpecimen.objects.order_by("pk"),
+                info,
+            )
+
+        _rows.__annotations__["where"] = FilterInput[PayloadChoice]
+
+        rows: QuerySet[scalar_models.NullableScalarSpecimen] = strawberry.field(
+            resolver=_rows,
+            graphql_type=StrawberryList(PayloadChoiceOutput),
+        )
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
+    assert requests == []
+    assert "exact: JSON" in schema.as_str()
+    payload = _post_typed_queryset_path(
+        "query($value: JSON!) { rows(where: {payloadIs: {exact: $value}}) { label } }",
+        {"value": value},
+        schema,
+    )
+    assert payload == _expected(("chosen",)), payload
+    assert selected == [chosen]
+    assert requests
+    assert all(isinstance(request, HttpRequest) for request in requests)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
     ("criteria", "labels", "statements"),
     [
         pytest.param(

@@ -1883,9 +1883,10 @@ def publishes_json_value(filter_instance: Filter, filterset_cls: type[FilterSet]
     """Whether one value of ``filter_instance`` is published as ``JSON``, so an object is a value.
 
     Asks the arms of ``convert_filter_to_input_annotation`` that type one value through
-    ``_element_annotation`` (a bare ``TypedFilter`` and the catch-all), dispatched on the same
-    kind table, for the scalar alone (``_element_scalar``: no choice enum is built); every
-    other arm publishes no ``JSON`` value. ``filters/sets.py::FilterSet._leaf_form_data``
+    ``_element_annotation`` (a bare ``TypedFilter`` and the catch-all), or a single
+    model-choice value through ``_model_choice_identity_annotation``, dispatched on the same
+    kind table, for the scalar alone (``_element_scalar``: no choice enum is built).
+    ``filters/sets.py::FilterSet._leaf_form_data``
     reads it: an object sent to such a leaf (a pass-through ``TypedFilter`` on a ``JSONField``
     key, a filter whose ``field_class`` is ``forms.JSONField``) is one JSON value, bound
     under its one form-data key.
@@ -1903,8 +1904,9 @@ def _json_publication(filter_instance: Filter, filterset_cls: type[FilterSet]) -
 
     The arms of ``convert_filter_to_input_annotation`` that type a value through
     ``_element_annotation`` (a bare ``TypedFilter``, the catch-all, and each member of a CSV
-    filter), dispatched on the same kind table, asked for the scalar alone
-    (``_element_scalar``: no choice enum is built); every other arm publishes no ``JSON``.
+    filter), asked for the scalar alone (``_element_scalar``: no choice enum is built),
+    and the single model-choice arm through ``_model_choice_identity_annotation``,
+    dispatched on the same kind table; every other arm publishes no ``JSON``.
     A flat copy is asked under its declaration's spelling, as the input builder types it
     (``filters/sets.py::FilterSet._published_filter``).
     """
@@ -1913,6 +1915,11 @@ def _json_publication(filter_instance: Filter, filterset_cls: type[FilterSet]) -
 
     def _no_json(_filter: Filter) -> object:
         return None
+
+    def _model_choice(matched: Filter) -> object:
+        if _model_choice_takes_list(matched):
+            return None
+        return _json_value_of(_model_choice_identity_annotation(matched, filterset_cls))
 
     def _csv(matched: Filter) -> object:
         value_field = _form_cleaned_value_field(matched, model_field, filterset_cls)
@@ -1941,7 +1948,7 @@ def _json_publication(filter_instance: Filter, filterset_cls: type[FilterSet]) -
             _no_json,
             _no_json,
             _no_json,
-            _no_json,
+            _model_choice,
             _csv,
             _no_json,
             _no_json,
