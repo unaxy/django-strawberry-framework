@@ -444,6 +444,12 @@ def test_numeric_array_members_check_the_real_binding_type_and_keep_non_element_
         ),
         pytest.param(
             "grid_among",
+            [[[{"value": "2021-01-01T00:00:00Z"}]]],
+            {"message": "Enter a valid date/time.", "code": "invalid"},
+            id="nested-datetime-in-object-leaf",
+        ),
+        pytest.param(
+            "grid_among",
             [[["2021-01-01T00:00:00Z", ["2022-01-01T00:00:00Z"]]]],
             {"message": "Enter a valid date/time.", "code": "invalid"},
             id="nested-datetime-in-ragged-leaf",

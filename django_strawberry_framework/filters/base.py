@@ -1508,16 +1508,14 @@ class _ElementField(Field):
 
     @staticmethod
     def _clean_leaf(element_field: Field, element: object) -> object:
-        """Refuse a list the stock temporal parsers cannot read with their own error.
+        """Use the stock temporal field's error for non-text JSON members.
 
-        Django's DateField/TimeField (through BaseTemporalField.to_python) and
-        DateTimeField.to_python, inherited by django-filter's IsoDateTimeField, strip
-        nonempty input before parsing it. A list at the column's leaf is invalid input,
-        not an AttributeError from that string operation. Keep native empty handling and
-        every custom field's clean/parsing behavior; no application exception is caught.
+        Django's temporal text parsers call strip() on nonempty input. Let the
+        field clean text, native temporal values and its own empties as usual.
+        Consumer-defined fields keep their own cleaning behavior.
         """
         if (
-            is_list_or_tuple(element)
+            (is_dict(element) or is_list_or_tuple(element) or isinstance(element, float | int))
             and type(element_field)
             in (
                 DateField,

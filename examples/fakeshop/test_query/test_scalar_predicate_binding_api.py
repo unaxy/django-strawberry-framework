@@ -188,6 +188,57 @@ def _refusal(payload: JSONObject, key: str) -> None:
     }
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("column", "message"),
+    [
+        ("occurred_on", "Enter a valid date."),
+        ("occurred_time", "Enter a valid time."),
+        ("occurred_at", "Enter a valid date/time."),
+    ],
+)
+@pytest.mark.parametrize(
+    "member",
+    [
+        7,
+        7.5,
+        True,
+        {"value": "2026-11-29"},
+    ],
+    ids=[
+        "integer",
+        "fraction",
+        "boolean",
+        "object",
+    ],
+)
+def test_temporal_list_refuses_non_text_json_members(
+    column: str,
+    message: str,
+    member: object,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A JSON operand the stock temporal parser cannot read is a field error."""
+
+    class TemporalFilter(FilterSet):
+        among = ListFilter(field_name=column, lookup_expr="in")
+
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = ()
+
+    schema = _scalar_holder(TemporalFilter)
+    statements = record_compiled_sql(scalar_models.ScalarSpecimen._meta.db_table)
+    payload = _post(schema, {"among": [member]})
+    assert payload["data"] is None, payload
+    assert len(json_list(payload, "errors")) == 1, payload
+    assert json_at(payload, "errors", 0, "extensions") == {
+        "code": "FILTER_INVALID",
+        "errors": {"among": [{"code": "invalid", "message": message}]},
+    }
+    assert statements == [], statements
+
+
 def _root_sql(sqls: Sequence[str], model: type[django_models.Model]) -> list[str]:
     table = model._meta.db_table
     return [
