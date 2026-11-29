@@ -10397,14 +10397,14 @@ def test_check_permissions_falls_back_to_active_input_when_no_requested_fields(
 
 
 @pytest.mark.django_db
-def test_iter_visibility_steps_yields_the_declaration_of_each_active_branch() -> None:
-    """``_iter_visibility_steps`` yields the shared pre-await state both derive methods consume.
+def test_iter_active_related_branches_yields_the_declaration_of_each_active_branch() -> None:
+    """``_iter_active_related_branches`` yields the state both derive methods consume.
 
     Pins the shared path: both
     ``_derive_related_visibility_querysets_sync`` and
-    ``_derive_related_visibility_querysets_async`` route through the
-    single ``_iter_visibility_steps`` classmethod, whose three-tuple
-    (``field_name, related_filter, child_input``) names the declaration
+    ``_derive_related_visibility_querysets_async`` loop over
+    ``_iter_active_related_branches``, whose three-tuple
+    (``field_name, declaration, child_input``) names the declaration
     keying the branch's rows in the request-wide hop map
     (``_declared_hop_rows``), the derivation a flat leaf walking the
     branch reads too.
@@ -10426,13 +10426,12 @@ def test_iter_visibility_steps_yields_the_declaration_of_each_active_branch() ->
             model = library_models.Branch
             fields = {"name": ["exact"]}
 
-    steps = list(
-        BranchFilter._iter_visibility_steps({"shelves": {"code": "A"}}),
-    )
+    steps = BranchFilter._iter_active_related_branches({"shelves": {"code": "A"}})
     assert len(steps) == 1
-    field_name, related_filter, child_input = steps[0]
+    field_name, declaration, child_input = steps[0]
     assert field_name == "shelves"
-    assert related_filter is BranchFilter.related_filters["shelves"]
+    assert declaration is BranchFilter.related_filters["shelves"]
+    related_filter = require_instance(declaration, RelatedFilter)
     assert child_input == {"code": "A"}
     target_type, child_filterset, child_base = BranchFilter._branch_visibility_seed(
         field_name,

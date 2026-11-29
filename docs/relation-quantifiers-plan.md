@@ -99,7 +99,7 @@ opt-out, landed; its plan is `git show 771c299f:docs/related-filter-flat-opt-out
 
 ### D5: evaluation reuses the existing seams
 
-- `some` is today's branch restriction: `_restrict_through_branch` over `_admitted_rows`.
+- `some` is today's branch restriction: `_reaches_related` over `_admitted_rows`.
 - `none` is the same correlated predicate, negated at the parent.
 - `every` is "none of the admitted children outside the rows matching P": admitted rows minus matched rows.
 - No second relation evaluator is built. The sync and async twins
@@ -157,7 +157,7 @@ opt-out, landed; its plan is `git show 771c299f:docs/related-filter-flat-opt-out
   - what introspection shows, a before-and-after SDL diff for fakeshop;
   - a census of every live and package test and doc example sending a nested to-many branch: the migration count.
 - **R2 (evaluation):**
-  - whether `none` and `every` fit `_restrict_through_branch` / `_reaches_related` without a new evaluator;
+  - whether `none` and `every` fit `_admitted_rows` / `_reaches_related` without a new evaluator;
   - gate firing per operator;
   - the sync/async twin path;
   - the SQL each operator emits, with query counts;

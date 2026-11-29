@@ -28,7 +28,6 @@ from typing import (
     TYPE_CHECKING,
     ClassVar,
     Literal,
-    NoReturn,
     SupportsIndex,
     TypeVar,
     cast,
@@ -306,10 +305,6 @@ _FILTER_ASYNC_RECOURSE = (
     "as a sync method."
 )
 
-#: The empty absent-leaf verdict map (``FilterSet._absent_leaf_verdicts``).
-_NO_VERDICTS: Mapping[str, tuple[object, bool]] = MappingProxyType({})
-
-
 _NO_FLAT_NAMES: frozenset[str] = frozenset()
 
 if TYPE_CHECKING:
@@ -333,9 +328,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.relay import _RelayDjangoType
     from django_strawberry_framework.utils.typing import ModelField
 
-    # ``(field_name, related_filter, child_input)`` per active related branch, as
-    # ``FilterSet._iter_visibility_steps`` yields it.
-    _VisibilityStep: TypeAlias = "tuple[str, RelatedFilter, object]"
     # A request-wide hop visibility map's key: ``(id(declaration), db)`` for a declared
     # hop, ``(scope, db)`` for an undeclared one and a multi-relation branch's model.
     _HopKey: TypeAlias = tuple[int | type[DjangoType], str | None]
@@ -2037,48 +2029,6 @@ def _admitted_rows(
     return child_rows.filter(_pk_membership(child_rows, explicit))
 
 
-def _restrict_through_branch(
-    queryset: models.QuerySet[_M],
-    owner: type[object],
-    declared_attr: str,
-    related_filter: RelatedFilter,
-    child_rows: models.QuerySet[models.Model] | None,
-    request: object,
-    via: Sequence[models.QuerySet[models.Model] | None] = (),
-) -> models.QuerySet[_M]:
-    """Keep the rows of ``queryset`` whose branch relation reaches an admitted child row.
-
-    The one restriction a declared ``RelatedFilter`` branch applies to the set
-    that declares it (``owner``, under ``declared_attr``), for a nested branch
-    and a flat leaf walking the branch alike: ``_admitted_rows`` intersects
-    ``child_rows`` with the declaration's explicit ``queryset=`` (a callable one
-    called with ``request``), then
-    ``_reaches_related`` keeps the parents reaching a row of the result,
-    through the ``via`` rows of each intermediate model a multi-relation
-    ``field_name`` crosses. With neither ``child_rows`` nor an explicit
-    queryset, ``queryset`` is returned unchanged.
-
-    The restriction follows the relation's ORM path (``related_filter.field_name``),
-    NOT the declared attribute name. The two diverge whenever a consumer gives a
-    ``RelatedFilter`` a friendlier GraphQL name than its ORM accessor (e.g.
-    ``visible_shelves = RelatedFilter(ShelfFilter, field_name="shelves")``);
-    keying off the declared name would name a non-existent relation and Django
-    would raise ``FieldError``.
-    """
-    admitted = _admitted_rows(
-        owner,
-        declared_attr,
-        related_filter,
-        child_rows,
-        request,
-        queryset.db,
-    )
-    if admitted is None:
-        return queryset
-    relation = _declared_field_name(related_filter)
-    return queryset.filter(_reaches_related(queryset, relation, admitted, via))
-
-
 def _model_choice_members(value: object) -> list[models.Model] | None:
     """Return the model instances a model-choice ``value`` holds, ``None`` for any other value.
 
@@ -2209,29 +2159,6 @@ def _names_every_through(model: type[models.Model], hops: tuple[RelationHop, ...
     return True
 
 
-def _inner_forward(field: object) -> bool:
-    """Whether ``field`` is a forward relation Django joins ``INNER`` as the first join of a path.
-
-    A forward ``ForeignObject`` (a ``ForeignKey`` or ``OneToOneField`` included) that is
-    not nullable: ``Query.setup_joins`` marks its join nullable from ``field.null`` alone
-    and ``Query.promote_joins`` promotes only a nullable join or one following an outer
-    join, so a ``FilteredRelation`` of it drops a row whose related row its condition
-    leaves out instead of reading it as ``NULL``.
-    """
-    return (
-        isinstance(field, models.ForeignObject)
-        and (field.many_to_one or field.one_to_one)
-        and not field.null
-    )
-
-
-def _inner_joins(
-    queryset: models.QuerySet[models.Model, object],
-) -> tuple[tuple[object, ...], ...]:
-    """Read active INNER joins with Django's native identities and their full ancestry."""
-    return inner_join_chains(queryset.query, queryset.db)
-
-
 def _native_membership_query(
     outer: Query,
     relation: str,
@@ -2317,7 +2244,7 @@ def _constrains_nothing(
     equality of ``Query.where``): the same model on the same database, the same
     ``Query.where`` (which also holds the ``HAVING`` and ``QUALIFY`` predicates), no
     slice, no set operation, the same extra tables, the same ``DISTINCT ON`` fields,
-    and no inner join ``rows`` does not make (``_inner_joins``: an inner join drops a
+    and no inner join ``rows`` does not make (``inner_join_chains``: an inner join drops a
     row whose related row does not exist). ``qs.distinct()``, ``qs.all()``,
     ``qs.filter()``, ``qs.filter(Q())``, ``qs.exclude(Q())``, ``qs.order_by()`` and
     ``qs.select_related(None)`` keep every row, as ``rows`` itself does. A predicate
@@ -2340,8 +2267,8 @@ def _constrains_nothing(
     ):
         return False
     try:
-        existing = _inner_joins(rows)
-        return all(chain in existing for chain in _inner_joins(result))
+        existing = inner_join_chains(rows.query, rows.db)
+        return all(chain in existing for chain in inner_join_chains(result.query, result.db))
     except FieldError:
         return False
 
@@ -2349,7 +2276,7 @@ def _constrains_nothing(
 def _round_trip(field: object) -> str | None:
     """Return the query name ``field``'s target rows reach its rows back by, for an inner forward key.
 
-    For a key ``_inner_forward`` reads, ``FilterSet._relation_view`` joins the target and
+    For a non-null key, ``FilterSet._relation_view`` joins the target and
     back to the row itself (the reverse relation, a join Django makes nullable, so every
     join after it is outer), then the key again from there: a row whose related row the
     view's condition leaves out reads it as ``NULL`` instead of dropping. The first join of
@@ -2365,7 +2292,9 @@ def _round_trip(field: object) -> str | None:
     if (
         not isinstance(field, models.ForeignKey)
         or not _enforces_reference(field)
-        or not _inner_forward(field)
+        # ``Query.setup_joins`` marks a key's join nullable from ``field.null`` alone, and
+        # ``Query.promote_joins`` makes only a nullable join outer.
+        or field.null
     ):
         return None
     name = field.related_query_name()
@@ -2604,10 +2533,6 @@ class _ProbedArm:
     child_input: object
     instance: FilterSet
     rows: models.QuerySet[models.Model]
-
-
-#: The empty probed-arm map (``FilterSet._probed_arms``).
-_NO_ARMS: Mapping[str, _ProbedArm] = MappingProxyType({})
 
 
 def _hop_model(hop: RelationHop) -> type[models.Model]:
@@ -3431,17 +3356,6 @@ def _queryset_integer_column(filter_instance: Filter, query: Query) -> ModelFiel
     return output if isinstance(output, models.IntegerField) else None
 
 
-def _model_value_field(filter_instance: Filter) -> ModelField | None:
-    """Return the field the model's own walk answers for a bound filter's value, else ``None``.
-
-    ``_filterset_lookup_operand`` over the filterset django-filter stamps as
-    ``filter_.parent``: ``None`` for a path only a queryset resolves (an annotation or
-    alias, a ``FilteredRelation`` alias and the columns past it).
-    """
-    parent: filterset.BaseFilterSet | None = getattr(filter_instance, "parent", None)
-    return _filterset_lookup_operand(parent, filter_instance).field
-
-
 def _holds_decimal(value: object) -> bool:
     """Whether ``value`` is a ``Decimal`` or a list or tuple holding one at any depth."""
     if isinstance(value, Decimal):
@@ -3865,7 +3779,7 @@ class FilterSet(
     # deepest target), one per child class and declared hop, built on first use by
     # ``_projection_child``. Per instance, so a request never sees another
     # request's child and each ``_q_for_branch`` sibling builds its own.
-    _projection_children: dict[tuple[type[FilterSet], object | None], FilterSet] | None = None
+    _projection_children: dict[tuple[type[FilterSet], int], FilterSet] | None = None
 
     # The source rows the package installed when this projected child was built
     # or last advanced from base to visible context. Consumer ``__init__`` may
@@ -3939,14 +3853,14 @@ class FilterSet(
     # running the leaf's filter to learn it again (``_apply_relation_leaf``).
     # Empty on an instance built outside the apply pipeline, whose ``.qs`` read
     # asks each absent leaf as it reaches it.
-    _absent_leaf_verdicts: Mapping[str, tuple[object, bool]] = _NO_VERDICTS
+    _absent_leaf_verdicts: Mapping[str, tuple[object, bool]] = MappingProxyType({})
 
     # The logical-arm siblings the probe built (``_probe_logic_arms``), by arm path
     # (``_branch_key`` of ``LogicOperatorDescriptor.arm_key``): one map per request,
     # shared by the root set and every arm. ``_q_for_branch`` reuses an arm's
     # sibling at the ``.qs`` read, so a consumer ``__init__`` and form ``clean`` run
     # once per arm. Empty on an instance built outside the apply pipeline.
-    _probed_arms: Mapping[str, _ProbedArm] = _NO_ARMS
+    _probed_arms: Mapping[str, _ProbedArm] = MappingProxyType({})
 
     def __init__(
         self,
@@ -4219,7 +4133,7 @@ class FilterSet(
         """Name each cleaned list or range value whose path only a later queryset resolves.
 
         A shipped ``ListFilter`` / ``ArrayFilter`` / ``RangeFilter`` whose path names no
-        field of the model (``_model_value_field``: an annotation or alias, a
+        field of the model (``_filterset_lookup_operand``: an annotation or alias, a
         ``FilteredRelation`` alias and the columns past it) and whose parser still lacks the
         inner cleaner (``_needs_automatic_comparison``): its value was cleaned as sent, for
         the queryset ``filter_queryset`` receives (a consumer override annotating before it
@@ -4235,13 +4149,14 @@ class FilterSet(
         for name, value in self._cleaned_leaf_items():
             field = fields.get(name)
             filter_instance = self._copied_filters.get(name)
+            parent: filterset.BaseFilterSet | None = getattr(filter_instance, "parent", None)
             if (
                 value is None
                 or field is None
                 or not isinstance(filter_instance, _ColumnCleanedFilter)
                 or not _runs_shipped_filter(filter_instance)
                 or not self._needs_automatic_comparison(field)
-                or _model_value_field(filter_instance) is not None
+                or _filterset_lookup_operand(parent, filter_instance).field is not None
                 or type(self)._walks_unresolved_hop(filter_instance)
             ):
                 continue
@@ -5733,11 +5648,7 @@ class FilterSet(
             and not cls._customizes_instances()
         )
 
-    def _projection_child(
-        self,
-        filterset_cls: type[FilterSet],
-        hop: DeclaredHop | None = None,
-    ) -> FilterSet:
+    def _projection_child(self, filterset_cls: type[FilterSet], hop: DeclaredHop) -> FilterSet:
         """Return the ``filterset_cls`` instance this instance's relation leaves run in.
 
         Built on first use and shared by every projected leaf of this instance
@@ -5759,15 +5670,11 @@ class FilterSet(
         children = self._projection_children
         if children is None:
             children = self._projection_children = {}
-        key = (filterset_cls, None if hop is None else id(hop.related_obj))
+        key = (filterset_cls, id(hop.related_obj))
         child = children.get(key)
         parent_qs = require(self.queryset, is_queryset)
         visible = self._flat_hop_visibility
-        cached_rows = (
-            None
-            if hop is None or visible is None
-            else visible.get((id(hop.related_obj), parent_qs.db))
-        )
+        cached_rows = None if visible is None else visible.get((id(hop.related_obj), parent_qs.db))
         if child is None:
             # A ``RelatedFilter`` target always declares ``Meta.model``
             # (``_branch_visibility_seed`` trusts the same).
@@ -5946,7 +5853,11 @@ class FilterSet(
                 f"{remedy}.",
             )
         default_class, params = cls._upstream_filter_for_lookup(field, lookup_type)
-        if cls._is_own_pk_under_relay_owner(field, cls._generating_key()):
+        # The ``Meta.fields`` key this set is generating; ``None`` outside generation and
+        # while another set's generation published it, so the field reads as asked by itself.
+        generating = _generating_key_var.get()
+        own_key = generating[1] if generating is not None and generating[0] is cls else None
+        if cls._is_own_pk_under_relay_owner(field, own_key):
             if cls._generation_origin_for_field(field, lookup_type) != "framework_default":
                 return default_class, params
             # Own-PK GlobalID. A Relay node's wire id supports only equality
@@ -6114,18 +6025,6 @@ class FilterSet(
             f"{identity} and supports only 'exact', 'in', and 'isnull'. Filter on the "
             "related row's own fields through a RelatedFilter instead.",
         )
-
-    @classmethod
-    def _generating_key(cls) -> str | None:
-        """Return the ``Meta.fields`` key this set is generating, or ``None``.
-
-        ``None`` outside generation and while another set's generation published the
-        key, so a call made then reads as the field asked about by itself.
-        """
-        generating = _generating_key_var.get()
-        if generating is None or generating[0] is not cls:
-            return None
-        return generating[1]
 
     @classmethod
     def _is_own_pk_under_relay_owner(cls, field: object, field_name: str | None) -> bool:
@@ -6317,7 +6216,7 @@ class FilterSet(
         * a range value ``_normalize_range_value`` cannot read raises
           instead of normalizing to an unconstrained patch;
         * a dict value other than the range patch raises via
-          ``_reject_dict_form_value`` instead of being splatted into
+          ``_leaf_form_data`` instead of being splatted into
           form-data keys the form silently ignores.
         """
         if is_inactive_value(input_value):
@@ -6406,7 +6305,7 @@ class FilterSet(
         The value's form-data shape is ``inputs.py::normalize_input_value``'s: a range patch writes
         its declared axis keys for the bounds it carries (none for a range naming no bound), any
         other value writes the logical ``form_key``, and a dict other than the range patch raises
-        (``_reject_dict_form_value``) unless the filter publishes a ``JSON`` value
+        unless the filter publishes a ``JSON`` value
         (``inputs.py::publishes_json_value``), which takes an object as one value. A ``JSON`` value
         whose form field parses the text it reads as JSON (``inputs.py::FilterLookupTable``'s
         ``json_text_fields``: a declared filter whose ``field_class`` is ``forms.JSONField``)
@@ -6425,7 +6324,15 @@ class FilterSet(
             # Range-filter patch: the keys its widget reads, for one lookup.
             return normalized
         if is_dict(normalized) and not publishes_json_value(filter_instance, cls):
-            cls._reject_dict_form_value(filter_instance, form_key, value)
+            raise ConfigurationError(
+                f"FilterSet {cls.__qualname__}: filter {form_key!r} received a dict "
+                f"value ({value!r}) but "
+                f"{_leaf_declaration(filter_instance, cls).kind} consumes a single scalar form "
+                "key. A dict value here would be splatted into unknown form-data "
+                "keys the form silently ignores, dropping the filter. Pass the "
+                "schema value shape for this filter (a scalar, a list, or a range "
+                "{start, end} input on a RangeFilter primitive).",
+            )
         table = filter_lookup_table(cls)
         presenting = table.json_text_fields.get(form_key)
         if presenting is not None:
@@ -6512,50 +6419,6 @@ class FilterSet(
             entries.append((entry[0], entry[1], lookup_value))
         return entries
 
-    @classmethod
-    def _reject_dict_form_value(
-        cls,
-        filter_instance: Filter,
-        form_key: str,
-        lookup_value: object,
-    ) -> NoReturn:
-        """Fail loud when a filter's normalized value is a dict other than the range patch.
-
-        ``normalize_input_value`` returns a multi-key patch for exactly one
-        legitimate shape: the range family's patch of the two keys its widget reads
-        (``{<field>_0, <field>_1}``, ``{<field>_min, <field>_max}``, ...), typed
-        ``_RangeFormPatch``. A plain dict
-        coming back from a filter means the raw value was itself a dict-shaped garbage
-        value that the catch-all normalization passed through verbatim --
-        a partial operator bag with unknown keys
-        (``{"name": {"nope": "x"}}``), a wire-spelled lookup the python-attr
-        sniff missed (``{"name": {"in": [...]}}``), or a dict parked under a
-        known lookup key (``exact: {"k": "v"}``). Merging such a dict via
-        ``data.update(...)`` SPLATS its keys into the form data as unknown
-        fields django-filter's form silently ignores: the field association
-        is lost, the consumer's explicit filter applies NOTHING, and the
-        request returns unfiltered rows -- the same
-        explicit-filter-applies-nothing failure the dict-bag walker exists to
-        close. Only range-kind filters legitimately consume a multi-key patch,
-        and their arm always builds the typed patch, so only it merges.
-
-        No generated input annotation for a non-range filter accepts an object but a ``JSON``
-        value's (``inputs.py::publishes_json_value``), which the caller binds whole under its one
-        form-data key instead. Programmatic mappings and ordinary consumer JSON arguments can still
-        supply one to the public apply pipeline, so both receive this refusal. The filter is named
-        by its declared class (``_leaf_declaration``), never an expanded copy's runtime-built
-        ``Projected<Class>``.
-        """
-        raise ConfigurationError(
-            f"FilterSet {cls.__qualname__}: filter {form_key!r} received a dict "
-            f"value ({lookup_value!r}) but "
-            f"{_leaf_declaration(filter_instance, cls).kind} consumes a single scalar form "
-            "key. A dict value here would be splatted into unknown form-data "
-            "keys the form silently ignores, dropping the filter. Pass the "
-            "schema value shape for this filter (a scalar, a list, or a range "
-            "{start, end} input on a RangeFilter primitive).",
-        )
-
     @staticmethod
     def _operator_bag_items(
         raw_value: object,
@@ -6623,34 +6486,6 @@ class FilterSet(
         if cls._meta.model is None:
             return python_attr
         return filter_lookup_table(cls).gate_paths.get(python_attr, python_attr)
-
-    @classmethod
-    def _iter_visibility_steps(cls, input_value: object) -> Iterator[_VisibilityStep]:
-        """Yield the pre-await state each visibility derive method needs.
-
-        Returns ``(field_name, related_filter, child_input)`` for every active
-        related branch: the declaration keys the branch's visible rows in the
-        request-wide hop map (``_declared_hop_rows`` / ``_await_declared_hop_rows``),
-        the one derivation a flat leaf walking the branch reads too, so the target
-        type's ``get_queryset`` runs once per request however many nested branches,
-        logical arms and flat leaves walk the hop. A branch whose target type or
-        child filter set cannot be resolved raises ``ConfigurationError`` there
-        (``_branch_visibility_seed``) instead of being skipped: the branch is ACTIVE
-        (the consumer supplied input for it), so skipping would drop the constraint
-        entirely and silently return unfiltered parent rows. The same
-        misconfiguration is also caught earlier, at finalize time, by
-        ``_bind_filtersets`` subpass 2.5 for every schema-wired filterset; this
-        runtime guard covers direct ``apply_sync`` / ``apply_async`` callers that
-        never finalize. Composes with ``_iter_active_related_branches`` (per-branch
-        yield shape) so the two iterators chain naturally without materializing
-        intermediate lists.
-        """
-        for field_name, declaration, child_input in cls._iter_active_related_branches(
-            input_value,
-        ):
-            # ``related_filters`` holds only the ``RelatedFilter`` declarations the
-            # metaclass collected (``sets_mixins.py::collect_related_declarations``).
-            yield field_name, require_instance(declaration, RelatedFilter), child_input
 
     @classmethod
     def _branch_visibility_seed(
@@ -6769,7 +6604,8 @@ class FilterSet(
         branch's flat copies answer.
         """
         result: dict[str, models.QuerySet[models.Model]] = {}
-        for field_name, related_filter, child_input in cls._iter_visibility_steps(input_value):
+        for field_name, declaration, child_input in cls._iter_active_related_branches(input_value):
+            related_filter = require_instance(declaration, RelatedFilter)
             scoped = cls._declared_hop_rows(
                 field_name,
                 related_filter,
@@ -6812,7 +6648,8 @@ class FilterSet(
         so does ``_branch_path``.
         """
         result: dict[str, models.QuerySet[models.Model]] = {}
-        for field_name, related_filter, child_input in cls._iter_visibility_steps(input_value):
+        for field_name, declaration, child_input in cls._iter_active_related_branches(input_value):
+            related_filter = require_instance(declaration, RelatedFilter)
             scoped = await cls._await_declared_hop_rows(
                 field_name,
                 related_filter,
@@ -8195,7 +8032,7 @@ class FilterSet(
         (``<relation>_links``, ``_through_link``) conditioned on the visible target rows,
         then the target through them, so a through row onto a hidden target is no row of
         the view (a ``NULL`` test reads only visible targets). A first relation Django
-        joins inner (a non-null forward key, ``_inner_forward``) that the database
+        joins inner (a non-null forward key) that the database
         enforces is reached round its target (``<relation>_round``: the key, then its
         reverse relation back to the row itself, ``_round_trip``), an outer join, so the
         view keeps a row whose related row the condition leaves out, reading it as
@@ -8392,27 +8229,6 @@ class FilterSet(
             condition &= _relation_membership(inner, relation, candidates)
         return rowset_exists(
             refuse_rebound_annotations(inner.filter(condition), outer),
-        )
-
-    def _reaches_none(
-        self,
-        outer: models.QuerySet[_M],
-        hop: RelationHop,
-        visible: models.QuerySet[models.Model],
-    ) -> Q:
-        """Return "the ``outer`` row reaches no row of ``visible`` across ``hop``", as Django reads ``NULL``.
-
-        The ``isnull=True`` null extension of a walked leaf (``_apply_relation_leaf``). Across
-        a ``FilteredRelation`` alias, Django's own join decides which rows read the alias as
-        ``NULL`` (an outer join of a relation it may null-extend; an inner join of a non-null
-        forward key drops a row whose related row the alias's condition leaves out): a row
-        reads it as Django does, or as ``NULL`` when every row its alias joins is hidden.
-        """
-        if not (isinstance(hop, UndeclaredHop) and hop.alias is not None):
-            return ~Q(self._reaches_hop(outer, hop, visible))
-        return Q(self._alias_probe(outer, hop, null=True)) | (
-            Q(self._alias_probe(outer, hop, null=False))
-            & ~Q(self._reaches_alias(outer, hop, visible))
         )
 
     def _alias_joins(self, outer: models.QuerySet[_M], hop: RelationHop) -> Q:
@@ -9148,16 +8964,24 @@ class FilterSet(
         visible row of ``chain.key_hop`` (``_reaches_key``) unless the terminal read them
         through ``chain.view``. Each hop folds outward with ``_reaches_hop`` onto the previous
         hop's visible rows, then onto ``queryset``; ``null_extends`` also keeps, at each hop,
-        a row reaching no visible related row (``_reaches_none``: an ``isnull=True`` lookup).
+        a row reaching no visible related row (an ``isnull=True`` lookup).
         """
         if chain.key_hop is not None and not chain.view:
             rows = rows.filter(self._reaches_key(rows, chain, chain.key_hop, named, using))
         condition = Q()
         for index in range(len(chain.hops) - 1, -1, -1):
             outer = visible[index - 1] if index else queryset
-            condition = Q(self._reaches_hop(outer, chain.hops[index], rows))
-            if null_extends:
-                condition |= self._reaches_none(outer, chain.hops[index], visible[index])
+            hop = chain.hops[index]
+            condition = Q(self._reaches_hop(outer, hop, rows))
+            if null_extends and isinstance(hop, UndeclaredHop) and hop.alias is not None:
+                # Across an alias Django's own join decides which rows read it as ``NULL``; a
+                # row whose every joined row is hidden reads it as ``NULL`` too.
+                condition |= Q(self._alias_probe(outer, hop, null=True)) | (
+                    Q(self._alias_probe(outer, hop, null=False))
+                    & ~Q(self._reaches_alias(outer, hop, visible[index]))
+                )
+            elif null_extends:
+                condition |= ~Q(self._reaches_hop(outer, hop, visible[index]))
             if index:
                 rows = outer.filter(condition)
         return condition
@@ -9600,7 +9424,7 @@ class FilterSet(
         AND-intersects with the branch's visibility-scoped child qs
         (its target type's ``get_queryset``), then the parent keeps the rows
         reaching an intersected child row through one correlated ``EXISTS`` per active branch
-        (``_restrict_through_branch``, the restriction a flat leaf walking
+        (``_admitted_rows`` then ``_reaches_related``, the restriction a flat leaf walking
         the branch applies too), passing through only the visible rows of each
         intermediate model a multi-relation branch crosses (``_via_rows``, read
         from and stored in the request-wide ``hop_visibility`` map). Inactive
@@ -9613,19 +9437,22 @@ class FilterSet(
             # only the ``RelatedFilter`` declarations the metaclass collected
             # (``sets_mixins.py::collect_related_declarations``).
             related_filter = require_instance(declaration, RelatedFilter)
-            constrained = _restrict_through_branch(
-                constrained,
+            via = cls._via_rows(related_filter, info, hop_visibility, parent_qs.db)
+            admitted = _admitted_rows(
                 cls,
                 field_name,
                 related_filter,
                 child_qs_by_branch.get(field_name),
                 request,
-                cls._via_rows(
-                    related_filter,
-                    info,
-                    hop_visibility,
-                    parent_qs.db,
-                ),
+                constrained.db,
+            )
+            if admitted is None:
+                continue
+            # The relation's ORM path (``field_name``), never the declared attribute name:
+            # a friendlier GraphQL name than the accessor names no relation.
+            relation = _declared_field_name(related_filter)
+            constrained = constrained.filter(
+                _reaches_related(constrained, relation, admitted, via),
             )
         return constrained
 

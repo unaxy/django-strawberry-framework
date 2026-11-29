@@ -382,7 +382,7 @@ of the first foundation card.
     The result is a plain `Exists` expression placed in a `WHERE`, never an
     annotation. Consumers: every declared `RelatedFilter` branch
     (`filters/sets.py::FilterSet._apply_related_constraints` through
-    `filters/sets.py::_restrict_through_branch`), every hop a walked flat
+    `filters/sets.py::_reaches_related`), every hop a walked flat
     leaf folds outward through (`filters/sets.py::FilterSet._reaches_hop`,
     declared hops with their explicit `queryset=` and intermediate visible
     rows, `filters/sets.py::FilterSet._via_rows`; undeclared hops with the
