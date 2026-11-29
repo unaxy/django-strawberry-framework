@@ -205,26 +205,14 @@ _DjangoTypeT = TypeVar("_DjangoTypeT", bound="DjangoType")
 _TOTAL_COUNT_ATTR = "_django_total_count"
 
 
-def _set_total_count(conn: _ConnectionT, *, want_count: bool, value: int | None) -> _ConnectionT:
-    """Attach the captured ``totalCount`` to ``conn`` when it was requested.
-
-    The single writer of ``_TOTAL_COUNT_ATTR`` (the selection-gating contract:
-    an unrequested count stays the ``None`` default the ``total_count``
-    resolver returns verbatim). Returns ``conn`` for tail-position use.
-    """
-    if want_count:
-        setattr(conn, _TOTAL_COUNT_ATTR, value)
-    return conn
-
-
 def _page_connection(
     cls: type[_ConnectionT],
     edges: list[relay.Edge[relay.Node]],
     *,
-    has_previous_page: bool,
-    has_next_page: bool,
-    want_count: bool,
-    total: int | None,
+    has_previous_page: bool = False,
+    has_next_page: bool = False,
+    want_count: bool = False,
+    total: int | None = 0,
 ) -> _ConnectionT:
     """Build one page of ``cls`` over ``edges``, its cursors read off the first and last edge."""
     conn = cls(
@@ -236,36 +224,9 @@ def _page_connection(
             has_next_page=has_next_page,
         ),
     )
-    return _set_total_count(conn, want_count=want_count, value=total)
-
-
-def _empty_page_connection(
-    cls: type[_ConnectionT],
-    *,
-    has_previous_page: bool = False,
-    has_next_page: bool = False,
-    want_count: bool = False,
-    total: int = 0,
-) -> _ConnectionT:
-    """Build the edge-less connection the window fast path serves.
-
-    One home for the pipeline-parity-bearing empty-page shape (the zero-children
-    page and the marker-only empty page differ ONLY in ``has_next_page`` and the
-    served ``total``). The window caller passes ``has_previous_page = offset > 0``,
-    replicating ``ListConnection``'s ``start > 0`` arithmetic computed before the
-    data is consulted - a childless parent with ``after:`` still reports a
-    previous page, exactly like the per-parent pipeline. A keyset window has no
-    offset domain, so there "a cursor was supplied" is the previous-page signal
-    (the same rule ``start > 0`` encodes for offset cursors).
-    """
-    return _page_connection(
-        cls,
-        [],
-        has_previous_page=has_previous_page,
-        has_next_page=has_next_page,
-        want_count=want_count,
-        total=total,
-    )
+    if want_count:
+        setattr(conn, _TOTAL_COUNT_ATTR, total)
+    return conn
 
 
 @dataclass
@@ -566,7 +527,7 @@ def _resolve_from_window(
         # ``has_next_page`` False: no row survived the overfetch. A keyset seek
         # page has no offset domain, so its "a cursor was supplied" previous-page
         # rule stands in for ``offset > 0``.
-        return _empty_page_connection(cls, has_previous_page=previous, want_count=want_count)
+        return _page_connection(cls, [], has_previous_page=previous, want_count=want_count)
 
     # Sentinel exclusion via the shared ``split_window_rows``: the window may
     # carry marker rows (ambiguous ``after:`` / ``first: 0`` / unbounded offset
@@ -604,13 +565,14 @@ def _resolve_from_window(
             # drift, which cannot be answered count-free.
             if want_count:
                 return None
-            return _empty_page_connection(cls, has_previous_page=previous)
+            return _page_connection(cls, [], has_previous_page=previous)
         if keyset_seek_supplied:
             has_next_page = bool(getattr(rows[-1], WINDOW_KEYSET_SEEK_COUNT, 0))
         else:
             has_next_page = total > offset
-        return _empty_page_connection(
+        return _page_connection(
             cls,
+            [],
             has_previous_page=previous,
             has_next_page=has_next_page,
             want_count=want_count,
@@ -641,12 +603,11 @@ def _resolve_from_window(
     # ``range_plan.constant_false_shape`` predicate (the SHAPE half of
     # ``FetchMode.CONSTANT_FALSE``) rather than re-spelling ``limit is None or
     # reverse``; only the physical ``total is None`` signal is read here.
-    constant_false = total is None and range_plan.constant_false_shape
     if total is None and (
         want_count
         or (
             not range_plan.next_page_probe
-            and not constant_false
+            and not range_plan.constant_false_shape
             and _connection_field_requested(info, connection_has_next_page_selected)
         )
     ):
@@ -699,17 +660,13 @@ def _resolve_from_window(
     first_rn = require_instance(read_attr(page_rows[0], WINDOW_ROW_NUMBER), int)
     if range_plan.next_page_probe:
         has_next_page = probe_row_seen
-    elif keyset_seek_supplied:
+    else:
         # Count-free with no probe means nothing observes the flag (the
         # conditional-count drift guard above already sent an OBSERVED
         # count-less page per-parent), so a missing seek count here is the
         # inert placeholder case, never a served falsehood.
-        seek_total = getattr(last_row, WINDOW_KEYSET_SEEK_COUNT, None)
-        has_next_page = (
-            False if seek_total is None else getattr(last_row, WINDOW_ROW_NUMBER) < seek_total
-        )
-    else:
-        has_next_page = False if total is None else getattr(last_row, WINDOW_ROW_NUMBER) < total
+        seek = getattr(last_row, WINDOW_KEYSET_SEEK_COUNT, None) if keyset_seek_supplied else total
+        has_next_page = seek is not None and getattr(last_row, WINDOW_ROW_NUMBER) < seek
     return _page_connection(
         cls,
         edges,
@@ -939,7 +896,7 @@ def _consume_fallback(
     if not _page_requested(info):
         # ``ListConnection``'s own empty page, served before it slices: its async branch never
         # asks the page check, so it would fetch rows a count-only or typename-only page skips.
-        empty = _empty_page_connection(cls)
+        empty = _page_connection(cls, [])
         if isinstance(nodes, AsyncIterable) and in_async_context():
             return _attach_count_async(empty, nodes, want_count=want_count)
         return _attach_count_sync(empty, nodes, want_count=want_count)
@@ -1085,7 +1042,7 @@ def _resolve_keyset_connection(
         # inert. ``totalCount`` is its own sibling selection and still
         # counts when requested. Upstream's wire-name check is not asked: it
         # misses renamed fields and matches a fragment spread named ``edges``.
-        empty = _empty_page_connection(cls)
+        empty = _page_connection(cls, [])
         # ``nodes`` was proven a QuerySet above, which is always async-iterable, so the
         # async arm is decided by the execution mode alone.
         if want_count and async_execution():
@@ -1449,12 +1406,8 @@ def _build_total_count_connection(
     return _generate_connection_class(target_type, definition, _populate, description=None)
 
 
-def _guard_total_count_countable(
-    nodes: object,
-    *,
-    want_count: bool,
-) -> models.QuerySet[models.Model, object] | None:
-    """Return the queryset to count, ``None`` when no count is wanted; raise for a non-queryset.
+def _guard_total_count_countable(nodes: object) -> models.QuerySet[models.Model, object]:
+    """Return the queryset to count; raise for a non-queryset.
 
     spec-030 Decision 7: ``totalCount`` renders ``Int!``, and a
     non-queryset iterable cannot be ``.count()``-ed. Rather than skip the count
@@ -1464,8 +1417,6 @@ def _guard_total_count_countable(
     ``_guard_sidecar_input_against_non_queryset``. Single-sited so the sync and
     async count helpers share one rule.
     """
-    if not want_count:
-        return None
     if not is_queryset(nodes):
         raise GraphQLError(
             "`totalCount` was selected on a connection whose resolver returned a "
@@ -1478,13 +1429,12 @@ def _guard_total_count_countable(
 
 def _attach_count_sync(conn: _ConnectionT, nodes: object, *, want_count: bool) -> _ConnectionT:
     """Attach the post-filter pre-slice count to a resolved connection (sync)."""
-    counted = _guard_total_count_countable(nodes, want_count=want_count)
-    if counted is None:
-        # No ``totalCount`` selected: the source is never read, so a non-queryset
-        # source without a ``.count`` attribute (a generator, a set, a one-shot
-        # iterator - shapes the consumer-resolver contract admits) pages unchanged.
-        return conn
-    return _set_total_count(conn, want_count=True, value=counted.count())
+    # No ``totalCount`` selected: the source is never read, so a non-queryset
+    # source without a ``.count`` attribute (a generator, a set, a one-shot
+    # iterator - shapes the consumer-resolver contract admits) pages unchanged.
+    if want_count:
+        setattr(conn, _TOTAL_COUNT_ATTR, _guard_total_count_countable(nodes).count())
+    return conn
 
 
 async def _attach_count_async(
@@ -1502,12 +1452,8 @@ async def _attach_count_async(
     # decision depends only on ``nodes`` / ``want_count``, never on ``conn``,
     # so awaiting first is side-effect-safe.
     conn = await await_maybe(conn_awaitable)
-    counted = _guard_total_count_countable(nodes, want_count=want_count)
-    if counted is not None:
-        # The ``await`` keeps this step explicitly colored (the package's
-        # sync/async convention); the attr write itself still routes through
-        # the single ``_set_total_count`` writer.
-        _ = _set_total_count(conn, want_count=True, value=await counted.acount())
+    if want_count:
+        setattr(conn, _TOTAL_COUNT_ATTR, await _guard_total_count_countable(nodes).acount())
     return conn
 
 

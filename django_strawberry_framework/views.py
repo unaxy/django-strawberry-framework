@@ -487,14 +487,15 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
     """
     mount = object()
 
-    def prepared_dispatch(request: HttpRequest) -> Callable[..., object] | None:
-        """Return the ``dispatch`` of the view the middleware prepared for ``request``, if any.
+    def prepared_dispatch(request: HttpRequest) -> Callable[..., object]:
+        """Return the ``dispatch`` of the view the middleware prepared for ``request``.
 
-        Its dispatch is sync on one view and returns a coroutine on the other.
+        Upstream's own callback when the middleware prepared none. Its dispatch is
+        sync on one view and returns a coroutine on the other.
         """
         prepared = consume_prepared_view(request, mount)
         if prepared is None:
-            return None
+            return upstream_view
         return require(read_attr(prepared, "dispatch"), callable)
 
     # The arm follows the callback Django will call, never ``view_is_async``: that
@@ -510,8 +511,6 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
         @wraps(upstream_view)
         async def async_view(request: HttpRequest, *args: object, **kwargs: object) -> object:
             dispatch = prepared_dispatch(request)
-            if dispatch is None:
-                dispatch = upstream_view
             return await require(dispatch(request, *args, **kwargs), is_awaitable)
 
         view = async_view
@@ -519,10 +518,7 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
 
         @wraps(upstream_view)
         def sync_view(request: HttpRequest, *args: object, **kwargs: object) -> object:
-            dispatch = prepared_dispatch(request)
-            if dispatch is None:
-                return upstream_view(request, *args, **kwargs)
-            return dispatch(request, *args, **kwargs)
+            return prepared_dispatch(request)(request, *args, **kwargs)
 
         view = sync_view
 

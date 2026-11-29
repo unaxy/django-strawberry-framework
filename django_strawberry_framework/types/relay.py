@@ -356,7 +356,6 @@ def _node_values(
             cls,
             node_id.node_id if isinstance(node_id, relay.GlobalID) else node_id,
             alias=lookup_read_alias(model_for(cls)),
-            slot=slot,
         )
         for node_id in raw_ids
     ]

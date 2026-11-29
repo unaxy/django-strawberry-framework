@@ -2945,7 +2945,6 @@ def _decode_and_validate_global_id(
         coerced_slot_value = _coerce_pk_or_none(
             slot.node_type,
             decoded.node_id,
-            slot=(slot.id_attr, slot.field),
             alias=alias,
         )
         if coerced_slot_value is None:

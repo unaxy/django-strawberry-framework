@@ -376,29 +376,22 @@ def _checked_bound(
     (``utils/connections.py::published_page_argument_name``), read only on the
     error path.
     """
+    reason: _ListArgumentReason
     if type(value) is not int:
-        raise ListArgumentError(
-            field_name,
-            published_page_argument_name(info, argument),
-            reason="non_integer",
-            value=introspection.describe(value),
-        )
-    if value < 0:
-        raise ListArgumentError(
-            field_name,
-            published_page_argument_name(info, argument),
-            reason="negative",
-            value=value,
-        )
-    if value > ceiling:
-        raise ListArgumentError(
-            field_name,
-            published_page_argument_name(info, argument),
-            reason="over_ceiling",
-            value=value,
-            ceiling=ceiling,
-        )
-    return value
+        reason, shown = "non_integer", introspection.describe(value)
+    elif value < 0:
+        reason, shown = "negative", value
+    elif value > ceiling:
+        reason, shown = "over_ceiling", value
+    else:
+        return value
+    raise ListArgumentError(
+        field_name,
+        published_page_argument_name(info, argument),
+        reason=reason,
+        value=shown,
+        ceiling=ceiling if reason == "over_ceiling" else None,
+    )
 
 
 def _normalize_list_arguments(
@@ -1346,7 +1339,7 @@ def _execute_queryset_pipeline_sync(
     model: type[models.Model],
     orderset_class: type[OrderSet] | None,
 ) -> object:
-    post_vis_qs = apply_type_visibility_sync(
+    queryset = apply_type_visibility_sync(
         target_type,
         source,
         info,
@@ -1354,20 +1347,18 @@ def _execute_queryset_pipeline_sync(
         model=model,
     )
     if args_record.order_by_supplied:
-        post_order_qs = apply_sidecar_sync(
+        queryset = apply_sidecar_sync(
             require_orderset_class(target_type, orderset_class),
-            post_vis_qs,
+            queryset,
             args_record.order_by,
             info,
             model=model,
         )
-    else:
-        post_order_qs = post_vis_qs
 
-    _check_nonzero_offset_guard(post_order_qs, args_record, orderset_class, info)
+    _check_nonzero_offset_guard(queryset, args_record, orderset_class, info)
 
     return _windowed_rows(
-        post_order_qs,
+        queryset,
         info,
         max_rows,
         trusted=trusted_max_rows,
@@ -1387,22 +1378,20 @@ async def _execute_queryset_pipeline_async(
     model: type[models.Model],
     orderset_class: type[OrderSet] | None,
 ) -> object:
-    post_vis_qs = await apply_type_visibility_async(target_type, source, info, model=model)
+    queryset = await apply_type_visibility_async(target_type, source, info, model=model)
     if args_record.order_by_supplied:
-        post_order_qs = await apply_sidecar_async(
+        queryset = await apply_sidecar_async(
             require_orderset_class(target_type, orderset_class),
-            post_vis_qs,
+            queryset,
             args_record.order_by,
             info,
             model=model,
         )
-    else:
-        post_order_qs = post_vis_qs
 
-    _check_nonzero_offset_guard(post_order_qs, args_record, orderset_class, info)
+    _check_nonzero_offset_guard(queryset, args_record, orderset_class, info)
 
     bounded = _windowed_rows(
-        post_order_qs,
+        queryset,
         info,
         max_rows,
         trusted=trusted_max_rows,

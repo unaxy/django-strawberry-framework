@@ -102,7 +102,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.errors import ErrorKeyMap, FieldError
 
     from .inputs import InputFieldSpec
-    from .typing import ModelField
 
     #: One kind handler: decode ``(spec, value)``, store it, and report a ``FieldError``.
     _FieldHandler: TypeAlias = Callable[[InputFieldSpec, object], FieldError | None]
@@ -529,7 +528,6 @@ def decode_visible_relation_ids(
 
     members = container[0]
     takes_global_id = relation_takes_global_id(registry.get(related_model))
-    slots: dict[type[_RelayDjangoType], tuple[str, ModelField | None]] = {}
     pks: list[object] = [None] * len(members)
     pending: list[tuple[int, type[_RelayDjangoType], object]] = []
     for position, value in enumerate(members):
@@ -539,7 +537,6 @@ def decode_visible_relation_ids(
             intermediate = _decode_and_coerce(
                 value,
                 related_model,
-                slots=slots,
                 schema=strawberry_schema_from_info(info),
             )
             if intermediate.status is not GlobalIDDecode.OK:
@@ -567,7 +564,6 @@ def decode_visible_relation_ids(
     if pending:
         resolved = _resolve_real_pks_batched(
             [(resolved_type, coerced) for _, resolved_type, coerced in pending],
-            slots,
         )
         for (position, _resolved_type, _coerced), real_pk in zip(pending, resolved, strict=True):
             if real_pk is None:

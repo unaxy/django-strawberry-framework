@@ -97,7 +97,7 @@ from __future__ import annotations
 import contextlib
 import functools
 from contextvars import ContextVar, Token
-from typing import TYPE_CHECKING, Any, Generic, NamedTuple, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Generic, NamedTuple, TypeVar, cast, final
 from weakref import ref
 
 from strawberry.extensions.base_extension import SchemaExtension
@@ -271,7 +271,7 @@ def _register_resumed_binding(variable: ContextVar[_ValueT], token: Token[_Value
     registrar = _RESUME_REGISTRARS.get()
     if registrar is None:
         return False
-    registrar.append(_binding(variable, token, adopted=True))
+    registrar.append(functools.partial(_reset_adopted_binding, variable, token))
     return True
 
 
@@ -480,27 +480,15 @@ def _operation_states(
     )
 
 
-def _binding(
-    variable: ContextVar[_ValueT],
-    token: Token[_ValueT],
-    *,
-    adopted: bool = False,
-) -> _Binding:
+def _binding(variable: ContextVar[_ValueT], token: Token[_ValueT]) -> _Binding:
     """Record one binding as the reset that undoes it.
 
     Every binding is reset where it was created: a scope spanning a ``yield``
     binds nothing (:func:`_bind`), so no token crosses a task, and one that
     cannot be reset here is a bookkeeping defect Python's own ``ValueError`` /
-    ``RuntimeError`` answers.
-
-    For a binding some other scope made inside this one and handed over
-    (:func:`_register_resumed_binding`, built with ``adopted=True``) it is the
-    same statement - the token is reset in the task that made it, which is this
-    one - but the scope that armed it may have reset it already, and that is not
-    this scope's bookkeeping gone wrong.
+    ``RuntimeError`` answers. A binding handed over by another scope resets
+    through :func:`_reset_adopted_binding` instead.
     """
-    if adopted:
-        return functools.partial(_reset_adopted_binding, variable, token)
     return functools.partial(variable.reset, token)
 
 
@@ -592,6 +580,7 @@ def _bound(
         _unbind(bindings)
 
 
+@final
 class _BoundScope:
     """One upstream extension scope, with this runner's bindings around it.
 
@@ -607,7 +596,8 @@ class _BoundScope:
     """
 
     __slots__: tuple[str, ...] = (
-        "_bindings",
+        "_aexit",
+        "_exit",
         "_runner_scope",
         "_scope",
         "_states",
@@ -622,15 +612,12 @@ class _BoundScope:
         self._runner_scope: _RunnerScope = runner_scope
         self._states: _OperationStates = states
         self._scope: ExtensionContextManagerBase = scope
-        self._bindings: list[_Binding] = []
 
     def __enter__(self) -> None:
-        self._bindings = _bind(self._runner_scope, self._states)
-        try:
-            self._scope.__enter__()
-        except BaseException:
-            _unbind(self._bindings)
-            raise
+        with contextlib.ExitStack() as stack:
+            _ = stack.callback(_unbind, _bind(self._runner_scope, self._states))
+            stack.enter_context(self._scope)
+            self._exit = stack.pop_all()
 
     def __exit__(
         self,
@@ -638,18 +625,13 @@ class _BoundScope:
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        try:
-            return self._scope.__exit__(exc_type, exc_val, exc_tb)
-        finally:
-            _unbind(self._bindings)
+        _ = self._exit.__exit__(exc_type, exc_val, exc_tb)
 
     async def __aenter__(self) -> None:
-        self._bindings = _bind(self._runner_scope, self._states)
-        try:
-            await self._scope.__aenter__()
-        except BaseException:
-            _unbind(self._bindings)
-            raise
+        async with contextlib.AsyncExitStack() as stack:
+            _ = stack.callback(_unbind, _bind(self._runner_scope, self._states))
+            await stack.enter_async_context(self._scope)
+            self._aexit = stack.pop_all()
 
     async def __aexit__(
         self,
@@ -657,10 +639,7 @@ class _BoundScope:
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        try:
-            return await self._scope.__aexit__(exc_type, exc_val, exc_tb)
-        finally:
-            _unbind(self._bindings)
+        _ = await self._aexit.__aexit__(exc_type, exc_val, exc_tb)
 
 
 class _ResumedStream(Generic[_FrameT]):

@@ -70,7 +70,7 @@ import copy
 import inspect
 import weakref
 from enum import Enum
-from functools import partial
+from functools import cache, partial
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -130,7 +130,6 @@ from .utils.write_transaction import current_write_pipeline
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
-    from graphql import GraphQLField
     from strawberry.utils.await_maybe import AwaitableOrValue
 
     from .types.base import DjangoType
@@ -185,7 +184,8 @@ def refuse_unreturnable_node_targets(schema: Schema) -> None:
         if not is_object_type(named):
             continue
         for field_name, field in graphql_fields(named).items():
-            marked = _typed_node_target(field)
+            marker = read_attr(wrapped_resolver(field), NODE_TARGET_MARKER, None)
+            marked = optional_instance(marker, _NodeTarget)
             if marked is None:
                 continue
             field_type = graphql_type_of(field)
@@ -204,12 +204,6 @@ def refuse_unreturnable_node_targets(schema: Schema) -> None:
                     f"row; annotate the field with {published}, or an interface or union "
                     f"{published} belongs to.",
                 )
-
-
-def _typed_node_target(field: GraphQLField) -> _NodeTarget | None:
-    """Return the ``_NodeTarget`` a built field's resolver carries, else ``None``."""
-    marker = read_attr(wrapped_resolver(field), NODE_TARGET_MARKER, None)
-    return optional_instance(marker, _NodeTarget)
 
 
 _SYNC_RESOLVER_RECOURSE = (
@@ -281,6 +275,7 @@ def _require_published(
         raise _globalid_invalid(exc) from exc
 
 
+@cache
 def _node_id_slot(
     resolved_type: type[_RelayDjangoType],
 ) -> tuple[str, ModelField | None]:
@@ -290,7 +285,7 @@ def _node_id_slot(
     shared by the READ coercer (``_coerce_pk_or_none``, which needs the field to
     coerce against), the WRITE pk-mapper (``_resolve_real_pk``, which needs the
     attr name to filter on plus its concreteness), and the batched set mapper
-    (``_resolve_real_pks_batched``, which reuses these same precomputed slots):
+    (``_resolve_real_pks_batched``):
     ``resolved_type.resolve_id_attr()`` names the slot - the literal ``"pk"``
     maps to ``model._meta.pk``, any other value resolves through
     ``model._meta.get_field`` - and the three non-concrete shapes each take
@@ -301,6 +296,9 @@ def _node_id_slot(
     ``None`` (read: ``null`` with no query; write: ``UNCOERCIBLE_PK``); a
     non-concrete forward field (e.g. ``GenericForeignKey``) yields the field
     object and the raw literal flows onward to the filter.
+
+    A finalized type's slot is fixed, so it is computed once per type; the memo
+    is cleared by ``registry.clear()``.
     """
     id_attr = resolved_type.resolve_id_attr()
     model = model_for(resolved_type)
@@ -312,12 +310,14 @@ def _node_id_slot(
         return id_attr, None
 
 
+register_subsystem_clear(_node_id_slot.cache_clear, owner="relay.node_id_slot")
+
+
 def _coerce_pk_or_none(
     resolved_type: type[_RelayDjangoType],
     node_id: object,
     *,
     alias: str,
-    slot: tuple[str, ModelField | None] | None = None,
 ) -> object:
     """Coerce ``node_id`` to the resolution field's Python type; ``None`` if uncoercible.
 
@@ -347,12 +347,9 @@ def _coerce_pk_or_none(
     !=``"007"``) or spuriously reject an existing row. The slot-to-field
     mapping (including a NodeID attr naming no model field at all, which
     skips coercion and passes the raw string) is the shared
-    ``_node_id_slot`` rule. ``slot`` threads one precomputed rule value through
-    the per-type call paths (the batch loop, the write decode) so the slot is
-    computed once per type instead of once per id; when omitted the slot is
-    resolved here.
+    ``_node_id_slot`` rule.
     """
-    field = slot[1] if slot is not None else _node_id_slot(resolved_type)[1]
+    field = _node_id_slot(resolved_type)[1]
     if field is None:
         return node_id
     return coerce_field_value_or_none(field, node_id, alias=alias)
@@ -456,12 +453,7 @@ def _real_pk_source(resolved_type: type[_RelayDjangoType]) -> models.QuerySet[mo
     return base_queryset(model_for(resolved_type), using=using)
 
 
-def _resolve_real_pk(
-    resolved_type: type[_RelayDjangoType],
-    coerced_id: object,
-    *,
-    slot: tuple[str, ModelField | None] | None = None,
-) -> object:
+def _resolve_real_pk(resolved_type: type[_RelayDjangoType], coerced_id: object) -> object:
     """Map a coerced NodeID-attr value to the model's real primary key.
 
     ``_coerce_pk_or_none`` coerces ``node_id`` against ``resolve_id_attr()`` - which
@@ -486,12 +478,9 @@ def _resolve_real_pk(
     missing (no existence leak). The default (``id_attr == "pk"``: the coerced value
     already IS the pk) and a NodeID naming no model field at all (no column to
     filter - the ``_node_id_slot`` fall-through ``_coerce_pk_or_none`` shares)
-    both return the value unchanged with no query. ``slot`` threads the
-    write decode's precomputed ``_node_id_slot`` value through so the slot is
-    computed once per decode instead of twice; when omitted the slot is
-    resolved here.
+    both return the value unchanged with no query.
     """
-    id_attr, field = slot if slot is not None else _node_id_slot(resolved_type)
+    id_attr, field = _node_id_slot(resolved_type)
     if id_attr == "pk" or field is None:
         return coerced_id
     return (
@@ -505,7 +494,6 @@ def _resolve_real_pk(
 def _decode_and_coerce(
     value: object,
     expected_model: type[models.Model],
-    slots: dict[type[_RelayDjangoType], tuple[str, ModelField | None]],
     *,
     schema: Schema | None = None,
 ) -> DecodeResult:
@@ -525,9 +513,7 @@ def _decode_and_coerce(
     NOT yet the real primary key - when ``status is GlobalIDDecode.OK`` (the
     caller maps it through ``_resolve_real_pk`` / ``_resolve_real_pks_batched``,
     where a value matching no row becomes ``UNCOERCIBLE_PK``); every other
-    status is final. ``slots`` memoizes the ``_node_id_slot`` rule value per
-    type across the set so the slot is computed once per type instead of once
-    per id (the single-id primitive passes a fresh dict per call).
+    status is final.
     """
     try:
         resolved_type, node_id = decode_global_id(value, schema=schema)
@@ -535,15 +521,10 @@ def _decode_and_coerce(
         return DecodeRefusal(GlobalIDDecode.DECODE_FAILED, None, None)
     if model_for(resolved_type) is not expected_model:
         return DecodeRefusal(GlobalIDDecode.WRONG_MODEL, None, resolved_type)
-    slot = slots.get(resolved_type)
-    if slot is None:
-        slot = _node_id_slot(resolved_type)
-        slots[resolved_type] = slot
     pk = _coerce_pk_or_none(
         resolved_type,
         node_id,
         alias=lookup_read_alias(model_for(resolved_type)),
-        slot=slot,
     )
     if pk is None:
         return DecodeRefusal(GlobalIDDecode.UNCOERCIBLE_PK, None, resolved_type)
@@ -552,14 +533,12 @@ def _decode_and_coerce(
 
 def _resolve_real_pks_batched(
     pending: list[tuple[type[_RelayDjangoType], object]],
-    slots: dict[type[_RelayDjangoType], tuple[str, ModelField | None]],
 ) -> list[object]:
     """Map coerced NodeID-attr values to real pks with one query per ``(type, id_attr)``.
 
     The batched sibling of ``_resolve_real_pk`` composing the set decode's
     mapping step: ``pending`` carries one ``(resolved_type, coerced)`` pair per
-    ``_decode_and_coerce``-``OK`` member, ``slots`` the same memoized
-    ``_node_id_slot`` values the decode half used. The default (``id_attr ==
+    ``_decode_and_coerce``-``OK`` member. The default (``id_attr ==
     "pk"``) and non-field (no column) shapes pass through with no query, exactly
     like the single primitive; every other group resolves in ONE
     ``id_attr__in`` query whose first match per value wins (the single
@@ -572,7 +551,7 @@ def _resolve_real_pks_batched(
     results: list[object] = [None] * len(pending)
     groups: dict[tuple[type[_RelayDjangoType], str], list[int]] = {}
     for index, (resolved_type, _coerced) in enumerate(pending):
-        id_attr, field = slots[resolved_type]
+        id_attr, field = _node_id_slot(resolved_type)
         if id_attr == "pk" or field is None:
             results[index] = pending[index][1]
             continue
@@ -621,13 +600,11 @@ def decode_model_global_id(
     primitive, a fifth ``GlobalIDDecode`` status (both status mappers add
     arms), or a new GlobalID wire shape (``decode_global_id`` owns the parse).
     """
-    slots: dict[type[_RelayDjangoType], tuple[str, ModelField | None]] = {}
-    intermediate = _decode_and_coerce(value, expected_model, slots=slots, schema=schema)
+    intermediate = _decode_and_coerce(value, expected_model, schema=schema)
     if intermediate.status is not GlobalIDDecode.OK:
         return intermediate
     resolved_type = intermediate.resolved_type
-    slot = slots[resolved_type]
-    real_pk = _resolve_real_pk(resolved_type, intermediate.pk, slot=slot)
+    real_pk = _resolve_real_pk(resolved_type, intermediate.pk)
     if real_pk is None:
         return DecodeRefusal(GlobalIDDecode.UNCOERCIBLE_PK, None, resolved_type)
     return DecodeOk(GlobalIDDecode.OK, real_pk, resolved_type)
@@ -1034,14 +1011,9 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
         # Iterable[str])``); the coercion only gates.
         groups: dict[type[_RelayDjangoType], list[str]] = {}
         positions: list[tuple[type[_RelayDjangoType], int] | None] = []
-        slots: dict[type[_RelayDjangoType], tuple[str, ModelField | None]] = {}
         for resolved, node_id in decoded:
-            slot = slots.get(resolved)
-            if slot is None:
-                slot = _node_id_slot(resolved)
-                slots[resolved] = slot
             alias = lookup_read_alias(model_for(resolved))
-            if _coerce_pk_or_none(resolved, node_id, alias=alias, slot=slot) is None:
+            if _coerce_pk_or_none(resolved, node_id, alias=alias) is None:
                 positions.append(None)
                 continue
             node_ids = groups.setdefault(resolved, [])

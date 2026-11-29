@@ -349,43 +349,6 @@ def test_coerce_pk_or_none_passes_raw_string_for_non_field_node_id() -> None:
     assert _coerce_pk_or_none(SlugNode, "abc-123", alias=DEFAULT_DB_ALIAS) == "abc-123"
 
 
-@pytest.mark.django_db
-def test_batch_coercion_computes_id_slot_once_per_type(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The id slot is computed once per distinct type per call path.
-
-    ``_node_id_slot`` is a per-type constant threaded through the batch coerce
-    loop and the write decode halves. A 4-id same-type batch computes it twice,
-    never per id: once in the field's gate, and once in the default
-    ``resolve_nodes``, which receives the decoded ``node_id`` strings (Strawberry's
-    contract) and coerces them itself. One write decode computes it once.
-    """
-    services.seed_data(4)
-    category_node = _make_node_type("CategoryNode")
-    schema = _schema_with(
-        "categories",
-        list[category_node | None],
-        DjangoNodesField(category_node),
-    )
-    rows = list(Category.objects.order_by("pk")[:4])
-    gids = [_gid("products.category", row.pk) for row in rows]
-
-    calls: list[type] = []
-    real_slot = relay_module._node_id_slot
-
-    def counting_slot(resolved_type: type) -> object:
-        calls.append(resolved_type)
-        return real_slot(resolved_type)
-
-    monkeypatch.setattr(relay_module, "_node_id_slot", counting_slot)
-    result = schema.execute_sync(_CATEGORIES_QUERY, variable_values={"ids": gids})
-    assert result.errors is None
-    assert len(calls) == 2
-    calls.clear()
-    decoded = decode_model_global_id(gids[0], Category)
-    assert decoded.status is GlobalIDDecode.OK
-    assert len(calls) == 1
-
-
 # ---------------------------------------------------------------------------
 # Private value-based reorder and required-node exception causes
 # ---------------------------------------------------------------------------
