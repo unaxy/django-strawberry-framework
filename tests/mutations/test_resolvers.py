@@ -2475,6 +2475,10 @@ def _identity(value: object) -> object:
     return value
 
 
+def _row_pk(row: object) -> object:
+    return read_attr(row, "pk")
+
+
 def _decode_marker(_instance: Model | None) -> tuple[str]:
     return ("decoded",)
 
@@ -2674,8 +2678,12 @@ def _pipeline_harness(
     mutation_cls._primary_type = object()
 
     # A REAL identity ``to_python``: the canonical pk comparison must not be fed a
-    # MagicMock whose repeated calls return one shared (always-equal) child mock.
-    fake_model = MagicMock(__name__="Row", **{"_meta.pk.to_python": _identity})
+    # MagicMock whose repeated calls return one shared (always-equal) child mock. The
+    # saved row's key is read as Django's ``value_from_object`` reads it, off the row.
+    fake_model = MagicMock(
+        __name__="Row",
+        **{"_meta.pk.to_python": _identity, "_meta.pk.value_from_object": _row_pk},
+    )
     monkeypatch.setattr(mutation_resolvers, "model_for", _returning(fake_model))
     monkeypatch.setattr(mutation_resolvers, "payload_object_slot", _returning("node"))
     monkeypatch.setattr(mutation_resolvers, "payload_cls_for", _fresh_mock)

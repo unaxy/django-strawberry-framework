@@ -4443,6 +4443,21 @@ def test_a_prefetch_child_off_its_relation_or_its_alias_fails_closed(
     assert _seal_or_defect(source, model, alias) == (None, ("prefetch", detail))
 
 
+def test_a_prefetch_child_on_a_path_the_metadata_cannot_resolve_is_left_to_django() -> None:
+    """A child whose lookup names no relation passes the seal; Django refuses it at fetch.
+
+    The seal compares a child's model with its relation's target only when the relation
+    metadata resolves the path (``_prefetch_relation_target_or_none``); an unknown name
+    is Django's own error to raise when the prefetch runs.
+    """
+    source = Category.objects.prefetch_related(
+        Prefetch("no_such_relation", queryset=Item.objects.all()),
+    )
+    sealed, defect = _seal_or_defect(source, Category, None)
+    assert defect is None
+    assert sealed is not None
+
+
 def test_a_candidate_routed_off_the_alias_is_refused_before_its_children() -> None:
     """A routed-off candidate with a bad ``Prefetch`` child reports the ``alias`` defect.
 

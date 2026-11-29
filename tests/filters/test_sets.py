@@ -8579,18 +8579,24 @@ class _GriddedBin(django_models.Model):
         ),
     ],
 )
+@pytest.mark.parametrize("reads_filters_in_init", [False, True], ids=["lazy", "init-reads"])
 def test_a_cached_flat_consumer_array_comparison_cleans_elements(
     monkeypatch: pytest.MonkeyPatch,
     filter_class: type[Filter],
     lookup: str,
     value: object,
     expected: list[Decimal],
+    *,
+    reads_filters_in_init: bool,
 ) -> None:
     """An active ordinary branch caches the aliased array read by its named flat leaf.
 
     The public apply pipeline supplies the existing inner field from the cached child
     rows. Consumer code receives elements for ``in`` and ``range`` alike, including each
-    bound of a ``RangeFilter``, without changing the lookup's native array shape.
+    bound of a ``RangeFilter``, without changing the lookup's native array shape. A
+    subclass ``__init__`` that reads ``self.filters`` settles every copy before the form
+    is built; with every flat copy named, the form is the class's own and keeps the
+    same cleaner (``filters/sets.py::FilterSet.get_form_class``).
     """
     patch_array_field(monkeypatch)
     received: list[object] = []
@@ -8617,6 +8623,18 @@ def test_a_cached_flat_consumer_array_comparison_cleans_elements(
             model = _GriddedBin
             fields = []
 
+        def __init__(
+            self,
+            data: Mapping[str, object] | None = None,
+            queryset: QuerySet[django_models.Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data, queryset, request=request, prefix=prefix)
+            if reads_filters_in_init:
+                _ = self.filters
+
     class AliasedCountsShelfType(DjangoType):
         class Meta:
             model = _GriddedShelf
@@ -8635,11 +8653,12 @@ def test_a_cached_flat_consumer_array_comparison_cleans_elements(
 
     assert registry.get(_GriddedShelf) is AliasedCountsShelfType
     finalize_django_types()
-    rows = GriddedBinFilter.apply_sync(
-        {"shelf": {"id": {"exact": 1}}, "shelf__chosen": value},
-        _GriddedBin.objects.all(),
-        _make_info(),
-    )
+    data: dict[str, object] = {"shelf": {"id": {"exact": 1}}, "shelf__chosen": value}
+    if reads_filters_in_init:
+        # Name the other flat copy too, so no copy is left unnamed and the settled form
+        # is the class's own.
+        data["shelf__id"] = "1"
+    rows = GriddedBinFilter.apply_sync(data, _GriddedBin.objects.all(), _make_info())
 
     assert rows.model is _GriddedBin
     assert received == [expected]
