@@ -1105,10 +1105,7 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
             request.keyset_seek is not None
             or request.join.lateral_shape is not LateralJoinShape.DIRECT_FK
             or query.is_empty()
-            or not _plain_single_table_where(
-                query.where,
-                child_queryset.model._meta.db_table,
-            )
+            or not _plain_single_table_where(query.where, child_queryset.model._meta.db_table)
         ):
             return None
         visibility_where = query.where.clone()

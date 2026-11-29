@@ -363,9 +363,7 @@ def _kind(value: object) -> str:
 def require_instance(value: object, cls: type[_InstanceT], /) -> _InstanceT:
     """Return ``value`` as the ``cls`` instance it must be, raising ``TypeError`` when it is not."""
     if not isinstance(value, cls):
-        raise TypeError(
-            f"expected an instance of {cls.__name__}, got {_kind(value)}",
-        )
+        raise TypeError(f"expected an instance of {cls.__name__}, got {_kind(value)}")
     return value
 
 
@@ -396,9 +394,7 @@ def require(value: object, predicate: Callable[[object], bool], /) -> object:
     answer is read, which both forms prove.
     """
     if not predicate(value):
-        raise TypeError(
-            f"expected the type the source guarantees, got {_kind(value)}",
-        )
+        raise TypeError(f"expected the type the source guarantees, got {_kind(value)}")
     return value
 
 

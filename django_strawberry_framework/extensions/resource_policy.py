@@ -1195,11 +1195,7 @@ class _DocumentWalk:
         for var_def in definitions:
             self.charge_directives(var_def)
         self.charge_directives(operation)
-        self.walk(
-            operation.selection_set.selections,
-            root,
-            shape=selected and root is not None,
-        )
+        self.walk(operation.selection_set.selections, root, shape=selected and root is not None)
         node_id_variables: set[str] | None = None
         for var_def in definitions:
             name = var_def.variable.name.value
@@ -1249,11 +1245,7 @@ class _DocumentWalk:
         self.read = None
         self.in_mutation = condition is not None and condition is self.graphql_schema.mutation_type
         self.charge_directives(fragment)
-        self.walk(
-            fragment.selection_set.selections,
-            condition,
-            shape=False,
-        )
+        self.walk(fragment.selection_set.selections, condition, shape=False)
 
     def walk(
         self,

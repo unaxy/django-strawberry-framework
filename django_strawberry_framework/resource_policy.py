@@ -436,9 +436,7 @@ class ResourcePolicy:
         known = {field.name for field in fields(self)}
         for name in overrides:
             if name not in known:
-                raise ConfigurationError(
-                    f"ResourcePolicy has no bound named {name!r}.",
-                )
+                raise ConfigurationError(f"ResourcePolicy has no bound named {name!r}.")
         candidate = replace(self, **overrides)
         for name in overrides:
             current = read_attr(self, name)

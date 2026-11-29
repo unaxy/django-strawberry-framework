@@ -638,10 +638,7 @@ def _query_lookup_operand(
     accepts the leftover (``FieldError``, ``LookupValidationError``).
     """
     try:
-        names, start, leftover = split_lookup(
-            query,
-            LOOKUP_SEP.join((field_path, lookup_expr)),
-        )
+        names, start, leftover = split_lookup(query, LOOKUP_SEP.join((field_path, lookup_expr)))
         expression = LOOKUP_SEP.join(leftover) or "exact"
         if is_concrete_field(start):
             return _lookup_operand(start, expression)
@@ -2506,9 +2503,7 @@ def _globalid_target(
     if is_dict(face) and "_owner_definition" in face:
         # A face's ids name the type registered for its model, as the unwalked relation's
         # leaf names them (``related_target_for``), whichever type answers for its rows.
-        owner = registry.get_definition(
-            registry.get(require(_set_model(parent), is_model_class)),
-        )
+        owner = registry.get_definition(registry.get(require(_set_model(parent), is_model_class)))
         foreign_rows = owner is not _rows_definition(parent)
     else:
         owner = set_bound_definition(type(parent))
@@ -2939,11 +2934,7 @@ def _decode_and_validate_global_id(
     if target is not None and target.slot is not None:
         # A consumer ``relay.NodeID[...]`` slot: the node id is that column's value.
         slot = target.slot
-        coerced_slot_value = _coerce_pk_or_none(
-            slot.node_type,
-            decoded.node_id,
-            alias=alias,
-        )
+        coerced_slot_value = _coerce_pk_or_none(slot.node_type, decoded.node_id, alias=alias)
         if coerced_slot_value is None:
             raise GraphQLError(
                 f"Invalid GlobalID: {value!r} carries a node id that is not a valid "

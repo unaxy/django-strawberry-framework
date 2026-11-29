@@ -248,11 +248,7 @@ class Command(BaseCommand):
         self.stdout.write(header)
         self.stdout.write(f"  {'-' * 20} {'-' * 20} {'-' * 32} {'-' * 10} {'-' * 20}")
         for field in definition.selected_fields:
-            graphql_type, nullable, converter = self._resolve_row(
-                definition,
-                field,
-                scalar_namer,
-            )
+            graphql_type, nullable, converter = self._resolve_row(definition, field, scalar_namer)
             django_field_type = type(field).__name__
             self.stdout.write(
                 f"  {field.name:<20} {django_field_type:<20} "

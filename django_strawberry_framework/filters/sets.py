@@ -1360,9 +1360,7 @@ class FilterSetMetaclass(_FilterSetMetaclassBase):
             # ``django-filter`` computed ``base_filters`` during ``super().__new__``.
             # Rebuild from the now-corrected declaration map through its
             # implementation so model-generated filters remain intact.
-            new_class.base_filters = filterset.BaseFilterSet.get_filters.__func__(
-                new_class,
-            )
+            new_class.base_filters = filterset.BaseFilterSet.get_filters.__func__(new_class)
 
         # Stamp consumer-declared filter attributes with a ``declared`` provenance
         # record. ``declared_filters`` is the authoritative declarative collection,
@@ -3437,11 +3435,7 @@ def _unbindable_value_errors(
         # its hops refuses it (``FilterSet._walks_unresolved_hop``).
         if type(filterset_instance)._walks_unresolved_hop(filter_instance):
             continue
-        terminal, source = _bind_ask_terminal_source(
-            filterset_instance,
-            filter_instance,
-            queryset,
-        )
+        terminal, source = _bind_ask_terminal_source(filterset_instance, filter_instance, queryset)
         if not (
             any(
                 isinstance(
@@ -3522,10 +3516,7 @@ def _filter_declaration(hop: DeclaredHop) -> tuple[type[FilterSet], RelatedFilte
     A filter set's walk reads its ``related_filters``, which hold only
     ``RelatedFilter`` declarations on ``FilterSet`` classes; anything else raises ``TypeError``.
     """
-    return require_class(hop.owner, FilterSet), require_instance(
-        hop.related_obj,
-        RelatedFilter,
-    )
+    return require_class(hop.owner, FilterSet), require_instance(hop.related_obj, RelatedFilter)
 
 
 def _reachable_filtersets(filterset: type[FilterSet], scope: _ExpansionScope) -> frozenset[int]:
@@ -4995,10 +4986,7 @@ class FilterSet(
         non-candidate.
         """
         # Only the expansion cache writes this own-namespace slot, with an ``ExpansionSnapshot``.
-        return optional_instance(
-            class_namespace(cls).get("_expanded_snapshot"),
-            ExpansionSnapshot,
-        )
+        return optional_instance(class_namespace(cls).get("_expanded_snapshot"), ExpansionSnapshot)
 
     # basedpyright: typeshed types ``get_fields`` as ``dict[str, Field]``; upstream returns an
     # ``OrderedDict`` of field name to lookup list, the shape this override keeps. It rejects the
@@ -5683,10 +5671,7 @@ class FilterSet(
                 hop_visibility=self._flat_hop_visibility,
                 info=self._apply_info,
             ):
-                child = filterset_cls(
-                    queryset=child_queryset,
-                    request=self.request,
-                )
+                child = filterset_cls(queryset=child_queryset, request=self.request)
             child._projection_owner = self
             child._projection_context_rows = cached_rows
             children[key] = child
@@ -5698,10 +5683,9 @@ class FilterSet(
             constructed = require(child.queryset, is_queryset)
             child.queryset = cached_rows.filter(pk__in=constructed.values("pk"))
             for child_filter in child._copied_filters.values():
-                if isinstance(
+                if isinstance(child_filter, _ColumnCleanedFilter) and "_field" in instance_state(
                     child_filter,
-                    _ColumnCleanedFilter,
-                ) and "_field" in instance_state(child_filter):
+                ):
                     child_filter._hand_column_field(child_filter.field)
             child._projection_context_rows = cached_rows
         return child
@@ -7339,10 +7323,7 @@ class FilterSet(
             )
         if cls._flat_leaf_walk(filter_instance) is None:
             return ()
-        return relation_path_gates(
-            cls,
-            _filterset_walked_lookup(cls, filter_instance)[0],
-        )
+        return relation_path_gates(cls, _filterset_walked_lookup(cls, filter_instance)[0])
 
     @classmethod
     def _supplied_leaf_gates(
@@ -7384,10 +7365,7 @@ class FilterSet(
         """
         if _is_declared_head(cls, name, filter_instance):
             return ()
-        return relation_path_gates(
-            cls,
-            leaf_gate_path(cls, name, filter_instance),
-        )
+        return relation_path_gates(cls, leaf_gate_path(cls, name, filter_instance))
 
     @classmethod
     @override
@@ -7462,11 +7440,7 @@ class FilterSet(
                 remainder = field_path if walk is None else walk[1]
                 if (
                     remainder
-                    and _query_lookup_operand(
-                        Query(_hop_model(hops[-1])),
-                        remainder,
-                        lookup,
-                    )
+                    and _query_lookup_operand(Query(_hop_model(hops[-1])), remainder, lookup)
                     is None
                 ):
                     # Ask only the path left on the last hop's model. A relation
@@ -7929,10 +7903,7 @@ class FilterSet(
                 setattr(terminal, _KEY_LEAF_ATTR, _KeyLeaf(filter_instance, aliases))
             return _LeafChain(hops, terminal)
         if _filterset_walked_lookup(cls, filter_instance)[1] == "isnull":
-            return _LeafChain(
-                hops,
-                bind(filter_instance, last, target_pk.name),
-            )
+            return _LeafChain(hops, bind(filter_instance, last, target_pk.name))
         if _decodes_before_binding(filter_instance) and _compares_target_annotation(
             filter_instance,
             aliases,
@@ -8098,9 +8069,7 @@ class FilterSet(
                     source_model = require(field.model, is_model_class)
                     identity = Q()
                     for key in source_model._meta.pk_fields:
-                        identity &= Q(
-                            **{f"{turn}{LOOKUP_SEP}{key.attname}": F(key.attname)},
-                        )
+                        identity &= Q(**{f"{turn}{LOOKUP_SEP}{key.attname}": F(key.attname)})
                     inherited = bool(model._meta.get_path_to_parent(source_model))
                     if inherited and condition_rows is not None:
                         target = require(read_attr(field, "target_field"), is_concrete_field)
@@ -8110,11 +8079,7 @@ class FilterSet(
                                 condition_rows.filter(**{target.attname: OuterRef(source)}),
                             ),
                         )
-                    names_back = alias(
-                        f"{segment}_round",
-                        turn,
-                        identity,
-                    )
+                    names_back = alias(f"{segment}_round", turn, identity)
                     relation_name = f"{names_back}{LOOKUP_SEP}{segment}"
                     if inherited:
                         # Django's FilteredRelation path resolution repeats the parent
@@ -8222,9 +8187,7 @@ class FilterSet(
         for lookup, candidates in sorted(conditions.items()):
             relation = lookup.removesuffix(f"{LOOKUP_SEP}in")
             condition &= _relation_membership(inner, relation, candidates)
-        return rowset_exists(
-            refuse_rebound_annotations(inner.filter(condition), outer),
-        )
+        return rowset_exists(refuse_rebound_annotations(inner.filter(condition), outer))
 
     def _alias_joins(self, outer: models.QuerySet[_M], hop: RelationHop) -> Q:
         """Return "Django's own join of the alias ``hop`` crosses keeps the ``outer`` row", else ``Q()``.
@@ -8444,9 +8407,7 @@ class FilterSet(
             applies = self._absent_leaf_applies(filter_instance, value)
             verdicts[name] = (value, applies)
             if applies:
-                hops.extend(
-                    type(self)._visibility_hops(filter_instance, self._leaf_aliases(None)),
-                )
+                hops.extend(type(self)._visibility_hops(filter_instance, self._leaf_aliases(None)))
         self._absent_leaf_verdicts = verdicts
         return tuple(hops)
 

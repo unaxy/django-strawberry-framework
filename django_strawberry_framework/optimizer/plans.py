@@ -1224,10 +1224,7 @@ def normalize_order_direction(
         return queryset
     # ``QuerySet.order_by`` admits a field-name string or an expression, which
     # django-stubs spells ``str | Combinable``; the reversal takes it as ``OrderEntry``.
-    forward = cast(
-        "Sequence[OrderEntry]",
-        effective_connection_order(cursor_field, query, model),
-    )
+    forward = cast("Sequence[OrderEntry]", effective_connection_order(cursor_field, query, model))
     normalized = queryset.order_by(*_reverse_order_by(forward))
     normalized.query.standard_ordering = True
     return normalized

@@ -328,11 +328,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
             # The two-condition cache-write gate (own ``related_orders`` +
             # no unresolved string lazy targets) is single-sited in
             # ``sets_mixins.should_cache_expansion``.
-            if should_cache_expansion(
-                cls,
-                related_attr="related_orders",
-                target_slot="_orderset",
-            ):
+            if should_cache_expansion(cls, related_attr="related_orders", target_slot="_orderset"):
                 cls._expanded_fields = fields
             return fields
 
@@ -612,10 +608,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         joins = leading_relation_hops(model, field_path)
         if not joins:
             return ()
-        declared, _remainder = walk_declared_relation_path(
-            cls,
-            field_path,
-        )
+        declared, _remainder = walk_declared_relation_path(cls, field_path)
         # The set each join is walked from (its re-entry root) and, for the join a
         # declaration ends on, that declaration, whose target set's bound type the
         # join answers for when ``_require_scoped_order_target`` accepts it.

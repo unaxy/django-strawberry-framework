@@ -426,11 +426,7 @@ def run_write_pipeline_sync(
     target = (
         None
         if primary_type is None
-        else _WriteTarget(
-            primary_type,
-            payload_object_slot(primary_type),
-            model_for(primary_type),
-        )
+        else _WriteTarget(primary_type, payload_object_slot(primary_type), model_for(primary_type))
     )
     locate_target = None if target is None or not operation_takes_id(meta.operation) else target
 
@@ -553,11 +549,7 @@ def run_write_pipeline_sync(
                 if (
                     instance is not None
                     and errors != [conflict_error()]
-                    and located_row_vanished(
-                        type(instance),
-                        authorized_pk,
-                        using,
-                    )
+                    and located_row_vanished(type(instance), authorized_pk, using)
                 ):
                     errors = [conflict_error()]
                 return _error_payload(errors)

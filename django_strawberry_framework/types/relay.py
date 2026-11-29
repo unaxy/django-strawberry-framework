@@ -612,9 +612,7 @@ def node_definition_for_published_name(schema: Schema, name: str) -> DjangoTypeD
     # The registry's own miss text: under the default converter a published
     # non-Node name (``Query``, ``PageInfo``, an interface, a connection, a scalar)
     # reads exactly as the schema-less decode reports it.
-    raise ConfigurationError(
-        f"No registered Relay-Node DjangoType has GraphQL type name {name!r}",
-    )
+    raise ConfigurationError(f"No registered Relay-Node DjangoType has GraphQL type name {name!r}")
 
 
 def _unpublished_name_refusal(name: str) -> ConfigurationError:

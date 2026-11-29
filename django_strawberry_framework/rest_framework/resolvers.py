@@ -634,11 +634,7 @@ def _error_leaf(errors: object, prefix: str) -> FieldError:
         and not leaf_codes
     ):
         return empty_validation_error(prefix)
-    return field_error(
-        prefix,
-        errors,
-        codes=leaf_codes,
-    )
+    return field_error(prefix, errors, codes=leaf_codes)
 
 
 def _error_detail_codes(errors: object) -> list[str]:
@@ -1011,11 +1007,7 @@ def _scope_specs_over_serializer(
             child_serializer, _many = nested_serializer_child(
                 bound_fields(serializer)[spec.target_name],
             )
-            _scope_specs_over_serializer(
-                _nested_specs_of(spec),
-                child_serializer,
-                info,
-            )
+            _scope_specs_over_serializer(_nested_specs_of(spec), child_serializer, info)
             continue
         if spec.kind not in (RELATION_SINGLE, RELATION_MULTI):
             continue
@@ -1066,9 +1058,7 @@ def _scope_specs_over_serializer(
         if visible is not None:
             # Compose (AND), not replace: keep the author's queryset as the base contract and
             # add visibility as a pk__in constraint (a subquery, so still one lookup per field).
-            scoped = scoped.filter(
-                pk__in=pin_write_queryset(visible, pipeline.alias).values("pk"),
-            )
+            scoped = scoped.filter(pk__in=pin_write_queryset(visible, pipeline.alias).values("pk"))
         if pipeline.lock:
             scoped = base_locked_queryset(
                 require(spec.related_model, is_model_class),

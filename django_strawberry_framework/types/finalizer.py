@@ -1227,9 +1227,7 @@ def _check_filterset_owner_pk_identity(
     if prev_is_relay != new_is_relay or (
         prev_is_relay and previous.graphql_type_name != new.graphql_type_name
     ):
-        raise ConfigurationError(
-            _format_owner_pk_mismatch_error(filterset_cls, previous, new),
-        )
+        raise ConfigurationError(_format_owner_pk_mismatch_error(filterset_cls, previous, new))
 
 
 def _format_owner_pk_mismatch_error(
@@ -1609,10 +1607,7 @@ def _bind_sidecar_sets(spec: _SidecarBindingSpec[_SetT]) -> None:
     # materialization so a failure here doesn't leave half-materialized input
     # classes in the inputs-module namespace.
     wired_set = set(wired) | set(finalized_wired)
-    orphans: list[_SetT] = sorted(
-        spec.helper_ledger - wired_set,
-        key=_class_label,
-    )
+    orphans: list[_SetT] = sorted(spec.helper_ledger - wired_set, key=_class_label)
     if orphans:
         raise ConfigurationError(spec.format_orphans(orphans))
 

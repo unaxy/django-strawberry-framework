@@ -217,11 +217,7 @@ async def scope_session_lock(
     only ever reach the native async body, never the bridge.
     """
     scope = require_mutable_scope(adapter)
-    lock = scope_singleton(
-        scope,
-        _SCOPE_LOCK_KEY,
-        factory=asyncio.Lock,
-    )
+    lock = scope_singleton(scope, _SCOPE_LOCK_KEY, factory=asyncio.Lock)
     async with lock:
         yield lock
 

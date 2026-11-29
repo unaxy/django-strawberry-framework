@@ -190,9 +190,7 @@ def _validate_djangotype_target(
     Relay-Node guard) AFTER this returns.
     """
     if not is_class(target_type):
-        raise ConfigurationError(
-            f"{field} requires a DjangoType class; got {target_type!r}.",
-        )
+        raise ConfigurationError(f"{field} requires a DjangoType class; got {target_type!r}.")
     if not issubclass(target_type, DjangoType):
         raise ConfigurationError(
             f"{field} requires a DjangoType subclass; got {introspection.name(target_type)}.",
@@ -321,10 +319,7 @@ class ListArgumentError(GraphQLError, DjangoStrawberryFrameworkError):  # pyrigh
         if ceiling is not None:
             detail["ceiling"] = ceiling
 
-        super().__init__(
-            msg,
-            extensions=coded_error_extensions("LIST_ARGUMENT_INVALID", **detail),
-        )
+        super().__init__(msg, extensions=coded_error_extensions("LIST_ARGUMENT_INVALID", **detail))
 
     @override
     def __reduce__(self) -> tuple[object, ...]:
@@ -1043,10 +1038,7 @@ def _is_readable_order_node(node: object) -> bool:
         )
     # Every approved node is a ``BaseExpression`` subclass, so the instance test only
     # states for the reader of ``get_source_expressions`` what the membership proved.
-    if type(node) not in _APPROVED_ORDER_NODES or not isinstance(
-        node,
-        BaseExpression,
-    ):
+    if type(node) not in _APPROVED_ORDER_NODES or not isinstance(node, BaseExpression):
         return False
     return _order_node_state_is_stock(node) and all(
         _is_readable_order_node(source)

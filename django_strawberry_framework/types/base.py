@@ -645,10 +645,7 @@ class DjangoType:
             _partition_by_relation(fields, consumer_annotations.keys() - auto_annotated_fields)
         )
         consumer_assigned_relation_fields, consumer_assigned_scalar_fields = (
-            _consumer_assigned_fields(
-                cls,
-                fields,
-            )
+            _consumer_assigned_fields(cls, fields)
         )
         # ``auto`` (model-inferred type) cannot combine with an assigned
         # ``strawberry.field`` (custom resolver / type): the annotation supplies no
@@ -891,9 +888,7 @@ def _field_name_entries(value: object, key: str) -> tuple[str, ...]:
     if _is_str_tuple(entries):
         return entries
     invalid = next(entry for entry in entries if not isinstance(entry, str))
-    raise ConfigurationError(
-        f"Meta.{key} must contain field name strings; got {invalid!r}",
-    )
+    raise ConfigurationError(f"Meta.{key} must contain field name strings; got {invalid!r}")
 
 
 def _normalize_sequence_spec(meta: object, key: str) -> tuple[str, ...] | None:
@@ -916,13 +911,8 @@ def _normalize_sequence_spec(meta: object, key: str) -> tuple[str, ...] | None:
     value = read_attr(meta, key, None)
     if value is None:
         return None
-    if is_text_atom(value) or not issubclass(
-        type(value),
-        (Sequence, AbstractSet),
-    ):
-        raise ConfigurationError(
-            f"Meta.{key} must be a non-string sequence or set of field names",
-        )
+    if is_text_atom(value) or not issubclass(type(value), (Sequence, AbstractSet)):
+        raise ConfigurationError(f"Meta.{key} must be a non-string sequence or set of field names")
     # The real-class check above proved a ``Sequence`` or ``AbstractSet``.
     return _field_name_entries(value, key)
 
@@ -1438,9 +1428,7 @@ def _validate_optimizer_hints(
             continue
         defect = _hinted_prefetch_seed_defect(model, hint.prefetch_obj)
         if defect is not None:
-            raise ConfigurationError(
-                f"OptimizerHint.prefetch(obj) on {type_name}.{key}: {defect}",
-            )
+            raise ConfigurationError(f"OptimizerHint.prefetch(obj) on {type_name}.{key}: {defect}")
     return validated
 
 

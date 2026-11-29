@@ -184,10 +184,7 @@ def _is_request(value: object) -> bool:
     stand-in that only forwards ``__class__`` (a Django lazy proxy included) is
     not a request.
     """
-    return is_real_instance(value, HttpRequest) or is_real_instance(
-        value,
-        ChannelsRequestAdapter,
-    )
+    return is_real_instance(value, HttpRequest) or is_real_instance(value, ChannelsRequestAdapter)
 
 
 def _request_from_context(context: object) -> object:

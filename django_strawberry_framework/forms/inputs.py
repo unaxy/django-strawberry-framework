@@ -1024,10 +1024,7 @@ def _form_choice_narrowing(
     or never will (a field a create's input leaves out) included, so reading them would query
     the database at schema build.
     """
-    if not isinstance(field, forms.ChoiceField) or isinstance(
-        field,
-        _MODEL_CHOICE_FIELD,
-    ):
+    if not isinstance(field, forms.ChoiceField) or isinstance(field, _MODEL_CHOICE_FIELD):
         return None
     element = array_element_field(column)
     choice_column = element or column

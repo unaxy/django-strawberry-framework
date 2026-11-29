@@ -353,11 +353,7 @@ def _selection_runtime_prefixes(selection: FieldSelection) -> list[tuple[str, ..
     """Return selection-specific runtime prefixes carried by connection extraction."""
     # Every writer (``with_runtime_prefix`` and the merge below) stores a list of
     # runtime-path tuples.
-    prefixes: Iterable[tuple[str, ...]] | None = getattr(
-        selection,
-        RUNTIME_PREFIXES_ATTR,
-        None,
-    )
+    prefixes: Iterable[tuple[str, ...]] | None = getattr(selection, RUNTIME_PREFIXES_ATTR, None)
     if prefixes is None:
         return None
     return list(prefixes)

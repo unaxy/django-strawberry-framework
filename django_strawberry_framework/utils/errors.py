@@ -332,9 +332,7 @@ def field_error(path: str, messages: object, *, codes: object = None) -> FieldEr
     segments = (
         []
         if not normalized_path or normalized_path == NON_FIELD_ERROR_KEY
-        else normalized_path.split(
-            ".",
-        )
+        else normalized_path.split(".")
     )
     return FieldError(
         field=key,
@@ -417,11 +415,7 @@ def relation_field_error(graphql_name: str) -> FieldError:
     sourced across every flavor.
     """
     name = introspection.text(graphql_name)
-    return field_error(
-        name,
-        f"Invalid id for relation {name!r}.",
-        codes=FIELD_ERROR_CODE_INVALID,
-    )
+    return field_error(name, f"Invalid id for relation {name!r}.", codes=FIELD_ERROR_CODE_INVALID)
 
 
 def build_error_key_map(
@@ -620,11 +614,7 @@ def integrity_error_field_errors() -> list[FieldError]:
     ``_delete_or_field_errors`` counterparts).
     """
     return [
-        field_error(
-            "",
-            "A database constraint was violated.",
-            codes=FIELD_ERROR_CODE_CONSTRAINT,
-        ),
+        field_error("", "A database constraint was violated.", codes=FIELD_ERROR_CODE_CONSTRAINT),
     ]
 
 
@@ -1135,9 +1125,7 @@ def _refused_read_back(
         )
         # Django quotes the trusted model column name; decimal values remain bound parameters.
         selection = f"SELECT {quoted_column} FROM stored"  # noqa: S608 - Django-quoted model column; values stay bound
-        rows = list_of(
-            call_method(call_method(scratch, "execute", selection), "fetchall"),
-        )
+        rows = list_of(call_method(call_method(scratch, "execute", selection), "fetchall"))
     finally:
         _ = call_method(scratch, "close")
     for row in rows:

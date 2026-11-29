@@ -2819,10 +2819,9 @@ def pks_present(
     concurrent commit hid while this read waited on its lock is absent. Read
     surfaces run with no pipeline context, so the lock and re-read are skipped.
     """
-    scoped = linkable_rows(
-        pipeline_scoped_queryset(queryset, queryset.model),
-        key_attname,
-    ).filter(pk__in=list(query_pks))
+    scoped = linkable_rows(pipeline_scoped_queryset(queryset, queryset.model), key_attname).filter(
+        pk__in=list(query_pks),
+    )
     if key_attname is None:
         pks: list[object] = list(scoped.values_list("pk", flat=True))
         rows: list[tuple[object, object]] = [(pk, pk) for pk in pks]

@@ -1763,11 +1763,7 @@ def _clear_type_name_scopes() -> None:
             variant.scopes.clear()
 
 
-register_subsystem_clear(
-    _clear_type_name_scopes,
-    owner="utils.type_name_scopes",
-    before_bind=True,
-)
+register_subsystem_clear(_clear_type_name_scopes, owner="utils.type_name_scopes", before_bind=True)
 
 # The claim each generated class was given, read back when a schema build reports
 # two of them under one name (``generated_type_name_collision``).
@@ -2059,9 +2055,7 @@ def build_lazy_input_annotation(
     Django lazy proxy of a set class is refused too.
     """
     if not (is_class(set_class) and issubclass(set_class, expected_base)):
-        raise TypeError(
-            f"{helper_spelling} requires {expected_label} subclass; got {set_class!r}",
-        )
+        raise TypeError(f"{helper_spelling} requires {expected_label} subclass; got {set_class!r}")
     ledger.add(set_class)
     lazy_input: strawberry.LazyType[str, str] = strawberry.LazyType(
         set_class.type_name_for(),

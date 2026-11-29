@@ -259,10 +259,7 @@ def _expected_input_attr_names(
         operation_kind=operation_kind,
     ):
         if getattr(field, "is_relation", False):
-            python_attr, _annotation = relation_input_annotation(
-                field,
-                related_primary_type=None,
-            )
+            python_attr, _annotation = relation_input_annotation(field, related_primary_type=None)
             names.add(python_attr)
         else:
             names.add(field.name)

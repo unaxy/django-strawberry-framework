@@ -174,9 +174,7 @@ def _validate_schema_field_map(name: str, field_map: object) -> dict[str, DRFFie
     errors: list[str] = []
     for key, field in dict_of(field_map).items():
         if not isinstance(field, serializers.Field):
-            errors.append(
-                f"field {key!r} must be a DRF serializers.Field; got {field!r}",
-            )
+            errors.append(f"field {key!r} must be a DRF serializers.Field; got {field!r}")
             continue
         if not isinstance(key, str) or field.field_name != key:
             errors.append(

@@ -951,10 +951,7 @@ class _ConnectionRevocation:
         unretrieved one behind either.
         """
         try:
-            await websocket.close(
-                code=_REVOCATION_CLOSE_CODE,
-                reason=_REVOCATION_CLOSE_REASON,
-            )
+            await websocket.close(code=_REVOCATION_CLOSE_CODE, reason=_REVOCATION_CLOSE_REASON)
         except asyncio.CancelledError:
             self.state = _REVOCATION_ABANDONED
             raise
@@ -1553,10 +1550,7 @@ def build_revalidating_consumer_class(
     # variables typed over the view's own ``Context`` / ``RootValue`` type variables,
     # which a read through the class leaves unbound, and the adapter as a factory.
     consumer_base: object = base_consumer_cls
-    transport_ws_handler_base = read_attr(
-        base_consumer_cls,
-        "graphql_transport_ws_handler_class",
-    )
+    transport_ws_handler_base = read_attr(base_consumer_cls, "graphql_transport_ws_handler_class")
     graphql_ws_handler_base = read_attr(base_consumer_cls, "graphql_ws_handler_class")
     websocket_adapter_base = read_attr(base_consumer_cls, "websocket_adapter_class")
     if not (

@@ -355,10 +355,7 @@ def classify_path(model: type[models.Model], field_path: str) -> ClassifiedPath:
             current = target_model
         elif index != last_index:
             raise PathResolutionError(current, field_path, segment)
-    first_many_index = next(
-        (i for i, hop in enumerate(hops) if hop.many_side),
-        None,
-    )
+    first_many_index = next((i for i, hop in enumerate(hops) if hop.many_side), None)
     return ClassifiedPath(
         model=model,
         path=field_path,

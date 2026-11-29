@@ -1481,13 +1481,7 @@ def _walk_serializer_fields(
         # requiredness, which is orthogonal (it does not move with ``allow_null`` here).
         annotation_repr = _annotation_repr(annotation)
         annotation_reprs.append(annotation_repr)
-        field_specs.append(
-            replace(
-                spec,
-                annotation_repr=annotation_repr,
-                required=required,
-            ),
-        )
+        field_specs.append(replace(spec, annotation_repr=annotation_repr, required=required))
         triples.append((python_attr, annotation, field_kwargs))
 
     # fold the collision messages (over the fields that DID resolve) in with the

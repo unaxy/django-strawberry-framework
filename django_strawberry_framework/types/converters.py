@@ -566,9 +566,7 @@ def refuse_nested_array(field: object, element: object) -> None:
     raise this one ``ConfigurationError``.
     """
     if array_element_field(element) is not None:
-        raise ConfigurationError(
-            f"Nested ArrayField on {_field_label(field)} is not supported.",
-        )
+        raise ConfigurationError(f"Nested ArrayField on {_field_label(field)} is not supported.")
 
 
 def convert_scalar(

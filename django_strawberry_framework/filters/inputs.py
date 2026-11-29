@@ -428,9 +428,7 @@ def refuse_unannotated_joinless_relation(
     # django-filter's ``Filter.filter`` hands Django ``field_name__lookup_expr``; a lazy part
     # is read as the text it renders.
     lookup_expr = introspection.text(filter_instance.lookup_expr)
-    argument = LOOKUP_SEP.join(
-        (_declared_field_name(filter_instance), lookup_expr),
-    )
+    argument = LOOKUP_SEP.join((_declared_field_name(filter_instance), lookup_expr))
     # The name of the annotation claiming a leading part, or a false value for none (the
     # stubs type it as the expression an older Django returned).
     claimed, _rest = refs_expression(argument.split(LOOKUP_SEP), queryset.query.annotations)
@@ -521,9 +519,7 @@ def _unscalared_field_refusal(
             f"model, or on the content type and object id columns it reads{annotate}.",
         )
     if len(compared) > 1:
-        return ConfigurationError(
-            f"{subject} {_linked_by_columns(len(compared))}",
-        )
+        return ConfigurationError(f"{subject} {_linked_by_columns(len(compared))}")
     walked = introspection.text(
         _filterset_walked_lookup(declaration.filterset, declaration.declared)[0],
     )
@@ -1087,10 +1083,7 @@ def _published_samples(element: object) -> tuple[object, ...]:
     """
     if is_class(element) and issubclass(element, enum.Enum):
         return tuple(member for member in element if enum_value(member) not in EMPTY_VALUES)
-    return next(
-        (samples for kind, samples in _SCALAR_SAMPLES.items() if kind is element),
-        (),
-    )
+    return next((samples for kind, samples in _SCALAR_SAMPLES.items() if kind is element), ())
 
 
 def _asked_samples(
@@ -1346,9 +1339,7 @@ def _served_reach(
         for child, branch in branches:
             if child is not None and child not in seen:
                 seen.add(child)
-                pending.append(
-                    (root, child, (*through, f"{filterset_cls.__name__}.{branch}")),
-                )
+                pending.append((root, child, (*through, f"{filterset_cls.__name__}.{branch}")))
 
 
 def _range_axis_scalar(filter_instance: Filter, filterset_cls: type[FilterSet]) -> object:
@@ -1998,9 +1989,7 @@ def _unexpected_filter_dispatch(obj: object) -> ConfigurationError:
     never reaches here, and no handler returns ``MRO_CONTINUE``. The factory
     keeps ``convert_with_mro``'s raising contract all the same.
     """
-    return ConfigurationError(
-        f"internal: filter input dispatch reached fallthrough for {obj!r}",
-    )
+    return ConfigurationError(f"internal: filter input dispatch reached fallthrough for {obj!r}")
 
 
 def _refuse_method_without_form_field(

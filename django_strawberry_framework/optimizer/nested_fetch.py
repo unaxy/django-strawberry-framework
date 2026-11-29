@@ -353,11 +353,7 @@ def attach_windowed_prefetch(
         windowed_queryset = wrap(windowed_queryset)
     append_prefetch_unique(
         plan.prefetch_related,
-        Prefetch(
-            request.lookup,
-            queryset=windowed_queryset,
-            to_attr=request.to_attr,
-        ),
+        Prefetch(request.lookup, queryset=windowed_queryset, to_attr=request.to_attr),
     )
     return True
 

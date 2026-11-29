@@ -1466,10 +1466,7 @@ def bind_auth_mutations() -> None:
         from .queries import CURRENT_USER_ALIAS_NAME, materialize_current_user_alias  # noqa: PLC0415 - import cycle
 
         # A ``current_user`` holder is user-typed, so ``primary`` was resolved above.
-        materialize_current_user_alias(
-            CURRENT_USER_ALIAS_NAME,
-            require_class(primary, DjangoType),
-        )
+        materialize_current_user_alias(CURRENT_USER_ALIAS_NAME, require_class(primary, DjangoType))
     # ``register`` needs no auth-side emit work: the rider is an ordinary
     # ``DjangoMutation``, so ``bind_mutations()`` (next in the pinned order)
     # materializes its ``RegisterInput`` / ``RegisterPayload``; this bind's

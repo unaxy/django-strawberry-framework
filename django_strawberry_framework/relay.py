@@ -376,9 +376,7 @@ def _check_typed_match(
         return
     expected = _client_type_name(target_type, schema)
     received = _client_type_name(resolved, schema)
-    raise GraphQLError(
-        f"Wrong node type: expected a {expected} id, received a {received} id.",
-    )
+    raise GraphQLError(f"Wrong node type: expected a {expected} id, received a {received} id.")
 
 
 def _client_type_name(type_cls: type[DjangoType], schema: Schema) -> str:

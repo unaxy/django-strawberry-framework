@@ -125,10 +125,7 @@ class PaginationArgumentError(GraphQLError, DjangoStrawberryFrameworkError):  # 
 
     def __init__(self, message: str) -> None:
         """Build the rejection with ``message`` and the pagination error code."""
-        super().__init__(
-            message,
-            extensions=coded_error_extensions(PAGINATION_INVALID_ERROR_CODE),
-        )
+        super().__init__(message, extensions=coded_error_extensions(PAGINATION_INVALID_ERROR_CODE))
 
 
 class UnwindowableConnection(Exception):  # noqa: N818 - control-flow signal, not a surfaced error

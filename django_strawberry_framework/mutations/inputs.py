@@ -470,11 +470,7 @@ def annotate_queryset_relation(
     related_model = related_model_of_queryset(queryset)
     if related_model is None:
         raise missing()
-    annotation = relation_id_annotation(
-        related_model,
-        primary_of(related_model),
-        many=many,
-    )
+    annotation = relation_id_annotation(related_model, primary_of(related_model), many=many)
     return python_attr, annotation, related_model
 
 

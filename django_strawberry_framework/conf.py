@@ -78,9 +78,7 @@ APPLY_UPSTREAM_PATCHES_KEY = "APPLY_UPSTREAM_PATCHES"
 # restores upstream's empty renamed pages on package offset connections under the
 # synchronous executor (the keyset page decides itself). The package views'
 # request-body refusals are not gated by this setting.
-UPSTREAM_PATCH_DEPENDENCIES = frozenset(
-    {"strawberry"},
-)
+UPSTREAM_PATCH_DEPENDENCIES = frozenset({"strawberry"})
 
 # Default nested-connection fetch strategy for ``DjangoOptimizerExtension``
 # instances constructed without an explicit ``nested_connection_strategy=``

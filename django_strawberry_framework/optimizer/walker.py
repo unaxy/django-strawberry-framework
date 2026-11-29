@@ -500,10 +500,7 @@ def _walk_selections(
             continue
         django_name = python_name
         if not django_field.is_relation:
-            append_unique(
-                plan.only_fields,
-                f"{prefix}{django_name}",
-            )
+            append_unique(plan.only_fields, f"{prefix}{django_name}")
             continue
 
         # Consumer-assigned relation fields are FULLY unplanned without an
@@ -755,10 +752,7 @@ def _plan_prefetch_relation(
             target_definition,
             resolver_identities,
         )
-    append_prefetch_unique(
-        plan.prefetch_related,
-        Prefetch(lookup_path, queryset=child_queryset),
-    )
+    append_prefetch_unique(plan.prefetch_related, Prefetch(lookup_path, queryset=child_queryset))
 
 
 def _record_prefetch_seal(
@@ -793,11 +787,7 @@ def _record_prefetch_seal(
 
     _ = plan.prefetch_path_seals.setdefault(
         lookup_path,
-        PrefetchSeal(
-            own_keys=resolver_identities,
-            model=django_field.related_model,
-            seal=seal,
-        ),
+        PrefetchSeal(own_keys=resolver_identities, model=django_field.related_model, seal=seal),
     )
 
 
@@ -986,10 +976,7 @@ def _apply_hint(
                 target_definition,
                 resolver_identities,
             )
-        append_prefetch_unique(
-            plan.prefetch_related,
-            rebased_prefetch,
-        )
+        append_prefetch_unique(plan.prefetch_related, rebased_prefetch)
         return True
     if hint.force_select and django_field.is_many_side:
         raise ConfigurationError(
@@ -1177,10 +1164,7 @@ def _has_custom_id_resolver(
         return False
     definition = registry.get_definition(target_type)
     if definition is not None:
-        return definition.has_custom_id_resolver_for(
-            target_pk_name,
-            pk_is_relation=pk_is_relation,
-        )
+        return definition.has_custom_id_resolver_for(target_pk_name, pk_is_relation=pk_is_relation)
     # Lazy import: ``types.definition`` pulls in ``optimizer.field_meta`` at
     # module load, so importing it at the top of the walker risks an
     # import-time cycle through the optimizer package init.

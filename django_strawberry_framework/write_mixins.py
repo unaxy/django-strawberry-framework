@@ -86,9 +86,7 @@ else:
     _SeamClassmethod = classmethod
 
 #: Common Meta keys accepted by every write-flavor Mutation.Meta (fields, exclude, permission_classes).
-COMMON_WRITE_META_KEYS: frozenset[str] = frozenset(
-    {"fields", "exclude", "permission_classes"},
-)
+COMMON_WRITE_META_KEYS: frozenset[str] = frozenset({"fields", "exclude", "permission_classes"})
 
 #: Common Meta keys accepted by every model-backed write-flavor Mutation.Meta
 #: (DjangoMutation, ModelForm, Serializer).
@@ -165,11 +163,7 @@ def build_and_stash_input(
     which ``shape.field_specs`` is read), so the one tail serves both flavors.
     """
     input_cls, payload = build()
-    materialize(
-        input_cls.__name__,
-        input_cls,
-        f"the input of {cls.__module__}.{cls.__qualname__}",
-    )
+    materialize(input_cls.__name__, input_cls, f"the input of {cls.__module__}.{cls.__qualname__}")
     cls._input_field_specs = specs_of(payload)
     return input_cls
 
@@ -799,11 +793,7 @@ if TYPE_CHECKING:
     # The payload object type one ledger's drain resolves: the primary
     # ``DjangoType`` for the model-backed ledger, ``None`` for the model-less one.
     _ObjectTypeT = TypeVar("_ObjectTypeT", bound="type[DjangoType] | None")
-    _ObjectTypeT_co = TypeVar(
-        "_ObjectTypeT_co",
-        bound="type[DjangoType] | None",
-        covariant=True,
-    )
+    _ObjectTypeT_co = TypeVar("_ObjectTypeT_co", bound="type[DjangoType] | None", covariant=True)
 
     class _BindTarget(Protocol[_ObjectTypeT_co]):
         """A declaration class as ``bind_write_declarations`` stashes the bind outputs on it.

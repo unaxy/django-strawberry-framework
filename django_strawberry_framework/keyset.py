@@ -481,9 +481,7 @@ def keyset_contract_error(detail: str) -> GraphQLError:
     a reword of it is one edit; the per-site half stays at its own site,
     because that half is the actual message.
     """
-    return GraphQLError(
-        f"This connection uses keyset cursors (Meta.cursor_field), which {detail}",
-    )
+    return GraphQLError(f"This connection uses keyset cursors (Meta.cursor_field), which {detail}")
 
 
 def _is_supported_cursor_field(field: ConcreteField) -> bool:
@@ -539,11 +537,7 @@ def _encrypt_cursor_payload(payload: dict[str, str | list[str]]) -> str:
 def _decrypt_cursor_payload(value: str, argument: str, info: EitherInfo | None = None) -> object:
     """Decrypt one payload with the active key or any configured fallback."""
     try:
-        encrypted = base64.b64decode(
-            value.encode("ascii"),
-            altchars=b"-_",
-            validate=True,
-        )
+        encrypted = base64.b64decode(value.encode("ascii"), altchars=b"-_", validate=True)
     except ValueError:
         raise pagination_argument_error(info, argument, _INVALID_CURSOR) from None
     _aessiv, invalid_tag = _cursor_crypto_types()

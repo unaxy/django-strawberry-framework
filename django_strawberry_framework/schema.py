@@ -593,10 +593,7 @@ class DjangoSchema(strawberry.Schema):
         argument does not, and recording it would only add a place for a
         half-built request to be left behind.
         """
-        return DjangoExtensionsRunner(
-            execution_context=execution_context,
-            extensions=extensions,
-        )
+        return DjangoExtensionsRunner(execution_context=execution_context, extensions=extensions)
 
     @override
     def execute_sync(

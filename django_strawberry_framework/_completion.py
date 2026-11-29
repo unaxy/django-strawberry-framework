@@ -118,16 +118,10 @@ if TYPE_CHECKING:
     ]
 
 #: The execution context whose generated-mutation window is open; read by identity only.
-_owner: ContextVar[object | None] = ContextVar(
-    "completion_owner",
-    default=None,
-)
+_owner: ContextVar[object | None] = ContextVar("completion_owner", default=None)
 
 #: The open window's settle list.
-_settling: "ContextVar[_Settling | None]" = ContextVar(
-    "completion_settling",
-    default=None,
-)
+_settling: "ContextVar[_Settling | None]" = ContextVar("completion_settling", default=None)
 
 #: Strawberry's execution context, read as ``_ListCompletion``: where the two audited
 #: list-completion methods are read from.

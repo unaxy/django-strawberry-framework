@@ -55,10 +55,7 @@ def guard_uniqueness_validator(
 
     def _refusal(name: str | None) -> DRFValidationError:
         if field_name is None:
-            return DRFValidationError(
-                UNBINDABLE_TEMPORAL_MESSAGE,
-                code=FIELD_ERROR_CODE_INVALID,
-            )
+            return DRFValidationError(UNBINDABLE_TEMPORAL_MESSAGE, code=FIELD_ERROR_CODE_INVALID)
         return DRFValidationError(
             {name or field_name: [UNBINDABLE_TEMPORAL_MESSAGE]},
             code=FIELD_ERROR_CODE_INVALID,

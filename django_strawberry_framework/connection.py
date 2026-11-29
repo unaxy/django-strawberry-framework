@@ -537,11 +537,7 @@ def _resolve_from_window(
     # probe shape (a row existed past the page); it is ``False`` for every other
     # shape. The splitter reads the range plan, so what the window PLANNED and
     # what this path CLASSIFIES cannot drift.
-    page_rows, probe_row_seen = split_window_rows(
-        rows,
-        range_plan,
-        row_number=WINDOW_ROW_NUMBER,
-    )
+    page_rows, probe_row_seen = split_window_rows(rows, range_plan, row_number=WINDOW_ROW_NUMBER)
     if not page_rows:
         # Marker-only window: children exist (the marker is one) but the page
         # is empty. When the count IS annotated (``first: 0``, counted keyset,

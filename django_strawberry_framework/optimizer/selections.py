@@ -364,11 +364,7 @@ def should_include(selection: object) -> bool:
     """Evaluate ``@skip`` / ``@include`` directives on a converted selection."""
     # Strawberry's converted selections (and the walker clones copying them) carry
     # ``Directives``: directive name -> converted argument payload.
-    directives: Mapping[str, Mapping[str, object]] | None = getattr(
-        selection,
-        "directives",
-        None,
-    )
+    directives: Mapping[str, Mapping[str, object]] | None = getattr(selection, "directives", None)
     # Directive-free selections are the overwhelmingly common shape, and this
     # predicate runs once per selection per walk level; skip the two dict
     # probes when there is nothing to evaluate.
@@ -451,9 +447,7 @@ def included_field_selections(
         if is_fragment(selection):
             # No defensive ``list(...)`` copy: the recursion only iterates the
             # child collection, so any sequence shape passes through as-is.
-            result.extend(
-                included_field_selections(getattr(selection, "selections", None) or []),
-            )
+            result.extend(included_field_selections(getattr(selection, "selections", None) or []))
             continue
         # ``is_fragment`` rejected it, so it is a field selection.
         result.append(cast("FieldSelection", selection))
@@ -621,9 +615,6 @@ def connection_has_next_page_selected(selection: ConvertedSelection) -> bool:
     has-next-page walk, so plan time and resolve time cannot disagree on it.
     """
     return any(
-        direct_child_selected(
-            getattr(page_info, "selections", None) or [],
-            _HAS_NEXT_PAGE,
-        )
+        direct_child_selected(getattr(page_info, "selections", None) or [], _HAS_NEXT_PAGE)
         for page_info in named_children(selection, _PAGE_INFO)
     )

@@ -1404,10 +1404,7 @@ def resolve_serializer_field(
             if related_model is None:
                 # A ``GenericForeignKey`` names no target model: the field's queryset pins
                 # the one model it writes, as for a serializer-only relation.
-                _attr, annotation, related_model = serializer_only_relation_annotation(
-                    field,
-                    kind,
-                )
+                _attr, annotation, related_model = serializer_only_relation_annotation(field, kind)
             else:
                 # spec-039: the serializer flavor requires a registered primary DjangoType
                 # for the target (stricter than the model fallback). Resolve + validate it

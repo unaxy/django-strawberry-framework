@@ -244,11 +244,7 @@ def connection_actor_state(scope: MutableChannelsScope) -> ConnectionActorState:
     pay for one. The get-or-create has no ``await`` between the read and the
     store, so it is atomic on the event loop.
     """
-    return scope_singleton(
-        scope,
-        _ACTOR_STATE_SCOPE_KEY,
-        factory=ConnectionActorState,
-    )
+    return scope_singleton(scope, _ACTOR_STATE_SCOPE_KEY, factory=ConnectionActorState)
 
 
 def note_authenticated_actor(scope: MutableChannelsScope) -> None:
