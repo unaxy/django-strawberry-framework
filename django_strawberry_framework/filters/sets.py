@@ -252,6 +252,7 @@ from .base import (
     _query_lookup_operand,
     _RelationView,
     _runs_shipped_filter,
+    _shipped_mro_method,
     _through_filter_predicate,
     comparison_form_field,
     copied_declared_filter,
@@ -3128,15 +3129,17 @@ def _shipped_filter_class(filter_instance: Filter) -> type[Filter]:
     """Return the class whose ``filter`` is the nearest shipped one of ``filter_instance``'s class.
 
     The first ``Filter`` class of the real MRO whose own namespace defines a ``filter``
-    django-filter or this package ships (``_SHIPPED_FILTER_PACKAGES``): the comparison a
-    class-level override of ``filter`` replaces, ``Filter`` itself at the latest.
+    a shipped class in that MRO owns (``filters/base.py::_shipped_mro_method``): the
+    comparison a class-level override of ``filter`` replaces, ``Filter`` itself at the
+    latest. A consumer wrapper copying a native module is skipped; directly reusing the
+    native function keeps it.
     """
     return next(
         klass
         for klass in type(filter_instance).__mro__
         if issubclass(klass, Filter)
         and (stored := class_namespace(klass).get("filter")) is not None
-        and introspection.defined_in(stored, _SHIPPED_FILTER_PACKAGES)
+        and _shipped_mro_method(type(filter_instance), "filter", stored, _SHIPPED_FILTER_PACKAGES)
     )
 
 

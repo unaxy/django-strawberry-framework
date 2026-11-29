@@ -577,6 +577,36 @@ def _generic_relation_schema(leaf: Filter, *, conditioned: bool = False) -> Djan
 
 
 @pytest.mark.django_db
+def test_a_wrapped_filter_owner_runs_once_while_its_native_comparison_names_related_rows() -> None:
+    """The shipped fallback reads tag ids without running the consumer owner a second time."""
+    target = models.Branch.objects.create(name="Target", city="Boston")
+    sibling = models.Branch.objects.create(name="Sibling", city="Boston")
+    tag = models.TaggedItem.objects.create(content_object=target, tag="target")
+    models.TaggedItem.objects.create(content_object=sibling, tag="sibling")
+    calls: list[type[Model]] = []
+
+    class WrappedTagFilter(GlobalIDMultipleChoiceFilter):
+        @override
+        def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+            calls.append(qs.model)
+            return super().filter(qs, value)
+
+    functools.update_wrapper(WrappedTagFilter.filter, GlobalIDMultipleChoiceFilter.filter)
+
+    schema = _generic_relation_schema(WrappedTagFilter(field_name="tags"))
+    value = str(relay.GlobalID(type_name="library.taggeditem", node_id=str(tag.pk)))
+
+    payload = _post(
+        schema,
+        "query($where: JSON!) { branches(where: $where) { name } }",
+        {"where": {"tagged": [value]}},
+    )
+
+    assert payload == {"data": {"branches": [{"name": "Target"}]}}, payload
+    assert calls == [models.Branch]
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("field_name", ["tags", "vtags"])
 @pytest.mark.parametrize("listed", [False, True], ids=["single", "multiple"])
 @pytest.mark.parametrize("conditioned", [False, True], ids=["unconditioned", "conditioned"])
@@ -718,6 +748,55 @@ class _ContentObjectMultipleChoiceFilter(ModelMultipleChoiceFilter):
         )
 
 
+class _WrappedContentObjectChoiceFilter(_ContentObjectChoiceFilter):
+    """Consumer code retaining the native method's module through ``wraps``."""
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        return super().filter(qs, value)
+
+
+functools.update_wrapper(_WrappedContentObjectChoiceFilter.filter, ModelChoiceFilter.filter)
+
+
+class _WrappedContentObjectMultipleChoiceFilter(_ContentObjectMultipleChoiceFilter):
+    """The list-valued consumer override also keeps its behavior under ``wraps``."""
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        return super().filter(qs, value)
+
+
+functools.update_wrapper(
+    _WrappedContentObjectMultipleChoiceFilter.filter,
+    ModelMultipleChoiceFilter.filter,
+)
+
+
+class _ContentObjectChoicePredicate(ModelMultipleChoiceFilter):
+    """A wrapped consumer predicate comparing the concrete columns backing a generic key."""
+
+    @override
+    def get_filter_predicate(self, v: object) -> dict[str, object]:
+        branch = require_instance(v, models.Branch)
+        return {
+            "content_type": ContentType.objects.get_for_model(models.Branch),
+            "object_id": branch.pk,
+        }
+
+    functools.update_wrapper(get_filter_predicate, MultipleChoiceFilter.get_filter_predicate)
+
+
+class _ReusedNativeChoiceFilter(ModelChoiceFilter):
+    """Assigning the identical native callable keeps the native comparison."""
+
+    filter = ModelChoiceFilter.filter
+
+
+class _InheritedNativeChoiceFilter(_ReusedNativeChoiceFilter):
+    """An inherited native comparison also remains subject to the generic-key refusal."""
+
+
 def _model_choice_set(
     model: type[Model],
     leaf: Filter | None,
@@ -805,6 +884,22 @@ _GENERIC_CHOICES: dict[str, _GenericChoice] = {
         models.TaggedItem,
         lambda: ModelChoiceFilter(field_name="content_object", queryset=_branch_rows()),
         "ModelChoiceFilter",
+        "chosen",
+        "content_object",
+        "TaggedItem.content_object",
+    ),
+    "reused-native-model-choice": _GenericChoice(
+        models.TaggedItem,
+        lambda: _ReusedNativeChoiceFilter(field_name="content_object", queryset=_branch_rows()),
+        "_ReusedNativeChoiceFilter",
+        "chosen",
+        "content_object",
+        "TaggedItem.content_object",
+    ),
+    "inherited-native-model-choice": _GenericChoice(
+        models.TaggedItem,
+        lambda: _InheritedNativeChoiceFilter(field_name="content_object", queryset=_branch_rows()),
+        "_InheritedNativeChoiceFilter",
         "chosen",
         "content_object",
         "TaggedItem.content_object",
@@ -1027,6 +1122,30 @@ _CONSUMER_GENERIC_CHOICES: dict[str, tuple[Callable[[], type[FilterSet]], bool]]
         ),
         True,
     ),
+    "wrapped-model-choice-filter-override": (
+        lambda: _own_filter_set(
+            _WrappedContentObjectChoiceFilter(
+                field_name="content_object",
+                queryset=_branch_rows(),
+            ),
+        ),
+        False,
+    ),
+    "wrapped-model-multiple-choice-filter-override": (
+        lambda: _own_filter_set(
+            _WrappedContentObjectMultipleChoiceFilter(
+                field_name="content_object",
+                queryset=_branch_rows(),
+            ),
+        ),
+        True,
+    ),
+    "wrapped-model-multiple-choice-predicate": (
+        lambda: _own_filter_set(
+            _ContentObjectChoicePredicate(field_name="content_object", queryset=_branch_rows()),
+        ),
+        True,
+    ),
 }
 
 
@@ -1045,7 +1164,7 @@ def test_a_model_choice_filter_on_a_generic_foreign_key_filters_through_consumer
     *,
     served: bool,
 ) -> None:
-    """A ``method`` or a ``filter`` override filters as it chooses, so the refusal leaves it.
+    """A consumer method, filter or predicate filters as it chooses, including under ``wraps``.
 
     Neither compares through the relation the ``field_name`` names: these keep the tags
     whose content type and object id name the chosen branches.
@@ -1591,6 +1710,8 @@ class _TagPredicate(MultipleChoiceFilter):
     def get_filter_predicate(self, v: object) -> dict[str, object]:
         return {"tag": v}
 
+    functools.update_wrapper(get_filter_predicate, MultipleChoiceFilter.get_filter_predicate)
+
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("served", [True, False], ids=["served", "unserved"])
@@ -1978,12 +2099,24 @@ class _SelfPathCodeFilter(MultipleChoiceFilter):
         return qs.filter(**{f"{self.field_name}__in": _meant(value)})
 
 
+class _WrappedSelfPathCodeFilter(_SelfPathCodeFilter):
+    """A wrapped consumer owner whose native fallback must never translate a second time."""
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        return super().filter(qs, value)
+
+
+functools.update_wrapper(_WrappedSelfPathCodeFilter.filter, MultipleChoiceFilter.filter)
+
+
 #: Each consumer leaf translating its choice codes on ``desk__branch``, by its shape.
 _TRANSLATING_KEY_LEAVES: dict[str, type[MultipleChoiceFilter]] = {
     "named-path-predicate": _NamedPathCodePredicate,
     "self-path-predicate": _SelfPathCodePredicate,
     "named-path-filter": _NamedPathCodeFilter,
     "self-path-filter": _SelfPathCodeFilter,
+    "wrapped-self-path-filter": _WrappedSelfPathCodeFilter,
 }
 
 #: The branches in the order each one's code names the key of the one before it.

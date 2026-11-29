@@ -3321,6 +3321,28 @@ _MULTIPLE_CHOICE_FILTER = class_namespace(MultipleChoiceFilter)["filter"]
 _GLOBALID_MULTIPLE_FILTER = class_namespace(GlobalIDMultipleChoiceFilter)["filter"]
 
 
+def _shipped_mro_method(
+    cls: type[object],
+    name: str,
+    method: object,
+    packages: frozenset[str],
+) -> bool:
+    """Whether ``method`` is the function a shipped class in ``cls``'s MRO stores as ``name``.
+
+    Ownership is read off the class, and the stored functions are compared by identity,
+    unwrapping ``__func__`` as ``utils/introspection.py::overrides`` does. A consumer
+    wrapper can copy a shipped function's module, but remains distinct code; directly
+    reusing that function, including a descriptor re-wrap, still runs shipped code.
+    """
+    function = read_attr(method, "__func__", method)
+    return any(
+        function is read_attr(stored, "__func__", stored)
+        for klass in cls.__mro__
+        if introspection.defined_in(klass, packages)
+        and (stored := class_namespace(klass).get(name)) is not None
+    )
+
+
 def _through_filter_predicate(filter_instance: Filter, method: object) -> bool:
     """Whether the shipped ``method`` builds ``filter_instance``'s predicate through ``get_filter_predicate``.
 
@@ -3340,13 +3362,18 @@ def _builds_consumer_predicate(filter_instance: Filter, method: object) -> bool:
     """Whether the shipped ``method`` builds ``filter_instance``'s predicate through consumer code.
 
     ``method`` reads ``get_filter_predicate`` (``_through_filter_predicate``) and the class
-    of ``filter_instance`` resolves it to a function neither django-filter nor this package
-    defines: the predicate, path and value included, is the override's.
+    of ``filter_instance`` resolves it to a function no shipped class in its MRO owns
+    (``_shipped_mro_method``): the predicate, path and value included, is the override's.
     """
     if not _through_filter_predicate(filter_instance, method):
         return False
     stored = introspection.mro_attr(type(filter_instance), "get_filter_predicate")
-    return not introspection.defined_in(stored, _SHIPPED_FILTER_PACKAGES)
+    return not _shipped_mro_method(
+        type(filter_instance),
+        "get_filter_predicate",
+        stored,
+        _SHIPPED_FILTER_PACKAGES,
+    )
 
 
 def _class_filter(filter_instance: Filter) -> object:
@@ -3362,19 +3389,23 @@ def _runs_shipped_filter(filter_instance: Filter) -> bool:
     ``method=`` installs, or a callable its ``__init__`` stores on the instance) is
     consumer code. Otherwise its class's ``filter`` runs: the function the class's real
     MRO resolves (``utils/introspection.py::mro_attr``, unwrapped from its ``__func__``), read
-    for the module that defines it, so a consumer subclass that keeps an upstream or
-    package ``filter`` runs shipped code, and one that overrides ``filter`` (a
-    class-level override) runs its own. A shipped ``filter`` that builds its predicate
+    by identity against the functions shipped classes in that MRO own
+    (``_shipped_mro_method``), so a consumer subclass that keeps an upstream or package
+    ``filter`` runs shipped code, and one that overrides ``filter`` (a class-level override)
+    runs its own, even when ``functools.wraps`` copies the native module onto it.
+    A shipped ``filter`` that builds its predicate
     through an overridable method (``_through_filter_predicate``: ``MultipleChoiceFilter``'s
     ``get_filter_predicate``, which ``GlobalIDMultipleChoiceFilter`` calls through it for
     any lookup but ``in``) runs consumer code where the class resolves that method to a
-    function neither django-filter nor this package defines: the predicate, path
+    function no shipped class in its MRO owns: the predicate, path
     included, is the override's. Nothing consumer-defined runs.
     """
     if _own_filter(filter_instance) is not None:
         return False
     method = _class_filter(filter_instance)
-    return introspection.defined_in(
+    return _shipped_mro_method(
+        type(filter_instance),
+        "filter",
         method,
         _SHIPPED_FILTER_PACKAGES,
     ) and not _builds_consumer_predicate(filter_instance, method)
@@ -3770,17 +3801,14 @@ def _field_needs_a_queryset(field_class: object) -> bool:
     module onto a distinct consumer function. Directly reusing a shipped initializer from
     the same MRO still forwards the arguments unchanged.
     """
-    if not (is_class(field_class) and issubclass(field_class, ModelChoiceField)):
+    if not is_class(field_class):
         return False
-    shipped_initializers = tuple(
-        init
-        for klass in field_class.__mro__
-        if introspection.defined_in(klass, _SHIPPED_FORM_PACKAGES)
-        and (init := class_namespace(klass).get("__init__")) is not None
-    )
+    owner = field_class
+    if not issubclass(field_class, ModelChoiceField):
+        return False
     before = takewhile(lambda klass: klass is not ModelChoiceField, field_class.__mro__)
     return all(
-        any(init is shipped for shipped in shipped_initializers)
+        _shipped_mro_method(owner, "__init__", init, _SHIPPED_FORM_PACKAGES)
         for klass in before
         if (init := class_namespace(klass).get("__init__")) is not None
     )
