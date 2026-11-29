@@ -50,9 +50,9 @@ class MroContinue:
     """Sentinel: a precheck matched, but ``convert_with_mro`` should keep walking.
 
     ``None`` is a successful conversion (filter ``normalize_input_value`` may
-    unwrap an enum member whose ``.value`` is ``None``). The bare-``forms.Field``
-    exact-type precheck returns this sentinel for subclasses so the scalar
-    registry can still run. ``MRO_CONTINUE`` is the one instance; a precheck
+    unwrap an enum member whose ``.value`` is ``None``). A precheck that answers
+    only some of the classes it matched returns this sentinel for the rest so the
+    scalar registry can still run. ``MRO_CONTINUE`` is the one instance; a precheck
     handler that can continue names this class in its return type, and the walk
     tells the sentinel apart by its exact type, so a returned value is never
     asked its ``__class__``.
@@ -109,9 +109,9 @@ def convert_with_mro(
        registry entry would otherwise win, so the more-specific kind MUST be
        checked first (``MultipleChoiceField`` before ``ChoiceField`` -> ``str``;
        DRF ``PrimaryKeyRelatedField`` / ``FileField`` before any scalar). A
-       precheck handler may return ``MRO_CONTINUE`` to keep walking (the
-       bare-``forms.Field`` exact-type pattern). ``None`` is a real result, not a
-       continue signal.
+       precheck handler may return ``MRO_CONTINUE`` to keep walking (a handler
+       that answers only some of the classes it matched). ``None`` is a real
+       result, not a continue signal.
 
     2. **Scalar registry MRO walk.** ``utils/introspection.py::mro_entry`` walks the
        field class's ``__mro__`` against one snapshot of ``scalar_registry``, so the

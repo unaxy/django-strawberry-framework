@@ -58,8 +58,6 @@ from django import forms
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils.converters import (
-    MRO_CONTINUE,
-    MroContinue,
     convert_with_mro,
     finish_field_conversion,
     make_kind_converter,
@@ -250,24 +248,6 @@ _SCALAR_FORM_FIELDS: dict[type[forms.Field], FormFieldConverter] = {
 }
 
 
-def _bare_form_field(field: forms.Field) -> FormFieldConversion | MroContinue:
-    """Exact-type ``forms.Field`` -> ``str``; any subclass continues the MRO walk.
-
-    NOT a catch-all: an ``isinstance`` match that always returned a conversion
-    would shadow the raising fallthrough. Returning ``MRO_CONTINUE`` lets
-    ``convert_with_mro`` continue (``None`` is a successful conversion
-    elsewhere). Ordered LAST in the precheck list so a supported subclass has
-    already been offered to the scalar registry.
-    """
-    if type(field) is forms.Field:
-        return FormFieldConversion(
-            annotation=str,
-            kind=SCALAR,
-            required=form_field_required(field),
-        )
-    return MRO_CONTINUE
-
-
 # The relation / file kinds ``form_field_kind`` answers, each converted before the scalar
 # walk could reach a parent class (``ModelChoiceField`` subclasses ``ChoiceField`` -> ``str``).
 # Relation / file annotations are finalized at the build site (``annotation=None``).
@@ -300,6 +280,8 @@ def convert_form_field(field: forms.Field) -> FormFieldConversion:
       -> ``str``; ``FileField`` / ``ImageField`` likewise, and a field rendered with a
       ``forms.FileInput`` is an ``Upload``: its form reads it from ``files``, which a
       ``String`` input never reaches);
+    - then the explicit exact-type special case ``type(field) is forms.Field``
+      -> ``str`` (the listed "base ``Field`` -> ``str``", NOT a catch-all);
     - then ``MultipleChoiceField`` -> ``list[str]`` (it subclasses ``ChoiceField``
       and so must be checked before the scalar ``ChoiceField`` entry);
     - then the scalar registry MRO walk (``EmailField`` resolves under
@@ -307,8 +289,6 @@ def convert_form_field(field: forms.Field) -> FormFieldConversion:
       entries, NOT the ``IntegerField`` they subclass, because the walk visits
       the field's own class first - the same reason ``UUIDField`` does not
       collapse to its ``CharField`` parent);
-    - then the explicit exact-type special case ``type(field) is forms.Field``
-      -> ``str`` (the listed "base ``Field`` -> ``str``", NOT a catch-all);
     - else the fallthrough **raises** ``ConfigurationError`` naming the field /
       class.
 
@@ -320,12 +300,11 @@ def convert_form_field(field: forms.Field) -> FormFieldConversion:
     kind = form_field_kind(field)
     if kind != SCALAR:
         return _CONVERT_KIND[kind](field)
+    if type(field) is forms.Field:
+        return _kind_converter(SCALAR, str)(field)
     result = convert_with_mro(
         field,
-        isinstance_prechecks=[
-            (forms.MultipleChoiceField, _kind_converter(SCALAR, list[str])),
-            (forms.Field, _bare_form_field),
-        ],
+        isinstance_prechecks=[(forms.MultipleChoiceField, _kind_converter(SCALAR, list[str]))],
         scalar_registry=_SCALAR_FORM_FIELDS,
         fallthrough_error_factory=_unsupported_form_field,
     )
