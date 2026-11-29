@@ -339,12 +339,12 @@ def resolver_seams(
 ) -> tuple[_SeamClassmethod, _SeamClassmethod]:
     """Build the ``(resolve_sync, resolve_async)`` classmethod pair a mutation base exposes.
 
-    Every write-flavor base (``DjangoMutation`` / ``DjangoModelFormMutation`` /
+    Each flavor base overriding ``DjangoMutation``'s seams (``DjangoModelFormMutation`` /
     ``DjangoFormMutation`` / ``SerializerMutation``) exposes an identical
     ``resolve_sync`` / ``resolve_async`` seam: a function-local import of the flavor's
     resolver module (the cycle guard - the import runs at RESOLVE time, not class /
     module load) then a delegate to that module's entry with the GraphQL ``data`` /
-    ``id`` kwargs. Single-sites the eight bodies as one factory: ``module_path`` is
+    ``id`` kwargs. Single-sites the six bodies as one factory: ``module_path`` is
     the flavor's resolver module, ``sync_name`` / ``async_name`` the entries it
     delegates to, and ``with_id`` is ``False`` for the model-LESS plain
     ``DjangoFormMutation`` (whose seam signature is ``(info, *, data)`` - no ``id``).

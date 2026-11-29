@@ -374,7 +374,7 @@ class DjangoTypeDefinition:
     finalized: bool = False
 ```
 
-That is the load-bearing subset: `types/definition.py::DjangoTypeDefinition` also carries the selection and field-map slots, the consumer-provenance frozensets, the Relay and connection sidecars, a GraphQL-type-name property, and two memoized lookup methods. A sidecar slot is a plain `type | None`, validated to a concrete class at class creation (`types/base.py::_validate_filterset_class`). `aggregate_class` and `search_fields` have **no slot at all**: their `Meta` keys sit in `types/base.py::DEFERRED_META_KEYS` and are rejected at class creation, so each slot lands with the card that promotes its key (`TODO-BETA-064-0.1.3`, `TODO-BETA-062-0.1.2`). `fields_class` alone is reserved ahead of its key, for `TODO-BETA-061-0.1.1`.
+That is the load-bearing subset: `types/definition.py::DjangoTypeDefinition` also carries the selection and field-map slots, the consumer-provenance frozensets, the Relay and connection sidecars, a GraphQL-type-name property, and two memoized lookup methods. A sidecar slot is a plain `type | None`, validated to a concrete class at class creation (`types/base.py::_validate_set_sidecar`). `aggregate_class` and `search_fields` have **no slot at all**: their `Meta` keys sit in `types/base.py::DEFERRED_META_KEYS` and are rejected at class creation, so each slot lands with the card that promotes its key (`TODO-BETA-064-0.1.3`, `TODO-BETA-062-0.1.2`). `fields_class` alone is reserved ahead of its key, for `TODO-BETA-061-0.1.1`.
 
 It is stored on the class as `__django_strawberry_definition__`. This mirrors Strawberry-Django's `__strawberry_django_definition__`, but keeps this package's namespace distinct.
 

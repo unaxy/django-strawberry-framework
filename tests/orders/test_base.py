@@ -21,7 +21,6 @@ from functools import partial
 
 import pytest
 from apps.library.models import Shelf
-from apps.products.models import Category
 
 import django_strawberry_framework.types.base as base_mod
 from django_strawberry_framework import sets_mixins
@@ -31,7 +30,6 @@ from django_strawberry_framework.orders import OrderSet, RelatedOrder
 from django_strawberry_framework.types.base import (
     ALLOWED_META_KEYS,
     DEFERRED_META_KEYS,
-    _validate_orderset_class,
 )
 
 
@@ -135,41 +133,13 @@ def test_meta_orderset_class_is_not_in_deferred_meta_keys() -> None:
     assert "orderset_class" not in DEFERRED_META_KEYS
 
 
-def test_validate_orderset_class_returns_none_for_missing_value() -> None:
-    """The validator short-circuits to ``None`` when ``Meta.orderset_class`` is absent."""
-    assert _validate_orderset_class(Category, None) is None
-
-
-def test_validate_orderset_class_accepts_order_set_subclass() -> None:
-    """The validator returns the class unchanged when it's an ``OrderSet`` subclass."""
-
-    class MyOrder(OrderSet):
-        pass
-
-    assert _validate_orderset_class(Category, MyOrder) is MyOrder
-
-
-def test_validate_orderset_class_rejects_non_order_set() -> None:
-    """The validator raises ``ConfigurationError`` for non-``OrderSet`` types."""
-
-    class NotAnOrderSet:
-        pass
-
-    with pytest.raises(ConfigurationError) as exc_info:
-        _validate_orderset_class(Category, NotAnOrderSet)
-    msg = str(exc_info.value)
-    assert "OrderSet subclass" in msg
-    assert "Category" in msg
-    assert "NotAnOrderSet" in msg
-
-
-def test_validate_orderset_class_uses_local_import() -> None:
-    """The ``OrderSet`` import lives inside the function body (spec-028)."""
-    # Module-top namespace must NOT expose ``OrderSet`` -- the validator
+def test_meta_orderset_class_gate_uses_local_import() -> None:
+    """The ``OrderSet`` import lives inside ``_validate_meta`` (spec-028)."""
+    # Module-top namespace must NOT expose ``OrderSet`` -- the gate
     # imports it locally to dodge the ``types -> orders -> types``
     # module-load cycle.
     assert "OrderSet" not in vars(base_mod)
-    src = inspect.getsource(base_mod._validate_orderset_class)
+    src = inspect.getsource(base_mod._validate_meta)
     assert "from django_strawberry_framework.orders.sets import OrderSet" in src
 
 

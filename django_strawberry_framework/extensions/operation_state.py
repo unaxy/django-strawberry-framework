@@ -327,17 +327,6 @@ def operation_is_nested() -> bool:
     return scope is not None and scope.nested
 
 
-def _bound_state(extension: _OperationBoundExtension[_StateT_co]) -> _StateT_co | None:
-    """Return the state bound to ``extension`` here, or ``None`` outside that binding.
-
-    The reference stops resolving when the runner itself is gone.
-    """
-    binding = extension._operation_carrier.get()
-    # An extension's carrier is only ever set to a reference to the state its own
-    # ``_new_operation_state`` built (``_bind`` over ``_operation_states``).
-    return None if binding is None else cast("_StateT_co | None", binding())
-
-
 def _is_operation_bound(extension: object) -> TypeIs[_OperationBoundExtension[OperationState]]:
     """Whether ``extension`` is one of this package's operation-bound extensions.
 
@@ -448,9 +437,13 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
     def _operation_state(self) -> _StateT_co | None:
         """Return the state this extension may write this operation's scratch on.
 
-        ``None`` outside an operation.
+        ``None`` outside an operation. The bound reference stops resolving when the
+        runner itself is gone.
         """
-        state = _bound_state(self)
+        binding = self._operation_carrier.get()
+        # The carrier is only ever set to a reference to the state this extension's own
+        # ``_new_operation_state`` built (``_bind`` over ``_operation_states``).
+        state = None if binding is None else cast("_StateT_co | None", binding())
         if state is not None:
             return state
         return self.__dict__.get("_compatibility_state")

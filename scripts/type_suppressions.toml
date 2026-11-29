@@ -30,8 +30,8 @@
 "django_strawberry_framework/extensions/operation_state.py::DjangoExtensionsRunner.on_stream_result" = { reportAny = 1, reportExplicitAny = 1 }
 "django_strawberry_framework/extensions/operation_state.py::DjangoExtensionsRunner.operation" = { reportAny = 1, reportExplicitAny = 1 }
 "django_strawberry_framework/extensions/operation_state.py::_OperationBoundExtension._new_operation_state" = { cast = 1 }
+"django_strawberry_framework/extensions/operation_state.py::_OperationBoundExtension._operation_state" = { cast = 1 }
 "django_strawberry_framework/extensions/operation_state.py::_OperationBoundExtension.execution_context" = { reportIncompatibleVariableOverride = 1 }
-"django_strawberry_framework/extensions/operation_state.py::_bound_state" = { cast = 1 }
 "django_strawberry_framework/extensions/resource_policy.py::_declared_input_type" = { reportUnknownMemberType = 1 }
 "django_strawberry_framework/filters/base.py::EnumChoiceFilter" = { reportUnsafeMultipleInheritance = 1 }
 "django_strawberry_framework/filters/base.py::RelatedFilter.__init__" = { reportArgumentType = 1 }

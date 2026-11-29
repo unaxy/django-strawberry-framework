@@ -50,8 +50,8 @@
 "django_strawberry_framework/mutations/resolvers.py::make_resolver_entries.resolve_async" = { A002 = 1 }
 "django_strawberry_framework/mutations/resolvers.py::make_resolver_entries.resolve_sync" = { A002 = 1 }
 "django_strawberry_framework/mutations/sets.py::DjangoMutation.check_permission" = { ANN401 = 2 }
-"django_strawberry_framework/mutations/sets.py::_ModelResolverSeams.resolve_async" = { A002 = 1 }
-"django_strawberry_framework/mutations/sets.py::_ModelResolverSeams.resolve_sync" = { A002 = 1 }
+"django_strawberry_framework/mutations/sets.py::DjangoMutation.resolve_async" = { A002 = 1 }
+"django_strawberry_framework/mutations/sets.py::DjangoMutation.resolve_sync" = { A002 = 1 }
 "django_strawberry_framework/optimizer/lateral_fetch.py::build_lateral_sql" = { S608 = 2 }
 "django_strawberry_framework/optimizer/nested_fetch.py::AutoNestedConnectionStrategy.plan" = { PLC0415 = 1 }
 "django_strawberry_framework/optimizer/nested_fetch.py::RecognizedFetchQuerySet.rebind" = { PLC0415 = 1 }
@@ -76,8 +76,7 @@
 "django_strawberry_framework/testing/client.py::_GraphQLTestHost.assertTrue" = { N802 = 1 }
 "django_strawberry_framework/testing/relay.py::global_id_for" = { A002 = 1 }
 "django_strawberry_framework/types/base.py::DjangoType.get_queryset" = { ANN401 = 1 }
-"django_strawberry_framework/types/base.py::_validate_filterset_class" = { PLC0415 = 1 }
-"django_strawberry_framework/types/base.py::_validate_orderset_class" = { PLC0415 = 1 }
+"django_strawberry_framework/types/base.py::_validate_meta" = { PLC0415 = 2 }
 "django_strawberry_framework/types/base.py::auto" = { PYI042 = 1 }
 "django_strawberry_framework/types/definition.py::DjangoTypeDefinition.related_target_for" = { PLC0415 = 1 }
 "django_strawberry_framework/types/finalizer.py::_audit_filter_copies" = { PLC0415 = 2 }

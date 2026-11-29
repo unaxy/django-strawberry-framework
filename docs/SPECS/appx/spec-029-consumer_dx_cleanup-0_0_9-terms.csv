@@ -17,7 +17,7 @@ Definition-order independence,definition-order-independence,The invariant keepin
 Schema export management command,schema-export-management-command,The export_schema command whose Command shape and shared import helpers Slice 2's inspect_django_type mirrors.
 Schema introspection management command,schema-introspection-management-command,The inspect_django_type command Slice 2 ships; reads each field's authoritative post-finalize record and special-cases the Relay-suppressed pk per Decision 4.
 Django AppConfig,django-appconfig,The management-command discovery path Slice 2's command resolves through.
-Meta.filterset_class,metafilterset_class,Sidecar key whose _validate_filterset_class validator holds the shape-gates-run-once-in-_validate_meta invariant Slice 3's keys also hold to.
+Meta.filterset_class,metafilterset_class,Sidecar key whose gate holds the shape-gates-run-once-in-_validate_meta invariant Slice 3's keys also hold to.
 Meta.orderset_class,metaorderset_class,Sidecar key promoted via the deferred-key gate; cited because Slice 3's net-new keys do NOT use that gate (Decision 6).
 FilterSet,filterset,Shipped Layer-3 subsystem; cited because Slice 3 does not follow its deferred-key promotion gate.
 OrderSet,orderset,Shipped Layer-3 subsystem; same deferred-key-gate contrast as FilterSet.

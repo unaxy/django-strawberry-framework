@@ -72,7 +72,6 @@ from django_strawberry_framework.types.base import (
     _meta_optimizer_hints,
     _select_fields,
     _validate_connection,
-    _validate_filterset_class,
     _validate_globalid_callable,
     _validate_interfaces,
 )
@@ -793,7 +792,7 @@ def test_select_fields_signature_accepts_validated_specs() -> None:
 
 
 def test_meta_filterset_class_rejects_non_filterset_value() -> None:
-    """``_validate_filterset_class`` rejects non-``FilterSet`` values."""
+    """``Meta.filterset_class`` rejects non-``FilterSet`` values."""
     with pytest.raises(ConfigurationError, match="must be a FilterSet subclass"):
 
         @definition_raises
@@ -3250,7 +3249,14 @@ def test_meta_optimizer_hints_class_value_names_the_class_itself() -> None:
 def test_meta_filterset_class_rejection_message_bytes() -> None:
     """The sidecar gate names the model, the expected base and the declared value."""
     with pytest.raises(ConfigurationError) as exc_info:
-        _validate_filterset_class(Category, Category)
+
+        @definition_raises
+        class CategoryType(DjangoType):
+            class Meta:
+                model = Category
+                fields = CATEGORY_SCALAR_FIELDS
+                filterset_class = Category
+
     assert str(exc_info.value) == (
         "Category.Meta.filterset_class must be a FilterSet subclass; "
         "got <class 'apps.products.models.Category'>"

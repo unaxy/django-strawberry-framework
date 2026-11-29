@@ -196,11 +196,11 @@ def _validate_set_sidecar(
 ) -> type[_SidecarT]:
     """Return ``sidecar_class`` if it is an ``expected`` subclass, else raise.
 
-    The type-gate skeleton ``Meta.filterset_class`` and ``Meta.orderset_class``
-    share. Wrappers keep the cycle-safe local import of ``FilterSet`` /
-    ``OrderSet`` in their own body and the ``None``-means-unset
-    short-circuit; this owns only the subclass check and the
-    ``must be {article} {expected.__name__} subclass`` wording.
+    The type gate ``Meta.filterset_class`` and ``Meta.orderset_class`` share.
+    ``_validate_meta`` keeps the cycle-safe local import of ``FilterSet`` /
+    ``OrderSet`` and the ``None``-means-unset short-circuit; this owns only
+    the subclass check and the ``must be {article} {expected.__name__} subclass``
+    wording.
     """
     if not (is_class(sidecar_class) and issubclass(sidecar_class, expected)):
         raise ConfigurationError(
@@ -208,68 +208,6 @@ def _validate_set_sidecar(
             f"got {sidecar_class!r}",
         )
     return sidecar_class
-
-
-def _validate_filterset_class(
-    model: type[models.Model],
-    filterset_class: object,
-) -> "type[FilterSet] | None":
-    """Validate ``Meta.filterset_class`` is a package-``FilterSet`` subclass.
-
-    Local import of ``FilterSet`` at function scope keeps ``types/base.py``
-    free of a module-load cycle through ``filters.sets`` (which imports
-    ``types.relay`` which imports ``types.base``). Validation runs at
-    ``_validate_meta`` time - well after both modules have completed
-    module load - so the local import resolves cheaply.
-
-    Returns ``None`` when the meta does not declare ``filterset_class``;
-    raises ``ConfigurationError`` for non-``FilterSet`` values.
-    """
-    if filterset_class is None:
-        return None
-    # In-function import: dodges the `types -> filters -> types` module-load
-    # cycle. Do NOT hoist to module top.
-    from django_strawberry_framework.filters.sets import FilterSet  # noqa: PLC0415 - import cycle
-
-    return _validate_set_sidecar(
-        model,
-        filterset_class,
-        expected=FilterSet,
-        meta_key="filterset_class",
-        article="a",
-    )
-
-
-def _validate_orderset_class(
-    model: type[models.Model],
-    orderset_class: object,
-) -> "type[OrderSet] | None":
-    """Validate ``Meta.orderset_class`` is a package-``OrderSet`` subclass.
-
-    Local import of ``OrderSet`` at function scope keeps ``types/base.py``
-    free of a module-load cycle through ``orders.sets`` (which imports
-    ``..types.definition`` under ``TYPE_CHECKING`` and would close the
-    cycle at module-load time if the import were hoisted to module
-    scope). Validation runs at ``_validate_meta`` time -- well after
-    both modules have completed module load -- so the local import
-    resolves cheaply.
-
-    Returns ``None`` when the meta does not declare ``orderset_class``;
-    raises ``ConfigurationError`` for non-``OrderSet`` values.
-    """
-    if orderset_class is None:
-        return None
-    # In-function import: dodges the `types -> orders -> types` module-load
-    # cycle. Do NOT hoist to module top.
-    from django_strawberry_framework.orders.sets import OrderSet  # noqa: PLC0415 - import cycle
-
-    return _validate_set_sidecar(
-        model,
-        orderset_class,
-        expected=OrderSet,
-        meta_key="orderset_class",
-        article="an",
-    )
 
 
 def _validate_connection(
@@ -1363,8 +1301,30 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
     optimizer_hints = _meta_optimizer_hints(meta, model)
     interfaces = _validate_interfaces(meta, model)
     relay_shaped = _is_relay_shaped(cls, interfaces)
-    filterset_class = _validate_filterset_class(model, read_attr(meta, "filterset_class", None))
-    orderset_class = _validate_orderset_class(model, read_attr(meta, "orderset_class", None))
+    # In-function imports dodge the `types -> filters / orders -> types` module-load
+    # cycles; validation runs after both modules load. Do NOT hoist to module top.
+    filterset_class = read_attr(meta, "filterset_class", None)
+    if filterset_class is not None:
+        from django_strawberry_framework.filters.sets import FilterSet  # noqa: PLC0415 - import cycle
+
+        filterset_class = _validate_set_sidecar(
+            model,
+            filterset_class,
+            expected=FilterSet,
+            meta_key="filterset_class",
+            article="a",
+        )
+    orderset_class = read_attr(meta, "orderset_class", None)
+    if orderset_class is not None:
+        from django_strawberry_framework.orders.sets import OrderSet  # noqa: PLC0415 - import cycle
+
+        orderset_class = _validate_set_sidecar(
+            model,
+            orderset_class,
+            expected=OrderSet,
+            meta_key="orderset_class",
+            article="an",
+        )
     connection = _validate_connection(
         model,
         read_attr(meta, "connection", None),

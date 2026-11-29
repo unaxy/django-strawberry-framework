@@ -78,7 +78,6 @@ from django_strawberry_framework.write_mixins import (
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     require_model_class,
-    resolver_seams,
 )
 
 from .inputs import (
@@ -99,7 +98,6 @@ from .permissions import run_permission_classes
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-    from typing import Protocol
 
     from django.db import models
     from strawberry.types import Info
@@ -120,8 +118,8 @@ _ALLOWED_MUTATION_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | fro
 )
 
 
-#: The model flavor's resolver module and its two entries, shared by ``DjangoMutation``'s
-#: runtime seams and the checker's reading of them (``_ModelResolverSeams``).
+#: The model flavor's resolver module and its two entries, which ``DjangoMutation``'s
+#: ``resolve_sync`` / ``resolve_async`` seams dispatch to.
 _MUTATION_RESOLVERS_MODULE = "django_strawberry_framework.mutations.resolvers"
 _MUTATION_SYNC_ENTRY = "resolve_mutation_sync"
 _MUTATION_ASYNC_ENTRY = "resolve_mutation_async"
@@ -297,62 +295,7 @@ else:
     )
 
 
-# The model-backed ``resolve_sync`` / ``resolve_async`` seams as a type checker reads them.
-# The class installs the ``resolver_seams`` pair at run time, which a checker cannot type as
-# overridable methods, so it reads them from this typing-only base instead: a consumer's
-# override is checked against these signatures, and each body states what the default does.
-# At run time the base is ``object``, so ``DjangoMutation``'s bases and MRO are unchanged.
-if TYPE_CHECKING:
-
-    class _ModelResolverSeams(Protocol):
-        """The overridable model-flavor resolver-dispatch seams (``mutations/fields.py::_resolve``).
-
-        Bare ``Info`` takes Strawberry's ``Any`` TypeVar defaults, so an override may type
-        ``info`` with its own context and root.
-        """
-
-        @classmethod
-        def resolve_sync(
-            cls,
-            info: Info,
-            *,
-            data: object,
-            id: object,  # noqa: A002 - the GraphQL argument name
-        ) -> object:
-            """Dispatch the mutation synchronously."""
-            return dispatch_resolver_entry(
-                _MUTATION_RESOLVERS_MODULE,
-                _MUTATION_SYNC_ENTRY,
-                cls,
-                info,
-                data=data,
-                id=id,
-            )
-
-        @classmethod
-        def resolve_async(
-            cls,
-            info: Info,
-            *,
-            data: object,
-            id: object,  # noqa: A002 - the GraphQL argument name
-        ) -> object:
-            """Dispatch the mutation asynchronously."""
-            return dispatch_resolver_entry(
-                _MUTATION_RESOLVERS_MODULE,
-                _MUTATION_ASYNC_ENTRY,
-                cls,
-                info,
-                data=data,
-                id=id,
-            )
-
-    _ModelResolverSeamsBase = _ModelResolverSeams
-else:
-    _ModelResolverSeamsBase = object
-
-
-class DjangoMutation(_ModelResolverSeamsBase, metaclass=DjangoMutationMetaclass):
+class DjangoMutation(metaclass=DjangoMutationMetaclass):
     """Consumer-facing write-side base class (spec-036 Decision 3 / Decision 5).
 
     A concrete mutation declares a nested ``class Meta`` with ``model`` +
@@ -637,17 +580,44 @@ class DjangoMutation(_ModelResolverSeamsBase, metaclass=DjangoMutationMetaclass)
     # The overridable sync / async resolver-dispatch seams
     # (``mutations/fields.py::_resolve`` calls them). The **model default** delegates
     # to ``mutations/resolvers.py::resolve_mutation_sync`` / ``resolve_mutation_async``
-    # (the function-local import inside the generated seam keeps the module-load order
-    # independent of ``resolvers.py``); the form + serializer flavors override this
-    # pair with their own ``resolver_seams(...)`` call (the eight
-    # near-identical seam bodies single-sited as one factory). A type checker sees
-    # the pair as the classmethods the factory builds, so a subclass may override
-    # either with a method (``_ModelResolverSeams`` carries the checker's reading).
-    if not TYPE_CHECKING:
-        resolve_sync, resolve_async = resolver_seams(
+    # (imported by name at resolve time, so the module-load order stays independent of
+    # ``resolvers.py``); the form + serializer flavors override this pair with their
+    # own ``resolver_seams(...)`` call. Bare ``Info`` takes Strawberry's ``Any`` TypeVar
+    # defaults, so an override may type ``info`` with its own context and root.
+    @classmethod
+    def resolve_sync(
+        cls,
+        info: Info,
+        *,
+        data: object,
+        id: object,  # noqa: A002 - the GraphQL argument name
+    ) -> object:
+        """Dispatch the mutation synchronously."""
+        return dispatch_resolver_entry(
             _MUTATION_RESOLVERS_MODULE,
             _MUTATION_SYNC_ENTRY,
+            cls,
+            info,
+            data=data,
+            id=id,
+        )
+
+    @classmethod
+    def resolve_async(
+        cls,
+        info: Info,
+        *,
+        data: object,
+        id: object,  # noqa: A002 - the GraphQL argument name
+    ) -> object:
+        """Dispatch the mutation asynchronously."""
+        return dispatch_resolver_entry(
+            _MUTATION_RESOLVERS_MODULE,
             _MUTATION_ASYNC_ENTRY,
+            cls,
+            info,
+            data=data,
+            id=id,
         )
 
     def check_permission(
