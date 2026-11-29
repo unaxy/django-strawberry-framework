@@ -85,7 +85,6 @@ from django_strawberry_framework.utils.errors import (
     null_field_error,
 )
 from django_strawberry_framework.utils.execution_mode import async_execution
-from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import published_input_specs
 from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter, request_from_info
 from django_strawberry_framework.utils.querysets import run_in_one_sync_boundary
@@ -328,34 +327,6 @@ def _declared_auth_surface(surface: str) -> _AuthDeclaration | None:
     return None
 
 
-def _reject_conflicting_permission_classes(
-    surface: str,
-    declared_cls: _AuthDeclaration,
-    permission_classes: tuple[type[object], ...],
-) -> None:
-    """Raise unless a repeat declaration's ``permission_classes`` match the cached one.
-
-    The one-declaration-per-process rule (spec-040 Decision 6 / Edge cases): the
-    fixed payload names (``LoginPayload`` / ``RegisterPayload`` / ...) cannot
-    serve two distinct permission-specialized classes, so a second same-surface
-    call with a DIFFERENT ``permission_classes`` raises loudly instead of
-    colliding late at materialize. The conflict / cache key is the
-    schema-affecting declaration args ONLY - today exactly the normalized
-    ``permission_classes``; ``description`` / ``deprecation_reason`` /
-    ``directives`` are per-field presentation kwargs and never enter the key.
-    """
-    declared = declared_cls._mutation_meta.permission_classes
-    if declared != permission_classes:
-        factory = _SURFACE_FACTORY_NAMES[surface]
-        raise ConfigurationError(
-            f"auth {factory} is already declared in this process with permission_classes="
-            f"{[cls.__name__ for cls in declared]!r}; a second call with a different "
-            f"permission_classes ({[cls.__name__ for cls in permission_classes]!r}) cannot mint "
-            "a second fixed-name auth payload. Declare each auth surface once per process with "
-            "one permission set (registry.clear() resets the declaration).",
-        )
-
-
 def _declare_auth_surface(
     surface: str,
     permission_classes: Iterable[type[object]] | None,
@@ -379,16 +350,32 @@ def _declare_auth_surface(
     RECORDING stays at the call sites - the fixed path appends to the auth ledger
     only, while ``register_mutation`` appends to BOTH ledgers - so the every-call
     re-record semantics (the reload contract) are explicit where they differ.
+
+    The one-declaration-per-process rule (spec-040 Decision 6 / Edge cases): the
+    fixed payload names (``LoginPayload`` / ``RegisterPayload`` / ...) cannot serve
+    two distinct permission-specialized classes, so a repeat call with a DIFFERENT
+    normalized ``permission_classes`` raises loudly instead of colliding late at
+    materialize; ``description`` / ``deprecation_reason`` / ``directives`` are
+    per-field presentation kwargs and never enter the comparison.
     """
+    factory = _SURFACE_FACTORY_NAMES[surface]
     normalized = _validate_permission_classes(
-        f"{_SURFACE_FACTORY_NAMES[surface]} permission_classes",
+        f"{factory} permission_classes",
         permission_classes,
         unset_default=(),
         model_less=model_less,
     )
     declared_cls = _declared_auth_surface(surface)
     if declared_cls is not None:
-        _reject_conflicting_permission_classes(surface, declared_cls, normalized)
+        declared = declared_cls._mutation_meta.permission_classes
+        if declared != normalized:
+            raise ConfigurationError(
+                f"auth {factory} is already declared in this process with permission_classes="
+                f"{[cls.__name__ for cls in declared]!r}; a second call with a different "
+                f"permission_classes ({[cls.__name__ for cls in normalized]!r}) cannot mint "
+                "a second fixed-name auth payload. Declare each auth surface once per process "
+                "with one permission set (registry.clear() resets the declaration).",
+            )
         # One surface is only ever minted by one ``synthesize`` (a holder for the fixed
         # fields, the ``Register`` rider for ``register``), so the cached entry is that
         # factory's type.
@@ -1230,6 +1217,7 @@ def _run_register_pipeline_sync(
     mutation_cls: type[DjangoMutation],
     info: Info[object, object],
     data: object,
+    id_: object,
 ) -> object:
     """Run the register create through the shared write skeleton (spec-040 Decision 6).
 
@@ -1247,7 +1235,7 @@ def _run_register_pipeline_sync(
         mutation_cls,
         info,
         data,
-        UNSET,
+        id_,
         decode_step=lambda instance: _register_decode_step(
             mutation_cls,
             data,
@@ -1346,31 +1334,11 @@ def _synthesize_register_rider(
             )
             return input_cls
 
-        @classmethod
-        @override
-        def resolve_sync(
-            cls,
-            info: Info[object, object],
-            *,
-            data: object,
-            id: object,
-        ) -> object:
-            """Run the sync register entry: the shared skeleton with the password step pair."""
-            del id  # create-only: the field dispatcher always passes UNSET.
-            return _run_register_pipeline_sync(cls, info, data)
-
-        @classmethod
-        @override
-        async def resolve_async(
-            cls,
-            info: Info[object, object],
-            *,
-            data: object,
-            id: object,
-        ) -> object:
-            """Run the async twin: the SAME sync body in one ``sync_to_async`` boundary."""
-            del id  # create-only: the field dispatcher always passes UNSET.
-            return await run_in_one_sync_boundary(_run_register_pipeline_sync, cls, info, data)
+        if not TYPE_CHECKING:
+            resolve_sync, resolve_async = map(
+                classmethod,
+                resolvers.make_resolver_entries(_run_register_pipeline_sync),
+            )
 
     return Register
 

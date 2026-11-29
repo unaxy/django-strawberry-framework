@@ -969,12 +969,8 @@ def _normalize_fields_spec(value: object) -> tuple[str, ...] | Literal["__all__"
     """Normalize ``Meta.fields`` for storage on ``DjangoTypeDefinition``."""
     if value is None:
         return value
-    if is_str(value):
-        if introspection.text(value) == "__all__":
-            return "__all__"
-        raise ConfigurationError(
-            "Meta.fields must be '__all__' or a non-string sequence of field names",
-        )
+    if is_str(value) and introspection.text(value) == "__all__":
+        return "__all__"
     if is_text_atom(value) or not issubclass(type(value), Sequence):
         raise ConfigurationError(
             "Meta.fields must be '__all__' or a non-string sequence of field names",
@@ -994,12 +990,11 @@ def _field_name_entries(value: object, key: str) -> tuple[str, ...]:
     )
 
 
-def _normalize_sequence_spec(value: object, key: str = "exclude") -> tuple[str, ...] | None:
-    """Normalize one optional collection-valued ``Meta`` key for storage.
+def _normalize_sequence_spec(meta: object, key: str) -> tuple[str, ...] | None:
+    """Read and normalize one optional collection-valued ``Meta`` key for storage.
 
-    ``key`` names the declaration being normalized so the rejection message
-    names the key the consumer actually wrote. The default keeps ``Meta.exclude``,
-    the first key through this helper, spelled the way it always was.
+    ``key`` names the declaration read off ``meta`` so the rejection message
+    names the key the consumer actually wrote.
 
     A ``set`` / ``frozenset`` is accepted alongside ``tuple`` / ``list``: every key
     routed here (``Meta.exclude``, ``Meta.nullable_overrides``,
@@ -1012,6 +1007,7 @@ def _normalize_sequence_spec(value: object, key: str = "exclude") -> tuple[str, 
     translation string) stays refused - it is iterable, so accepting it would
     silently read one field name as a sequence of single characters or bytes.
     """
+    value = read_attr(meta, key, None)
     if value is None:
         return None
     if is_text_atom(value) or not issubclass(
@@ -1368,7 +1364,7 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
         raise ConfigurationError(f"Unknown Meta keys: {unknown}")
 
     fields_spec = _normalize_fields_spec(read_attr(meta, "fields", None))
-    exclude_spec = _normalize_sequence_spec(read_attr(meta, "exclude", None), "exclude")
+    exclude_spec = _normalize_sequence_spec(meta, "exclude")
     optimizer_hints = _meta_optimizer_hints(meta, model)
     interfaces = _validate_interfaces(meta, model)
     relay_shaped = _is_relay_shaped(cls, interfaces)
@@ -1402,14 +1398,8 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
     # than in the target-validator. Target existence / scope checks
     # (unknown / excluded / consumer-authored / Relay-pk / relation) need the
     # selected fields and run later in ``_validate_nullability_override_targets``.
-    nullable_overrides = frozenset(
-        _normalize_sequence_spec(read_attr(meta, "nullable_overrides", None), "nullable_overrides")
-        or (),
-    )
-    required_overrides = frozenset(
-        _normalize_sequence_spec(read_attr(meta, "required_overrides", None), "required_overrides")
-        or (),
-    )
+    nullable_overrides = frozenset(_normalize_sequence_spec(meta, "nullable_overrides") or ())
+    required_overrides = frozenset(_normalize_sequence_spec(meta, "required_overrides") or ())
     both_sets_collision = sorted(nullable_overrides & required_overrides)
     if both_sets_collision:
         raise ConfigurationError(
@@ -1424,11 +1414,7 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
     # to raise here; every target check needs the selected fields and runs in
     # ``_validate_filesystem_path_targets``.
     filesystem_path_fields = frozenset(
-        _normalize_sequence_spec(
-            read_attr(meta, "filesystem_path_fields", None),
-            "filesystem_path_fields",
-        )
-        or (),
+        _normalize_sequence_spec(meta, "filesystem_path_fields") or (),
     )
 
     return _ValidatedMeta(
@@ -1517,17 +1503,11 @@ def _validate_optimizer_hints(
             unknown=excluded_hint_fields,
             available=selected_relation_names,
         )
-    validated: dict[str, OptimizerHint] = {}
-    bad_values: list[str] = []
-    for key, value in hints.items():
-        if isinstance(value, OptimizerHint):
-            validated[key] = value
-        else:
-            bad_values.append(key)
-    if bad_values:
+    validated = {key: value for key, value in hints.items() if isinstance(value, OptimizerHint)}
+    if len(validated) != len(hints):
         raise ConfigurationError(
             "optimizer_hints values must be OptimizerHint instances, "
-            f"got non-OptimizerHint for: {sorted(bad_values)}",
+            f"got non-OptimizerHint for: {sorted(set(hints) - set(validated))}",
         )
     for key, hint in validated.items():
         if hint.prefetch_obj is None:

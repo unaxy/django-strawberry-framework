@@ -82,12 +82,10 @@
 "django_strawberry_framework/types/definition.py::DjangoTypeDefinition.related_target_for" = { PLC0415 = 1 }
 "django_strawberry_framework/types/finalizer.py::_audit_filter_copies" = { PLC0415 = 2 }
 "django_strawberry_framework/types/finalizer.py::_audit_globalid_filter_strategies" = { PLC0415 = 3 }
-"django_strawberry_framework/types/finalizer.py::_audit_related_order_targets" = { PLC0415 = 2 }
-"django_strawberry_framework/types/finalizer.py::_audit_unregistered_related_filter_targets" = { PLC0415 = 1 }
+"django_strawberry_framework/types/finalizer.py::_audit_related_order_targets" = { PLC0415 = 1 }
 "django_strawberry_framework/types/finalizer.py::_bind_filtersets" = { PLC0415 = 3 }
 "django_strawberry_framework/types/finalizer.py::_bind_ordersets" = { PLC0415 = 3 }
 "django_strawberry_framework/types/finalizer.py::_bind_sidecar_sets" = { PERF203 = 1 }
-"django_strawberry_framework/types/finalizer.py::_expand_orderset" = { PLC0415 = 1 }
 "django_strawberry_framework/types/finalizer.py::_synthesize_relation_connections" = { PLC0415 = 1 }
 "django_strawberry_framework/types/finalizer.py::finalize_django_types" = { PLC0415 = 3 }
 "django_strawberry_framework/types/relay.py::_node_values" = { PLC0415 = 1 }

@@ -20,9 +20,6 @@ caller pre-computes the field list with
 ``base._select_fields(model, fields_spec, exclude_spec)`` and passes it in).
 """
 
-import inspect
-from collections.abc import Callable, Mapping
-from collections.abc import Set as AbstractSet
 from enum import Enum
 from typing import TYPE_CHECKING, Final, Literal
 
@@ -40,18 +37,12 @@ from django_strawberry_framework.exceptions import OptimizerError
 # "_resolver_logger.warning(...)" rather than as "logger.warning(...)"
 # (which would mask the cross-subpackage origin).
 from django_strawberry_framework.optimizer import logger as _resolver_logger
-from django_strawberry_framework.optimizer._context import active_strictness as _active_strictness
 from django_strawberry_framework.optimizer._context import (
-    fk_id_elision_keys as _fk_id_elision_keys,
-)
-from django_strawberry_framework.optimizer._context import (
-    planned_resolver_keys as _planned_resolver_keys,
-)
-from django_strawberry_framework.optimizer._context import (
-    relation_is_optimizer_scoped as _relation_is_optimizer_scoped,
-)
-from django_strawberry_framework.optimizer._context import (
-    stashed_strictness as _stashed_strictness,
+    active_strictness,
+    fk_id_elision_keys,
+    planned_resolver_keys,
+    relation_is_optimizer_scoped,
+    stashed_strictness,
 )
 from django_strawberry_framework.optimizer.plans import resolver_key, runtime_path_from_info
 from django_strawberry_framework.registry import registry
@@ -61,6 +52,7 @@ from django_strawberry_framework.resource_policy import (
     check_deadline,
 )
 from django_strawberry_framework.utils._narrowing import (
+    is_awaitable,
     is_queryset,
     read_attr,
     require,
@@ -86,16 +78,13 @@ from .converters import _field_output_type_for
 from .definition import DjangoTypeDefinition
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+    from collections.abc import Set as AbstractSet
+
     from django_strawberry_framework.optimizer.field_meta import FieldMeta
     from django_strawberry_framework.utils.typing import ModelField
 
     from .base import DjangoType
-
-# Every generated relation resolver: Strawberry binds ``(root, info)``.
-_FieldResolver = Callable[[object, Info[object, object]], object]
-# The generated file resolver reads only its parent, so Strawberry binds just ``root``.
-_FileResolver = Callable[[object], object]
-
 
 # Module-level immutable sentinel for the "no elisions registered" branch so
 # the forward-resolver dispatch does not allocate a fresh empty set per call.
@@ -210,7 +199,7 @@ def _check_n1(
     kind: RelationKind | Literal["connection_to_attr"],
     cache_name: str | None = None,
     reason: str | None = None,
-    planned: AbstractSet[object] | _PlanUnread | None = _PLAN_UNREAD,
+    planned: "AbstractSet[object] | _PlanUnread | None" = _PLAN_UNREAD,
     precomputed_key: str | None = None,
     force_unplanned: bool = False,
     strictness: str | None = None,
@@ -280,7 +269,7 @@ def _check_n1(
     # sentinel means "the walker planned nothing here", which is precisely the
     # case strictness exists to report, not a reason to stay silent.
     if strictness is None:
-        strictness = _active_strictness() or _stashed_strictness(context)
+        strictness = active_strictness() or stashed_strictness(context)
     if strictness == "off":
         return
     # ``forward_resolver`` may have already read the PLAN sentinel and computed
@@ -288,14 +277,14 @@ def _check_n1(
     # once per row, not once per consumer. Other call sites omit
     # both, and this reads the sentinel and computes the key itself.
     if planned is _PLAN_UNREAD:
-        planned = _planned_resolver_keys(context)
+        planned = planned_resolver_keys(context)
     key = (
         precomputed_key
         if precomputed_key is not None
         else resolver_key(parent_type, field_name, runtime_path_from_info(info))
     )
     if not force_unplanned and (
-        (planned is not None and key in planned) or _relation_is_optimizer_scoped(key)
+        (planned is not None and key in planned) or relation_is_optimizer_scoped(key)
     ):
         return
     # A connection caller arrives only on its per-parent branch, which always
@@ -466,37 +455,13 @@ def _optimizer_scoped_relation(
         if precomputed_key is not None
         else resolver_key(parent_type, field_name, runtime_path_from_info(info))
     )
-    return _relation_is_optimizer_scoped(key)
-
-
-def _absence_catch_spec(field_meta: "FieldMeta") -> tuple[type[BaseException], ...]:
-    """Return the ``except`` spec containing single-valued relation absence.
-
-    The ORM signals "this relation does not resolve to a row" by raising the
-    target model's ``DoesNotExist``: a dangling FK column read through the
-    forward descriptor, an unsaved instance's unset non-null FK, or a missing
-    reverse row. Django raises the per-relation ``RelatedObjectDoesNotExist``
-    subclass, which inherits from BOTH that ``DoesNotExist`` and
-    ``AttributeError``; catching the ``DoesNotExist`` side alone is therefore
-    sufficient AND is the point: a bare ``AttributeError`` arm would
-    additionally swallow one raised by a consumer's own descriptor / property
-    or a typo'd accessor, turning a programming error into a silent null. The
-    empty-tuple fallback (a relation with no target model) deliberately catches
-    nothing for the same reason.
-
-    The one spec both single-valued branches (reverse OneToOne, forward FK /
-    forward OneToOne) compose by name.
-    """
-    related_model = field_meta.related_model
-    if related_model is not None:
-        return (related_model.DoesNotExist,)
-    return ()
+    return relation_is_optimizer_scoped(key)
 
 
 def _make_relation_resolver(
     field: "ModelField",
     parent_type: "type[DjangoType]",
-) -> _FieldResolver:
+) -> "Callable[[object, Info[object, object]], object]":
     """Generate a resolver for a Django relation field of the registered ``parent_type``.
 
     ``parent_type`` keys the branch-sensitive resolver key the optimizer walker
@@ -610,31 +575,26 @@ def _make_relation_resolver(
             # the ``list(...)`` copy this otherwise pays per parent row.
             # Same rows, same order. Any miss falls through to the manager path.
             # Django's per-instance prefetch cache: cache name -> fetched queryset.
-            prefetched: Mapping[str, object] | None = getattr(
-                root,
-                "_prefetched_objects_cache",
-                None,
-            )
-            if prefetched is not None:
-                cached = prefetched.get(prefetch_cache_name)
-                if cached is not None:
-                    # A cache the optimizer did not plan (a consumer's own
-                    # ``prefetch_related``) was never offered to the target's
-                    # visibility hook, so it is re-read through the boundary
-                    # rather than trusted.
-                    if visibility_type is not None and not _optimizer_scoped_relation(
-                        info,
-                        parent_type,
-                        field_name,
-                    ):
-                        manager_rows = require(read_attr(root, accessor_name), is_manager).all()
-                        return _visible_many_rows(manager_rows, visibility_type, info)
-                    # The cache entry is a queryset holding the rows Django
-                    # fetched, so the prefetched path costs no query whichever
-                    # class the relation manager built.
-                    result_cache = materialized_rows(cached)
-                    cached_rows = result_cache if result_cache is not None else cached
-                    return bounded_rows(cached_rows, info)
+            prefetched: Mapping[str, object] = getattr(root, "_prefetched_objects_cache", {})
+            cached = prefetched.get(prefetch_cache_name)
+            if cached is not None:
+                # A cache the optimizer did not plan (a consumer's own
+                # ``prefetch_related``) was never offered to the target's
+                # visibility hook, so it is re-read through the boundary
+                # rather than trusted.
+                if visibility_type is not None and not _optimizer_scoped_relation(
+                    info,
+                    parent_type,
+                    field_name,
+                ):
+                    manager_rows = require(read_attr(root, accessor_name), is_manager).all()
+                    return _visible_many_rows(manager_rows, visibility_type, info)
+                # The cache entry is a queryset holding the rows Django
+                # fetched, so the prefetched path costs no query whichever
+                # class the relation manager built.
+                result_cache = materialized_rows(cached)
+                cached_rows = result_cache if result_cache is not None else cached
+                return bounded_rows(cached_rows, info)
             # The bound is applied to the QUERYSET, before ``list(...)``, so the
             # unprefetched path carries it into SQL as a ``LIMIT`` rather than
             # materializing the whole relation and discarding the tail
@@ -668,26 +628,23 @@ def _make_relation_resolver(
         return many_resolver
 
     # Absence containment for every single-valued descriptor read: the target's
-    # ``DoesNotExist`` is the whole catch (``_absence_catch_spec``) - never a
-    # bare ``AttributeError``, which would swallow a consumer's own bug.
-    does_not_exist = _absence_catch_spec(field_meta)
+    # ``DoesNotExist`` is the whole catch - never a bare ``AttributeError``, which
+    # would swallow a consumer's own bug; a relation with no target model catches nothing.
+    related_model = field_meta.related_model
+    does_not_exist = () if related_model is None else (related_model.DoesNotExist,)
 
-    def visibility_target(
-        related: object,
-        info: Info[object, object],
-        key: str | None,
-    ) -> "type[DjangoType] | None":
-        # The type whose hook re-checks ``related``; ``None`` serves it as read:
-        # an absent row, a target with no custom hook, or a relation the optimizer
-        # planned, whose rows arrive already scoped. Strictness says nothing about
+    def visible(related: object, info: Info[object, object], key: str | None) -> object:
+        # ``related`` is served as read when it is an absent row, its target has no
+        # custom hook, or the optimizer planned the relation, whose rows arrive already
+        # scoped; else it is re-checked through the hook. Strictness says nothing about
         # what the optimizer planned, so the scoped set decides in every mode.
         if (
             visibility_type is None
             or related is None
             or _optimizer_scoped_relation(info, parent_type, field_name, precomputed_key=key)
         ):
-            return None
-        return visibility_type
+            return related
+        return _visible_related_object(related, visibility_type, info)
 
     def read_single(
         root: object,
@@ -704,11 +661,8 @@ def _make_relation_resolver(
                     related: object = await run_in_one_sync_boundary(read_attr, root, attr)
                 except does_not_exist:
                     return None
-                target = visibility_target(related, info, key)
-                if target is None:
-                    return related
-                res = _visible_related_object(related, target, info)
-                return await res if inspect.isawaitable(res) else res
+                res = visible(related, info, key)
+                return await res if is_awaitable(res) else res
 
             return _resolve_async()
 
@@ -716,8 +670,7 @@ def _make_relation_resolver(
             related = read_attr(root, attr)
         except does_not_exist:
             return None
-        target = visibility_target(related, info, key)
-        return related if target is None else _visible_related_object(related, target, info)
+        return visible(related, info, key)
 
     if kind == "reverse_one_to_one":
 
@@ -737,15 +690,15 @@ def _make_relation_resolver(
         # entirely. When at least one is active, walk once and share the key
         # across both checks.
         elisions = (
-            _fk_id_elision_keys(context) if field_meta.attname is not None else _EMPTY_ELISIONS
+            fk_id_elision_keys(context) if field_meta.attname is not None else _EMPTY_ELISIONS
         )
-        planned = _planned_resolver_keys(context)
+        planned = planned_resolver_keys(context)
         # The execution frame or subscription resolver scope supplies the mode
         # without another stash dispatch. ``None`` plus an absent plan means nothing
         # armed the guard and there is no plan to compare against, so the
         # resolver-key walk is skipped. A real value threads into ``_check_n1``
         # below, which then re-reads nothing.
-        live_strictness = _active_strictness()
+        live_strictness = active_strictness()
         if not elisions and planned is None and live_strictness in (None, "off"):
             return read_single(root, info, field_name, None)
         key = resolver_key(parent_type, field_name, runtime_path_from_info(info))
@@ -758,8 +711,7 @@ def _make_relation_resolver(
             # the access instead of a silent per-row lazy load.
             stub = _build_fk_id_stub(root, field_meta)
             if stub is not _FK_ELISION_UNSAFE:
-                target = visibility_target(stub, info, key)
-                return stub if target is None else _visible_related_object(stub, target, info)
+                return visible(stub, info, key)
             # The relation is in ``planned`` (the elision branch recorded it), so
             # ``_check_n1`` would short-circuit on the planned key and stay silent.
             # Force the lazy-load probe so the fallback is strictness-visible
@@ -805,7 +757,7 @@ def _attach_relation_resolvers(
         setattr(cls, field.name, strawberry.field(resolver=resolver))
 
 
-def _make_file_resolver(field: "ModelField") -> _FileResolver:
+def _make_file_resolver(field: "ModelField") -> "Callable[[object], object]":
     """Generate the parent resolver for a ``FileField`` / ``ImageField`` column.
 
     Object nullability ONLY (spec-037 Decision 4): a Django file column's

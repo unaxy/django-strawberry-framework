@@ -65,7 +65,6 @@ from django_strawberry_framework.registry import (
     iter_subsystem_clears,
     registry,
 )
-from django_strawberry_framework.sets_mixins import declaration_map
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     class_namespace,
@@ -1469,15 +1468,8 @@ def _expand_orderset(orderset_cls: type[OrderSet]) -> None:
     subpass-2 boundary -- so an unresolved ``RelatedOrder('...')`` rewraps as
     ``ConfigurationError`` with ``__cause__`` preserved here.
     """
-    from django_strawberry_framework.orders.base import RelatedOrder  # noqa: PLC0415 - binds only a subsystem the consumer imported
-
     _ = orderset_cls.get_fields()
-    # The metaclass stores ``related_orders`` from ``collect_related_declarations``.
-    related_orders = declaration_map(
-        read_attr(orderset_cls, "related_orders", {}),
-        RelatedOrder,
-    )
-    for related in related_orders.values():
+    for related in orderset_cls.related_orders.values():
         _ = related.orderset
 
 
@@ -1494,7 +1486,6 @@ def _audit_related_order_targets(wired: list[type[OrderSet]]) -> None:
     directly to a queryset or a target bound after this pass. A ``None`` target
     expands nothing; cyclic declarations end at a ``(set, model)`` already walked.
     """
-    from django_strawberry_framework.orders.base import RelatedOrder  # noqa: PLC0415 - binds only a subsystem the consumer imported
     from django_strawberry_framework.orders.sets import (  # noqa: PLC0415 - binds only a subsystem the consumer imported
         _require_scoped_order_target,
     )
@@ -1507,12 +1498,7 @@ def _audit_related_order_targets(wired: list[type[OrderSet]]) -> None:
     seen = set(pending)
     while pending:
         orderset_cls, model = pending.pop()
-        # The metaclass stores ``related_orders`` from ``collect_related_declarations``.
-        related_orders = declaration_map(
-            read_attr(orderset_cls, "related_orders", {}),
-            RelatedOrder,
-        )
-        for name, related in related_orders.items():
+        for name, related in orderset_cls.related_orders.items():
             relation = str(related.field_name or name)
             reached = require_relation_path(
                 ("OrderSet", "RelatedOrder"),
@@ -1540,18 +1526,11 @@ def _audit_unregistered_related_filter_targets(wired: list[type[FilterSet]]) -> 
     sibling of this error). The walk is transitive with a visited set; cyclic
     cross-references (``BookFilter`` <-> ``ShelfFilter``) are legal.
     """
-    from django_strawberry_framework.filters.base import RelatedFilter  # noqa: PLC0415 - binds only a subsystem the consumer imported
-
     seen_filtersets: set[type[FilterSet]] = set(wired)
     pending_filtersets: list[type[FilterSet]] = list(wired)
     while pending_filtersets:
         filterset_cls = pending_filtersets.pop()
-        # The metaclass stores ``related_filters`` from ``collect_related_declarations``.
-        related_filters = declaration_map(
-            read_attr(filterset_cls, "related_filters", {}),
-            RelatedFilter,
-        )
-        for field_name, related_filter in related_filters.items():
+        for field_name, related_filter in filterset_cls.related_filters.items():
             child_filterset = related_filter.filterset
             if child_filterset is not None and child_filterset not in seen_filtersets:
                 seen_filtersets.add(child_filterset)
