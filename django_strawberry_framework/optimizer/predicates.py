@@ -88,6 +88,7 @@ from django_strawberry_framework.utils._narrowing import (
     instance_state,
     is_concrete_field,
     is_dict,
+    is_list_or_tuple,
     is_str,
     is_tuple,
     list_of,
@@ -106,6 +107,7 @@ from django_strawberry_framework.utils.relations import (
     relation_link,
     relation_name,
 )
+from django_strawberry_framework.utils.typing import object_result
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -365,8 +367,18 @@ def _same_forward_chain(
 def _condition_names(condition: Q, query: Query) -> set[str]:
     """Read annotation names with Django's distinct lookup-key and ``F()`` precedence."""
     names: set[str] = set()
-    for node in list_of(call_method(condition, "flatten")):
-        if isinstance(node, F):
+    pending = list_of(call_method(condition, "flatten"))
+    while pending:
+        node = pending.pop()
+        if is_list_or_tuple(node):
+            # Query.resolve_lookup_value resolves these members separately, but Q.flatten
+            # yields the container whole. Ask each member for its own expression walk.
+            for member in node:
+                if callable(flatten := read_attr(member, "flatten", None)):
+                    pending.extend(list_of(object_result(flatten)))
+                else:
+                    pending.append(member)
+        elif isinstance(node, F):
             # Adapted from django/db/models/sql/query.py::Query.resolve_ref (BSD; LICENSE.django):
             # first read the exact name, then a leading annotation followed by transforms.
             # Lookup keys instead use refs_expression's prefixes.

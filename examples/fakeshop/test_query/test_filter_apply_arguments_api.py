@@ -49,7 +49,14 @@ from django.core.exceptions import ValidationError
 from django.db import connection
 from django.db import models as django_models
 from django.db.models import Lookup, Model, QuerySet
-from django.db.models.functions import Abs, ExtractIsoYear, ExtractMonth, ExtractYear, Length
+from django.db.models.functions import (
+    Abs,
+    ExtractIsoYear,
+    ExtractMonth,
+    ExtractYear,
+    Length,
+    Upper,
+)
 from django.forms import DurationField as FormDurationField
 from django.forms import Field as FormField
 from django.forms import Form, TextInput, Widget
@@ -7770,6 +7777,28 @@ _ALIAS_CASES: dict[str, _AliasCase] = {
         _shelf_reading(
             django_models.Q(shelf__code=django_models.F("want")),
             want=django_models.Value("B-2"),
+        ),
+        partial(CharFilter, field_name="vshelf__code"),
+        "B-2",
+        [],
+        ["bk2"],
+    ),
+    "condition-list-reading-a-value-annotation": _AliasCase(
+        models.Book,
+        _shelf_reading(
+            django_models.Q(shelf__code__in=[django_models.F("want")]),
+            want=django_models.Value("B-2"),
+        ),
+        partial(CharFilter, field_name="vshelf__code"),
+        "B-2",
+        [],
+        ["bk2"],
+    ),
+    "condition-tuple-reading-an-expression-on-an-annotation": _AliasCase(
+        models.Book,
+        _shelf_reading(
+            django_models.Q(shelf__code__in=(Upper(django_models.F("want")),)),
+            want=django_models.Value("b-2"),
         ),
         partial(CharFilter, field_name="vshelf__code"),
         "B-2",

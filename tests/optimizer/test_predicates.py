@@ -12,11 +12,13 @@ and
 import pytest
 from apps.library.models import Book, Branch, Genre, Shelf, TaggedItem
 from django.db import NotSupportedError, connection
-from django.db.models import CompositePrimaryKey, Model, Q, QuerySet, Value
+from django.db.models import CompositePrimaryKey, F, Model, Q, QuerySet, Value
+from django.db.models.functions import Upper
 from django.db.models.lookups import Lookup
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.optimizer.predicates import (
+    _condition_names,
     _next_reserved_alias,
     attach_exists,
     correlated_inner_root,
@@ -47,6 +49,21 @@ def _compose(
 def _shelf() -> Shelf:
     branch = Branch.objects.create(name="Central")
     return Shelf.objects.create(code="A1", branch=branch)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        pytest.param(Q(title__in=[F("label_ref"), "literal"]), id="list"),
+        pytest.param(Q(title__in=(Upper(F("label_ref")),)), id="expression-in-tuple"),
+    ],
+)
+def test_condition_reads_annotation_references_in_iterable_operands(condition: Q) -> None:
+    """Django resolves expression-valued sequence members even when Q.flatten stops."""
+    rows = Book.objects.alias(label_ref=Value("ordinary"))
+    _sql, params = rows.filter(condition).query.sql_with_params()
+    assert "ordinary" in params
+    assert _condition_names(condition, rows.query) == {"label_ref"}
 
 
 def test_reserved_alias_not_selected() -> None:
