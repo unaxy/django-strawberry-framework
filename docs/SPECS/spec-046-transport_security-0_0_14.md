@@ -1706,7 +1706,7 @@ substitutes one per-connection wrapper onto each protocol handler's own `self.sc
 `consumers.py::_install_stop_aware_schema`); the wrapper's `subscribe` and `stream` delegate to
 the real schema and return `consumers.py::_stop_aware_results`, a generator that consults the
 connection's revocation state **before each pull** and simply **returns** once the connection
-is revoked. The same generator masks each result it yields through the production error
+is revoked. Each value it yields was already masked inside the engine by the production error
 policy ([`spec-048`][spec-048] Decision 11). Upstream's `async for result in result_source`
 loop (`run_operation` on `graphql-transport-ws`, `handle_async_results` on legacy
 `graphql-ws`) therefore ends
@@ -1745,7 +1745,7 @@ modules read exactly two attributes off the schema they are handed — `subscrib
 `graphql-ws`) and `stream` (`graphql-transport-ws`, for **every** operation type) — and
 perform no `isinstance` or `type` test on it. The wrapper defines exactly those two and
 forwards nothing (`__slots__`, no `__getattr__`), so a third name upstream starts reading is
-an `AttributeError` rather than an unmasked, unstoppable bypass. `stream` also carries queries
+an `AttributeError` rather than an unstoppable bypass. `stream` also carries queries
 and mutations, so those operations pass through the same seam; the real schema still builds
 every execution context, which is why `info.schema` and every extension see the real object.
 One path arrives at the outbound gate with no operation of the package's to end at all — the protocols' subscription-limit `error` frame, which both handlers emit from the

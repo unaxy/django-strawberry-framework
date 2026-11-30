@@ -646,7 +646,7 @@ class DjangoSchema(strawberry.Schema):
         exception to a handler that assigns ``execution_context.result`` only
         AFTER the operation lifecycle has finished unwinding, so the teardown saw
         nothing and the leak is identical. Streamed operations are not masked
-        here - each frame is masked at the transport's result source - and
+        here - each frame is masked by the extension's ``on_stream_result`` - and
         nothing about this override touches them.
         """
         result = await super().execute(
@@ -665,7 +665,7 @@ class DjangoSchema(strawberry.Schema):
 
         The gates and the masking itself are the extension module's own
         (``extensions/error_policy.py``), so this seam cannot drift from the
-        operation teardown or the streamed-result source on what counts as
+        operation teardown or the streamed-frame hook on what counts as
         active, what shape is maskable, or what a masked error looks like.
 
         **Masking twice preserves error identity.** Already-masked errors carry

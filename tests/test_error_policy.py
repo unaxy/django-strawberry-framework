@@ -30,10 +30,9 @@ it matters. What is left here is the surface a request cannot express:
   show (the client-visible validation message is live);
 - an ``ErrorPolicy`` subclass whose attribute reads raise, which the exact-type
   gate answers toward MASKING; and
-- ``mask_execution_result``'s copy contract - the property that lets the
-  subscription seam mask an event without disturbing the originals an extension
-  reads. What that seam does on the wire is pinned at the consumer tier in
-  ``tests/test_routers.py``, the only tier that can observe a subscription frame.
+- ``mask_execution_result``'s copy contract, and the streamed-frame hook that
+  adopts its masked list onto the frame in place. What per-frame masking puts on
+  the wire is pinned at the consumer tier in ``tests/test_routers.py``.
 """
 
 from __future__ import annotations
@@ -46,6 +45,7 @@ import pytest_django
 import strawberry
 from graphql import GraphQLError
 from graphql.execution import ExecutionResult as GraphQLExecutionResult
+from graphql.execution import SubsequentIncrementalExecutionResult
 from strawberry.extensions import SchemaExtension
 from strawberry.types.execution import ExecutionResult as StrawberryExecutionResult
 from typing_extensions import override
@@ -487,7 +487,7 @@ def test_an_absent_attribute_and_a_real_policy_are_both_read_correctly() -> None
 
 
 # ---------------------------------------------------------------------------
-# The per-event seam's contract with the extensions that read originals
+# The masking helper's copy contract and the streamed-frame hook
 # ---------------------------------------------------------------------------
 
 
@@ -515,13 +515,10 @@ def test_masking_returns_the_same_object_when_nothing_needed_masking() -> None:
 
 
 def test_masking_leaves_the_original_result_holding_its_originals() -> None:
-    """The COPY is what makes the per-event seam safe for the debug extension.
+    """The helper hands back a COPY; each seam decides where the masked list goes.
 
-    The subscription seam masks each event before delivery, and the engine's own
-    result object is the one an extension reading ``GraphQLError.original_error``
-    sees at teardown. Masking a copy is what keeps the LIFO ordering promise true
-    on the subscription path as well as the query path - an in-place rewrite here
-    would empty the debug payload's exception rows for every subscription.
+    Every seam adopts the copy's error list onto the result the client receives,
+    so a caller still holding the original reads ``original_error`` unchanged.
     """
     original = GraphQLError(_SENSITIVE, original_error=ValueError(_SENSITIVE))
     result = GraphQLExecutionResult(data={"leaky": None}, errors=[original])
@@ -535,6 +532,28 @@ def test_masking_leaves_the_original_result_holding_its_originals() -> None:
     assert masked.data == {"leaky": None}
     assert masked.errors is not None
     assert masked.errors[0].message == DEFAULT_ERROR_POLICY.message
+
+
+def test_the_stream_hook_masks_a_frame_in_place_and_passes_an_incremental_frame() -> None:
+    """``on_stream_result`` adopts the masked errors onto the frame it brackets.
+
+    The hook cannot swap the frame ``Schema.stream`` yields, so a maskable frame is
+    rewritten in place, while a raw incremental-delivery frame - no flat error list
+    to classify - passes untouched. Per-frame masking on the wire is pinned at the
+    consumer tier in ``tests/test_routers.py``.
+    """
+    leaked = GraphQLError(_SENSITIVE, original_error=ValueError(_SENSITIVE))
+    maskable = StrawberryExecutionResult(data={"leaky": None}, errors=[leaked])
+    incremental = SubsequentIncrementalExecutionResult(has_next=False)
+    extension = DjangoErrorPolicyExtension()
+
+    for frame in (incremental, maskable):
+        assert list(extension.on_stream_result(frame)) == [None]
+
+    assert incremental == SubsequentIncrementalExecutionResult(has_next=False)
+    assert maskable.errors is not None
+    assert [error.message for error in maskable.errors] == [DEFAULT_ERROR_POLICY.message]
+    assert maskable.errors[0].original_error is None
 
 
 # ---------------------------------------------------------------------------

@@ -38,7 +38,10 @@ What stays here:
 - the integer digit-limit translation in ``decode_json``: the translated
   ``json.JSONDecodeError``'s ``__cause__``, the untouched ``UnicodeDecodeError``
   subclass, and a consumer ``decode_json`` that delegates to upstream through
-  ``super()`` still getting the translation.
+  ``super()`` still getting the translation;
+- the error policy on an HTTP-streamed subscription frame (``multipart-subscription``
+  / ``graphql-sse``), which no live request can reach: fakeshop mounts no streaming
+  view and has no subscription app.
 
 The schema is module-local and ORM-free: none of these contracts touches the
 database, so no ``django_db`` marker and no registry mutation.
@@ -58,7 +61,7 @@ import logging
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Coroutine, Generator
+from collections.abc import AsyncIterator, Callable, Coroutine, Generator
 from io import BytesIO
 from typing import NoReturn, TypeAlias
 from unittest import mock
@@ -81,6 +84,7 @@ from django.http import (
     HttpResponseBase,
     HttpResponseForbidden,
     RawPostDataException,
+    StreamingHttpResponse,
     UnreadablePostError,
 )
 from django.middleware.csrf import CsrfViewMiddleware
@@ -95,6 +99,7 @@ from django.utils.functional import SimpleLazyObject
 from django.views import View
 from strawberry.django.views import AsyncGraphQLView, GraphQLView
 from strawberry.http.base import BaseView
+from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL, MULTIPART_SUBSCRIPTION_PROTOCOL
 from typing_extensions import override
 
 import django_strawberry_framework
@@ -108,6 +113,7 @@ from django_strawberry_framework._boundary_ordering import (
     _CSRF_ORDERING_EXEMPTION,
 )
 from django_strawberry_framework._request_body import _UNREADABLE_STREAM_LOG_MESSAGE
+from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.middleware.request_body import (
     GraphQLRequestBodyBoundaryMiddleware,
@@ -409,6 +415,74 @@ async def test_the_async_view_evaluates_the_lazy_actor_off_the_loop_without_ause
     assert len(evaluating_threads) == 1
     assert evaluating_threads[0] != loop_thread
     assert auser_awaits == []
+
+
+#: The string an HTTP-streamed subscription event must not carry.
+_STREAMED_SENSITIVE = "streamed internal secret /srv/private/tenant-9.key"
+
+
+@strawberry.type
+class _StreamedEvent:
+    """One subscription event whose only field raises a plain exception."""
+
+    @strawberry.field
+    def boom(self) -> str | None:
+        """Raise the sensitive string, nullable so the event still arrives."""
+        raise ValueError(_STREAMED_SENSITIVE)
+
+
+@strawberry.type
+class _StreamedSubscription:
+    """The subscription root of the HTTP streaming rows."""
+
+    @strawberry.subscription
+    async def leaky(self) -> AsyncIterator[_StreamedEvent]:
+        """Emit one failing event."""
+        yield _StreamedEvent()
+
+
+@pytest.mark.parametrize(
+    ("protocol", "accept"),
+    [
+        pytest.param(
+            MULTIPART_SUBSCRIPTION_PROTOCOL,
+            'multipart/mixed;subscriptionSpec="1.0"',
+            id="multipart",
+        ),
+        pytest.param(GRAPHQL_SSE_PROTOCOL, "text/event-stream", id="sse"),
+    ],
+)
+async def test_an_http_streamed_subscription_event_carries_the_policy_message(
+    protocol: str,
+    accept: str,
+) -> None:
+    """An HTTP-streamed subscription frame is masked before the transport renders it.
+
+    ``subscription_protocols`` turns on Strawberry's HTTP stream transports, which
+    iterate ``schema.stream`` and render every frame themselves, so the error
+    policy's ``on_stream_result`` is the one seam such a frame passes through.
+    """
+    view = AsyncDjangoGraphQLView.as_view(
+        schema=django_strawberry_framework.DjangoSchema(
+            query=Query,
+            subscription=_StreamedSubscription,
+        ),
+        subscription_protocols=(protocol,),
+    )
+    request = AsyncRequestFactory().get(
+        "/graphql/",
+        {"query": "subscription { leaky { boom } }"},
+        headers={"Accept": accept},
+    )
+    request.user = AnonymousUser()
+
+    response = await view(request)
+
+    assert isinstance(response, StreamingHttpResponse)
+    body = b"".join([chunk async for chunk in response])
+    assert _STREAMED_SENSITIVE.encode() not in body
+    assert DEFAULT_ERROR_POLICY.message.encode() in body
+    assert DEFAULT_ERROR_POLICY.correlation_extension_key.encode() in body
 
 
 def test_module_exports_exactly_the_two_view_classes_and_stays_off_the_package_root() -> None:

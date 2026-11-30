@@ -185,14 +185,16 @@ in the view (per-transport, and there are four transports).
 
 - **Masking inside the transport's frame writer.** Per protocol, and there are two, and the
   frame is already JSON by then.
+- **Masking at the package consumer's result source.** It reaches only the consumer the
+  package router builds: an injected or hand-built `GraphQLWSConsumer` and the async view's
+  multipart and SSE transports iterate the schema's stream around it.
 - **Masking in the schema's own subscribe generator by subclassing the schema.** The schema
   class is the consumer's; a wrapper there is invisible to a consumer who builds their own.
 - **Accepting the gap for subscriptions.** The disclosure is identical to the query one, and a
   subscription is exactly the surface where a long-lived client accumulates them.
 - **An upper `strawberry-graphql` bound instead of wrapping both dispatch names.** The
   stop-aware wrapper is a delegating object, so an upstream dispatch name it does not define is
-  forwarded to the real schema and the protocol keeps working minus the masking and the
-  revocation stop — absent, and silently. `graphql-transport-ws` dispatches every operation
+  forwarded to the real schema and the protocol keeps working minus the revocation stop — absent, and silently. `graphql-transport-ws` dispatches every operation
   type through `schema.stream` (from strawberry-graphql `0.319.0`), the legacy `graphql-ws`
   handler through `subscribe`. Unlike django-filter's audited range, which gates an optional
   predicate and degrades gracefully, refusing an unaudited Strawberry would refuse the whole

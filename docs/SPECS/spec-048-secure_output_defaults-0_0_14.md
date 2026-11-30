@@ -827,6 +827,8 @@ critically, after [`DjangoDebugExtension`][glossary-djangodebugextension], which
 "list after any masking extension"
 ([Masking-extension ordering][glossary-masking-extension-ordering]). It also runs after any
 consumer masking extension, so a consumer's own policy sees the originals it expects.
+A streamed frame is the exception: it is masked in `on_stream_result`, whose hooks enter in
+list order, so there every consumer hook reads the masked errors (Decision 11).
 
 **The resource policy sits behind the consumer's extensions for the mirror-image reason.**
 It does its work in the **setup** half — it gates a request before execution, and setup
@@ -872,30 +874,29 @@ and the teardown then rewrites a result nobody reads. Transport parity is theref
 free structural property; it is a property of applying the policy at every seam that
 delivers a result.
 
-The second seam is the package's own streamed-result source,
-`consumers.py::_stop_aware_results` — the one generator every result of every streamed
-operation passes through on both WebSocket protocols, already owned by this package for the
-operation-stop protocol. The stop-aware schema wrapper defines **both** upstream dispatch
-names, `subscribe` and `stream`, unconditionally and routes them through one shared
-wrapping step, so the two cannot diverge on what a result source is wrapped with; `execute`
-stays delegated because it returns one already-torn-down result and never loops. The seam
-masks each yielded result immediately before the transport renders it, through the same
-`mask_execution_result` the teardown uses: one classifier, one replacement builder, two
-application sites. `stream`'s third element type — a raw graphql-core
-incremental-delivery frame (`@defer` / `@stream`), whose errors are nested inside
-incremental payloads rather than on an `errors` attribute — is excluded by
-`is_maskable_result` and passes through untouched. Upstream's transport rejects a frame
-that is not an `ExecutionResult` as unrenderable; excluding the frame by shape leaves that
-rejection intact and discloses nothing — the frame never reaches the wire at all. Two further properties are pinned:
+The second seam is Strawberry's own streaming hook,
+`extensions/error_policy.py::DjangoErrorPolicyExtension.on_stream_result`. `Schema.stream`
+brackets every frame it yields with `on_stream_result`, `subscribe` is a thin wrapper over
+`stream`, and every streaming transport calls one of the two (both WebSocket protocols, and
+the async view's `multipart-subscription` and `graphql-sse` transports), so one hook sees
+every result of every streamed operation, on `DjangoSchema` and on a plain
+`strawberry.Schema` that lists the extension. The hook masks each frame before the transport
+renders it, through the same `mask_execution_result` the teardown uses: one classifier, one
+replacement builder, three application sites. A raw graphql-core incremental-delivery frame
+(`@defer` / `@stream`), whose errors are nested inside incremental payloads rather than on
+an `errors` attribute, is excluded by `is_maskable_result` and passes through untouched; no
+`DjangoSchema` operation produces one (Decision 13). Two further properties are pinned:
 
-- **Masking returns a masked COPY, never an in-place rewrite.** The object the engine
-  assigned to `execution_context.result` keeps its originals, so
-  [`DjangoDebugExtension`][glossary-djangodebugextension] — and any consumer extension that
-  reads `GraphQLError.original_error` — still reads what was raised. That is what keeps
-  [Decision 10](#decision-10--extension-order-is-load-bearing-and-the-error-policy-is-first)'s
-  LIFO ordering promise true on the subscription path as well as the query path.
-- **The policy object is resolved once per subscription; the `DEBUG` pass-through is read
-  per event**, which is the same granularity the teardown reads it at.
+- **A streamed frame is masked IN PLACE.** The hook cannot replace the frame `Schema.stream`
+  yields, so the masked error list is adopted onto it, and that frame is the engine's own
+  `execution_context.result`. The operation teardown then finds only masked errors, so no
+  error is masked or logged twice. The cost is ordering: on a streamed operation every
+  consumer `on_stream_result` hook and every `on_operation` teardown reads the masked
+  errors, not `original_error`; the `extensions` a frame carries, the
+  [`DjangoDebugExtension`][glossary-djangodebugextension] payload included, are built before
+  the hook runs.
+- **The policy and the `DEBUG` pass-through are read per frame**, the same granularity the
+  teardown reads them at.
 
 A pre-execution error on a subscription (`PreExecutionError`, the operation-scoped `error`
 frame) travels through the same seam and passes the classifier untouched, because a
@@ -919,9 +920,9 @@ Existing error objects, order and correlation identifiers are preserved; debug a
 disabled policies remain pass-through. The standalone extension's documented
 hook-failure limitation still applies.
 
-*Alternatives rejected: see the [rationale][rationale] (the transport's frame writer, a
-schema subclass, accepting the gap for subscriptions, an upper strawberry version bound
-instead of wrapping the renamed upstream seam).*
+*Alternatives rejected: see the [rationale][rationale] (the transport's frame writer, the
+package consumer's result source, a schema subclass, accepting the gap for subscriptions, an
+upper strawberry version bound instead of wrapping the renamed upstream seam).*
 
 ### Decision 12 — The version bump belongs to the joint cut
 
@@ -933,7 +934,7 @@ fold-in only.
 
 ### Decision 13 — What the masking rule does not reach
 
-**Decision.** The five consequences below follow from
+**Decision.** The four consequences below follow from
 [Decision 8](#decision-8--the-classification-rule-is-structural-not-an-allowlist)'s structural
 rule and from where the masking hook is installed. Each is a boundary of the shipped contract
 rather than a gap in it, and a later pass must not read one as an omission.
@@ -957,19 +958,12 @@ What the policy masks on a connection is only what did not come from that valida
 exception from a consumer source or from row hydration, which the package never catches and
 re-raises as client-facing text.
 
-**A consumer-built plain `GraphQLWSConsumer` gets no per-event masking.** The seam is
-installed by the consumer class `consumers.py::build_revalidating_consumer_class` builds for
-the package router.
-A consumer who constructs `strawberry.channels.GraphQLWSConsumer` directly therefore keeps
-upstream's unmasked per-event delivery. This is the **same** boundary the operation-stop protocol
-already has, and it is the documented reason the package router is the supported mount rather than
-one option among several.
-
-**Non-WebSocket subscription transports have no seam here.** The package's own
-subscription seam is the Channels consumer result source, and nothing in the package serves
-subscriptions over HTTP. A transport that later serves subscriptions over multipart or SSE
-through a package-owned view needs the same `mask_execution_result` call at its own per-event
-delivery point; the requirement travels with the transport that creates it.
+**A streamed frame is masked on every transport, and only where the schema lists the
+extension.** The seam is the extension's own `on_stream_result`, so a hand-built or injected
+`GraphQLWSConsumer` and the async view's `multipart-subscription` and `graphql-sse`
+transports are masked per frame exactly as the package router's consumer is. A plain
+`strawberry.Schema` that does not list `DjangoErrorPolicyExtension` is masked on no
+transport.
 
 **Incremental delivery is refused, not masked.** A `@defer` / `@stream` payload is delivered
 after the one response the masking hook is installed on, so no seam here reaches it.
@@ -999,8 +993,7 @@ constants look like they want a setting.
 | 2 | `extensions/debug.py` | `__init__(*, allow_unsafe_production=False)`; the operation-start `settings.DEBUG` gate and its single warning; the six caps, `_TRUNCATION_MARKER`, and the one shared truncation/admission helper called by `_serialize_sql_row` and `_serialize_exception` before `_build_payload` stashes. |
 | 3 | `error_policy.py` | `ErrorPolicy`, `DEFAULT_ERROR_POLICY`, `resolve_error_policy`, `new_correlation_id`. |
 | 3 | `conf.py` | `ERROR_POLICY_KEY` and `error_policy_setting()`, a thin reader that validates nothing. |
-| 3 | `extensions/error_policy.py` | `DjangoErrorPolicyExtension`: the teardown, the structural classifier, the replacement builder, the log call, and the shared `mask_execution_result` / `masking_is_active` / `is_maskable_result` / `schema_error_policy` helpers. |
-| 3 | `consumers.py` | `_stop_aware_results` masks each streamed result through `mask_execution_result` (under the shared `is_maskable_result` gate) before the transport renders it; the stop-aware schema wrapper defines `subscribe` AND `stream` through one shared wrapping step and hands the real schema through so the policy is the executing schema's (Decision 11). |
+| 3 | `extensions/error_policy.py` | `DjangoErrorPolicyExtension`: the teardown, the streamed-frame hook (`on_stream_result`), the structural classifier, the replacement builder, the log call, and the shared `mask_execution_result` / `masking_is_active` / `is_maskable_result` / `schema_error_policy` helpers. |
 | 3 | `extensions/__init__.py`, `__init__.py` | Exports; the extension is root-exported because it is part of the default recipe. |
 | 3 | `schema.py` | `DjangoSchema(error_policy=…)` resolved at construction, `schema.error_policy` (read-only), `_admitted_chain` (the error policy first), `_consumer_extension_entries` (a supplied masker dropped), and `_masked_return` on `execute` / `execute_sync`. |
 | 4 | `examples/fakeshop/test_query/`, `examples/fakeshop/apps/*/tests/`, `tests/` | The rows in [Test plan](#test-plan). |
@@ -1023,7 +1016,7 @@ constants look like they want a setting.
 - **`DjangoErrorPolicyExtension`'s classifier is one function**, and the replacement builder
   is one function, so the sync and async result shapes cannot diverge on either.
 - **`mask_execution_result` is the ONLY application of the policy**, called by the operation
-  teardown, by `consumers.py::_stop_aware_results`, and by
+  teardown, by `extensions/error_policy.py::DjangoErrorPolicyExtension.on_stream_result`, and by
   `schema.py::DjangoSchema._masked_return`. No seam re-states the classification, the
   replacement shape, the correlation id, the `DEBUG` gate, or the shape gate — each calls
   `masking_is_active` for the gate and `is_maskable_result` for the shape.
@@ -1080,12 +1073,13 @@ constants look like they want a setting.
   without rebuilding the schema.
 - **A correlation id is generated only for errors that are actually masked**, so an
   operation whose only failure was a deliberate rejection writes no error log line.
-- **A streamed operation's errors are masked PER YIELDED RESULT**, at
-  `consumers.py::_stop_aware_results` — every subscription event on both WebSocket
-  protocols, and the single result of a query or mutation dispatched through
-  `schema.stream` — each masked error with its own correlation id and its own log record.
-  The operation teardown still runs at the operation's end, and by then it has nothing left
-  to do — every result was masked on its way out (Decision 11).
+- **A streamed operation's errors are masked PER YIELDED RESULT**, in
+  `extensions/error_policy.py::DjangoErrorPolicyExtension.on_stream_result` — every
+  subscription event on every streaming transport, and the single result of a query or
+  mutation dispatched through `schema.stream` — each masked error with its own correlation
+  id and its own log record. The operation teardown still runs at the operation's end, and
+  by then it has nothing left to do — every result was masked in place on its way out
+  (Decision 11).
 
 ## Test plan
 
@@ -1155,8 +1149,8 @@ surface has one live home, so the rows live there:
   execution colors, with exactly one masked entry and one log record (Decision 11's third
   seam); a hook raising its own `GraphQLError` is untouched.
 
-**Consumer tier — `tests/test_routers.py`.** The subscription seam, which only the transport
-can observe (Decision 11): a subscription emitting TWO events whose payload field raises
+**Consumer tier — `tests/test_routers.py`.** Per-frame masking on the WebSocket transport
+(Decision 11): a subscription emitting TWO events whose payload field raises
 delivers two masked frames on BOTH protocols — the policy message, a distinct 32-hex
 correlation id per event, the retained `path`, the successful part of `data` intact, the
 exception's own text absent from the raw frame, and one server-side log record per id
@@ -1168,7 +1162,7 @@ upstream handler modules, the set of names they read off the schema they were ha
 proves it a partition — every read is a wrapper-defined name (`subscribe`, `stream`),
 derived from the class rather than restated, or an explicitly reasoned delegation
 (`execute`) — so an unaudited NEW upstream dispatch name fails loudly instead of silently
-bypassing the seam. These rows sit at the consumer tier rather than the live one because
+bypassing the stop protocol. These rows sit at the consumer tier rather than the live one because
 `examples/fakeshop` has no subscription app and `django.test.Client` cannot reach a WebSocket;
 under the [live-first coverage mandate][glossary-live-first-coverage-mandate] that is a
 substitution, not a preference.
@@ -1181,7 +1175,8 @@ builder's field-for-field preservation and its `original_error=None`; the `None`
 empty-errors no-ops; both `ExecutionResult` shapes; the `isinstance`-guarded policy read over
 every wrong attribute shape;
 `mask_execution_result`'s default copy contract — same object when nothing was masked;
-explicit publication snapshots detach all-deliberate and empty lists too. Live
+explicit publication snapshots detach all-deliberate and empty lists too; the streamed-frame
+hook masking a frame in place and passing an incremental-delivery frame untouched. Live
 `test_completion_lifecycle.py` covers managed final-return versus standalone teardown
 timing and supplied query execution contexts. A masked copy leaves the engine result
 holding its original errors. The package tier also pins the chain contract
@@ -1313,9 +1308,8 @@ Each risk's pre-planned fallback position, should a real consumer need appear, i
       are untouched.
 - [ ] Sync and async transports return identical masked entries from one synchronous hook,
       and an exception escaping a hook is masked at `DjangoSchema`'s returned result.
-- [ ] Per-event subscription masking is installed by the consumer the package router builds,
-      and `docs/README.md`'s production-error-policy section states the boundary for
-      consumers — a hand-rolled Channels consumer masks only at the operation's end
+- [ ] Every streamed frame is masked by the extension's own `on_stream_result`, on every
+      streaming transport, and `docs/README.md`'s production-error-policy section says so
       ([Decision 13](#decision-13--what-the-masking-rule-does-not-reach)).
 - [ ] Full suite green at `fail_under = 100` for `django_strawberry_framework`; `ruff
       format --check`, `ruff check`, `scripts/check_trailing_commas.py --check`,

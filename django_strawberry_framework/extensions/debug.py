@@ -682,8 +682,8 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
     engine reads the results after that rebuild, so the masking-extension
     list-order contract above keeps governing what execute/execute_sync
     publish, while streaming transports receive the pre-masking payload the
-    executing hook saw (the transport masks each frame's ``errors`` itself;
-    the diagnostic keeping originals is its documented purpose).
+    executing hook saw (each frame's ``errors`` are masked after it was read; the
+    diagnostic keeping originals is its documented purpose).
     """
 
     def __init__(self, *, allow_unsafe_production: bool = False) -> None:

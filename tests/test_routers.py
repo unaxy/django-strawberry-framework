@@ -168,7 +168,6 @@ from django.http import HttpRequest, JsonResponse
 from django.test import AsyncClient, RequestFactory, override_settings
 from django.urls import URLPattern, path
 from django.utils.functional import SimpleLazyObject
-from graphql import GraphQLError
 from strawberry.channels import GraphQLWSConsumer
 from strawberry.channels.handlers.ws_handler import ChannelsWebSocketAdapter
 from strawberry.extensions import SchemaExtension
@@ -177,8 +176,6 @@ from strawberry.subscriptions.protocols.graphql_transport_ws import (
     handlers as transport_ws_handlers,
 )
 from strawberry.subscriptions.protocols.graphql_ws import handlers as legacy_ws_handlers
-from strawberry.types import ExecutionResult
-from strawberry.types.execution import ExecutionResult as StrawberryExecutionResult
 from typing_extensions import override
 
 import django_strawberry_framework
@@ -4596,14 +4593,13 @@ async def test_a_valid_session_keeps_a_running_subscription_emitting_every_resul
 
 
 # ---------------------------------------------------------------------------
-# The production error policy on the subscription result source (spec-048
-# Decision 11).
+# The production error policy on streamed frames (spec-048 Decision 11).
 #
 # A query's errors are masked by the schema extension's operation teardown, which
 # for a single-result operation IS the response. A subscription delivers one
 # result per EVENT and that teardown runs only when the operation ends, so the
-# per-event seam is this module's own result source. These rows are consumer-level
-# for that reason: nothing below the transport can observe what a frame carried.
+# per-event seam is the extension's ``on_stream_result`` hook. These rows drive
+# the WebSocket transport end to end.
 # ---------------------------------------------------------------------------
 
 _LEAKY_SUBSCRIPTION = "subscription { leaky { label boom } }"
@@ -6159,10 +6155,10 @@ def test_the_stop_aware_schema_covers_every_upstream_schema_read() -> None:
 
     The stop protocol works by replacing the handler's own ``self.schema`` with a
     per-connection wrapper, and a wrapper is only safe while everything upstream asks
-    of that object becomes stoppable and masked. So the name set is DERIVED from the
+    of that object becomes stoppable. So the name set is DERIVED from the
     installed handler modules rather than asserted from memory: every
     ``self.schema.<name>`` must be one the wrapper defines - a call
-    whose result source has to become stoppable and masked.
+    whose result source has to become stoppable.
 
     **The assertion is containment, not equality.** Pinning the exact pair of names
     one release happens to read would fail on a release that reads only one of them,
@@ -6212,65 +6208,6 @@ def test_the_stop_aware_schema_covers_every_upstream_schema_read() -> None:
     for name in sorted(_public_schema_names() - wrapped):
         with pytest.raises(AttributeError):
             getattr(wrapper, name)
-
-
-class _UnrenderableFrame:
-    """A streamed value the error policy cannot mask, standing in for a patch frame.
-
-    ``stream``'s third element type is a raw graphql-core incremental-delivery frame
-    (``@defer`` / ``@stream``), whose errors are nested inside incremental payloads
-    rather than on an ``errors`` attribute. The real shape is unreachable here - the
-    schema refuses incremental execution - so the stand-in reproduces the one property
-    the gate turns on: it carries no readable flat ``errors``.
-    """
-
-    @property
-    def errors(self) -> NoReturn:
-        raise AttributeError("an incremental patch frame carries no flat error list")
-
-
-async def test_a_streamed_value_the_policy_cannot_mask_reaches_the_transport_unchanged() -> None:
-    """The masking shape gate passes an unmaskable frame through by IDENTITY.
-
-    The seam covers ``schema.stream``, which yields more shapes than a
-    subscription's events, and the failure this row exists to catch is a masking pass
-    that "succeeds" on one of them. Upstream's transport rejects a frame that is not an
-    ``ExecutionResult`` as having no wire representation, so a masking pass that
-    rewrote an unrenderable frame into an ``ExecutionResult`` would convert that
-    rejection into a malformed ``next`` payload. Identity, not equality, is the
-    assertion: a copy would mean the policy rewrote something.
-
-    The maskable value beside it is what keeps the row honest - the gate has to
-    exclude by shape rather than simply do nothing.
-
-    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
-    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
-    """
-    leaked = GraphQLError("the resolver's own words", original_error=ValueError("raw"))
-    maskable = StrawberryExecutionResult(data={"ok": None}, errors=[leaked])
-    unrenderable = _UnrenderableFrame()
-
-    async def source() -> AsyncGenerator[_UnrenderableFrame | ExecutionResult, None]:
-        yield unrenderable
-        yield maskable
-
-    consumer = _ConsumerState()
-    delivered = [
-        result
-        async for result in consumers_module._stop_aware_results(
-            source(),
-            consumer,
-            _masking_schema(),
-        )
-    ]
-
-    assert delivered[0] is unrenderable
-    masked = delivered[1]
-    assert masked is not maskable, "the maskable result was not masked at all"
-    assert isinstance(masked, StrawberryExecutionResult)
-    assert masked.errors is not None
-    assert [error.message for error in masked.errors] == [DEFAULT_ERROR_POLICY.message]
-    assert maskable.errors == [leaked], "the engine's own result object was rewritten"
 
 
 # ---------------------------------------------------------------------------

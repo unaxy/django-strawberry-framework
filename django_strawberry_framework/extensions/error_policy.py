@@ -16,14 +16,14 @@ server-side under that same identifier.
 always a result this extension can still reach.** A query or mutation answered
 through ``schema.execute`` normally produces exactly one already-torn-down result,
 and this extension's ``on_operation`` teardown masks its current errors. A
-STREAMED operation is not: a subscription delivers one ``ExecutionResult`` PER EVENT
-through the result source the transport iterates, and a query or mutation run over a
-streaming transport has its single result yielded from inside the operation
-lifecycle - either way that teardown runs only when the operation ENDS, so the
-errors would already be on the wire by the time it ran. The per-result seam is
-therefore the transport's own result source
-(``consumers.py::_stop_aware_results``), which masks each yielded value through
-``mask_execution_result`` below, under the shared ``is_maskable_result`` shape gate.
+STREAMED operation is not: a subscription delivers one ``ExecutionResult`` PER EVENT,
+and a query or mutation run over a streaming transport has its single result yielded
+from inside the operation lifecycle - either way that teardown runs only when the
+operation ENDS, so the errors would already be on the wire by the time it ran. The
+per-result seam is therefore Strawberry's own ``on_stream_result`` hook, which
+``Schema.stream`` brackets around every frame it yields on every streaming transport;
+this extension masks the frame there, in place, under the shared
+``is_maskable_result`` shape gate.
 
 The third is the one no extension can be: an exception escaping any HOOK - this
 extension's own teardown included - unwinds the whole operation lifecycle and is
@@ -48,12 +48,11 @@ case the masking does not cover. Teardown snapshots the error list on both schem
 shapes; late resolver errors cannot append into the published result during result
 collection. Managed schemas also snapshot at final return to cover hook failures.
 
-``mask_execution_result`` RETURNS a masked value rather than editing the result
-it was handed, which is what lets the per-event seam leave the engine's own
-result object untouched: the extensions that read ``GraphQLError.original_error``
-(``debug.py::DjangoDebugExtension`` above all) still see the originals on the
-object the engine assigned to ``execution_context.result``, exactly as the LIFO
-teardown ordering promises them.
+``mask_execution_result`` RETURNS a masked value; each seam adopts its error list onto
+the result the client receives. A streamed frame IS the engine's own result object, so
+on a streamed operation every extension hook that runs after this one's
+``on_stream_result`` - each consumer ``on_stream_result`` and every ``on_operation``
+teardown - reads the masked errors rather than ``original_error``.
 
 **Install position is load-bearing, and it is the FRONT of the extension
 chain.** Strawberry's ``on_operation`` teardowns unwind LIFO, so the
@@ -95,6 +94,7 @@ from .operation_state import OperationState, _OperationBoundExtension
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from strawberry.types.execution import StreamExecutionResult
     from typing_extensions import TypeIs
 
 #: Either result shape ``is_maskable_result`` admits; masking hands back the same shape.
@@ -203,11 +203,10 @@ def is_maskable_result(
 
     What the gate excludes is what makes it necessary rather than decorative. The
     operation-teardown seam meets a sync parse or validation early-return, which
-    has nothing masked to begin with. The per-event seam meets a raw graphql-core
+    has nothing masked to begin with. The streaming seam meets a raw graphql-core
     incremental-delivery frame (``@defer`` / ``@stream``), whose errors are nested
-    inside incremental payloads and which carries no flat ``errors`` to read.
-    Excluding it by shape leaves the transport's own unrenderable-frame rejection
-    intact, which discloses nothing: the frame never reaches the wire at all.
+    inside incremental payloads and which carries no flat ``errors`` to read; it
+    passes untouched, which is one reason ``DjangoSchema`` refuses incremental delivery.
     """
     return isinstance(value, (GraphQLExecutionResult, StrawberryExecutionResult))
 
@@ -290,8 +289,8 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
         upstream ran through ``schema.execute`` and finished normally. For
         anything the transport streamed - every subscription, and a query or
         mutation over a streaming transport - it is only the operation's end,
-        because each yielded result was already masked at the transport's result
-        source. And when an exception escaped a HOOK there is no completed result
+        because each yielded result was already masked by :meth:`on_stream_result`.
+        And when an exception escaped a HOOK there is no completed result
         here at all: upstream builds one out of that exception after every
         teardown has unwound, so the response is masked where it is returned
         instead (see the module docstring for all three seams).
@@ -310,3 +309,19 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
             masked = mask_execution_result(result, policy, snapshot=True)
             if masked is not result:
                 result.errors = masked.errors
+
+    @override
+    def on_stream_result(self, result: StreamExecutionResult) -> Iterator[None]:
+        """Mask one streamed frame in place, before the transport renders it.
+
+        ``Schema.stream`` brackets every frame it yields with this hook - each
+        subscription event and the single result of a query or mutation run over
+        a streaming transport, on every transport (both WebSocket protocols,
+        multipart, SSE) - while ``on_operation`` runs only when the operation ends.
+        The hook cannot swap the frame, so the masked error list is adopted onto
+        it; the teardown then finds no original left to mask or log a second time.
+        """
+        policy = schema_error_policy(getattr(self.execution_context, "schema", None))
+        if masking_is_active(policy) and is_maskable_result(result):
+            result.errors = mask_execution_result(result, policy).errors
+        yield

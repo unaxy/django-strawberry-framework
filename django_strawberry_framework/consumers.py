@@ -113,34 +113,8 @@ while the ``graphql-transport-ws`` handler reads ``schema.stream`` for EVERY
 operation. Both names are wrapped, so both protocols get the same seam; the name a
 given handler does not read is simply never called by it.
 
-``stream`` is WIDER than ``subscribe``: it also runs queries and mutations, and it
-yields their single result from INSIDE the extension lifecycle, so the wrapper
-covers those operations on every supported release and must. They are not
-free-riding on a subscription mechanism - masking at the operation teardown has not
-run when that result is yielded, exactly as it has not run for a subscription's
-events, so the result source is the only seam their errors pass through as well.
-
-**The same result source is where the production error policy reaches a
-subscription** (spec-048 Decision 11). A query's errors are masked by
-``extensions/error_policy.py::DjangoErrorPolicyExtension`` at operation teardown,
-which is the whole response for a single-result operation - but a subscription
-delivers one ``ExecutionResult`` per EVENT and that teardown runs only when the
-operation ends, so every event's raw exception message would already be on the
-wire. ``_stop_aware_results`` therefore masks each result it yields, through the
-extension module's own ``mask_execution_result``, which returns a masked COPY and
-leaves the engine's result object holding its originals for the extensions that
-read them. A query or mutation that arrives here over ``stream`` is masked by the
-same pass and for the same reason (above).
-
-Masking is applied only to a value of execution-result SHAPE, gated on the
-extension module's own ``is_maskable_result`` so the seams cannot drift on the
-question. ``stream``'s third element type is a raw graphql-core incremental-delivery
-frame (``@defer`` / ``@stream``), which carries its errors nested inside incremental
-payloads rather than on an ``errors`` attribute. Upstream's transport rejects the
-operation when a frame is not an ``ExecutionResult``, because such a frame has no wire
-representation. So a frame this policy cannot mask passes through untouched and meets
-that rejection: nothing unmasked reaches the wire, because upstream refuses to render
-the shape at all.
+``stream`` is WIDER than ``subscribe``: it also runs queries and mutations, so the
+wrapper covers those operations too.
 
 **The substitution is transparent by the only measure that matters.** ONLY the
 handler's own ``self.schema`` is replaced, and only ever with the connection's
@@ -155,7 +129,7 @@ invisible to execution itself: the real schema builds the execution context, so
 The wrapper defines nothing else and forwards nothing, so a THIRD name would be a
 new seam it does not cover, and reading it off the wrapper raises
 ``AttributeError`` rather than reaching the real schema: a protocol whose results
-moved to an uncovered name fails instead of running unmasked and unstoppable. The
+moved to an uncovered name fails instead of running unstoppable. The
 read set is re-derived from the INSTALLED handler modules by
 ``tests/test_routers.py::test_the_stop_aware_schema_covers_every_upstream_schema_read``
 rather than trusted, so the next upstream rename is a failing test before it is a
@@ -307,9 +281,7 @@ Django's own ``ASGIRequest`` / ``DisallowedHost`` (a HARD dependency, and the wh
 point of the Host boundary below), this package's logger, the decode helper in
 ``_json_decode.py`` (whose own imports add ``strawberry.http.base``, a HARD
 dependency), ``exceptions.ConfigurationError``, the readers in
-``utils/introspection.py`` and ``utils/_narrowing.py``, the error-policy masking helpers
-from ``extensions/error_policy.py`` (whose own imports add ``strawberry`` and
-``graphql``, both HARD dependencies), and the connection-actor-lease helpers from
+``utils/introspection.py`` and ``utils/_narrowing.py``, and the connection-actor-lease helpers from
 ``utils/sessions.py`` - a module whose own imports are ``__future__``, ``asyncio``,
 ``contextlib``, ``dataclasses`` and typing names, so it adds nothing to the import
 graph. ``channels.auth.get_user`` and the package's session-store resolver are
@@ -393,12 +365,6 @@ from typing_extensions import override
 from . import logger
 from ._json_decode import decode_json
 from .exceptions import ConfigurationError
-from .extensions.error_policy import (
-    is_maskable_result,
-    mask_execution_result,
-    masking_is_active,
-    schema_error_policy,
-)
 from .utils import introspection
 from .utils._narrowing import (
     is_class,
@@ -1168,34 +1134,10 @@ async def _revoke_connection(websocket: _GatedSocket) -> None:
 async def _stop_aware_results(
     source: AsyncGenerator[object, None],
     consumer: _RevocationOwner,
-    schema: object,
 ) -> AsyncGenerator[object, None]:
-    """Yield ``source``'s masked results until the connection is revoked, then end.
+    """Yield ``source``'s results until the connection is revoked, then end.
 
-    **This is also where the error policy reaches a subscription** (spec-048
-    Decision 11). A subscription's errors do not arrive on one completed result -
-    each event carries its own ``ExecutionResult``, and the schema extension's
-    teardown runs only when the operation ENDS, so a per-event error would be on
-    the wire long before it. This generator is the one seam every event of every
-    subscription passes through on both protocols, so each result is masked here,
-    immediately before the transport renders it. The policy object and the
-    masking are the extension module's, not re-stated: one classifier, one
-    replacement builder, and the shape gate, ``is_maskable_result``, which is
-    what lets a value the policy cannot rewrite
-    (a raw incremental-delivery frame, on the upstream releases that stream one)
-    reach the transport's own refusal to render it.
-
-    The masked value is a COPY when anything was masked, so the engine's own
-    result object - the one ``execution_context.result`` holds and the one an
-    extension reading ``GraphQLError.original_error`` sees - is left untouched.
-    That preserves the LIFO teardown ordering property for the debug extension
-    exactly as the query path does.
-
-    The policy object is resolved ONCE per subscription - it is immutable and its
-    schema outlives the socket - while the ``DEBUG`` pass-through gate is read per
-    event, which is the same granularity the query path's teardown reads it at.
-
-    The rest is the package-owned half of the operation-stop protocol. Upstream's
+    This is the package-owned half of the operation-stop protocol. Upstream's
     two result loops (``run_operation`` / ``handle_async_results``) iterate whatever
     ``schema.subscribe`` / ``schema.stream`` handed back, so ending THIS generator
     ends that loop - normally, at its own next iteration, with no cancellation
@@ -1219,22 +1161,19 @@ async def _stop_aware_results(
     reaches here, because ``BaseSchema.subscribe`` and ``BaseSchema.stream`` are
     declared to return one.
     """
-    policy = schema_error_policy(schema)
     try:
         while not consumer._revocation.revoked:
             try:
                 result = await anext(source)
             except StopAsyncIteration:
                 return
-            if masking_is_active(policy) and is_maskable_result(result):
-                result = mask_execution_result(result, policy)
             yield result
     finally:
         await source.aclose()
 
 
 class _StopAwareSchema:
-    """One connection's schema, with subscription results made stoppable and masked.
+    """One connection's schema, with subscription results made stoppable.
 
     Installed on the two handler subclasses' own ``self.schema`` by
     ``_install_stop_aware_schema``, never on the consumer's, so the substitution
@@ -1272,14 +1211,10 @@ class _StopAwareSchema:
         return self._stoppable(await call_forwarded(self._schema.stream, args, kwargs))
 
     def _stoppable(self, source: AsyncGenerator[object, None]) -> AsyncGenerator[object, None]:
-        """Wrap one upstream result source in the connection's stop-and-mask seam.
+        """Wrap one upstream result source in the connection's stop seam.
 
         Shared by both entry points so the two cannot diverge on what a result
-        source is wrapped WITH. The REAL schema is handed to the result source,
-        because that is where the operation's error policy lives
-        (``schema.error_policy``): the per-result masking has to read the policy of
-        the schema that executed the operation, never a wrapper attribute of this
-        object.
+        source is wrapped WITH.
 
         Both callers' signatures are deliberately positional-and-keyword
         pass-through: the arguments are upstream's, and re-spelling them here would
@@ -1287,7 +1222,7 @@ class _StopAwareSchema:
         Neither call awaits anything before returning its generator, so the ``await``
         in each adds no suspension point to an operation's start.
         """
-        return _stop_aware_results(source, self._consumer, self._schema)
+        return _stop_aware_results(source, self._consumer)
 
 
 def _install_stop_aware_schema(handler: _HandlerShape) -> None:
