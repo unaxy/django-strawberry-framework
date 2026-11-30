@@ -17,7 +17,6 @@ of these rows can move. There is no live sibling in
 
 import ast
 import os
-import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -41,6 +40,7 @@ from scripts import (
 )
 from scripts import review_changed_python_diffs_against_head as diffs
 from scripts import review_historical_package_snapshot_at_commit as snapshot
+from tests._subprocess import git_fixture
 
 PACKAGE = review_plan.PACKAGE_DIR
 # ``git`` 2.35 and later read this test variable as "the checkout belongs to another user".
@@ -69,27 +69,7 @@ def _fixture_env(**extra: str) -> dict[str, str]:
 
 
 def _fixture_git(root: Path, *args: str, **extra: str) -> str:
-    result = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            *args,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=_fixture_env(**extra),
-    )
-    return result.stdout
+    return git_fixture(root, *args, env=_fixture_env(**extra))
 
 
 @pytest.fixture

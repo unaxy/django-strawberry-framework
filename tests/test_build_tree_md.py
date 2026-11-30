@@ -52,6 +52,7 @@ from scripts.build_tree_md import (
     tree_row_paths,
 )
 from tests._idioms import json_at, json_list, json_loads, json_object
+from tests._subprocess import write_file as _write_module
 
 _FAKESHOP_PROJECT = REPO_ROOT / "examples" / "fakeshop"
 _FAKESHOP_APP_NAMES = fakeshop_app_names(_FAKESHOP_PROJECT / "apps")
@@ -327,12 +328,6 @@ _REJECTED_FIRST_LINES = (
         [RULE_NOT_BANG_OR_QUESTION, RULE_NO_EG_IE, RULE_ONE_SENTENCE],
     ),
 )
-
-
-def _write_module(path: Path, source: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(source, encoding="utf-8")
-    return path
 
 
 @pytest.fixture

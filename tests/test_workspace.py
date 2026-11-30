@@ -41,6 +41,9 @@ from typing_extensions import override
 from django_strawberry_framework.utils.typing import object_result
 from scripts import prove_failability, workspace
 from tests._idioms import json_list, json_loads, json_object, run_once_before_reading
+from tests._subprocess import git_fixture
+from tests._subprocess import process_is_running as _is_running
+from tests._subprocess import write_file as _write
 from tests._workflows import (
     WORKFLOW_DIR,
     YAMLMapping,
@@ -58,34 +61,8 @@ pytestmark = pytest.mark.usefixtures("stop_signals_at_default")
 PACKAGE = workspace.PACKAGE_DIR
 
 
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    return path
-
-
 def _git(root: Path, *args: str) -> str:
-    result = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            *args,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=workspace.clean_env(),
-    )
-    return result.stdout
+    return git_fixture(root, *args, env=workspace.clean_env())
 
 
 @pytest.fixture
@@ -5025,23 +5002,6 @@ def _poll(predicate: Callable[[], bool], seconds: float = _LOADED_WAIT) -> bool:
             return False
         time.sleep(0.02)
     return True
-
-
-def _is_running(pid: int) -> bool:
-    """Return whether ``pid`` is a process that has not exited (a zombie has exited)."""
-    state = subprocess.run(
-        [
-            "ps",
-            "-o",
-            "stat=",
-            "-p",
-            str(pid),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    return bool(state) and not state.startswith("Z")
 
 
 def _lock_is_held(path: Path) -> bool:

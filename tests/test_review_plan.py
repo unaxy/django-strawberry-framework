@@ -8,44 +8,16 @@ shape for generated plans or git listings, so none of these rows can move.
 There is no live sibling in ``examples/fakeshop/test_query/``.
 """
 
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from scripts import review_plan
 from tests._idioms import json_at, json_list, json_loads
+from tests._subprocess import git_fixture as _git
+from tests._subprocess import write_file as _write
 
 PACKAGE = review_plan.PACKAGE_DIR
-
-
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    return path
-
-
-def _git(root: Path, *args: str) -> str:
-    result = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            *args,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout
 
 
 def _commit_all(root: Path, message: str) -> None:

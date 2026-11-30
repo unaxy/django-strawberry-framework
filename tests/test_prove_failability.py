@@ -92,6 +92,7 @@ import django_strawberry_framework
 from django_strawberry_framework.utils._narrowing import read_attr
 from scripts import _locks, prove_failability
 from tests._idioms import is_object_dict, json_at, json_list, json_loads, run_once_before_reading
+from tests._subprocess import process_is_running as _is_running
 
 if TYPE_CHECKING:
     from typing_extensions import TypeIs
@@ -2559,23 +2560,6 @@ def _signalled_run(
         stderr=subprocess.PIPE,
         text=True,
     )
-
-
-def _is_running(pid: int) -> bool:
-    """Return whether ``pid`` is a process that has not exited (a zombie has exited)."""
-    state = subprocess.run(
-        [
-            "ps",
-            "-o",
-            "stat=",
-            "-p",
-            str(pid),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout.strip()
-    return bool(state) and not state.startswith("Z")
 
 
 def _poll(predicate: "Callable[[], bool]", seconds: float = 20) -> bool:

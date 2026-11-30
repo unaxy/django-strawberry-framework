@@ -13,12 +13,7 @@ from pathlib import Path
 import pytest
 
 from docs.dry import export_dry_review as dry
-
-
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    return path
+from tests._subprocess import write_file as _write
 
 
 def test_plan_cli_inventories_current_source_and_refuses_accidental_overwrite(

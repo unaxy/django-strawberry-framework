@@ -10,6 +10,11 @@ and ``importlib.reload`` does not reload submodules.
 editable package install without ``PATH`` / ``PYTHONPATH`` munging. The child's claim is
 its exit status: the body asserts (or exits non-zero), and ``run_in_fresh_process`` fails
 the test with the child's stdout and stderr when the status is not ``0``.
+
+The script tests' scaffolding lives here too: ``write_file`` (create a text file and its
+parents), ``git_fixture`` (run git in a fixture repository with a fixed identity, no
+signing and no hooks) and ``process_is_running`` (a ``ps`` probe that counts a zombie as
+exited).
 """
 
 from __future__ import annotations
@@ -65,3 +70,55 @@ def run_in_fresh_process(
     assert result.returncode == 0, (
         f"subprocess failed: stdout={result.stdout!r}, stderr={result.stderr!r}"
     )
+
+
+def write_file(path: Path, content: str) -> Path:
+    """Write ``content`` to ``path`` as UTF-8, creating its parents, and return ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _ = path.write_text(content, encoding="utf-8")
+    return path
+
+
+def git_fixture(root: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
+    """Run git in ``root`` as a fixed test identity, no signing and no hooks; return stdout.
+
+    ``env`` replaces the inherited environment; ``None`` inherits it unchanged.
+    """
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return result.stdout
+
+
+def process_is_running(pid: int) -> bool:
+    """Return whether ``pid`` is a process that has not exited (a zombie has exited)."""
+    state = subprocess.run(
+        [
+            "ps",
+            "-o",
+            "stat=",
+            "-p",
+            str(pid),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    return bool(state) and not state.startswith("Z")

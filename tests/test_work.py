@@ -33,6 +33,8 @@ import pytest
 from docs.fleet.scripts import fleet
 from scripts import _git, _locks, prove_failability, work, workspace
 from tests._idioms import json_at, json_list, json_loads, json_object
+from tests._subprocess import git_fixture
+from tests._subprocess import write_file as _write
 
 #: ``sqlite3.Cursor.fetchall``, its rows typed for the caller.
 _fetchall: Callable[[sqlite3.Cursor], list[tuple[object, ...]]] = sqlite3.Cursor.fetchall
@@ -41,34 +43,8 @@ PACKAGE = work.PACKAGE
 ME = getpass.getuser()
 
 
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _ = path.write_text(content, encoding="utf-8")
-    return path
-
-
 def _git_out(root: Path, *args: str) -> str:
-    result = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            *args,
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=_git.repository_env(),
-    )
-    return result.stdout
+    return git_fixture(root, *args, env=_git.repository_env())
 
 
 def _age(path: Path, seconds: float = 3600) -> None:

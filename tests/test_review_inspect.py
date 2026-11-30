@@ -15,6 +15,7 @@ import pytest
 
 from scripts import review_inspect
 from tests._idioms import json_at, json_list, json_loads, json_object
+from tests._subprocess import write_file as _write
 
 _JSONDocument: TypeAlias = dict[object, object]
 
@@ -74,12 +75,6 @@ OTHER = """from .sample import build
 
 VALUE = build(None, None)
 """
-
-
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    return path
 
 
 def _line_of(source: str, needle: str) -> int:

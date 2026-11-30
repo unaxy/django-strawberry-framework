@@ -16,12 +16,7 @@ import pytest
 
 from scripts import _git, _plan_common, bug_hunt
 from scripts import review_historical_package_snapshot_at_commit as snapshot
-
-
-def _write(path: Path, content: str) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    return path
+from tests._subprocess import write_file as _write
 
 
 def _one_module_listing(_args: Sequence[str]) -> str:
