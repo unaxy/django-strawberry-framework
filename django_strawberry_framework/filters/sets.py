@@ -788,14 +788,6 @@ def filter_generation_provenance(filter_instance: object) -> FilterGenerationPro
     return getattr(filter_instance, _GENERATION_PROVENANCE_ATTR, None)
 
 
-def _stamp_generation_provenance(
-    filter_instance: object,
-    record: FilterGenerationProvenance,
-) -> None:
-    """Persist ``record`` on ``filter_instance`` under the private slot."""
-    setattr(filter_instance, _GENERATION_PROVENANCE_ATTR, record)
-
-
 # Provenance origins that mark a leaf as FRAMEWORK-GENERATED: the UNMODIFIED
 # default path (``framework_default``) and the package's own relation-identity
 # replacement branches (``package_replacement``). Only these leaves, and only
@@ -1400,8 +1392,9 @@ class FilterSetMetaclass(_FilterSetMetaclassBase):
                 declaration_name in own_declared_names
                 or filter_generation_provenance(declaration) is None
             ):
-                _stamp_generation_provenance(
+                setattr(
                     declaration,
+                    _GENERATION_PROVENANCE_ATTR,
                     FilterGenerationProvenance(origin="declared"),
                 )
 
@@ -5332,7 +5325,11 @@ class FilterSet(
             default.distinct = requires_distinct
 
         def _stamp(instance: object, origin: FilterOrigin) -> None:
-            _stamp_generation_provenance(instance, FilterGenerationProvenance(origin=origin))
+            setattr(
+                instance,
+                _GENERATION_PROVENANCE_ATTR,
+                FilterGenerationProvenance(origin=origin),
+            )
 
         _stamp(default, effective_origin)
         if (

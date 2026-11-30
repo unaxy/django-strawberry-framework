@@ -1601,7 +1601,7 @@ def apply_window_pagination(
         queryset = queryset.filter(keyset_seek.q())
     annotations = {WINDOW_ROW_NUMBER: _row_number_window(partition_by, order_by)}
     if with_total_count:
-        annotations[WINDOW_TOTAL_COUNT] = _total_count_window(partition_by)
+        annotations[WINDOW_TOTAL_COUNT] = Window(Count(Value(1)), partition_by=partition_by)
     queryset = queryset.annotate(**annotations)
     if range_plan.reverse:
         if range_plan.lower_bound is not None:
@@ -1655,11 +1655,6 @@ def _row_number_window(partition_by: str, order_by: Sequence[OrderEntry]) -> Win
     return Window(RowNumber(), partition_by=partition_by, order_by=order_by)
 
 
-def _total_count_window(partition_by: str) -> Window:
-    """``COUNT(1) OVER (PARTITION BY partition_by)``: the whole partition's row count."""
-    return Window(Count(Value(1)), partition_by=partition_by)
-
-
 def _apply_keyset_counted_window(
     queryset: QuerySet[_M],
     *,
@@ -1684,7 +1679,7 @@ def _apply_keyset_counted_window(
             partition_by=partition_by,
             order_by=order_by,
         ),
-        WINDOW_TOTAL_COUNT: _total_count_window(partition_by),
+        WINDOW_TOTAL_COUNT: Window(Count(Value(1)), partition_by=partition_by),
         WINDOW_KEYSET_SEEK_COUNT: Window(Count("pk", filter=seek_q), partition_by=partition_by),
     }
     if range_plan.add_marker_rows:

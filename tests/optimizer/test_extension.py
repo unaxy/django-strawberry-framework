@@ -124,7 +124,7 @@ from django_strawberry_framework.optimizer.selections import (
 )
 from django_strawberry_framework.permissions import apply_cascade_permissions
 from django_strawberry_framework.registry import iter_subsystem_clears, registry
-from django_strawberry_framework.resource_policy import _armed_budget
+from django_strawberry_framework.resource_policy import _active_budget
 from django_strawberry_framework.types.resolvers import (
     _will_lazy_load_many,
     _will_lazy_load_single,
@@ -5117,7 +5117,7 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
                 assert _active_optimizer() is None
                 assert execution_plan_memo() is None
                 mirrored = _published_optimizer_keys(info.context)
-                outer_budget = _armed_budget()
+                outer_budget = _active_budget.get()
                 assert outer_budget is not None
                 document = "{ items: allItems { category { name } } }"
                 if offload:
@@ -5127,7 +5127,7 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
                     )
                 else:
                     inner = unoptimized.execute_sync(document, context_value=info.context)
-                assert _armed_budget() is outer_budget
+                assert _active_budget.get() is outer_budget
                 assert inner.errors is None, inner.errors
                 assert inner.data is not None
                 assert all(_at(item, "category", "name") for item in _list_at(inner.data, "items"))
@@ -5176,7 +5176,7 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
         assert [error.message for error in event.errors or ()] == ["Unplanned N+1: category"]
         assert active_strictness() is None
         assert execution_plan_memo() is None
-        assert _armed_budget() is None
+        assert _active_budget.get() is None
     assert len(nested_results) == 2
     for stream in (held, planned):
         with pytest.raises(StopAsyncIteration):

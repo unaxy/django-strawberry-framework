@@ -79,7 +79,6 @@ from django_strawberry_framework.optimizer.nested_planner import (
     _aliased_arguments_diverge,
     _concrete_order_columns,
     _divergent_key_windows,
-    _response_key_arguments_conflict,
 )
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
@@ -4275,7 +4274,7 @@ def test_merge_flags_same_key_conflicting_arguments() -> None:
             _sel("loansConnection", arguments={"first": 2}),
         ],
     )[0]
-    assert _response_key_arguments_conflict(conflicted) is True
+    assert getattr(conflicted, "_optimizer_response_key_argument_conflict", False) is True
 
     agreeing = _merge_aliased_selections(
         [
@@ -4283,10 +4282,10 @@ def test_merge_flags_same_key_conflicting_arguments() -> None:
             _sel("loansConnection", arguments={"first": 2}),
         ],
     )[0]
-    assert _response_key_arguments_conflict(agreeing) is False
+    assert getattr(agreeing, "_optimizer_response_key_argument_conflict", False) is False
 
     plain = _sel("loansConnection", arguments={"first": 2})
-    assert _response_key_arguments_conflict(plain) is False
+    assert getattr(plain, "_optimizer_response_key_argument_conflict", False) is False
 
 
 def test_conflicting_same_key_connection_stays_fully_unplanned() -> None:

@@ -573,14 +573,6 @@ class _BudgetScope:
     adopted: bool = False
 
 
-def _armed_budget() -> _RequestBudget | None:
-    """Return the budget armed here, or ``None``.
-
-    The one read every seam in this module goes through.
-    """
-    return _active_budget.get()
-
-
 def begin_resource_budget(context: object, policy: ResourcePolicy) -> _BudgetScope:
     """Arm ``policy`` as this operation's budget and publish it; returns its scope.
 
@@ -646,7 +638,7 @@ def armed_resource_policy() -> ResourcePolicy | None:
     and falls back to the published mirror, while a caller of this one wants to
     know whether a budget is armed at all.
     """
-    budget = _armed_budget()
+    budget = _active_budget.get()
     return None if budget is None else budget.policy
 
 
@@ -657,7 +649,7 @@ def record_admission_rejection(rejection: ResourceLimitExceeded) -> None:
     ``strawberry.Schema`` case a caller reaches by invoking a hook outside an
     operation scope: there is no operation for a verdict to belong to.
     """
-    budget = _armed_budget()
+    budget = _active_budget.get()
     if budget is not None:
         budget.rejection = rejection
 
@@ -670,7 +662,7 @@ def admission_rejection() -> ResourceLimitExceeded | None:
     client, and what is published is writable by anything else in the extension
     chain.
     """
-    budget = _armed_budget()
+    budget = _active_budget.get()
     return None if budget is None else budget.rejection
 
 
@@ -710,7 +702,7 @@ def policy_from_info(info: object) -> ResourcePolicy:
     ``strawberry.Schema`` that never installed the extension, and never needs a
     ``None`` branch of its own.
     """
-    budget = _armed_budget()
+    budget = _active_budget.get()
     if budget is not None:
         return budget.policy
     value = get_context_value(getattr(info, "context", None), DST_RESOURCE_POLICY)
@@ -739,7 +731,7 @@ def check_deadline(info: object) -> None:
     timestamp is worse than useless - it reads as a bound the deployment never
     configured.
     """
-    budget = _armed_budget()
+    budget = _active_budget.get()
     mirror = get_context_value(getattr(info, "context", None), DST_RESOURCE_DEADLINE)
     armed = None if budget is None else budget.deadline
     deadlines = [value for value in (armed, mirror) if _is_builtin_number(value)]

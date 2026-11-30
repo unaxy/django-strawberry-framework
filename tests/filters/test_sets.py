@@ -177,7 +177,6 @@ from django_strawberry_framework.filters.sets import (
     _queryset_integer_column,
     _relation_membership,
     _release_is_audited,
-    _stamp_generation_provenance,
     filter_generation_provenance,
 )
 from django_strawberry_framework.optimizer.predicates import correlated_inner_root
@@ -11890,8 +11889,9 @@ def test_candidate_metadata_helper_raises_on_unclassifiable_framework_leaf() -> 
     synthetic provenance-stamped filter whose ``field_name`` is garbage.
     """
     leaf = django_filters.CharFilter(field_name="not_a_real_field")
-    _stamp_generation_provenance(
+    setattr(
         leaf,
+        _GENERATION_PROVENANCE_ATTR,
         FilterGenerationProvenance(origin="framework_default"),
     )
     with pytest.raises(PathResolutionError):
@@ -11901,7 +11901,7 @@ def test_candidate_metadata_helper_raises_on_unclassifiable_framework_leaf() -> 
 def test_candidate_metadata_helper_never_classifies_declared_leaf() -> None:
     """A declared leaf with a garbage path returns ``None`` and is NEVER classified."""
     leaf = django_filters.CharFilter(field_name="not_a_real_field")
-    _stamp_generation_provenance(leaf, FilterGenerationProvenance(origin="declared"))
+    setattr(leaf, _GENERATION_PROVENANCE_ATTR, FilterGenerationProvenance(origin="declared"))
     # No raise despite the unresolvable path -- declared leaves fail closed.
     assert _candidate_metadata_for(library_models.Book, leaf) is None
 
@@ -12619,8 +12619,9 @@ def test_method_owned_leaf_is_ineligible_on_framework_many_side_path() -> None:
         return qs
 
     leaf = CharFilter(field_name="genres", method=_passthrough_method)
-    _stamp_generation_provenance(
+    setattr(
         leaf,
+        _GENERATION_PROVENANCE_ATTR,
         FilterGenerationProvenance(origin="framework_default"),
     )
     assert _is_audited_family(leaf)  # CharFilter IS a registered family
@@ -13571,8 +13572,9 @@ def test_unknown_family_leaf_is_ineligible_on_framework_many_side_path() -> None
     reads were audited.
     """
     leaf = _UnknownFamilyFilter(field_name="genres")
-    _stamp_generation_provenance(
+    setattr(
         leaf,
+        _GENERATION_PROVENANCE_ATTR,
         FilterGenerationProvenance(origin="framework_default"),
     )
     assert not _is_audited_family(leaf)

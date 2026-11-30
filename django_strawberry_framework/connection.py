@@ -1593,7 +1593,7 @@ def _finalize_queryset(
     """Apply the sync pipeline tail: deterministic total order, then optimizer plan.
 
     The ordering and planning tail of the spec-030 Decision 7 pipeline;
-    ``_finalize_queryset_async`` is the async pipeline's twin. Both colors share
+    ``_pipeline_async`` ends in the async pipeline's twin. Both colors share
     the total order through ``_ordered_for_window``, whose order is pure
     queryset-method calls on a lazy queryset. The plan is not I/O-free: building
     a plan runs each planned target's ``get_queryset``, so the async twin builds it
@@ -1661,21 +1661,6 @@ def _ordered_for_window(
     if ordered != applied:
         qs = qs.order_by(*ordered)
     return qs
-
-
-async def _finalize_queryset_async(
-    target_type: type[DjangoType],
-    qs: models.QuerySet[models.Model],
-    info: Info[object, object],
-    *,
-    definition: DjangoTypeDefinition,
-) -> models.QuerySet[models.Model]:
-    """``_finalize_queryset`` for the async pipeline: a plan to build is built off the loop."""
-    return await apply_connection_optimization_async(
-        target_type,
-        _ordered_for_window(qs, definition=definition),
-        info,
-    )
 
 
 def _prepare_pipeline_source(
@@ -1894,7 +1879,11 @@ async def _pipeline_async(
             info,
             model=definition.model,
         )
-    return await _finalize_queryset_async(target_type, qs, info, definition=definition)
+    return await apply_connection_optimization_async(
+        target_type,
+        _ordered_for_window(qs, definition=definition),
+        info,
+    )
 
 
 def _pipeline_for_executor(

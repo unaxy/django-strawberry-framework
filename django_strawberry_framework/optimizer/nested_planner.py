@@ -290,17 +290,6 @@ def _resolver_identities_for(
     return runtime_paths, resolver_identities
 
 
-def _response_key_arguments_conflict(selection: FieldSelection) -> bool:
-    """Return whether one response key carries two DIFFERENT argument payloads.
-
-    Set by ``_record_response_key_arguments`` when parent-alias subtrees were
-    union-merged (the only reachable source - graphql-core validation rules
-    the shape out within one selection set). Selections built outside
-    ``_merge_aliased_selections`` never carry the flag.
-    """
-    return getattr(selection, "_optimizer_response_key_argument_conflict", False)
-
-
 def _aliased_arguments_diverge(selection: FieldSelection) -> bool:
     """Return whether a merged selection's aliases carry divergent arguments.
 
@@ -1135,7 +1124,7 @@ def plan_connection_relation(
     if hint_is_skip(hints_map.get(relation_field_name)):
         return plan
     # (b) Refusal arms detectable before any queryset is built -> UNPLANNED.
-    if _response_key_arguments_conflict(sel):
+    if getattr(sel, "_optimizer_response_key_argument_conflict", False):
         fallback(response_keys(sel), "conflicting arguments for one response key")
         # ONE response key carries two different argument payloads - reachable
         # only when different parent-alias subtrees were union-merged (their
