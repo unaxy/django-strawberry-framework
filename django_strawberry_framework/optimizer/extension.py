@@ -1336,8 +1336,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # dedupe is a multi-type artifact, not generic defensiveness - every
         # reachable type is still audited (we cannot skip secondaries, since
         # a secondary may expose a relation the primary hides).
-        seen: set[tuple[type[models.Model], str]] = set()
-        warnings: list[str] = []
+        warnings: dict[tuple[type[models.Model], str], str] = {}
         for _model, type_cls in registry.iter_types():
             if type_cls not in reachable:
                 continue
@@ -1353,15 +1352,12 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
                 if hint_is_skip(hints.get(field_name)):
                     continue
                 if meta.related_model is not None and registry.get(meta.related_model) is None:
-                    key = (_model, field_name)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    warnings.append(
+                    _ = warnings.setdefault(
+                        (_model, field_name),
                         f"{introspection.name(type_cls)} ({introspection.name(_model)}.{field_name}) "
                         "has no registered target DjangoType",
                     )
-        return warnings
+        return list(warnings.values())
 
     @staticmethod
     def _build_cache_key(

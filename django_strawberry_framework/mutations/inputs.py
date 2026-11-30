@@ -75,7 +75,6 @@ from django_strawberry_framework.utils.inputs import (
 from django_strawberry_framework.utils.relations import (
     RelationLink,
     carrier_backed_link,
-    is_forward_concrete_relation,
     is_forward_many_to_many,
     is_many_side_relation_kind,
     is_model_class,
@@ -564,10 +563,9 @@ def _relation_field_index(
 
     A forward FK / OneToOne is keyed by its ``<field>_id`` input attr (via
     ``relation_input_python_attr``, the same body the generator composes). The guard
-    requires a **concrete DB column** (``column is not None``) and a non-``None``
-    ``related_model`` so a *virtual* relation - a ``GenericForeignKey`` reports
-    ``is_relation=True`` with ``column=None`` and ``related_model=None`` - is
-    never indexed as a decode-able FK. The generator already
+    requires a **stored DB column** (``is_stored_column``: Django's ``concrete_fields``)
+    so a *virtual* relation - a ``GenericForeignKey`` reports ``is_relation=True``
+    with ``column=None`` - is never indexed as a decode-able FK. The generator already
     excludes virtual relations from the input, so this only hardens the index
     against ever mis-mapping one.
     """
@@ -576,7 +574,7 @@ def _relation_field_index(
     for field in model._meta.get_fields():
         if is_forward_many_to_many(field):
             m2m_by_name[relation_input_python_attr(field)] = field
-        elif is_forward_concrete_relation(field):
+        elif is_stored_column(field) and relation_bool(field, "is_relation"):
             fk_by_attr[relation_input_python_attr(field)] = field
     return fk_by_attr, m2m_by_name
 

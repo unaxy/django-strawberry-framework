@@ -583,9 +583,8 @@ or remove `orderBy` from SDL after validation had proved the target declares one
 
 The connection field holds the same invariant on the same object, because it shares the
 validator. `DjangoConnectionField` threads its captured definition into the generated
-connection class (`django_strawberry_framework/connection.py::_generate_connection_class`, and
-through it `django_strawberry_framework/connection.py::_connection_type_for` and
-`django_strawberry_framework/connection.py::_build_total_count_connection`), into its
+connection class (`django_strawberry_framework/connection.py::_generate_connection_class`,
+reached through `django_strawberry_framework/connection.py::_connection_type_for`), into its
 synthesized signature, into both pipelines, and into the resolve-time total order
 (`django_strawberry_framework/connection.py::_finalize_queryset`, whose model and `cursor_field`
 both come from it). The keyset vocabulary is fixed at class generation from that definition

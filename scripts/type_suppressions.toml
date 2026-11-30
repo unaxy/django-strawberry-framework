@@ -429,7 +429,6 @@
 "tests/utils/test_querysets.py::test_validate_post_orderset_result_routing_hints_none_vs_empty" = { reportArgumentType = 1 }
 "tests/utils/test_querysets.py::test_visibility_source_must_be_a_queryset" = { reportArgumentType = 1 }
 "tests/utils/test_relations.py::test_classify_path_non_string_path_raises_typed_path_error" = { reportArgumentType = 1 }
-"tests/utils/test_relations.py::test_is_forward_concrete_relation" = { reportArgumentType = 2, reportCallIssue = 2 }
 "tests/utils/test_relations.py::test_lookup_validation_rejects_a_non_string_expression" = { reportArgumentType = 1 }
 "tests/utils/test_relations.py::test_many_path_probe_rejects_a_non_string_path" = { reportArgumentType = 1 }
 "tests/utils/test_relations.py::test_relation_path_hop_and_classified_path_are_frozen" = { reportAttributeAccessIssue = 2 }

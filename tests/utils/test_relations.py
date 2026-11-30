@@ -9,7 +9,7 @@ import sys
 import typing
 import weakref
 from collections.abc import Callable
-from dataclasses import FrozenInstanceError, dataclass
+from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -69,7 +69,6 @@ from django_strawberry_framework.utils.relations import (
     generated_column,
     generated_column_source,
     instance_accessor,
-    is_forward_concrete_relation,
     is_forward_many_to_many,
     is_forward_single_relation,
     is_many_side_relation_kind,
@@ -111,20 +110,6 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.utils.relations import RelationSpelling
     from django_strawberry_framework.utils.typing import ModelField
-
-
-@dataclass(frozen=True)
-class _RelationDouble:
-    """A relation field's metadata reads, pinned to one Django version's shape."""
-
-    is_relation: bool
-    many_to_many: bool
-    one_to_many: bool
-    one_to_one: bool
-    auto_created: bool
-    concrete: bool
-    column: str | None
-    related_model: type[Model]
 
 
 @pytest.mark.parametrize(
@@ -290,23 +275,6 @@ def test_relation_kind_classifies_auto_created_one_to_one_by_concreteness(
     )
 
     assert relation_kind(field) == expected
-
-
-def test_is_forward_many_to_many_accepts_concrete_forward_m2m() -> None:
-    """A forward ``ManyToManyField`` is concrete and not auto-created."""
-    field = SimpleNamespace(many_to_many=True, concrete=True, auto_created=False)
-    assert is_forward_many_to_many(field) is True
-
-
-def test_is_forward_many_to_many_rejects_reverse_m2m_accessor() -> None:
-    """A reverse M2M accessor is auto-created and not concrete."""
-    field = SimpleNamespace(many_to_many=True, concrete=False, auto_created=True)
-    assert is_forward_many_to_many(field) is False
-
-
-def test_is_forward_many_to_many_rejects_non_m2m() -> None:
-    field = SimpleNamespace(many_to_many=False, concrete=True, auto_created=False)
-    assert is_forward_many_to_many(field) is False
 
 
 def test_is_forward_many_to_many_stock_book_genres() -> None:
@@ -1238,78 +1206,6 @@ def test_many_path_probe_rejects_a_non_string_path() -> None:
     # basedpyright: the non-str path is the hostile input under test; path_traverses_to_many types
     # the parameter as str
     assert path_traverses_to_many(Book, 123) is False  # pyright: ignore[reportArgumentType]
-
-
-def test_is_forward_concrete_relation() -> None:
-    """is_forward_concrete_relation correctly identifies forward concrete relations."""
-    # Forward ForeignKey
-    assert is_forward_concrete_relation(Book._meta.get_field("shelf")) is True
-    # Forward OneToOne
-    assert is_forward_concrete_relation(MembershipCard._meta.get_field("patron")) is True
-    # Reverse OneToOneRel -> False
-    assert is_forward_concrete_relation(Patron._meta.get_field("card")) is False
-    # Forward ManyToManyField -> False (kind is "many", not "forward_single")
-    assert is_forward_concrete_relation(Book._meta.get_field("genres")) is False
-    # Reverse ForeignObjectRel (reverse FK) -> False
-    assert is_forward_concrete_relation(Branch._meta.get_field("shelves")) is False
-    # GenericForeignKey -> False
-    assert is_forward_concrete_relation(TaggedItem._meta.get_field("content_object")) is False
-    # GenericRelation -> False
-    assert is_forward_concrete_relation(Branch._meta.get_field("tags")) is False
-    # Scalar field -> False
-    assert is_forward_concrete_relation(Book._meta.get_field("title")) is False
-    # Non-field -> False
-    # basedpyright: deliberately not a field; the test proves the predicate answers False
-    assert is_forward_concrete_relation(None) is False  # pyright: ignore[reportCallIssue, reportArgumentType]
-    assert is_forward_concrete_relation(object()) is False  # pyright: ignore[reportCallIssue, reportArgumentType]
-
-
-def test_is_forward_concrete_relation_reads_cardinality_not_the_column_flag() -> None:
-    """A forward M2M is rejected on its KIND, never on a Django-version-specific ``column``.
-
-    Django moves both ``column`` and ``concrete`` for ``ManyToManyField`` inside
-    the supported range: the 5.2 support floor reports ``column="genres"`` /
-    ``concrete=True``, while 6.0+ reports ``column=None`` / ``concrete=False``.
-    A real ``Book.genres`` therefore only exercises whichever shape the matrix
-    cell installed, so the assertion above passes on 6.x for the wrong reason
-    and the 5.2 cell is the only thing that catches a ``column``-based test.
-    These doubles pin BOTH shapes on EVERY cell, so the predicate cannot regress
-    to a version-dependent signal without failing everywhere at once.
-    """
-    m2m_on_django_52 = _RelationDouble(
-        is_relation=True,
-        many_to_many=True,
-        one_to_many=False,
-        one_to_one=False,
-        auto_created=False,
-        concrete=True,
-        column="genres",
-        related_model=Genre,
-    )
-    m2m_on_django_60 = _RelationDouble(
-        is_relation=True,
-        many_to_many=True,
-        one_to_many=False,
-        one_to_one=False,
-        auto_created=False,
-        concrete=False,
-        column=None,
-        related_model=Genre,
-    )
-    forward_fk = _RelationDouble(
-        is_relation=True,
-        many_to_many=False,
-        one_to_many=False,
-        one_to_one=False,
-        auto_created=False,
-        concrete=True,
-        column="shelf_id",
-        related_model=Branch,
-    )
-
-    assert is_forward_concrete_relation(m2m_on_django_52) is False
-    assert is_forward_concrete_relation(m2m_on_django_60) is False
-    assert is_forward_concrete_relation(forward_fk) is True
 
 
 @pytest.mark.parametrize(

@@ -512,18 +512,15 @@ def _generated_filter_field(
 # Django's text-pattern lookups. Each compares the column's TEXT rendering against
 # the right-hand side and never runs it through the column's value conversion
 # (``prepare_rhs = False``), so its operand is a string whatever the column type.
-# Matched by class, so a field's own lookup registered under one of these names
-# (``ArrayField``'s ``contains`` is array containment) is not one of them.
+# Matched by class (each ``i``-variant subclasses its row here), so a field's own lookup
+# registered under one of these names (``ArrayField``'s ``contains`` is array containment)
+# is not one of them.
 _TEXT_PATTERN_LOOKUPS: tuple[type[object], ...] = (
     model_lookups.IExact,
     model_lookups.Contains,
-    model_lookups.IContains,
     model_lookups.StartsWith,
-    model_lookups.IStartsWith,
     model_lookups.EndsWith,
-    model_lookups.IEndsWith,
     model_lookups.Regex,
-    model_lookups.IRegex,
 )
 
 

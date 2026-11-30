@@ -73,32 +73,7 @@ def relation_name(field: object, name: str) -> str | None:
     return value
 
 
-class _RelationFieldLike(Protocol):
-    """Shape contract for the five Django relation flags the relation classifiers read.
-
-    Every caller in the package hands in a real Django relation field or rel
-    descriptor whose ``many_to_many`` / ``one_to_many`` / ``one_to_one`` /
-    ``auto_created`` / ``concrete`` attributes are always present. The narrower
-    annotation documents the read contract; ``getattr(..., False)`` in the body
-    still defends against shapes that omit a flag. The flags are read, never
-    written, and a ``None`` reads as ``False`` (a plain Django ``Field`` carries
-    ``None`` in the three cardinality slots), so a read-only snapshot such as
-    ``FieldMeta`` satisfies the contract as well.
-    """
-
-    @property
-    def many_to_many(self) -> bool | None: ...
-    @property
-    def one_to_many(self) -> bool | None: ...
-    @property
-    def one_to_one(self) -> bool | None: ...
-    @property
-    def auto_created(self) -> bool | None: ...
-    @property
-    def concrete(self) -> bool | None: ...
-
-
-class _TraversableRelationLike(_RelationFieldLike, Protocol):
+class _TraversableRelationLike(Protocol):
     """A relation whose ``path_infos`` a path walk can follow."""
 
     @property
@@ -699,31 +674,9 @@ def path_traverses_to_many(model: type[models.Model], field_path: str) -> bool:
     return _path_traverses_to_many_cached(model, field_path)
 
 
-@overload
-def is_forward_many_to_many(field: ModelField) -> TypeGuard[ConcreteField]: ...
-@overload
-def is_forward_many_to_many(field: object) -> bool: ...
-def is_forward_many_to_many(field: object) -> bool:
-    """Return ``True`` for a forward, writable ``ManyToManyField``.
-
-    ``relation_kind`` maps BOTH a forward ``ManyToManyField`` and an
-    auto-created reverse M2M accessor (``ManyToManyRel``) to ``"many"`` -
-    cardinality-wise they are identical, so the classifier cannot tell them
-    apart. The mutation surfaces need the finer distinction: only a forward,
-    writable M2M is an editable column a write can set / index. A forward
-    ``ManyToManyField`` is ``concrete`` (equivalently, not ``auto_created``);
-    the reverse accessor is ``auto_created`` and not ``concrete``.
-
-    Single-sited here so the predicate cannot drift across the write
-    surfaces that select editable / attestable M2M fields. Each flag is read
-    through ``relation_bool``, ``relation_kind``'s read contract: an absent or
-    ``None`` flag reads as ``False``. Over a model field, ``True`` narrows it to
-    the forward ``ManyToManyField`` (a concrete ``Field``, never a reverse rel).
-    """
-    many_to_many = relation_bool(field, "many_to_many")
-    concrete = relation_bool(field, "concrete")
-    auto_created = relation_bool(field, "auto_created")
-    return many_to_many and (concrete or not auto_created)
+def is_forward_many_to_many(field: object) -> TypeGuard[ConcreteField]:
+    """Return whether ``field`` is a forward ``ManyToManyField`` (never its reverse rel)."""
+    return is_concrete_field(field) and relation_bool(field, "many_to_many")
 
 
 def is_forward_single_relation(field: object) -> bool:
@@ -735,52 +688,6 @@ def is_forward_single_relation(field: object) -> bool:
     too, since a plain column also classifies ``"forward_single"``.
     """
     return relation_bool(field, "is_relation") and relation_kind(field) == "forward_single"
-
-
-@overload
-def is_forward_concrete_relation(field: ModelField) -> TypeGuard[ConcreteField]: ...
-@overload
-def is_forward_concrete_relation(field: _RelationFieldLike) -> bool: ...
-def is_forward_concrete_relation(field: object) -> bool:
-    """Return whether ``field`` is a forward FK / OneToOne with a real DB column.
-
-    The predicate is exactly "``is_forward_single_relation``, and backed by a
-    real local column": cardinality is decided by ``relation_kind`` - this
-    module's single site of the relation taxonomy - through that owner. Cardinality
-    deliberately does NOT come from ``column`` / ``concrete``: Django moves BOTH
-    flags for ``ManyToManyField`` inside the supported range. On the 5.2 support
-    floor a forward M2M reports ``column="genres"`` and ``concrete=True``
-    (``Field.set_attributes_from_name`` fills the attname in even though no such
-    column exists on the source table - the pairing lives in the through table);
-    6.0+ reports ``column=None`` and ``concrete=False``. A ``column``-only test
-    therefore called a forward M2M a forward concrete relation on 5.2 and not on
-    6.x - one predicate answering two ways across one supported matrix. The
-    cardinality flags ``relation_kind`` reads (``many_to_many`` / ``one_to_many`` /
-    ``one_to_one`` / ``auto_created``) are stable across that range, so routing
-    the cardinality question through it makes the answer version-independent.
-
-    The M2M exclusion belongs HERE rather than at the callers, so every caller
-    inherits the whole contract: ``mutations/inputs.py::_relation_field_index`` answers a
-    forward M2M through ``is_forward_many_to_many`` and every other relation through this
-    predicate, with no cardinality-flag read of its own.
-
-    The ``column`` / ``related_model`` reads stay load-bearing AFTER the kind
-    gate, because a forward ``GenericForeignKey`` also classifies
-    ``"forward_single"``: it carries ``ct_field`` / ``fk_field``, not the
-    ``content_type_field_name`` / ``object_id_field_name`` slots that mark a
-    ``GenericRelation``, so the ``"generic"`` arm never claims it. It is virtual
-    all the same (``column=None``, ``related_model=None``), and excluding it
-    keeps a scalar that merely shares a name with a virtual or reverse relation from
-    being misclassified by the FK index.
-
-    Over a model field, ``True`` narrows it to the forward FK / OneToOne ``Field``.
-    """
-    if not is_forward_single_relation(field):
-        return False
-    return (
-        getattr(field, "column", None) is not None
-        and getattr(field, "related_model", None) is not None
-    )
 
 
 @dataclass(frozen=True)

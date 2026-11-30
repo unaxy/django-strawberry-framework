@@ -292,9 +292,7 @@ def published_argument_wire_name(
     spelling the default ``NameConverter`` would have published.
     """
     published = published_argument(info, parameter_name)
-    if published is None:
-        return default
-    return published[0]
+    return default if published is None else published[0]
 
 
 def published_python_name(

@@ -357,8 +357,7 @@ def _concrete_order_terms(
     than collapse to a bare ``(attname, direction)`` that would falsely read as
     covered (``plans.py::order_entry_has_explicit_nulls``).
     """
-    terms: list[tuple[str, bool]] = []
-    seen: set[str] = set()
+    terms: dict[str, bool] = {}
     for entry in order_by:
         if order_entry_has_explicit_nulls(entry):
             return None
@@ -369,11 +368,8 @@ def _concrete_order_terms(
         field = _window_column(model, name)
         if field is None:
             return None
-        if field.attname in seen:
-            continue
-        seen.add(field.attname)
-        terms.append((field.attname, descending))
-    return terms
+        _ = terms.setdefault(field.attname, descending)
+    return list(terms.items())
 
 
 def _window_column(related_model: type[models.Model], ref: str) -> ConcreteField | None:

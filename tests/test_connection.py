@@ -22,6 +22,7 @@ from apps.products.models import Category, Item
 from django.db import models
 from graphql import GraphQLError
 from strawberry import relay
+from strawberry.types import get_object_definition
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -147,7 +148,7 @@ def test_connection_type_for_generates_named_subclass_when_opted_in() -> None:
 
     connection_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
     assert connection_type.__name__ == "OptedNodeConnection"
-    assert "total_count" in connection_type.__annotations__
+    assert get_object_definition(connection_type, strict=True).get_field("total_count")
     assert issubclass(connection_type, DjangoConnection)
 
 
@@ -277,7 +278,7 @@ def test_connection_type_for_returns_concrete_subclass_without_opt_in() -> None:
     assert issubclass(connection_type, DjangoConnection)
     assert connection_type is not DjangoConnection
     assert connection_type.__name__ == "BareNodeConnection"
-    assert "total_count" not in getattr(connection_type, "__annotations__", {})
+    assert get_object_definition(connection_type, strict=True).get_field("total_count") is None
 
 
 def test_connection_type_for_returns_concrete_subclass_when_total_count_false() -> None:
@@ -288,7 +289,7 @@ def test_connection_type_for_returns_concrete_subclass_when_total_count_false() 
     assert issubclass(connection_type, DjangoConnection)
     assert connection_type is not DjangoConnection
     assert connection_type.__name__ == "FalseNodeConnection"
-    assert "total_count" not in getattr(connection_type, "__annotations__", {})
+    assert get_object_definition(connection_type, strict=True).get_field("total_count") is None
 
 
 # =============================================================================
@@ -467,7 +468,7 @@ def test_connection_type_for_generates_total_count_for_direct_relay_inheritance(
         DirectCountNode.__django_strawberry_definition__,
     )
     assert connection_type.__name__ == "DirectCountConnection"
-    assert "total_count" in connection_type.__annotations__
+    assert get_object_definition(connection_type, strict=True).get_field("total_count")
 
     # Schema-level: ``totalCount`` is exposed in the SDL for the direct-inheritance type.
     sdl = str(_schema_for(DirectCountNode))
