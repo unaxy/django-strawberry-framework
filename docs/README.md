@@ -216,8 +216,8 @@ The contract is strictly **ordered offset**, not stable or repeatable pagination
 inject no primary-key tiebreaker and no `DISTINCT`; consumers wanting deterministic
 pagination across pages with duplicate values must append a unique final term to the ordering
 themselves. Under async execution the field's queryset, and any lazy `QuerySet` a plain
-resolver hands a list field, completes off the event loop through the package's internal
-[async queryset completion adapter][glossary-async-queryset-completion-adapter] without
+resolver hands a list field, completes off the event loop through graphql-core's
+[async queryset completion][glossary-async-queryset-completion] without
 requiring `DJANGO_ALLOW_ASYNC_UNSAFE`. See
 [`GLOSSARY.md#djangolistfield`][glossary-djangolistfield].
 
@@ -957,7 +957,7 @@ django-strawberry-framework = { path = "../django-strawberry-framework", editabl
 <!-- docs/ -->
 [glossary]: GLOSSARY.md
 [glossary-apply-cascade-permissions]: GLOSSARY.md#apply_cascade_permissions
-[glossary-async-queryset-completion-adapter]: GLOSSARY.md#async-queryset-completion-adapter
+[glossary-async-queryset-completion]: GLOSSARY.md#async-queryset-completion
 [glossary-auth-mutations]: GLOSSARY.md#auth-mutations
 [glossary-connection-aware-optimizer-planning]: GLOSSARY.md#connection-aware-optimizer-planning
 [glossary-debug-toolbar-middleware]: GLOSSARY.md#debug-toolbar-middleware

@@ -129,7 +129,6 @@ from .utils.querysets import (
     resolve_order_name,
     selected_order,
     take_order_expansion_step,
-    wrap_async_queryset_adapter,
 )
 from .utils.typing import _OptionsAny, is_async_callable
 
@@ -1374,7 +1373,7 @@ async def _execute_queryset_pipeline_async(
 
     _check_nonzero_offset_guard(queryset, args_record, orderset_class, info)
 
-    bounded = _windowed_rows(
+    return _windowed_rows(
         queryset,
         info,
         max_rows,
@@ -1382,7 +1381,6 @@ async def _execute_queryset_pipeline_async(
         offset=args_record.offset,
         requested_limit=args_record.limit,
     )
-    return wrap_async_queryset_adapter(bounded)
 
 
 def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
@@ -1448,9 +1446,9 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
     ``ListArgumentError`` with ``reason="over_ceiling"``.
 
     Async execution:
-    Under asynchronous execution, querysets are completed through the package-internal
-    async-only completion adapter, preventing synchronous event-loop iteration during
-    GraphQL result execution while preserving query optimization.
+    Under asynchronous execution the field returns its final sliced queryset unevaluated,
+    and graphql-core's list completion fetches its rows through ``QuerySet.__aiter__``,
+    off the event loop, after the root optimizer has planned it.
 
     Optimizer cooperation rides the root-gated optimizer extension hook, so
     root-position list selections receive automatic select_related / prefetch_related

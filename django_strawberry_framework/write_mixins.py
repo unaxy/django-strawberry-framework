@@ -328,20 +328,17 @@ def resolver_seams(
     module_path: str,
     sync_name: str,
     async_name: str,
-    *,
-    with_id: bool = True,
 ) -> tuple[_SeamClassmethod, _SeamClassmethod]:
     """Build the ``(resolve_sync, resolve_async)`` classmethod pair a mutation base exposes.
 
     Each flavor base overriding ``DjangoMutation``'s seams (``DjangoModelFormMutation`` /
-    ``DjangoFormMutation`` / ``SerializerMutation``) exposes an identical
+    ``SerializerMutation``) exposes an identical
     ``resolve_sync`` / ``resolve_async`` seam: a function-local import of the flavor's
     resolver module (the cycle guard - the import runs at RESOLVE time, not class /
     module load) then a delegate to that module's entry with the GraphQL ``data`` /
-    ``id`` kwargs. Single-sites the six bodies as one factory: ``module_path`` is
-    the flavor's resolver module, ``sync_name`` / ``async_name`` the entries it
-    delegates to, and ``with_id`` is ``False`` for the model-LESS plain
-    ``DjangoFormMutation`` (whose seam signature is ``(info, *, data)`` - no ``id``).
+    ``id`` kwargs. Single-sites the four bodies as one factory: ``module_path`` is
+    the flavor's resolver module, and ``sync_name`` / ``async_name`` the entries it
+    delegates to.
 
     Each call produces FRESH classmethod objects, so ``SubclassA.resolve_sync.__func__
     is BaseA.resolve_sync.__func__`` (inheritance) while ``BaseA.resolve_sync.__func__
@@ -350,49 +347,28 @@ def resolver_seams(
     ``resolve_sync, resolve_async = resolver_seams(...)`` so both land in the class
     ``__dict__``.
     """
-    if with_id:
 
-        def resolve_sync(
-            cls: type[object],
-            info: Info[object, object],
-            *,
-            data: object,
-            id: object,  # noqa: A002 - the GraphQL argument name
-        ) -> object:
-            """Delegate to the flavor's sync resolver entry (function-local import cycle guard)."""
-            return dispatch_resolver_entry(module_path, sync_name, cls, info, data=data, id=id)
-
-        def resolve_async(
-            cls: type[object],
-            info: Info[object, object],
-            *,
-            data: object,
-            id: object,  # noqa: A002 - the GraphQL argument name
-        ) -> object:
-            """Delegate to the flavor's async resolver entry (function-local import cycle guard)."""
-            return dispatch_resolver_entry(module_path, async_name, cls, info, data=data, id=id)
-
-        return classmethod(resolve_sync), classmethod(resolve_async)
-
-    def resolve_sync_without_id(
+    def resolve_sync(
         cls: type[object],
         info: Info[object, object],
         *,
         data: object,
+        id: object,  # noqa: A002 - the GraphQL argument name
     ) -> object:
-        """Delegate to the flavor's sync resolver entry (no ``id`` - model-less flavor)."""
-        return dispatch_resolver_entry(module_path, sync_name, cls, info, data=data)
+        """Delegate to the flavor's sync resolver entry (function-local import cycle guard)."""
+        return dispatch_resolver_entry(module_path, sync_name, cls, info, data=data, id=id)
 
-    def resolve_async_without_id(
+    def resolve_async(
         cls: type[object],
         info: Info[object, object],
         *,
         data: object,
+        id: object,  # noqa: A002 - the GraphQL argument name
     ) -> object:
-        """Delegate to the flavor's async resolver entry (no ``id`` - model-less flavor)."""
-        return dispatch_resolver_entry(module_path, async_name, cls, info, data=data)
+        """Delegate to the flavor's async resolver entry (function-local import cycle guard)."""
+        return dispatch_resolver_entry(module_path, async_name, cls, info, data=data, id=id)
 
-    return classmethod(resolve_sync_without_id), classmethod(resolve_async_without_id)
+    return classmethod(resolve_sync), classmethod(resolve_async)
 
 
 def dispatch_resolver_entry(

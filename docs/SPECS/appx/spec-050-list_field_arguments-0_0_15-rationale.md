@@ -287,7 +287,7 @@ from the related model's `_default_manager.all()`, and Django's `prefetch_one_le
 in the cache and a row over it passes while exercising nothing. The live rows mount the model's
 default manager instead (`Loan.objects = LoanQuerySet.as_manager()`).
 
-### Decision 9 — a request with no list argument runs the plain bounded path; async only adapts completion
+### Decision 9 — a request with no list argument runs the plain bounded path in both colors
 
 Spec: [Decision 9][spec-050-d9].
 
@@ -338,7 +338,7 @@ completion rule of its own for a resolver's return value.
 *Rejected - the optimizer as the completion owner:* wrapping the planned root queryset in
 `DjangoOptimizerExtension` would serve only roots the optimizer sees, so a schema without the
 extension and every nested resolver would complete differently, and a completion owner beside
-upstream's and the list field's would split one rule across modules.
+upstream's would split one rule across modules.
 
 *Rejected - running a plain `def` root resolver in a worker thread:* the resolver is application
 code whose color the consumer chose; moving it off the loop changes which thread its
@@ -554,7 +554,7 @@ carries the reasons.
 [spec-050-d6]: ../spec-050-list_field_arguments-0_0_15.md#decision-6--nonzero-offset-requires-a-materially-active-order
 [spec-050-d7]: ../spec-050-list_field_arguments-0_0_15.md#decision-7--active-order-is-not-total-order-no-pk-tiebreaker-is-appended
 [spec-050-d8]: ../spec-050-list_field_arguments-0_0_15.md#decision-8--queryset-and-iterable-sources-have-explicit-different-capabilities
-[spec-050-d9]: ../spec-050-list_field_arguments-0_0_15.md#decision-9--a-request-with-no-list-argument-runs-the-plain-bounded-path-async-only-adapts-completion
+[spec-050-d9]: ../spec-050-list_field_arguments-0_0_15.md#decision-9--a-request-with-no-list-argument-runs-the-plain-bounded-path-in-both-colors
 
 <!-- docs/builder/ -->
 

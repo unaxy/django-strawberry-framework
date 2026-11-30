@@ -81,8 +81,6 @@ from django_strawberry_framework.utils.execution_mode import operation_is_async
 from django_strawberry_framework.utils.querysets import (
     normalize_query_source,
     run_in_one_sync_boundary,
-    unwrap_async_queryset_adapter,
-    wrap_async_queryset_adapter,
 )
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
@@ -971,21 +969,10 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
            node type). A combined queryset passes through ``apply_to``
            unplanned.
 
-        The async-adapter contract wraps every step: ``result`` is unwrapped
-        on entry and re-wrapped on exit exactly when it arrived adapted, so
-        each step sees the plain queryset
-        (``utils/querysets.py::unwrap_async_queryset_adapter`` /
-        ``utils/querysets.py::wrap_async_queryset_adapter``).
-
         """
-        inner_result, was_adapted = unwrap_async_queryset_adapter(result)
-
-        def finish(val: object) -> object:
-            return wrap_async_queryset_adapter(val) if was_adapted else val
-
-        normalized = normalize_query_source(inner_result)
+        normalized = normalize_query_source(result)
         if normalized[1] is False:
-            return finish(normalized[0])
+            return normalized[0]
         inner_result = normalized[0]
         # spec-035 Decision 3: a consumer-evaluated root queryset passes
         # through unchanged. Placement is load-bearing in both directions - it
@@ -1000,7 +987,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # ``QuerySet.__init__`` always sets the slot, so the typed read is
         # exact - a non-queryset returns at the gate and never reaches this line.
         if inner_result._result_cache is not None:
-            return finish(inner_result)
+            return inner_result
         resolved = _resolve_model_from_return_type(info)
         if resolved is None:
             logger.debug(
@@ -1008,20 +995,19 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
                 "passing queryset through unchanged.",
                 info.field_name,
             )
-            return finish(inner_result)
+            return inner_result
         # Trusted, not checked: the root queryset's rows are planned as model instances
         # (a ``values()`` root is not refused before ``apply_to``).
         root_queryset = cast("models.QuerySet[models.Model]", inner_result)
-        return finish(self.apply_to(resolved.origin, resolved.model, root_queryset, info))
+        return self.apply_to(resolved.origin, resolved.model, root_queryset, info)
 
     def _needs_sync_boundary(self, result: object, info: "GraphQLResolveInfo[object]") -> bool:
         """Whether ``_optimize(result, info)`` would build a plan and so must leave the loop.
 
-        Reads the same steps ``_optimize`` takes before planning - the adapter
-        unwrap, the ``Manager`` coercion, the evaluated-queryset pass-through and
-        the return-type resolution - then asks ``_builds_plan``. Reading the
-        coerced ``Manager`` here never fetches a row: ``.all()`` builds a fresh
-        unevaluated queryset.
+        Reads the same steps ``_optimize`` takes before planning - the ``Manager``
+        coercion, the evaluated-queryset pass-through and the return-type
+        resolution - then asks ``_builds_plan``. Reading the coerced ``Manager``
+        here never fetches a row: ``.all()`` builds a fresh unevaluated queryset.
 
         Building a plan runs consumer code: the walker applies each planned
         relation target's ``get_queryset`` to its prefetch child
@@ -1036,8 +1022,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         hook (``plans.py::diff_plan_for_queryset``), so such a reuse hops as well
         (``_builds_plan``).
         """
-        inner_result, _ = unwrap_async_queryset_adapter(result)
-        normalized = normalize_query_source(inner_result)
+        normalized = normalize_query_source(result)
         if normalized[1] is False or normalized[0]._result_cache is not None:
             return False
         resolved = _resolve_model_from_return_type(info)

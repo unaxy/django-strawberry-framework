@@ -24,10 +24,10 @@ subclasses, unprintable large ints, pickle / repr of ``ListArgumentError``,
 synthesis, wire-name fallback without an executable schema, and malformed
 published metadata. The consumer argument matrix is the live sync suite.
 
-Adapter / cleanup protocol: ``_AsyncQuerySetRows`` wrap/unwrap, declined sync
-generator suspension, iterator ``aclose`` notes, Future cancellation (the JSON
-error cannot show ``Future.cancelled()``). Live async HTTP covers exotic
-resolver classification, safe completion, and ``aclose`` on a rejected window.
+Cleanup protocol: declined sync generator suspension, iterator ``aclose`` notes,
+Future cancellation (the JSON error cannot show ``Future.cancelled()``). Live async
+HTTP covers exotic resolver classification, safe completion, and ``aclose`` on a
+rejected window.
 
 A merely-truthy ``default_ordering`` has no wire spelling; a non-expression order
 term never arrives from GraphQL. Live HTTP pins the offset-guard verdicts those
@@ -36,8 +36,7 @@ list-degrading Managers. Instance-shadowed ``.all()`` stays in
 ``tests/utils/test_querysets.py``: the list field iterates the sealed queryset
 and never calls ``.all()`` on the hook result, so HTTP cannot exhibit the leak.
 
-Optimizer-adapter unwrap/rewrap of the async queryset adapter, and the pre-fetch
-``check_deadline`` call site. Root list-field SQL is
+The pre-fetch ``check_deadline`` call site. Root list-field SQL is
 ``examples/fakeshop/test_query/test_library_api.py::
 test_library_branches_via_djangolistfield_optimized_nested_selection``.
 """
@@ -89,7 +88,6 @@ from django_strawberry_framework import (
     DjangoListField,
     DjangoNodeField,
     DjangoNodesField,
-    DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
     ErrorPolicy,
@@ -133,8 +131,6 @@ from django_strawberry_framework.utils.querysets import (
     _snapshot_routing_intent,
     _validate_post_orderset_result,
     require_orderset_class,
-    unwrap_async_queryset_adapter,
-    wrap_async_queryset_adapter,
 )
 from tests._idioms import (
     ClaimsClassBase,
@@ -143,7 +139,7 @@ from tests._idioms import (
     json_list,
     pickle_roundtrip,
 )
-from tests._info import make_info, raw_info_of
+from tests._info import make_info
 
 _M = TypeVar("_M", bound=models.Model)
 _Node = TypeVar("_Node", bound=BaseExpression)
@@ -674,43 +670,6 @@ def test_normalize_list_arguments_names_offset_before_limit_on_direct_call_non_i
     assert exc.value.reason == "non_integer"
 
 
-@pytest.mark.django_db(transaction=True)
-async def test_async_completion_adapter_semantics() -> None:
-    """_AsyncQuerySetRows wraps queryset in async context, exposes __aiter__, and rejects __iter__.
-
-    ``transaction=True`` because the seed runs through ``sync_to_async`` on
-    asgiref's executor thread, whose connection sits outside the test-body
-    transaction pytest-django opens on the main thread: a plain ``django_db``
-    would commit the seeded rows and leave them for every later test.
-    """
-    await sync_to_async(services.seed_data)(1)
-
-    assert wrap_async_queryset_adapter("not_a_qs") == "not_a_qs"
-
-    qs = Category.objects.all()[:3]
-    adapter = wrap_async_queryset_adapter(qs)
-    assert unwrap_async_queryset_adapter(adapter)[1]
-    assert hasattr(adapter, "__aiter__")
-    assert not hasattr(adapter, "__iter__")
-
-    with pytest.raises(TypeError, match="is not iterable"):
-        # basedpyright: the test proves the async-only adapter refuses sync iteration, so the
-        # loop variable of the refused iteration has no type
-        for _ in adapter:  # pyright: ignore[reportGeneralTypeIssues, reportUnknownVariableType]
-            pass
-
-    rows = [r async for r in adapter]
-    assert len(rows) > 0
-
-    unwrapped, was_adapted = unwrap_async_queryset_adapter(adapter)
-    assert was_adapted is True
-    assert unwrapped is qs
-
-    non_adapter_res, was_adapted2 = unwrap_async_queryset_adapter(qs)
-    assert was_adapted2 is False
-    assert non_adapter_res is qs
-
-
 def test_list_field_signature_without_orderset() -> None:
     """Target without Meta.orderset_class generates signature with info, offset, limit, and empty return."""
 
@@ -1236,47 +1195,6 @@ async def test_list_field_rejected_async_iterator_cleanup() -> None:
         )
     assert src_fail.anext_calls == 0
     assert src_fail.aclose_calls == 1
-
-
-def test_list_field_optimizer_adapter_unwrap_rewrap_and_early_returns() -> None:
-    """DjangoOptimizerExtension._optimize unwrap/rewrap identity, marks, and early return paths."""
-    ext = DjangoOptimizerExtension()
-
-    # 1. Non-adapted queryset stays non-adapted
-    qs = Category.objects.all()
-    # The default probe field returns ``String``: no ``DjangoType`` to resolve a model from.
-    info_unresolved = raw_info_of(make_info(field_name="cats"))
-    out1 = ext._optimize(qs, info_unresolved)
-    assert not unwrap_async_queryset_adapter(out1)[1]
-    assert out1 is qs
-
-    # 2. Adapted queryset on unresolved return type: early return rewraps adapter
-    adapter = wrap_async_queryset_adapter(qs)
-    out2 = ext._optimize(adapter, info_unresolved)
-    assert unwrap_async_queryset_adapter(out2)[1]
-    unwrapped2, was2 = unwrap_async_queryset_adapter(out2)
-    assert was2 is True
-    assert unwrapped2 is qs
-
-    # 3. Adapted queryset on already-evaluated inner queryset: early return rewraps adapter
-    qs_evaluated = Category.objects.all()
-    qs_evaluated._result_cache = []
-    adapter_eval = wrap_async_queryset_adapter(qs_evaluated)
-    out3 = ext._optimize(adapter_eval, info_unresolved)
-    assert unwrap_async_queryset_adapter(out3)[1]
-    unwrapped3, was3 = unwrap_async_queryset_adapter(out3)
-    assert was3 is True
-    assert unwrapped3 is qs_evaluated
-
-    # 4. Sliced adapter preserves slice marks through unwrap/rewrap
-    qs_sliced = Category.objects.all()[2:5]
-    adapter_sliced = wrap_async_queryset_adapter(qs_sliced)
-    out4 = ext._optimize(adapter_sliced, info_unresolved)
-    assert unwrap_async_queryset_adapter(out4)[1]
-    unwrapped4, _ = unwrap_async_queryset_adapter(out4)
-    assert isinstance(unwrapped4, models.QuerySet)
-    assert unwrapped4.query.low_mark == 2
-    assert unwrapped4.query.high_mark == 5
 
 
 def test_list_field_deadline_check_position(

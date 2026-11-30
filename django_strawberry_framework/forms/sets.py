@@ -500,7 +500,7 @@ def _form_input_type_name_for(
     return form_input_type_name(form_class, operation_kind, effective, full_field_names=full)
 
 
-# The form construction hooks (and the plain flavor's resolver seams) as a type checker
+# The form construction hooks as a type checker
 # reads them. Each class installs the shared defaults at run time - ``get_form_kwargs`` /
 # ``get_form`` are ``_default_get_form_kwargs`` / ``_default_get_form``, which
 # the build's waiver check compares by identity - and a checker would read those
@@ -567,38 +567,13 @@ if TYPE_CHECKING:
     class _ModelFormMutationBase(DjangoMutation, _ModelFormConstructionHooks):
         """``DjangoMutation`` with the ``ModelForm`` construction hooks."""
 
-    class _FormMutationHooks(_FormConstructionHooks, Protocol):
-        """The plain flavor's hooks plus its model-less ``(info, *, data)`` resolver seams."""
-
-        @classmethod
-        def resolve_sync(cls, info: Info, *, data: object) -> object:
-            """Dispatch the mutation synchronously."""
-            return dispatch_resolver_entry(
-                _FORM_RESOLVERS_MODULE,
-                _FORM_SYNC_ENTRY,
-                cls,
-                info,
-                data=data,
-            )
-
-        @classmethod
-        def resolve_async(cls, info: Info, *, data: object) -> object:
-            """Dispatch the mutation asynchronously."""
-            return dispatch_resolver_entry(
-                _FORM_RESOLVERS_MODULE,
-                _FORM_ASYNC_ENTRY,
-                cls,
-                info,
-                data=data,
-            )
-
-    _FormMutationBase = _FormMutationHooks
+    _FormMutationBase = _FormConstructionHooks
 else:
     _ModelFormMutationBase = DjangoMutation
     _FormMutationBase = object
 
-#: The form flavors' resolver module and its two entries, shared by both bases' runtime
-#: seams and the checker's reading of the plain flavor's pair (``_FormMutationHooks``).
+#: The form flavors' resolver module and its two entries, which both bases'
+#: ``resolve_sync`` / ``resolve_async`` seams dispatch to.
 _FORM_RESOLVERS_MODULE = "django_strawberry_framework.forms.resolvers"
 _FORM_SYNC_ENTRY = "resolve_form_sync"
 _FORM_ASYNC_ENTRY = "resolve_form_async"
@@ -812,7 +787,7 @@ class DjangoModelFormMutation(_ModelFormMutationBase):
     # generated seams' function-local import of ``forms/resolvers.py`` keeps
     # ``forms/sets.py`` free of a load-time edge to the resolver module. A type
     # checker reads the pair from ``DjangoMutation``'s declaration, which is exactly
-    # the signature the ``with_id`` seams carry.
+    # the signature the generated seams carry.
     if not TYPE_CHECKING:
         resolve_sync, resolve_async = resolver_seams(
             _FORM_RESOLVERS_MODULE,
@@ -1095,18 +1070,29 @@ class DjangoFormMutation(_FormMutationBase, metaclass=DjangoFormMutationMetaclas
         """Return the generated form-input class name (the ``FORM``-sentinel create shape)."""
         return _form_input_type_name_for(cls, meta, FORM)
 
-    # The sync / async plain-form resolver seams (delegate to the form
-    # pipeline), via the shared ``resolver_seams`` factory with ``with_id=False`` -
-    # a model-less form has no row to locate, so the seam signature is
-    # ``(info, *, data)``. The generated seams' function-local import
-    # keeps ``forms/sets.py`` free of a load-time edge to the resolver module. A
-    # type checker reads the pair from ``_FormMutationHooks``.
-    if not TYPE_CHECKING:
-        resolve_sync, resolve_async = resolver_seams(
+    # The sync / async plain-form resolver seams. A model-less form has no row to locate,
+    # so the signature is ``(info, *, data)``; the entry is imported by name at resolve
+    # time, which keeps this module free of a load-time edge to ``forms/resolvers.py``.
+    @classmethod
+    def resolve_sync(cls, info: Info, *, data: object) -> object:
+        """Dispatch the mutation synchronously."""
+        return dispatch_resolver_entry(
             _FORM_RESOLVERS_MODULE,
             _FORM_SYNC_ENTRY,
+            cls,
+            info,
+            data=data,
+        )
+
+    @classmethod
+    def resolve_async(cls, info: Info, *, data: object) -> object:
+        """Dispatch the mutation asynchronously."""
+        return dispatch_resolver_entry(
+            _FORM_RESOLVERS_MODULE,
             _FORM_ASYNC_ENTRY,
-            with_id=False,
+            cls,
+            info,
+            data=data,
         )
 
 

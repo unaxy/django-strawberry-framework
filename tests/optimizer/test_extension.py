@@ -139,13 +139,7 @@ from django_strawberry_framework.utils._queryset_private import (
     queryset_prefetch_lookups,
 )
 from django_strawberry_framework.utils.connections import ConnectionWindowBounds
-from django_strawberry_framework.utils.querysets import (
-    _AsyncQuerySetRows,
-    run_in_one_sync_boundary,
-    unwrap_async_queryset_adapter,
-    wrap_async_queryset_adapter,
-)
-from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of
+from django_strawberry_framework.utils.querysets import run_in_one_sync_boundary
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._definition import make_definition
 from tests._idioms import (
@@ -5168,8 +5162,8 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
             await asyncio.create_task(anext(stream))
 
 
-def test_optimizer_unadapted_non_queryset_passthrough() -> None:
-    """Non-queryset results pass through ``_optimize`` unadapted.
+def test_optimizer_non_queryset_passthrough() -> None:
+    """Non-queryset results pass through ``_optimize`` unchanged.
 
     Wire cost of a list-returning root with the optimizer installed is
     ``examples/fakeshop/test_query/test_products_visibility_api.py::test_nested_connection_still_costs_one_query_per_parent_when_the_optimizer_gets_a_list``.
@@ -5178,67 +5172,6 @@ def test_optimizer_unadapted_non_queryset_passthrough() -> None:
     source = [1, 2, 3]
     non_qs_result = ext._optimize(source, _as_partial_resolve_info(SimpleNamespace()))
     assert non_qs_result is source
-    assert not unwrap_async_queryset_adapter(non_qs_result)[1]
-
-
-def test_optimizer_preserves_async_adapter_evaluated_cache() -> None:
-    """Evaluated queryset with adapter returns re-wrapped adapter."""
-    ext = DjangoOptimizerExtension()
-    qs_eval = Category.objects.all()
-    qs_eval._result_cache = []
-    adapted_eval = wrap_async_queryset_adapter(qs_eval)
-    assert unwrap_async_queryset_adapter(adapted_eval)[1]
-    eval_res = ext._optimize(adapted_eval, _as_partial_resolve_info(SimpleNamespace()))
-    assert unwrap_async_queryset_adapter(eval_res)[1]
-    assert isinstance(eval_res, _AsyncQuerySetRows)
-    assert eval_res._queryset is qs_eval
-
-
-def test_optimizer_preserves_async_adapter_unresolved_type() -> None:
-    """Unresolved return type with adapter returns re-wrapped adapter."""
-    ext = DjangoOptimizerExtension()
-    qs_unresolved = Category.objects.all()
-    adapted_unresolved = wrap_async_queryset_adapter(qs_unresolved)
-
-    # A String root return type maps to no registered model.
-    info_unresolved = raw_info_of(make_info(field_name="unresolvedField"))
-    unresolved_res = ext._optimize(adapted_unresolved, info_unresolved)
-    assert unwrap_async_queryset_adapter(unresolved_res)[1]
-    assert isinstance(unresolved_res, _AsyncQuerySetRows)
-    assert unresolved_res._queryset is qs_unresolved
-
-
-def test_optimizer_preserves_async_adapter_optimized_tail() -> None:
-    """Optimized tail with adapter returns re-wrapped adapter."""
-    ext = DjangoOptimizerExtension()
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
-
-    @strawberry.type
-    class Query:
-        categories: list[CategoryType] = DjangoListField(CategoryType)
-
-    finalize_django_types()
-    schema = strawberry.Schema(query=Query)
-    query_type = schema._schema.query_type
-    assert query_type is not None
-    info_optimized = raw_info_of(
-        make_info(field_name="categories", selections="{ name }"),
-    )._replace(
-        return_type=graphql_type_of(graphql_fields(query_type)["categories"]),
-        parent_type=query_type,
-        schema=schema._schema,
-    )
-    qs_valid = Category.objects.all()
-    adapted_valid = wrap_async_queryset_adapter(qs_valid)
-    optimized_res = ext._optimize(adapted_valid, info_optimized)
-    assert unwrap_async_queryset_adapter(optimized_res)[1]
-    assert isinstance(optimized_res, _AsyncQuerySetRows)
-    assert optimized_res._queryset is not qs_valid
-    assert optimized_res._queryset.query.deferred_loading == (frozenset({"name"}), False)
 
 
 # =============================================================================

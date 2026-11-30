@@ -144,7 +144,7 @@ from .write_transaction import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Sequence
     from typing import Literal, Protocol, TypeAlias
 
     from django.db.backends.base.base import BaseDatabaseWrapper
@@ -1177,41 +1177,6 @@ def is_async_only_iterable(value: object) -> TypeGuard[AsyncIterable[object]]:
     them.
     """
     return isinstance(value, AsyncIterable) and not isinstance(value, Iterable)
-
-
-class _AsyncQuerySetRows:
-    """Async-only completion adapter for a QuerySet a list field completes under async execution.
-
-    Exposes ONLY ``__aiter__`` (delegating to ``self._queryset.__aiter__()``)
-    and deliberately omits ``__iter__`` so graphql-core cannot select synchronous
-    ORM iteration in an event-loop thread. ``DjangoListField``'s async pipeline
-    wraps its final sliced queryset in it. It changes where the rows are fetched,
-    never what a resolver body does on the loop.
-    """
-
-    __slots__: tuple[str, ...] = ("_queryset",)
-
-    def __init__(self, queryset: models.QuerySet[models.Model, object]) -> None:
-        self._queryset: models.QuerySet[models.Model, object] = queryset
-
-    def __aiter__(self) -> AsyncIterator[object]:
-        return self._queryset.__aiter__()
-
-
-def wrap_async_queryset_adapter(qs: _T) -> _T | _AsyncQuerySetRows:
-    """Wrap a QuerySet in an async-only completion adapter; pass non-querysets through unchanged."""
-    if isinstance(qs, models.QuerySet):
-        return _AsyncQuerySetRows(qs)
-    return qs
-
-
-def unwrap_async_queryset_adapter(
-    val: _T,
-) -> tuple[_T | models.QuerySet[models.Model, object], bool]:
-    """Unwrap an ``_AsyncQuerySetRows`` adapter to ``(inner_queryset, True)`` or ``(val, False)``."""
-    if isinstance(val, _AsyncQuerySetRows):
-        return val._queryset, True
-    return val, False
 
 
 def reject_async_iterable_in_sync_context(

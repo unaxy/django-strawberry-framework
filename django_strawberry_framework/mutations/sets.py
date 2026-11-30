@@ -571,7 +571,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     # (``mutations/fields.py::_resolve`` calls them). The **model default** delegates
     # to ``mutations/resolvers.py::resolve_mutation_sync`` / ``resolve_mutation_async``
     # (imported by name at resolve time, so the module-load order stays independent of
-    # ``resolvers.py``); the form + serializer flavors override this pair with their
+    # ``resolvers.py``); the ``ModelForm`` + serializer flavors override this pair with their
     # own ``resolver_seams(...)`` call. Bare ``Info`` takes Strawberry's ``Any`` TypeVar
     # defaults, so an override may type ``info`` with its own context and root.
     @classmethod

@@ -894,7 +894,7 @@ class SerializerMutation(DjangoMutation):
     # function-local import of ``rest_framework/resolvers.py`` keeps this module free
     # of a load-time edge to the resolver module (the ``forms/sets.py`` precedent). A
     # type checker reads the pair from ``DjangoMutation``'s declaration, which is
-    # exactly the signature the ``with_id`` seams carry.
+    # exactly the signature the generated seams carry.
     if not TYPE_CHECKING:
         resolve_sync, resolve_async = resolver_seams(
             "django_strawberry_framework.rest_framework.resolvers",

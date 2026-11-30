@@ -54,7 +54,7 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
   `require_unevaluated` option the list field's post-sidecar seal uses.
 - [`ListArgumentError`][glossary-listargumenterror], the
   [list offset order precondition][glossary-list-offset-order-precondition], and the
-  [async queryset completion adapter][glossary-async-queryset-completion-adapter] - this
+  [async queryset completion][glossary-async-queryset-completion] - this
   card's three glossary concepts.
 
 ## Slice checklist
@@ -230,7 +230,7 @@ sidecars.
 5. With `offset`, `limit`, and `orderBy` all omitted, the sync path's behavior and SQL are
    byte-identical to the coordinate-free bound: the same low mark, high mark, ordering, and
    parameters, so the request policy's `LIMIT` is still present. The async path completes the
-   same query through the async queryset completion adapter, with the same data.
+   same query through graphql-core's asynchronous list completion, with the same data.
 6. Keep visibility before ordering and every slice after both for queryset/manager sources;
    keep the visibility bypass for plain iterable returns while bounding them.
 7. Complete bounded querysets safely through sync and async GraphQL views, so that
@@ -946,57 +946,24 @@ one place a limit is derived, and the private seam is the body those two names r
 second bound beside them. *Alternatives rejected: see the [rationale][rationale-d5] (a fresh
 pagination helper).*
 
-Async queryset completion keeps one additional representation boundary. Django querysets
-implement both iteration protocols, and graphql-core's asynchronous executor completes one
-through `__aiter__` (Decision 12). After the final slice, the async list path wraps a queryset
-in a package-internal
-[async-only queryset-row adapter][glossary-async-queryset-completion-adapter] whose
-`__aiter__` delegates to Django's safe
-[`django/db/models/query.py::QuerySet.__aiter__`][django-queryset] iteration. The adapter is
-not a public collection type, and it does not implement `__iter__`, so no completion can
-select synchronous ORM iteration on it in an event-loop thread.
-
-[`DjangoOptimizerExtension`][glossary-djangooptimizerextension] recognizes it, applies the
-root plan to its inner final sliced queryset, and rewraps the optimized queryset; without the
-optimizer the same adapter completes safely. Optimization therefore sees the low/high marks,
-and the async list suite
+Async queryset completion adds no representation of its own. Django querysets implement both
+iteration protocols, and graphql-core's asynchronous executor completes one through `__aiter__`
+(Decision 12), whose [`django/db/models/query.py::QuerySet.__aiter__`][django-queryset] fetches
+the rows in a `sync_to_async` worker. After the final slice the async list path returns the
+sliced queryset itself, as the sync path does, so
+[`DjangoOptimizerExtension`][glossary-djangooptimizerextension] plans it as it plans any root
+queryset, its low/high marks included, and without the optimizer the same queryset completes
+safely. The async list suite
 ([`examples/fakeshop/test_query/test_list_field_async_api.py`][fakeshop-test-list-field-async])
 sets no `DJANGO_ALLOW_ASYNC_UNSAFE` escape hatch.
 
-That recognition has one exact seam, and naming it is load-bearing because the failure mode is
-silent. The unwrap/rewrap arm sits in
-[`django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension._optimize`][optimizer-extension],
-ahead of that method's documented step 1, so its `normalize_query_source` coercion, its
-evaluated-queryset guard, and its return-type resolution all read the inner queryset rather
-than the wrapper. An adapter reaching an `_optimize` without that arm would take its
-documented step 2, where a non-`QuerySet` result passes through unchanged: every row and every
-SQL assertion would still succeed while root-list optimization was silently gone, which is why
-the package tier pins the unwrap identity and the inner queryset's low/high marks rather than
-only asserting the response.
-
-Rewrapping is an obligation of every return path out of `_optimize`, not only the optimized
-tail. That method also returns early and unchanged on an already-evaluated queryset and again
-when the return type resolves to no registered [`DjangoType`][glossary-djangotype]; either
-path would hand graphql-core the bare inner queryset, leaving the list field's completion to
-upstream's protocol choice rather than the adapter, if only the plan-applying tail rewrapped.
-The arm therefore wraps whatever `_optimize` returns for an adapter input.
-`tests/test_list_field.py::test_list_field_optimizer_adapter_unwrap_rewrap_and_early_returns`
-pins the unwrap identity, the inner low/high marks and the wrapper on both early returns, and
-`tests/optimizer/test_extension.py::test_optimizer_preserves_async_adapter_evaluated_cache`,
-`tests/optimizer/test_extension.py::test_optimizer_preserves_async_adapter_unresolved_type` and
-`tests/optimizer/test_extension.py::test_optimizer_preserves_async_adapter_optimized_tail` pin
-each return path on its own. The sibling
-[`django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension.resolve`][optimizer-extension]
-awaits an async resolver result before calling `_optimize`, so the arm needs no async branch
-of its own.
-
-The adapter exists to keep the final sliced queryset lazy across the resolver boundary.
-*Alternatives rejected: see the [rationale][rationale-d5] (in-coroutine list materialization
-via many_resolver).* Sync execution, materialized values, `None`, and genuine async-only
-consumer sources keep their own result shapes. Adapter selection keys off the runtime
-execution context for every final queryset, including a plain `def` consumer returning a
-`Manager`/`QuerySet` under an async view; it does not change the callable-color rule for
-whether a consumer or visibility hook is awaited.
+Returning the queryset keeps it lazy across the resolver boundary. *Alternatives rejected: see
+the [rationale][rationale-d5] (in-coroutine list materialization via many_resolver).* Sync
+execution, materialized values, `None`, and genuine async-only consumer sources keep their own
+result shapes. Pipeline selection keys off the runtime execution context for every final
+queryset, including a plain `def` consumer returning a `Manager`/`QuerySet` under an async
+view; it does not change the callable-color rule for whether a consumer or visibility hook is
+awaited.
 
 The safety claim is scoped to COMPLETING A LAZY QUERYSET and is written that way everywhere it
 appears: the list field's own final queryset and, through graphql-core's asynchronous completion
@@ -1010,7 +977,7 @@ its body may call those methods. The async acceptance suite accordingly exercise
 resolvers - ones that return a queryset or manager without evaluating it
 (`test_async_queryset_completion_sync_manager_resolver`,
 `test_async_queryset_completion_sync_queryset_resolver`) - and never implies that an
-evaluating sync resolver is made safe by the adapter's presence.
+evaluating sync resolver is made safe by asynchronous completion.
 
 ### Decision 6 — nonzero offset requires a materially active order
 
@@ -1506,7 +1473,7 @@ existing slice, but `get_queryset` may need to filter first and cannot legally f
 sliced query; accepting it only for identity hooks would make one public argument
 source-dependent and could bypass visibility.
 
-### Decision 9 — a request with no list argument runs the plain bounded path; async only adapts completion
+### Decision 9 — a request with no list argument runs the plain bounded path in both colors
 
 When all three arguments are omitted or null,
 [`django_strawberry_framework/list_field.py::_normalize_list_arguments`][list-field] returns an
@@ -1514,13 +1481,9 @@ all-`None` record before it reads the policy. Both pipelines,
 [`django_strawberry_framework/list_field.py::_execute_queryset_pipeline_sync`][list-field] and
 [`django_strawberry_framework/list_field.py::_execute_queryset_pipeline_async`][list-field],
 then skip the order step, the offset guard returns at once, and `_windowed_rows` with no
-coordinates takes its coordinate-free branch - the body `bounded_rows` runs. Nothing calculates `offset=0` or rebuilds an equivalent slice. Under the
-synchronous executor that result is returned unchanged. Under the asynchronous executor a final
-queryset is wrapped in Decision 5's async-only completion adapter, including when arguments are
-omitted; that representation change keeps the field's completion off the event-loop thread
-whatever protocol order completion uses, so the async path is not byte-for-byte resolver
-parity. graphql-core would complete a bare queryset through `__aiter__` as well (Decision 12);
-the field adapts its own so its completion does not rest on that upstream choice.
+coordinates takes its coordinate-free branch - the body `bounded_rows` runs. Nothing calculates `offset=0` or rebuilds an equivalent slice. Both
+executors receive that result unchanged; under the asynchronous one graphql-core completes it
+through `__aiter__` (Decision 12), off the event-loop thread.
 `examples/fakeshop/test_query/test_list_field_api.py::test_branches_a_null_spelling_reproduces_the_legacy_reference_bytes`
 and
 `examples/fakeshop/test_query/test_list_field_api.py::test_branches_the_shipped_field_matches_the_legacy_reference`
@@ -1529,11 +1492,10 @@ final queryset's `str(query)` / `low_mark` / `high_mark` against a test-local re
 resolver composed from `apply_type_visibility_sync` and one `bounded_rows` call; the
 `test_async_queryset_completion_*` rows in
 [`examples/fakeshop/test_query/test_list_field_async_api.py`][fakeshop-test-list-field-async]
-prove the adapter's safe transport.
+prove its safe asynchronous completion.
 
 The SDL carries the optional arguments. Sync resolver behavior, SQL, ordering, nullability, and
-response data match the no-argument reference; async response data and SQL match it while the
-raw-queryset result representation is the adapter. No-argument raw lists carry a policy `LIMIT`
+response data match the no-argument reference; async response data and SQL match it too. No-argument raw lists carry a policy `LIMIT`
 through [`django_strawberry_framework/resource_policy.py::bounded_rows`][resource-policy]
 ([`spec-047`][spec-047]), so the window contract is: omission keeps the policy `LIMIT`
 unchanged, a smaller client limit lowers the high mark, and a positive offset raises the low
@@ -1605,12 +1567,12 @@ a nested resolver's - is therefore fetched through Django's `QuerySet.__aiter__`
 loop, as is any other value offering both protocols; the synchronous executor iterates it
 through `__iter__`.
 `QuerySet.__aiter__` fetches through `_fetch_all` and never calls `__iter__`, so a project
-`QuerySet` subclass's `__iter__` override is not used on the asynchronous executor, exactly as
-on the list field's own async path. Completion moves the row fetch only: a resolver body still
+`QuerySet` subclass's `__iter__` override is not used on the asynchronous executor, the list
+field's own queryset included. Completion moves the row fetch only: a resolver body still
 runs where the executor runs it, so an evaluating plain `def` resolver still raises on the loop.
 
-Beside that upstream completion the package owns two things, and neither is an
-`APPLY_UPSTREAM_PATCHES` gate: the list field's own async-only adapter (Decision 5), and the
+Beside that upstream completion the package owns one thing, and it is not an
+`APPLY_UPSTREAM_PATCHES` gate: the
 generated-mutation field/list cancellation and drain, mandatory inside their owned completion
 window (`django_strawberry_framework/_completion.py`).
 `django_strawberry_framework/apps.py::DjangoStrawberryFrameworkConfig.ready` dispatches the
@@ -1689,7 +1651,7 @@ NOT the same question as whether an event loop is running in this thread. `Schem
 is callable under a running loop - most directly from a resolver inside an asynchronous
 operation, a nesting shape the runner supports - and there the loop says "async" while the
 synchronous executor holds the operation. A field reading the loop there would return a
-coroutine or an async-only adapter to an executor that cancels top-level awaitables, and the
+coroutine to an executor that cancels top-level awaitables, and the
 client would get a generic completion failure while the inner coroutines went unawaited.
 
 So the mode is carried rather than sampled.
@@ -1818,7 +1780,7 @@ Where each part of the surface lives, keyed to the slice checklist:
 | Slice | Files | Carries |
 |---|---|---|
 | 1 | [`django_strawberry_framework/list_field.py`][list-field], [`django_strawberry_framework/resource_policy.py`][resource-policy], [`django_strawberry_framework/__init__.py`][package-init] | `list_field.py`: the synthesized list signature (`_synthesized_list_signature`), argument normalization into `_ListArguments` with independent supplied/window/order fields and the no-argument fast path (`_normalize_list_arguments`), wire names read from the executable schema only on the error path (`utils/connections.py::published_page_argument_name` over `utils/typing.py::published_argument`), and `ListArgumentError`. `resource_policy.py`: the package-private window seams `_windowed_rows` / `_windowed_rows_async` beneath the exported coordinate-free `bounded_rows` / `bounded_rows_async`, and the shared async-iterator cleanup (`_cleanup_rejected_async_iterable` over `_close_async_iterator`). `__init__.py`: the root `ListArgumentError` export. |
-| 2 | [`django_strawberry_framework/list_field.py`][list-field], [`django_strawberry_framework/orders/sets.py`][orders-sets], [`django_strawberry_framework/utils/querysets.py`][querysets], [`django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension._optimize`][optimizer-extension] | `list_field.py`: the sync/async queryset pipelines, the positive-offset guard. `orders/sets.py`: `OrderSet._input_has_active_terms`. `utils/querysets.py`: `apply_sidecar_sync` / `apply_sidecar_async`, the post-apply seal under `_SIDECAR_RESULT_POLICY`, `selected_order`, and the async-only queryset completion adapter (`wrap_async_queryset_adapter` / `unwrap_async_queryset_adapter`). `optimizer/extension.py`: the one unwrap/rewrap arm that preserves optimization through the adapter. |
+| 2 | [`django_strawberry_framework/list_field.py`][list-field], [`django_strawberry_framework/orders/sets.py`][orders-sets], [`django_strawberry_framework/utils/querysets.py`][querysets] | `list_field.py`: the sync/async queryset pipelines, the positive-offset guard. `orders/sets.py`: `OrderSet._input_has_active_terms`. `utils/querysets.py`: `apply_sidecar_sync` / `apply_sidecar_async`, the post-apply seal under `_SIDECAR_RESULT_POLICY`, and `selected_order`. |
 | 3 | [`tests/test_list_field.py`][test-list-field], [`tests/test_resource_policy.py`][test-resource-policy], [`tests/orders/test_sets.py`][test-orders-sets], [`tests/base/test_init.py`][test-base-init] | Package-tier rows HTTP cannot isolate: construction/direct-call mechanics, naming fallback, the `ListArgumentError` pickle round trip, post-apply validator arms, exact iterator consumption and cleanup precedence, model-order state, query low/high marks, and the root export. |
 | 4 | `examples/fakeshop/test_query/test_list_field_api.py`, [`examples/fakeshop/test_query/test_list_field_async_api.py`][fakeshop-test-list-field-async], [`examples/fakeshop/test_query/test_resource_policy_api.py`][fakeshop-test-resource-policy], [`examples/fakeshop/test_query/test_multi_db.py`][fakeshop-test-multi-db], [`examples/fakeshop/apps/kanban/constants.py`][fakeshop-kanban-constants] | Live rows over the library schema's three Branch list fields (`allLibraryBranchesViaListField` and its nullable and manager-resolver variants), with exceptional fields mounted only in test-local schemas: ordered pages, visibility, caps, errors, naming, sync/async shapes, routing, and SQL. The kanban constants module carries both list-field suites' tracked paths. |
 | 5 | [`docs/GLOSSARY.md`][glossary] (DB), [`docs/README.md`][docs-readme], [`docs/TREE.md`][tree], [`README.md`][readme], [`examples/fakeshop/test_query/README.md`][fakeshop-test-query-readme], KANBAN DB/exports | The argument, returned-row and skip semantics; the live-tier guide's entries for both list-field suites and the async suite's `AsyncTestClient` transport; the generated tree entries for both suites. |
@@ -1892,10 +1854,6 @@ Where each part of the surface lives, keyed to the slice checklist:
   plus a surface-specific `ConfigurationError` renderer; visibility runs the default policy at
   both source and result seals in every argument mode, and list code never reads hostile
   queryset state itself.
-  That module also owns the internal async-only queryset-row adapter shared with the
-  optimizer; the optimizer side of that pair is one unwrap/rewrap arm inside
-  [`django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension._optimize`][optimizer-extension],
-  never a second adapter class or a parallel planning path.
 - The list-field signature builder,
   `django_strawberry_framework/list_field.py::_synthesized_list_signature`, owns list
   arguments and builds its own parameters; the connection's filter argument and return
@@ -2489,7 +2447,7 @@ construction ([`django_strawberry_framework.testing.TestClient`][glossary-testcl
 directly. No case sets `DJANGO_ALLOW_ASYNC_UNSAFE`, and
 neither does `tests/test_relay_connection.py`. The module proves the default resolver
 (`test_async_queryset_completion_default_resolver`), a CONFORMING LAZY sync consumer returning
-`Manager` / `QuerySet` - one that does not evaluate, since the adapter cannot make an
+`Manager` / `QuerySet` - one that does not evaluate, since asynchronous completion cannot make an
 evaluating sync resolver safe (Decision 5) - and an `async def` consumer returning `QuerySet`
 (`test_async_queryset_completion_sync_manager_resolver`,
 `test_async_queryset_completion_sync_queryset_resolver`,
@@ -2519,10 +2477,7 @@ item has been requested (`test_async_generator_cleanup_and_finally_witness`), an
 exhaustion leaves `aclose` uncalled
 (`test_async_generator_natural_exhaustion_does_not_call_aclose`).
 
-Cleanup failures are package-tier subjects. Package-level
-adapter inspection pins the optimized inner queryset's SQL/low/high marks without pretending a
-[thread-local async DB capture][glossary-async-sql-capture-boundary] observes worker-thread
-SQL.
+Cleanup failures are package-tier subjects.
 
 Decision 12's upstream completion is proven where no list field is involved. Over
 `/graphql-async/` the shipped schema's plain `def` roots answer the sync view's rows in the sync
@@ -2582,12 +2537,6 @@ sync or async HTTP request cannot isolate:
   failure raised in place of the rejection
   (`test_list_field_rejected_async_iterator_cleanup`,
   `test_list_field_rejected_async_iterator_is_closed_when_building_the_rejection_fails`);
-- async-only queryset adapter protocol - `__aiter__` present, `__iter__` absent
-  (`test_async_completion_adapter_semantics`) - and the
-  `DjangoOptimizerExtension._optimize` unwrap/rewrap identity and inner low/high marks,
-  including the rewrap on that method's two early returns, an already-evaluated inner
-  queryset and an unresolvable return type
-  (`test_list_field_optimizer_adapter_unwrap_rewrap_and_early_returns`);
 - `check_deadline` invoked in pre-fetch position for argument-bearing requests
   (`test_list_field_deadline_check_position`);
 - the model-default predicate's state no live mount constructs as a distinct verdict:
@@ -2860,10 +2809,10 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
   the `OrderSet` entry states its reuse by `DjangoListField` with no pk tiebreaker or
   `DISTINCT`. The card's three entries - [`ListArgumentError`][glossary-listargumenterror], the
   [list offset order precondition][glossary-list-offset-order-precondition], and the
-  [async queryset completion adapter][glossary-async-queryset-completion-adapter] - read
-  shipped (`0.0.15`). The adapter entry scopes its safety claim to completing a lazy queryset
-  (the list field's own and, through graphql-core's asynchronous completion (Decision 12), one a
-  resolver returns)
+  [async queryset completion][glossary-async-queryset-completion] - read
+  shipped (`0.0.15`). The completion entry scopes its safety claim to completing a lazy queryset
+  (the list field's own or one a resolver returns, through graphql-core's asynchronous
+  completion (Decision 12))
   rather than to async safety generally, and states that an evaluating resolver is not made
   safe. The offset-precondition entry
   states that a published `offset` is a runtime precondition rather than a per-field
@@ -2968,12 +2917,10 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
       mounted under the SAME GraphQL field name in its own schema, so one request envelope
       reaches both and raw `HttpResponse.content` is what is compared; the shipped field,
       under its own name, matches the same reference's rows, SQL, marks, and hook count. Async
-      no-argument completion runs the same visibility and window through the safe completion
-      adapter (`test_async_queryset_completion_default_resolver`,
+      no-argument completion runs the same visibility and window through graphql-core's
+      asynchronous completion (`test_async_queryset_completion_default_resolver`,
       `test_async_get_queryset_is_awaited`,
-      `test_async_a_query_source_resolver_still_applies_target_visibility`,
-      `tests/test_list_field.py::test_async_completion_adapter_semantics`,
-      `::test_list_field_optimizer_adapter_unwrap_rewrap_and_early_returns`). SDL gains the
+      `test_async_a_query_source_resolver_still_applies_target_visibility`). SDL gains the
       arguments.
 - [ ] Limit is accepted through the effective policy/field/trusted ceiling and rejected
       above it; offset is accepted through request `max_list_rows` and rejected above it;
@@ -3085,8 +3032,8 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 - [ ] The exported `bounded_rows` / `bounded_rows_async` signatures carry no client window;
       the coordinate-bearing seam is package-private, called only by the list field and by
       the exported pair, and the exported names are tested to refuse both coordinates.
-- [ ] Async queryset results complete over `AsyncDjangoGraphQLView` through an async-only
-      adapter, with optimizer-on/off parity; no list-field async suite and no
+- [ ] Async queryset results complete over `AsyncDjangoGraphQLView` through graphql-core's asynchronous
+      completion, with optimizer-on/off parity; no list-field async suite and no
       `tests/test_relay_connection.py` row sets `DJANGO_ALLOW_ASYNC_UNSAFE`.
 - [ ] A factory entry resolving to an enforcement extension is an ordinary entry
       (Decision 16, [`tests/test_schema.py`][test-schema]).
@@ -3149,7 +3096,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 <!-- docs/ -->
 [docs-readme]: ../README.md
 [glossary]: ../GLOSSARY.md
-[glossary-async-queryset-completion-adapter]: ../GLOSSARY.md#async-queryset-completion-adapter
+[glossary-async-queryset-completion]: ../GLOSSARY.md#async-queryset-completion
 [glossary-async-sql-capture-boundary]: ../GLOSSARY.md#async-sql-capture-boundary
 [glossary-configurationerror]: ../GLOSSARY.md#configurationerror
 [glossary-connection-aware]: ../GLOSSARY.md#connection-aware-optimizer-planning
@@ -3214,7 +3161,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 [rationale-d6]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-6--nonzero-offset-requires-a-materially-active-order
 [rationale-d7]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-7--active-order-is-not-total-order-no-pk-tiebreaker-is-appended
 [rationale-d8]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-8--queryset-and-iterable-sources-have-explicit-different-capabilities
-[rationale-d9]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-9--a-request-with-no-list-argument-runs-the-plain-bounded-path-async-only-adapts-completion
+[rationale-d9]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-9--a-request-with-no-list-argument-runs-the-plain-bounded-path-in-both-colors
 [rationale-risks]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#risks-and-open-questions--the-fallback-positions
 [spec-020]: spec-020-list_field-0_0_7.md
 [spec-028]: spec-028-orders-0_0_8.md
@@ -3231,7 +3178,6 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 [list-field]: ../../django_strawberry_framework/list_field.py
 [narrowing]: ../../django_strawberry_framework/utils/_narrowing.py
 [operation-state]: ../../django_strawberry_framework/extensions/operation_state.py
-[optimizer-extension]: ../../django_strawberry_framework/optimizer/extension.py
 [orders-factories]: ../../django_strawberry_framework/orders/factories.py
 [orders-init]: ../../django_strawberry_framework/orders/__init__.py
 [orders-sets]: ../../django_strawberry_framework/orders/sets.py
