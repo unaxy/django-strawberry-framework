@@ -7,16 +7,11 @@ User-provided settings live in a top-level Django settings dict named
     from django_strawberry_framework.conf import settings
     settings.SOME_KEY
 
-Missing keys raise ``AttributeError``.  Whenever Django's
-``setting_changed`` signal fires (for example, in tests using
-``pytest-django``'s ``settings`` fixture), the singleton ``settings``
-instance is mutated in place - the module global is *not* rebound - so
-references bound via ``from .conf import settings`` see the change
-immediately.  The singleton is also live-synced against
-``django.conf.settings``: if the key is deleted or replaced without a
-signal (pytest-django's ``del settings.DJANGO_STRAWBERRY_FRAMEWORK``
-deletes without emitting ``setting_changed``), the next read rebuilds
-from the live value instead of keeping a stale cache.
+Missing keys raise ``AttributeError``.  Every read takes the dict from
+``django.conf.settings`` at that moment and keeps no copy, so
+``override_settings``, ``pytest-django``'s ``settings`` fixture (its ``del``
+included) and a direct assignment all show on the next read, and a reference
+bound via ``from .conf import settings`` is the one module object throughout.
 
 ``django_setting(name)`` is the package's one read of a plain Django setting
 (``DEBUG``, ``MIDDLEWARE``, ``SESSION_ENGINE``, ...): ``django.conf.settings`` read
@@ -43,10 +38,7 @@ legitimate shapes, and coercion is unconditionally correct. Do not
 unify the two.
 """
 
-from typing import TYPE_CHECKING
-
 from django.conf import settings as django_settings
-from django.test.signals import setting_changed
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
@@ -57,11 +49,7 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
 )
 
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-
 DJANGO_SETTINGS_KEY = "DJANGO_STRAWBERRY_FRAMEWORK"
-_DISPATCH_UID = "django_strawberry_framework.conf.reload_settings"
 
 # Toggle for the defensive patches the package ships for upstream bugs
 # (see the dependency-owned ``_strawberry_patches`` module).
@@ -179,11 +167,6 @@ RESOURCE_POLICY_KEY = "RESOURCE_POLICY"
 ERROR_POLICY_KEY = "ERROR_POLICY"
 
 
-# Sentinel for "no live ``django.conf.settings`` object has been bound yet"
-# (distinct from ``None``, which is a valid live value meaning "no settings").
-_LIVE_UNSET: object = object()
-
-
 def _normalize_user_settings(value: object) -> dict[object, object]:
     """Validate and normalize a ``DJANGO_STRAWBERRY_FRAMEWORK`` candidate.
 
@@ -200,18 +183,11 @@ def _normalize_user_settings(value: object) -> dict[object, object]:
     - ``dict`` -> returned as-is (fast path; preserves identity so
       tests that capture the same dict by reference observe their
       mutations).
-    - Other ``Mapping`` instances -> copied into a plain ``dict`` so
-      the cache always exposes a uniform ``dict`` shape to
-      ``Settings.user_settings`` consumers. Keys are not validated here (a
-      non-string key is simply never matched by ``Settings.__getattr__``), so
-      the cache is typed ``dict[object, object]``.
-
-    Shared by ``Settings.__init__`` (eager construction),
-    ``Settings.user_settings`` (lazy read from ``django.conf.settings``),
-    ``Settings.reload`` (direct cache replacement) and
-    ``Settings._reload_from_django`` (the ``setting_changed`` path, which
-    keeps django backing) so a single shape contract applies across every
-    cache write site.
+    - Other ``Mapping`` instances -> copied into a plain ``dict`` on
+      every read, so ``Settings.user_settings`` always hands out a uniform
+      ``dict`` shape. Keys are not validated here (a non-string key is
+      simply never matched by ``Settings.__getattr__``), so the result is
+      typed ``dict[object, object]``.
     """
     if value is None:
         return {}
@@ -227,112 +203,22 @@ def _normalize_user_settings(value: object) -> dict[object, object]:
 
 
 class Settings:
-    """Attribute-style accessor for user-provided library settings."""
+    """Attribute-style accessor for user-provided library settings.
 
-    def __init__(self, user_settings: "Mapping[str, object] | None" = None) -> None:
-        """Build a ``Settings`` instance.
-
-        ``None`` (the default) defers loading until first attribute access, at
-        which point the value is read from ``django.conf.settings``.  Passing
-        a mapping skips the lazy read; ``dict`` values are retained and other
-        mappings are copied into a plain ``dict``.  Non-mapping values raise
-        ``ConfigurationError`` so malformed configuration fails at
-        construction rather than at attribute lookup, matching the
-        ``user_settings`` and ``reload`` write sites.
-
-        Explicit mappings are *not* django-backed: they keep the supplied
-        cache regardless of ``django.conf.settings``.  The module singleton
-        (constructed with ``None``) and any instance that later ``reload``s
-        to ``None`` are django-backed and re-sync when the live setting
-        object changes without a ``setting_changed`` notification (notably
-        ``del settings.DJANGO_STRAWBERRY_FRAMEWORK`` via pytest-django,
-        which deletes the key without emitting the signal).
-        """
-        if user_settings is None:
-            self._user_settings: dict[object, object] | None = None
-            self._live_source: object = _LIVE_UNSET
-            self._django_backed: bool = True
-        else:
-            self._user_settings = _normalize_user_settings(user_settings)
-            self._live_source = _LIVE_UNSET
-            self._django_backed = False
+    Holds no state: every read takes ``DJANGO_STRAWBERRY_FRAMEWORK`` from
+    ``django.conf.settings`` at that moment, the way ``django_setting`` reads a plain
+    Django setting.
+    """
 
     @property
     def user_settings(self) -> dict[object, object]:
-        """Lazily load user-defined settings from ``django.conf.settings``.
+        """Read the user-defined settings from ``django.conf.settings`` on every access.
 
         Missing or ``None`` top-level configuration is treated the same as an
         empty mapping.  Non-mapping values raise ``ConfigurationError`` so
         malformed configuration fails before attribute lookup.
-
-        Django-backed instances (the module singleton, or any instance after
-        ``reload(None)``) re-check the live ``django.conf.settings`` object
-        on every access.  When it is still the same object the cache was
-        built from, the cached ``dict`` is returned (preserving identity for
-        in-place mutations).  When the live object has been replaced or the
-        key deleted without ``setting_changed`` (pytest-django's ``del
-        settings.DJANGO_STRAWBERRY_FRAMEWORK``), the cache is rebuilt from
-        the live value so readers never keep serving a stale mapping.
-
-        Explicit ``Settings(mapping)`` instances are not django-backed and
-        return their fixed cache.
-
-        Not thread-safe; the lazy-load check-and-set and any concurrent
-        ``reload_settings`` signal must not race.  Django's
-        ``setting_changed`` signal is test-only, so this is satisfied by
-        Django's test conventions (single-threaded ``override_settings``
-        and ``pytest-django`` ``settings`` fixture usage).
         """
-        if not self._django_backed:
-            # Explicit construction / non-``None`` reload on a non-backed
-            # instance always leaves a concrete mapping in the cache.
-            cached = self._user_settings
-            if cached is None:  # pragma: no cover - invariant of non-backed init/reload
-                raise RuntimeError("non-django-backed Settings cache missing")
-            return cached
-
-        live = getattr(django_settings, DJANGO_SETTINGS_KEY, None)
-        if self._user_settings is not None and live is self._live_source:
-            return self._user_settings
-        # Normalize BEFORE binding ``_live_source``: a rejected live shape must
-        # leave the prior pointer intact so the next access retries (and fails
-        # loud again) instead of treating the bad live object as a successful
-        # cache key and returning the stale prior mapping.
-        normalized = _normalize_user_settings(live)
-        self._live_source = live
-        self._user_settings = normalized
-        return self._user_settings
-
-    def reload(self, value: "Mapping[str, object] | None") -> None:
-        """Replace the cached user-settings mapping in place.
-
-        ``None`` restores django-backed lazy reload on next attribute access.
-        Mapping values replace the cached settings and make this instance
-        explicitly configured (not django-backed); ``dict`` instances are
-        retained, and other mappings are copied into a plain ``dict``.  This
-        keeps a direct ``reload(mapping)`` call from being immediately
-        overwritten by the live Django setting.  The setting-changed receiver
-        uses ``_reload_from_django`` instead, preserving the singleton's
-        django-backed live-sync contract.
-        """
-        if value is None:
-            self._user_settings = None
-            self._live_source = _LIVE_UNSET
-            self._django_backed = True
-            return
-        self._user_settings = _normalize_user_settings(value)
-        self._live_source = _LIVE_UNSET
-        self._django_backed = False
-
-    def _reload_from_django(self, value: object) -> None:
-        """Apply a ``setting_changed`` value while retaining live Django backing."""
-        if value is None:
-            self.reload(None)
-            return
-        normalized = _normalize_user_settings(value)
-        self._live_source = value
-        self._user_settings = normalized
-        self._django_backed = True
+        return _normalize_user_settings(getattr(django_settings, DJANGO_SETTINGS_KEY, None))
 
     def __getattr__(self, name: str) -> object:
         """Retrieve a setting's value using attribute-style access.
@@ -343,33 +229,28 @@ class Settings:
 
         Only ``KeyError`` is caught and converted to ``AttributeError``; a
         malformed ``DJANGO_STRAWBERRY_FRAMEWORK`` value (non-mapping) makes
-        the lazy ``self.user_settings`` read raise ``ConfigurationError``,
+        the ``self.user_settings`` read raise ``ConfigurationError``,
         which propagates through ``hasattr`` and ``getattr(default=...)``
         probes by design - bad configuration should fail loud rather than
-        masquerade as a missing attribute. The cache is always a plain
+        masquerade as a missing attribute. ``user_settings`` is always a plain
         ``dict`` (``_normalize_user_settings`` copies every other mapping), so
         the lookup has no other failure of its own.
         """
-        if name in {
-            "user_settings",
-            "_user_settings",
-            "_live_source",
-            "_django_backed",
-        } or name.startswith("__"):
+        if name == "user_settings" or name.startswith("__"):
             raise AttributeError(name)
         try:
             # ``self.user_settings`` is a descriptor (``@property``), so this
             # internal read resolves without routing through ``__getattr__``
-            # - until the lazy load itself raises ``AttributeError``, which
+            # - until the read itself raises ``AttributeError``, which
             # retries lookup once as ``"user_settings"`` and is cut by the
-            # guard above. A ``ConfigurationError`` from the lazy load
+            # guard above. A ``ConfigurationError`` from the read
             # propagates straight out.
             return self.user_settings[name]
         except KeyError:
             raise AttributeError(f"Invalid setting: `{name}`") from None
 
 
-settings: Settings = Settings(None)
+settings: Settings = Settings()
 
 
 def _validated_patch_flags(plain: dict[object, object]) -> dict[str, bool]:
@@ -593,26 +474,3 @@ def error_policy_setting() -> object:
     the offending option.
     """
     return getattr(settings, ERROR_POLICY_KEY, None)
-
-
-def reload_settings(setting: str, value: object, **_kwargs: object) -> None:
-    """Refresh the singleton ``settings`` instance when our key changes.
-
-    Mutates the existing ``Settings`` object instead of rebinding the module
-    global so callers that did ``from .conf import settings`` keep seeing
-    fresh values.  ``value`` is whatever Django's ``setting_changed`` signal
-    sends; ``None`` (e.g. when an ``override_settings`` block exits) restores
-    lazy reload on next attribute access.  ``**_kwargs`` absorbs the remaining
-    ``setting_changed`` payload (``enter``, ``sender``, ``signal``) so the
-    receiver matches the signal signature; it is required, not optional.
-    """
-    if setting == DJANGO_SETTINGS_KEY:
-        settings._reload_from_django(value)
-
-
-# Import-time side effect: install the signal receiver so test overrides take
-# effect without requiring an AppConfig.ready() hook.  Consumers may import
-# ``conf`` before app loading during test bootstrap, so AppConfig.ready() is
-# not a viable home for this wiring.  ``dispatch_uid`` makes the connect
-# idempotent if the module is ever re-imported under a different name.
-setting_changed.connect(reload_settings, dispatch_uid=_DISPATCH_UID)

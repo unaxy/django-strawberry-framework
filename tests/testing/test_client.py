@@ -242,9 +242,9 @@ def test_default_endpoint_is_graphql_with_trailing_slash() -> None:
 def test_settings_key_sets_the_endpoint_and_the_default_restores_after_override() -> None:
     """The ``TESTING_ENDPOINT`` key is read at construction, on both clients.
 
-    The second half pins the ``conf.py`` ``setting_changed`` receiver: after the
-    override exits, a fresh client is back on the default - the settings read is
-    live, not baked in at import.
+    The second half pins that the ``conf.py`` settings read is live: after the
+    override exits, a fresh client is back on the default - nothing is baked
+    in at import.
     """
     with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"TESTING_ENDPOINT": "/alt/"}):
         assert TestClient().path == "/alt/"

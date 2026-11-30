@@ -61,7 +61,7 @@ The AppConfig is two behavioral attributes (`name`, `verbose_name`), a module do
 ## Current state
 
 - `django_strawberry_framework/apps.py` defines `DjangoStrawberryFrameworkConfig` as described in [Slice 1](#slice-checklist); `docs/TREE.md` lists it in both package layouts.
-- `django_strawberry_framework/conf.py` installs its `setting_changed` receiver at **import time**, not in `AppConfig.ready()`; the reason is an inline comment block above the `setting_changed.connect(...)` call (`django_strawberry_framework/conf.py #"Import-time side effect: install the signal receiver"`): consumers may import `conf` before app loading during test bootstrap. That constraint is specific to the settings singleton. The upstream-patch dispatch has the opposite requirement — it must run once Django is configured — so it lives in `ready()`.
+- `django_strawberry_framework/conf.py` connects no signal receiver: its `settings` accessor reads `DJANGO_STRAWBERRY_FRAMEWORK` from `django.conf.settings` on every access, so it needs no wiring at import or in `AppConfig.ready()`. The upstream-patch dispatch must run once Django is configured, so it lives in `ready()`.
 - `examples/fakeshop/config/settings.py::INSTALLED_APPS` lists `"django_strawberry_framework"`; Django resolves that entry to the explicit `DjangoStrawberryFrameworkConfig` (a package whose `apps.py` defines exactly one `AppConfig` subclass gets it as the default without `default = True`).
 - `tests/base/test_init.py::test_public_api_surface_is_pinned` pins the package's `__all__`; the AppConfig is not in it (see [Decision 3](#decision-3--no-public-export)).
 - The live `/graphql/` suite under `examples/fakeshop/test_query/` runs through the same `INSTALLED_APPS` entry, so every live test exercises the explicit `AppConfig` and the patches its `ready()` installs; none asserts anything AppConfig-specific.
@@ -216,7 +216,6 @@ What `ready()` does NOT do:
 
 - **It does not call [`finalize_django_types`][glossary-finalize-django-types].** `ready()` fires after Django's app registry is populated but **before** the consumer's `config/schema.py` (or equivalent) is necessarily imported, so a `ready()`-side call would either finalize too early (relations from not-yet-imported modules unresolved) or be silently redundant with the consumer's explicit call. The consumer-owned synchronization point in [`docs/README.md`][readme]'s "Schema setup" section makes `ready()` the wrong home.
 - **It does not import consumer `DjangoType` modules**, directly or transitively. The dispatch touches only the private patch module.
-- **It does not install the `conf.py` `setting_changed` receiver.** That wiring is installed at import time; see [Current state](#current-state).
 - **It does not register Django system checks, connect signal handlers, or register management commands.** Management commands are discovered by directory convention, and a check validating `DjangoType` declaration invariants needs its own spec.
 
 The negative-shape test of [Test plan](#test-plan) therefore forbids three keys: `label`, `default_auto_field` and `default`. `ready` is required and pinned positively — present and callable in the class body, dispatching the applier, and safe on a re-fire.

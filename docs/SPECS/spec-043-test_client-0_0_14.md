@@ -277,8 +277,9 @@ The repo facts the design rests on:
   (`django_strawberry_framework/conf.py::nested_connection_strategy_setting`,
   `django_strawberry_framework/conf.py::upstream_patches_enabled`); the reader
   fails loud on a malformed non-mapping settings dict via
-  `django_strawberry_framework/conf.py::_normalize_user_settings`, and a
-  `setting_changed` receiver keeps reads fresh under `override_settings`.
+  `django_strawberry_framework/conf.py::_normalize_user_settings`, and every
+  read takes the dict from `django.conf.settings` afresh, so `override_settings`
+  shows on the next read.
 - **The `testing/` subpackage holds three export postures.**
   [`testing/__init__.py`][testing-init] root-re-exports
   [`safe_wrap_connection_method`][glossary-safe-wrap-connection-method] and this
@@ -873,8 +874,8 @@ call. `self.path` is **never mutated**, so a per-call override never persists
 and concurrent or async calls cannot race on shared state. The mixin builds a
 fresh delegate `TestClient(self.GRAPHQL_URL, client=self.client)` per
 `query()` call, so rungs 3–5 resolve per call and a settings override observed
-mid-class applies; [`conf.py`][conf]'s `setting_changed` receiver keeps the
-accessor fresh under `override_settings`.
+mid-class applies; [`conf.py`][conf] reads the dict afresh on every access, so the
+accessor follows `override_settings`.
 
 No validation beyond [`conf.py`][conf]'s malformed-dict guard. The value is
 handed to Django's test client unchanged, which coerces the path with `str()`
@@ -1227,7 +1228,7 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
    — under `override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"TESTING_ENDPOINT":
    "/alt/"})` a fresh `TestClient` and `AsyncTestClient` both read `/alt/`, and
    after the override exits a fresh client is back on the default (the
-   `setting_changed` receiver).
+   settings read is live).
 8. **Precedence ladder.** `::test_constructor_path_outranks_the_settings_key`
    (constructor > settings; the base's inherited `url` mirrors `path`) and
    `::test_per_call_url_outranks_the_constructor_and_never_persists` (a

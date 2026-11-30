@@ -1,8 +1,8 @@
 """Package settings-reader tests for DJANGO_STRAWBERRY_FRAMEWORK.
 
-The ``Settings`` class internals a GraphQL request cannot express: lazy
-django-backed load, singleton ``reload_settings`` identity, dunder probes,
-``dispatch_uid`` idempotence, wrong-shape rejection, and the thin reader
+The ``Settings`` class internals a GraphQL request cannot express: the live
+read from ``django.conf.settings``, singleton identity, dunder probes,
+the recursion guard, wrong-shape rejection, and the thin reader
 helpers' Python return values. Request-shaped consequences of keys a query
 can turn live in ``examples/fakeshop/test_query/test_transport_api.py`` (body
 cap, a non-mapping project dict on GET, ``None`` as empty settings,
@@ -22,17 +22,13 @@ from collections.abc import Callable, Iterator, Mapping
 from functools import partial
 from types import MappingProxyType
 from typing import NoReturn
-from unittest import mock
 
 import pytest
 import pytest_django
-from django.conf import settings as django_settings
-from django.test.signals import setting_changed
 from typing_extensions import override
 
 from django_strawberry_framework import conf
 from django_strawberry_framework.conf import (
-    _DISPATCH_UID,
     Settings,
     error_policy_setting,
     hide_flat_filters_setting,
@@ -40,7 +36,6 @@ from django_strawberry_framework.conf import (
     max_request_body_bytes_setting,
     nested_connection_strategy_setting,
     relay_globalid_strategy_setting,
-    reload_settings,
     resource_policy_setting,
     testing_endpoint_setting,
     upstream_patches_enabled,
@@ -57,38 +52,25 @@ _PATCH_DEPENDENCIES = sorted(conf.UPSTREAM_PATCH_DEPENDENCIES)
 # ---------------------------------------------------------------------------
 
 
-def test_settings_invalid_attribute_raises() -> None:
-    s = Settings({})
+def test_settings_invalid_attribute_raises(settings: pytest_django.Settings) -> None:
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = {}
     with pytest.raises(AttributeError, match="Invalid setting: `BOGUS`"):
-        _ = s.BOGUS
+        _ = conf.settings.BOGUS
 
 
-def test_settings_returns_user_setting_when_provided() -> None:
-    s = Settings({"FILTER_KEY": "where"})
-    assert s.FILTER_KEY == "where"
+def test_settings_returns_user_setting_when_provided(settings: pytest_django.Settings) -> None:
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"FILTER_KEY": "where"}
+    assert conf.settings.FILTER_KEY == "where"
 
 
 # ---------------------------------------------------------------------------
-# Settings.user_settings: lazy load and normalization
+# Settings.user_settings: live read and normalization
 # ---------------------------------------------------------------------------
 
 
-def test_settings_user_settings_lazy_loads_from_django_settings() -> None:
-    """First access triggers a read from ``django.conf.settings``."""
-    s = Settings()
-    assert s._user_settings is None
-    _ = s.user_settings
-    assert s._user_settings is not None
-
-
-def test_settings_user_settings_returns_preset_value() -> None:
-    s = Settings({"X": "y"})
-    assert s.user_settings == {"X": "y"}
-
-
-def test_settings_user_settings_accepts_mapping_values() -> None:
-    s = Settings(MappingProxyType({"X": "y"}))
-    assert s.user_settings == {"X": "y"}
+def test_settings_user_settings_accepts_mapping_values(settings: pytest_django.Settings) -> None:
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = MappingProxyType({"X": "y"})
+    assert conf.settings.user_settings == {"X": "y"}
 
 
 def test_settings_user_settings_falsy_falls_back_to_empty_dict(
@@ -106,36 +88,16 @@ def test_settings_user_settings_falsy_falls_back_to_empty_dict(
 
 
 # ---------------------------------------------------------------------------
-# reload_settings (via signal + direct invocation)
+# Live reads under override_settings and pytest-django
 # ---------------------------------------------------------------------------
 
 
-def test_reload_settings_refreshes_singleton_when_our_key_changes(
-    settings: pytest_django.Settings,
-) -> None:
-    """Changing our key mutates the singleton ``settings`` instance in place."""
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"FILTER_KEY": "f1"}
-    assert conf.settings.FILTER_KEY == "f1"
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"FILTER_KEY": "f2"}
-    assert conf.settings.FILTER_KEY == "f2"
+def test_bound_settings_reference_follows_every_change(settings: pytest_django.Settings) -> None:
+    """A reference bound via ``from .conf import settings`` sees every change.
 
-
-def test_reload_settings_for_unrelated_key_keeps_singleton() -> None:
-    """Direct call with an unrelated key should not mutate the instance."""
-    sentinel = conf.settings
-    reload_settings("UNRELATED_SETTING", "value")
-    assert conf.settings is sentinel
-
-
-def test_reload_settings_updates_already_imported_reference(
-    settings: pytest_django.Settings,
-) -> None:
-    """A reference bound via ``from .conf import settings`` must see updates.
-
-    Pins the contract that ``reload_settings`` mutates the existing instance
-    rather than rebinding the module global - otherwise the docstring's
-    recommended import pattern breaks under ``override_settings`` /
-    ``pytest-django``'s ``settings`` fixture.
+    The module global is never rebound and the object keeps no copy, so the
+    docstring's recommended import pattern reads the live value under
+    ``override_settings`` / ``pytest-django``'s ``settings`` fixture.
     """
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {"FILTER_KEY": "first"}
     assert bound_settings.FILTER_KEY == "first"
@@ -145,60 +107,16 @@ def test_reload_settings_updates_already_imported_reference(
 
 
 # ---------------------------------------------------------------------------
-# Dunder lookups + reload() helper + idempotent signal connect
+# Dunder lookups and the recursion guard
 # ---------------------------------------------------------------------------
 
 
 def test_settings_dunder_lookup_raises_plain_attributeerror() -> None:
     """Dunder probes from introspection tools must not surface as 'Invalid setting'."""
-    s = Settings({})
+    s = Settings()
     with pytest.raises(AttributeError) as exc:
         _ = s.__wrapped__
     assert "Invalid setting" not in str(exc.value)
-
-
-def test_settings_reload_replaces_cached_mapping() -> None:
-    s = Settings({"A": 1})
-    s.reload({"B": 2})
-    assert s.user_settings == {"B": 2}
-
-
-def test_settings_reload_replaces_django_backed_mapping() -> None:
-    """A direct reload must not be discarded by the live Django setting on read."""
-    s = Settings()
-    s.reload({"B": 2})
-    assert s.user_settings == {"B": 2}
-    assert s._django_backed is False
-
-
-def test_settings_reload_with_none_restores_lazy_load() -> None:
-    s = Settings({"A": 1})
-    s.reload(None)
-    assert s._user_settings is None
-
-
-def test_settings_reload_rejects_non_mapping_value() -> None:
-    s = Settings({"A": 1})
-    with pytest.raises(ConfigurationError, match=r"DJANGO_STRAWBERRY_FRAMEWORK.*str"):
-        # basedpyright: the string settings value is the hostile input under test; Settings.reload
-        # types the parameter as Mapping[str, object] | None
-        s.reload("bad")  # pyright: ignore[reportArgumentType]
-    assert s.user_settings == {"A": 1}
-
-
-def test_setting_changed_receiver_uses_dispatch_uid() -> None:
-    """Re-connecting with the same dispatch_uid must be a no-op."""
-    before = len(setting_changed.receivers)
-    setting_changed.connect(reload_settings, dispatch_uid=_DISPATCH_UID)
-    after = len(setting_changed.receivers)
-    assert before == after
-
-
-def test_settings_uninitialized_user_settings_does_not_recurse() -> None:
-    """Reading ``_user_settings`` on an uninitialized ``Settings`` raises, not recurses."""
-    s = Settings.__new__(Settings)
-    with pytest.raises(AttributeError, match="_user_settings"):
-        _ = s._user_settings
 
 
 def test_settings_normalization_attribute_error_does_not_recurse(
@@ -410,22 +328,18 @@ def test_setting_reader_helpers_return_wrong_typed_values_verbatim(
 
 
 # ---------------------------------------------------------------------------
-# Live sync when django.conf mutates without setting_changed
+# Reads after django.conf mutates without setting_changed
 # ---------------------------------------------------------------------------
 
 
-def test_delattr_clears_stale_cache_and_restores_defaults(
-    settings: pytest_django.Settings,
-) -> None:
-    """``del settings.DJANGO_STRAWBERRY_FRAMEWORK`` must not leave stale overrides.
+def test_delattr_restores_every_reader_default(settings: pytest_django.Settings) -> None:
+    """``del settings.DJANGO_STRAWBERRY_FRAMEWORK`` returns every reader to its default.
 
-    pytest-django's ``SettingsWrapper.__delattr__`` deletes the key on a
-    ``UserSettingsHolder`` without emitting ``setting_changed`` for that key.
-    A signal-only cache would keep serving the prior mapping (wrong
-    ``APPLY_UPSTREAM_PATCHES`` / endpoint / strategy / hide-flat / body-cap
-    values). Every accessor with a default belongs in this enumeration: a key
-    added without a row here leaves the sweep silently stale.
-    Django-backed live sync rebuilds from the absent key as empty settings.
+    pytest-django's ``settings`` fixture deletes the key on a
+    ``UserSettingsHolder`` without emitting ``setting_changed`` for that key;
+    the next read finds no key and answers empty settings. Every accessor with
+    a default belongs in this enumeration: a key added without a row here is
+    never checked after the delete.
     """
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {
         "FILTER_KEY": "x",
@@ -535,7 +449,7 @@ def test_setting_reader_helpers_default_and_override_values(
     default: object,
     value: object,
 ) -> None:
-    """Each cached reader follows a default-to-explicit settings replacement."""
+    """Each reader follows a default-to-explicit settings replacement."""
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {}
     actual = reader()
     assert type(actual) is type(default)
@@ -546,53 +460,19 @@ def test_setting_reader_helpers_default_and_override_values(
     assert actual == value
 
 
-def test_django_backed_resync_fails_loud_after_silent_bad_replacement(
-    settings: pytest_django.Settings,
-) -> None:
-    """A live non-mapping that never reached ``reload`` must fail on next read.
+def test_a_bad_live_value_fails_loud_on_every_read(settings: pytest_django.Settings) -> None:
+    """A non-mapping assigned after a good read fails on every read after it.
 
-    Covers the gap where ``django.conf.settings`` already holds a rejected
-    shape (signal delivered it, ``reload`` raised before updating the cache,
-    and the harness did not roll the live value back): the next
-    django-backed read must raise ``ConfigurationError`` rather than keep
-    serving the prior good mapping.
+    The assignment itself raises nothing (no receiver validates it); each read
+    takes the live value, so none answers from the earlier good mapping.
     """
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {"FILTER_KEY": "good"}
     assert conf.settings.FILTER_KEY == "good"
-
-    # Commit a bad live value without going through override_settings' rollback,
-    # then deliver the signal the same way a post-commit notifier would.
-    # Prefer the public setattr path so LazySettings' cache bookkeeping stays
-    # consistent (``object.__setattr__`` would shadow on the proxy).
-    django_settings.DJANGO_STRAWBERRY_FRAMEWORK = ["bad"]
-    with pytest.raises(ConfigurationError, match="must be a mapping"):
-        setting_changed.send(
-            sender=type(django_settings),
-            setting=conf.DJANGO_SETTINGS_KEY,
-            value=["bad"],
-            enter=True,
-        )
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = ["bad"]
     with pytest.raises(ConfigurationError, match="must be a mapping"):
         _ = conf.settings.user_settings
-    # A rejected normalize must not bind the bad live object as a successful
-    # cache key; every subsequent read retries and fails loud again.
     with pytest.raises(ConfigurationError, match="must be a mapping"):
         _ = conf.settings.FILTER_KEY
-
-    # Restore a valid mapping so later tests / fixture teardown are clean.
-    django_settings.DJANGO_STRAWBERRY_FRAMEWORK = {}
-    conf.settings.reload({})
-
-
-def test_explicit_settings_instance_ignores_django_delattr(
-    settings: pytest_django.Settings,
-) -> None:
-    """``Settings(mapping)`` is not django-backed; live django changes must not clobber it."""
-    s = Settings({"OWN": 1})
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"OTHER": 2}
-    del settings.DJANGO_STRAWBERRY_FRAMEWORK
-    assert s.user_settings == {"OWN": 1}
-    assert s.OWN == 1
 
 
 # ---------------------------------------------------------------------------
@@ -678,7 +558,9 @@ def test_normalize_hostile_iter_raising_configurationerror_propagates() -> None:
         conf._normalize_user_settings(HostileConfigError())
 
 
-def test_normalize_dict_subclass_is_copied_to_a_plain_dict() -> None:
+def test_normalize_dict_subclass_is_copied_to_a_plain_dict(
+    settings: pytest_django.Settings,
+) -> None:
     """A ``dict`` subclass is copied into a plain ``dict`` whose lookup is the base one."""
 
     class OverridingDict(dict[str, object]):
@@ -690,10 +572,11 @@ def test_normalize_dict_subclass_is_copied_to_a_plain_dict() -> None:
     normalized = conf._normalize_user_settings(d)
     assert type(normalized) is dict
     assert normalized["A"] == 1
-    assert Settings(d).A == 1
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = d
+    assert conf.settings.A == 1
 
 
-def test_upstream_patches_enabled_liar_bool_is_not_bool() -> None:
+def test_upstream_patches_enabled_liar_bool_is_not_bool(settings: pytest_django.Settings) -> None:
     """``__class__``-spoofing liar that passes ``isinstance(..., bool)`` must not disable patches."""
 
     class LiarMapping(ClaimsClassBase, Mapping[str, object]):
@@ -717,11 +600,9 @@ def test_upstream_patches_enabled_liar_bool_is_not_bool() -> None:
     liar = LiarMapping()
     assert isinstance(liar, bool)  # spoof works
     assert type(liar) is not bool
-    s = Settings({"APPLY_UPSTREAM_PATCHES": liar})
-
-    with mock.patch.object(conf, "settings", s):
-        # Empty liar mapping -> defensive copy is {} -> defaults to True (not disabled)
-        assert upstream_patches_enabled("strawberry") is True
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"APPLY_UPSTREAM_PATCHES": liar}
+    # Empty liar mapping -> defensive copy is {} -> defaults to True (not disabled)
+    assert upstream_patches_enabled("strawberry") is True
 
     class LiarScalar(ClaimsClassBase):
         claimed = bool
@@ -732,15 +613,14 @@ def test_upstream_patches_enabled_liar_bool_is_not_bool() -> None:
     liar2 = LiarScalar()
     assert isinstance(liar2, bool)
     assert type(liar2) is not bool
-    s2 = Settings({"APPLY_UPSTREAM_PATCHES": liar2})
-    with (
-        mock.patch.object(conf, "settings", s2),
-        pytest.raises(ConfigurationError, match="bool or a mapping"),
-    ):
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"APPLY_UPSTREAM_PATCHES": liar2}
+    with pytest.raises(ConfigurationError, match="bool or a mapping"):
         upstream_patches_enabled("strawberry")
 
 
-def test_upstream_patches_mapping_iteration_error_propagates() -> None:
+def test_upstream_patches_mapping_iteration_error_propagates(
+    settings: pytest_django.Settings,
+) -> None:
     """The one copy of the toggle mapping runs its own iteration; what it raises propagates."""
 
     class RaisingIter(Mapping[str, object]):
@@ -756,15 +636,14 @@ def test_upstream_patches_mapping_iteration_error_propagates() -> None:
         def __len__(self) -> int:
             return 1
 
-    s = Settings({"APPLY_UPSTREAM_PATCHES": RaisingIter()})
-    with (
-        mock.patch.object(conf, "settings", s),
-        pytest.raises(RuntimeError, match="iteration boom"),
-    ):
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"APPLY_UPSTREAM_PATCHES": RaisingIter()}
+    with pytest.raises(RuntimeError, match="iteration boom"):
         upstream_patches_enabled("strawberry")
 
 
-def test_upstream_patches_enabled_hostile_key_isinstance_becomes_configurationerror() -> None:
+def test_upstream_patches_enabled_hostile_key_isinstance_becomes_configurationerror(
+    settings: pytest_django.Settings,
+) -> None:
     """A key whose ``__class__`` read raises is classified by its real class and rejected."""
     # Need a mapping whose key is hostile; dict() will preserve that key object
     hostile_key = ClassReadRaises(message="hostile __class__ boom")
@@ -773,10 +652,6 @@ def test_upstream_patches_enabled_hostile_key_isinstance_becomes_configurationer
         def __init__(self) -> None:
             super().__init__({hostile_key: True})
 
-    s = Settings({"APPLY_UPSTREAM_PATCHES": HostileMapping()})
-
-    with (
-        mock.patch.object(conf, "settings", s),
-        pytest.raises(ConfigurationError, match="dependency name strings"),
-    ):
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"APPLY_UPSTREAM_PATCHES": HostileMapping()}
+    with pytest.raises(ConfigurationError, match="dependency name strings"):
         upstream_patches_enabled("strawberry")

@@ -1984,11 +1984,9 @@ def test_a_non_mapping_framework_dict_fails_loud_on_get() -> None:
     project dict cannot hide behind a bodyless GET. ``Client`` re-raises the
     ``ConfigurationError`` rather than returning a GraphQL envelope.
 
-    Direct assignment under ``try``/``finally`` is required:
-    ``override_settings`` sends ``setting_changed`` on enter, the package
-    receiver normalises the list and raises, and Django's ``enable()``
-    catches that, disables, and re-raises before any request is made. Only
-    the live-sync path reaches the view with the bad value still installed.
+    The package keeps no copy of the dict, so the view reads the list however it
+    was installed; direct assignment under ``try``/``finally`` installs it with no
+    ``setting_changed`` signal at all.
     """
     seed_data(1)
     previous = read_attr(settings, "DJANGO_STRAWBERRY_FRAMEWORK")

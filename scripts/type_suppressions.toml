@@ -200,7 +200,6 @@
 "tests/auth/test_queries.py::test_a_raising_is_authenticated_propagates_to_the_error_policy" = { reportAttributeAccessIssue = 1 }
 "tests/auth/test_queries.py::test_async_gated_me_forces_the_lazy_user_inside_the_one_sync_boundary" = { reportAttributeAccessIssue = 1 }
 "tests/auth/test_queries.py::test_me_is_null_not_a_crash_when_the_request_user_is_absent" = { reportAttributeAccessIssue = 2 }
-"tests/base/test_conf.py::test_settings_reload_rejects_non_mapping_value" = { reportArgumentType = 1 }
 "tests/extensions/test_debug.py::_as_connection" = { reportReturnType = 1 }
 "tests/extensions/test_debug.py::test_a_nan_duration_costs_only_its_own_row_and_the_rest_keep_their_order._InjectingQuery.ok" = { reportArgumentType = 1 }
 "tests/extensions/test_debug.py::test_a_non_bool_acknowledgement_is_refused_at_construction" = { reportArgumentType = 1 }
