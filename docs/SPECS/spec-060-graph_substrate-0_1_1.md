@@ -160,9 +160,8 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   row-preserving primitives to
   `django_strawberry_framework/utils/predicates.py`** — the whole of
   `optimizer/predicates.py` moves: both `EXISTS` builders (the outer-side
-  `correlated_inner_root` + `attach_exists` with their reserved-alias
-  allocator, and the target-side `related_rows_exist` with its link
-  correlation) and the `OrderSet` value helpers (`visible_row_exists`,
+  `correlated_inner_root`, and the target-side `related_rows_exist` with its
+  link correlation) and the `OrderSet` value helpers (`visible_row_exists`,
   `visible_value`, `visible_value_path`); nothing stays behind. The new
   module is an ORM leaf importing only Django, the package exceptions, and
   its `utils/` siblings `utils/relations.py` (link columns) and
@@ -347,25 +346,14 @@ of the first foundation card.
     `optimizer/predicates.py::correlated_inner_root` builds it over the
     outer model's `_base_manager`, pins `queryset.db`, and correlates on
     `pk` via `OuterRef("pk")`; the caller runs its own filter invocation,
-    written against the outer model, inside that root.
-    `optimizer/predicates.py::attach_exists` attaches the result as `Exists`
-    under a reserved unselected `_dst_predicate_<n>` alias (`.alias()` is its
-    only outer mutation; inner/outer model and database alias are guarded
-    with `OptimizerError`, a combined outer is Django's own `.alias()`
-    refusal) and returns the `Q(alias=True)` branch
-    for the caller to place. Reserved aliases are allocated against the
-    *current* queryset's effective names (annotations, `extra`,
-    `values_select`; a clash with a field name or attname is Django's own
-    `.alias()` refusal), and a duplicate `.alias()`
-    silently overwrites, so successive attachments must each consume the
-    previous returned queryset, and the branches must land in the outer
-    query through one `.filter()` (separate calls would AND what the caller
-    OR'd). Consumers: `filters/sets.py::FilterSet._apply_flat_leaves`
-    routes audited framework-generated to-many leaves through both
-    (replaying the original `django-filter` invocation inside the root);
+    written against the outer model, inside that root. Consumers:
+    `filters/sets.py::FilterSet._apply_flat_leaves` routes audited
+    framework-generated to-many leaves through it (replaying the original
+    `django-filter` invocation inside the root) and filters the outer
+    queryset by the result as `Exists`, one `EXISTS` term per active leaf;
     `filters/sets.py::FilterSet._apply_relation_leaf` negates an excluding
     relation-key leaf that walks no hop before its key over
-    `correlated_inner_root` as a bare `~Exists`, without `attach_exists`.
+    `correlated_inner_root` as a bare `~Exists`.
   - **Target-side** — `optimizer/predicates.py::related_rows_exist` builds
     the test FROM a given related queryset (the visible rows) and correlates
     it to the outer row on each link's own columns
@@ -798,11 +786,8 @@ each pinned because the naive alternative is silently wrong:
   expression and each `direct` leaf to its `Q`; `any_of` / `all_of` /
   `not_` combine them as `Q` objects, and `graph.apply` applies the result
   with exactly one `.filter()` and returns. Separate `.filter()` calls
-  would AND what `any_of` OR'd. A branch adds no annotation, no `.alias()`,
-  and no reserved name, so N branches compile to N `EXISTS` terms in one
-  `WHERE` and cannot collide; the fold `attach_exists` imposes on its
-  callers (each attachment consuming the previous returned queryset,
-  Current state) never arises in the compiler.
+  would AND what `any_of` OR'd. A branch adds no annotation and no `.alias()`,
+  so N branches compile to N `EXISTS` terms in one `WHERE`.
 - **What nests, what does not.** A branch path nests one `EXISTS` per link
   (a many-to-many is two, through its join table), each body correlated to
   the body enclosing it and the outermost to the row of `graph.apply`'s
@@ -867,13 +852,13 @@ a parent-side `IN` (`pk IN (SELECT pk FROM <parent> ...)` built from the
 queryset handed in): it re-scans the parent per restriction and embeds
 every earlier restriction, so the k-th carries 2^(k-1) copies (970.64 ms
 against 155.53 ms on the three-leaf count scenario). **Rejected:** the
-outer-side root (`correlated_inner_root` + `attach_exists`) for branches
+outer-side root (`correlated_inner_root`) for branches
 whose hops no type scopes: it exists so a routed flat leaf can replay a
 `django-filter` invocation written against the outer model, whereas a
 plan's conditions are path-relative and compiler-owned; `related_rows_exist`
 already reads an unscoped hop through `_base_manager`, so one compile shape
 serves both and a target type gaining a `get_queryset` changes which rows a
-hop reads, never the SQL shape or the alias bookkeeping. **Rejected:**
+hop reads, never the SQL shape. **Rejected:**
 introspecting and rewriting arbitrary consumer joins (a fingerprint is not a
 trust boundary — the settled part-1 posture); a new query language over the
 ORM (violates GOAL.md's no-abstraction-layer constraint); routing through
@@ -1244,11 +1229,10 @@ ownership partition applies.
   `utils/predicates.py::related_rows_exist` serves every test built from a
   related queryset — every `PredicatePlan` branch, every declared
   `RelatedFilter` branch, every walked flat-leaf hop, every search arm. The
-  outer-side `utils/predicates.py::correlated_inner_root` /
-  `utils/predicates.py::attach_exists` pair serves a caller that replays a
-  filter invocation written against the outer model inside the subquery —
-  the routed flat leaf and the excluding relation-key leaf; the compiler
-  never calls it. The `OrderSet` value helpers (`visible_row_exists`,
+  outer-side `utils/predicates.py::correlated_inner_root` serves a caller that
+  replays a filter invocation written against the outer model inside the
+  subquery — the routed flat leaf and the excluding relation-key leaf; the
+  compiler never calls it. The `OrderSet` value helpers (`visible_row_exists`,
   `visible_value`) stay the only order-side visibility test. The FilterSet
   applicators (`_apply_flat_leaves`, `_apply_related_constraints`) are
   precedent, not the reuse target.

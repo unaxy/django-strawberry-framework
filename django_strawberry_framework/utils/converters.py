@@ -26,9 +26,7 @@ callable that still needs ``field``).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, final
-
-from typing_extensions import override
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 from . import introspection
 from .inputs import FieldConversionBase
@@ -36,36 +34,7 @@ from .inputs import FieldConversionBase
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-__all__ = [
-    "MRO_CONTINUE",
-    "MroContinue",
-    "convert_with_mro",
-    "finish_field_conversion",
-    "make_kind_converter",
-]
-
-
-@final
-class MroContinue:
-    """Sentinel: a precheck matched, but ``convert_with_mro`` should keep walking.
-
-    ``None`` is a successful conversion (filter ``normalize_input_value`` may
-    unwrap an enum member whose ``.value`` is ``None``). A precheck that answers
-    only some of the classes it matched returns this sentinel for the rest so the
-    scalar registry can still run. ``MRO_CONTINUE`` is the one instance; a precheck
-    handler that can continue names this class in its return type, and the walk
-    tells the sentinel apart by its exact type, so a returned value is never
-    asked its ``__class__``.
-    """
-
-    __slots__: tuple[str, ...] = ()
-
-    @override
-    def __repr__(self) -> str:
-        return "MRO_CONTINUE"
-
-
-MRO_CONTINUE = MroContinue()
+__all__ = ["convert_with_mro", "finish_field_conversion", "make_kind_converter"]
 
 
 class _RequiredFlagField(Protocol):
@@ -88,7 +57,7 @@ def convert_with_mro(
     isinstance_prechecks: Sequence[
         # basedpyright: each handler takes the class its paired isinstance narrows to; Callable
         # parameters are contravariant, so no common spelling admits them all
-        tuple[type[object] | tuple[type[object], ...], Callable[[Any], _ResultT | MroContinue]]  # pyright: ignore[reportExplicitAny]
+        tuple[type[object] | tuple[type[object], ...], Callable[[Any], _ResultT]]  # pyright: ignore[reportExplicitAny]
     ],
     scalar_registry: Mapping[type[_FieldT], _EntryT],
     fallthrough_error_factory: Callable[[_FieldT], Exception],
@@ -108,10 +77,7 @@ def convert_with_mro(
        relation / file / multi-choice field subclasses a scalar field whose
        registry entry would otherwise win, so the more-specific kind MUST be
        checked first (``MultipleChoiceField`` before ``ChoiceField`` -> ``str``;
-       DRF ``PrimaryKeyRelatedField`` / ``FileField`` before any scalar). A
-       precheck handler may return ``MRO_CONTINUE`` to keep walking (a handler
-       that answers only some of the classes it matched). ``None`` is a real
-       result, not a continue signal.
+       DRF ``PrimaryKeyRelatedField`` / ``FileField`` before any scalar).
 
     2. **Scalar registry MRO walk.** ``utils/introspection.py::mro_entry`` walks the
        field class's ``__mro__`` against one snapshot of ``scalar_registry``, so the
@@ -133,9 +99,7 @@ def convert_with_mro(
     """
     for types, handler in isinstance_prechecks:
         if isinstance(field, types):
-            result = handler(field)
-            if type(result) is not MroContinue:
-                return result
+            return handler(field)
     entry = introspection.mro_entry(scalar_registry, type(field))
     if entry is not None:
         return entry[1]

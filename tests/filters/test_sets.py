@@ -84,7 +84,7 @@ from django.db import models as django_models
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.backends.base.operations import BaseDatabaseOperations
 from django.db.backends.sqlite3.operations import DatabaseOperations as SQLiteOperations
-from django.db.models import Count, Lookup, Q, QuerySet
+from django.db.models import Count, Exists, Lookup, Q, QuerySet
 from django.db.models.functions import Length, Upper
 from django.forms import ModelChoiceField, ModelMultipleChoiceField
 from django.forms.utils import ErrorDict
@@ -5528,7 +5528,7 @@ def test_consumer_override_relation_nonstandard_lookup_not_rejected() -> None:
 
 @pytest.mark.django_db
 def test_generated_to_field_scalar_candidate_owns_one_predicate_alias() -> None:
-    """A routable generated to-field scalar candidate owns one raw reserved predicate alias."""
+    """A routable generated to-field scalar candidate filters by one outer-rooted ``EXISTS``."""
 
     class GenreType(DjangoType):
         class Meta:
@@ -5557,12 +5557,12 @@ def test_generated_to_field_scalar_candidate_owns_one_predicate_alias() -> None:
         queryset=library_models.Genre.objects.order_by("id"),
         request=HttpRequest(),
     ).qs
-    assert len(_reserved_aliases(query)) == 1
+    assert len(_routed_exists(query)) == 1
 
 
 @pytest.mark.django_db
 def test_generated_to_field_membership_keeps_its_marker_annotation_and_alias() -> None:
-    """A generated membership copy retains its Python annotation, marker and raw outer alias ownership."""
+    """A generated membership copy retains its Python annotation, marker and one outer-rooted ``EXISTS``."""
 
     class GenreType(DjangoType):
         class Meta:
@@ -5606,7 +5606,7 @@ def test_generated_to_field_membership_keeps_its_marker_annotation_and_alias() -
     query = bound.qs
     live = bound.filters["favoring_profiles__favorite_genre__in"]
     assert getattr(live, _GLOBALID_RELATION_PK_ATTR, None) is True
-    assert len(_reserved_aliases(query)) == 1
+    assert len(_routed_exists(query)) == 1
     _ = str(query.query)
     outer_tables = sorted({join.table_name for join in query.query.alias_map.values()})
     assert outer_tables == [library_models.Genre._meta.db_table]
@@ -5615,7 +5615,7 @@ def test_generated_to_field_membership_keeps_its_marker_annotation_and_alias() -
 @pytest.mark.django_db
 @pytest.mark.parametrize("case", ["exact", "membership", "empty"])
 def test_declared_to_field_branch_owns_no_generated_predicate_alias(case: str) -> None:
-    """Declared relation branches allocate no generated-adapter predicate aliases."""
+    """Declared relation branches add no routed flat-leaf ``EXISTS``."""
 
     class GenreType(DjangoType):
         class Meta:
@@ -5660,7 +5660,7 @@ def test_declared_to_field_branch_owns_no_generated_predicate_alias(case: str) -
         queryset=library_models.Genre.objects.order_by("id"),
         request=HttpRequest(),
     ).qs
-    assert _reserved_aliases(query) == []
+    assert _routed_exists(query) == []
 
 
 def test_direct_m2m_relation_override_on_relay_target_is_honored() -> None:
@@ -6053,8 +6053,7 @@ def test_an_active_candidate_gets_only_its_one_private_predicate_alias() -> None
         request=HttpRequest(),
     )
     result = bare.qs
-    reserved = [name for name in result.query.annotations if name.startswith("_dst_predicate_")]
-    assert reserved == ["_dst_predicate_0"]
+    assert len(_routed_exists(result)) == 1
 
 
 def test_sixteen_inactive_candidates_build_their_inner_roots_without_private_aliases(
@@ -6096,8 +6095,7 @@ def test_sixteen_inactive_candidates_build_their_inner_roots_without_private_ali
     inactive_qs = inactive.qs
     assert len(inactive.form.cleaned_data) == 16
     assert builds["n"] == 16
-    reserved = [n for n in inactive_qs.query.annotations if n.startswith("_dst_predicate_")]
-    assert reserved == []
+    assert _routed_exists(inactive_qs) == []
 
 
 def test_restrictive_empty_membership_keeps_its_private_predicate_alias() -> None:
@@ -6121,8 +6119,7 @@ def test_restrictive_empty_membership_keeps_its_private_predicate_alias() -> Non
         request=HttpRequest(),
     )
     result = bare.qs
-    reserved = [name for name in result.query.annotations if name.startswith("_dst_predicate_")]
-    assert reserved == ["_dst_predicate_0"]
+    assert len(_routed_exists(result)) == 1
 
 
 @pytest.mark.django_db
@@ -6155,7 +6152,7 @@ def test_a_forced_missing_expansion_snapshot_keeps_the_leaf_on_the_outer_query(
     )
     result = bare.qs
 
-    assert _reserved_aliases(result) == []
+    assert _routed_exists(result) == []
     assert result.query.distinct is True
     assert "EXISTS" not in str(result.query).upper()
 
@@ -6200,7 +6197,7 @@ def test_generated_reverse_to_field_filter_keeps_framework_distinct_provenance()
 
 @pytest.mark.django_db
 def test_generated_independent_leaf_aliases_preserve_invocation_order() -> None:
-    """Two independently active generated leaves allocate two distinct ordered private aliases."""
+    """Two independently active generated leaves filter by two outer-rooted ``EXISTS`` in invocation order."""
 
     class TwoLeafFilter(FilterSet):
         class Meta:
@@ -6213,8 +6210,9 @@ def test_generated_independent_leaf_aliases_preserve_invocation_order() -> None:
         queryset=library_models.Book.objects.order_by("id"),
         request=HttpRequest(),
     ).qs
-    reserved = [name for name in result.query.annotations if name.startswith("_dst_predicate_")]
-    assert reserved == ["_dst_predicate_0", "_dst_predicate_1"]
+    terms = _routed_exists(result)
+    lookups = [read_attr(term.query.where.children[-1], "lookup_name") for term in terms]
+    assert lookups == ["icontains", "gt"]
 
 
 def _make_scalar_specimen(
@@ -6344,7 +6342,7 @@ def test_generated_relay_membership_keeps_candidate_and_outer_query_state() -> N
         request=HttpRequest(),
     ).qs
     assert result.query.distinct is False
-    assert "_dst_predicate_0" in result.query.annotations
+    assert len(_routed_exists(result)) == 1
     outer_tables = {join.table_name for join in result.query.alias_map.values()}
     assert "library_book_genres" not in outer_tables
     assert "library_genre" not in outer_tables
@@ -6371,7 +6369,7 @@ def test_consumer_owned_filters_keep_their_private_query_annotations_clear() -> 
         queryset=outer,
         request=HttpRequest(),
     ).qs
-    assert [n for n in declared.query.annotations if n.startswith("_dst_predicate_")] == []
+    assert _routed_exists(declared) == []
     assert declared.query.distinct is True
 
     class MethodFilter(FilterSet):
@@ -6395,7 +6393,7 @@ def test_consumer_owned_filters_keep_their_private_query_annotations_clear() -> 
         queryset=outer,
         request=HttpRequest(),
     ).qs
-    assert [n for n in method.query.annotations if n.startswith("_dst_predicate_")] == []
+    assert _routed_exists(method) == []
 
     class CustomLoanNoteFilter(CharFilter):
         """A declared custom ``CharFilter`` subclass (ineligible: not generated)."""
@@ -6417,7 +6415,7 @@ def test_consumer_owned_filters_keep_their_private_query_annotations_clear() -> 
         queryset=outer,
         request=HttpRequest(),
     ).qs
-    assert [n for n in custom.query.annotations if n.startswith("_dst_predicate_")] == []
+    assert _routed_exists(custom) == []
 
     def _override_extra(_f: object) -> dict[str, object]:
         return {"lookup_expr": "icontains"}
@@ -6439,7 +6437,7 @@ def test_consumer_owned_filters_keep_their_private_query_annotations_clear() -> 
         queryset=outer,
         request=HttpRequest(),
     ).qs
-    assert [n for n in overridden.query.annotations if n.startswith("_dst_predicate_")] == []
+    assert _routed_exists(overridden) == []
 
 
 _BOOK_GENRE_LEAF_SHAPES = ("routed", "branch")
@@ -12075,9 +12073,14 @@ def test_expansion_snapshot_reset_by_registry_clear_and_rebuilt_fresh() -> None:
     assert "title" in rebuilt.candidates
 
 
-def _reserved_aliases(queryset: QuerySet[django_models.Model]) -> list[str]:
-    """Return the reserved ``_dst_predicate_`` EXISTS aliases attached to ``queryset``."""
-    return [n for n in queryset.query.annotations if n.startswith("_dst_predicate_")]
+def _routed_exists(queryset: QuerySet[django_models.Model]) -> list[Exists]:
+    """Return the outer-rooted ``EXISTS`` terms routed flat leaves filtered ``queryset`` by."""
+    return [
+        term
+        for node in queryset.query.where.children
+        if isinstance(term := read_attr(node, "lhs", None), Exists)
+        and term.query.model is queryset.model
+    ]
 
 
 def test_a_no_op_constructor_keeps_the_frozen_candidate_unroutable() -> None:

@@ -1986,8 +1986,7 @@ def _unexpected_filter_dispatch(obj: object) -> ConfigurationError:
     """Fallthrough factory for the filter-input ``convert_with_mro`` riders.
 
     Last precheck is ``object`` (the catch-all), so a real dispatch
-    never reaches here, and no handler returns ``MRO_CONTINUE``. The factory
-    keeps ``convert_with_mro``'s raising contract all the same.
+    never reaches here. The factory keeps ``convert_with_mro``'s raising contract all the same.
     """
     return ConfigurationError(f"internal: filter input dispatch reached fallthrough for {obj!r}")
 

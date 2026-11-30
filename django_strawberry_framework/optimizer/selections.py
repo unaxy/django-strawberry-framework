@@ -17,10 +17,8 @@ adapters rather than one over-generic polymorphic walker: the adapters stay
 explicit, while the recursion and directive/fragment policies are shared so the
 contracts cannot drift:
 
-- **AST adapter** (``ast_child_selections`` / ``resolve_unvisited_fragment``) -
-  operates on graphql-core AST nodes for ``optimizer/extension.py``.
-  ``resolve_unvisited_fragment`` keys its visits on ``(name, depth)`` for the
-  depth-sensitive cache-relevant-variable walk.
+- **AST adapter** (``ast_child_selections``) - operates on graphql-core AST
+  nodes for ``optimizer/extension.py``.
 - **Converted-selection adapter** (``should_include`` / ``is_fragment`` /
   ``response_key`` / ``response_keys`` / ``included_field_selections`` /
   ``named_children`` / ``with_runtime_prefix`` /
@@ -67,12 +65,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
     from typing import TypeAlias
 
-    from graphql.language.ast import (
-        FragmentDefinitionNode,
-        Node,
-        SelectionNode,
-        SelectionSetNode,
-    )
+    from graphql.language.ast import Node, SelectionNode, SelectionSetNode
     from graphql.type.definition import GraphQLField, GraphQLNamedType, GraphQLResolveInfo
     from strawberry.types.nodes import SelectedField, Selection
 
@@ -85,7 +78,7 @@ if TYPE_CHECKING:
     #: A converted FIELD selection (never a fragment): Strawberry's
     #: ``SelectedField`` or the walker's field-shaped ``SimpleNamespace`` clone.
     FieldSelection: TypeAlias = SelectedField | SimpleNamespace
-    #: A ``resolve_unvisited_fragment`` visit key: ``(fragment name, spread-site depth)``.
+    #: A ``_walk_cache_relevant_vars`` fragment visit key: ``(fragment name, spread-site depth)``.
     FragmentVisitKey: TypeAlias = tuple[str, int]
 
 # ---------------------------------------------------------------------------
@@ -309,36 +302,6 @@ def ast_child_selections(node: Node) -> tuple[SelectionNode, ...]:
     if selection_set is None:
         return ()
     return tuple(selection_set.selections or ())
-
-
-def resolve_unvisited_fragment(
-    node: Node,
-    fragments: Mapping[str, FragmentDefinitionNode],
-    visited_fragments: set[FragmentVisitKey],
-    *,
-    depth: int,
-) -> FragmentDefinitionNode | None:
-    """Resolve a ``FragmentSpreadNode`` to its definition, once per visit key.
-
-    Returns the matching ``FragmentDefinitionNode`` and marks the visit key
-    so a sibling or cyclic spread in the same walk is a no-op. The visit key
-    is ``(name, depth)``: the cache-relevant-variable walk must walk the same
-    fragment spread at two response-path depths once per depth so nested
-    pagination variables are not dropped. Returns ``None``
-    when ``node`` is not a fragment spread or when the visit key is already
-    present. The walk runs on a validated document, where graphql-core has
-    already refused a spread of an undefined fragment. Mutates
-    ``visited_fragments`` on success so callers share one cycle-detection set
-    across recursive descents.
-    """
-    if not isinstance(node, FragmentSpreadNode):
-        return None
-    frag_name = node.name.value
-    visit_key: FragmentVisitKey = (frag_name, depth)
-    if visit_key in visited_fragments:
-        return None
-    visited_fragments.add(visit_key)
-    return fragments[frag_name]
 
 
 # ---------------------------------------------------------------------------

@@ -506,7 +506,6 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
     def get_flat_orders(
         cls,
         order_data: list[tuple[str, Ordering | None]],
-        prefix: str = "",
     ) -> list[tuple[str, Ordering | None]]:
         """Walk normalized order data into flat ``(field_path, direction)`` tuples.
 
@@ -520,21 +519,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
           ``"-name"`` bare-string form) to
           ``list[tuple[str, Ordering | None]]`` (spec-028 Decision 5's
           ``OrderBy``-via-``Ordering.resolve`` discipline).
-
-        ``prefix`` exists for cookbook-shape symmetry: callers who pass
-        pre-walked normalized data (the output of
-        ``normalize_input_value``) get a pass-through that re-applies
-        the prefix per element. The apply pipeline calls
-        ``cls._normalize_input(input_value)`` first and then
-        ``cls.get_flat_orders(data)`` against the normalized data, so
-        ``prefix`` is empty in the common path. Future callers that
-        walk a partially-prefixed subtree can pass an explicit prefix
-        (e.g., ``"shelf__"``) and the helper concatenates it.
         """
-        result: list[tuple[str, Ordering | None]] = []
-        for field_path, direction in order_data:
-            result.append((f"{prefix}{field_path}", direction))
-        return result
+        return list(order_data)
 
     @classmethod
     def _active_order_terms(

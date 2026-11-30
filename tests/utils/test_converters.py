@@ -19,7 +19,6 @@ from typing_extensions import override
 from django_strawberry_framework.forms import converter as form_converter
 from django_strawberry_framework.rest_framework import serializer_converter as ser_converter
 from django_strawberry_framework.utils.converters import (
-    MRO_CONTINUE,
     convert_with_mro,
     finish_field_conversion,
     make_kind_converter,
@@ -69,30 +68,11 @@ def test_prechecks_run_in_order() -> None:
     assert result == "first"
 
 
-def test_precheck_returning_mro_continue_continues_to_walk() -> None:
-    """A precheck handler returning ``MRO_CONTINUE`` lets the skeleton keep walking.
-
-    This is the bare-``forms.Field`` exact-type pattern: a precheck that matches by
-    ``isinstance`` but continues for the non-exact case falls through to the
-    scalar walk rather than short-circuiting. ``None`` is a successful result
-    (see ``test_precheck_returning_none_is_a_value``).
-    """
-    field = _Child()
-    result = convert_with_mro(
-        field,
-        isinstance_prechecks=[(_Base, _answer(MRO_CONTINUE))],
-        scalar_registry={_Child: "registry-value"},
-        fallthrough_error_factory=lambda _f: AssertionError("should not raise"),
-    )
-    assert result == "registry-value"
-    assert repr(MRO_CONTINUE) == "MRO_CONTINUE"
-
-
 def test_precheck_returning_none_is_a_value() -> None:
-    """``None`` from a precheck is a successful conversion, not a continue signal.
+    """``None`` from a precheck is a successful conversion, returned as is.
 
     Filter ``normalize_input_value`` unwraps enum members whose ``.value`` is
-    ``None``; treating ``None`` as continue would fall through and raise.
+    ``None``; falling through to the registry walk would answer the wrong value.
     """
     field = _Child()
     result = convert_with_mro(

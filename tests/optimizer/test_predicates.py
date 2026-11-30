@@ -1,6 +1,6 @@
 """Executable ORM tests for the correlated-EXISTS predicate primitive.
 
-Guards, reserved-alias allocation, evaluated-outer parity, composite-pk
+Guards, evaluated-outer parity, composite-pk
 correlation, ``_base_manager`` start, and ``related_rows_exist``'s link-column
 correlation over multi-column links have no GraphQL envelope. Row-preserving
 EXISTS SQL without ``SELECT DISTINCT`` is
@@ -11,16 +11,14 @@ and
 
 import pytest
 from apps.library.models import Book, Branch, Genre, Shelf, TaggedItem
-from django.db import NotSupportedError, connection
-from django.db.models import CompositePrimaryKey, F, Model, Q, QuerySet, Value
+from django.db import connection
+from django.db.models import CompositePrimaryKey, Exists, F, Model, Q, QuerySet, Value
 from django.db.models.functions import Upper
 from django.db.models.lookups import Lookup
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.optimizer.predicates import (
     _condition_names,
-    _next_reserved_alias,
-    attach_exists,
     correlated_inner_root,
     related_rows_exist,
     visible_value,
@@ -36,14 +34,9 @@ from tests._relation_fixtures import (
 pytestmark = pytest.mark.django_db
 
 
-def _compose(
-    outer: QuerySet[Model],
-    child_predicate: dict[str, object],
-) -> tuple[QuerySet[Model], Q, QuerySet[Model]]:
-    """Mirror the real caller shape: correlate, filter the inner, attach, apply."""
-    inner = correlated_inner_root(outer).filter(**child_predicate)
-    qs, cond = attach_exists(outer, inner)
-    return qs, cond, qs.filter(cond)
+def _compose(outer: QuerySet[Model], child_predicate: dict[str, object]) -> QuerySet[Model]:
+    """Mirror the real caller shape: correlate, filter the inner, filter the outer by it."""
+    return outer.filter(Exists(correlated_inner_root(outer).filter(**child_predicate)))
 
 
 def _shelf() -> Shelf:
@@ -66,60 +59,8 @@ def test_condition_reads_annotation_references_in_iterable_operands(condition: Q
     assert _condition_names(condition, rows.query) == {"label_ref"}
 
 
-def test_reserved_alias_not_selected() -> None:
-    shelf = _shelf()
-    book = Book.objects.create(title="One", shelf=shelf)
-    book.genres.add(Genre.objects.create(name="science fiction"))
-
-    _qs, _cond, result = _compose(Book.objects.all(), {"genres__name__icontains": "scien"})
-
-    assert "_dst_predicate_0" not in result.query.values_select
-    assert "_dst_predicate_0" not in dict(result.query.annotation_select)
-    sql = str(result.query)
-    select_clause = sql.split("FROM", 1)[0]
-    assert "_dst_predicate_0" not in select_clause
-
-
-def test_alias_allocation() -> None:
-    shelf = _shelf()
-    Book.objects.create(title="One", shelf=shelf)
-
-    # (a) A consumer .alias() pre-occupies _dst_predicate_0 -> primitive uses _1.
-    outer = Book.objects.all().alias(_dst_predicate_0=Value(1))
-    inner = correlated_inner_root(outer).filter(genres__name__icontains="x")
-    _qs, cond = attach_exists(outer, inner)
-    assert cond.children == [("_dst_predicate_1", True)]
-
-    # (c) extra(select=) pre-occupies _dst_predicate_0 -> next counter used.
-    extra_outer = Book.objects.all().extra(select={"_dst_predicate_0": "1"})
-    assert _next_reserved_alias(extra_outer) == "_dst_predicate_1"
-
-    # (d) Repeated attachments on one chained queryset advance _0 then _1.
-    base = Book.objects.all()
-    inner0 = correlated_inner_root(base).filter(genres__name__icontains="x")
-    qs0, cond0 = attach_exists(base, inner0)
-    inner1 = correlated_inner_root(qs0).filter(genres__name__icontains="y")
-    _qs1, cond1 = attach_exists(qs0, inner1)
-    assert cond0.children == [("_dst_predicate_0", True)]
-    assert cond1.children == [("_dst_predicate_1", True)]
-
-    # (e) An existing _dst_order_*-style annotation coexists; allocation + execution work.
-    ordered = Book.objects.all().annotate(_dst_order_0=Value(1))
-    inner_o = correlated_inner_root(ordered).filter(genres__name__icontains="scien")
-    qs_o, cond_o = attach_exists(ordered, inner_o)
-    assert cond_o.children == [("_dst_predicate_0", True)]
-    assert qs_o.filter(cond_o).count() == 0
-
-
 def test_database_alias_preserved() -> None:
     assert correlated_inner_root(Book.objects.using("nonexistent")).db == "nonexistent"
-
-
-def test_combined_outer_is_refused_by_django() -> None:
-    combined = Book.objects.filter(pk=1).union(Book.objects.filter(pk=2))
-    inner = correlated_inner_root(Book.objects.all())
-    with pytest.raises(NotSupportedError, match=r"alias\(\) after union\(\)"):
-        _ = attach_exists(combined, inner)
 
 
 def test_evaluated_outer_parity() -> None:
@@ -130,8 +71,8 @@ def test_evaluated_outer_parity() -> None:
 
     evaluated = Book.objects.all()
     list(evaluated)  # force _result_cache
-    _qe, _ce, result_e = _compose(evaluated, {"genres__name__icontains": "scien"})
-    _qf, _cf, result_f = _compose(Book.objects.all(), {"genres__name__icontains": "scien"})
+    result_e = _compose(evaluated, {"genres__name__icontains": "scien"})
+    result_f = _compose(Book.objects.all(), {"genres__name__icontains": "scien"})
 
     rows_e = list(result_e.order_by("pk").values_list("pk", flat=True))
     rows_f = list(result_f.order_by("pk").values_list("pk", flat=True))
@@ -177,8 +118,7 @@ def test_composite_pk_correlation_executes_on_composite_fixture() -> None:
 
         outer = RpCompositeParent.objects.all()
         inner = correlated_inner_root(outer).filter(children__name__icontains="hit")
-        qs, cond = attach_exists(outer, inner)
-        result = qs.filter(cond)
+        result = outer.filter(Exists(inner))
 
         codes = list(result.order_by("tenant_id", "code").values_list("code", flat=True))
         # Only the parent with matching children, and the multi-child parent

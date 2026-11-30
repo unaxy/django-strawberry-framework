@@ -7,7 +7,7 @@ selections are not request-observable. Cache-key and window behavior through a r
 
 from collections.abc import Iterable
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 import pytest
 import strawberry
@@ -16,7 +16,6 @@ from graphql import parse
 from graphql.language.ast import (
     DocumentNode,
     FieldNode,
-    FragmentDefinitionNode,
     OperationDefinitionNode,
     SelectionNode,
 )
@@ -44,7 +43,6 @@ from django_strawberry_framework.optimizer.selections import (
     named_children,
     node_children_with_runtime_prefix,
     python_arguments,
-    resolve_unvisited_fragment,
     response_key,
     response_keys,
     selection_python_name,
@@ -52,9 +50,6 @@ from django_strawberry_framework.optimizer.selections import (
 )
 from django_strawberry_framework.utils._narrowing import is_list, read_attr, require
 from tests._info import make_info, raw_info_of
-
-if TYPE_CHECKING:
-    from django_strawberry_framework.optimizer.selections import FragmentVisitKey
 
 
 def _operation(doc: DocumentNode) -> OperationDefinitionNode:
@@ -142,48 +137,6 @@ def test_stamp_refuses_a_selection_node_the_parser_never_builds() -> None:
     ):
         _stamp(raw_info_of(make_info()), [selection], [_ForeignSelection()], None)
     assert not hasattr(selection, PYTHON_NAME_ATTR)
-
-
-def test_resolve_unvisited_fragment_resolves_once_then_dedups() -> None:
-    """A spread resolves to its definition once; a second visit and a non-spread return ``None``."""
-    doc = parse("query { ...F } fragment F on T { x }")
-    operation, fragment_def = doc.definitions
-    assert isinstance(operation, OperationDefinitionNode)
-    spread = operation.selection_set.selections[0]
-    assert isinstance(fragment_def, FragmentDefinitionNode)
-    fragments = {"F": fragment_def}
-    visited: set[FragmentVisitKey] = set()
-
-    assert resolve_unvisited_fragment(spread, fragments, visited, depth=0) is fragment_def
-    # Already visited -> None (the cycle / sibling-spread guard).
-    assert resolve_unvisited_fragment(spread, fragments, visited, depth=0) is None
-    # A non-spread node -> None.
-    field = fragment_def.selection_set.selections[0]
-    assert resolve_unvisited_fragment(field, fragments, set(), depth=0) is None
-
-
-def test_resolve_unvisited_fragment_depth_keys_visits_per_spread_site() -> None:
-    """The visit key is ``(name, depth)`` so each depth resolves once.
-
-    The cache-relevant-variable walk needs this: a fragment spread at root depth
-    must not suppress a later nested spread of the same fragment (Decision 7
-    nested pagination variables).
-    """
-    doc = parse("query { ...F } fragment F on T { x }")
-    operation, fragment_def = doc.definitions
-    assert isinstance(operation, OperationDefinitionNode)
-    spread = operation.selection_set.selections[0]
-    assert isinstance(fragment_def, FragmentDefinitionNode)
-    fragments = {"F": fragment_def}
-    visited: set[FragmentVisitKey] = set()
-
-    assert resolve_unvisited_fragment(spread, fragments, visited, depth=0) is fragment_def
-    assert visited == {("F", 0)}
-    # Same depth again -> suppressed.
-    assert resolve_unvisited_fragment(spread, fragments, visited, depth=0) is None
-    # Different depth -> resolves again (nested spread site).
-    assert resolve_unvisited_fragment(spread, fragments, visited, depth=1) is fragment_def
-    assert visited == {("F", 0), ("F", 1)}
 
 
 # ---------------------------------------------------------------------------

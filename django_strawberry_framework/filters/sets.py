@@ -82,7 +82,6 @@ from django_strawberry_framework.exceptions import ConfigurationError, LookupVal
 from django_strawberry_framework.forms.inputs import _MODEL_CHOICE_FIELD
 from django_strawberry_framework.optimizer.predicates import (
     _enforces_reference,
-    attach_exists,
     correlated_inner_root,
     correlates_related_rows,
     inner_join_chains,
@@ -9027,12 +9026,12 @@ class FilterSet(
 
         A routed framework-generated to-many leaf is invoked against
         ``correlated_inner_root(queryset)`` through the distinct-suppressing
-        helper (``_invoke_suppressing_framework_distinct``) and attached as a
-        positive ``Exists`` via ``optimizer/predicates.py::attach_exists``. An
+        helper (``_invoke_suppressing_framework_distinct``) and the outer queryset is
+        filtered by the result as a positive ``Exists``, one ``EXISTS`` term per leaf. An
         invocation that returns the inner root BY IDENTITY is upstream's no-op
         (empty-value short circuit, ``MultipleChoiceFilter.is_noop``) and
         attaches nothing (a routed leaf never carries ``exclude``) -- without this a
-        tautological ``EXISTS`` + reserved alias would ride along for every
+        tautological ``EXISTS`` would ride along for every
         inactive to-many candidate.
 
         Cost boundary (no-op means "no SQL," not "no construction"): a routed
@@ -9040,7 +9039,7 @@ class FilterSet(
         original ``filter()`` BEFORE the ``result is inner_root`` short-circuit
         fires. A request carrying N inactive-but-eligible to-many leaves does N
         inner-root constructions even though the outer queryset ends unchanged
-        and NO alias / SQL is attached. The short-circuit is deliberately AFTER
+        and NO ``EXISTS`` is attached. The short-circuit is deliberately AFTER
         invocation, not before: the inner root is a pure unevaluated ORM object
         graph that issues NO SQL, and skipping construction earlier would require
         freezing a per-filter contract-identity policy in the generation metadata
@@ -9117,8 +9116,7 @@ class FilterSet(
             result = _returned_queryset(result, f"'{introspection.kind(self)}.{name}'")
             if result is inner_root:
                 continue
-            queryset, positive = attach_exists(queryset, result)
-            queryset = queryset.filter(positive)
+            queryset = queryset.filter(Exists(result))
         return queryset
 
     @override

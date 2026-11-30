@@ -4,8 +4,8 @@ A pure ORM utility that compiles to-many relational predicates as a correlated
 ``EXISTS`` subquery instead of the row-multiplying ``JOIN`` + ``DISTINCT`` idiom.
 It knows NOTHING about django-filter or Strawberry selections, builds NO
 predicate bodies, does NO ``OR`` grouping, and never calls ``.filter()``,
-``.exclude()``, or ``.distinct()`` on the outer queryset - ``.alias()`` is its
-only outer mutation. Predicate meaning stays with the caller: the FilterSet
+``.exclude()``, ``.alias()`` or ``.distinct()`` on the outer queryset: the caller
+filters by the ``Exists`` it builds. Predicate meaning stays with the caller: the FilterSet
 flat-leaf applicator (``filters/sets.py::FilterSet._apply_flat_leaves``) applies
 one original filter invocation inside the outer-side correlated root
 (``correlated_inner_root``, correlated on the outer pk), and the search-fields
@@ -44,17 +44,15 @@ which models' rows that primary-key test reads as the joined rows, as
 
 Implementation invariant: the INNER queryset built here is correlated with
 ``OuterRef`` and compiles inside the outer statement - it must never execute
-independently. An evaluated OUTER queryset is still valid input (``.alias()`` /
-``.filter()`` clone the query and run a fresh statement; a cached outer result
+independently. An evaluated OUTER queryset is still valid input (``.filter()``
+clones the query and runs a fresh statement; a cached outer result
 is never embedded in SQL), so there is no evaluated-outer input guard.
 
 No ``negated`` parameter: negation placement is a boolean-composition decision
-that belongs to the caller whose semantics are proven, not to this primitive.
+that belongs to the caller whose semantics are proven, not to this module.
 
 Identity / no-op short-circuits (a filter invocation that returns its
-correlated inner root unchanged) live in callers, above this module - there is
-no empty or no-op input to ``attach_exists``; calling it always performs an
-attachment.
+correlated inner root unchanged) live in the caller, above this module.
 """
 
 from __future__ import annotations
@@ -119,8 +117,6 @@ if TYPE_CHECKING:
 
 _M = TypeVar("_M", bound="models.Model")
 _RowT = TypeVar("_RowT")
-
-_RESERVED_ALIAS_PREFIX = "_dst_predicate_"
 
 
 def inner_join_chains(
@@ -401,62 +397,6 @@ def _read_tables(expression: object) -> set[str]:
         for node in list_of(call_method(expression, "flatten"))
         if isinstance(node, Col)
     }
-
-
-def _effective_alias_names(queryset: QuerySet[models.Model]) -> set[str]:
-    """Return the effective alias namespace the reserved alias must avoid.
-
-    Django refuses an alias that clashes with a model field name or attname
-    (``QuerySet._annotate``) but is lax in the dangerous direction elsewhere - a
-    duplicate ``.alias()`` silently overwrites, and an ``extra(select=)`` name
-    collision compiles ambiguous SQL - so this covers the namespaces Django leaves
-    open:
-
-    - ``query.annotations`` (covers both ``annotate`` and ``alias``);
-    - ``query.extra`` names (``extra(select=...)``);
-    - ``query.values_select`` (``values()`` / ``only()`` projected names).
-    """
-    query = queryset.query
-    return {*query.annotations, *query.extra, *query.values_select}
-
-
-def _next_reserved_alias(queryset: QuerySet[models.Model]) -> str:
-    """Advance a deterministic counter past every occupied effective alias name.
-
-    Yields ``_dst_predicate_0``, ``_dst_predicate_1``, ... skipping any name
-    already present in ``_effective_alias_names(queryset)``. Recomputed from the
-    current queryset on every attachment so repeated invocations and existing
-    ``_dst_order_*`` / window aliases safely coexist.
-    """
-    occupied = _effective_alias_names(queryset)
-    index = 0
-    while f"{_RESERVED_ALIAS_PREFIX}{index}" in occupied:
-        index += 1
-    return f"{_RESERVED_ALIAS_PREFIX}{index}"
-
-
-def attach_exists(
-    queryset: QuerySet[_M],
-    inner_queryset: QuerySet[models.Model, object],
-) -> tuple[QuerySet[_M], Q]:
-    """Attach ``Exists(inner_queryset)`` under a reserved alias, row-preservingly.
-
-    Returns ``(new_queryset, Q(<alias>=True))``: the caller owns boolean
-    placement and applies the returned positive branch. This function never calls
-    ``filter()``, ``exclude()``, ``distinct()``, or builds a predicate body -
-    ``.alias()`` is its only outer mutation.
-
-    The caller builds ``inner_queryset`` over ``queryset``'s own model and
-    database alias (``correlated_inner_root``). A combined OUTER queryset
-    (union / intersection / difference) is refused by Django's own
-    ``.alias()`` (``NotSupportedError``).
-
-    An evaluated OUTER queryset is valid input (see module docstring). The INNER
-    queryset must never execute independently (module invariant).
-    """
-    alias = _next_reserved_alias(queryset)
-    new_queryset = queryset.alias(**{alias: Exists(inner_queryset)})
-    return new_queryset, Q(**{alias: True})
 
 
 @dataclass(frozen=True)

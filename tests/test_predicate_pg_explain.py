@@ -6,8 +6,7 @@ pinned here:
 - a routed leaf (``scalar_filters.ScalarSpecimenFilter``'s generated reverse-FK relation key
   ``children``, whose relation no ``RelatedFilter`` declares and whose target
   type scopes nothing, so it is not walked) is one ``EXISTS`` correlated on the
-  outer primary key (``optimizer/predicates.py::correlated_inner_root`` +
-  ``attach_exists``);
+  outer primary key (``optimizer/predicates.py::correlated_inner_root``);
 - a walked leaf (``library_filters.LoanFilter``'s ``book__loans__patron__email__icontains``,
   every relation of which a ``RelatedFilter`` declares) is one ``EXISTS`` per
   declared hop, each built from that hop's visible rows and correlated on the

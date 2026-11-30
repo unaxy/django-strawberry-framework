@@ -813,8 +813,8 @@ restrictions are not repeated inside it, intermediate link rows are read
 through `_base_manager` on the query's alias (as a join applies no
 manager either), and a `get_queryset` ending in `.distinct()` keeps its
 `DISTINCT` inside the subquery, where it changes no answer.
-`optimizer/predicates.py::attach_exists` (the outer-rooted correlated
-`EXISTS` with a reserved `.alias()`) is not on search's path: hop
+`optimizer/predicates.py::correlated_inner_root` (the outer-rooted correlated
+`EXISTS` root) is not on search's path: hop
 visibility and the declared `queryset=` scope already live in the
 target-side restriction, and an outer-rooted `EXISTS` carrying them
 would be a second visibility mechanism
@@ -882,7 +882,7 @@ insufficient semantic information; **`StringAgg`-style aggregation** —
 Postgres-specific and processes all child strings where `EXISTS` stops at
 the first match; **`.distinct("pk")`** — Postgres-specific, collides with
 ordering constraints, and still retains the fan-out; **an outer-rooted
-correlated `EXISTS` (`optimizer/predicates.py::attach_exists`) carrying
+correlated `EXISTS` (`optimizer/predicates.py::correlated_inner_root`) carrying
 per-hop visibility membership predicates** — a second visibility
 mechanism beside the filter side's restriction, correct only while every
 hop's membership and the terminal predicate share one inner relation
@@ -1346,7 +1346,7 @@ implement the original per-action policy.
   hop's `EXISTS`
   — search never joins a relation into the root, never builds its own
   correlated subquery or link correlation, and never routes a relational
-  arm through `optimizer/predicates.py::attach_exists`.
+  arm through `optimizer/predicates.py::correlated_inner_root`.
 - `utils/querysets.py::apply_type_visibility_sync` / `_async` over
   `utils/querysets.py::related_queryset` for every hop's visible rows
   (Decision 12), through the request-scoped derivation

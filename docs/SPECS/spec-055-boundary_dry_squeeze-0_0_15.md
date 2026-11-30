@@ -62,7 +62,9 @@ convert/normalize pair walks one `convert_with_mro` table in
 `optimizer/`), B1 (as `ActiveInputPermissionMixin` +
 `SetInputTraversal`), B3 (`relation_id_scalar`, `name_set_input_type_name`),
 B4's `open_write_pipeline`, B5's `require_subclass` / `_target_pk_name` /
-`resolve_unvisited_fragment` / the sidecar gate in `_validate_meta`, and D1–D3.
+the `(name, depth)`-keyed fragment visit in
+`optimizer/extension.py::_walk_cache_relevant_vars` / the sidecar gate in
+`_validate_meta`, and D1–D3.
 Outstanding (absent from the tree): all of Slice 1 (no `import-linter`, no
 extras block), `PermissionClassesMixin`, `coerce_pks`,
 `strawberry_schema_config`, `validate_relay_page_bound`,
@@ -187,7 +189,8 @@ independently verifiable; the weight is breadth, not depth.
         resolver entries).
   - [ ] B5 root/optimizer/types small batch (`strawberry_schema_config`,
         `validate_relay_page_bound`, `keyset_context_for`, `_target_pk_name`
-        delegation, keyed `resolve_unvisited_fragment`,
+        delegation, the `(name, depth)`-keyed fragment visit in
+        `optimizer/extension.py::_walk_cache_relevant_vars`,
         `_graphql_surface_names`, `_relay_node_gate`, the sidecar gate in `_validate_meta`,
         `_attach_generated_resolvers`, relay node-default routing,
         `require_subclass`).
@@ -469,14 +472,12 @@ consumer inventory to cover: the `_context` names
 `extension.apply_connection_optimization` (used by `mutations/resolvers.py`
 and `connection.py`) and `extension.mutation_payload_child_selections`
 (used by `mutations/resolvers.py`); the `nested_planner` / `plans` /
-`selections` symbols `connection.py` uses; `predicates.attach_exists` /
-`predicates.correlated_inner_root` / `predicates.related_rows_exist` (used
+`selections` symbols `connection.py` uses; `predicates.correlated_inner_root` / `predicates.related_rows_exist` (used
 by `filters/sets.py`), `predicates.visible_row_exists` /
 `predicates.visible_value` (used by `orders/sets.py`) and
 `predicates.visible_value_path` (used by `connection.py`), with
 `tests/filters/test_sets.py` and `tests/optimizer/test_predicates.py`
-importing the module directly (the latter including the private alias
-helpers, which stay outside the contract);
+importing the module directly (the latter including the private `_condition_names`, which stays outside the contract);
 `field_meta.FieldMeta`; `hints.OptimizerHint`; the optimizer `logger`. Pure re-export + retarget; no
 symbol moves, no behavior change. After this, contract 2 of Decision 3 is
 enforceable.

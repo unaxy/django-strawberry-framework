@@ -1014,20 +1014,11 @@ def test_orderset_request_from_info_raises_when_info_context_is_none() -> None:
 
 
 def test_orderset_get_flat_orders_walks_normalized_pairs() -> None:
-    """``get_flat_orders`` is a pass-through that applies the prefix per element."""
+    """``get_flat_orders`` returns the normalized pairs unchanged."""
     result = OrderSet.get_flat_orders(
         [("title", Ordering.ASC), ("shelf__code", Ordering.DESC)],
     )
     assert result == [("title", Ordering.ASC), ("shelf__code", Ordering.DESC)]
-
-
-def test_orderset_get_flat_orders_applies_prefix() -> None:
-    """The ``prefix`` argument concatenates to each field path."""
-    result = OrderSet.get_flat_orders(
-        [("code", Ordering.ASC)],
-        prefix="shelf__",
-    )
-    assert result == [("shelf__code", Ordering.ASC)]
 
 
 # ---------------------------------------------------------------------------

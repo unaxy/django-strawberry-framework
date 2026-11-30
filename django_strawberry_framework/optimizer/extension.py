@@ -40,6 +40,7 @@ from graphql.language import OperationType
 from graphql.language.ast import (
     DocumentNode,
     FieldNode,
+    FragmentSpreadNode,
     Location,
     VariableNode,
 )
@@ -124,7 +125,6 @@ from .selections import (
     connection_node_children,
     named_children,
     node_children_with_runtime_prefix,
-    resolve_unvisited_fragment,
     response_key,
 )
 from .walker import plan_optimizations
@@ -309,15 +309,14 @@ def _walk_cache_relevant_vars(
     # wrapper does not, so its body inherits the field node's depth here.
     child_depth = depth + 1 if isinstance(node, FieldNode) else depth
     for child in ast_child_selections(node):
-        # Resolve the spread depth-aware: ``depth=child_depth`` keys ``visited_fragments`` on
-        # ``(name, depth)``, so an earlier root-depth spread cannot drop nested pagination
-        # variables (spec-033 Decision 7).
-        frag_def = resolve_unvisited_fragment(
-            child,
-            fragments,
-            visited_fragments,
-            depth=child_depth,
-        )
+        # A spread's fragment is walked once per ``(name, spread-site depth)``, so an earlier
+        # root-depth spread cannot drop nested pagination variables (spec-033 Decision 7).
+        frag_def = None
+        if isinstance(child, FragmentSpreadNode):
+            visit_key = (child.name.value, child_depth)
+            if visit_key not in visited_fragments:
+                visited_fragments.add(visit_key)
+                frag_def = fragments[child.name.value]
         # The child is walked for its own directives (a spread node has no ``selection_set``);
         # the fragment it names is walked at the spread-site depth.
         for target in (child, frag_def):
