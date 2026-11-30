@@ -149,7 +149,7 @@ from django_strawberry_framework.utils.typing import graphql_fields, graphql_typ
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._definition import make_definition
 from tests._idioms import (
-    ClaimsClassBase,
+    ClaimsStr,
     ClassReadRaisesBase,
     definition_raises,
     is_object_dict,
@@ -2229,19 +2229,13 @@ def test_strictness_invalid_value_raises() -> None:
 _END_DETONATION = "hostile dunder detonated"
 
 
-class _StrictnessClaimsStr(ClaimsClassBase):
-    """A non-``str`` strictness value whose ``__class__`` claims ``str``."""
-
-    claimed = str
-
-
 @pytest.mark.parametrize(
     "make",
     [
         lambda: ClassReadRaisesBase(RuntimeError, _END_DETONATION),
         lambda: ClassReadRaisesBase(TypeError, _END_DETONATION),
         lambda: ClassReadRaisesBase(KeyboardInterrupt, _END_DETONATION),
-        _StrictnessClaimsStr,
+        ClaimsStr,
         lambda: SimpleLazyObject(lambda: "warn"),
     ],
     ids=[

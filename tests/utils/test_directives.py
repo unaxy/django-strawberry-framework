@@ -13,7 +13,7 @@ from django.utils.translation import gettext_lazy
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils.directives import validated_field_directives
-from tests._idioms import ClaimsClassBase, ClassReadRaises
+from tests._idioms import ClaimsStr, ClassReadRaises
 
 
 @pytest.mark.parametrize(
@@ -106,12 +106,6 @@ def test_iterator_error_propagates() -> None:
         validated_field_directives("DjangoMutationField", RaisingDirectives())
 
 
-class _ClaimsStr(ClaimsClassBase):
-    """A non-``str`` value whose ``__class__`` claims ``str``."""
-
-    claimed = str
-
-
 @pytest.mark.parametrize(
     "raised",
     [
@@ -170,6 +164,6 @@ def test_value_claiming_text_through_its_class_is_judged_by_its_real_class() -> 
     Its real class is not iterable, so it takes the typed unreadable reject.
     """
     with pytest.raises(ConfigurationError) as exc:
-        validated_field_directives("DjangoListField", _ClaimsStr())
+        validated_field_directives("DjangoListField", ClaimsStr())
     assert str(exc.value) == "DjangoListField directives could not be read (TypeError)."
     assert isinstance(exc.value.__cause__, TypeError)

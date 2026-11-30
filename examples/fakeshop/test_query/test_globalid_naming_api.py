@@ -66,18 +66,10 @@ from django_strawberry_framework import (
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
+from tests._idioms import ApiPrefix
 
 _MOUNT = SchemaMount(__name__, "graphql/")
 urlpatterns = _MOUNT.urlpatterns
-
-
-class _ApiPrefix(NameConverter):
-    """Publish every output object type and interface as ``Api<name>``; inputs keep theirs."""
-
-    @override
-    def from_object(self, object_type: StrawberryObjectDefinition) -> str:
-        name = super().from_object(object_type)
-        return name if object_type.is_input else f"Api{name}"
 
 
 def _gid(type_name: str, pk: object) -> str:
@@ -113,7 +105,7 @@ def renaming_schema(project_schema_override: Callable[[], None]) -> Iterator[Dja
         schema = DjangoSchema(
             query=query,
             mutation=mutation,
-            config=strawberry_config(name_converter=_ApiPrefix()),
+            config=strawberry_config(name_converter=ApiPrefix()),
             extensions=[lambda: optimizer],
         )
         with _MOUNT.serving(schema):
@@ -719,7 +711,7 @@ def collision_schema() -> Iterator[DjangoSchema]:
     finalize_django_types()
     assert registry.get_definition(PropertyNode) is not None
     yield from _mount(
-        DjangoSchema(query=Query, config=strawberry_config(name_converter=_ApiPrefix())),
+        DjangoSchema(query=Query, config=strawberry_config(name_converter=ApiPrefix())),
     )
 
 
@@ -1020,7 +1012,7 @@ def shadowing_child_schema() -> Iterator[DjangoSchema]:
 
     finalize_django_types()
     yield from _mount(
-        DjangoSchema(query=Query, config=strawberry_config(name_converter=_ApiPrefix())),
+        DjangoSchema(query=Query, config=strawberry_config(name_converter=ApiPrefix())),
     )
 
 

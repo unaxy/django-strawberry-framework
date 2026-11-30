@@ -52,7 +52,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RangeFilter, RelatedFilter
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils._narrowing import dict_of
-from tests._idioms import consumer_module, consumer_query, no_value_refusal
+from tests._idioms import UpperCaseNames, consumer_module, consumer_query, no_value_refusal
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -1586,14 +1586,6 @@ def test_a_path_member_beside_a_declared_filter_the_converter_names_alike_names_
     )
 
 
-class _UpperCaseNames(NameConverter):
-    """Upper-case every name, an explicit ``name=`` included."""
-
-    @override
-    def get_graphql_name(self, obj: HasGraphQLName) -> str:
-        return super().get_graphql_name(obj).upper()
-
-
 class _StripTrailingE(NameConverter):
     """Drop a trailing ``e``, which names the ``gt`` and ``gte`` lookups alike."""
 
@@ -1634,7 +1626,7 @@ def test_a_member_the_converter_names_like_a_logic_key_names_the_key_reserved() 
             fields = []
 
     with pytest.raises(ConfigurationError) as exc:
-        _ = _converter_schema(LogicNamingFilter, _UpperCaseNames())
+        _ = _converter_schema(LogicNamingFilter, UpperCaseNames())
 
     assert str(exc.value).startswith(
         "LogicNamingFilterInputType: fields 'AND' and 'and_' both publish the GraphQL field "

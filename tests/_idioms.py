@@ -173,7 +173,12 @@ from django_filters import Filter
 from graphql import GraphQLInputObjectType, get_named_type
 from rest_framework import serializers
 from strawberry import relay
-from strawberry.types.base import StrawberryOptional, get_object_definition
+from strawberry.schema.name_converter import HasGraphQLName, NameConverter
+from strawberry.types.base import (
+    StrawberryObjectDefinition,
+    StrawberryOptional,
+    get_object_definition,
+)
 from typing_extensions import override
 
 from django_strawberry_framework import DjangoModelPermission, DjangoSchema, DjangoType
@@ -510,6 +515,12 @@ class ClaimsClass(ClaimsClassBase):
     @override
     def __repr__(self) -> str:
         return "<ClaimsClass>"
+
+
+class ClaimsStr(ClaimsClassBase):
+    """A non-``str`` value whose ``__class__`` claims ``str``."""
+
+    claimed = str
 
 
 def pickle_roundtrip(value: _T) -> _T:
@@ -1012,3 +1023,20 @@ def item_category_primaries() -> tuple[type[DjangoType], type[DjangoType]]:
             primary = True
 
     return CategoryT, ItemT
+
+
+class ApiPrefix(NameConverter):
+    """Publish every output object type and interface as ``Api<name>``; inputs keep theirs."""
+
+    @override
+    def from_object(self, object_type: StrawberryObjectDefinition) -> str:
+        name = super().from_object(object_type)
+        return name if object_type.is_input else f"Api{name}"
+
+
+class UpperCaseNames(NameConverter):
+    """Publish every field, argument and input field upper-cased, pinned names included."""
+
+    @override
+    def get_graphql_name(self, obj: HasGraphQLName) -> str:
+        return super().get_graphql_name(obj).upper()

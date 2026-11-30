@@ -25,7 +25,6 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser, Permission, User
 from django.db.models import Model
 from django.test import override_settings
-from strawberry import relay
 from strawberry.types import ExecutionResult
 from typing_extensions import override
 
@@ -49,7 +48,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
-from tests._idioms import PingQuery, saved_pk
+from tests._idioms import PingQuery, declare_products_primaries, saved_pk
 from tests._info import make_info
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
@@ -204,18 +203,7 @@ def _build_auth_schema(
     ``None`` keeps the default ``[DjangoModelPermission]`` so the model-perm
     enforcement is exercised end-to-end.
     """
-
-    class CategoryT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-    class ItemT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name")
-            primary = True
+    CategoryT, ItemT = declare_products_primaries()
 
     create_meta_attrs: dict[str, object] = {"model": product_models.Item, "operation": "create"}
     if create_permission_classes is not None:
@@ -506,17 +494,7 @@ def test_permission_slot_refusal_preserves_snapshot_and_original_error() -> None
         ) -> bool:
             return False
 
-    class CategoryT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-    class ItemT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name")
-            primary = True
+    CategoryT, ItemT = declare_products_primaries()
 
     assert registry.get(product_models.Item) is ItemT
 

@@ -32,8 +32,6 @@ from apps.products.models import Category, Item
 from django.db import models
 from strawberry import relay
 from strawberry.schema.name_converter import NameConverter
-from strawberry.types.base import StrawberryObjectDefinition
-from typing_extensions import override
 
 from django_strawberry_framework import DjangoType, finalize_django_types, strawberry_config
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -41,7 +39,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import relay as testing_relay
 from django_strawberry_framework.testing.relay import decode_global_id, global_id_for
 from django_strawberry_framework.types import relay as types_relay
-from tests._idioms import json_at, saved_pk
+from tests._idioms import ApiPrefix, json_at, saved_pk
 
 if TYPE_CHECKING:
     from django_strawberry_framework.types.definition import GlobalIDStrategy
@@ -103,21 +101,12 @@ _ROW_ID_QUERY = "{ row { id } }"
 # ---------------------------------------------------------------------------
 
 
-class _ApiPrefix(NameConverter):
-    """Publish every output object type and interface as ``Api<name>``; inputs keep theirs."""
-
-    @override
-    def from_object(self, object_type: StrawberryObjectDefinition) -> str:
-        name = super().from_object(object_type)
-        return name if object_type.is_input else f"Api{name}"
-
-
 @pytest.mark.django_db
 def test_global_id_for_type_strategy_with_schema_mints_the_published_name() -> None:
     """Under a renaming converter, ``schema=`` mints the live id; schema-less keeps the default spelling."""
     services.seed_data(1)
     category_node = _make_node_type("CategoryNode", strategy="type")
-    schema = _schema_with_row(category_node, Category, converter=_ApiPrefix())
+    schema = _schema_with_row(category_node, Category, converter=ApiPrefix())
     row = Category.objects.order_by("pk").first()
     assert row is not None
     result = schema.execute_sync(_ROW_ID_QUERY)
@@ -137,7 +126,7 @@ def test_global_id_for_type_strategy_with_schema_mints_the_published_name() -> N
 def test_global_id_for_model_label_strategy_ignores_the_schema() -> None:
     """A model-label payload is the same with or without ``schema=``."""
     category_node = _make_node_type("CategoryNode", strategy="type+model")
-    schema = _schema_with_row(category_node, Category, converter=_ApiPrefix())
+    schema = _schema_with_row(category_node, Category, converter=ApiPrefix())
     assert global_id_for(category_node, 5, schema=schema) == global_id_for(category_node, 5)
 
 
@@ -145,7 +134,7 @@ def test_global_id_for_type_strategy_refuses_a_schema_not_publishing_the_type() 
     """``schema=`` must publish the type; a schema that does not is a ``ConfigurationError``."""
     category_node = _make_node_type("CategoryNode", strategy="type")
     item_node = _make_node_type("ItemNode", model=Item, strategy="type")
-    schema = _schema_with_row(category_node, Category, converter=_ApiPrefix())
+    schema = _schema_with_row(category_node, Category, converter=ApiPrefix())
     with pytest.raises(
         ConfigurationError,
         match="ItemNode is not published as a Relay-Node object type by the given schema",

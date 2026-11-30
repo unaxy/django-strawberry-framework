@@ -123,6 +123,7 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils._queryset_private import (
     set_queryset_hints,
 )
+from tests._idioms import UpperCaseNames
 
 if TYPE_CHECKING:
     from django.db.backends.utils import _ExecuteParameters, _ExecuteQuery
@@ -21599,14 +21600,6 @@ def test_nested_shelf_validation_error_flattens_to_structured_path_over_http() -
     assert not models.Branch.objects.filter(name="NestedBadCode").exists()
 
 
-class _UpperCaseNames(NameConverter):
-    """Publishes every field, argument and input field upper-cased, pinned names included."""
-
-    @override
-    def get_graphql_name(self, obj: HasGraphQLName) -> str:
-        return super().get_graphql_name(obj).upper()
-
-
 def _upper_named_write_schema() -> DjangoSchema:
     """The library's form and serializer writes on a schema whose converter upper-cases names."""
 
@@ -21628,7 +21621,7 @@ def _upper_named_write_schema() -> DjangoSchema:
     return DjangoSchema(
         query=Query,
         mutation=Mutation,
-        config=strawberry_config(name_converter=_UpperCaseNames()),
+        config=strawberry_config(name_converter=UpperCaseNames()),
     )
 
 
@@ -21730,7 +21723,7 @@ def test_form_and_serializer_errors_key_to_the_names_a_custom_converter_publishe
 def test_custom_converter_names_generated_filter_and_order_fields_end_to_end() -> None:
     """A custom ``NameConverter`` names every generated filter and order input field.
 
-    Under ``_UpperCaseNames`` the project ``Query`` publishes the lookups
+    Under ``UpperCaseNames`` the project ``Query`` publishes the lookups
     (``ICONTAINS``), the relation head (``SHELFID``), the keyword lookup and logic key
     (``IN``, ``OR``: a converter overriding ``get_graphql_name`` respells their pinned
     names too) and the order field (``TITLE``) upper-cased, and a request sending those
@@ -21749,7 +21742,7 @@ def test_custom_converter_names_generated_filter_and_order_fields_end_to_end() -
     )
     schema = DjangoSchema(
         query=config_schema.Query,
-        config=strawberry_config(name_converter=_UpperCaseNames()),
+        config=strawberry_config(name_converter=UpperCaseNames()),
     )
     document = (
         '{ ALLLIBRARYBOOKS(FILTER: {OR: [{TITLE: {ICONTAINS: "ALPHA"}}, '
@@ -21885,7 +21878,7 @@ def test_lookup_id_errors_key_to_the_id_name_a_custom_converter_published(
     upper_fields = renamed == "all"
     if upper_fields:
         root, errors, selection = shipped_root.upper(), "ERRORS", "ERRORS { FIELD PATH CODES }"
-        converter: NameConverter = _UpperCaseNames()
+        converter: NameConverter = UpperCaseNames()
     else:
         root, errors, selection = shipped_root, "errors", "errors { field path codes }"
         converter = _UpperCaseArguments()

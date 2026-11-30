@@ -26,7 +26,6 @@ from django.test.utils import CaptureQueriesContext
 from django.utils.functional import SimpleLazyObject
 from strawberry import relay
 from strawberry.schema.name_converter import NameConverter
-from strawberry.types.base import StrawberryObjectDefinition
 from typing_extensions import override
 
 from django_strawberry_framework import DjangoType, conf, finalize_django_types, strawberry_config
@@ -59,6 +58,7 @@ from django_strawberry_framework.utils._narrowing import class_namespace, read_a
 from django_strawberry_framework.utils.querysets import SyncMisuseError, model_for
 from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from tests._idioms import (
+    ApiPrefix,
     as_django_type,
     async_relay_hooks,
     comparing_metaclass,
@@ -3169,15 +3169,6 @@ def test_decode_model_label_unregistered_model_raises() -> None:
 # name it refuses, the per-schema name table, and a plain ``strawberry.Schema``.
 
 
-class _ApiPrefix(NameConverter):
-    """Publish every output object type and interface as ``Api<name>``; inputs keep theirs."""
-
-    @override
-    def from_object(self, object_type: StrawberryObjectDefinition) -> str:
-        name = super().from_object(object_type)
-        return name if object_type.is_input else f"Api{name}"
-
-
 @strawberry.enum
 class _Shade(enum.Enum):
     LIGHT = "light"
@@ -3216,7 +3207,7 @@ def _converted_schema(
 def test_decode_with_schema_resolves_the_published_name() -> None:
     """``ApiCategoryNode`` decodes to ``CategoryNode`` under the schema that published it."""
     category_node = _type_strategy_node("CategoryNode")
-    schema = _converted_schema(category_node, converter=_ApiPrefix())
+    schema = _converted_schema(category_node, converter=ApiPrefix())
     assert decode_global_id(relay.GlobalID("ApiCategoryNode", "7"), schema=schema) == (
         category_node,
         "7",
@@ -3229,7 +3220,7 @@ def test_decode_with_schema_resolves_the_published_name() -> None:
 def test_decode_with_schema_works_on_a_plain_strawberry_schema() -> None:
     """The published-name table reads ``schema_converter.type_map``, which a plain schema has."""
     category_node = _type_strategy_node("CategoryNode")
-    schema = _converted_schema(category_node, converter=_ApiPrefix(), schema_cls=strawberry.Schema)
+    schema = _converted_schema(category_node, converter=ApiPrefix(), schema_cls=strawberry.Schema)
     assert type(schema) is strawberry.Schema
     assert published_node_type_name(schema, category_node) == "ApiCategoryNode"
 
@@ -3274,7 +3265,7 @@ def test_decode_with_schema_refuses_a_name_published_as_no_relay_node(
     schema = _converted_schema(
         category_node,
         plain,
-        converter=_ApiPrefix() if prefixed else None,
+        converter=ApiPrefix() if prefixed else None,
     )
     assert schema.get_type_by_name(name) is not None
     expected = f"No registered Relay-Node DjangoType has GraphQL type name '{name}'"
@@ -3316,7 +3307,7 @@ def test_decode_with_schema_falls_back_for_a_type_the_schema_does_not_publish() 
     """The default spelling of an unpublished Relay type decodes as it would with no schema."""
     category_node = _type_strategy_node("CategoryNode")
     unpublished = _type_strategy_node("ItemNode", Item)
-    schema = _converted_schema(category_node, converter=_ApiPrefix())
+    schema = _converted_schema(category_node, converter=ApiPrefix())
     assert published_node_type_name(schema, unpublished) is None
     assert decode_global_id(relay.GlobalID("ItemNode", "3"), schema=schema) == (unpublished, "3")
 
@@ -3324,7 +3315,7 @@ def test_decode_with_schema_falls_back_for_a_type_the_schema_does_not_publish() 
 def test_decode_with_schema_refuses_the_default_spelling_of_a_renamed_type() -> None:
     """``CategoryNode`` is published as ``ApiCategoryNode``, so its default spelling is refused."""
     category_node = _type_strategy_node("CategoryNode")
-    schema = _converted_schema(category_node, converter=_ApiPrefix())
+    schema = _converted_schema(category_node, converter=ApiPrefix())
     with pytest.raises(ConfigurationError, match="'CategoryNode' in this schema"):
         decode_global_id(relay.GlobalID("CategoryNode", "3"), schema=schema)
 
@@ -3332,7 +3323,7 @@ def test_decode_with_schema_refuses_the_default_spelling_of_a_renamed_type() -> 
 def test_decode_with_schema_keeps_the_registry_miss_for_an_unknown_name() -> None:
     """A name neither the schema nor the registry knows keeps the registry's miss error."""
     category_node = _type_strategy_node("CategoryNode")
-    schema = _converted_schema(category_node, converter=_ApiPrefix())
+    schema = _converted_schema(category_node, converter=ApiPrefix())
     with pytest.raises(ConfigurationError, match="No registered Relay-Node DjangoType"):
         decode_global_id(relay.GlobalID("Nowhere", "3"), schema=schema)
 
@@ -3340,7 +3331,7 @@ def test_decode_with_schema_keeps_the_registry_miss_for_an_unknown_name() -> Non
 def test_published_name_table_is_per_schema_and_built_once() -> None:
     """Two schemas over one registry keep their own names; each table is memoized."""
     category_node = _type_strategy_node("CategoryNode")
-    prefixed = _converted_schema(category_node, converter=_ApiPrefix())
+    prefixed = _converted_schema(category_node, converter=ApiPrefix())
     default = _converted_schema(category_node)
     assert published_node_type_name(prefixed, category_node) == "ApiCategoryNode"
     assert published_node_type_name(default, category_node) == "CategoryNode"

@@ -57,8 +57,7 @@ from graphql_client import (
 from graphql_client import assert_graphql_success as _graphql_data
 from graphql_client import post_graphql as _post_graphql
 from strawberry import relay
-from strawberry.schema.name_converter import HasGraphQLName, NameConverter
-from typing_extensions import TypedDict, Unpack, override
+from typing_extensions import TypedDict, Unpack
 
 from django_strawberry_framework import (
     DjangoSchema,
@@ -71,6 +70,7 @@ from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
+from tests._idioms import UpperCaseNames
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
@@ -857,14 +857,6 @@ def test_register_surrogate_password_keys_to_password_not_a_crash() -> None:
     assert not User.objects.filter(username="surrogate_reg_user").exists()
 
 
-class _UpperCaseNames(NameConverter):
-    """Publishes every field, argument and input field upper-cased, pinned names included."""
-
-    @override
-    def get_graphql_name(self, obj: HasGraphQLName) -> str:
-        return super().get_graphql_name(obj).upper()
-
-
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("data", "field"),
@@ -891,7 +883,7 @@ def test_register_errors_key_to_the_names_a_custom_converter_published(
     schema = DjangoSchema(
         query=accounts_schema.Query,
         mutation=accounts_schema.Mutation,
-        config=strawberry_config(name_converter=_UpperCaseNames()),
+        config=strawberry_config(name_converter=UpperCaseNames()),
     )
     payload = _post_auth_holder(
         schema,

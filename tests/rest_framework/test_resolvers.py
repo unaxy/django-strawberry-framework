@@ -197,6 +197,7 @@ from tests._idioms import (
     ModelSerializerBase,
     PingQuery,
     is_object_dict,
+    item_category_primaries,
     json_at,
     json_object,
     run_capturing,
@@ -714,17 +715,7 @@ def _bind_item_serializer_mutation(
     op_value = operation
     nested_value = nested_fields
 
-    class CategoryT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-    class ItemT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name", "category")
-            primary = True
+    item_category_primaries()
 
     class WriteItem(SerializerMutation):
         class Meta:
@@ -739,7 +730,6 @@ def _bind_item_serializer_mutation(
 
     finalize_django_types()
     DjangoSchema(query=PingQuery, mutation=Mutation)
-    del CategoryT, ItemT
     return WriteItem
 
 
@@ -1643,17 +1633,7 @@ def test_serializer_kwargs_merges_override_context_keys_keeping_framework_reques
             kwargs["context"] = {"extra": "value"}
             return kwargs
 
-    class CategoryT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-    class ItemT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name", "category")
-            primary = True
+    item_category_primaries()
 
     @strawberry.type
     class Mutation:
@@ -1661,7 +1641,6 @@ def test_serializer_kwargs_merges_override_context_keys_keeping_framework_reques
 
     finalize_django_types()
     DjangoSchema(query=PingQuery, mutation=Mutation)
-    del CategoryT, ItemT
 
     request = HttpRequest()
     request.user = User(username="u")
@@ -1859,18 +1838,7 @@ def test_flattener_bare_error_detail_preserves_code() -> None:
 
 def _build_serializer_refetch_schema() -> tuple[DjangoSchema, type[DjangoType]]:
     """Declare Item/Category Relay primaries + a create `SerializerMutation`, optimizer on."""
-
-    class CategoryT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-    class ItemT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name", "category")
-            primary = True
+    CategoryT, _ = item_category_primaries()
 
     class WriteItem(SerializerMutation):
         class Meta:
@@ -1885,7 +1853,6 @@ def _build_serializer_refetch_schema() -> tuple[DjangoSchema, type[DjangoType]]:
     finalize_django_types()
     optimizer = DjangoOptimizerExtension()
     schema = DjangoSchema(query=PingQuery, mutation=Mutation, extensions=[lambda: optimizer])
-    del ItemT
     return schema, CategoryT
 
 

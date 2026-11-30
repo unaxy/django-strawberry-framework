@@ -90,7 +90,7 @@ from strawberry import relay
 from strawberry.scalars import JSON
 from strawberry.schema.name_converter import NameConverter
 from strawberry.types import Info
-from strawberry.types.base import StrawberryList, StrawberryObjectDefinition
+from strawberry.types.base import StrawberryList
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -118,7 +118,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from tests._idioms import saved_pk
+from tests._idioms import ApiPrefix, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _M = TypeVar("_M", bound=Model)
@@ -2486,15 +2486,6 @@ def test_a_model_choice_filter_on_a_name_only_the_served_queryset_holds_serves_r
     assert found == desks[:1], payload
 
 
-class _ApiPrefix(NameConverter):
-    """Publish every output object type as ``Api<name>``; inputs keep theirs."""
-
-    @override
-    def from_object(self, object_type: StrawberryObjectDefinition) -> str:
-        name = super().from_object(object_type)
-        return name if object_type.is_input else f"Api{name}"
-
-
 def _encode_by_name(type_cls: type[DjangoType], _model: type[Model], _root: Model) -> str:
     """A ``callable`` strategy: the type's class name, encode-only."""
     return type_cls.__name__
@@ -2862,7 +2853,7 @@ def _renamed_key(rows: _Library) -> _Reentry:
         _pks(books["bk1"], books["bk2"]),
         _gid("ReentryBookPrimary", books["bk1"]),
         _mismatch("ApiReentryBookPrimary", "ReentryBookPrimary"),
-        converter=_ApiPrefix(),
+        converter=ApiPrefix(),
     )
 
 
@@ -2900,7 +2891,7 @@ def _renamed_forward_key(rows: _Library) -> _Reentry:
         _gid("ReentryBranch", rows.branches["b1"]),
         _mismatch("ApiReentryBranch", "ReentryBranch", listed=False),
         listed=False,
-        converter=_ApiPrefix(),
+        converter=ApiPrefix(),
     )
 
 
