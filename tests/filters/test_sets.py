@@ -5527,7 +5527,7 @@ def test_consumer_override_relation_nonstandard_lookup_not_rejected() -> None:
 
 
 @pytest.mark.django_db
-def test_generated_to_field_scalar_candidate_owns_one_predicate_alias() -> None:
+def test_generated_to_field_scalar_candidate_filters_by_one_routed_exists() -> None:
     """A routable generated to-field scalar candidate filters by one outer-rooted ``EXISTS``."""
 
     class GenreType(DjangoType):
@@ -5561,7 +5561,7 @@ def test_generated_to_field_scalar_candidate_owns_one_predicate_alias() -> None:
 
 
 @pytest.mark.django_db
-def test_generated_to_field_membership_keeps_its_marker_annotation_and_alias() -> None:
+def test_generated_to_field_membership_keeps_its_marker_annotation_and_routed_exists() -> None:
     """A generated membership copy retains its Python annotation, marker and one outer-rooted ``EXISTS``."""
 
     class GenreType(DjangoType):
@@ -5614,7 +5614,7 @@ def test_generated_to_field_membership_keeps_its_marker_annotation_and_alias() -
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("case", ["exact", "membership", "empty"])
-def test_declared_to_field_branch_owns_no_generated_predicate_alias(case: str) -> None:
+def test_declared_to_field_branch_routes_no_generated_exists(case: str) -> None:
     """Declared relation branches add no routed flat-leaf ``EXISTS``."""
 
     class GenreType(DjangoType):
@@ -6034,7 +6034,7 @@ def test_invoke_suppressing_helper_restores_distinct_after_exception() -> None:
     assert filter_instance.distinct is True
 
 
-def test_an_active_candidate_gets_only_its_one_private_predicate_alias() -> None:
+def test_an_active_candidate_gets_only_its_one_routed_exists() -> None:
     """Only Python query metadata and construction callbacks remain here.
 
     Observable SQL and rowsets belong to the native HTTP module
@@ -6056,7 +6056,7 @@ def test_an_active_candidate_gets_only_its_one_private_predicate_alias() -> None
     assert len(_routed_exists(result)) == 1
 
 
-def test_sixteen_inactive_candidates_build_their_inner_roots_without_private_aliases(
+def test_sixteen_inactive_candidates_build_their_inner_roots_without_routed_exists(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only Python query metadata and construction callbacks remain here.
@@ -6098,7 +6098,7 @@ def test_sixteen_inactive_candidates_build_their_inner_roots_without_private_ali
     assert _routed_exists(inactive_qs) == []
 
 
-def test_restrictive_empty_membership_keeps_its_private_predicate_alias() -> None:
+def test_restrictive_empty_membership_keeps_its_routed_exists() -> None:
     """Only Python query metadata and construction callbacks remain here.
 
     Observable SQL and rowsets belong to the native HTTP module
@@ -6196,7 +6196,7 @@ def test_generated_reverse_to_field_filter_keeps_framework_distinct_provenance()
 
 
 @pytest.mark.django_db
-def test_generated_independent_leaf_aliases_preserve_invocation_order() -> None:
+def test_generated_independent_leaf_exists_preserve_invocation_order() -> None:
     """Two independently active generated leaves filter by two outer-rooted ``EXISTS`` in invocation order."""
 
     class TwoLeafFilter(FilterSet):
@@ -6348,7 +6348,7 @@ def test_generated_relay_membership_keeps_candidate_and_outer_query_state() -> N
     assert "library_genre" not in outer_tables
 
 
-def test_consumer_owned_filters_keep_their_private_query_annotations_clear() -> None:
+def test_consumer_owned_filters_route_no_exists() -> None:
     """Only Python query metadata and construction callbacks remain here.
 
     Observable SQL and rowsets belong to the native HTTP module
@@ -7907,10 +7907,6 @@ _TINY = "1e-1000000"
 
 #: A decimal spelling past PostgreSQL ``numeric``'s fractional-digit limit.
 _PAST_FRACTION = "1e-16384"
-
-
-#: The finest fraction ``numeric`` stores.
-_EDGE_FRACTION = "1e-16383"
 
 
 @pytest.mark.skipif(

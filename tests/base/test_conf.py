@@ -120,14 +120,24 @@ def test_settings_dunder_lookup_raises_plain_attributeerror() -> None:
 
 
 def test_settings_normalization_attribute_error_does_not_recurse(
-    monkeypatch: pytest.MonkeyPatch,
+    settings: pytest_django.Settings,
 ) -> None:
-    """An AttributeError in _normalize_user_settings must not trigger infinite recursion in __getattr__."""
+    """An AttributeError from the ``user_settings`` read must not recurse through __getattr__."""
 
-    def racy_normalize(_value: object) -> NoReturn:
-        raise AttributeError("Simulated normalization AttributeError")
+    class RaisingIter(Mapping[str, object]):
+        @override
+        def __getitem__(self, key: str) -> int:
+            return 1
 
-    monkeypatch.setattr(conf, "_normalize_user_settings", racy_normalize)
+        @override
+        def __iter__(self) -> NoReturn:
+            raise AttributeError("Simulated normalization AttributeError")
+
+        @override
+        def __len__(self) -> int:
+            return 1
+
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = RaisingIter()
     s = Settings()
     with pytest.raises(AttributeError, match="user_settings"):
         _ = s.SOME_KEY
@@ -188,7 +198,7 @@ def test_upstream_patches_enabled_empty_mapping_keeps_every_patch_on(
 def test_upstream_patches_enabled_mapping_accepts_non_dict_mappings(
     settings: pytest_django.Settings,
 ) -> None:
-    """Any ``Mapping`` works, mirroring ``_normalize_user_settings``'s contract."""
+    """Any ``Mapping`` works, mirroring ``Settings.user_settings``'s contract."""
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {
         "APPLY_UPSTREAM_PATCHES": MappingProxyType({"strawberry": False}),
     }
@@ -508,7 +518,8 @@ def test_setting_rejection_messages_are_pinned(
     """Each independent normalization failure retains its own exact diagnostic."""
     operation: Callable[[], object]
     if case == "mapping":
-        operation = partial(conf._normalize_user_settings, "bad")
+        settings.DJANGO_STRAWBERRY_FRAMEWORK = "bad"
+        operation = partial(getattr, conf.settings, "user_settings")
     else:
         value = {"strawberry": "no"} if case == "value" else {1: False}
         settings.DJANGO_STRAWBERRY_FRAMEWORK = {"APPLY_UPSTREAM_PATCHES": value}
@@ -518,7 +529,7 @@ def test_setting_rejection_messages_are_pinned(
     assert str(error.value) == message
 
 
-def test_normalize_mapping_iteration_error_propagates() -> None:
+def test_normalize_mapping_iteration_error_propagates(settings: pytest_django.Settings) -> None:
     """``dict(value)`` runs the mapping's own iteration; what it raises propagates."""
 
     class RaisingIter(Mapping[str, object]):
@@ -534,11 +545,14 @@ def test_normalize_mapping_iteration_error_propagates() -> None:
         def __len__(self) -> int:
             return 1
 
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = RaisingIter()
     with pytest.raises(RuntimeError, match="iteration boom"):
-        conf._normalize_user_settings(RaisingIter())
+        _ = conf.settings.user_settings
 
 
-def test_normalize_hostile_iter_raising_configurationerror_propagates() -> None:
+def test_normalize_hostile_iter_raising_configurationerror_propagates(
+    settings: pytest_django.Settings,
+) -> None:
     """A ``ConfigurationError`` from ``dict(value)`` must propagate without wrapping."""
 
     class HostileConfigError(Mapping[str, object]):
@@ -554,8 +568,9 @@ def test_normalize_hostile_iter_raising_configurationerror_propagates() -> None:
         def __len__(self) -> int:
             return 1
 
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = HostileConfigError()
     with pytest.raises(ConfigurationError, match="hostile config boom"):
-        conf._normalize_user_settings(HostileConfigError())
+        _ = conf.settings.user_settings
 
 
 def test_normalize_dict_subclass_is_copied_to_a_plain_dict(
@@ -569,10 +584,10 @@ def test_normalize_dict_subclass_is_copied_to_a_plain_dict(
             raise RuntimeError("override ran")
 
     d = OverridingDict({"A": 1})
-    normalized = conf._normalize_user_settings(d)
+    settings.DJANGO_STRAWBERRY_FRAMEWORK = d
+    normalized = conf.settings.user_settings
     assert type(normalized) is dict
     assert normalized["A"] == 1
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = d
     assert conf.settings.A == 1
 
 

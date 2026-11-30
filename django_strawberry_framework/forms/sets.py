@@ -567,10 +567,9 @@ if TYPE_CHECKING:
     class _ModelFormMutationBase(DjangoMutation, _ModelFormConstructionHooks):
         """``DjangoMutation`` with the ``ModelForm`` construction hooks."""
 
-    _FormMutationBase = _FormConstructionHooks
 else:
     _ModelFormMutationBase = DjangoMutation
-    _FormMutationBase = object
+    _FormConstructionHooks = object
 
 #: The form flavors' resolver module and its two entries, which both bases'
 #: ``resolve_sync`` / ``resolve_async`` seams dispatch to.
@@ -817,7 +816,7 @@ else:
     )
 
 
-class DjangoFormMutation(_FormMutationBase, metaclass=DjangoFormMutationMetaclass):
+class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoFormMutationMetaclass):
     """A model-LESS plain-``forms.Form`` write mutation (spec-038 Decision 6).
 
     The lighter sibling: no model, no ``DjangoType`` object slot. It shares the

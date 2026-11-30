@@ -63,7 +63,6 @@ import dataclasses
 import datetime
 import inspect
 import math
-import sys
 from collections.abc import AsyncIterable, Iterable
 from collections.abc import Set as AbstractSet
 from decimal import Context as DecimalContext
@@ -650,38 +649,6 @@ def resolve_order_name(query: sql.Query, name: str, opts: _OptionsAny) -> Resolv
     return ResolvedOrderName(path, final_field, rest, related_opts, substitute)
 
 
-def take_order_expansion_step(
-    resolved: ResolvedOrderName,
-    *,
-    start: object,
-    seen: set[tuple[object, ...]],
-) -> tuple[object, ...] | None:
-    """Record the expansion of ``resolved`` in ``seen`` and return its key, or None on a repeat.
-
-    ``django/db/models/sql/compiler.py::SQLCompiler.find_ordering_name`` threads
-    one ``already_seen`` set through the whole expansion of a top-level ordering
-    term, sibling items of every related ``Meta.ordering`` included, and raises
-    ``FieldError("Infinite loop caused by ordering.")`` when an expansion's key
-    is already in it. The key is the ``join_cols`` of the join the expansion
-    starts from (``start``: None for the query's base table, otherwise the last
-    element of the key of the expansion it hangs under) and of every join its
-    path adds, each the ``(lhs, rhs)`` column pairs
-    ``django/db/models/sql/datastructures.py::Join`` reads off its
-    ``join_field``. A None return is that repeat; ``seen`` is left unchanged.
-    """
-    step = (
-        start,
-        *(
-            tuple((lhs.column, rhs.column) for lhs, rhs in hop.join_field.get_joining_fields())
-            for hop in resolved.path
-        ),
-    )
-    if step in seen:
-        return None
-    seen.add(step)
-    return step
-
-
 def _expanded_order_name(
     query: sql.Query,
     name: str,
@@ -704,7 +671,7 @@ def _expanded_order_name(
     relation as that model's key column. Raises ``_UnexpandableOrderError`` where
     the compiler raises: a name that resolves to no field (a related ``"?"``), a
     relation step ``seen`` already holds (``"Infinite loop caused by
-    ordering."``, keyed by ``take_order_expansion_step``), or an ordering item
+    ordering."``, keyed as the compiler's ``already_seen`` set is), or an ordering item
     that is neither a name nor an order expression.
     """
     try:
@@ -721,9 +688,18 @@ def _expanded_order_name(
         # outer query it must name the key column, or a relation key would expand.
         spelled = opts.pk.attname if prefix and name == "pk" else name
         return [f"{sign}{column}" for column in order_column_paths(f"{prefix}{spelled}", terminal)]
-    step = take_order_expansion_step(resolved, start=start, seen=seen)
-    if step is None:
+    # ``SQLCompiler.find_ordering_name``'s ``already_seen`` key: the join columns of the
+    # expansion's start (``start``) and of every join its path adds.
+    step = (
+        start,
+        *(
+            tuple((lhs.column, rhs.column) for lhs, rhs in hop.join_field.get_joining_fields())
+            for hop in resolved.path
+        ),
+    )
+    if step in seen:
         raise _UnexpandableOrderError(name)
+    seen.add(step)
     nested = f"{prefix}{name}{LOOKUP_SEP}"
     expanded: list[str | F | Expression] = []
     for item in ordering:
@@ -1272,33 +1248,6 @@ class VisibleRowExists(Exists):
     Django's ``Exists`` code; it exists as a distinct exact type so the keyset order
     state can recognize the framework's test and nothing else.
     """
-
-
-def _type_is_genuinely_django(node_type: type[object]) -> bool:
-    """Return whether ``node_type`` is a genuine Django class by IDENTITY, not ``__module__``.
-
-    ``filters/sets.py::_lookups_for_field`` leaves a lookup class it answers ``False`` for
-    out of ``"__all__"``. A
-    ``type(node).__module__.startswith("django.")`` check would not do: ``__module__``
-    is a plain writable string, so a class declaring ``__module__ = "django.evil"``
-    passes it. Provenance is therefore proven by OBJECT
-    IDENTITY: the type must be the exact object Django itself exposes at
-    ``sys.modules[module].<qualname>``. A subclass, or a ``__module__`` /
-    ``__qualname__`` pointing at a genuine name, cannot make
-    ``getattr(genuine_django_module, name)`` return another type, so it answers
-    ``False``. A dotted (nested) qualname, or a module absent from ``sys.modules``, also
-    answers ``False``. ``__module__`` and ``__qualname__`` are the class's own.
-    """
-    module_name = node_type.__module__
-    qualname = node_type.__qualname__
-    if not module_name.startswith("django."):
-        return False
-    if "." in qualname:
-        return False
-    module = sys.modules.get(module_name)
-    if module is None:
-        return False
-    return getattr(module, qualname, None) is node_type
 
 
 def _prefetch_relation_target_or_none(

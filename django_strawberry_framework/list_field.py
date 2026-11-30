@@ -431,22 +431,6 @@ def _order_by_parameter(orderset_class: type[OrderSet]) -> tuple[inspect.Paramet
     return parameter, annotation
 
 
-def _is_model_default_ordering_active(queryset: models.QuerySet[models.Model]) -> bool:
-    """Return True when the model's own ``Meta.ordering`` is the order Django will compile.
-
-    The selection is ``utils/querysets.py::selected_order``, the compiler's own
-    one-collection choice: the model default counts only when no ``extra`` or
-    explicit ordering supersedes it and ``query.default_ordering`` stands.
-    Grouping suppresses the default for the same reason ``QuerySet.ordered``
-    does: an aggregate query does not carry the model's row order. The property
-    itself is not read, because it answers ``True`` for an ``EmptyQuerySet``
-    whatever the query carries.
-    """
-    query = queryset.query
-    source, _terms = selected_order(query, queryset.model)
-    return source == ORDER_FROM_MODEL_DEFAULT and not query.group_by
-
-
 def _order_required_error(
     info: Info[object, object],
     offset: int,
@@ -513,7 +497,7 @@ def _check_nonzero_offset_guard(
 
     The order must come from a source the request can name: active ``OrderSet``
     terms the consumer supplied, or the model's own still-effective
-    ``Meta.ordering`` (``_is_model_default_ordering_active``). An order the
+    ``Meta.ordering`` (as ``utils/querysets.py::selected_order`` selects it). An order the
     resolver or a ``get_queryset`` hook alone put on the queryset does not
     count. With neither in effect the rows the offset skips are whichever rows
     the database returned first.
@@ -541,10 +525,11 @@ def _check_nonzero_offset_guard(
         and orderset_class._input_has_active_terms(args_record.order_by)
         and queryset.ordered
     )
-    if not has_active_input and not _is_model_default_ordering_active(queryset):
-        raise _order_required_error(info, args_record.offset, orderset_class)
-    _source, terms = selected_order(queryset.query, queryset.model)
-    if has_random_term(terms, queryset):
+    source, terms = selected_order(queryset.query, queryset.model)
+    # Grouping suppresses the model default as it suppresses ``QuerySet.ordered``: an
+    # aggregate query does not carry the model's row order.
+    model_default = source == ORDER_FROM_MODEL_DEFAULT and not queryset.query.group_by
+    if (not has_active_input and not model_default) or has_random_term(terms, queryset):
         raise _order_required_error(info, args_record.offset, orderset_class)
 
 

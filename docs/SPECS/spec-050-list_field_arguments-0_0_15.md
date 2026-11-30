@@ -1014,7 +1014,7 @@ explicit-order branch accepts an active normalized input only when the mechanica
 validated queryset reports `QuerySet.ordered`; an explicitly ordered, known-empty `.none()`
 queryset may satisfy this branch vacuously because the client-visible order contract still
 exists. The model-default predicate
-(`django_strawberry_framework/list_field.py::_is_model_default_ordering_active`) is Django's
+(`django_strawberry_framework/list_field.py::_check_nonzero_offset_guard #"model_default = "`) is Django's
 own default-ordering rule, not a parallel reimplementation of it. It requires that the
 model's `Meta.ordering` be the collection the precedence above SELECTS: empty
 `query.extra_order_by`, empty `query.order_by`, and a non-empty ordering read by
@@ -1621,7 +1621,7 @@ Where each part of the surface lives, keyed to the slice checklist:
   effective-ordering precedence is spelled; the list field's offset guard
   (`django_strawberry_framework/list_field.py::_check_nonzero_offset_guard`) and its
   model-default predicate
-  (`django_strawberry_framework/list_field.py::_is_model_default_ordering_active`) read it
+  (`django_strawberry_framework/list_field.py::_check_nonzero_offset_guard #"model_default = "`) read it
   directly, and so does the connection order ladder. Neither scans `query.order_by`,
   `query.extra_order_by` or `Meta.ordering` on its own, because a second scan could disagree
   with the first and with `SQLCompiler._order_by_pairs`. The random check is

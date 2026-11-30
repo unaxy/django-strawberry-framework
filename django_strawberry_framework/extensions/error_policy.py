@@ -301,14 +301,10 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
         yield
         context = getattr(self, "execution_context", None)
         policy = schema_error_policy(getattr(context, "schema", None))
-        if not masking_is_active(policy):
-            return
         result = getattr(context, "result", None)
-        if is_maskable_result(result):
+        if masking_is_active(policy) and is_maskable_result(result):
             # Adopt the masked errors onto the value the transport will render.
-            masked = mask_execution_result(result, policy, snapshot=True)
-            if masked is not result:
-                result.errors = masked.errors
+            result.errors = mask_execution_result(result, policy, snapshot=True).errors
 
     @override
     def on_stream_result(self, result: StreamExecutionResult) -> Iterator[None]:

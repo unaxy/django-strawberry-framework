@@ -28,7 +28,7 @@ until then the empty-mapping coercion is the
 documented contract for ``None``. *Other* invalid shapes are not
 defensively coerced here: a non-mapping ``DJANGO_STRAWBERRY_FRAMEWORK``
 value raises ``ConfigurationError`` through
-``_normalize_user_settings`` before attribute lookup, rather than an
+``Settings.user_settings`` before attribute lookup, rather than an
 ``or {}`` collapse that would silently absorb every falsy value.
 Reflective shape reads off Strawberry / graphql-core / Django
 descriptors (``getattr(obj, name, None) or {}`` and friends in the
@@ -167,41 +167,6 @@ RESOURCE_POLICY_KEY = "RESOURCE_POLICY"
 ERROR_POLICY_KEY = "ERROR_POLICY"
 
 
-def _normalize_user_settings(value: object) -> dict[object, object]:
-    """Validate and normalize a ``DJANGO_STRAWBERRY_FRAMEWORK`` candidate.
-
-    Branches:
-
-    - ``value is None`` -> ``{}``. ``None`` and the missing-key case
-      are the package's documented "no settings configured" shape;
-      matches the module-level ``None`` stance.
-    - Non-``Mapping`` value -> ``ConfigurationError`` naming the
-      received type. Protects ``Settings.__getattr__`` from raising a
-      bare ``TypeError`` on subscript when a consumer assigns a string
-      / list / other non-mapping by mistake, instead of silently
-      treating it as "no settings".
-    - ``dict`` -> returned as-is (fast path; preserves identity so
-      tests that capture the same dict by reference observe their
-      mutations).
-    - Other ``Mapping`` instances -> copied into a plain ``dict`` on
-      every read, so ``Settings.user_settings`` always hands out a uniform
-      ``dict`` shape. Keys are not validated here (a non-string key is
-      simply never matched by ``Settings.__getattr__``), so the result is
-      typed ``dict[object, object]``.
-    """
-    if value is None:
-        return {}
-    if not is_mapping(value):
-        raise ConfigurationError(
-            f"`{DJANGO_SETTINGS_KEY}` must be a mapping or None; got {introspection.kind(value)}.",
-        )
-    mapping = value
-    if is_exact_dict(mapping):
-        return mapping
-    # The copy runs the mapping's own iteration, whose exceptions propagate.
-    return dict(mapping)
-
-
 class Settings:
     """Attribute-style accessor for user-provided library settings.
 
@@ -214,11 +179,23 @@ class Settings:
     def user_settings(self) -> dict[object, object]:
         """Read the user-defined settings from ``django.conf.settings`` on every access.
 
-        Missing or ``None`` top-level configuration is treated the same as an
-        empty mapping.  Non-mapping values raise ``ConfigurationError`` so
-        malformed configuration fails before attribute lookup.
+        Missing or ``None`` top-level configuration is treated the same as an empty
+        mapping (the module-level ``None`` stance). A non-mapping value raises
+        ``ConfigurationError`` naming its type, so a string or list assigned by mistake
+        fails before attribute lookup instead of reading as "no settings". A ``dict`` is
+        returned as itself; any other ``Mapping`` is copied into a plain ``dict`` through
+        its own iteration, whose exceptions propagate. Keys are not validated (a
+        non-string key is simply never matched by ``__getattr__``).
         """
-        return _normalize_user_settings(getattr(django_settings, DJANGO_SETTINGS_KEY, None))
+        value: object = getattr(django_settings, DJANGO_SETTINGS_KEY, None)
+        if value is None:
+            return {}
+        if not is_mapping(value):
+            raise ConfigurationError(
+                f"`{DJANGO_SETTINGS_KEY}` must be a mapping or None; "
+                f"got {introspection.kind(value)}.",
+            )
+        return value if is_exact_dict(value) else dict(value)
 
     def __getattr__(self, name: str) -> object:
         """Retrieve a setting's value using attribute-style access.
@@ -233,7 +210,7 @@ class Settings:
         which propagates through ``hasattr`` and ``getattr(default=...)``
         probes by design - bad configuration should fail loud rather than
         masquerade as a missing attribute. ``user_settings`` is always a plain
-        ``dict`` (``_normalize_user_settings`` copies every other mapping), so
+        ``dict`` (``Settings.user_settings`` copies every other mapping), so
         the lookup has no other failure of its own.
         """
         if name == "user_settings" or name.startswith("__"):
@@ -308,7 +285,7 @@ def upstream_patches_enabled(dependency: str) -> bool:
       applier does not uninstall patches already installed in the running process.
 
     Any other shape raises ``ConfigurationError`` (the
-    ``_normalize_user_settings`` fail-loud precedent): a non-bool /
+    ``Settings.user_settings`` fail-loud precedent): a non-bool /
     non-mapping value (a ``"false"`` string is truthy and would silently
     ENABLE the patches under bool coercion), a non-string mapping key
     (dependency names are strings; anything else is a wrong shape, not a

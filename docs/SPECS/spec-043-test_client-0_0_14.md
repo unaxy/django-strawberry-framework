@@ -277,7 +277,7 @@ The repo facts the design rests on:
   (`django_strawberry_framework/conf.py::nested_connection_strategy_setting`,
   `django_strawberry_framework/conf.py::upstream_patches_enabled`); the reader
   fails loud on a malformed non-mapping settings dict via
-  `django_strawberry_framework/conf.py::_normalize_user_settings`, and every
+  `django_strawberry_framework/conf.py::Settings.user_settings`, and every
   read takes the dict from `django.conf.settings` afresh, so `override_settings`
   shows on the next read.
 - **The `testing/` subpackage holds three export postures.**
@@ -611,7 +611,7 @@ Consumer-visible behavior:
   ([Test plan](#test-plan) scenario 11).
 - **A malformed `DJANGO_STRAWBERRY_FRAMEWORK` settings value** (non-mapping) —
   [`ConfigurationError`][glossary-configurationerror] from
-  `django_strawberry_framework/conf.py::_normalize_user_settings`; the
+  `django_strawberry_framework/conf.py::Settings.user_settings`; the
   endpoint accessor adds no validation of its own. A wrong endpoint value of
   **any** type behaves alike — Django's test client coerces the path with
   `str()`, so a `None` posts to `/None` — surfacing as whatever the URLconf
