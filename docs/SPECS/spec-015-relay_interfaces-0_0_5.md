@@ -16,7 +16,6 @@ Each top-level item maps to one of the five steps in the "Implementation plan" s
     - [ ] Reject duplicates
   - [ ] Pass the normalized interfaces tuple to `DjangoTypeDefinition` at `django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"definition = DjangoTypeDefinition("`
   - [ ] Validation and lifecycle tests in `tests/types/test_relay_interfaces.py`
-    - [ ] `test_meta_interfaces_accepted`
     - [ ] `test_meta_interfaces_accepts_single_interface_class`
     - [ ] `test_meta_interfaces_rejects_non_sequence`
     - [ ] `test_meta_interfaces_rejects_string_entries`
@@ -410,8 +409,7 @@ Package-internal tests, system-under-test is `django_strawberry_framework`.
 
 Validation and lifecycle:
 
-- `test_meta_interfaces_accepted` — declaring `Meta.interfaces = (relay.Node,)` does not raise.
-- `test_meta_interfaces_accepts_single_interface_class` — `interfaces = relay.Node` and `interfaces = (relay.Node)` normalize to `(relay.Node,)` so the missing-comma case is forgiving.
+- `test_meta_interfaces_accepts_single_interface_class` — `interfaces = (relay.Node,)` and `interfaces = relay.Node` (the value the missing-comma spelling `(relay.Node)` evaluates to) normalize to `(relay.Node,)`, so the missing-comma case is forgiving.
 - `test_meta_interfaces_rejects_non_sequence` — invalid non-sequence values, sets, and generators raise `ConfigurationError`.
 - `test_meta_interfaces_rejects_string_entries` — string entries raise `ConfigurationError`.
 - `test_meta_interfaces_rejects_non_interface_classes` — passing a plain class raises `ConfigurationError`.

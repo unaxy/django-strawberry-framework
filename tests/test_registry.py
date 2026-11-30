@@ -204,21 +204,6 @@ def test_definition_for_graphql_name_ambiguous_raises() -> None:
     assert "ItemDup" in message
 
 
-def test_register_and_get_round_trips(fresh_registry: TypeRegistry) -> None:
-    """``register(model, type_cls)`` makes ``get(model)`` return ``type_cls``.
-
-    Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
-    live sibling.
-    """
-
-    @as_django_type
-    class CategoryType:
-        pass
-
-    fresh_registry.register(Category, CategoryType)
-    assert fresh_registry.get(Category) is CategoryType
-
-
 def test_get_returns_none_for_unregistered_model(fresh_registry: TypeRegistry) -> None:
     """``get`` returns ``None`` rather than raising when the model is unknown.
 
@@ -273,21 +258,6 @@ def test_model_for_type_returns_none_for_unregistered_class(fresh_registry: Type
         pass
 
     assert fresh_registry.model_for_type(NotRegistered) is None
-
-
-def test_model_for_type_round_trips(fresh_registry: TypeRegistry) -> None:
-    """``model_for_type`` reverses ``register``: ``type_cls`` -> ``model``.
-
-    Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
-    live sibling.
-    """
-
-    @as_django_type
-    class CategoryType:
-        pass
-
-    fresh_registry.register(Category, CategoryType)
-    assert fresh_registry.model_for_type(CategoryType) is Category
 
 
 def test_register_enum_caches_by_model_field(fresh_registry: TypeRegistry) -> None:
@@ -1407,25 +1377,6 @@ def test_register_returns_false_for_idempotent_re_register(fresh_registry: TypeR
     assert fresh_registry.register(Item, ItemType) is False
 
 
-def test_get_returns_single_type_when_one_registered_no_primary(
-    fresh_registry: TypeRegistry,
-) -> None:
-    """``get(Model)`` returns the lone type even when ``primary`` is not declared.
-
-    Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
-    ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
-    Ambiguity at finalize cannot ship.
-    """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType)
-    assert fresh_registry.get(Item) is ItemType
-
-
 def test_get_returns_primary_when_multiple_and_primary_declared(
     fresh_registry: TypeRegistry,
 ) -> None:
@@ -1544,22 +1495,6 @@ def test_iter_types_yields_each_type_once_when_multiple_registered_for_same_mode
     fresh_registry.register(Item, B)
     pairs = list(fresh_registry.iter_types())
     assert pairs == [(Item, A), (Item, B)]
-
-
-def test_register_same_type_against_two_models_still_raises(fresh_registry: TypeRegistry) -> None:
-    """Reverse-collision contract is preserved by the multi-type registry.
-
-    Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
-    live sibling.
-    """
-
-    @as_django_type
-    class SharedType:
-        pass
-
-    fresh_registry.register(Category, SharedType)
-    with pytest.raises(ConfigurationError, match="already registered against Category"):
-        fresh_registry.register(Item, SharedType)
 
 
 def test_clear_resets_primaries(fresh_registry: TypeRegistry) -> None:

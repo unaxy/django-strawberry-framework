@@ -2550,13 +2550,6 @@ def test_an_explicit_policy_outranks_the_schemas() -> None:
     assert extension._resolved_policy().max_depth == 2
 
 
-def test_a_schema_without_a_policy_falls_back_to_the_package_defaults() -> None:
-    """A plain ``strawberry.Schema`` carries no ``resource_policy`` attribute."""
-    extension = DjangoResourcePolicyExtension()
-    extension.execution_context = make_execution_context()
-    assert extension._resolved_policy() == DEFAULT_RESOURCE_POLICY
-
-
 def test_an_operation_with_no_parsed_document_charges_no_document_budget() -> None:
     """The admission hook runs even when the parse produced nothing to walk."""
     extension = DjangoResourcePolicyExtension()

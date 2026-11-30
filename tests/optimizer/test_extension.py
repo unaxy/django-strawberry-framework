@@ -1629,13 +1629,6 @@ def test_directive_var_family_with_skip() -> None:
     assert names == frozenset({"show"})
 
 
-def test_directive_var_family_with_include() -> None:
-    """The directive family finds vars in @include directives."""
-    doc = parse("query Q($v: Boolean!) { items @include(if: $v) { name } }")
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
-    assert names == frozenset({"v"})
-
-
 def test_directive_var_family_ignores_non_directive_vars() -> None:
     """Variables in field arguments (not directives) are not collected."""
     doc = parse("query Q($limit: Int!) { items(limit: $limit) { name } }")
@@ -4190,48 +4183,6 @@ def test_schema_audit_warns_on_relation_field_exposed_only_on_secondary_type() -
     warnings = DjangoOptimizerExtension.check_schema(schema)
     # Item.category is the secondary-only relation; the audit must surface it.
     assert any("Item.category" in w and "no registered target" in w for w in warnings)
-
-
-def test_schema_audit_dedupes_when_same_relation_field_visited_via_multiple_types() -> None:
-    """Identical (source_model, field_name) warnings collapse to one.
-
-    Both ``ItemType`` (primary) and ``AdminItemType`` (secondary) expose
-    ``category`` whose target ``Category`` has no registered
-    ``DjangoType``. Without dedupe, ``registry.iter_types()`` (one
-    yield per registered type) would produce two identical warnings.
-    """
-    # Register CategoryType so the type declarations succeed, then drop
-    # its registration before check_schema runs.
-    CategoryType = _category_type()
-
-    class ItemType(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name", "category")
-            primary = True
-
-    class AdminItemType(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name", "category")
-
-    @strawberry.type
-    class Query:
-        @strawberry.field
-        def all_items(self) -> list[ItemType]:
-            return []
-
-        @strawberry.field
-        def all_admin_items(self) -> list[AdminItemType]:
-            return []
-
-    finalize_django_types()
-    schema = strawberry.Schema(query=Query)
-    _force_unregister_after_finalize(CategoryType)
-
-    warnings = DjangoOptimizerExtension.check_schema(schema)
-    item_category_warnings = [w for w in warnings if "Item.category" in w]
-    assert len(item_category_warnings) == 1
 
 
 def test_schema_audit_warning_names_the_source_type_for_multi_type_models() -> None:

@@ -3576,24 +3576,6 @@ def test_products_items_order_by_name_desc() -> None:
 
 
 @pytest.mark.django_db
-def test_products_categories_order_by_name_denied_for_anonymous() -> None:
-    """``CategoryOrder.check_name_permission`` rejects an anonymous order-by-name.
-
-    Active-input-only: the gate fires because the ``orderBy`` input names the
-    gated ``name`` field - mirroring ``CategoryFilter.check_name_permission``
-    on the filter side.
-    """
-    seed_data(1)
-    response = _post_graphql(
-        "query { allCategories(orderBy: [{ name: ASC }]) { edges { node { name } } } }",
-    )
-    payload = response_json(response)
-    assert "errors" in payload, payload
-    assert json_at(payload, "data") is None, payload
-    assert json_str(payload, "errors", 0, "message") == _ORDER_GATE_DENIAL
-
-
-@pytest.mark.django_db
 def test_products_categories_order_by_name_as_staff() -> None:
     """A staff user clears the order-by-name gate and gets categories sorted by name."""
     seed_data(1)
@@ -4541,24 +4523,6 @@ def test_get_query_with_object_variables_executes_like_upstream() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_get_query_with_malformed_variables_param_is_the_upstream_parse_400() -> None:
-    """GET `?variables={not json` -> upstream's own malformed-JSON 400, byte for byte.
-
-    The shield adds no envelope guard of its own: the failure is raised inside
-    upstream's own `parse_json`, reached through the view's, so an
-    unparseable GET param answers with the same body an unparseable POST body does.
-    A shield that swallowed or reworded the parse failure would change that one wire
-    meaning.
-    """
-    client = Client()
-
-    response = client.get("/graphql/", {"query": "{ __typename }", "variables": "{not json"})
-
-    assert response.status_code == 400
-    assert response.content == b"Unable to parse request body as JSON"
-
-
-@pytest.mark.django_db(transaction=True)
 def test_post_scalar_body_is_still_rejected_after_a_malformed_get_param() -> None:
     """A GET param's parse failure leaves the envelope guard on for the next POST body.
 
@@ -4566,7 +4530,9 @@ def test_post_scalar_body_is_still_rejected_after_a_malformed_get_param() -> Non
     query params, and the malformed param raises out of that parse. The next
     request on the same thread, a POST of the scalar ``42``, must still meet the
     guard's request-body ``400`` rather than slip through to upstream's
-    ``data.get("query")``.
+    ``data.get("query")``. The GET itself answers upstream's own malformed-JSON 400
+    byte for byte: the shield adds no envelope guard of its own there, since the
+    failure is raised inside upstream's own ``parse_json``, reached through the view's.
     """
     client = Client()
 

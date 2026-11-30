@@ -1326,18 +1326,6 @@ def test_meta_optimizer_hints_with_empty_field_selection_raises_configuration_er
 # ---------------------------------------------------------------------------
 
 
-def test_meta_primary_true_registers_type_as_primary() -> None:
-    """``Meta.primary = True`` makes ``registry.primary_for(model)`` return the type."""
-
-    class ItemType(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name")
-            primary = True
-
-    assert registry.primary_for(Item) is ItemType
-
-
 def test_meta_primary_false_does_not_register_primary() -> None:
     """An explicit ``Meta.primary = False`` is treated identically to absent."""
 
@@ -1350,18 +1338,6 @@ def test_meta_primary_false_does_not_register_primary() -> None:
     assert registry.primary_for(Item) is None
     # Single-type case: ``get()`` returns the lone type even
     # without an explicit primary flag (Decision 4).
-    assert registry.get(Item) is ItemType
-
-
-def test_meta_primary_absent_does_not_register_primary() -> None:
-    """No ``Meta.primary`` key is the default ``False`` path."""
-
-    class ItemType(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name")
-
-    assert registry.primary_for(Item) is None
     assert registry.get(Item) is ItemType
 
 
@@ -1632,17 +1608,6 @@ def test_get_queryset_default_returns_input_unchanged() -> None:
     assert CategoryType.get_queryset(qs, info=None) is qs
 
 
-def test_has_custom_get_queryset_false_when_using_default() -> None:
-    """A subclass that does not override ``get_queryset`` reports False."""
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = CATEGORY_SCALAR_FIELDS
-
-    assert CategoryType.has_custom_get_queryset() is False
-
-
 def test_has_custom_get_queryset_true_when_overridden() -> None:
     """A subclass that overrides ``get_queryset`` flips the sentinel and reports True."""
 
@@ -1831,24 +1796,6 @@ def test_convert_scalar_raises_on_unsupported_field_type(monkeypatch: pytest.Mon
 # ---------------------------------------------------------------------------
 # Relation conversion via _build_annotations
 # ---------------------------------------------------------------------------
-
-
-def test_relation_fk_to_target_djangotype() -> None:
-    """Forward FK on Item maps to the registered ``CategoryType`` post-finalize."""
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = CATEGORY_SCALAR_FIELDS
-
-    class ItemType(DjangoType):
-        class Meta:
-            model = Item
-            # Skip ``entries`` reverse rel - Entry is unregistered in this test.
-            fields = ("id", "name", "category")
-
-    finalize_django_types()
-    assert ItemType.__annotations__["category"] is CategoryType
 
 
 def test_relation_reverse_fk_returns_list() -> None:

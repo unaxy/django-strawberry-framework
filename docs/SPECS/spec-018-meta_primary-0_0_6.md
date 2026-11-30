@@ -64,13 +64,12 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
     - [ ] `test_register_with_definition_idempotent_re_register_does_not_corrupt_state` — regression: pre-register `(Item, ItemType, def1)`. Call `register_with_definition(Item, ItemType, def2)` where `def2 is not def1`. Assert: (a) the second call raises `ConfigurationError` from `register_definition` (re-register collision); (b) `registry.types_for(Item) == (ItemType,)` (the original registration is intact); (c) `registry.model_for_type(ItemType) is Item`; (d) `registry.get_definition(ItemType) is def1` (the original definition is preserved); (e) if `def1` had registered as primary, `registry.primary_for(Item) is ItemType` post-failure.
     - [ ] `test_register_returns_true_for_new_state` — `register(Item, ItemType)` returns `True` on first call.
     - [ ] `test_register_returns_false_for_idempotent_re_register` — second `register(Item, ItemType)` returns `False`; no state was added.
-    - [ ] `test_get_returns_single_type_when_one_registered_no_primary` — backward-compat: `get(Model)` returns the lone type even without `primary=True`.
     - [ ] `test_get_returns_primary_when_multiple_and_primary_declared`.
     - [ ] `test_get_returns_none_when_multiple_and_no_primary` — distinguishes the ambiguous-pending state.
-    - [ ] `test_primary_for_returns_none_when_only_implicit_single_type` — `primary_for(Model)` is strictly the `_primaries` lookup; the "single type implicitly the primary" convenience lives only on `get()`.
+    - [ ] `test_primary_for_returns_none_when_only_implicit_single_type` — `primary_for(Model)` is strictly the `_primaries` lookup; the "single type implicitly the primary" convenience lives only on `get()`, which returns the lone type even without `primary=True` (backward-compat).
     - [ ] `test_types_for_preserves_registration_order`.
     - [ ] `test_iter_types_yields_each_type_once_when_multiple_registered_for_same_model`.
-    - [ ] `test_register_same_type_against_two_models_still_raises` and `test_register_same_class_against_two_models_raises` — the reverse collision raises.
+    - [ ] `test_register_same_class_against_two_models_raises` — the reverse collision raises.
     - [ ] `test_clear_resets_primaries`.
 - [ ] Slice 2: `Meta.primary` recognition in `DjangoType.__init_subclass__`
   - [ ] `"primary"` is in `django_strawberry_framework/types/base.py` `ALLOWED_META_KEYS`.
@@ -79,9 +78,8 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] `django_strawberry_framework/types/definition.py::DjangoTypeDefinition` carries `primary: bool = False`, populated from the same validated value and stored for introspection (the schema audit and optimizer walker route through `registry.primary_for(model)` and the threaded origin type respectively — they do NOT consume `definition.primary`; the single source of truth for "which type is primary for which model" remains `registry._primaries`, accessed via the `primary_for(model)` helper).
   - [ ] Tests in `tests/types/test_base.py`:
     - [ ] `tests/types/test_base.py::test_registry_collision_raises_configuration_error` — two `DjangoType` subclasses on `Category`, both `Meta.primary = True`; the second declaration raises the duplicate-primary error at class creation.
-    - [ ] `test_meta_primary_true_registers_type_as_primary` — declares one `DjangoType` with `Meta.primary = True`; asserts `registry.primary_for(Model) is TheType`.
+    - [ ] `tests/test_registry.py::test_unregister_of_primary_leaves_state_that_audit_rejects` — declares a `DjangoType` with `Meta.primary = True` first on its model; asserts `registry.primary_for(Model) is TheType`.
     - [ ] `test_meta_primary_false_does_not_register_primary` — declares with `Meta.primary = False` explicitly; asserts `registry.primary_for(Model) is None`.
-    - [ ] `test_meta_primary_absent_does_not_register_primary` — no `Meta.primary` key; asserts `registry.primary_for(Model) is None`.
     - [ ] `test_meta_primary_non_bool_raises_configuration_error` — `Meta.primary = "yes"` raises with message containing `"must be a bool"`.
     - [ ] `test_meta_primary_propagates_to_definition` — `registry.get_definition(TheType).primary is True`.
     - [ ] `test_two_types_same_model_one_primary_both_register_successfully` — declares `ItemType` and `AdminItemType(Meta.primary=True)` on `Item`; asserts no error, `types_for(Item) == (ItemType, AdminItemType)`, `primary_for(Item) is AdminItemType`.
@@ -94,7 +92,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] Tests split between `tests/test_registry.py` (idempotency / finalization cluster) and `tests/types/test_definition_order.py` (post-finalize relation resolution), one per test by thematic fit:
     - [ ] `test_finalize_raises_when_model_has_multiple_types_no_primary` — declares two `DjangoType` subclasses on `Item`, neither primary; `finalize_django_types()` raises `ConfigurationError` with message containing the model name and both class names.
     - [ ] `test_finalize_succeeds_when_model_has_multiple_types_one_primary` — declares two `DjangoType` subclasses, one primary; finalize succeeds.
-    - [ ] `test_finalize_succeeds_when_model_has_single_type_no_primary` — backward-compat path.
+    - [ ] `test_finalize_succeeds_when_model_has_single_type_no_primary` — backward-compat path: no `Meta.primary` key; asserts `registry.primary_for(Model) is None`.
     - [ ] `test_finalize_ambiguity_error_message_contains_actionable_fix` — assertion on the `"Declare Meta.primary = True"` substring.
     - [ ] `test_finalize_ambiguity_error_fires_before_unresolved_target_error` — set up both conditions; assert the ambiguity error is the one raised.
     - [ ] `test_audit_runs_once_per_build` (regression) — monkey-patch `registry.models_with_multiple_types` to a spy (counting wrapper). Call `finalize_django_types()` once (success path; no offenders). Call `finalize_django_types()` a second time. Assert the spy was invoked exactly once. Pins that the audit sits *below* the `is_finalized()` guard. Without the post-guard placement, the spy would be invoked twice and the test would catch the regression even though no `ConfigurationError` is raised.
@@ -128,7 +126,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
     - [ ] `test_plan_cache_keys_distinguish_primary_and_secondary_returns_for_same_model` (root-origin regression) — multi-type `Item`; build two schemas (or two root fields on one schema) — one returning `list[ItemType]` and one returning `list[AdminItemType]`. Trigger planning for both. Assert the plan cache holds two distinct entries keyed by origin type (not one shared entry keyed by model alone).
     - [ ] `test_optimizer_walker_uses_primary_for_nested_relation_target` — multi-type `Item` reached via a nested relation field on `CategoryType.items`. Assert the walker plans the nested step against `ItemType.field_map` (the primary), confirming the nested-path contract is unchanged.
     - [ ] `test_schema_audit_warns_on_relation_field_exposed_only_on_secondary_type` (reachable-secondary regression) — declare `ItemType(primary=True)` exposing only scalar fields, and `AdminItemType` exposing a `category` relation whose target model has no registered `DjangoType`. Assert the audit produces a `"Item.category has no registered target DjangoType"` warning. Switching the audit to a "primary only" iteration would silently skip the secondary type's `category` field; this test is what forbids it.
-    - [ ] `test_schema_audit_dedupes_when_same_relation_field_visited_via_multiple_types` (reachable-secondary regression) — declare `ItemType(primary=True)` and `AdminItemType` on `Item`, both selecting `category` (a relation whose target has no registered `DjangoType`). Assert exactly one warning is produced for `Item.category` (not two — one per reachable type). Pins the dedupe contract.
+    - [ ] `test_schema_audit_warning_names_the_source_type_for_multi_type_models` (reachable-secondary regression) — declare `ItemType(primary=True)` and `AdminItemType` on `Item`, both selecting `category` (a relation whose target has no registered `DjangoType`). Assert exactly one warning is produced for `Item.category` (not two — one per reachable type). Pins the dedupe contract.
     - [ ] `test_model_for_type_reverse_lookup_works_for_secondary_type` — `registry.model_for_type(AdminItemType) is Item`. Secondary types remain discoverable for the optimizer when a resolver returns an `AdminItemType` directly.
 - [ ] Slice 5: Version at `0.0.6`
   - [ ] `django_strawberry_framework/__init__.py` `__version__` (the single version source) and the pinned `__version__` assertion in `tests/base/test_init.py` read `0.0.6`. `0.0.6` carries `DONE-016-0.0.6`, `DONE-017-0.0.6`, this card and `DONE-019-0.0.6`; the bump is one change for the release, not one per card.

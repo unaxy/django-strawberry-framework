@@ -260,7 +260,6 @@
 "tests/types/test_definition_order.py::test_filterset_class_resolves_across_module_boundary" = { PLC0415 = 1 }
 "tests/types/test_definition_order.py::test_generated_set_input_pair_is_refused_only_where_the_schema_names_it_alike.CamelCollideSetModel" = { N815 = 1 }
 "tests/types/test_definition_order.py::test_relay_suppressed_pk_does_not_collide_with_real_consumer_field.RenamedPrimaryKeyType.legacyId" = { N802 = 1 }
-"tests/types/test_relay_interfaces.py::test_meta_interfaces_accepts_single_interface_class" = { PT014 = 1 }
 "tests/types/test_resolvers.py" = { ERA001 = 1 }
 "tests/types/test_resolvers.py::test_make_relation_resolver_reverse_one_to_one_returns_none_on_doesnotexist.FakeDoesNotExist" = { N818 = 1 }
 "tests/types/test_resolvers.py::test_reverse_one_to_one_propagates_plain_attribute_error.FakeDoesNotExist" = { N818 = 1 }

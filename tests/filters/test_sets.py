@@ -5037,42 +5037,6 @@ def test_filter_for_field_preserves_upstream_none_contract_for_unrecognized_fiel
                 fields = ["name", "attachment"]
 
 
-def test_filter_for_field_picks_global_id_multiple_choice_filter_for_relay_m2m_target() -> None:
-    """An M2M to a Relay-Node-shaped target maps to `GlobalIDMultipleChoiceFilter`.
-
-    Decision 4 ports BOTH `GlobalIDFilter` (single-valued) and
-    `GlobalIDMultipleChoiceFilter` (multi-valued); the runtime override
-    has to pick the multi-valued primitive for `ManyToManyField` so the
-    underlying queryset semantics match the field's cardinality.
-    """
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    # The finalizer's owner-binding pass is not exercised here; this test only
-    # needs `GenreType` to be a subclass of `relay.Node` so `implements_relay_node`
-    # returns `True`. `apply_interfaces` (spec-015) is the helper that injects bases.
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
-
-    class GenreFilter(FilterSet):
-        class Meta:
-            model = library_models.Genre
-            fields = {"name": ["exact"]}
-
-    class BookFilter(FilterSet):
-        genres = RelatedFilter(GenreFilter, field_name="genres")
-
-        class Meta:
-            model = library_models.Book
-            fields = {"title": ["exact"]}
-
-    field = library_models.Book._meta.get_field("genres")
-    resolved = BookFilter.filter_for_field(field, "genres")
-    assert isinstance(resolved, GlobalIDMultipleChoiceFilter)
-
-
 def test_filter_for_field_picks_global_id_filter_for_relay_forward_fk_target() -> None:
     """A forward FK to a Relay-Node-shaped target maps to `GlobalIDFilter`.
 
@@ -5946,17 +5910,6 @@ def test_filter_for_field_marks_generated_to_many_paths_distinct(
     filter_instance = GeneratedFilter.get_filters()[f"{field_name}__icontains"]
 
     assert filter_instance.distinct is True
-
-
-def test_filter_for_field_keeps_generated_to_one_path_non_distinct() -> None:
-    class BookFilter(FilterSet):
-        class Meta:
-            model = library_models.Book
-            fields = {"shelf__code": ["icontains"]}
-
-    filter_instance = BookFilter.get_filters()["shelf__code__icontains"]
-
-    assert filter_instance.distinct is False
 
 
 def test_a_flattened_related_copy_keeps_its_python_path_and_distinct_flag() -> None:

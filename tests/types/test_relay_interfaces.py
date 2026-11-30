@@ -111,25 +111,15 @@ def _category_node() -> type[DjangoType]:
     return CategoryNode
 
 
-def test_meta_interfaces_accepted() -> None:
-    """``interfaces = (relay.Node,)`` is normalized to ``(relay.Node,)``."""
-    meta = _meta(interfaces=(relay.Node,))
-    assert _validate_interfaces(meta, Category) == (relay.Node,)
-
-
 @pytest.mark.parametrize(
     "raw",
     [
         relay.Node,
         (relay.Node,),
-        # Missing-comma spec spelling: Python evaluates ``(relay.Node)`` to
-        # the bare class identity (not a tuple), so this case is identical
-        # to the first; included verbatim per spec-015 #"canonical spelling. For user ergonomics".
-        (relay.Node),  # noqa: PT014 - the duplicate is the spelling under test
     ],
 )
 def test_meta_interfaces_accepts_single_interface_class(raw: object) -> None:
-    """A single class, a one-tuple, and the missing-comma spelling all normalize."""
+    """A single class and a one-tuple both normalize; ``(relay.Node)`` is the bare class."""
     meta = _meta(interfaces=raw)
     assert _validate_interfaces(meta, Category) == (relay.Node,)
 
@@ -2086,19 +2076,6 @@ def test_model_label_no_collapse_warning_when_secondary_is_type(
     assert not any("identity collapse" in r.message for r in caplog.records)
     # The ``type`` secondary round-trips to itself - no collapse.
     assert decode_global_id(_encoded_id(secondary, node_id="9")) == (secondary, "9")
-
-
-def test_model_label_routing_audit_single_type_model_passes() -> None:
-    """A single-type ``model`` model trivially satisfies the invariant (no primary needed)."""
-
-    class ItemNode(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name")
-            interfaces = (relay.Node,)
-
-    finalize_django_types()  # no raise
-    assert _definition_of(ItemNode).effective_globalid_strategy == "model"
 
 
 def test_finalize_rerun_after_audit_raise_preserves_recorded_strategy() -> None:

@@ -401,7 +401,7 @@ A row named for two to-many terms must exercise two; read the body against the n
 
 ### Direct call to a view method vs a real GET
 
-Fakeshop's `/graphql/` accepts GET, so the package view's query-param parsing (`django_strawberry_framework/views.py::_RequestBodyBoundaryMixin.parse_query_params`) is observable through a real GET, not a direct call on a bare view: [`test_products_api.py`][test-products-api]`::test_get_query_with_object_variables_executes_like_upstream`. Malformed twin: `test_get_query_with_malformed_variables_param_is_the_upstream_parse_400` (`variables='{not json'` → 400 w/ upstream's parse message). Rows with no wire shape (the falsy-param skip, a `RecursionError` `__cause__`) stay package-side.
+Fakeshop's `/graphql/` accepts GET, so the package view's query-param parsing (`django_strawberry_framework/views.py::_RequestBodyBoundaryMixin.parse_query_params`) is observable through a real GET, not a direct call on a bare view: [`test_products_api.py`][test-products-api]`::test_get_query_with_object_variables_executes_like_upstream`. Malformed twin: `test_post_scalar_body_is_still_rejected_after_a_malformed_get_param` (`variables='{not json'` → 400 w/ upstream's parse message). Rows with no wire shape (the falsy-param skip, a `RecursionError` `__cause__`) stay package-side.
 
 ### Shorter lessons, one line each
 

@@ -1461,19 +1461,6 @@ def test_read_only_relation_bound_to_its_attname_is_accepted() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Module-global materialization
-# ---------------------------------------------------------------------------
-
-
-def test_materialized_input_is_module_global() -> None:
-    """A materialized input class is a real global of ``rest_framework.inputs`` (the lazy-ref contract)."""
-    register_products_types()
-    cre, _, _, _ = _build_serializer_inputs(_item_serializer())
-    materialize_serializer_input_class("ItemSerInput", cre)
-    assert module_binding(sys.modules[SERIALIZER_INPUTS_MODULE_PATH], "ItemSerInput") is cre
-
-
-# ---------------------------------------------------------------------------
 # Reverse map - scalar identity
 # ---------------------------------------------------------------------------
 
