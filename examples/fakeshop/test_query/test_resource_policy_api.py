@@ -109,6 +109,7 @@ from django.urls import include, path
 from graphql import GraphQLScalarType, get_named_type
 from graphql_client import (
     JSONObject,
+    async_schema_view,
     error_extension,
     graphql_payload,
     json_at,
@@ -117,6 +118,7 @@ from graphql_client import (
     json_object,
     json_str,
     response_json,
+    schema_view,
 )
 from strawberry import relay
 from strawberry.extensions import ValidationCache
@@ -318,16 +320,10 @@ def _rebound_upload_schema(*, prebuilt: bool) -> DjangoSchema:
 
 def _rebound_upload_view(*, prebuilt: bool) -> Callable[..., HttpResponseBase]:
     """Mount the multipart-enabled package view over ``_rebound_upload_schema``."""
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(
-            schema=_rebound_upload_schema(prebuilt=prebuilt),
-            multipart_uploads_enabled=True,
-        )
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(
+        lambda: _rebound_upload_schema(prebuilt=prebuilt),
+        multipart_uploads_enabled=True,
+    )
 
 
 def _probe_async_view(
@@ -387,27 +383,12 @@ def _hostile_relation_schema(patron_type: type) -> DjangoSchema:
     )
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _hostile_relation_view(
-    request: HttpRequest,
-    *args: object,
-    **kwargs: object,
-) -> HttpResponseBase:
-    """Mount the package view over the hostile-relation probe schema."""
-    schema = _hostile_relation_schema(library_schema.PatronType)
-    return DjangoGraphQLView.as_view(schema=schema)(request, *args, **kwargs)
-
-
-@wraps(AsyncDjangoGraphQLView.as_view())
-async def _hostile_relation_async_view(
-    request: HttpRequest,
-    *args: object,
-    **kwargs: object,
-) -> HttpResponseBase:
-    """The async twin, so the bound is proven on a real event loop too."""
-    schema = _hostile_relation_schema(library_schema.PatronType)
-    built = AsyncDjangoGraphQLView.as_view(schema=schema)
-    return await built(request, *args, **kwargs)
+#: Mount the package view over the hostile-relation probe schema.
+_hostile_relation_view = schema_view(lambda: _hostile_relation_schema(library_schema.PatronType))
+#: The async twin, so the bound is proven on a real event loop too.
+_hostile_relation_async_view = async_schema_view(
+    lambda: _hostile_relation_schema(library_schema.PatronType),
+)
 
 
 async def _cards_by_hand() -> list[library_models.MembershipCard]:
@@ -455,19 +436,13 @@ def _async_relation_deadline_schema(card_type: type, patron_type: type) -> Djang
     )
 
 
-@wraps(AsyncDjangoGraphQLView.as_view())
-async def _async_relation_deadline_view(
-    request: HttpRequest,
-    *args: object,
-    **kwargs: object,
-) -> HttpResponseBase:
-    """Mount the async-root relation deadline schema over the async view."""
-    schema = _async_relation_deadline_schema(
+#: Mount the async-root relation deadline schema over the async view.
+_async_relation_deadline_view = async_schema_view(
+    lambda: _async_relation_deadline_schema(
         library_schema.MembershipCardType,
         library_schema.PatronType,
-    )
-    built = AsyncDjangoGraphQLView.as_view(schema=schema)
-    return await built(request, *args, **kwargs)
+    ),
+)
 
 
 def _native_node_query() -> type:
@@ -521,39 +496,20 @@ def _legacy_global_id_nodes_schema() -> DjangoSchema:
     )
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _legacy_global_id_nodes_view(
-    request: HttpRequest,
-    *args: object,
-    **kwargs: object,
-) -> HttpResponseBase:
-    """Mount ``_legacy_global_id_nodes_schema`` over the sync view."""
-    built = DjangoGraphQLView.as_view(schema=_legacy_global_id_nodes_schema())
-    return built(request, *args, **kwargs)
+#: Mount ``_legacy_global_id_nodes_schema`` over the sync view.
+_legacy_global_id_nodes_view = schema_view(_legacy_global_id_nodes_schema)
 
 
 def _native_node_view(deadline: float | None) -> Callable[..., HttpResponseBase]:
     """Mount the native-node schema over the sync view."""
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        schema = _native_node_schema(products_schema.CategoryType, deadline)
-        return DjangoGraphQLView.as_view(schema=schema)(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _native_node_schema(products_schema.CategoryType, deadline))
 
 
 def _native_node_async_view(
     deadline: float | None,
 ) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
     """Mount the native-node schema over the async view."""
-
-    @wraps(AsyncDjangoGraphQLView.as_view())
-    async def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        schema = _native_node_schema(products_schema.CategoryType, deadline)
-        return await AsyncDjangoGraphQLView.as_view(schema=schema)(request, *args, **kwargs)
-
-    return view
+    return async_schema_view(lambda: _native_node_schema(products_schema.CategoryType, deadline))
 
 
 #: The bound the carry mounts narrow to. Wide enough that no row in this group is
@@ -600,27 +556,12 @@ def _carry_relation_schema(patron_type: type) -> DjangoSchema:
     )
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _carry_relation_view(
-    request: HttpRequest,
-    *args: object,
-    **kwargs: object,
-) -> HttpResponseBase:
-    """Mount the public project-manager relation over the synchronous view."""
-    schema = _carry_relation_schema(library_schema.PatronType)
-    return DjangoGraphQLView.as_view(schema=schema)(request, *args, **kwargs)
-
-
-@wraps(AsyncDjangoGraphQLView.as_view())
-async def _carry_relation_async_view(
-    request: HttpRequest,
-    *args: object,
-    **kwargs: object,
-) -> HttpResponseBase:
-    """The async twin, so the rebuilt relation is proven on a real event loop too."""
-    schema = _carry_relation_schema(library_schema.PatronType)
-    built = AsyncDjangoGraphQLView.as_view(schema=schema)
-    return await built(request, *args, **kwargs)
+#: Mount the public project-manager relation over the synchronous view.
+_carry_relation_view = schema_view(lambda: _carry_relation_schema(library_schema.PatronType))
+#: The async twin, so the rebuilt relation is proven on a real event loop too.
+_carry_relation_async_view = async_schema_view(
+    lambda: _carry_relation_schema(library_schema.PatronType),
+)
 
 
 MAX_TOKENS = 40
@@ -717,10 +658,7 @@ def _authority_schema() -> DjangoSchema:
     )
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _authority_view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-    built = DjangoGraphQLView.as_view(schema=_authority_schema())
-    return built(request, *args, **kwargs)
+_authority_view = schema_view(_authority_schema)
 
 
 @cache
@@ -733,10 +671,7 @@ def _entry_rows_schema() -> DjangoSchema:
     )
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _entry_rows_view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-    built = DjangoGraphQLView.as_view(schema=_entry_rows_schema())
-    return built(request, *args, **kwargs)
+_entry_rows_view = schema_view(_entry_rows_schema)
 
 
 #: Every extension this mount's factory has built, one per operation it served.
@@ -836,21 +771,11 @@ def _witness_schema(order: str) -> DjangoSchema:
 
 
 def _witness_view(order: str) -> Callable[..., HttpResponseBase]:
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(schema=_witness_schema(order))
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _witness_schema(order))
 
 
 def _witness_async_view(order: str) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
-    @wraps(AsyncDjangoGraphQLView.as_view())
-    async def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = AsyncDjangoGraphQLView.as_view(schema=_witness_schema(order))
-        return await built(request, *args, **kwargs)
-
-    return view
+    return async_schema_view(lambda: _witness_schema(order))
 
 
 #: The aliases one operation may carry on the validation-cache mounts. Small
@@ -893,21 +818,11 @@ def _cache_schema(order: str) -> DjangoSchema:
 
 
 def _cache_view(order: str) -> Callable[..., HttpResponseBase]:
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(schema=_cache_schema(order))
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _cache_schema(order))
 
 
 def _cache_async_view(order: str) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
-    @wraps(AsyncDjangoGraphQLView.as_view())
-    async def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = AsyncDjangoGraphQLView.as_view(schema=_cache_schema(order))
-        return await built(request, *args, **kwargs)
-
-    return view
+    return async_schema_view(lambda: _cache_schema(order))
 
 
 #: Aliases one operation may carry on the shared-entry mounts. An ordinary
@@ -1009,24 +924,12 @@ def _entry_schema(spelling: str) -> DjangoSchema:
 
 def _entry_view(spelling: str) -> Callable[..., HttpResponseBase]:
     """Mount the synchronous package view over one entry spelling."""
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(schema=_entry_schema(spelling))
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _entry_schema(spelling))
 
 
 def _entry_async_view(spelling: str) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
     """Mount the asynchronous package view over one entry spelling."""
-
-    @wraps(AsyncDjangoGraphQLView.as_view())
-    async def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = AsyncDjangoGraphQLView.as_view(schema=_entry_schema(spelling))
-        return await built(request, *args, **kwargs)
-
-    return view
+    return async_schema_view(lambda: _entry_schema(spelling))
 
 
 #: Where each entry spelling is mounted, per view color.
@@ -1108,18 +1011,8 @@ def _nested_schema() -> DjangoSchema:
     return DjangoSchema(query=_NestedQuery, resource_policy=NESTED_POLICY)
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _nested_view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-    return DjangoGraphQLView.as_view(schema=_nested_schema())(request, *args, **kwargs)
-
-
-@wraps(AsyncDjangoGraphQLView.as_view())
-async def _nested_async_view(
-    request: HttpRequest,
-    *args: object,
-    **kwargs: object,
-) -> HttpResponseBase:
-    return await AsyncDjangoGraphQLView.as_view(schema=_nested_schema())(request, *args, **kwargs)
+_nested_view = schema_view(_nested_schema)
+_nested_async_view = async_schema_view(_nested_schema)
 
 
 urlpatterns = [

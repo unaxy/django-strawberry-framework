@@ -72,6 +72,7 @@ from graphql_client import (
     middleware_without_debug_toolbar,
     read_attr,
     response_json,
+    schema_view,
 )
 from strawberry import relay
 from strawberry.extensions import MaskErrors, SchemaExtension
@@ -132,10 +133,8 @@ async def _async_graphql_view(request: HttpRequest) -> HttpResponseBase:
     return await AsyncDjangoGraphQLView.as_view(schema=schema)(request)
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _plain_graphql_view(request: HttpRequest) -> HttpResponseBase:
-    """The package view over ``_REFUSED_PLAIN_SCHEMA``, a plain ``strawberry.Schema``."""
-    return DjangoGraphQLView.as_view(schema=_REFUSED_PLAIN_SCHEMA)(request)
+#: The package view over ``_REFUSED_PLAIN_SCHEMA``, a plain ``strawberry.Schema``.
+_plain_graphql_view = schema_view(lambda: _REFUSED_PLAIN_SCHEMA)
 
 
 urlpatterns = [

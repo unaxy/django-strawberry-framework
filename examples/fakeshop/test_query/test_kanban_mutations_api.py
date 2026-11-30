@@ -11,8 +11,6 @@ anonymously and asserts a top-level GraphQL error with no board mutation.
 
 from __future__ import annotations
 
-from functools import wraps
-
 import pytest
 from apps.kanban import factories as kf
 from apps.kanban import models
@@ -21,22 +19,18 @@ from apps.kanban.signals import CARD_STATUS_TRANSITION_ERROR
 from apps.products.services import create_users
 from config import schema as config_schema
 from django.contrib.auth.models import User
-from django.http import HttpRequest, HttpResponseBase
 from django.test import Client
 from django.urls import include, path
-from graphql_client import JSONObject, json_at, json_list, json_object, json_str
+from graphql_client import JSONObject, async_schema_view, json_at, json_list, json_object, json_str
 from graphql_client import graphql_payload as _graphql_payload
 
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.views import AsyncDjangoGraphQLView
 
 pytestmark = pytest.mark.urls(__name__)
 
 
-@wraps(AsyncDjangoGraphQLView.as_view())
-async def _async_graphql_view(request: HttpRequest) -> HttpResponseBase:
-    return await AsyncDjangoGraphQLView.as_view(schema=config_schema.schema)(request)
+_async_graphql_view = async_schema_view(lambda: config_schema.schema)
 
 
 urlpatterns = [

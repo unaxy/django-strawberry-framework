@@ -16,16 +16,14 @@ a request has.
 """
 
 from collections.abc import Callable, Iterator
-from functools import wraps
 
 import pytest
 import strawberry
 from apps.products import schema as products_schema
 from apps.products.services import seed_data
-from django.http import HttpRequest
 from django.http.response import HttpResponseBase
 from django.urls import include, path
-from graphql_client import json_at, json_list, json_object, read_attr
+from graphql_client import json_at, json_list, json_object, read_attr, schema_view
 from strawberry.extensions.base_extension import SchemaExtension
 from typing_extensions import override
 
@@ -44,7 +42,6 @@ from django_strawberry_framework.optimizer._context import (
 )
 from django_strawberry_framework.resource_policy import DEFAULT_RESOURCE_POLICY
 from django_strawberry_framework.testing import TestClient
-from django_strawberry_framework.views import DjangoGraphQLView
 
 pytestmark = pytest.mark.urls(__name__)
 
@@ -125,13 +122,7 @@ def _fresh_view(build: Callable[[], DjangoSchema]) -> Callable[..., HttpResponse
     acceptance fixtures rebuild per test; what it deliberately keeps across
     requests is the module-level optimizer, which is the shipped spelling.
     """
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(schema=build())
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(build)
 
 
 def _nesting_schema() -> DjangoSchema:

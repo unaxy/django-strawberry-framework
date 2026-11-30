@@ -65,7 +65,7 @@ import logging
 import re
 import threading
 from collections.abc import Awaitable, Callable, Coroutine, Generator, Iterator, Mapping
-from functools import cache, wraps
+from functools import cache
 from logging import LogRecord
 from typing import TYPE_CHECKING, TypeAlias
 
@@ -77,7 +77,6 @@ from apps.products.services import create_users, seed_data
 from config import schema as config_schema
 from django.conf import settings
 from django.contrib.auth.models import Permission, User
-from django.http import HttpRequest
 from django.http.response import HttpResponseBase
 from django.test import Client
 from django.test import override_settings as _override_settings
@@ -85,6 +84,7 @@ from django.urls import include, path
 from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
+    async_schema_view,
     json_at,
     json_list,
     json_loads,
@@ -94,6 +94,7 @@ from graphql_client import (
     post_graphql,
     read_attr,
     response_json,
+    schema_view,
 )
 from strawberry import relay
 from strawberry.extensions.base_extension import SchemaExtension
@@ -109,7 +110,7 @@ from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
 from django_strawberry_framework.extensions import DjangoDebugExtension
 from django_strawberry_framework.testing import AsyncTestClient, Response
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
+from django_strawberry_framework.views import DjangoGraphQLView
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedASGIResponse, _MonkeyPatchedWSGIResponse
@@ -247,26 +248,14 @@ def _probe_schema(**schema_kwargs: Unpack[_ProbeSchemaOptions]) -> DjangoSchema:
 
 def _probe_view(**schema_kwargs: Unpack[_ProbeSchemaOptions]) -> Callable[..., HttpResponseBase]:
     """Mount the sync package view over a probe schema built per request."""
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(schema=_probe_schema(**schema_kwargs))
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _probe_schema(**schema_kwargs))
 
 
 def _probe_async_view(
     **schema_kwargs: Unpack[_ProbeSchemaOptions],
 ) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
     """The async twin of ``_probe_view``, so parity is proven on a real event loop."""
-
-    @wraps(AsyncDjangoGraphQLView.as_view())
-    async def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = AsyncDjangoGraphQLView.as_view(schema=_probe_schema(**schema_kwargs))
-        return await built(request, *args, **kwargs)
-
-    return view
+    return async_schema_view(lambda: _probe_schema(**schema_kwargs))
 
 
 #: The document-token ceiling the ``RESOURCE_LIMIT_EXCEEDED`` row trips. Small
@@ -585,26 +574,14 @@ def _shared_entry_schema(spelling: str) -> DjangoSchema:
 
 def _shared_entry_view(spelling: str) -> Callable[..., HttpResponseBase]:
     """Mount the synchronous package view over one entry spelling."""
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(schema=_shared_entry_schema(spelling))
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _shared_entry_schema(spelling))
 
 
 def _shared_entry_async_view(
     spelling: str,
 ) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
     """Mount the asynchronous package view over one entry spelling."""
-
-    @wraps(AsyncDjangoGraphQLView.as_view())
-    async def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = AsyncDjangoGraphQLView.as_view(schema=_shared_entry_schema(spelling))
-        return await built(request, *args, **kwargs)
-
-    return view
+    return async_schema_view(lambda: _shared_entry_schema(spelling))
 
 
 #: Where each entry spelling is mounted, per view color.

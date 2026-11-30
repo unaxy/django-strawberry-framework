@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from typing import TYPE_CHECKING, Protocol, TypeAlias
@@ -398,6 +398,32 @@ def assert_graphql_data(
     return response
 
 
+def schema_view(
+    schema_for: Callable[[], strawberry.Schema],
+    **init_kwargs: object,
+) -> Callable[..., HttpResponseBase]:
+    """Mount ``DjangoGraphQLView`` over ``schema_for()``, called per request."""
+
+    @wraps(DjangoGraphQLView.as_view())
+    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
+        built = DjangoGraphQLView.as_view(schema=schema_for(), **init_kwargs)
+        return built(request, *args, **kwargs)
+
+    return view
+
+
+def async_schema_view(
+    schema_for: Callable[[], strawberry.Schema],
+) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
+    """The :func:`schema_view` twin over ``AsyncDjangoGraphQLView``."""
+
+    @wraps(AsyncDjangoGraphQLView.as_view())
+    async def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
+        return await AsyncDjangoGraphQLView.as_view(schema=schema_for())(request, *args, **kwargs)
+
+    return view
+
+
 class SchemaMount:
     """A test module's own GraphQL routes, serving whichever schema the test sets.
 
@@ -408,10 +434,11 @@ class SchemaMount:
     other settings named) at the module; on exit it leaves the override, then clears
     the schema. A test may also assign ``schema`` directly.
 
-    Each route is a function decorated with ``functools.wraps`` of the class's own
-    ``as_view()`` that builds ``View.as_view(schema=...)`` per request, the schema read
-    at call time. The copy carries the boundary marker, the CSRF exemption and
-    ``view_class``, which the debug toolbar reads to tag a GraphQL request, and an
+    Each route is a :func:`schema_view` / :func:`async_schema_view`: a function decorated
+    with ``functools.wraps`` of the class's own ``as_view()`` that builds
+    ``View.as_view(schema=...)`` per request, the schema read at call time. The copy
+    carries the boundary marker, the CSRF exemption and ``view_class``, which the debug
+    toolbar reads to tag a GraphQL request, and an
     empty ``view_initkwargs``, so ``middleware/request_body.py::_package_view_instance``
     cannot build the class and declines the callback: the view built per request runs
     its own boundary and CSRF check. A real ``as_view(schema=...)`` callback would be
@@ -430,19 +457,9 @@ class SchemaMount:
         self.schema: strawberry.Schema | None = None
         self.urlpatterns: list[URLPattern] = []
         if route is not None:
-
-            @wraps(DjangoGraphQLView.as_view())
-            def sync_view(request: HttpRequest) -> HttpResponseBase:
-                return DjangoGraphQLView.as_view(schema=self._mounted())(request)
-
-            self.urlpatterns.append(path(route, sync_view))
+            self.urlpatterns.append(path(route, schema_view(self._mounted)))
         if async_route is not None:
-
-            @wraps(AsyncDjangoGraphQLView.as_view())
-            async def async_view(request: HttpRequest) -> HttpResponseBase:
-                return await AsyncDjangoGraphQLView.as_view(schema=self._mounted())(request)
-
-            self.urlpatterns.append(path(async_route, async_view))
+            self.urlpatterns.append(path(async_route, async_schema_view(self._mounted)))
 
     def _mounted(self) -> strawberry.Schema:
         schema = self.schema

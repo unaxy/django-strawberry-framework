@@ -36,7 +36,6 @@ import importlib
 import inspect
 import time
 from collections.abc import Awaitable, Callable
-from functools import wraps
 
 import pytest
 import strawberry
@@ -48,17 +47,17 @@ from apps.products.services import seed_data
 from asgiref.sync import sync_to_async
 from config import schema as config_schema
 from django.db import connection
-from django.http import HttpRequest
-from django.http.response import HttpResponseBase
 from django.test.utils import CaptureQueriesContext
 from django.urls import path
 from graphql import GraphQLResolveInfo
 from graphql_client import (
     JSONObject,
+    async_schema_view,
     json_list,
     json_object,
     post_graphql,
     response_json,
+    schema_view,
 )
 from strawberry.extensions import SchemaExtension
 from typing_extensions import override
@@ -72,7 +71,6 @@ from django_strawberry_framework.resource_policy import DST_RESOURCE_DEADLINE
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils.context import stash_on_context
 from django_strawberry_framework.utils.typing import object_result
-from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
 
 importlib.import_module("config.schema")  # finalizes DjangoTypes for the hand roots
 
@@ -125,21 +123,9 @@ def _hand_schema(deadline: float | None) -> DjangoSchema:
     )
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _hand_view(request: HttpRequest) -> HttpResponseBase:
-    return DjangoGraphQLView.as_view(schema=_hand_schema(None))(request)
-
-
-@wraps(DjangoGraphQLView.as_view())
-def _hand_deadline_view(request: HttpRequest) -> HttpResponseBase:
-    return DjangoGraphQLView.as_view(schema=_hand_schema(_DEADLINE_SECONDS))(request)
-
-
-@wraps(AsyncDjangoGraphQLView.as_view())
-async def _hand_deadline_async_view(request: HttpRequest) -> HttpResponseBase:
-    return await AsyncDjangoGraphQLView.as_view(schema=_hand_schema(_DEADLINE_SECONDS))(
-        request,
-    )
+_hand_view = schema_view(lambda: _hand_schema(None))
+_hand_deadline_view = schema_view(lambda: _hand_schema(_DEADLINE_SECONDS))
+_hand_deadline_async_view = async_schema_view(lambda: _hand_schema(_DEADLINE_SECONDS))
 
 
 class _ExpireAfterWrite(SchemaExtension):
@@ -188,19 +174,9 @@ def _write_schema(extensions: list[type[SchemaExtension]]) -> DjangoSchema:
     )
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _write_unspent_view(request: HttpRequest) -> HttpResponseBase:
-    return DjangoGraphQLView.as_view(schema=_write_schema([]))(request)
-
-
-@wraps(DjangoGraphQLView.as_view())
-def _write_spent_view(request: HttpRequest) -> HttpResponseBase:
-    return DjangoGraphQLView.as_view(schema=_write_schema([_ExpireAfterWrite]))(request)
-
-
-@wraps(AsyncDjangoGraphQLView.as_view())
-async def _write_spent_async_view(request: HttpRequest) -> HttpResponseBase:
-    return await AsyncDjangoGraphQLView.as_view(schema=_write_schema([_ExpireAfterWrite]))(request)
+_write_unspent_view = schema_view(lambda: _write_schema([]))
+_write_spent_view = schema_view(lambda: _write_schema([_ExpireAfterWrite]))
+_write_spent_async_view = async_schema_view(lambda: _write_schema([_ExpireAfterWrite]))
 
 
 def _hand_loaded_schema() -> DjangoSchema:
@@ -238,9 +214,7 @@ def _hand_loaded_schema() -> DjangoSchema:
     )
 
 
-@wraps(AsyncDjangoGraphQLView.as_view())
-async def _hand_loaded_async_view(request: HttpRequest) -> HttpResponseBase:
-    return await AsyncDjangoGraphQLView.as_view(schema=_hand_loaded_schema())(request)
+_hand_loaded_async_view = async_schema_view(_hand_loaded_schema)
 
 
 urlpatterns = [

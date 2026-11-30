@@ -51,6 +51,7 @@ from graphql_client import (
     json_object,
     middleware,
     response_json,
+    schema_view,
 )
 from typing_extensions import override
 
@@ -250,24 +251,18 @@ def stock_client() -> Client:
     return Client()
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _batching_graphql_view(
-    request: HttpRequest,
-    *args: object,
-    **kwargs: object,
-) -> HttpResponseBase:
-    """The package view over fakeshop's reloaded ``Query`` with operation batching on.
-
-    A batched request answers a JSON ARRAY of results, the one ordinary GraphQL
-    response body that is valid JSON and not an object. Built per request, so the
-    schema is composed of the types the reload fixture just registered; ``wraps``
-    carries ``view_class``, which is what tags the request as a GraphQL view.
-    """
-    schema = DjangoSchema(
+#: The package view over fakeshop's reloaded ``Query`` with operation batching on.
+#:
+#: A batched request answers a JSON ARRAY of results, the one ordinary GraphQL
+#: response body that is valid JSON and not an object. Built per request, so the
+#: schema is composed of the types the reload fixture just registered; ``wraps``
+#: carries ``view_class``, which is what tags the request as a GraphQL view.
+_batching_graphql_view = schema_view(
+    lambda: DjangoSchema(
         query=config_schema.Query,
         config=strawberry_config(batching_config={"max_operations": 2}),
-    )
-    return DjangoGraphQLView.as_view(schema=schema)(request, *args, **kwargs)
+    ),
+)
 
 
 #: The declared-JSON bodies ``_MalformedJsonView`` answers with: text that is not

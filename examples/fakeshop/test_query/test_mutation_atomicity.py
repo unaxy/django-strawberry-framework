@@ -31,7 +31,6 @@ are sync-only).
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from functools import wraps
 from typing import TYPE_CHECKING
 
 import pytest
@@ -44,17 +43,22 @@ from django.apps import apps
 from django.contrib.auth.models import Permission, User
 from django.db import connection
 from django.db.backends.utils import CursorWrapper
-from django.http import HttpRequest
-from django.http.response import HttpResponseBase
 from django.test import AsyncClient, Client, override_settings
 from django.urls import path
-from graphql_client import JSONObject, SchemaMount, json_at, json_list, read_attr, response_json
+from graphql_client import (
+    JSONObject,
+    SchemaMount,
+    json_at,
+    json_list,
+    read_attr,
+    response_json,
+    schema_view,
+)
 
 from django_strawberry_framework import strawberry_config
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.views import DjangoGraphQLView
 from tests._idioms import saved_pk
 
 if TYPE_CHECKING:
@@ -500,15 +504,14 @@ def test_mutation_root_typename_meta_field_resolves() -> None:
 _MOUNT = SchemaMount(__name__, async_route="graphql-async/")
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _plain_schema_graphql_view(request: HttpRequest) -> HttpResponseBase:
-    """Serve fakeshop's composed ``Query`` / ``Mutation`` through a plain ``strawberry.Schema``."""
-    plain = strawberry.Schema(
+#: Serve fakeshop's composed ``Query`` / ``Mutation`` through a plain ``strawberry.Schema``.
+_plain_schema_graphql_view = schema_view(
+    lambda: strawberry.Schema(
         query=config_schema.Query,
         mutation=config_schema.Mutation,
         config=strawberry_config(),
-    )
-    return DjangoGraphQLView.as_view(schema=plain)(request)
+    ),
+)
 
 
 urlpatterns = [*_MOUNT.urlpatterns, path("graphql-plain/", _plain_schema_graphql_view)]

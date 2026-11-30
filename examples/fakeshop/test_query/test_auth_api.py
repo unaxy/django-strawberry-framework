@@ -44,6 +44,7 @@ from django.test import AsyncClient, Client, override_settings
 from django.urls import clear_url_caches, path
 from graphql_client import (
     JSONObject,
+    async_schema_view,
     graphql_payload,
     json_at,
     json_list,
@@ -69,7 +70,7 @@ from django_strawberry_framework.auth import current_user, login_mutation
 from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
-from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
+from django_strawberry_framework.views import DjangoGraphQLView
 from tests._idioms import UpperCaseNames
 
 if TYPE_CHECKING:
@@ -1159,10 +1160,7 @@ def test_login_and_logout_face_djangos_real_csrf_check() -> None:
 _CURRENT: dict[str, object | None] = {"schema": None}
 
 
-@wraps(AsyncDjangoGraphQLView.as_view())
-async def _async_shipped_graphql_view(request: HttpRequest) -> HttpResponseBase:
-
-    return await AsyncDjangoGraphQLView.as_view(schema=config_schema.schema)(request)
+_async_shipped_graphql_view = async_schema_view(lambda: config_schema.schema)
 
 
 @wraps(DjangoGraphQLView.as_view())

@@ -48,7 +48,7 @@ from django.http import HttpRequest
 from django.http.response import HttpResponseBase
 from django.test import override_settings
 from django.urls import include, path, resolve
-from graphql_client import json_at, json_list, json_object, read_attr
+from graphql_client import json_at, json_list, json_object, read_attr, schema_view
 from PIL import Image
 from strawberry.extensions import SchemaExtension
 from typing_extensions import override
@@ -108,23 +108,16 @@ class _TraceIdExtension(SchemaExtension):
         return dict(_TRACE_EXTENSIONS)
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _traced_graphql_view(
-    request: HttpRequest,
-    *args: object,
-    **kwargs: object,
-) -> HttpResponseBase:
-    """Serve fakeshop's reloaded ``Query`` with ``_TraceIdExtension`` installed.
-
-    The schema is built at request time, so it is composed of the types the reload
-    fixture just registered rather than ones captured at import.
-    """
-    schema = DjangoSchema(
+#: Serve fakeshop's reloaded ``Query`` with ``_TraceIdExtension`` installed. The schema
+#: is built at request time, so it is composed of the types the reload fixture just
+#: registered rather than ones captured at import.
+_traced_graphql_view = schema_view(
+    lambda: DjangoSchema(
         query=config_schema.Query,
         config=strawberry_config(),
         extensions=[_TraceIdExtension],
-    )
-    return DjangoGraphQLView.as_view(schema=schema)(request, *args, **kwargs)
+    ),
+)
 
 
 urlpatterns = [
