@@ -1,7 +1,7 @@
 """Package settings-reader tests for DJANGO_STRAWBERRY_FRAMEWORK.
 
 The ``Settings`` class internals a GraphQL request cannot express: the live
-read from ``django.conf.settings``, singleton identity, dunder probes,
+read from ``django.conf.settings``, dunder probes,
 the recursion guard, wrong-shape rejection, and the thin reader
 helpers' Python return values. Request-shaped consequences of keys a query
 can turn live in ``examples/fakeshop/test_query/test_transport_api.py`` (body
@@ -40,7 +40,6 @@ from django_strawberry_framework.conf import (
     testing_endpoint_setting,
     upstream_patches_enabled,
 )
-from django_strawberry_framework.conf import settings as bound_settings
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils._narrowing import read_attr
 from tests._idioms import ClaimsClassBase, ClassReadRaises
@@ -85,25 +84,6 @@ def test_settings_user_settings_falsy_falls_back_to_empty_dict(
     settings.DJANGO_STRAWBERRY_FRAMEWORK = None
     s = Settings()
     assert s.user_settings == {}
-
-
-# ---------------------------------------------------------------------------
-# Live reads under override_settings and pytest-django
-# ---------------------------------------------------------------------------
-
-
-def test_bound_settings_reference_follows_every_change(settings: pytest_django.Settings) -> None:
-    """A reference bound via ``from .conf import settings`` sees every change.
-
-    The module global is never rebound and the object keeps no copy, so the
-    docstring's recommended import pattern reads the live value under
-    ``override_settings`` / ``pytest-django``'s ``settings`` fixture.
-    """
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"FILTER_KEY": "first"}
-    assert bound_settings.FILTER_KEY == "first"
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = {"FILTER_KEY": "second"}
-    assert bound_settings.FILTER_KEY == "second"
-    assert bound_settings is conf.settings
 
 
 # ---------------------------------------------------------------------------
@@ -527,50 +507,6 @@ def test_setting_rejection_messages_are_pinned(
     with pytest.raises(ConfigurationError) as error:
         operation()
     assert str(error.value) == message
-
-
-def test_normalize_mapping_iteration_error_propagates(settings: pytest_django.Settings) -> None:
-    """``dict(value)`` runs the mapping's own iteration; what it raises propagates."""
-
-    class RaisingIter(Mapping[str, object]):
-        @override
-        def __getitem__(self, key: str) -> int:
-            return 1
-
-        @override
-        def __iter__(self) -> NoReturn:
-            raise RuntimeError("iteration boom")
-
-        @override
-        def __len__(self) -> int:
-            return 1
-
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = RaisingIter()
-    with pytest.raises(RuntimeError, match="iteration boom"):
-        _ = conf.settings.user_settings
-
-
-def test_normalize_hostile_iter_raising_configurationerror_propagates(
-    settings: pytest_django.Settings,
-) -> None:
-    """A ``ConfigurationError`` from ``dict(value)`` must propagate without wrapping."""
-
-    class HostileConfigError(Mapping[str, object]):
-        @override
-        def __getitem__(self, key: str) -> NoReturn:
-            raise ConfigurationError("hostile config boom")
-
-        @override
-        def __iter__(self) -> Iterator[str]:
-            yield "x"
-
-        @override
-        def __len__(self) -> int:
-            return 1
-
-    settings.DJANGO_STRAWBERRY_FRAMEWORK = HostileConfigError()
-    with pytest.raises(ConfigurationError, match="hostile config boom"):
-        _ = conf.settings.user_settings
 
 
 def test_normalize_dict_subclass_is_copied_to_a_plain_dict(

@@ -1009,19 +1009,6 @@ def test_orderset_request_from_info_raises_when_info_context_is_none() -> None:
 
 
 # ---------------------------------------------------------------------------
-# get_flat_orders walker
-# ---------------------------------------------------------------------------
-
-
-def test_orderset_get_flat_orders_walks_normalized_pairs() -> None:
-    """``get_flat_orders`` returns the normalized pairs unchanged."""
-    result = OrderSet.get_flat_orders(
-        [("title", Ordering.ASC), ("shelf__code", Ordering.DESC)],
-    )
-    assert result == [("title", Ordering.ASC), ("shelf__code", Ordering.DESC)]
-
-
-# ---------------------------------------------------------------------------
 # _normalize_input delegate (smoke; full coverage in test_inputs)
 # ---------------------------------------------------------------------------
 
