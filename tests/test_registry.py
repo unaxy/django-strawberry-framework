@@ -64,6 +64,11 @@ def _as_definition(stand_in: object) -> DjangoTypeDefinition:
     return stand_in  # pyright: ignore[reportReturnType]
 
 
+def _stub_type(name: str) -> type[DjangoType]:
+    """Return a fresh bare stand-in class named ``name``."""
+    return as_django_type(type(name, (), {}))
+
+
 @pytest.fixture
 def fresh_registry() -> TypeRegistry:
     """Return a fresh registry instance per test (the global one is shared)."""
@@ -81,23 +86,13 @@ def _isolate_global_registry() -> Iterator[None]:
 @pytest.fixture
 def item_type() -> type[DjangoType]:
     """Return a fresh bare ``ItemType`` stand-in per test."""
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    return ItemType
+    return _stub_type("ItemType")
 
 
 @pytest.fixture
 def category_type() -> type[DjangoType]:
     """Return a fresh bare ``CategoryType`` stand-in per test."""
-
-    @as_django_type
-    class CategoryType:
-        pass
-
-    return CategoryType
+    return _stub_type("CategoryType")
 
 
 # spec-031 - ``definition_for_graphql_name`` (the GlobalID type-name
@@ -245,10 +240,7 @@ def test_register_same_class_against_two_models_raises(fresh_registry: TypeRegis
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
     live sibling.
     """
-
-    @as_django_type
-    class SharedType:
-        pass
+    SharedType = _stub_type("SharedType")
 
     fresh_registry.register(Category, SharedType)
     with pytest.raises(ConfigurationError, match="already registered against Category"):
@@ -1063,14 +1055,8 @@ def test_register_two_types_same_model_without_primary_allows_both_in_types_for(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemTypeA:
-        pass
-
-    @as_django_type
-    class ItemTypeB:
-        pass
+    ItemTypeA = _stub_type("ItemTypeA")
+    ItemTypeB = _stub_type("ItemTypeB")
 
     fresh_registry.register(Item, ItemTypeA)
     fresh_registry.register(Item, ItemTypeB)
@@ -1086,14 +1072,8 @@ def test_register_second_type_for_same_model_does_not_raise(fresh_registry: Type
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemTypeA:
-        pass
-
-    @as_django_type
-    class ItemTypeB:
-        pass
+    ItemTypeA = _stub_type("ItemTypeA")
+    ItemTypeB = _stub_type("ItemTypeB")
 
     fresh_registry.register(Item, ItemTypeA)
     try:
@@ -1149,10 +1129,7 @@ def test_register_two_primaries_for_same_model_raises_configuration_error(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class AdminItemType:
-        pass
+    AdminItemType = _stub_type("AdminItemType")
 
     fresh_registry.register(Item, item_type, primary=True)
     with pytest.raises(
@@ -1244,10 +1221,7 @@ def test_register_with_definition_rollback_restores_pre_existing_primary(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class AdminItemType:
-        pass
+    AdminItemType = _stub_type("AdminItemType")
 
     # Set up a pre-existing primary on Item.
     fresh_registry.register_with_definition(
@@ -1358,10 +1332,7 @@ def test_get_returns_primary_when_multiple_and_primary_declared(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class AdminItemType:
-        pass
+    AdminItemType = _stub_type("AdminItemType")
 
     fresh_registry.register(Item, item_type, primary=True)
     fresh_registry.register(Item, AdminItemType)
@@ -1379,10 +1350,7 @@ def test_get_returns_none_when_multiple_and_no_primary(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class AdminItemType:
-        pass
+    AdminItemType = _stub_type("AdminItemType")
 
     fresh_registry.register(Item, item_type)
     fresh_registry.register(Item, AdminItemType)
@@ -1415,18 +1383,9 @@ def test_types_for_preserves_registration_order(fresh_registry: TypeRegistry) ->
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class A:
-        pass
-
-    @as_django_type
-    class B:
-        pass
-
-    @as_django_type
-    class C:
-        pass
+    A = _stub_type("A")
+    B = _stub_type("B")
+    C = _stub_type("C")
 
     fresh_registry.register(Item, A)
     fresh_registry.register(Item, B)
@@ -1444,14 +1403,8 @@ def test_iter_types_yields_each_type_once_when_multiple_registered_for_same_mode
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class A:
-        pass
-
-    @as_django_type
-    class B:
-        pass
+    A = _stub_type("A")
+    B = _stub_type("B")
 
     fresh_registry.register(Item, A, primary=True)
     fresh_registry.register(Item, B)
@@ -1482,26 +1435,11 @@ def test_models_with_multiple_types_yields_only_models_with_two_or_more(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemTypeA:
-        pass
-
-    @as_django_type
-    class ItemTypeB:
-        pass
-
-    @as_django_type
-    class PropertyTypeA:
-        pass
-
-    @as_django_type
-    class PropertyTypeB:
-        pass
-
-    @as_django_type
-    class PropertyTypeC:
-        pass
+    ItemTypeA = _stub_type("ItemTypeA")
+    ItemTypeB = _stub_type("ItemTypeB")
+    PropertyTypeA = _stub_type("PropertyTypeA")
+    PropertyTypeB = _stub_type("PropertyTypeB")
+    PropertyTypeC = _stub_type("PropertyTypeC")
 
     fresh_registry.register(Category, category_type)
     fresh_registry.register(Item, ItemTypeA)
@@ -1753,18 +1691,9 @@ def test_unregister_keeps_siblings_intact_in_multi_type_case(fresh_registry: Typ
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    @as_django_type
-    class ItemTypeA:
-        pass
-
-    @as_django_type
-    class ItemTypeB:
-        pass
-
-    @as_django_type
-    class ItemTypeC:
-        pass
+    ItemTypeA = _stub_type("ItemTypeA")
+    ItemTypeB = _stub_type("ItemTypeB")
+    ItemTypeC = _stub_type("ItemTypeC")
 
     fresh_registry.register(Item, ItemTypeA, primary=True)
     fresh_registry.register(Item, ItemTypeB)
@@ -1839,10 +1768,7 @@ def test_unregister_is_noop_on_unknown_type(fresh_registry: TypeRegistry) -> Non
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    @as_django_type
-    class NotRegistered:
-        pass
+    NotRegistered = _stub_type("NotRegistered")
 
     fresh_registry.unregister(NotRegistered)  # no raise
 

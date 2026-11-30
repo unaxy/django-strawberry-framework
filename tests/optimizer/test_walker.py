@@ -272,6 +272,44 @@ def _has_custom_get_queryset(type_cls: object) -> bool:
     return type_cls.has_custom_get_queryset()
 
 
+def _category_stand_in() -> type:
+    class CategoryType:
+        @classmethod
+        def has_custom_get_queryset(cls) -> bool:
+            return False
+
+    return CategoryType
+
+
+def _item_stand_in() -> type:
+    class ItemType:
+        @classmethod
+        def has_custom_get_queryset(cls) -> bool:
+            return False
+
+    return ItemType
+
+
+def _relay_book_type() -> type[DjangoType]:
+    class BookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", "title")
+            interfaces = (relay.Node,)
+
+    return BookType
+
+
+def _relay_genre_type() -> type[DjangoType]:
+    class GenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name", "books")
+            interfaces = (relay.Node,)
+
+    return GenreType
+
+
 def _forward(target: Callable[..., object], *args: object, **kwargs: object) -> object:
     """Call ``target`` with the arguments a monkeypatched stand-in received, verbatim."""
     return target(*args, **kwargs)
@@ -1942,12 +1980,7 @@ def test_plan_propagates_uncacheable_nested_custom_get_queryset() -> None:
 
 def test_plan_honors_optimizer_hints_at_nested_depth() -> None:
     """Nested ``OptimizerHint.SKIP`` suppresses that branch."""
-
-    class ItemType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    ItemType = _item_stand_in()
     _register_type_definition(Item, ItemType, optimizer_hints={"entries": OptimizerHint.SKIP})
     plan = plan_optimizations(
         [_sel("items", selections=[_sel("entries", selections=[_sel("value")])])],
@@ -1964,11 +1997,7 @@ def test_plan_honors_prefetch_obj_hint_does_not_walk_inner_selections() -> None:
     """Explicit ``Prefetch`` hints are leaf operations."""
     explicit = Prefetch("items", queryset=Item.objects.only("name"))
 
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    CategoryType = _category_stand_in()
     _register_type_definition(
         Category,
         CategoryType,
@@ -2021,11 +2050,7 @@ def test_plan_rewrites_a_combined_prefetch_obj_hint_to_its_primary_key_set(
     )
     explicit = Prefetch("items", queryset=combined)
 
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    CategoryType = _category_stand_in()
     _register_type_definition(
         Category,
         CategoryType,
@@ -2077,11 +2102,7 @@ def test_plan_refuses_a_combined_prefetch_obj_hint_the_primary_key_set_cannot_ca
     """A hinted ``Prefetch`` its primary-key set cannot carry fails at plan time, typed."""
     explicit = Prefetch("items", queryset=combined())
 
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    CategoryType = _category_stand_in()
     _register_type_definition(
         Category,
         CategoryType,
@@ -2099,11 +2120,7 @@ def test_plan_prefetch_obj_hint_on_forward_fk_adds_connector_column() -> None:
     """Explicit ``Prefetch`` hints on forward FKs keep the source FK column."""
     explicit = Prefetch("category", queryset=Category.objects.only("name"))
 
-    class ItemType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    ItemType = _item_stand_in()
     _register_type_definition(
         Item,
         ItemType,
@@ -2120,11 +2137,7 @@ def test_plan_prefetch_obj_hint_adapts_nested_selected_parent_prefix() -> None:
     """type-relative explicit ``Prefetch`` hints are rooted at the current path."""
     explicit = Prefetch("items", queryset=Item.objects.only("name"))
 
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    CategoryType = _category_stand_in()
     _register_type_definition(
         Category,
         CategoryType,
@@ -2149,12 +2162,7 @@ def test_plan_prefetch_obj_hint_adapts_nested_selected_parent_prefix() -> None:
 
 def test_plan_force_select_hint_uses_select_recursion() -> None:
     """``select_related`` hints flow through same-query recursion."""
-
-    class ItemType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    ItemType = _item_stand_in()
     _register_type_definition(
         Item,
         ItemType,
@@ -2233,12 +2241,7 @@ def test_plan_force_select_hint_raises_for_many_side_relation() -> None:
     a typed error naming ``OptimizerHint.select_related()`` and the offending field
     instead of a deep Django ``FieldError`` stack trace.
     """
-
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    CategoryType = _category_stand_in()
     _register_type_definition(
         Category,
         CategoryType,
@@ -2261,12 +2264,7 @@ def test_plan_no_flag_hint_falls_through_to_default_dispatch() -> None:
     must treat it as if no hint were present, not silently skip the
     field or do something unexpected.
     """
-
-    class ItemType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    ItemType = _item_stand_in()
     _register_type_definition(Item, ItemType, optimizer_hints={"category": OptimizerHint()})
     plan = plan_optimizations([_sel("category", selections=[_sel("name")])], Item)
 
@@ -2402,11 +2400,7 @@ def test_plan_prefetch_obj_hint_marks_plan_non_cacheable() -> None:
     """
     explicit = Prefetch("items", queryset=Item.objects.only("name"))
 
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    CategoryType = _category_stand_in()
     _register_type_definition(
         Category,
         CategoryType,
@@ -2431,11 +2425,7 @@ def test_plan_prefetch_obj_hint_dedupes_repeat_lookups() -> None:
     """
     explicit = Prefetch("items", queryset=Item.objects.only("name"))
 
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    CategoryType = _category_stand_in()
     _register_type_definition(
         Category,
         CategoryType,
@@ -2752,22 +2742,14 @@ def test_optimizer_walker_uses_primary_for_nested_relation_target() -> None:
     only_fields projection, confirming the nested target picks the
     primary and not the secondary.
     """
-
-    class ItemType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
+    ItemType = _item_stand_in()
 
     class AdminItemType:
         @classmethod
         def has_custom_get_queryset(cls) -> bool:
             return False
 
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    CategoryType = _category_stand_in()
     # Primary ItemType field_map deliberately omits ``name`` so we can
     # detect which type's field_map was used for the nested step.
     primary_fields = tuple(f for f in Item._meta.get_fields() if f.name != "name")
@@ -2883,11 +2865,7 @@ def _connection_relay_types() -> dict[str, tuple[type[Model], type[DjangoType]]]
             fields = ("id", "title", "genres")
             interfaces = (relay.Node,)
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name", "books")
-            interfaces = (relay.Node,)
+    GenreType = _relay_genre_type()
 
     class ShelfType(DjangoType):
         class Meta:
@@ -3133,13 +3111,7 @@ def test_relation_connections_slot_recorded() -> None:
 
 def test_relation_connections_slot_records_nothing_for_suppressed_shapes() -> None:
     """A ``"list"``-narrowed relation records no slot entry (suppressed shape)."""
-
-    class BookType(DjangoType):
-        class Meta:
-            model = Book
-            fields = ("id", "title")
-            interfaces = (relay.Node,)
-
+    BookType = _relay_book_type()
     assert registry.get(Book) is BookType
 
     class GenreType(DjangoType):
@@ -3183,21 +3155,10 @@ def test_relation_connections_slot_recorded_on_partial_finalize_rerun(
     re-run takes the ``_SYNTHESIZED_RELATION_CONNECTION_MARKER`` early-``continue``
     branch, which must re-record the slot (spec-033 Decision 3 re-entrancy path).
     """
-
-    class BookType(DjangoType):
-        class Meta:
-            model = Book
-            fields = ("id", "title")
-            interfaces = (relay.Node,)
-
+    BookType = _relay_book_type()
     assert registry.get(Book) is BookType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name", "books")
-            interfaces = (relay.Node,)
-
+    GenreType = _relay_genre_type()
     real_strawberry_type = strawberry.type
 
     def boom(cls: object = None, *args: object, **kwargs: object) -> object:
@@ -4322,13 +4283,7 @@ def test_divergent_all_keys_fallback_stays_unplanned() -> None:
 
 def test_fallback_not_planned_skip_hint() -> None:
     """An ``OptimizerHint.SKIP`` on the relation suppresses window planning."""
-
-    class BookType(DjangoType):
-        class Meta:
-            model = Book
-            fields = ("id", "title")
-            interfaces = (relay.Node,)
-
+    BookType = _relay_book_type()
     assert registry.get(Book) is BookType
 
     class GenreType(DjangoType):
@@ -4365,12 +4320,7 @@ def test_skip_hint_with_sidecar_does_not_log_sidecar(caplog: pytest.LogCaptureFi
     """
     caplog.set_level("DEBUG", logger=logger.name)
 
-    class BookType(DjangoType):
-        class Meta:
-            model = Book
-            fields = ("id", "title")
-            interfaces = (relay.Node,)
-
+    BookType = _relay_book_type()
     assert registry.get(Book) is BookType
 
     class GenreType(DjangoType):
@@ -4546,12 +4496,7 @@ def test_visibility_target_window_flips_cacheable_false() -> None:
 
     assert registry.get(Book) is BookType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name", "books")
-            interfaces = (relay.Node,)
-
+    GenreType = _relay_genre_type()
     finalize_django_types()
     plan = plan_optimizations(
         [
@@ -4588,12 +4533,7 @@ def test_distinct_child_queryset_left_unplanned_for_correct_total_count() -> Non
 
     assert registry.get(Book) is BookType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name", "books")
-            interfaces = (relay.Node,)
-
+    GenreType = _relay_genre_type()
     finalize_django_types()
     plan = plan_optimizations(
         [
@@ -4651,12 +4591,7 @@ def _genre_books_connection_with_nested_relation_types(
 
     assert registry.get(Book) is BookType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name", "books")
-            interfaces = (relay.Node,)
-
+    GenreType = _relay_genre_type()
     finalize_django_types()
     return Genre, GenreType
 
@@ -4726,13 +4661,7 @@ def test_secondary_type_relation_shapes_nested_recognition() -> None:
     routes through the primary) does not window-plan it - it falls back
     per-parent (spec-033 Decision 3 primary-type contract).
     """
-
-    class BookType(DjangoType):
-        class Meta:
-            model = Book
-            fields = ("id", "title")
-            interfaces = (relay.Node,)
-
+    BookType = _relay_book_type()
     assert registry.get(Book) is BookType
 
     class GenrePrimary(DjangoType):
@@ -4792,12 +4721,7 @@ def test_window_subquery_wrap_preserves_only_mask_and_child_select_related() -> 
 
     assert registry.get(Book) is BookType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name", "books")
-            interfaces = (relay.Node,)
-
+    GenreType = _relay_genre_type()
     finalize_django_types()
     # booksConnection { edges { node { title shelf { code } } } } -> child
     # plan carries select_related("shelf") + only(); window annotations ride.
@@ -5528,12 +5452,7 @@ def test_connection_custom_get_queryset_builds_base_child_queryset_once() -> Non
 
     assert registry.get(Book) is BookType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name", "books")
-            interfaces = (relay.Node,)
-
+    GenreType = _relay_genre_type()
     finalize_django_types()
     plan = plan_optimizations(
         [
@@ -5779,11 +5698,7 @@ def test_plan_rejects_to_attr_prefetch_hint_on_generated_relation() -> None:
     """
     explicit = Prefetch("items", queryset=Item.objects.only("name"), to_attr="bucket")
 
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
+    CategoryType = _category_stand_in()
     _register_type_definition(
         Category,
         CategoryType,

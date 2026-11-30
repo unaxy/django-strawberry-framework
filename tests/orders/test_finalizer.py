@@ -195,6 +195,15 @@ def test_phase_2_5_binds_all_owners_before_expansion(monkeypatch: pytest.MonkeyP
 # ---------------------------------------------------------------------------
 
 
+def _shelf_type() -> type[DjangoType]:
+    class ShelfType(DjangoType):
+        class Meta:
+            model = Shelf
+            fields = ("id", "code")
+
+    return ShelfType
+
+
 def test_phase_2_5_unresolved_related_order_raises_at_finalize() -> None:
     """``RelatedOrder("NonExistent")`` -> ``ConfigurationError`` with ``ImportError`` cause."""
 
@@ -205,11 +214,7 @@ def test_phase_2_5_unresolved_related_order_raises_at_finalize() -> None:
             model = Book
             fields = ["title"]
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -242,11 +247,7 @@ def test_phase_2_5_non_import_get_fields_failure_propagates_unchanged() -> None:
             model = Book
             fields = ["title"]
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -284,11 +285,7 @@ def test_phase_2_5_non_order_set_related_target_raises_uniform_error() -> None:
             model = Book
             fields = ["title"]
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -329,11 +326,7 @@ def test_phase_2_5_configuration_error_during_expansion_propagates_by_identity()
             model = Book
             fields = ["title"]
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -368,11 +361,7 @@ def test_orphan_order_input_type_reference_raises_at_finalize() -> None:
     # Helper-reference the orderset without wiring it to any DjangoType.
     order_input_type(StandaloneOrder)
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -405,11 +394,7 @@ def test_phase_2_5_orphan_check_runs_before_materialization() -> None:
 
     order_input_type(StandaloneOrder)
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -448,11 +433,7 @@ def test_phase_2_5_orphan_validation_lists_every_orphan_orderset() -> None:
     OrderInput[OrphanA]
     order_input_type(OrphanB)
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -491,11 +472,7 @@ def test_phase_2_5_subpass_4_materializes_input_classes_as_module_globals() -> N
             model = Book
             fields = ["title"]
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -1005,11 +982,7 @@ def test_finalize_django_types_is_idempotent_after_orderset_wiring() -> None:
             model = Book
             fields = ["title"]
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -1040,11 +1013,7 @@ def test_phase_2_5_runs_under_relay_node_interface() -> None:
             model = Book
             fields = ["title"]
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class GenreType(DjangoType):

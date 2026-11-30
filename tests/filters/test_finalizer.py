@@ -948,6 +948,24 @@ def test_two_unwired_targets_over_same_named_choice_columns_build_one_schema() -
     assert schema.get_type_by_name("ActorFilterKindEnum") is not None
 
 
+def _shelf_type() -> type[DjangoType]:
+    class ShelfType(DjangoType):
+        class Meta:
+            model = Shelf
+            fields = ("id", "code")
+
+    return ShelfType
+
+
+def _genre_type() -> type[DjangoType]:
+    class GenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name")
+
+    return GenreType
+
+
 def test_phase_2_5_accepts_multi_owner_agreeing_on_every_axis() -> None:
     """Two distinct owner definitions agreeing on every axis share one ``FilterSet``.
 
@@ -980,18 +998,10 @@ def test_phase_2_5_accepts_multi_owner_agreeing_on_every_axis() -> None:
             model = Book
             fields = {"title": ["exact"]}
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class PrimaryBookType(DjangoType):
@@ -1042,18 +1052,10 @@ def test_phase_2_5_accepts_idempotent_rebind_of_same_filterset_owner_pair() -> N
             model = Book
             fields = {"title": ["exact"]}
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class BookType(DjangoType):
@@ -1092,18 +1094,10 @@ def test_orphan_filter_input_type_reference_raises_at_finalize() -> None:
     # Helper-reference the filterset without wiring it to any DjangoType.
     filter_input_type(StandaloneFilter)
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class BookType(DjangoType):
@@ -1152,18 +1146,10 @@ def test_phase_2_5_orphan_check_runs_before_materialization() -> None:
     # standalone filterset is an orphan that must trigger the failure.
     filter_input_type(StandaloneFilter)
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class BookType(DjangoType):
@@ -1218,18 +1204,10 @@ def test_phase_2_5_orphan_validation_lists_every_orphan_filterset() -> None:
     FilterInput[StandaloneFilterA]
     filter_input_type(StandaloneFilterB)
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class BookType(DjangoType):
@@ -1281,18 +1259,10 @@ def test_phase_2_5_subpass_3_materializes_input_classes_as_module_globals() -> N
             model = Book
             fields = {"title": ["exact"]}
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class BookType(DjangoType):
@@ -1458,18 +1428,10 @@ def test_phase_2_5_unresolved_related_filter_raises_at_finalize() -> None:
             model = Book
             fields = {"title": ["exact"]}
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class BookType(DjangoType):
@@ -1570,11 +1532,7 @@ def test_phase_2_5_unregistered_target_check_walks_transitive_filtersets() -> No
             model = Book
             fields = {"title": ["exact"]}
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
     class BookType(DjangoType):
@@ -1616,18 +1574,10 @@ def test_phase_2_5_non_import_get_filters_failure_propagates_unchanged() -> None
             model = Book
             fields = {"title": ["exact"]}
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class BookType(DjangoType):
@@ -1660,18 +1610,10 @@ def test_phase_2_5_runs_under_relay_node_interface() -> None:
             model = Book
             fields = {"title": ["exact"]}
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class BookType(DjangoType):
@@ -1995,18 +1937,10 @@ def test_phase_2_5_configuration_error_from_get_filters_propagates_unwrapped() -
             model = Book
             fields = {"title": ["exact"]}
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = Shelf
-            fields = ("id", "code")
-
+    ShelfType = _shelf_type()
     assert registry.get(Shelf) is ShelfType
 
-    class GenreType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-
+    GenreType = _genre_type()
     assert registry.get(Genre) is GenreType
 
     class BookType(DjangoType):
