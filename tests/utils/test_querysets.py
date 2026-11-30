@@ -3426,85 +3426,74 @@ def test_validate_post_orderset_result_valid() -> None:
     assert _compiled_sql(sealed.query) == _compiled_sql(valid_candidate.query)
 
 
-@pytest.mark.parametrize(
-    "candidate",
-    [
-        [1, 2, 3],  # a non-queryset collection
-        None,  # a None return value
-    ],
-    ids=["non_queryset", "none"],
+_ORDERSET_SHAPE_DEFECT = (
+    r"MyOrderSet\.apply_sync must return an unevaluated, unsliced QuerySet of Category rows; "
+    r"got "
 )
-def test_validate_post_orderset_result_rejects_type_defect(candidate: object) -> None:
-    """_validate_post_orderset_result rejects a non-queryset result with the type defect."""
-    source_qs = Category.objects.all()
-    with pytest.raises(
-        ConfigurationError,
-        match=(
-            r"MyOrderSet\.apply_sync must return an unevaluated, unsliced QuerySet of Category rows; "
-            r"got type defect"
+
+
+def _evaluated_categories() -> models.QuerySet[Category]:
+    queryset = Category.objects.all()
+    queryset._result_cache = []
+    return queryset
+
+
+def _hinted_categories() -> models.QuerySet[Category]:
+    queryset = Category.objects.all()
+    set_queryset_hints(queryset, {"instance": 123})
+    return queryset
+
+
+@pytest.mark.parametrize(
+    ("build", "match"),
+    [
+        # A non-queryset collection.
+        pytest.param(lambda: [1, 2, 3], _ORDERSET_SHAPE_DEFECT + "type defect", id="non_queryset"),
+        # A None return value.
+        pytest.param(lambda: None, _ORDERSET_SHAPE_DEFECT + "type defect", id="none"),
+        # A queryset of an unrelated model.
+        pytest.param(Item.objects.all, _ORDERSET_SHAPE_DEFECT + "table defect", id="wrong_model"),
+        # A queryset with an evaluated result cache.
+        pytest.param(
+            _evaluated_categories,
+            _ORDERSET_SHAPE_DEFECT + "evaluated defect",
+            id="evaluated",
         ),
-    ):
+        pytest.param(
+            lambda: Category.objects.all()[:5],
+            _ORDERSET_SHAPE_DEFECT + "sliced defect",
+            id="sliced",
+        ),
+        # A values() projection queryset.
+        pytest.param(
+            lambda: Category.objects.values("id"),
+            _ORDERSET_SHAPE_DEFECT + "projection defect",
+            id="projection",
+        ),
+        # A queryset routed to a different database.
+        pytest.param(
+            lambda: Category.objects.using("other"),
+            "changed database routing intent",
+            id="db_routing_mismatch",
+        ),
+        # A queryset with divergent database routing hints.
+        pytest.param(
+            _hinted_categories,
+            "changed database routing intent",
+            id="hints_routing_mismatch",
+        ),
+    ],
+)
+def test_validate_post_orderset_result_rejects_defect(
+    build: Callable[[], object],
+    match: str,
+) -> None:
+    """_validate_post_orderset_result rejects each defective candidate with its message."""
+    source_qs = Category.objects.all()
+    with pytest.raises(ConfigurationError, match=match):
         _validate_post_orderset_result(
             _snapshot_routing_intent(source_qs),
-            candidate,
-            "MyOrderSet.apply_sync",
-            model=Category,
-        )
-
-
-def test_validate_post_orderset_result_rejects_wrong_model() -> None:
-    """_validate_post_orderset_result rejects querysets of an unrelated model."""
-    source_qs = Category.objects.all()
-    wrong_model_qs = Item.objects.all()
-    with pytest.raises(
-        ConfigurationError,
-        match=(
-            r"MyOrderSet\.apply_sync must return an unevaluated, unsliced QuerySet of Category rows; "
-            r"got table defect"
-        ),
-    ):
-        _validate_post_orderset_result(
-            _snapshot_routing_intent(source_qs),
-            wrong_model_qs,
-            "MyOrderSet.apply_sync",
-            model=Category,
-        )
-
-
-def test_validate_post_orderset_result_rejects_evaluated() -> None:
-    """_validate_post_orderset_result rejects querysets with evaluated result cache."""
-    source_qs = Category.objects.all()
-    eval_qs = Category.objects.all()
-    eval_qs._result_cache = []
-    with pytest.raises(
-        ConfigurationError,
-        match=(
-            r"MyOrderSet\.apply_sync must return an unevaluated, unsliced QuerySet of Category rows; "
-            r"got evaluated defect"
-        ),
-    ):
-        _validate_post_orderset_result(
-            _snapshot_routing_intent(source_qs),
-            eval_qs,
-            "MyOrderSet.apply_sync",
-            model=Category,
-        )
-
-
-def test_validate_post_orderset_result_rejects_sliced() -> None:
-    """_validate_post_orderset_result rejects sliced querysets."""
-    source_qs = Category.objects.all()
-    sliced_qs = Category.objects.all()[:5]
-    with pytest.raises(
-        ConfigurationError,
-        match=(
-            r"MyOrderSet\.apply_sync must return an unevaluated, unsliced QuerySet of Category rows; "
-            r"got sliced defect"
-        ),
-    ):
-        _validate_post_orderset_result(
-            _snapshot_routing_intent(source_qs),
-            sliced_qs,
+            build(),
             "MyOrderSet.apply_sync",
             model=Category,
         )
@@ -3611,58 +3600,6 @@ def test_validate_post_orderset_result_refuses_a_combined_result_ordered_through
             ordered,
             "UnionBookOrder.apply_sync",
             model=Book,
-        )
-
-
-def test_validate_post_orderset_result_rejects_projection() -> None:
-    """_validate_post_orderset_result rejects values/projection querysets."""
-    source_qs = Category.objects.all()
-    values_qs = Category.objects.values("id")
-    with pytest.raises(
-        ConfigurationError,
-        match=(
-            r"MyOrderSet\.apply_sync must return an unevaluated, unsliced QuerySet of Category rows; "
-            r"got projection defect"
-        ),
-    ):
-        _validate_post_orderset_result(
-            _snapshot_routing_intent(source_qs),
-            values_qs,
-            "MyOrderSet.apply_sync",
-            model=Category,
-        )
-
-
-def test_validate_post_orderset_result_rejects_db_routing_mismatch() -> None:
-    """_validate_post_orderset_result rejects querysets routed to a different database."""
-    source_qs = Category.objects.all()
-    diff_db_qs = Category.objects.using("other")
-    with pytest.raises(
-        ConfigurationError,
-        match="changed database routing intent",
-    ):
-        _validate_post_orderset_result(
-            _snapshot_routing_intent(source_qs),
-            diff_db_qs,
-            "MyOrderSet.apply_sync",
-            model=Category,
-        )
-
-
-def test_validate_post_orderset_result_rejects_hints_routing_mismatch() -> None:
-    """_validate_post_orderset_result rejects querysets with divergent database routing hints."""
-    source_qs = Category.objects.all()
-    diff_hints_qs = Category.objects.all()
-    set_queryset_hints(diff_hints_qs, {"instance": 123})
-    with pytest.raises(
-        ConfigurationError,
-        match="changed database routing intent",
-    ):
-        _validate_post_orderset_result(
-            _snapshot_routing_intent(source_qs),
-            diff_hints_qs,
-            "MyOrderSet.apply_sync",
-            model=Category,
         )
 
 

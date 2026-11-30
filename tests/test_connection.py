@@ -559,48 +559,34 @@ def test_default_ordering_applied_when_unordered() -> None:
 
 
 @pytest.mark.django_db
-def test_default_ordering_preserves_supplied_orderby() -> None:
-    """A queryset already ordered (e.g. by a supplied ``orderBy``) is NOT pk-overridden."""
+@pytest.mark.parametrize(
+    ("node_name", "order"),
+    [
+        # A pre-ordered source stands in for a supplied ``orderBy`` / model
+        # ``Meta.ordering`` - both mark ``qs.ordered`` True before the default step.
+        pytest.param("PreservedOrderNode", "name", id="supplied_orderby"),
+        # ``qs.ordered`` is the property the default-ordering step branches on; a
+        # descending pre-order stands in for a model ``Meta.ordering`` - the pk default
+        # must not fire because ``qs.ordered`` is already True.
+        pytest.param("MetaOrderNode", "-name", id="meta_ordering"),
+    ],
+)
+def test_default_ordering_preserves_existing_ordering(node_name: str, order: str) -> None:
+    """An already-ordered queryset (``orderBy`` / ``Meta.ordering``) is NOT pk-overridden."""
     services.seed_data(1)
-    node_type = _make_sidecar_node_type("PreservedOrderNode")
+    node_type = _make_sidecar_node_type(node_name)
     info = _capture_info(node_type)
 
-    # A pre-ordered source stands in for a supplied ``orderBy`` / model
-    # ``Meta.ordering`` - both mark ``qs.ordered`` True before the default step.
     qs = _pipeline_sync(
         node_type,
-        Category.objects.order_by("name"),
+        Category.objects.order_by(order),
         info,
         definition=node_type.__django_strawberry_definition__,
         filter_input=None,
         order_by_input=None,
     )
     assert isinstance(qs, models.QuerySet)
-    assert qs.query.order_by == ("name",)
-
-
-@pytest.mark.django_db
-def test_default_ordering_preserves_meta_ordering() -> None:
-    """A queryset that is already ``ordered`` keeps its ordering (the ``Meta.ordering`` shape).
-
-    ``qs.ordered`` is the property the default-ordering step branches on; a
-    descending pre-order stands in for a model ``Meta.ordering`` - the pk default
-    must not fire because ``qs.ordered`` is already True.
-    """
-    services.seed_data(1)
-    node_type = _make_sidecar_node_type("MetaOrderNode")
-    info = _capture_info(node_type)
-
-    qs = _pipeline_sync(
-        node_type,
-        Category.objects.order_by("-name"),
-        info,
-        definition=node_type.__django_strawberry_definition__,
-        filter_input=None,
-        order_by_input=None,
-    )
-    assert isinstance(qs, models.QuerySet)
-    assert qs.query.order_by == ("-name",)
+    assert qs.query.order_by == (order,)
 
 
 # --- Composition order -------------------------------------------------------

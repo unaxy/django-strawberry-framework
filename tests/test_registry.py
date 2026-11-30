@@ -1940,7 +1940,20 @@ def test_unregister_raises_after_finalize() -> None:
         registry.unregister(CategoryType)
 
 
-def test_clear_tolerates_unimportable_filter_submodules(fresh_registry: TypeRegistry) -> None:
+@pytest.mark.parametrize(
+    "package",
+    [
+        # spec-027 Decision 9.
+        pytest.param("filters", id="filter"),
+        # spec-028 Decision 9: the order side registers ``clear_order_input_namespace`` and the
+        # bound ``_helper_referenced_ordersets.clear``.
+        pytest.param("orders", id="order"),
+    ],
+)
+def test_clear_tolerates_unimportable_submodules(
+    fresh_registry: TypeRegistry,
+    package: str,
+) -> None:
     """``clear()`` itself imports nothing, so a broken ``sys.modules`` cannot break it.
 
     Every subsystem binds its own teardown callback at ITS import time via
@@ -1948,14 +1961,14 @@ def test_clear_tolerates_unimportable_filter_submodules(fresh_registry: TypeRegi
     replay is the only place a poisoned ``sys.modules`` can be reached at all, and it imports
     neither poisoned name directly; the two submodule lookups it does make are best-effort
     (``utils/imports.py::import_attr_if_importable``). So neither the poisoned package nor the
-    poisoned ``inputs`` module can make ``clear()`` raise: the registry's own state is dropped either way
-    (spec-027 Decision 9).
+    poisoned ``inputs`` module can make ``clear()`` raise: the registry's own state is dropped
+    either way.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-    inputs_name = "django_strawberry_framework.filters.inputs"
-    filters_name = "django_strawberry_framework.filters"
+    package_name = f"django_strawberry_framework.{package}"
+    inputs_name = f"{package_name}.inputs"
 
     @as_django_type
     class CategoryType:
@@ -1966,43 +1979,8 @@ def test_clear_tolerates_unimportable_filter_submodules(fresh_registry: TypeRegi
     # and the replayed callbacks look up neither poisoned name directly.
     # The two submodule lookups they do make are best-effort, so nothing
     # on the teardown path can raise OUT of ``clear()``.
-    with blocked_modules(inputs_name, filters_name):
+    with blocked_modules(inputs_name, package_name):
         fresh_registry.register(Category, CategoryType)
         # Must not raise even though neither submodule can be imported.
-        fresh_registry.clear()
-        assert fresh_registry.get(Category) is None
-
-
-def test_clear_tolerates_unimportable_order_submodules(fresh_registry: TypeRegistry) -> None:
-    """``clear()`` itself imports nothing, so a broken ``sys.modules`` cannot break it.
-
-    Order twin of ``test_clear_tolerates_unimportable_filter_submodules``. Every subsystem binds
-    its own teardown callback at ITS import time via ``register_subsystem_clear`` -- the order side
-    registers ``clear_order_input_namespace`` and the bound ``_helper_referenced_ordersets.clear`` -- and
-    ``clear()`` replays the already-resolved callables. That replay is the only place a poisoned
-    ``sys.modules`` can be reached at all, and it imports neither poisoned name directly; the two
-    submodule lookups it does make are best-effort
-    (``utils/imports.py::import_attr_if_importable``). So neither the poisoned package nor the
-    poisoned ``inputs`` module can make ``clear()`` raise: the registry's own state is dropped
-    either way (spec-028 Decision 9).
-
-    Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
-    LIFO order, retry, or ImportError guards. No live sibling.
-    """
-    inputs_name = "django_strawberry_framework.orders.inputs"
-    orders_name = "django_strawberry_framework.orders"
-
-    @as_django_type
-    class CategoryType:
-        pass
-
-    # ``None`` in ``sys.modules`` is the shape that makes an import of
-    # either module raise ImportError. ``clear()`` itself runs no import,
-    # and the replayed callbacks look up neither poisoned name directly.
-    # The two submodule lookups they do make are best-effort, so nothing
-    # on the teardown path can raise OUT of ``clear()``.
-    with blocked_modules(inputs_name, orders_name):
-        fresh_registry.register(Category, CategoryType)
-        # Must not raise even though neither order submodule can be imported.
         fresh_registry.clear()
         assert fresh_registry.get(Category) is None

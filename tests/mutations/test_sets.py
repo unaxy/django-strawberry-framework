@@ -195,22 +195,34 @@ def test_meta_fields_and_exclude_both_raises() -> None:
                 exclude = ("description",)
 
 
-def test_meta_duplicate_fields_raises() -> None:
-    """A repeated name in ``Meta.fields`` raises at class creation.
-
-    ``("name", "name", "category")`` would otherwise collapse silently when the
-    effective field set is taken as a ``frozenset``, masking the malformed
-    declaration. The shared ``normalize_field_name_sequence`` rejects it fail-loud
-    naming the repeated field.
-    """
-    with pytest.raises(ConfigurationError, match="duplicate field name"):
+@pytest.mark.parametrize(
+    ("declared", "match"),
+    [
+        # ``("name", "name", "category")`` would otherwise collapse silently when the
+        # effective field set is taken as a ``frozenset``, masking the malformed
+        # declaration. The shared ``normalize_field_name_sequence`` rejects it fail-loud
+        # naming the repeated field.
+        pytest.param(("name", "name", "category"), "duplicate field name", id="duplicate"),
+        # ``editable_input_fields`` rejects unknown names, but only when the bind /
+        # generator walks the set - so on its own a typo'd create/update ``Meta.fields``
+        # would register cleanly and fail later. The model ``_validate_meta`` runs
+        # that walk at class creation (form-flavor parity).
+        pytest.param(("not_a_real_field",), "non-editable or unknown field", id="unknown"),
+        pytest.param((1, 2), "non-string entry", id="non_string_entry"),
+        # A bare string would iterate as characters.
+        pytest.param("name", "not a bare string", id="bare_string"),
+    ],
+)
+def test_meta_fields_malformed_raises_at_class_creation(declared: object, match: str) -> None:
+    """A malformed ``Meta.fields`` raises at class creation (not finalize)."""
+    with pytest.raises(ConfigurationError, match=match):
 
         @definition_raises
         class CreateItem(DjangoMutation):
             class Meta:
                 model = product_models.Item
                 operation = "create"
-                fields = ("name", "name", "category")
+                fields = declared
 
 
 def test_meta_duplicate_exclude_raises() -> None:
@@ -254,24 +266,6 @@ def test_meta_exclude_accepts_an_unordered_set_stored_in_canonical_order(
             exclude = declared
 
     assert UpdateSpecimen._mutation_meta.exclude == tuple(canonical_order(declared))
-
-
-def test_meta_unknown_fields_raises_at_class_creation() -> None:
-    """An unknown ``Meta.fields`` name raises at class creation (not finalize).
-
-    ``editable_input_fields`` rejects unknown names, but only when the bind /
-    generator walks the set - so on its own a typo'd create/update ``Meta.fields``
-    would register cleanly and fail later. The model ``_validate_meta`` runs
-    that walk at class creation (form-flavor parity).
-    """
-    with pytest.raises(ConfigurationError, match="non-editable or unknown field"):
-
-        @definition_raises
-        class CreateItem(DjangoMutation):
-            class Meta:
-                model = product_models.Item
-                operation = "create"
-                fields = ("not_a_real_field",)
 
 
 def test_update_meta_fields_naming_the_primary_key_raises_at_class_creation() -> None:
@@ -354,18 +348,6 @@ def test_meta_empty_fields_raises_at_class_creation() -> None:
         "narrowed the editable column set to empty (or the model declares no editable "
         "columns). A mutation input must define at least one field."
     )
-
-
-def test_meta_fields_non_string_entry_raises() -> None:
-    """A non-string entry in ``Meta.fields`` raises at class creation."""
-    with pytest.raises(ConfigurationError, match="non-string entry"):
-
-        @definition_raises
-        class CreateItem(DjangoMutation):
-            class Meta:
-                model = product_models.Item
-                operation = "create"
-                fields = (1, 2)
 
 
 def test_meta_delete_with_fields_raises() -> None:
@@ -1574,18 +1556,6 @@ def test_django_mutation_and_permission_are_public_exports() -> None:
     assert DjangoModelPermissionFromPackage is DjangoModelPermission
     assert "DjangoMutation" in django_strawberry_framework.__all__
     assert "DjangoModelPermission" in django_strawberry_framework.__all__
-
-
-def test_meta_fields_bare_string_raises() -> None:
-    """A bare-string ``Meta.fields`` (would iterate as characters) raises at class creation."""
-    with pytest.raises(ConfigurationError, match="not a bare string"):
-
-        @definition_raises
-        class CreateItem(DjangoMutation):
-            class Meta:
-                model = product_models.Item
-                operation = "create"
-                fields = "name"
 
 
 def test_meta_exclude_lazy_translation_string_raises() -> None:

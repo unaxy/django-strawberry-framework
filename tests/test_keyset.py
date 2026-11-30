@@ -364,34 +364,16 @@ def test_decode_rejects_non_dict_payload() -> None:
         )
 
 
-def test_decode_rejects_value_arity_mismatch() -> None:
-    with pytest.raises(GraphQLError, match="invalid cursor"):
-        decode_keyset_cursor(
-            _encrypted_payload_cursor({"o": _fingerprint(), "v": ["1"]}),
-            _issue_columns(),
-            fingerprint=_fingerprint(),
-            argument="after",
-        )
-
-
-def test_decode_rejects_non_list_values() -> None:
-    with pytest.raises(GraphQLError, match="invalid cursor"):
-        decode_keyset_cursor(
-            _encrypted_payload_cursor({"o": _fingerprint(), "v": "12"}),
-            _issue_columns(),
-            fingerprint=_fingerprint(),
-            argument="after",
-        )
-
-
 @pytest.mark.parametrize(
     "values",
     [
+        pytest.param(["1"], id="value_arity_mismatch"),
+        pytest.param("12", id="non_list_values"),
         pytest.param([1, 2], id="non_string_value_entries"),
         pytest.param(["not-an-int", "2"], id="unparsable_value_shape"),
     ],
 )
-def test_decode_rejects_malformed_values(values: list[object]) -> None:
+def test_decode_rejects_malformed_values(values: object) -> None:
     with pytest.raises(GraphQLError, match="invalid cursor"):
         decode_keyset_cursor(
             _encrypted_payload_cursor({"o": _fingerprint(), "v": values}),
