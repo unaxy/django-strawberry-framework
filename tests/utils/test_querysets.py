@@ -21,7 +21,7 @@ import functools
 import threading
 import warnings
 import zoneinfo
-from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
@@ -169,6 +169,7 @@ from tests._idioms import (
     ClaimsClassBase,
     ClassReadRaisesBase,
     as_django_type,
+    instances_of,
     requires_fetch_modes,
     saved_pk,
 )
@@ -187,15 +188,6 @@ if TYPE_CHECKING:
     ]
 
 _M = TypeVar("_M", bound=models.Model)
-
-
-def _rows_of(model: type[_M], rows: Iterable[object]) -> list[_M]:
-    """Materialize ``rows``, proving each is a ``model`` instance."""
-    proven: list[_M] = []
-    for row in rows:
-        assert isinstance(row, model)
-        proven.append(row)
-    return proven
 
 
 def _compiled_sql(query: SqlQuery) -> tuple[str, tuple[str | int, ...]]:
@@ -2480,7 +2472,7 @@ def test_identity_hook_result_is_resealed_dropping_injected_cache_sync() -> None
         async_recourse=TEST_ASYNC_RECOURSE,
     )
     assert result._result_cache is None
-    assert sorted(row.name for row in _rows_of(Category, result)) == ["visible_row"]
+    assert sorted(row.name for row in instances_of(Category, result)) == ["visible_row"]
 
 
 def test_clean_annotation_and_select_related_seal_fine() -> None:
@@ -2601,7 +2593,7 @@ async def test_identity_hook_result_is_resealed_dropping_injected_cache_async() 
         info=None,
     )
     assert result._result_cache is None
-    names = [row.name for row in _rows_of(Category, [row async for row in result])]
+    names = [row.name for row in instances_of(Category, [row async for row in result])]
     assert names == ["visible_row"]
 
 
@@ -2728,7 +2720,7 @@ def test_trunc_tzinfo_is_retained_and_rows_survive() -> None:
     assert sealed is not None
     assert isinstance(sealed.query.annotations["day"], Trunc)
     assert read_attr(sealed.query.annotations["day"], "tzinfo") is tz
-    assert [row.name for row in _rows_of(Category, sealed)] == ["tz_row"]
+    assert [row.name for row in instances_of(Category, sealed)] == ["tz_row"]
 
     source = Category.objects.filter(is_private=False).annotate(
         day=Trunc("created_date", "day", tzinfo=datetime.timezone.utc),
@@ -2738,7 +2730,7 @@ def test_trunc_tzinfo_is_retained_and_rows_survive() -> None:
     assert sealed is not None
     assert isinstance(sealed.query.annotations["day"], Trunc)
     assert read_attr(sealed.query.annotations["day"], "tzinfo") is datetime.timezone.utc
-    assert [row.name for row in _rows_of(Category, sealed)] == ["tz_row"]
+    assert [row.name for row in instances_of(Category, sealed)] == ["tz_row"]
 
 
 @pytest.mark.django_db
@@ -2753,7 +2745,7 @@ def test_value_payload_literals_seal_and_rows_survive() -> None:
     sealed, defect = _seal_or_defect(source, Category, None)
     assert defect is None
     assert sealed is not None
-    rows = _rows_of(Category, sealed)
+    rows = instances_of(Category, sealed)
     assert [row.name for row in rows] == ["lit_row"]
     # basedpyright: annotate() sets the annotation on each row at run time; the model class does
     # not declare it
@@ -3149,7 +3141,7 @@ def test_seal_serves_a_combinator_as_a_single_table_primary_key_membership_query
     table = Category._meta.db_table
     assert sql.startswith(f'SELECT "{table}"."id"')
     assert sql.endswith(f'ORDER BY "{table}"."name" DESC')
-    assert [saved_pk(row) for row in _rows_of(Category, sealed)] == [
+    assert [saved_pk(row) for row in instances_of(Category, sealed)] == [
         saved_pk(row) for row in sorted((first, second), key=lambda c: c.name, reverse=True)
     ]
 
@@ -3168,7 +3160,7 @@ def test_seal_carries_a_primary_key_ordering_of_a_combinator() -> None:
     assert defect is None
     assert sealed is not None
     assert sealed.query.combinator is None
-    assert [saved_pk(row) for row in _rows_of(Category, sealed)] == [
+    assert [saved_pk(row) for row in instances_of(Category, sealed)] == [
         saved_pk(second),
         saved_pk(first),
     ]
@@ -3250,7 +3242,7 @@ def test_seal_serves_a_nested_combinator_as_its_primary_key_set() -> None:
     assert defect is None
     assert sealed is not None
     assert sealed.query.combinator is None
-    assert sorted(saved_pk(row) for row in _rows_of(Category, sealed)) == [
+    assert sorted(saved_pk(row) for row in instances_of(Category, sealed)) == [
         saved_pk(first),
         saved_pk(second),
     ]
@@ -3389,9 +3381,9 @@ def test_apply_type_visibility_sync_serves_a_combined_result_as_its_pk_set() -> 
         async_recourse=TEST_ASYNC_RECOURSE,
     )
     assert sealed.query.combinator is None
-    assert sorted(row.name for row in _rows_of(Category, sealed)) == [first, second]
+    assert sorted(row.name for row in instances_of(Category, sealed)) == [first, second]
     second_only = sealed.filter(name=second).only("name")
-    assert [row.name for row in _rows_of(Category, second_only)] == [second]
+    assert [row.name for row in instances_of(Category, second_only)] == [second]
 
 
 @pytest.mark.parametrize("combinator", ["union", "intersection", "difference"])
@@ -3528,7 +3520,7 @@ def test_validate_post_orderset_result_serves_a_combined_result_and_refuses_a_lo
         model=Category,
     )
     assert sealed.query.combinator is None
-    assert [row.name for row in _rows_of(Category, sealed)] == [names[1], names[0]]
+    assert [row.name for row in instances_of(Category, sealed)] == [names[1], names[0]]
 
     upper = Category.objects.annotate(upper_name=Upper("name"))
     lost_qs = upper.union(upper).order_by("upper_name")
@@ -4205,9 +4197,9 @@ def test_a_combined_prefetch_child_two_levels_down_is_served_as_its_primary_key_
     assert entries.query.combinator == "union"
     served = [
         (saved_pk(item), entry.item_id)
-        for category in _rows_of(Category, sealed)
+        for category in instances_of(Category, sealed)
         for item in category.items.all()
-        for entry in _rows_of(
+        for entry in instances_of(
             Entry,
             require(call_method(read_attr(item, "entries"), "all"), is_iterable),
         )
@@ -4475,6 +4467,6 @@ def test_an_unrouted_prefetch_child_follows_its_parent_alias_at_fetch() -> None:
     assert not is_str(child)
     assert child.queryset is not None
     assert queryset_db(child.queryset) is None
-    rows = _rows_of(Category, sealed)
+    rows = instances_of(Category, sealed)
     assert rows
     assert all(type(item) is Item for row in rows for item in row.items.all())

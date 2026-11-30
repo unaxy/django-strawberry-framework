@@ -8,7 +8,6 @@ native connection over HTTP.
 
 import datetime
 import uuid
-from collections.abc import Sequence
 from typing import NamedTuple
 
 import pytest
@@ -43,7 +42,6 @@ from graphql_client import (
 )
 from strawberry import relay
 from strawberry.types import Info
-from strawberry.types.base import StrawberryObjectDefinition
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -60,7 +58,7 @@ from django_strawberry_framework.utils.typing import (
     graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import rows_filter_input, saved_pk
+from tests._idioms import leaf_type_name, published_where, rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _UNBINDABLE = [{"message": "Enter a value the database can represent.", "code": "invalid"}]
@@ -170,37 +168,16 @@ def _holder() -> tuple[DjangoSchema, type[DjangoType]]:
     return DjangoSchema(query=Query, config=strawberry_config()), DeclaredTemporalSpecimen
 
 
-def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
-    """Ask the published definitions and NameConverter for each input field's actual name."""
-    current = rows_filter_input(schema)
-    names: list[str] = []
-    for index, name in enumerate(python_path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == name)
-        wire = schema.config.name_converter.from_field(field)
-        names.append(wire)
-        if index < len(python_path) - 1:
-            child = get_named_type(graphql_type_of(graphql_input_fields(current)[wire]))
-            assert isinstance(child, GraphQLInputObjectType)
-            current = child
-    assert names
-    result: JSONObject = {names[-1]: value}
-    for name in reversed(names[:-1]):
-        result = {name: result}
-    return result
-
-
 def _case_input(schema: DjangoSchema, case: "_TemporalCase") -> JSONObject:
     if case.shape == "list":
-        return _where(schema, case.path, list(case.values))
+        return published_where(schema, case.path, list(case.values))
     if case.shape == "range-end":
-        return _where(schema, (*case.path, "end"), case.values[0])
+        return published_where(schema, (*case.path, "end"), case.values[0])
     if case.shape == "range-start":
-        return _where(schema, (*case.path, "start"), case.values[0])
+        return published_where(schema, (*case.path, "start"), case.values[0])
     if case.shape == "range-both":
-        start = _where(schema, (*case.path, "start"), case.values[0])
-        end = _where(schema, (*case.path, "end"), case.values[1])
+        start = published_where(schema, (*case.path, "start"), case.values[0])
+        end = published_where(schema, (*case.path, "end"), case.values[1])
         first = next(iter(start))
         # The two axes are on the same real range input; merge only the leaf object.
         start_bag = json_object(start, first)
@@ -209,7 +186,7 @@ def _case_input(schema: DjangoSchema, case: "_TemporalCase") -> JSONObject:
         json_object(start_bag, operator).update(json_object(end_bag, operator))
         return start
     assert case.shape == "scalar"
-    return _where(schema, case.path, case.values[0])
+    return published_where(schema, case.path, case.values[0])
 
 
 def _post(schema: DjangoSchema, where: JSONObject) -> JSONObject:
@@ -639,19 +616,9 @@ def test_a_date_filter_on_a_datetime_checks_the_actual_timezone_projection(
         _request_case(case, record_compiled_sql)
 
 
-def _leaf_type_name(schema: DjangoSchema, python_path: tuple[str, str]) -> str:
-    """Return the published scalar of one operator-bag leaf, named as the wire names it."""
-    where = _where(schema, python_path, None)
-    head = next(iter(where))
-    lookup = next(iter(json_object(where, head)))
-    bag = get_named_type(graphql_type_of(graphql_input_fields(rows_filter_input(schema))[head]))
-    assert isinstance(bag, GraphQLInputObjectType)
-    return get_named_type(graphql_type_of(graphql_input_fields(bag)[lookup])).name
-
-
 def _range_axis_type_names(schema: DjangoSchema, python_path: tuple[str, str]) -> set[str]:
     """Return the published scalars of a range leaf's ``start`` / ``end`` axes."""
-    where = _where(schema, python_path, None)
+    where = published_where(schema, python_path, None)
     head = next(iter(where))
     lookup = next(iter(json_object(where, head)))
     bag = get_named_type(graphql_type_of(graphql_input_fields(rows_filter_input(schema))[head]))
@@ -673,8 +640,8 @@ def test_a_form_field_built_per_request_leaves_the_transform_output_to_type_the_
     """
     rows = _seed()
     schema, row_type = _holder()
-    assert _leaf_type_name(schema, ("bound_year_from", "gte")) == "Int"
-    payload = _post(schema, _where(schema, ("bound_year_from", "gte"), 2021))
+    assert leaf_type_name(schema, ("bound_year_from", "gte")) == "Int"
+    payload = _post(schema, published_where(schema, ("bound_year_from", "gte"), 2021))
     assert payload == _expected(row_type, rows, ("match", "late")), payload
 
 
@@ -687,25 +654,25 @@ def test_a_declared_filter_past_a_transform_publishes_what_its_own_form_cleans()
     form that cannot clean it.
     """
     schema, _row_type = _holder()
-    assert _leaf_type_name(schema, ("year_of_day", "year")) == "Date"
-    assert _leaf_type_name(schema, ("year_from", "gte")) == "Int"
+    assert leaf_type_name(schema, ("year_of_day", "year")) == "Date"
+    assert leaf_type_name(schema, ("year_from", "gte")) == "Int"
     # A ``TypedFilter`` follows the rule too: a date-cleaning form takes Date, while the bare
     # ``forms.Field`` (``TypedFilter`` / ``Filter``) hands the lookup the value as sent, so it
     # keeps Int; a ``CharFilter`` cleans text, so it takes String. Both spellings agree.
-    assert _leaf_type_name(schema, ("typed_year_of_day", "year")) == "Date"
-    assert _leaf_type_name(schema, ("any_year_of_day", "year")) == "Int"
-    assert _leaf_type_name(schema, ("bare_year_of_day", "year")) == "Int"
-    assert _leaf_type_name(schema, ("bare_day_year", "exact")) == "Int"
-    assert _leaf_type_name(schema, ("text_year_of_day", "year")) == "String"
-    assert _leaf_type_name(schema, ("text_day_year", "exact")) == "String"
+    assert leaf_type_name(schema, ("typed_year_of_day", "year")) == "Date"
+    assert leaf_type_name(schema, ("any_year_of_day", "year")) == "Int"
+    assert leaf_type_name(schema, ("bare_year_of_day", "year")) == "Int"
+    assert leaf_type_name(schema, ("bare_day_year", "exact")) == "Int"
+    assert leaf_type_name(schema, ("text_year_of_day", "year")) == "String"
+    assert leaf_type_name(schema, ("text_day_year", "exact")) == "String"
     # The containers follow the same rule: a CSV member and a range axis.
-    assert _leaf_type_name(schema, ("years_of_days", "year_in")) == "Date"
+    assert leaf_type_name(schema, ("years_of_days", "year_in")) == "Date"
     assert _range_axis_type_names(schema, ("years_of_day_span", "exact")) == {"Date"}
     # A generated ``year__in`` filter is built from the transform's output, so it keeps Int,
     # and a DateTime range past ``date`` cleans a datetime, which is a date: it keeps Date.
-    assert _leaf_type_name(schema, ("occurred_on", "year_in")) == "Int"
+    assert leaf_type_name(schema, ("occurred_on", "year_in")) == "Int"
     assert _range_axis_type_names(schema, ("days_of_span", "exact")) == {"Date"}
-    where = _where(schema, ("year_of_day", "year"), 2021)
+    where = published_where(schema, ("year_of_day", "year"), 2021)
     head = next(iter(where))
     lookup = next(iter(json_object(where, head)))
     payload = _post(schema, where)
@@ -728,7 +695,7 @@ def test_a_form_error_and_a_bind_refusal_are_reported_together(
     _seed()
     schema, _ = _holder()
     sqls = record_compiled_sql('"scalars_scalarspecimen"')
-    where = _where(schema, ("short_label", "exact"), "longer") | _where(
+    where = published_where(schema, ("short_label", "exact"), "longer") | published_where(
         schema,
         ("year_from", "gte"),
         10000,

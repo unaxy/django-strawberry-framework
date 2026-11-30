@@ -40,7 +40,7 @@ from typing_extensions import override
 
 from django_strawberry_framework.utils.typing import object_result
 from scripts import prove_failability, workspace
-from tests._idioms import json_list, json_loads, json_object
+from tests._idioms import json_list, json_loads, json_object, run_once_before_reading
 from tests._workflows import (
     WORKFLOW_DIR,
     YAMLMapping,
@@ -823,23 +823,6 @@ def test_a_prove_failability_directory_that_is_not_this_users_own_is_never_touch
     assert (behind / prove_failability.ACTIVE_MARKER_NAME).is_file()
 
 
-def _run_once_before_reading(
-    monkeypatch: pytest.MonkeyPatch,
-    target: Path,
-    action: Callable[[], object],
-) -> None:
-    """Run ``action`` once, right before the first ``read_text`` of ``target`` reads it."""
-    real_read_text = Path.read_text
-    pending = [action]
-
-    def _read_text(path: Path, encoding: str | None = None, errors: str | None = None) -> str:
-        if path == target and pending:
-            pending.pop()()
-        return real_read_text(path, encoding=encoding, errors=errors)
-
-    monkeypatch.setattr(Path, "read_text", _read_text)
-
-
 def _run_once_after_checking(
     monkeypatch: pytest.MonkeyPatch,
     owner: object,
@@ -871,7 +854,7 @@ def test_a_manifest_gone_when_the_lease_reads_it_refuses_a_copy_that_still_holds
     with workspace.lease(layout, _address("perf-1")) as first:
         edit = _write(first.directory / "edit.txt", "kept\n")
     manifest = layout.manifest_path(first.slot)
-    _run_once_before_reading(monkeypatch, manifest, manifest.unlink)
+    run_once_before_reading(monkeypatch, manifest, manifest.unlink)
 
     with (
         pytest.raises(workspace.WorkspaceError, match=r"manifest of its copy .* is gone"),
@@ -898,7 +881,7 @@ def test_a_manifest_gone_when_the_lease_reads_it_with_every_file_of_the_copy_res
         manifest.unlink()
         shutil.rmtree(first.directory)
 
-    _run_once_before_reading(monkeypatch, manifest, _reboot)
+    run_once_before_reading(monkeypatch, manifest, _reboot)
     with workspace.lease(layout, _address("perf-1")) as again:
         pass
 
@@ -1931,7 +1914,7 @@ def test_a_state_moved_between_the_two_reads_is_read_from_the_state_home(
         _write(layout.state_path, moved)
         legacy.unlink()
 
-    _run_once_before_reading(monkeypatch, legacy, _move)
+    run_once_before_reading(monkeypatch, legacy, _move)
 
     assert _bound_to(layout) == {"slot-1": "review/pkg/a.py/perf-1"}
 
@@ -2123,7 +2106,7 @@ def test_status_reports_a_flow_gc_removes_mid_read_as_gone(
     def _gc() -> None:
         workspace.gc(layout)
 
-    _run_once_before_reading(monkeypatch, layout.state_path, _gc)
+    run_once_before_reading(monkeypatch, layout.state_path, _gc)
 
     assert workspace.status(layout.repo_root, None) == [
         f"root {layout.base}",
@@ -2760,7 +2743,7 @@ def test_audit_reports_a_run_log_gc_removes_mid_read_as_gone(
     def _gc() -> None:
         workspace.gc(layout)
 
-    _run_once_before_reading(monkeypatch, layout.run_log, _gc)
+    run_once_before_reading(monkeypatch, layout.run_log, _gc)
     lines, ok = workspace.audit_record(layout.repo_root, record)
 
     assert ok is False
@@ -3542,7 +3525,7 @@ def test_a_floor_key_gone_when_the_gate_reads_it_rebuilds_the_floor_venv(
     calls = _record_installs(monkeypatch, layout)
     built = workspace.ensure_floor_venv(layout)
     key_path = layout.floor_venv / workspace.FLOOR_KEY_NAME
-    _run_once_before_reading(monkeypatch, key_path, key_path.unlink)
+    run_once_before_reading(monkeypatch, key_path, key_path.unlink)
 
     again = workspace.ensure_floor_venv(layout)
 

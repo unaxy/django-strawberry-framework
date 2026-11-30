@@ -19,9 +19,7 @@ import strawberry
 from apps.library import models
 from django.db import models as django_models
 from django_filters import CharFilter, ModelChoiceFilter
-from graphql import GraphQLInputObjectType, get_named_type
 from graphql_client import JSONObject, RecordCompiledSql, SchemaMount, graphql_payload
-from strawberry.types.base import StrawberryObjectDefinition
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -32,38 +30,13 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.filters import FilterInput, FilterSet, RelatedFilter
-from django_strawberry_framework.utils.typing import (
-    graphql_input_fields,
-    graphql_type_of,
-)
-from tests._idioms import root_table_sql, rows_filter_input, saved_pk
+from tests._idioms import published_where, root_table_sql, rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
 
 _MOUNT = SchemaMount(__name__, "graphql-visible-to-field/")
 urlpatterns = _MOUNT.urlpatterns
-
-
-def _where(schema: DjangoSchema, path: Sequence[str], value: object) -> JSONObject:
-    """Ask the actual schema definitions and configured NameConverter at each input level."""
-    current = rows_filter_input(schema)
-    names: list[str] = []
-    for index, name in enumerate(path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == name)
-        wire = schema.config.name_converter.from_field(field)
-        names.append(wire)
-        if index < len(path) - 1:
-            nested = get_named_type(graphql_type_of(graphql_input_fields(current)[wire]))
-            assert isinstance(nested, GraphQLInputObjectType)
-            current = nested
-    assert names
-    result: JSONObject = {names[-1]: value}
-    for name in reversed(names[:-1]):
-        result = {name: result}
-    return result
 
 
 def _post(schema: DjangoSchema, where: JSONObject, selection: str) -> JSONObject:
@@ -221,11 +194,11 @@ def test_nullable_to_field_columns_and_keys_use_the_hidden_absent_world(
     if case in {"terminal-null", "key-null", "key-nonnull"}:
         leaf = "favorite_genre_name" if case == "terminal-null" else "favorite_genre"
         null = case != "key-nonnull"
-        where = _where(schema, (leaf, "is_null"), null)
+        where = published_where(schema, (leaf, "is_null"), null)
         names = ["secret", "none"] if null else ["open", "decoy"]
     else:
         name = "open" if case == "exclude-open" else "secret"
-        where = _where(schema, ("favorite_not_named", "exact"), name)
+        where = published_where(schema, ("favorite_not_named", "exact"), name)
         names = (
             ["secret", "none", "decoy"]
             if name == "open"
@@ -274,7 +247,7 @@ def test_to_field_raw_pk_and_model_choice_carriers_do_not_compare_the_stored_nam
     else:
         names = ["open"] if target == "open" else []
     sqls = record_compiled_sql()
-    where = _where(schema, (leaf, "exact"), saved_pk(world.genres[target]))
+    where = published_where(schema, (leaf, "exact"), saved_pk(world.genres[target]))
     assert _post(schema, where, "postalCode") == _profiles(world, *names)
     _assert_profile_request_sql(sqls)
 
@@ -390,10 +363,10 @@ def test_reverse_to_field_name_carrier_scopes_targets_without_scoping_plain_root
     # Plain consumer roots include the hidden Genre and numeric-name decoy.
     # Neither can vanish as an accidental substitute for target visibility.
     assert _post(schema, {}, "id name") == expected(["open", "secret", "decoy"])
-    open_where = _where(schema, ("favored_as", "exact"), world.genres["open"].name)
+    open_where = published_where(schema, ("favored_as", "exact"), world.genres["open"].name)
     assert _post(schema, open_where, "id name") == expected(["open"])
     sqls = record_compiled_sql()
-    where = _where(schema, ("favored_as", "exact"), world.genres[name].name)
+    where = published_where(schema, ("favored_as", "exact"), world.genres[name].name)
     assert _post(schema, where, "id name") == expected(["open"] if name == "open" else [])
     # ModelChoiceField.clean performs its own Genre lookup. The explicit
     # ordered consumer query is the root scan, separate from that preparation.

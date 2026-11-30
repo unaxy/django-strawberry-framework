@@ -19,7 +19,6 @@ from apps.library import models as library_models
 from apps.scalars import models as scalar_models
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
-from graphql import GraphQLInputObjectType, get_named_type
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -28,7 +27,6 @@ from graphql_client import (
     response_json,
 )
 from strategy_schemas import make_django_type
-from strawberry.types.base import StrawberryObjectDefinition
 
 from django_strawberry_framework import (
     DjangoConnectionField,
@@ -41,11 +39,7 @@ from django_strawberry_framework import (
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils.typing import (
-    graphql_input_fields,
-    graphql_type_of,
-)
-from tests._idioms import rows_filter_input, saved_pk
+from tests._idioms import published_where, rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -127,27 +121,6 @@ def _holder(
         ),
         row_type,
     )
-
-
-def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
-    """Read each input's actual definition and configured converter, including logic keys."""
-    current = rows_filter_input(schema)
-    names: list[str] = []
-    for index, python_name in enumerate(python_path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == python_name)
-        published = schema.config.name_converter.from_field(field)
-        names.append(published)
-        if index < len(python_path) - 1:
-            nested = get_named_type(graphql_type_of(graphql_input_fields(current)[published]))
-            assert isinstance(nested, GraphQLInputObjectType)
-            current = nested
-    assert names
-    result: JSONObject = {names[-1]: value}
-    for name in reversed(names[:-1]):
-        result = {name: result}
-    return result
 
 
 def _document(schema: DjangoSchema, scalar: str) -> str:
@@ -247,7 +220,7 @@ def test_generated_reverse_text_keeps_each_matching_root_once_on_each_executor(
         fields = {"books__title": ["icontains"]}
         expected_rows = [(first_genre, "Two matching books"), (second_genre, "One matching book")]
     schema, row_type = _holder(model, scalar, fields, targets=(target,))
-    where = _where(schema, (path, "i_contains"), "cardio")
+    where = published_where(schema, (path, "i_contains"), "cardio")
     sqls = record_compiled_sql()
     payload = _post(schema, _document(schema, scalar), {"where": where}, transport=transport)
     assert payload == _expected(row_type, expected_rows)
@@ -297,7 +270,7 @@ def test_generated_generic_relation_matches_only_the_correct_content_type(
     payload = _post(
         schema,
         _document(schema, "name"),
-        {"where": _where(schema, ("tags_tag", "i_contains"), "cardio")},
+        {"where": published_where(schema, ("tags_tag", "i_contains"), "cardio")},
     )
     assert payload == _expected(row_type, [(first, first.name), (second, second.name)])
     _assert_root_predicate_sql(sqls, library_models.Branch)
@@ -336,7 +309,7 @@ def test_generated_nullable_child_test_includes_empty_roots_only_for_null(
     payload = _post(
         schema,
         _document(schema, "name"),
-        {"where": _where(schema, ("books_subtitle", "is_null"), is_null)},
+        {"where": published_where(schema, ("books_subtitle", "is_null"), is_null)},
     )
     expected = (
         [(null, "Null"), (empty, "Empty"), (mixed, "Mixed")]
@@ -382,7 +355,7 @@ def test_generated_nullable_parent_then_children_requires_a_real_parent_chain(
     payload = _post(
         schema,
         _document(schema, "label"),
-        {"where": _where(schema, ("parent_children_label", "i_contains"), "cardio")},
+        {"where": published_where(schema, ("parent_children_label", "i_contains"), "cardio")},
     )
     assert payload == _expected(row_type, [(first, first.label), (second, second.label)])
     _assert_root_predicate_sql(sqls, scalar_models.ScalarSpecimen)
@@ -410,8 +383,8 @@ def test_generated_independent_leaves_can_match_different_children(
         {"genres__name": ["icontains"], "genres__id": ["gt"]},
         targets=(target,),
     )
-    where = _where(schema, ("genres_name", "i_contains"), "cardio")
-    where.update(_where(schema, ("genres_id", "gt"), saved_pk(cardio)))
+    where = published_where(schema, ("genres_name", "i_contains"), "cardio")
+    where.update(published_where(schema, ("genres_id", "gt"), saved_pk(cardio)))
     sqls = record_compiled_sql()
     payload = _post(schema, _document(schema, "title"), {"where": where})
     assert payload == _expected(row_type, [(cross, cross.title)])
@@ -442,7 +415,7 @@ def test_generated_range_does_not_combine_bounds_from_different_children(
         targets=(target,),
     )
     path = ("not_", "loans_id", "range") if negated else ("loans_id", "range")
-    where = _where(schema, path, [saved_pk(mid), saved_pk(mid)])
+    where = published_where(schema, path, [saved_pk(mid), saved_pk(mid)])
     sqls = record_compiled_sql()
     payload = _post(schema, _document(schema, "title"), {"where": where})
     expected = [(split, "Split"), (empty, "Empty")] if negated else [(middle, "Middle")]
@@ -480,7 +453,7 @@ def test_generated_reverse_integer_membership_keeps_empty_and_missing_restrictiv
     payload = _post(
         schema,
         _document(schema, "name"),
-        {"where": _where(schema, ("books_id", "in_"), values[case])},
+        {"where": published_where(schema, ("books_id", "in_"), values[case])},
     )
     expected = [(first, "First")] if case == "mixed" else []
     assert payload == _expected(row_type, expected)
@@ -538,7 +511,7 @@ def test_generated_relay_membership_preserves_one_occurrence_per_matching_book(
     payload = _post(
         schema,
         _document(schema, "title"),
-        {"where": _where(schema, ("genres", "in_"), values[case])},
+        {"where": published_where(schema, ("genres", "in_"), values[case])},
     )
     expected = {
         "union": [(both, "Both"), (one, "One"), (second_only, "Second only")],

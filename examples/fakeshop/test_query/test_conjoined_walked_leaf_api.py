@@ -30,7 +30,6 @@ from django.db import connection
 from django.db.models import Model, QuerySet
 from django.test.utils import CaptureQueriesContext
 from django_filters import Filter, ModelMultipleChoiceFilter, MultipleChoiceFilter
-from graphql import GraphQLInputObjectType, get_named_type
 from graphql_client import (
     JSONObject,
     SchemaMount,
@@ -59,11 +58,7 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import read_attr
-from django_strawberry_framework.utils.typing import (
-    graphql_input_fields,
-    graphql_type_of,
-)
-from tests._idioms import rows_filter_input
+from tests._idioms import published_where, rows_filter_input
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -404,26 +399,6 @@ def _schema(
     return schema, types
 
 
-def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
-    """``value`` under the published names of ``python_path``, read from the executing schema."""
-    current = rows_filter_input(schema)
-    names: list[str] = []
-    for index, name in enumerate(python_path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == name)
-        wire = schema.config.name_converter.from_field(field)
-        names.append(wire)
-        if index < len(python_path) - 1:
-            child = get_named_type(graphql_type_of(graphql_input_fields(current)[wire]))
-            assert isinstance(child, GraphQLInputObjectType)
-            current = child
-    result: JSONObject = {names[-1]: value}
-    for wire in reversed(names[:-1]):
-        result = {wire: result}
-    return result
-
-
 def _post(
     schema: DjangoSchema,
     parent: type[Model],
@@ -519,7 +494,9 @@ def test_a_walked_conjoined_leaf_keeps_a_parent_reaching_a_visible_row_for_each_
             "probe",
         )
         value = shape.wire(kind, answer.labels)
-        where: JSONObject = _where(schema, (leaf, "exact"), value) if typed else {leaf: value}
+        where: JSONObject = (
+            published_where(schema, (leaf, "exact"), value) if typed else {leaf: value}
+        )
         answered[case] = _post(schema, shape.parent, where, typed=typed)
         rows = answer.visible if walk == "hiding" and answer.visible is not None else answer.every
         expected[case] = (list(rows), _STATEMENTS[kind])
@@ -555,11 +532,14 @@ def test_a_walked_required_conjoined_leaf_asks_is_noop_once_of_the_whole_value(
     every_rows, every_statements = _post(
         schema,
         shape.parent,
-        _where(schema, ("probe", "exact"), every),
+        published_where(schema, ("probe", "exact"), every),
     )
     # A value constraining something runs the statements one constraining nothing runs: the
     # default ``is_noop`` counts the choices for the whole value, never for each value.
-    assert (every_rows, _post(schema, shape.parent, _where(schema, ("probe", "exact"), two))) == (
+    assert (
+        every_rows,
+        _post(schema, shape.parent, published_where(schema, ("probe", "exact"), two)),
+    ) == (
         [
             "alpha",
             "beta",
@@ -634,7 +614,7 @@ def test_a_conjoined_key_override_keeps_a_parent_reaching_a_visible_row_each_val
 
     def where(leaf: str, codes: Sequence[str]) -> JSONObject:
         sent = value(*codes)
-        return _where(schema, (leaf, "exact"), sent) if typed else {leaf: sent}
+        return published_where(schema, (leaf, "exact"), sent) if typed else {leaf: sent}
 
     assert {
         case: _post(schema, shape.parent, where(leaf, codes), typed=typed)[0]
@@ -704,7 +684,7 @@ def test_a_conjoined_child_leaf_answers_per_child_row_nested_and_over_the_parent
         (spelling, titles): _post(
             schema,
             models.Branch,
-            _where(
+            published_where(
                 schema,
                 ("shelves", "book_title", "exact")
                 if spelling == "nested"
@@ -765,9 +745,9 @@ def test_a_conjoined_global_id_leaf_keeps_explicit_empty_distinct_from_omission(
         case: _post(schema, shape.parent, where)[0]
         for case, where in (
             ("omitted", {}),
-            ("null", _where(schema, ("probe", "exact"), None)),
-            ("empty", _where(schema, ("probe", "exact"), [])),
-            ("selected", _where(schema, ("probe", "exact"), selected)),
+            ("null", published_where(schema, ("probe", "exact"), None)),
+            ("empty", published_where(schema, ("probe", "exact"), [])),
+            ("selected", published_where(schema, ("probe", "exact"), selected)),
         )
     } == {
         "omitted": every,
@@ -800,7 +780,7 @@ def test_a_walked_conjoined_global_id_in_leaf_applies_its_list_in_one_predicate(
         return [global_id_for(types[models.Shelf], key) for key in shape.value(codes)]
 
     assert [
-        _post(schema, shape.parent, _where(schema, ("probe", "in_"), ids(*codes)))[0]
+        _post(schema, shape.parent, published_where(schema, ("probe", "in_"), ids(*codes)))[0]
         for codes in (("a1", "a2"), ("a1", "b1"))
     ] == [["alpha"], ["alpha", "beta"]]
 
@@ -861,6 +841,8 @@ def test_a_conjoined_method_filter_copied_from_a_child_set_receives_the_whole_va
         }
     )
     assert [
-        _post(schema, models.Branch, _where(schema, (flat_name, "exact"), list(titles)))[0]
+        _post(schema, models.Branch, published_where(schema, (flat_name, "exact"), list(titles)))[
+            0
+        ]
         for titles in (("x1", "x3"), ("x1", "xh"))
     ] == [["alpha", "beta"], ["alpha"]]

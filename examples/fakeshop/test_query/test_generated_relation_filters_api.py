@@ -20,10 +20,8 @@ import strawberry
 from apps.library import models as library_models
 from django.db import connection, models
 from django.test.utils import CaptureQueriesContext
-from graphql import GraphQLInputObjectType, get_named_type
 from graphql_client import JSONObject, SchemaMount, graphql_payload, json_at, json_list, json_str
 from strategy_schemas import make_django_type
-from strawberry.types.base import StrawberryObjectDefinition
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -36,11 +34,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils.typing import (
-    graphql_input_fields,
-    graphql_type_of,
-)
-from tests._idioms import rows_filter_input, saved_pk
+from tests._idioms import published_where, rows_filter_input, saved_pk
 from tests.optimizer import _link_models
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -84,32 +78,6 @@ def _schema(
         config=strawberry_config(),
         extensions=[lambda: optimizer],
     )
-
-
-def _published_path(schema: DjangoSchema, python_path: Sequence[str]) -> tuple[str, ...]:
-    """Ask Strawberry's definitions/converter for every actual input field spelling."""
-    current = rows_filter_input(schema)
-    published: list[str] = []
-    for index, python_name in enumerate(python_path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == python_name)
-        wire_name = schema.config.name_converter.from_field(field)
-        published.append(wire_name)
-        named = get_named_type(graphql_type_of(graphql_input_fields(current)[wire_name]))
-        if index < len(python_path) - 1:
-            assert isinstance(named, GraphQLInputObjectType)
-            current = named
-    return tuple(published)
-
-
-def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
-    names = _published_path(schema, python_path)
-    assert names
-    bag: JSONObject = {names[-1]: value}
-    for wire_name in reversed(names[:-1]):
-        bag = {wire_name: bag}
-    return bag
 
 
 def _document(schema: DjangoSchema, selection: str) -> str:
@@ -190,7 +158,7 @@ def test_generated_forward_fk_membership_decodes_the_whole_requested_list(case: 
             schema,
             _document(schema, "title"),
             variables={
-                "where": _where(schema, ("shelf", "in_"), values[case]),
+                "where": published_where(schema, ("shelf", "in_"), values[case]),
             },
         )
     if case == "malformed-index":
@@ -279,7 +247,7 @@ def _foreign_object_request(
                 schema,
                 _document(schema, "name parent { label }"),
                 variables={
-                    "where": _where(schema, ("parent", "exact"), value),
+                    "where": published_where(schema, ("parent", "exact"), value),
                 },
             )
         assert payload == {
@@ -448,7 +416,7 @@ def _to_field_inputs(
         if nested
         else ("favoring_profiles_favorite_genre", lookup)
     )
-    return _where(schema, path, values[case]), expected[case]
+    return published_where(schema, path, values[case]), expected[case]
 
 
 @pytest.mark.django_db
@@ -540,7 +508,7 @@ def test_generated_reverse_to_field_text_leaf_preserves_each_matching_root_once(
     _profile(matched, "cardio two")
     _profile(decoy, "neuro")
     schema, genre_type = _to_field_schema("postal")
-    where = _where(schema, ("favoring_profiles_postal_code", "i_contains"), "cardio")
+    where = published_where(schema, ("favoring_profiles_postal_code", "i_contains"), "cardio")
     with CaptureQueriesContext(connection) as captured:
         payload = _post(schema, _document(schema, "id name"), variables={"where": where})
     assert payload == {

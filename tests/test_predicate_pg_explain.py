@@ -38,12 +38,10 @@ from schema_reload import reload_all_project_schemas
 
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.utils._narrowing import (
-    call_method,
-    is_list_or_tuple,
     require_instance,
 )
 from django_strawberry_framework.utils.typing import object_result
-from tests._idioms import is_object_list, saved_pk
+from tests._idioms import first_column_texts, saved_pk
 
 pytestmark = [pytest.mark.pg, pytest.mark.django_db]
 
@@ -143,30 +141,13 @@ def _referenced_tables(qs: QuerySet[Model]) -> set[str]:
     }
 
 
-def _first_column_texts(cursor: object) -> list[str]:
-    """The first column of every row the cursor's last statement returned, each a ``str``.
-
-    Django's ``CursorWrapper`` delegates ``fetchall`` to the driver cursor through
-    ``__getattr__``, so the stub types the read ``Any``; each row is checked here instead.
-    """
-    rows = call_method(cursor, "fetchall")
-    assert is_object_list(rows), rows
-    texts: list[str] = []
-    for row in rows:
-        assert is_list_or_tuple(row), row
-        first = row[0]
-        assert isinstance(first, str), first
-        texts.append(first)
-    return texts
-
-
 def _top_actual_rows(qs: QuerySet[Model]) -> tuple[str, int]:
     """Run ``EXPLAIN (ANALYZE, BUFFERS)`` on ``qs``'s exact statement; return the plan and top rows."""
     compiler = require_instance(object_result(qs.query.get_compiler, using=qs.db), SQLCompiler)
     compiled_sql, compiled_params = compiler.as_sql()
     with db_connection.cursor() as cursor:
         cursor.execute("EXPLAIN (ANALYZE, BUFFERS) " + compiled_sql, compiled_params)
-        plan = "\n".join(_first_column_texts(cursor))
+        plan = "\n".join(first_column_texts(cursor))
     top_rows = re.search(r"actual time=[\d.]+\.\.[\d.]+ rows=(\d+)", plan)
     assert top_rows is not None
     return plan, int(top_rows.group(1))

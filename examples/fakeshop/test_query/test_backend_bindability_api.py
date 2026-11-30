@@ -35,7 +35,6 @@ from graphql_client import (
     json_list,
     json_object,
 )
-from strawberry.types.base import StrawberryObjectDefinition
 
 from django_strawberry_framework import (
     DjangoOptimizerExtension,
@@ -48,10 +47,9 @@ from django_strawberry_framework.filters import FilterInput, FilterSet
 from django_strawberry_framework.utils._narrowing import read_attr, require_instance
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
-    graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import saved_pk
+from tests._idioms import published_where, saved_pk
 
 _UNBINDABLE = [{"message": "Enter a value the database can represent.", "code": "invalid"}]
 
@@ -79,23 +77,7 @@ def _where(
     value: object,
 ) -> JSONObject:
     """Read the input's definitions and NameConverter, including actual range-bound names."""
-    current = _input(schema, root)
-    names: list[str] = []
-    for index, name in enumerate(python_path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == name)
-        wire = schema.config.name_converter.from_field(field)
-        names.append(wire)
-        if index < len(python_path) - 1:
-            child = get_named_type(graphql_type_of(graphql_input_fields(current)[wire]))
-            assert isinstance(child, GraphQLInputObjectType)
-            current = child
-    assert names
-    result: JSONObject = {names[-1]: value}
-    for wire in reversed(names[:-1]):
-        result = {wire: result}
-    return result
+    return published_where(schema, python_path, value, input_type=_input(schema, root))
 
 
 def _post(schema: DjangoSchema, root: str, where: JSONObject) -> JSONObject:

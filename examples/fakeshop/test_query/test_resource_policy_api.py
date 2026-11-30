@@ -84,7 +84,7 @@ import pathlib
 import threading
 import warnings
 from collections.abc import Callable, Coroutine, Iterator, Mapping
-from functools import _lru_cache_wrapper, cache, partial, wraps
+from functools import _lru_cache_wrapper, cache, partial
 from typing import TYPE_CHECKING, ClassVar, NewType, TypeAlias
 
 import pytest
@@ -102,7 +102,7 @@ from django.contrib.auth.models import Permission, User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.db.models import Manager, QuerySet, TextChoices
-from django.http import HttpRequest, HttpResponseBase
+from django.http import HttpResponseBase
 from django.test import AsyncClient, Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import include, path
@@ -151,7 +151,6 @@ from django_strawberry_framework.testing import AsyncTestClient, Response, TestC
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of, object_result
-from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedASGIResponse
@@ -211,13 +210,7 @@ def _renamed_probe_schema(overrides: tuple[tuple[str, int], ...]) -> DjangoSchem
 def _renamed_probe_view(**overrides: int) -> Callable[..., HttpResponseBase]:
     """Mount the package view over a renamed probe schema narrowing exactly ``overrides``."""
     frozen = tuple(sorted(overrides.items()))
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(schema=_renamed_probe_schema(frozen))
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _renamed_probe_schema(frozen))
 
 
 @cache
@@ -243,40 +236,19 @@ def _optimized_probe_schema(overrides: tuple[tuple[str, float], ...]) -> DjangoS
 def _optimized_probe_view(**overrides: float) -> Callable[..., HttpResponseBase]:
     """Mount the package view over the optimizer-mounted probe twin."""
     frozen = tuple(sorted(overrides.items()))
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(schema=_optimized_probe_schema(frozen))
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _optimized_probe_schema(frozen))
 
 
 def _probe_view(**overrides: float) -> Callable[..., HttpResponseBase]:
     """Mount the package view over a probe schema narrowing exactly ``overrides``."""
     frozen = tuple(sorted(overrides.items()))
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(schema=_probe_schema(frozen))
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _probe_schema(frozen))
 
 
 def _probe_upload_view(**overrides: int) -> Callable[..., HttpResponseBase]:
     """The upload twin: same probe schema, with upstream's multipart handling on."""
     frozen = tuple(sorted(overrides.items()))
-
-    @wraps(DjangoGraphQLView.as_view())
-    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = DjangoGraphQLView.as_view(
-            schema=_probe_schema(frozen),
-            multipart_uploads_enabled=True,
-        )
-        return built(request, *args, **kwargs)
-
-    return view
+    return schema_view(lambda: _probe_schema(frozen), multipart_uploads_enabled=True)
 
 
 def _uploaded_file(value: object) -> object:
@@ -331,13 +303,7 @@ def _probe_async_view(
 ) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
     """The async twin of ``_probe_view``, so parity is proven on a real event loop."""
     frozen = tuple(sorted(overrides.items()))
-
-    @wraps(AsyncDjangoGraphQLView.as_view())
-    async def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        built = AsyncDjangoGraphQLView.as_view(schema=_probe_schema(frozen))
-        return await built(request, *args, **kwargs)
-
-    return view
+    return async_schema_view(lambda: _probe_schema(frozen))
 
 
 #: The bound the hostile-relation mounts narrow to. One row makes the ceiling and
@@ -712,10 +678,7 @@ def _factory_schema() -> DjangoSchema:
     )
 
 
-@wraps(DjangoGraphQLView.as_view())
-def _factory_view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-    built = DjangoGraphQLView.as_view(schema=_factory_schema())
-    return built(request, *args, **kwargs)
+_factory_view = schema_view(_factory_schema)
 
 
 @strawberry.type

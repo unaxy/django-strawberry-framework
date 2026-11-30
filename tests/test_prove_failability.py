@@ -91,7 +91,7 @@ from django.conf import settings
 import django_strawberry_framework
 from django_strawberry_framework.utils._narrowing import read_attr
 from scripts import _locks, prove_failability
-from tests._idioms import is_object_dict, json_at, json_list, json_loads
+from tests._idioms import is_object_dict, json_at, json_list, json_loads, run_once_before_reading
 
 if TYPE_CHECKING:
     from typing_extensions import TypeIs
@@ -4220,23 +4220,6 @@ def test_the_probe_records_package_file_database_names_and_crash_lines(
     }
 
 
-def _run_once_before_reading(
-    monkeypatch: pytest.MonkeyPatch,
-    target: Path,
-    action: Callable[[], object],
-) -> None:
-    """Run ``action`` once, right before the first ``read_text`` of ``target`` reads it."""
-    real_read_text = Path.read_text
-    pending = [action]
-
-    def _read_text(path: Path, encoding: str | None = None, errors: str | None = None) -> str:
-        if path == target and pending:
-            pending.pop()()
-        return real_read_text(path, encoding=encoding, errors=errors)
-
-    monkeypatch.setattr(Path, "read_text", _read_text)
-
-
 @pytest.mark.usefixtures("fake_repo")
 def test_a_probe_plugin_the_purge_removes_as_it_is_read_is_written_again(
     scratch_root: Path,
@@ -4248,7 +4231,7 @@ def test_a_probe_plugin_the_purge_removes_as_it_is_read_is_written_again(
     entry = _single_entry(tmp_path)
     first = prove_failability._new_capture(scratch_root, entry, "baseline")
     plugin = first.probe_directory / f"{prove_failability.PROBE_MODULE_NAME}.py"
-    _run_once_before_reading(monkeypatch, plugin, plugin.unlink)
+    run_once_before_reading(monkeypatch, plugin, plugin.unlink)
 
     again = prove_failability._new_capture(scratch_root, entry, "mutant")
 
@@ -4265,7 +4248,7 @@ def test_probe_output_the_purge_removes_as_it_is_read_reads_as_none(
         json.dumps({"kind": "failed", "nodeid": COUNT_ROW, "crash": "t.py:9: boom"}) + "\n",
         encoding="utf-8",
     )
-    _run_once_before_reading(monkeypatch, output, output.unlink)
+    run_once_before_reading(monkeypatch, output, output.unlink)
 
     assert prove_failability._read_probe(output) == ((), ())
 

@@ -18,12 +18,11 @@ over a key annotation coerces its node id through the related key.
 
 from __future__ import annotations
 
-import contextlib
 import datetime
 import uuid
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from decimal import Decimal
-from typing import TYPE_CHECKING, NamedTuple, TypeVar
+from typing import NamedTuple, TypeVar
 
 import django_filters
 import pytest
@@ -78,14 +77,15 @@ from django_strawberry_framework.filters import (
     RangeFilter,
     RelatedFilter,
 )
-from django_strawberry_framework.filters.base import _lookup_operand, _model_lookup_operand
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils.typing import object_result
-from tests._cleaned_filter_sets import cleaned_specimen, priced_filter_class
+from tests._cleaned_filter_sets import (
+    DivisibleBy,
+    cleaned_specimen,
+    priced_filter_class,
+    registered_lookup,
+)
 from tests._idioms import saved_pk
-
-if TYPE_CHECKING:
-    from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _M = TypeVar("_M", bound=django_models.Model)
@@ -896,37 +896,6 @@ def test_a_pattern_lookup_over_an_integer_annotation_compares_the_decimal_as_sen
     assert_database_answer(payload, "rows", answer)
 
 
-class _DivisibleBy(django_models.Lookup):
-    """A project lookup on integer columns, as Django's custom-lookup guide writes one."""
-
-    lookup_name = "divisible_by"
-
-    @override
-    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
-        lhs, lhs_params = self.process_lhs(compiler, connection)
-        rhs, rhs_params = self.process_rhs(compiler, connection)
-        return f"{lhs} %% {rhs} = 0", (*lhs_params, *rhs_params)
-
-
-@contextlib.contextmanager
-def _registered_lookup(
-    field_class: type[django_models.Field[object, object]],
-    lookup: type[django_models.Lookup],
-) -> Generator[None]:
-    """Register ``lookup`` on ``field_class`` while open, then drop the operands it resolved.
-
-    ``filters/base.py`` caches each column's resolved lookup operand for the process; an
-    entry written under the registration would outlive it into the next test on the
-    worker.
-    """
-    try:
-        with register_lookup(field_class, lookup):
-            yield
-    finally:
-        _lookup_operand.cache_clear()
-        _model_lookup_operand.cache_clear()
-
-
 class _DivisibleAnnotationFilter(FilterSet):
     divisible = django_filters.NumberFilter(field_name="n", lookup_expr="divisible_by")
 
@@ -952,7 +921,7 @@ def test_a_project_lookup_over_an_integer_annotation_receives_the_number_as_sent
         row = cleaned_specimen(label, kept=False)
         row.unsigned_big = stored
         row.save(update_fields=["unsigned_big"])
-    with _registered_lookup(django_models.IntegerField, _DivisibleBy):
+    with registered_lookup(django_models.IntegerField, DivisibleBy):
 
         class DivisibleOutput(DjangoType):
             class Meta:

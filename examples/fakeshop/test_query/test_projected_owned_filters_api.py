@@ -34,7 +34,6 @@ from graphql_client import (
 )
 from strategy_schemas import make_django_type
 from strawberry import relay
-from strawberry.types.base import StrawberryObjectDefinition
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -52,10 +51,9 @@ from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import read_attr, require_instance
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
-    graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import root_table_sql, rows_page, saved_pk
+from tests._idioms import published_where, root_table_sql, rows_page, saved_pk
 
 _M = TypeVar("_M", bound=django_models.Model)
 
@@ -158,23 +156,7 @@ def _where(
     root: str = "rows",
 ) -> JSONObject:
     """Read the executing input's definitions and configured NameConverter at every hop."""
-    current = _filter_input(schema, root)
-    published: list[str] = []
-    for index, name in enumerate(python_path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == name)
-        wire = schema.config.name_converter.from_field(field)
-        published.append(wire)
-        if index < len(python_path) - 1:
-            target = get_named_type(graphql_type_of(graphql_input_fields(current)[wire]))
-            assert isinstance(target, GraphQLInputObjectType)
-            current = target
-    assert published
-    result: JSONObject = {published[-1]: value}
-    for wire in reversed(published[:-1]):
-        result = {wire: result}
-    return result
+    return published_where(schema, python_path, value, input_type=_filter_input(schema, root))
 
 
 def _document(schema: DjangoSchema, scalar: str) -> str:

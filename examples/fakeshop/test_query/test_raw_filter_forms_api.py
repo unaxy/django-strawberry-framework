@@ -50,12 +50,11 @@ A raw key past a self relation reads the parent type's annotation of its name wh
 ``filter_queryset`` annotates the same name on the rows it filters, under every driver.
 """
 
-import contextlib
 import datetime
 from collections.abc import Callable, Generator, Iterable, Mapping
 from decimal import Decimal
 from functools import wraps
-from typing import TYPE_CHECKING, ClassVar, NamedTuple
+from typing import ClassVar, NamedTuple
 
 import django_filters
 import pytest
@@ -69,17 +68,14 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import FieldError
 from django.db import connection
-from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models import (
     Count,
     DurationField,
     ExpressionWrapper,
     F,
-    Field,
     FilteredRelation,
     ForeignKey,
     IntegerField,
-    Lookup,
     Model,
     OuterRef,
     QuerySet,
@@ -87,11 +83,9 @@ from django.db.models import (
     Value,
 )
 from django.db.models.functions import Upper
-from django.db.models.sql.compiler import SQLCompiler
 from django.forms.utils import ErrorDict
 from django.http import HttpRequest, HttpResponseBase, JsonResponse, QueryDict
 from django.test import Client, override_settings
-from django.test.utils import register_lookup
 from django.urls import path
 from django.utils.translation import gettext_lazy
 from django_filters import CharFilter
@@ -132,7 +126,6 @@ from django_strawberry_framework.filters import (
     RangeFilter,
     RelatedFilter,
 )
-from django_strawberry_framework.filters.base import _lookup_operand, _model_lookup_operand
 from django_strawberry_framework.utils._narrowing import (
     is_list_or_tuple,
     is_queryset,
@@ -142,14 +135,13 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.views import DjangoGraphQLView
 from tests._cleaned_filter_sets import (
     KEPT_EXTERNAL_ID,
+    DivisibleBy,
     PackageCleanedScalarSet,
     PlainCleanedScalarSet,
     cleaned_specimen,
+    registered_lookup,
 )
 from tests._idioms import respelled_filter, saved_pk
-
-if TYPE_CHECKING:
-    from django.db.models.sql.compiler import _AsSqlType
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _CURRENT: dict[str, DjangoSchema | None] = {"schema": None}
@@ -1186,37 +1178,6 @@ def test_a_declared_regex_over_an_integer_column_answers_as_djangos_own_regex(
     assert len(recorded) == 1, recorded
 
 
-@contextlib.contextmanager
-def _registered_lookup(
-    field_class: type[Field[object, object]],
-    lookup: type[Lookup],
-) -> Generator[None]:
-    """Register ``lookup`` on ``field_class`` while open, then drop the operands it resolved.
-
-    ``filters/base.py`` caches each column's resolved lookup operand for the process; an
-    entry written under the registration would outlive it into the next test on the
-    worker.
-    """
-    try:
-        with register_lookup(field_class, lookup):
-            yield
-    finally:
-        _lookup_operand.cache_clear()
-        _model_lookup_operand.cache_clear()
-
-
-class _DivisibleBy(Lookup):
-    """A project lookup on integer columns, as Django's custom-lookup guide writes one."""
-
-    lookup_name = "divisible_by"
-
-    @override
-    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> "_AsSqlType":
-        lhs, lhs_params = self.process_lhs(compiler, connection)
-        rhs, rhs_params = self.process_rhs(compiler, connection)
-        return f"{lhs} %% {rhs} = 0", (*lhs_params, *rhs_params)
-
-
 @pytest.mark.django_db
 @pytest.mark.parametrize("parent", ["package", "django-filter"])
 def test_a_project_lookup_receives_the_number_its_form_cleaned(
@@ -1240,7 +1201,7 @@ def test_a_project_lookup_receives_the_number_its_form_cleaned(
         row.unsigned_big = stored
         row.save(update_fields=["unsigned_big"])
     base = {"package": FilterSet, "django-filter": django_filters.FilterSet}[parent]
-    with _registered_lookup(IntegerField, _DivisibleBy):
+    with registered_lookup(IntegerField, DivisibleBy):
         declared = type(
             "DivisibleBySet",
             (base,),

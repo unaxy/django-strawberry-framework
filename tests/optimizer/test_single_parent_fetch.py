@@ -18,7 +18,7 @@ owner), as is the unhashable/NULL ``_deduplicate_parent_ids`` TypeError arm
 imported here, not re-tested.
 """
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 
 import pytest
 from apps.library.models import Book, Branch, Genre, LendingDesk, Shelf, Venue
@@ -44,6 +44,7 @@ from django_strawberry_framework.optimizer.single_parent_fetch import (
     single_parent_spec,
 )
 from tests._django_private import has_prefetched_objects_cache
+from tests._idioms import instances_of
 from tests.optimizer._builders import filter_prefetch_queryset
 from tests.optimizer._builders import nested_connection_request as _request
 
@@ -59,15 +60,6 @@ def _shelf_books_request(**overrides: object) -> NestedConnectionRequest:
     overrides.setdefault("order_by", ("title", "id"))
     overrides.setdefault("with_total_count", False)
     return _request(Shelf, "books", **overrides)
-
-
-def _books(rows: Iterable[Model]) -> list[Book]:
-    """Materialize ``rows``, proving each is a ``Book`` instance."""
-    proven: list[Book] = []
-    for row in rows:
-        assert isinstance(row, Book)
-        proven.append(row)
-    return proven
 
 
 def _planned_single_parent_queryset(
@@ -322,7 +314,7 @@ def test_fast_path_synthesizes_forward_row_numbers() -> None:
     rows = _fetch_single_parent_rows(queryset)
     assert rows is not None
     # order_by title, LIMIT 2.
-    assert [row.title for row in _books(rows)] == ["t1", "t2"]
+    assert [row.title for row in instances_of(Book, rows)] == ["t1", "t2"]
     assert [getattr(row, WINDOW_ROW_NUMBER) for row in rows] == [1, 2]
     assert not any(hasattr(row, WINDOW_TOTAL_COUNT) for row in rows)
 
@@ -338,7 +330,7 @@ def test_fast_path_probe_overfetches_the_sentinel_row() -> None:
     )
     rows = _fetch_single_parent_rows(queryset)
     assert rows is not None
-    assert [row.title for row in _books(rows)] == ["t1", "t2", "t3"]
+    assert [row.title for row in instances_of(Book, rows)] == ["t1", "t2", "t3"]
     assert [getattr(row, WINDOW_ROW_NUMBER) for row in rows] == [1, 2, 3]
 
 

@@ -125,7 +125,7 @@ from django_strawberry_framework.utils.connections import (
 )
 from django_strawberry_framework.utils.querysets import _COMBINED_WHAT
 from tests._definition import make_definition
-from tests._idioms import as_django_type, saved_pk
+from tests._idioms import as_django_type, instances_of, saved_pk
 from tests._info import make_info, raw_info_of
 
 from ._link_models import LnkPairChild, LnkParent, LnkSlugChild
@@ -237,15 +237,6 @@ def _prefetches(lookups: Iterable[object]) -> list[Prefetch[str]]:
 def _children(selection: object) -> list[object]:
     """The ``selections`` list a ``_sel`` fake (or a merged clone of one) carries."""
     return require(read_attr(selection, "selections"), is_list)
-
-
-def _fake_fields(selections: Sequence[object]) -> list[SimpleNamespace]:
-    """``selections`` proven to be the ``_sel`` fakes the test built."""
-    fakes: list[SimpleNamespace] = []
-    for selection in selections:
-        assert isinstance(selection, SimpleNamespace)
-        fakes.append(selection)
-    return fakes
 
 
 def _attname(model: type[Model], name: str) -> str:
@@ -4974,7 +4965,7 @@ def test_mutation_payload_child_selections_flattens_slot_children_only(slot: str
     ``errors`` envelope sibling never reaches the walker.
     """
     derived = _mutation_refetch_selections(_op_info(OperationType.MUTATION), slot)
-    fields = _fake_fields(derived)
+    fields = instances_of(SimpleNamespace, derived)
     assert [read_attr(selection, "name") for selection in fields] == [
         "name",
         "category",

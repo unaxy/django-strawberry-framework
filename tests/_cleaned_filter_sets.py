@@ -1,13 +1,25 @@
 """Shared consumer filter declarations and rows for scalar range and list form contracts."""
 
+import contextlib
 import datetime
 import uuid
+from collections.abc import Generator
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 import django_filters
 from apps.scalars import models as scalar_models
+from django.db.backends.base.base import BaseDatabaseWrapper
+from django.db.models import Field, Lookup
+from django.db.models.sql.compiler import SQLCompiler
+from django.test.utils import register_lookup
+from typing_extensions import override
 
 from django_strawberry_framework.filters import FilterSet, ListFilter, RangeFilter
+from django_strawberry_framework.filters.base import _lookup_operand, _model_lookup_operand
+
+if TYPE_CHECKING:
+    from django.db.models.sql.compiler import _AsSqlType
 
 
 class PackageCleanedScalarSet(FilterSet):
@@ -91,3 +103,34 @@ def priced_filter_class() -> type[FilterSet]:
             }
 
     return PricedSpecimenFilter
+
+
+@contextlib.contextmanager
+def registered_lookup(
+    field_class: type[Field[object, object]],
+    lookup: type[Lookup],
+) -> Generator[None]:
+    """Register ``lookup`` on ``field_class`` while open, then drop the operands it resolved.
+
+    ``filters/base.py`` caches each column's resolved lookup operand for the process; an
+    entry written under the registration would outlive it into the next test on the
+    worker.
+    """
+    try:
+        with register_lookup(field_class, lookup):
+            yield
+    finally:
+        _lookup_operand.cache_clear()
+        _model_lookup_operand.cache_clear()
+
+
+class DivisibleBy(Lookup):
+    """A project lookup on integer columns, as Django's custom-lookup guide writes one."""
+
+    lookup_name = "divisible_by"
+
+    @override
+    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> "_AsSqlType":
+        lhs, lhs_params = self.process_lhs(compiler, connection)
+        rhs, rhs_params = self.process_rhs(compiler, connection)
+        return f"{lhs} %% {rhs} = 0", (*lhs_params, *rhs_params)

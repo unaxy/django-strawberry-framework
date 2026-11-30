@@ -146,6 +146,7 @@ import pickle
 import sys
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from pathlib import Path
 from types import FunctionType, ModuleType
 from typing import (
     TYPE_CHECKING,
@@ -162,6 +163,7 @@ from typing import (
 )
 
 import django
+import graphql_client
 import pytest
 import strawberry
 from apps.library.models import Genre
@@ -185,15 +187,23 @@ from django_strawberry_framework import DjangoModelPermission, DjangoSchema, Dja
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import (
+    call_method,
     instance_state,
     is_awaitable,
+    is_list_or_tuple,
     list_of,
     pk_of,
     read_attr,
+    require_instance,
 )
 from django_strawberry_framework.utils.canonical import canonical_sort_key
 from django_strawberry_framework.utils.querysets import model_for
-from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of, object_result
+from django_strawberry_framework.utils.typing import (
+    graphql_fields,
+    graphql_input_fields,
+    graphql_type_of,
+    object_result,
+)
 
 if TYPE_CHECKING:
     from asgiref.typing import WebSocketScope
@@ -416,6 +426,28 @@ def is_object_list(value: object) -> "TypeIs[list[object]]":
     return isinstance(value, list)
 
 
+def instances_of(cls: type[_T], items: Iterable[object]) -> list[_T]:
+    """Materialize ``items``, proving each is a ``cls`` instance."""
+    return [require_instance(item, cls) for item in items]
+
+
+def first_column_texts(cursor: object) -> list[str]:
+    """The first column of every row the cursor's last statement returned, each a ``str``.
+
+    Django's ``CursorWrapper`` delegates ``fetchall`` to the driver cursor through
+    ``__getattr__``, so the stub types the read ``Any``; each row is checked here instead.
+    """
+    rows = call_method(cursor, "fetchall")
+    assert is_object_list(rows), rows
+    texts: list[str] = []
+    for row in rows:
+        assert is_list_or_tuple(row), row
+        first = row[0]
+        assert isinstance(first, str), first
+        texts.append(first)
+    return texts
+
+
 #: ``json.loads``, its result typed ``object``.
 json_loads: Callable[..., object] = json.loads
 
@@ -550,6 +582,23 @@ def run_capturing(errors: list[BaseException], fn: Callable[[], object]) -> None
         fn()
     except BaseException as exc:  # noqa: BLE001 - worker thread reports to the main thread
         errors.append(exc)
+
+
+def run_once_before_reading(
+    monkeypatch: pytest.MonkeyPatch,
+    target: Path,
+    action: Callable[[], object],
+) -> None:
+    """Run ``action`` once, right before the first ``read_text`` of ``target`` reads it."""
+    real_read_text = Path.read_text
+    pending = [action]
+
+    def _read_text(path: Path, encoding: str | None = None, errors: str | None = None) -> str:
+        if path == target and pending:
+            pending.pop()()
+        return real_read_text(path, encoding=encoding, errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", _read_text)
 
 
 def definition_raises(cls: _ClassT) -> _ClassT:
@@ -909,6 +958,43 @@ def rows_filter_input(schema: DjangoSchema) -> GraphQLInputObjectType:
     named = get_named_type(graphql_type_of(graphql_fields(query)["rows"].args["filter"]))
     assert isinstance(named, GraphQLInputObjectType)
     return named
+
+
+def published_where(
+    schema: DjangoSchema,
+    python_path: Sequence[str],
+    value: object,
+    *,
+    input_type: GraphQLInputObjectType | None = None,
+) -> "JSONObject":
+    """``value`` nested under the names ``schema`` publishes for ``python_path``, hop by hop."""
+    current = rows_filter_input(schema) if input_type is None else input_type
+    names: list[str] = []
+    for index, name in enumerate(python_path):
+        definition = schema.get_type_by_name(current.name)
+        assert isinstance(definition, StrawberryObjectDefinition)
+        field = next(field for field in definition.fields if field.python_name == name)
+        wire = schema.config.name_converter.from_field(field)
+        names.append(wire)
+        child = get_named_type(graphql_type_of(graphql_input_fields(current)[wire]))
+        if index < len(python_path) - 1:
+            assert isinstance(child, GraphQLInputObjectType)
+            current = child
+    assert names
+    result: JSONObject = {names[-1]: value}
+    for wire in reversed(names[:-1]):
+        result = {wire: result}
+    return result
+
+
+def leaf_type_name(schema: DjangoSchema, python_path: tuple[str, str]) -> str:
+    """The published scalar of one operator-bag leaf of the ``rows`` filter, by wire name."""
+    where = published_where(schema, python_path, None)
+    head = next(iter(where))
+    lookup = next(iter(graphql_client.json_object(where, head)))
+    bag = get_named_type(graphql_type_of(graphql_input_fields(rows_filter_input(schema))[head]))
+    assert isinstance(bag, GraphQLInputObjectType)
+    return get_named_type(graphql_type_of(graphql_input_fields(bag)[lookup])).name
 
 
 def as_django_type(cls: type[object]) -> type[DjangoType]:

@@ -17,7 +17,6 @@ from apps.library import models
 from apps.library.filters import ModelChoiceInFilter
 from django.db import models as django_models
 from django_filters import CharFilter, ModelChoiceFilter, ModelMultipleChoiceFilter
-from graphql import GraphQLInputObjectType, get_named_type
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -28,7 +27,6 @@ from graphql_client import (
     json_object,
 )
 from strategy_schemas import make_django_type
-from strawberry.types.base import StrawberryObjectDefinition
 
 from django_strawberry_framework import (
     DjangoConnectionField,
@@ -45,11 +43,7 @@ from django_strawberry_framework.filters import (
     RelatedFilter,
 )
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils.typing import (
-    graphql_input_fields,
-    graphql_type_of,
-)
-from tests._idioms import rows_filter_input, saved_pk
+from tests._idioms import published_where, rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _MOUNT = SchemaMount(__name__, "graphql-visible-keys/")
@@ -63,27 +57,6 @@ def _post(schema: DjangoSchema, where: JSONObject) -> JSONObject:
     )
     with _MOUNT.serving(schema):
         return graphql_payload(query, variables={"where": where}, url="/graphql-visible-keys/")
-
-
-def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
-    """Use the executing definitions and configured NameConverter for every published name."""
-    current = rows_filter_input(schema)
-    names: list[str] = []
-    for index, name in enumerate(python_path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == name)
-        wire = schema.config.name_converter.from_field(field)
-        names.append(wire)
-        if index < len(python_path) - 1:
-            child = get_named_type(graphql_type_of(graphql_input_fields(current)[wire]))
-            assert isinstance(child, GraphQLInputObjectType)
-            current = child
-    assert names
-    result: JSONObject = {names[-1]: value}
-    for wire in reversed(names[:-1]):
-        result = {wire: result}
-    return result
 
 
 def _expected(root: type[DjangoType], rows: Sequence[models.Genre]) -> JSONObject:
@@ -321,7 +294,7 @@ def test_generated_raw_reverse_membership_reads_all_visible_requested_targets(
     # Same-carrier first-target control also owns the original single-visible-ID verdict.
     assert _post(
         schema,
-        _where(schema, ("books", "exact"), [saved_pk(world.books["first"])]),
+        published_where(schema, ("books", "exact"), [saved_pk(world.books["first"])]),
     ) == _expected(
         root,
         _rows(world, "first-only", "both"),
@@ -331,7 +304,7 @@ def test_generated_raw_reverse_membership_reads_all_visible_requested_targets(
         if target == "visible-members"
         else [saved_pk(world.books[target])]
     )
-    payload = _post(schema, _where(schema, ("books", "exact"), keys))
+    payload = _post(schema, published_where(schema, ("books", "exact"), keys))
     expected = (
         _rows(world, "first-only", "second-only", "both") if target == "visible-members" else []
     )
@@ -347,7 +320,7 @@ def test_inactive_relation_key_keeps_empty_and_linked_roots_without_child_sql(
     """Omitted/None isNull does not impose existence; pure hook-call identity remains a private assertion."""
     world = _world()
     schema, root, _book_type, _wrong_type = _holder(mode="generated", declared=True)
-    where = {} if case == "omitted" else _where(schema, ("books", "is_null"), None)
+    where = {} if case == "omitted" else published_where(schema, ("books", "is_null"), None)
     sqls = record_compiled_sql()
     assert _post(schema, where) == _expected(root, list(world.genres.values()))
     assert all('"library_book"' not in sql for sql in sqls), sqls
@@ -405,7 +378,7 @@ def test_authored_reverse_key_carriers_read_the_same_visible_target_rows(
         expected = (
             _rows(world, "first-only", "second-only", "both") if visibility == "visible" else []
         )
-    assert _post(schema, _where(schema, leaf, value)) == _expected(root, expected)
+    assert _post(schema, published_where(schema, leaf, value)) == _expected(root, expected)
 
 
 _REVERSE_LEAF_CASES = [
@@ -430,22 +403,22 @@ def test_reverse_column_and_null_leaves_use_the_hidden_absent_world(
     world = _world()
     schema, root, _book_type, _wrong_type = _holder(mode="generated", declared=declared)
     if case == "positive":
-        where = _where(schema, ("books_title", "exact"), "x")
+        where = published_where(schema, ("books_title", "exact"), "x")
         expected = _rows(world, "first-only", "both")
     elif case in {"null-subtitle", "nonnull-subtitle"}:
         null = case == "null-subtitle"
-        where = _where(schema, ("books_subtitle", "is_null"), null)
+        where = published_where(schema, ("books_subtitle", "is_null"), null)
         expected = (
             _rows(world, "first-only", "both", "hidden-only", "neither")
             if null
             else _rows(world, "second-only", "both")
         )
     elif case == "exclude":
-        where = _where(schema, ("without_title", "exact"), "x")
+        where = published_where(schema, ("without_title", "exact"), "x")
         expected = _rows(world, "second-only", "hidden-only", "neither")
     else:
         null = case == "no-visible-book"
-        where = _where(schema, ("books", "is_null"), null)
+        where = published_where(schema, ("books", "is_null"), null)
         expected = (
             _rows(world, "hidden-only", "neither")
             if null
@@ -460,7 +433,7 @@ def test_expanded_reverse_child_column_reads_only_visible_books() -> None:
     world = _world()
     schema, root, _book_type, _wrong_type = _holder(mode="generated", declared=True)
 
-    payload = _post(schema, _where(schema, ("visible_books_title", "exact"), "x"))
+    payload = _post(schema, published_where(schema, ("visible_books_title", "exact"), "x"))
 
     assert payload == _expected(root, _rows(world, "first-only", "both")), payload
 
@@ -489,10 +462,10 @@ def test_undeclared_globalid_carrier_rejects_a_real_other_models_vocabulary(
         if kind == "single-exact"
         else _rows(world, "first-only", "second-only", "both")
     )
-    assert _post(schema, _where(schema, leaf, valid)) == _expected(root, expected)
+    assert _post(schema, published_where(schema, leaf, valid)) == _expected(root, expected)
     sqls = record_compiled_sql()
     bad: object = wrong_id if kind == "single-exact" else [wrong_id]
-    payload = _post(schema, _where(schema, leaf, bad))
+    payload = _post(schema, published_where(schema, leaf, bad))
     assert payload["data"] is None, payload
     assert len(json_list(payload, "errors")) == 1
     error = json_object(payload, "errors", 0)
@@ -580,9 +553,12 @@ def test_generated_key_after_two_undeclared_hops_requires_both_visible_targets(
         config=strawberry_config(),
         extensions=[lambda: optimizer],
     )
-    positive = _where(schema, ("books_shelf", "exact"), saved_pk(shelves["visible-open"]))
+    positive = published_where(schema, ("books_shelf", "exact"), saved_pk(shelves["visible-open"]))
     positive_rows = [genres["visible-open"], second_positive]
     assert _post(schema, positive) == _expected(root, positive_rows)
     key = f"{book_visibility}-{shelf_visibility}"
-    payload = _post(schema, _where(schema, ("books_shelf", "exact"), saved_pk(shelves[key])))
+    payload = _post(
+        schema,
+        published_where(schema, ("books_shelf", "exact"), saved_pk(shelves[key])),
+    )
     assert payload == _expected(root, positive_rows if key == "visible-open" else [])

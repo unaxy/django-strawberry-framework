@@ -34,11 +34,10 @@ from django_strawberry_framework.optimizer.lateral_fetch import (
 from django_strawberry_framework.optimizer.nested_fetch import NestedConnectionRequest
 from django_strawberry_framework.optimizer.plans import OptimizationPlan
 from django_strawberry_framework.utils._narrowing import (
-    call_method,
     instance_state,
-    is_list_or_tuple,
 )
 from tests._idioms import (
+    first_column_texts,
     is_object_list,
     run_capturing,
     saved_pk,
@@ -64,23 +63,6 @@ def _prefetched_rows(instance: Model, to_attr: str, model: type[_RowT]) -> list[
     typed = [row for row in rows if isinstance(row, model)]
     assert len(typed) == len(rows)
     return typed
-
-
-def _first_column_texts(cursor: object) -> list[str]:
-    """The first column of every row the cursor's last statement returned, each a ``str``.
-
-    Django's ``CursorWrapper`` delegates ``fetchall`` to the driver cursor through
-    ``__getattr__``, so the stub types the read ``Any``; each row is checked here instead.
-    """
-    rows = call_method(cursor, "fetchall")
-    assert is_object_list(rows), rows
-    texts: list[str] = []
-    for row in rows:
-        assert is_list_or_tuple(row), row
-        first = row[0]
-        assert isinstance(first, str), first
-        texts.append(first)
-    return texts
 
 
 @runtime_checkable
@@ -283,7 +265,7 @@ def test_keyset_lateral_seek_is_an_index_seek() -> None:
             # params; build_lateral_sql returns the backend-prepared values as ``list[object]``,
             # which the driver binds
             cursor.execute(f"EXPLAIN {sql}", params)  # pyright: ignore[reportArgumentType]
-            explain_plan = " ".join(_first_column_texts(cursor))
+            explain_plan = " ".join(first_column_texts(cursor))
         finally:
             cursor.execute("SET enable_seqscan = on")
             cursor.execute("DROP INDEX keyset_seek_pin_idx")

@@ -22,7 +22,6 @@ from graphql import GraphQLInputObjectType, get_named_type
 from graphql_client import JSONObject, SchemaMount, graphql_payload, response_json
 from strategy_schemas import make_django_type
 from strawberry.scalars import JSON
-from strawberry.types.base import StrawberryObjectDefinition
 
 from django_strawberry_framework import (
     DjangoConnectionField,
@@ -37,10 +36,9 @@ from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
-    graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import rows_page, saved_pk
+from tests._idioms import published_where, rows_page, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -174,23 +172,12 @@ def _where(
     argument: str = "filter",
 ) -> JSONObject:
     """Ask the actual definitions and configured converter, rather than guessing published names."""
-    current = _input(schema, argument=argument)
-    published: list[str] = []
-    for index, name in enumerate(python_path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == name)
-        wire = schema.config.name_converter.from_field(field)
-        published.append(wire)
-        if index < len(python_path) - 1:
-            target = get_named_type(graphql_type_of(graphql_input_fields(current)[wire]))
-            assert isinstance(target, GraphQLInputObjectType)
-            current = target
-    assert published
-    result: JSONObject = {published[-1]: value}
-    for wire in reversed(published[:-1]):
-        result = {wire: result}
-    return result
+    return published_where(
+        schema,
+        python_path,
+        value,
+        input_type=_input(schema, argument=argument),
+    )
 
 
 def _arm(

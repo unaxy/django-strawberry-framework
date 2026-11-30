@@ -49,6 +49,7 @@ from django_strawberry_framework.optimizer.selections import (
     should_include,
 )
 from django_strawberry_framework.utils._narrowing import is_list, read_attr, require
+from tests._idioms import instances_of
 from tests._info import make_info, raw_info_of
 
 
@@ -57,15 +58,6 @@ def _operation(doc: DocumentNode) -> OperationDefinitionNode:
     operation = doc.definitions[0]
     assert isinstance(operation, OperationDefinitionNode)
     return operation
-
-
-def _field_nodes(selections: Iterable[object]) -> list[FieldNode]:
-    """Materialize ``selections``, proving each is a ``FieldNode``."""
-    fields: list[FieldNode] = []
-    for selection in selections:
-        assert isinstance(selection, FieldNode)
-        fields.append(selection)
-    return fields
 
 
 def _field(
@@ -115,7 +107,10 @@ def test_ast_child_selections_returns_children_or_empty() -> None:
     doc = parse("{ a { b c } d }")
     operation = _operation(doc)
     field_a, field_d = ast_child_selections(operation)
-    assert {c.name.value for c in _field_nodes(ast_child_selections(field_a))} == {"b", "c"}
+    assert {c.name.value for c in instances_of(FieldNode, ast_child_selections(field_a))} == {
+        "b",
+        "c",
+    }
     assert ast_child_selections(field_d) == ()  # scalar leaf, no selection_set.
 
 
@@ -346,7 +341,7 @@ def test_ast_to_converted_selections_memoized_per_execution() -> None:
     disabled and every call converts fresh (unchanged direct-caller behavior).
     """
     doc = parse("{ items { name } books { title } }")
-    field_nodes = _field_nodes(_operation(doc).selection_set.selections)
+    field_nodes = instances_of(FieldNode, _operation(doc).selection_set.selections)
     info = raw_info_of(make_info())
     single = field_nodes[:1]
 
@@ -514,7 +509,7 @@ def test_ast_to_converted_selections_converts_anonymous_and_named_fragments() ->
     )
     operation = doc.definitions[0]
     assert isinstance(operation, OperationDefinitionNode)
-    field_nodes = _field_nodes(operation.selection_set.selections)
+    field_nodes = instances_of(FieldNode, operation.selection_set.selections)
     info = raw_info_of(
         make_info(
             fragments="fragment Frag on Author { penName }",

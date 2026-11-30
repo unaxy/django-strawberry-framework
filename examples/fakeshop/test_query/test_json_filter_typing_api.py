@@ -11,7 +11,7 @@ classes over the same column are declared on fakeshop's ``ScalarSpecimenFilter``
 ``test_scalars_filter_api.py``. All requests go over HTTP.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from copy import deepcopy
 
 import pytest
@@ -21,11 +21,9 @@ from django import forms
 from django.db.models import QuerySet
 from django.utils import timezone
 from django_filters import BaseInFilter, Filter, NumberFilter, TypedMultipleChoiceFilter
-from graphql import GraphQLInputObjectType, get_named_type
-from graphql_client import JSONObject, SchemaMount, graphql_payload, json_object
+from graphql_client import JSONObject, SchemaMount, graphql_payload
 from strawberry import relay
 from strawberry.types import Info
-from strawberry.types.base import StrawberryObjectDefinition
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -39,11 +37,7 @@ from django_strawberry_framework import (
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import dict_of, is_list, read_attr
-from django_strawberry_framework.utils.typing import (
-    graphql_input_fields,
-    graphql_type_of,
-)
-from tests._idioms import rows_filter_input, saved_pk
+from tests._idioms import leaf_type_name, published_where, rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -194,36 +188,6 @@ def _holder(
     return DjangoSchema(query=Query, config=strawberry_config()), JSONPayloadSpecimen
 
 
-def _where(schema: DjangoSchema, python_path: Sequence[str], value: object) -> JSONObject:
-    """Ask the published definitions and NameConverter for each input field's actual name."""
-    current = rows_filter_input(schema)
-    names: list[str] = []
-    for index, name in enumerate(python_path):
-        definition = schema.get_type_by_name(current.name)
-        assert isinstance(definition, StrawberryObjectDefinition)
-        field = next(field for field in definition.fields if field.python_name == name)
-        wire = schema.config.name_converter.from_field(field)
-        names.append(wire)
-        if index < len(python_path) - 1:
-            child = get_named_type(graphql_type_of(graphql_input_fields(current)[wire]))
-            assert isinstance(child, GraphQLInputObjectType)
-            current = child
-    result: JSONObject = {names[-1]: value}
-    for name in reversed(names[:-1]):
-        result = {name: result}
-    return result
-
-
-def _leaf_type_name(schema: DjangoSchema, python_path: tuple[str, str]) -> str:
-    """Return the published scalar of one operator-bag leaf, named as the wire names it."""
-    where = _where(schema, python_path, None)
-    head = next(iter(where))
-    lookup = next(iter(json_object(where, head)))
-    bag = get_named_type(graphql_type_of(graphql_input_fields(rows_filter_input(schema))[head]))
-    assert isinstance(bag, GraphQLInputObjectType)
-    return get_named_type(graphql_type_of(graphql_input_fields(bag)[lookup])).name
-
-
 def _post(schema: DjangoSchema, where: JSONObject) -> JSONObject:
     document = (
         f"query($where: {rows_filter_input(schema).name}!) {{ rows(filter: $where) "
@@ -302,7 +266,7 @@ def test_a_consumer_json_filter_publishes_the_scalar_its_own_form_cleans(
     ISO text and the other a ``tuple``, both kinds ``json.dumps`` encodes.
     """
     schema, _row_type = _holder()
-    assert _leaf_type_name(schema, python_path) == type_name
+    assert leaf_type_name(schema, python_path) == type_name
 
 
 @pytest.mark.django_db
@@ -337,7 +301,7 @@ def test_a_consumer_json_filter_compares_the_kind_its_form_cleans(
     """
     rows = _seed()
     schema, row_type = _holder()
-    payload = _post(schema, _where(schema, python_path, value))
+    payload = _post(schema, published_where(schema, python_path, value))
 
     assert payload == _expected(row_type, rows, labels), payload
 
@@ -379,7 +343,7 @@ def test_a_json_method_filter_receives_a_json_string_as_that_string(
     """
     rows = _seed()
     schema, row_type = _holder()
-    payload = _post(schema, _where(schema, ("own_json_label", "exact"), sent))
+    payload = _post(schema, published_where(schema, ("own_json_label", "exact"), sent))
 
     assert payload == _expected(row_type, rows, labels), payload
 
@@ -417,7 +381,7 @@ def test_a_declared_json_filter_compares_each_json_value_as_sent(
     """
     rows = _seed()
     schema, row_type = _holder()
-    payload = _post(schema, _where(schema, python_path, sent))
+    payload = _post(schema, published_where(schema, python_path, sent))
 
     assert payload == _expected(row_type, rows, labels), payload
 
@@ -448,10 +412,10 @@ def test_a_bound_only_json_filter_compares_each_published_value_as_sent(
     """The actual bound field presents semantic JSON; a String leaf still reads posted text."""
     rows = _seed()
     schema, row_type = _holder(plain_form=plain_form)
-    assert _leaf_type_name(schema, python_path) == (
+    assert leaf_type_name(schema, python_path) == (
         "String" if python_path[0] == "bound_label" else "JSON"
     )
-    payload = _post(schema, _where(schema, python_path, sent))
+    payload = _post(schema, published_where(schema, python_path, sent))
 
     assert payload == _expected(row_type, rows, labels), payload
 
@@ -510,7 +474,7 @@ def test_bound_only_json_presentation_uses_the_current_actual_form(
 
     schema, row_type = _holder(PayloadForm, plain_form=plain_form)
     sent = {"n": 6} if style in {"physical", "disabled"} else "hi"
-    payload = _post(schema, _where(schema, ("bound_payload", "exact"), sent))
+    payload = _post(schema, published_where(schema, ("bound_payload", "exact"), sent))
     expected = ("other",) if style == "edit" else tuple(rows) if style == "remove" else ("word",)
     assert payload == _expected(row_type, rows, expected), payload
     assert cleaned == ([None] if style == "remove" else [{"n": 6}] if style == "edit" else ["hi"])
@@ -548,6 +512,6 @@ def test_bound_only_json_members_keep_the_form_constructors_edits(
                 self.data = deepcopy(dict(current))
 
     schema, row_type = _holder(PayloadForm, plain_form=plain_form)
-    where = _where(schema, ("bound_payloads", "in_"), ["hi", {"n": 6}])
+    where = published_where(schema, ("bound_payloads", "in_"), ["hi", {"n": 6}])
     payload = _post(schema, where)
     assert payload == _expected(row_type, rows, labels), payload

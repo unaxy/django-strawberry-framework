@@ -13,7 +13,7 @@ cleanup and EXPLAIN checks; routed strategy selection over HTTP is also in
 """
 
 import dataclasses
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -74,7 +74,7 @@ from django_strawberry_framework.optimizer.plans import (
 )
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils._queryset_private import super_clone_queryset
-from tests._idioms import saved_pk
+from tests._idioms import instances_of, saved_pk
 from tests.optimizer._builders import filter_prefetch_queryset
 from tests.optimizer._builders import nested_connection_request as _request
 
@@ -99,15 +99,6 @@ def _shelf_books_request(**overrides: object) -> NestedConnectionRequest:
     )
     overrides.setdefault("order_by", ("title", "id"))
     return _request(Shelf, "books", **overrides)
-
-
-def _books(rows: Iterable[models.Model]) -> list[Book]:
-    """Materialize ``rows``, proving each is a ``Book`` instance."""
-    proven: list[Book] = []
-    for row in rows:
-        assert isinstance(row, Book)
-        proven.append(row)
-    return proven
 
 
 def _built_spec(request: NestedConnectionRequest) -> LateralWindowSpec:
@@ -1234,7 +1225,7 @@ def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPa
     assert "unnest(%s::bigint[])" in sql  # the FK db_type drives the parent array cast.
     assert params == [[1, 2], 2]
     assert [type(row) for row in rows] == [Book, Book, Book]
-    assert [(saved_pk(row), row.title, row.shelf_id) for row in _books(rows)] == [
+    assert [(saved_pk(row), row.title, row.shelf_id) for row in instances_of(Book, rows)] == [
         (101, "Alpha", 1),
         (102, "Beta", 1),
         (201, "Gamma", 2),
