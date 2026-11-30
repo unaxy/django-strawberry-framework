@@ -78,30 +78,13 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
   - [ ] A target carrying `Meta.orderset_class` gains nullable, optional
         `orderBy: [<OrderSet>InputType!]`; a target without that sidecar publishes no
         `orderBy`.
-  - [ ] The offset/order guard reads ONE classification of the sealed queryset, mirroring
-        `SQLCompiler._order_by_pairs`'s precedence, so a random model default disqualifies an
-        active-input request and a random term the compiler does not select disqualifies
-        nothing. That classification certifies positively, against an explicit list of approved
-        forms matched by exact type - named compositions, pure Django functions, the
-        `Min` / `Max` aggregates the `OrderSet` emits and the `Count` a consumer ordering may
-        annotate, readable leaves (a column, the `*` of a row count, a literal, and the
-        framework's own visibility test), the approved transforms, the nodes date arithmetic
-        resolves into, and Django's own comparison lookups - and refuses every other node,
-        subclasses of approved ones included, and an approved node whose instance carries its
-        own template, operator, `extra` or SQL-emitting output field. Which arm a term takes is
-        decided by `resolve_expression`, the way the compiler decides it, so a name that is an
-        expression is classified as one. A string name refuses any piece after an annotation
-        head. An expression term is resolved first, as `SQLCompiler.get_order_by` resolves it -
-        on one clone of the query in compile order, after the `OrderBy` wrap and an expansion's
-        `prefix_references`, or read as the selected expression the compiler orders it by - and
-        the resolved graph is what is classified: an `F`'s transforms, the lookups a `Q`
-        compiles for the value given, the `isnull` a negation adds to compensate for NULL and
-        the node date arithmetic becomes are read as Django built them. That is the graph an
-        annotation of the same spelling holds, so one ordering gets one verdict written
-        directly or held by an annotation. Only exact approved forms, and `F` and `Q` of plain
-        shape, are resolved at all. A string name ending on a relation expands where the compiler expands it,
-        decided on the field `Query.names_to_path` ends on, so a many-to-many or generic
-        relation name always expands.
+  - [ ] The offset/order guard reads ONE selection of the sealed queryset, mirroring
+        `SQLCompiler._order_by_pairs`'s precedence (`utils/querysets.py::selected_order`),
+        so a random model default disqualifies an active-input request and a random term the
+        compiler does not select disqualifies nothing. Randomness is read by compiling the
+        selected terms (`optimizer/plans.py::has_random_term`), so `"?"` and `Random()` are
+        found behind an annotation alias, an `F`, a composition, a `When` condition or a
+        relation name's related `Meta.ordering`; no other property of a term is judged.
   - [ ] Sync and async paths run visibility, then `OrderSet`, then the offset/order guard,
         then the one raw-list slice.
   - [ ] The result of a public `OrderSet.apply_*` override is validated as an unevaluated,
@@ -985,10 +968,12 @@ evaluating sync resolver is made safe by asynchronous completion.
 queryset:
 
 - a supplied `orderBy` contains at least one non-null `Ordering` leaf that survives
-  `OrderSet` normalization and the validated post-apply queryset reports an effective SQL
-  order this package can read term by term; or
-- the target model declares non-empty `Meta.ordering` that reads the same way, and the
-  sealed queryset still has that default ordering materially enabled.
+`OrderSet` normalization and the validated post-apply queryset reports
+`QuerySet.ordered`; or
+- the target model declares non-empty `Meta.ordering` and the sealed queryset still has that
+default ordering materially enabled;
+
+and the order Django will compile draws none of its terms at random.
 
 `orderBy: []` and `orderBy: [{ name: null }]` are no-ops under the order contract and
 therefore do not satisfy the explicit-order branch. They do not disable the independent
@@ -1011,49 +996,42 @@ model default; one that installs a private explicit order replaces it. Neither c
 boundary has sealed the queryset, so the list field does not create another source
 classifier.
 
-Both branches read ONE classification of the sealed queryset, and it is the classification
-Django's own compiler makes (`django_strawberry_framework/utils/querysets.py::selected_order`,
-the one spelling of it, which the connection order ladder reads too).
-`SQLCompiler._order_by_pairs` selects a single collection by
-precedence - `query.extra_order_by`, else `query.order_by`, else the model's `Meta.ordering`
-while `query.default_ordering` stands - and ignores the others entirely. They are
-alternatives, never a union. A term sitting in a collection the compiler did not select is
-DORMANT: it never reaches SQL and cannot make a page unrepeatable, so it cannot reject an
-offset. A term in the selected collection does reach SQL whichever collection that is, so a
-random model default is exactly as disqualifying as a random `orderBy`-derived one. Scanning
-the explicit collections and leaving model defaults out gets both verdicts wrong in opposite
-directions, and the guard does not answer from a population the database does not run. The
-selection is read from the already-sealed queryset's own state; the guard never invokes the
-compiler, evaluates rows, or borrows `effective_connection_order`, which rewrites ordering to
-the connection's total-order contract and therefore answers a different question.
+Both branches read ONE selection of the sealed queryset, and it is the selection Django's own
+compiler makes (`django_strawberry_framework/utils/querysets.py::selected_order`, the one
+spelling of it, which the connection order ladder reads too). `SQLCompiler._order_by_pairs`
+selects a single collection by precedence - `query.extra_order_by`, else `query.order_by`,
+else the model's `Meta.ordering` while `query.default_ordering` stands - and ignores the
+others entirely. They are alternatives, never a union. A term sitting in a collection the
+compiler did not select is DORMANT: it never reaches SQL and cannot make a page
+unrepeatable, so it cannot reject an offset. A term in the selected collection does reach SQL
+whichever collection that is, so a random model default is exactly as disqualifying as a
+random `orderBy`-derived one. The guard evaluates no rows and does not borrow
+`effective_connection_order`, which rewrites ordering to the connection's total-order
+contract and therefore answers a different question.
 
-Two named predicates keep these branches separate. The post-apply explicit-order check
-(`django_strawberry_framework/list_field.py::_has_deterministic_ordering`, inside
-`django_strawberry_framework/list_field.py::_check_nonzero_offset_guard`) accepts an active
-normalized input only when its mechanically validated queryset reports `QuerySet.ordered` and
-every term of the selected ordering is certified by the classifier below; an explicitly
-ordered, known-empty `.none()` queryset may satisfy this branch vacuously because the
-client-visible order contract still exists. The model-default predicate
-(`django_strawberry_framework/list_field.py::_is_model_default_ordering_active`) is Django's own
-default-ordering rule plus a stability requirement, not a parallel reimplementation of it. It
-requires that the model's `Meta.ordering` be the collection the precedence above SELECTS:
-empty `query.extra_order_by`, empty `query.order_by`, and a non-empty ordering read by
+The guard is `django_strawberry_framework/list_field.py::_check_nonzero_offset_guard`. Its
+explicit-order branch accepts an active normalized input only when the mechanically
+validated queryset reports `QuerySet.ordered`; an explicitly ordered, known-empty `.none()`
+queryset may satisfy this branch vacuously because the client-visible order contract still
+exists. The model-default predicate
+(`django_strawberry_framework/list_field.py::_is_model_default_ordering_active`) is Django's
+own default-ordering rule, not a parallel reimplementation of it. It requires that the
+model's `Meta.ordering` be the collection the precedence above SELECTS: empty
+`query.extra_order_by`, empty `query.order_by`, and a non-empty ordering read by
 `django_strawberry_framework/utils/querysets.py::selected_order` - the sealed queryset's
 `model._meta.ordering`, by truthiness, reached only while `query.default_ordering` is truthy.
-It then requires `query.default_ordering is True` as an exact identity rather than a
-truthiness test, and Django's grouping rule spelled exactly as
+It then requires Django's grouping rule spelled exactly as
 [`django/db/models/query.py::QuerySet.ordered`][django-queryset] spells it, `not
 query.group_by`. That last condition is a falsiness test, never `query.group_by is None`:
 `group_by` is `None` on a plain query but a tuple of expressions once a `values().annotate()`
 grouping exists, and Django itself builds it through `tuple(...)`, so an identity test against
-`None` would reject a queryset Django considers ordered the moment that tuple is empty. Every
-selected term must then be certified.
+`None` would reject a queryset Django considers ordered the moment that tuple is empty.
 
 The model-default predicate does not read `QuerySet.ordered`, because that property
 short-circuits `True` for an `EmptyQuerySet` regardless of ordering - a `Branch.objects.none()`
 on a model declaring no `Meta.ordering` reports ordered. `query.standard_ordering is False` is
 not a rejection: `.reverse()` reverses the model terms and remains a valid visible order, and
-the terms are classified the same way in either direction. Live tests pin the reversed stable
+the random check reads the same terms in either direction. Live tests pin the reversed stable
 default
 (`examples/fakeshop/test_query/test_list_field_api.py::test_holder_reversed_model_default_ordering_still_pages`)
 and both empty-queryset verdicts
@@ -1063,202 +1041,37 @@ and both empty-queryset verdicts
 Django permits `Meta.ordering = ("?",)` and expression-based random ordering. Those terms
 are active SQL ordering but cannot make an offset page repeatable, so a literal `"?"` or a
 Django `Random()` expression does not satisfy the guard, alone or mixed with other terms,
-whether they came from model metadata or a custom apply override. The exact string is `"?"`
-and only `"?"`. The comparison lives in
-[`django/db/models/sql/compiler.py::SQLCompiler._order_by_pairs`][django-compiler], the
-generator that `SQLCompiler.get_order_by` consumes, and it tests `field == "?"` exactly, so a
-descending spelling such as `"-?"` is not a random order at all - Django resolves it as a
-column named `?` and raises `FieldError`. The classifier carries no `"-?"` arm.
+whether they came from model metadata or a custom apply override. The check is
+`django_strawberry_framework/optimizer/plans.py::has_random_term`, the one the nested
+connection planner uses: it compiles the selected terms the way the statement compiles them
+(`SQLCompiler.get_order_by` on a clone of the query ordered by those terms alone) and answers
+whether any resolved tree holds a `Random`. [`SQLCompiler._order_by_pairs`][django-compiler]
+compiles `"?"` into `Random()` and tests `field == "?"` exactly, so a descending spelling
+such as `"-?"` is not a random order at all - Django resolves it as a column named `?` and
+raises `FieldError`. Because the order is compiled rather than read as written, `Random()`
+behind an annotation alias or an `F` naming one, nested inside a composition, inside a `When`
+condition (a `Q` subclass or a `tuple` child that resolves to one included), and reached
+through a string relation name whose related model's `Meta.ordering` holds it are each found,
+while an `F` reference to that relation resolves to the foreign key column and never reaches
+the related ordering.
 
-A term is classified by the form the compiler resolves it into, never by its own top level.
-`_order_by_pairs` reads a string through `query.annotations` (the whole name, then the head
-of a transform chain) and then through `query.extra` before it reads any name as a field
-path, and it compiles an expression from that expression's whole source tree. The random
-form therefore sits one indirection away from what the ordering collection holds whenever it
-arrives as an annotation alias, an `F` naming one, or a `Random()` nested inside a
-composition, and a classifier reading the term as written certifies all three as ordinary
-column orders. Only a name that survives every resolution step orders by a column. This package
-reads no transform in a string order name: a name whose head alone names an annotation
-(`"sort_key__shuffle"` over `sort_key`) is refused whatever the transform, exactly as a field
-path with a piece left over is, while a whole name that is itself an annotation alias (`"a__b"`)
-is that alias, because the compiler tries the whole name first.
-
-A STRING name surviving to a field path is still not a column when that path ends on a
-relation whose model declares `Meta.ordering`.
-[`django/db/models/sql/compiler.py::SQLCompiler.find_ordering_name`][django-compiler] does not
-order by such a relation: unless the last piece is the `attname` of the field the join walk
-ends on, the whole name is `pk`, or a transform intervenes, it REPLACES the term with the
-related model's `Meta.ordering` and resolves each of those terms against that model,
-recursively. A relation whose model declares no `Meta.ordering` orders by its key column(s).
-The classifier reads the same condition through
-`django_strawberry_framework/utils/querysets.py::resolve_order_name`, whose final field is the
-one `Query.names_to_path` ends on, not the relation as declared: a many-to-many ends on the
-through table's key to its target and a generic relation on its reverse relation, which has no
-`attname`, so either name expands whenever the related model declares an ordering, while a
-multi-column `ForeignObject` ends on itself and orders by its carrier columns. A relation name
-is therefore one more indirection of exactly the kind the annotation and `extra` steps are: a
-model declaring `Meta.ordering = ("branch",)` over a branch declaring
-`Meta.ordering = (Random(),)` compiles to a random order, and a classifier built from the term
-as written certifies a related default it never read. Such a name is classified by every term
-of the ordering it expands into, read against the RELATED model - a string as a field path
-against that model, with no annotations and no `extra` to consult at that depth, an expression
-by the same positive certification below, and an `OrderBy` through the expression it wraps.
-Naming the column rather than the relation - `branch_id`, or `branch__pk` - is an ordinary
-column order and backs the window. Three shapes are refused: a piece that is not a field of the
-model in hand (a transform or lookup left over, which this package does not read), a path that
-does not resolve, and an expansion Django rejects with
-`FieldError("Infinite loop caused by ordering.")`
-(`django_strawberry_framework/list_field.py::_is_deterministic_order_field_path`). The
-compiler threads one `already_seen` set through the whole expansion of a top-level term,
-sibling items of every related ordering included, keyed by the join columns of the join the
-expansion starts from and of every join its path adds; the classifier keeps the same shared set
-under the same key through
-`django_strawberry_framework/utils/querysets.py::take_order_expansion_step`, the step the
-connection order ladder's expansion takes, so a related ordering naming the same relation twice
-(`("branch", "-branch")`) is refused exactly as a chain leading back on itself is.
-
-Only a string expands. An expression term is not read as written:
-`django/db/models/sql/compiler.py::SQLCompiler.get_order_by` resolves it against the query
-before compiling it, and the classifier resolves it the same way first
-(`django_strawberry_framework/list_field.py::_resolved_order_expression`) and classifies what
-that returns. [`django/db/models/sql/query.py::Query.resolve_ref`][django-query] resolves an
-`F` - bare, wrapped in an `OrderBy`, or nested anywhere inside a composition - as the whole
-name against `query.annotations`, then the head of a transform chain, and otherwise as a field
-path against the QUERY's own meta, which yields a column and never a related model's
-`Meta.ordering`. So `Meta.ordering = (F("branch").asc(),)` orders by the foreign key column
-whatever the branch model declares, while the string `("branch",)` orders by the branch's own
-default, and a classifier reading the two the same way inverts one of them. An `F` naming a
-`Random()` annotation resolves to that `Random()` and is refused; `F("sort_key__shuffle")`
-resolves to its project transform and is refused, while `F("stamp__year")` resolves to the
-`ExtractYear` an annotation of it also holds and is certified. An expression the compiler
-lifts out of an expanded ordering is wrapped in an `OrderBy`, rewritten through
-`prefix_references` and resolved against the outer query under the relation path that reached
-it, so an `F("name")` in the branch's ordering reached through `("branch",)` is the outer
-query's `F("branch__name")`; a `When` over a `Q` in such an ordering fails there exactly as the
-compile does.
-
-Resolution follows the compiler in two more ways. Every expression term of one ordering
-resolves on ONE clone of the query, in compile order, because a resolution can change the next:
-`Q.resolve_expression` promotes the joins it uses, and `Query.build_filter` adds a
-null-compensating `isnull` to a negated comparison over an outer join, so a negated predicate
-after a term that promoted its join compiles a test a fresh query would not show. A string term
-is not replayed: `Query.join` types a new join from its nullability and its parent's type alone,
-and reusing a join never changes its type. And a top-level expression the compiler orders by a
-SELECT position - an `F` naming a selected annotation or `extra` select alias, or an expression
-equal to a selected annotation, unless it places nulls the backend cannot place in SQL - is read
-as that selected expression and not resolved, so `F("name")` under
-`extra(select={"name": "RANDOM()"})` is refused as the `RANDOM()` it orders by
-(`django_strawberry_framework/list_field.py::_order_select_references`). Resolution runs only
-Django's own `resolve_expression`: a term must first pass the classifier as written - exact
-approved forms, an exact `F` with an exact `str` name, an exact `Q` of `(str, value)` pairs -
-so a project node, a subclass of `F` or `Q` and a `str` subclass standing in for a name are
-refused unresolved. It still runs what the compile runs, the hooks of the fields a reference
-reaches and the constructors of the transforms and lookups they register, which is
-application code inside the trust boundary; a project class they produce is in the resolved
-graph and is refused there by exact type.
-
-Certification is positive and its boundary is an explicit list of APPROVED FORMS. Holding
-source expressions is not a promise about a node's own SQL: `Func`, `Transform`, `Aggregate`
-and `Window` each emit SQL around their sources, and any of them can be subclassed with an
-`as_sql` emitting anything at all, so "transparent because its children are readable" would
-certify a one-class project expression spelling `RANDOM()` over a column. A node is read
-through only when it is a form this package names, and only if every source expression it
-holds is certified too - an approved wrapper launders nothing, so `Coalesce(Random(),
-Random())` is refused through its children. The named forms are: the transparent compositions
-`Case`, `When`, `CombinedExpression` (with the `TemporalSubtraction` and `DurationExpression`
-date arithmetic resolves into, which compile the backend's own subtraction or interval
-arithmetic), `ExpressionList`, `ExpressionWrapper` and `OrderBy`, and from Django 6.0
-`AggregateFilter`, whose own SQL is punctuation around their sources; the pure
-database functions `Cast`, `Coalesce`, `Concat`, `ConcatPair`, `Length`, `Lower` and `Upper`,
-each a deterministic function of its arguments; the approved transforms below, which a
-resolved annotation holds as nodes; the aggregates `Min` and `Max`, which an `OrderSet`
-annotates for a to-many path, and `Count`, the row-count aggregate a consumer ordering may
-annotate. An `F` reference and a `Q` predicate pass as written only for their shape and are
-read in the form they resolve into. The readable leaves
-(`django_strawberry_framework/list_field.py::_READABLE_ORDER_LEAVES`) carry all of their own
-SQL and are named outright: a column reference, the `*` of a row count, a literal value, and
-the framework's own visibility test
-`django_strawberry_framework/utils/querysets.py::VisibleRowExists`. That test is an `Exists`
-under its own exact type; it decides only whether an `OrderSet` term reads its column or
-`NULL`, and its rows are a target type's `get_queryset`, which the guard already trusts for the
-parent rows.
-
-An approved class is not the whole of a node's SQL. Its `as_sql` formats instance state into the
-statement, and Django formats text from every such slot, so `Lower("name", template="RANDOM()")`
-is an exact `Lower` compiling to `RANDOM()`. Every approved node and readable leaf must therefore
-carry only what its class supplies
-(`django_strawberry_framework/list_field.py::_order_node_state_is_stock`): no template,
-function, joiner or `sql` slot on the instance unless it restates the class's own text (a
-`Subquery`, so the framework's `VisibleRowExists`, always stores its `template`), an empty
-`extra`, and an operator - the one slot a `CombinedExpression` (its two temporal subclasses
-included) or `WhereNode` always stores, with no class value - that is one of Django's own. `Value` and
-`Cast` call a hook on their output field (a placeholder, a cast type), so either is read only
-over one of Django's own field classes; a column's field is the model's and is not constrained,
-because none of its hooks reaches the order SQL.
-
-Every match is by EXACT type, the two reference forms included. A subclass of an approved
-class is a different `as_sql` under an approved name and is refused, which is the difference
-between naming a form and recognizing a family; a subclass of `F` or of `Q` is a different
-`resolve_expression` under an ordinary name or an ordinary set of children, which is that same
-difference one step earlier, because what the compiler receives is whatever that method returns
-rather than the reference or the predicate this package read. Only `F` and `Q` themselves
-therefore pass the shape check, and nothing else is resolved. Which arm a term takes at all is decided
-the way `_order_by_pairs` decides it: a term carrying `resolve_expression` is an expression and
-is read as one, and only a term without it is read as a string name - so a `str` subclass
-carrying that method is classified as the expression Django resolves it to, never as the field
-path it spells. Everything unlisted is refused: `Random()`, a bare or custom `Func` naming a
-database function, an unlisted `Transform` or lookup, an aggregate outside the three, a `Window`, a `RawSQL`
-fragment, and every `Subquery` other than `VisibleRowExists`, whose inner `Query` the classifier
-does not read. A term it cannot read is one it must not certify as repeatable across the two
-queries an offset window spans. A classifier built instead as a list of known volatile classes
-certifies every spelling nobody put on the list, and `Random()` is only Django's name for one of
-them; the approved list inverts that exposure, because a form nobody listed costs a refused
-request rather than a re-shuffled page.
-
-Raw SQL reached through `extra` - a name that is a key in `query.extra`, or the dotted form
-the compiler hands through as `RawSQL` - is unreadable for the same reason: those strings are
-passed through verbatim and reading SQL is the thing this package does not do. An `extra`
-ordering naming a real field is an ordinary column order and satisfies the guard, as does a
-conditional order whose predicate and results are themselves certified forms, ordered directly
-or held by an annotation.
-A conditional order's predicate is read in the form Django resolves it into, on BOTH sides of
-every comparison. [`Query.build_filter`][django-query] splits each `(lookup, value)` child into a
-reference, transforms and a lookup the way `Query.solve_lookup_type` separates them - the
-SHORTEST leading run of pieces naming an annotation, otherwise as many leading pieces as resolve
-to fields - and builds a lookup object over the resolved reference. That object is the whole
-comparison. Its left side is the annotation expression, the column, or a transform over either,
-so a `Case` picking its result by `coin__gt` orders the rows by whatever `coin` is and is
-refused over `alias(coin=Random())`. Its class is the one the operand's registry hands back for
-the value given: the operand's own class registrations come first, so a lookup registered on
-`Lower` is the one read; `exact` or `iexact` against `None` (and against `""` on a backend that
-reads empty strings as null) is already the operand's `isnull`; a bare conditional child is
-already wrapped in the `exact` its output field registers; and a negated comparison over a
-nullable column or an outer join already carries the `isnull` that compensates for NULL. Each
-lookup is matched by exact type against the approved set - Django's comparison, membership and
-null tests, the integer- and relation-specific spellings Django substitutes by field type, and
-the `Year*` lookups `ExtractYear` registers - and each transform against the approved transform
-set (`Length`, `Lower`, `Upper`, `ExtractDay`, `ExtractMonth`, `ExtractYear`, `TruncDate`,
-`TruncMonth` and `TruncYear`), so a project transform or lookup registered on a built-in field
-is refused rather than skipped, and a name no registry resolves is a `FieldError` that is never
-certified. The prepared value is read for the SQL it carries at any depth a lookup can hold one
-- `name__in` a list, `created__range` a pair - because a container resolves as no expression at
-all. The resolved predicate is a `WhereNode` of those lookups (inside `AggregateFilter` for an
-aggregate's `filter=` from Django 6.0): a `WhereNode` is punctuation over its children under one
-of Django's connectors, and an empty-result marker, an `extra` fragment or a bare raw fragment
-among the children is refused. An annotation holds exactly that graph, so
-`annotate(k=Case(When(city="Boston", ...))).order_by("k")` and the direct spelling are one
-ordering with one verdict: an annotation resolves a consumer-defined class into the query
-graph at once, and the guard refuses it there by its exact class as it refuses the direct
-spelling. For approved forms over readable leaves, volatility in what the
-database makes of them is the schema author's responsibility under Decision 7's
-weaker-than-total-order contract; the list field reads terms and reverse-engineers no SQL.
-The `OrderSet` input emits only certified forms
-(`django_strawberry_framework/orders/sets.py::OrderSet._resolve_order_expressions`): a declared
-field path as a column order (one key per carrier column for a carrier-backed relation),
+Only Django's own random spellings are recognized. Raw SQL (a `RawSQL` term, an `extra`
+select or dotted `extra` ordering), a bare or project `Func`, a custom transform or lookup, a
+`Window`, an aggregate, an instance carrying its own template, operator or output field, and
+the inner query of a `Subquery` are not inspected, and an order built from them backs the
+window like any other. The order is application code - a model declaration, a
+`get_queryset` hook, an `OrderSet` override - inside the trust boundary (Decision 19), and
+what the database makes of a term that is not Django's `Random` is the schema author's
+responsibility under Decision 7's weaker-than-total-order contract. The `OrderSet` input
+itself emits only column orders (one key per carrier column for a carrier-backed relation),
 `Min` / `Max` aggregates for a to-many path, and, for a path crossing a type whose
 `get_queryset` hides rows, the `Case` / `When` value
 `django_strawberry_framework/optimizer/predicates.py::visible_value` builds over
-`VisibleRowExists` tests.
+`VisibleRowExists` tests (`django_strawberry_framework/orders/sets.py::OrderSet._resolve_order_expressions`).
+An order Django cannot compile - a related `"?"`, or a related ordering that leads back on
+itself (`FieldError("Infinite loop caused by ordering.")`) - is not random either: it passes
+the guard and fails when the page compiles, with the error an `offset: 0` request over the
+same queryset raises.
 
 Django model default ordering may traverse a to-many relation and duplicate parent model
 instances. The field keeps that documented ORM result-row behavior: offset counts SQL result
@@ -1805,18 +1618,18 @@ Where each part of the surface lives, keyed to the slice checklist:
   utility rather than met by a second clock check or a caller-local catch, which would leave
   every other caller of the shared seam uncovered.
 - `django_strawberry_framework/utils/querysets.py::selected_order` is the only place the
-  effective-ordering precedence is spelled; the list field's two offset-guard predicates,
-  `django_strawberry_framework/list_field.py::_has_deterministic_ordering` (the
-  term-determinism check) and
-  `django_strawberry_framework/list_field.py::_is_model_default_ordering_active` (the
-  model-default eligibility rule), read it directly, and so does the connection order ladder.
-  Neither predicate
-  scans `query.order_by`, `query.extra_order_by` or
-  `Meta.ordering` on its own, because a second scan could disagree with the first and with
-  `SQLCompiler._order_by_pairs`. The guard does not reuse
-  `django_strawberry_framework/optimizer/plans.py::effective_connection_order`: that helper
-  intentionally REWRITES ordering to the connection's total-order contract, so it answers a
-  different question and sharing it would make the list field's verdict depend on a
+  effective-ordering precedence is spelled; the list field's offset guard
+  (`django_strawberry_framework/list_field.py::_check_nonzero_offset_guard`) and its
+  model-default predicate
+  (`django_strawberry_framework/list_field.py::_is_model_default_ordering_active`) read it
+  directly, and so does the connection order ladder. Neither scans `query.order_by`,
+  `query.extra_order_by` or `Meta.ordering` on its own, because a second scan could disagree
+  with the first and with `SQLCompiler._order_by_pairs`. The random check is
+  `django_strawberry_framework/optimizer/plans.py::has_random_term`, shared with the nested
+  connection planner; the list field carries no term reader of its own. The guard does not
+  reuse `django_strawberry_framework/optimizer/plans.py::effective_connection_order`: that
+  helper intentionally REWRITES ordering to the connection's total-order contract, so it
+  answers a different question and sharing it would make the list field's verdict depend on a
   transformation it never applies.
 - The list field builds its `orderBy` annotation through
   [`django_strawberry_framework/orders/__init__.py::order_input_type`][orders-init]. That
@@ -1908,79 +1721,41 @@ Where each part of the surface lives, keyed to the slice checklist:
   generic relation expand the same way, since neither name is the `attname` of the field the
   join walk ends on. The expansion is recursive, so a random default two relations away
   decides the same way. Naming the foreign key column instead - `branch_id`, or `branch__pk` -
-  is an ordinary column order and is unaffected. An expansion that repeats a join already
-  expanded anywhere under the same top-level term - a chain leading back on itself, or a
-  sibling item of a related ordering naming the same relation again - is refused rather than
-  followed, as Django raises `FieldError("Infinite loop caused by ordering.")` for it, and so
-  is a path piece that is not a field of the model in hand.
+  is an ordinary column order and is unaffected. An expansion Django rejects - a chain leading
+  back on itself, or a sibling item of a related ordering naming the same relation again -
+  raises Django's `FieldError("Infinite loop caused by ordering.")` when the page compiles, as
+  it does for `offset: 0`; the guard does not refuse it.
 - An expression REFERENCE to the same relation does not expand and is a column order. Only a
   string reaches the compiler's expansion; an `F` - bare, inside an `OrderBy`, or nested in a
   composition - resolves to the foreign key column, so `F("branch").asc()` satisfies the guard
   over a randomly ordered branch while the string `"branch"` does not. The annotation and
   `extra` steps still apply to it, so an `F` naming a random annotation is still refused, and a
   reference lifted out of an expansion is read at the prefixed name the outer query resolves.
-- A piece after an annotation head is a transform. In a STRING name it is refused whatever it
-  is (`"sort_key__shuffle"`, `"stamp__year"`); in an `F` it is read as an approved transform on
-  the annotation expression or on the trimmed column, so `F("sort_key__shuffle")` and
-  `F("name__shuffle")` are refused while `F("stamp__year")` and a registered `F("name__lower")`
-  are served, a transform registered on `Lower` itself included. A whole name that is an alias
-  (`"a__b"`) is that alias even beside an `a` annotation.
+- A transform is not judged: `F("name__shuffle")` under a project transform and
+  `"stamp__year"` over an annotation are served like any other non-random order, and a whole
+  name that is an alias (`"a__b"`) is that alias even beside an `a` annotation. A piece Django
+  itself cannot resolve (`"rnd__abs"` over a `Random()` alias, where `FloatField` registers no
+  `abs`) raises Django's `FieldError` when the page compiles.
 - A term resolving into `query.extra` - a select alias, or the dotted form handed through as
-  `RawSQL` - is opaque rather than deterministic and cannot back an offset window. An
-  `extra` ordering naming a real field is unaffected.
-- A term is certified only when it is a NAMED approved form whose sources are themselves
-  certified: a transparent composition (`Case`, `When`, `CombinedExpression` and the
-  `TemporalSubtraction` / `DurationExpression` date arithmetic resolves into,
-  `ExpressionWrapper`, `OrderBy`), a pure Django function (`Cast`, `Coalesce`, `Concat`,
-  `ConcatPair`, `Length`, `Lower`, `Upper`), an approved aggregate (`Count`, `Max`, `Min`), or
-  a readable leaf (a column, the `*` of a row count, a literal `Value`, and the framework's own
-  `VisibleRowExists` visibility test), each matched by exact type and each carrying only the
-  SQL its class supplies: a template, function or operator override, a non-empty `extra`, or
-  a `Value` / `Cast` over a project field whose placeholder or cast type emits SQL is refused
-  on an approved class. A `RawSQL` fragment, a bare
-  `Func` naming a database function, and the inner query a `Subquery` wraps are each refused
-  as unreadable rather than accepted for matching no known random class; so are a project
-  `Func`, a `Transform`, a `Window`, any other aggregate, and any SUBCLASS of an approved
-  class, because a subclass is a different `as_sql` under an approved name. The two reference
-  forms are matched exactly for the same reason one step earlier: a subclass of `F` or of `Q`
-  resolves to an expression of its own whatever name or children it was built with, so only
-  `F` and `Q` themselves are resolved, and a term is read as a
-  string name only when it carries no `resolve_expression` at all. A composition of approved
-  forms over readable leaves is read end to end and satisfies the guard, including a
-  conditional order's predicate and the slots an aggregate leaves unfilled, and an approved
-  wrapper launders nothing - `Coalesce(Random(), Random())` is refused through its children.
-- A conditional order's predicate is read on BOTH sides of every comparison, and on the value
-  side to the depth a lookup can carry SQL. The lookup's reference is separated from its
-  trailing lookups and transforms the way the compiler separates them: an annotation reference
-  carries that annotation's verdict, so `coin__gt` over `alias(coin=Random())` is refused while
-  the same predicate over `alias(coin=F("code"))` is served; a field-path reference such as
-  `code__gt` is a column order; a head naming neither is refused. The trailing pieces are
-  classified as well, by exact type against the approved transform set (`ExtractDay`,
-  `ExtractMonth`, `ExtractYear`, `Length`, `Lower`, `TruncDate`, `TruncMonth`, `TruncYear`,
-  `Upper`) and Django's own comparison, membership and null lookups, so a project transform or
-  lookup registered on a built-in field (`code__jitter__gt`) is refused while an approved chain
-  (`stamp__year__gt`) satisfies the guard. A fragment inside a sequence a lookup takes - the
-  list `name__in` takes, the pair a `__range` takes - is refused, while a sequence of ordinary
-  literals is as readable as one literal and satisfies the guard.
-- A direct expression term is resolved as the compiler resolves it before it is read, on one
-  clone of the query in compile order. A project `gt` registered on `Lower` is the lookup an
-  alias holding `Lower("name")` compiles, and is refused. `isil=None` is the `isnull` it
-  compiles to, `isil__lower=None` the transformed operand's `isnull`, and `isil__lower=""` the
-  same on a backend that reads empty strings as null. A bare conditional `Q` child is read
-  under the `exact` Django wraps it in. `~Q(isil="x")` and `~Q(name=F("isil"))` carry the
-  null-compensating `isnull`, refused when that lookup is a project class and served when it is
-  Django's, and a negation after a term that promoted its join is read with the compensation
-  that promotion causes. Date arithmetic is the `TemporalSubtraction` or `DurationExpression`
-  it resolves to, served written directly or annotated. A comparison over a project field
-  compiles Django's own `exact` and is served, unless the value selects that field's project
-  `isnull`. An `F` naming an `extra` select alias that shadows a field orders by that alias's
-  SQL and is refused.
-- A predicate an annotation holds is read in its resolved form: an annotated `Case` over a
-  column predicate, its negation, a `__year` comparison, an `__in` holding an expression, and
-  an annotated filtered `Count` are each served as their direct spellings are, while a
-  resolved predicate over a random alias, a raw fragment or an unlisted lookup such as
-  `iexact` is refused. A project class resolved into an annotation is refused by the
-  guard by its exact class, as its direct spelling is.
+  `RawSQL` - is raw SQL the guard does not inspect and backs the window; `extra(order_by=["?"])`
+  is `"?"` and is refused.
+- No term is certified against a list of forms. `RawSQL`, a bare or project `Func`, a custom
+  `Transform` or lookup, a `Window`, any aggregate, a `Subquery`, a subclass of a Django class
+  and an instance carrying its own template, operator or output field each back the window
+  unless the compiled order holds Django's `Random`; `Coalesce(Random(), Random())` is refused
+  through its children, and a `Random()` inside a `Subquery`'s own query is not inspected.
+- A conditional order's predicate is compiled with the rest of the term, on both sides of every
+  comparison: `coin__gt` over `alias(coin=Random())` is refused while the same predicate over
+  `alias(coin=F("code"))` is served, and a `Random()` one predicate deeper is found the same
+  way. Project transforms and lookups, raw fragments inside an `__in` sequence and unlisted
+  lookups such as `iexact` are not inspected.
+- An expression term is compiled as the statement compiles it, on a clone of the query ordered
+  by the selected terms alone, so the `isnull` a comparison with `None` becomes, the null
+  compensation a negation adds and date arithmetic are compiled as Django builds them; only a
+  `Random` among them refuses the window.
+- An ordering held by an annotation is compiled through the annotation, so a random value
+  inside it refuses the window written directly or annotated, and a project class an
+  annotation resolves is not inspected in either spelling.
 - A `DjangoListField` resolver returning an evaluated queryset has its cache dropped by the
   visibility seal, so a positive-width window reads it again, once per resolution and so once
   per parent row when nested; a list return and a zero-width window do not.
@@ -2269,54 +2044,14 @@ which are functions in `test_list_field_async_api.py`, or given with their modul
     function, because Django spells it `RAND()` on SQLite and MySQL and `RANDOM()` on
     PostgreSQL.
 
-    Resolution and readability, on the same field and override surface: an annotation alias
-    over `Random()` (`test_shipped_branches_offset_rejects_an_annotated_random_order`), an `F`
-    naming that alias (`..._rejects_an_f_reference_to_a_random_annotation`), the alias under a
-    leading `-` and a string name carrying a piece after it, refused as a trailing piece
-    (`..._rejects_a_desc_or_lookup_random_alias`), an `extra`
-    select alias and the dotted `extra` form (`..._rejects_an_extra_select_ordering`,
-    `..._rejects_a_dotted_extra_order`), a `Random()` nested in a composition
-    (`..._rejects_a_composed_random_order`), a `RawSQL` fragment
-    (`..._rejects_a_raw_sql_order`), a bare `Func` naming the same database function
-    (`..._rejects_a_bare_database_function_order`), a `Subquery`
-    (`..._rejects_a_subquery_order`), and a fragment boxed inside a predicate's `__in` sequence
-    (`..._rejects_raw_sql_inside_a_predicate_container`) are each refused with no row SQL. The
-    controls - an alias naming a deterministic expression
-    (`..._accepts_a_stable_annotated_order`), a conditional order over columns and literals
-    (`..._accepts_a_conditional_order`), an `__in` sequence of literals
-    (`..._accepts_a_container_predicate_of_readable_leaves`), and `Count("*")`
-    (`..._accepts_a_row_count_order`) - are each served with the raised low mark and no random
-    function. The async colour carries the alias shape, the `extra` select, and the raw SQL leaf
-    (`test_async_offset_rejects_an_annotated_random_order`,
-    `test_async_offset_rejects_an_extra_select_ordering`,
-    `test_async_offset_rejects_a_raw_sql_order`).
-
-    Spelling-independence, on the same field and override surface, each table row its own node
-    id in both colours: `test_shipped_branches_offset_refuses_an_order_compiling_to_sql_it_cannot_read`
-    refuses, with no row SQL, a transform after an annotation alias in a string and in an `F`,
-    an approved transform in a string, a project transform after a column in an `F`, a
-    transform or lookup registered on the annotation's own class, a predicate value carrying a
-    project transform, `exact` against `None` compiling a project `isnull` (on the column and
-    on a transformed operand), a bare conditional child under a project `exact`, an annotated
-    predicate over a random alias (plain and negated), a raw fragment or an `iexact`, an
-    annotated filtered `Count` over a raw fragment, and approved nodes carrying a template,
-    operator, cast type or placeholder override, each direct and annotated where Django allows
-    both; and, direct, a negation compensating with a project `isnull` (over the nullable
-    column and over a nullable right-hand column), a comparison with `None` over a project
-    field, a negation whose join an earlier term promoted, and an `F` naming an `extra` select
-    alias that shadows a field.
-    `test_shipped_branches_offset_refuses_an_annotated_project_sql_order`
-    pins the annotated twins of the project-class rows at the guard's `order_required`, and
-    `test_shipped_branches_offset_certifies_an_order_whatever_spelling_resolves_it` serves,
-    each written directly and held by an annotation, a conditional, its negation, a `__year`
-    predicate, an `__in` holding an expression, an `F` transform as a predicate value, as a
-    `When` result and as the term itself, a stock operator and a registered column transform,
-    a negation over the nullable `isil`, date subtraction, date plus duration, and a comparison
-    over a project field, plus an annotated filtered `Count`, the whole-name alias `"a__b"`
-    beside a random `a`, and `isil=None` over Django's own `isnull`.
-    `test_shipped_branches_offset_reads_an_empty_string_by_what_the_backend_compiles` refuses
-    `isil__lower=""` under a project `isnull` where the backend reads `""` as null and serves it where
-    it does not. Each has its `test_async_offset_` twin.
+    Randomness through resolution, on the same field and override surface: an annotation
+    alias over `Random()` (`test_shipped_branches_offset_rejects_an_annotated_random_order`),
+    an `F` naming that alias (`..._rejects_an_f_reference_to_a_random_annotation`), the alias
+    under a leading `-` (`..._rejects_a_descending_random_alias`) and a `Random()` nested in a
+    composition (`..._rejects_a_composed_random_order`) are each refused with no row SQL; an
+    alias naming a deterministic expression (`..._accepts_a_stable_annotated_order`) is served
+    with the raised low mark and no random function. The async colour carries the alias shape
+    (`test_async_offset_rejects_an_annotated_random_order`).
 
     The evaluated-source re-query, on holder schemas in both colours:
     `test_holder_branches_an_evaluated_resolver_queryset_is_read_again` counts two branch
@@ -2347,9 +2082,7 @@ which are functions in `test_list_field_async_api.py`, or given with their modul
     no row SQL (`test_holder_offset_rejects_a_to_many_relation_default_that_expands_to_an_unstable_order`),
     and the same names under a target ordering by a column are served
     (`test_holder_offset_accepts_a_to_many_relation_default_that_expands_to_a_stable_order`);
-    the sync view adds two many-to-many walks that repeat a join Django rejects - a genre
-    ordering leading back to the shelf, and a branch ordering repeating the branch's own walk -
-    refused with no row SQL, and the genre's `pk` under a random genre default, served. Every
+    the sync view adds the genre's `pk` under a random genre default, served. Every
     patched ordering passes Django's system check, since a bare many-to-many or generic name in
     `Meta.ordering` is `models.E015`. Each relation row has its `test_async_offset_` twin.
 
@@ -2360,29 +2093,21 @@ which are functions in `test_list_field_async_api.py`, or given with their modul
     `test_async_offset_rejects_a_conditional_order_over_a_random_predicate`), while the same
     predicate over `alias(coin=F("code"))`
     (`test_holder_offset_accepts_a_conditional_order_over_a_column_alias_predicate` and its
-    async twin) and one naming `code__gt` with no alias
-    (`test_holder_offset_accepts_a_conditional_order_over_a_plain_column_predicate`) are served
+    async twin) is served
     with the raised low mark and no random function. A random alias compared one predicate
     deeper is refused while the same nesting over columns is served
-    (`test_holder_offset_reads_a_predicate_nested_inside_a_predicate`), and a reference naming
-    an `extra` select alias is refused
-    (`test_holder_offset_refuses_a_reference_naming_an_extra_select_alias`).
+    (`test_holder_offset_reads_a_predicate_nested_inside_a_predicate`).
 
-    The approved-form boundary, through `Meta.ordering` alone:
-    `test_holder_offset_reads_an_expression_by_its_approved_form` refuses a project expression
-    class emitting its own SQL around a readable column and, on the sync view, a SUBCLASS of an
-    approved function, each beside `Lower("code")` served;
-    `test_holder_offset_rejects_a_predicate_chain_of_project_sql` refuses a project transform
-    and, on the sync view, a project lookup registered on a built-in field, beside
-    `stamp__year__gt` (`test_holder_offset_accepts_a_predicate_chain_of_approved_forms`) and a
-    chain ending in a transform (`test_holder_offset_accepts_a_predicate_chain_ending_in_a_transform`)
-    served. The reference forms: `test_holder_offset_reads_a_term_by_the_form_it_resolves_into`
-    refuses a subclass of `F` resolving to the random function and a `str` subclass carrying
-    `resolve_expression`, beside `F("code")` served, and
-    `test_holder_offset_reads_a_conditional_predicate_by_its_exact_type` refuses a subclass of
-    `Q` inside the approved `Case` / `When` composition beside a plain `Q` served. The async
-    colour carries each of these three with its `test_async_offset_` twin and the project
-    transform row.
+    Terms that compile SQL of their own, through `Meta.ordering` alone:
+    `test_holder_offset_serves_an_order_whatever_sql_its_terms_compile` serves a project
+    expression class, a subclass of `Lower` and `Lower("code")` alike. The reference forms:
+    `test_holder_offset_reads_a_term_by_the_form_it_resolves_into` refuses a subclass of `F`
+    and a `str` subclass carrying `resolve_expression`, each resolving to `Random()`, beside
+    `F("code")` served, and
+    `test_holder_offset_reads_a_conditional_predicate_by_what_it_resolves_into` refuses a
+    subclass of `Q` and a `tuple` child resolving to a `Random()` comparison inside a `Case` /
+    `When`, beside a plain `Q` served. The async colour carries the two reference rows with
+    their `test_async_offset_` twins.
 26. `test_async_deadline_rejection_closes_the_source_it_never_advanced`: a live async request
     whose deadline expires after its resolver has obtained an async-only source closes that
     source exactly once and advances it zero times, for the default window and for `limit: 0`
@@ -2539,43 +2264,6 @@ sync or async HTTP request cannot isolate:
   `test_list_field_rejected_async_iterator_is_closed_when_building_the_rejection_fails`);
 - `check_deadline` invoked in pre-fetch position for argument-bearing requests
   (`test_list_field_deadline_check_position`);
-- the model-default predicate's state no live mount constructs as a distinct verdict:
-  `default_ordering` must be exactly `True`
-  (`test_is_model_default_ordering_active_exact_bool_identity`); grouping suppressing the
-  default is live (`examples/fakeshop/test_query/test_list_field_api.py::test_holder_offset_on_a_grouped_source_does_not_ride_the_model_default`);
-- the term classifier's boundary by type
-  (`test_order_term_classifier_admits_only_named_forms`: an approved function accepted and its
-  subclass refused, an approved aggregate and a row count accepted, an unlisted aggregate and a
-  `Window` refused, `F` and `Q` accepted and their subclasses refused, a name that resolves
-  refused), a term that is no expression at all and an `F` whose name is not a `str`
-  (`test_order_term_classifier_rejects_a_non_expression_term`,
-  `test_order_term_classifier_refuses_a_reference_with_a_non_str_name`), and the relation and
-  reference forms that need no second wire spelling: a relation ordering cycle refused
-  (`test_order_term_classifier_refuses_a_relation_ordering_cycle`), a join repeated by sibling
-  items of one related ordering refused while a column beside it is served
-  (`test_order_term_classifier_refuses_a_join_repeated_by_sibling_terms`), a path piece that
-  is not a field refused (`test_order_term_classifier_refuses_a_piece_that_is_not_a_field`), a
-  reverse relation read through to its target's default
-  (`test_order_term_classifier_reads_a_reverse_relation_target_ordering`), a chain of two
-  relations whose far end decides
-  (`test_order_term_classifier_follows_a_chain_of_relation_defaults`), an `F` naming a random
-  annotation refused (`test_order_reference_classifier_reads_the_annotation_a_reference_names`),
-  a reference lifted out of an expansion read as a column
-  (`test_order_reference_classifier_keeps_an_expanded_reference_a_column_order`), a predicate
-  head naming neither an annotation nor a field refused
-  (`test_order_predicate_classifier_refuses_an_unresolvable_reference`), and a transform chain
-  whose verdict follows the annotation it names, in both directions
-  (`test_order_predicate_classifier_reads_the_annotation_under_a_transform_chain`); the
-  resolved-predicate shapes no wire request builds - a `WhereNode` under a connector override,
-  a subclass of an approved lookup, a `NothingNode`, an `ExtraWhere` and a bare `RawSQL`
-  child, each refused beside an approved lookup under `AND` and `OR` served
-  (`test_order_term_classifier_reads_a_resolved_predicate_by_its_children`) - the temporal
-  nodes served stock and refused under a connector override, and an `F` naming nothing, an
-  `extra` select or a name that is a `str` subclass refused
-  (`test_order_term_classifier_refuses_what_it_cannot_read_by_construction`), three consumer
-  forms refused without their `resolve_expression` ever running
-  (`test_order_term_classifier_admits_only_named_forms`), and the queryset's own query left
-  with the joins it had (`test_order_classifier_resolves_on_a_clone_of_the_query`);
 - the normalized record's independent fields - the window fields, `order_by_supplied` driving `queryset_required` for an empty list - and
   its immutability and the policy-free omitted path (`test_list_field_record_independence`,
   `test_list_arguments_immutability`, `test_omitted_list_arguments_do_not_resolve_policy`,
@@ -2818,7 +2506,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
   states that a published `offset` is a runtime precondition rather than a per-field
   capability claim.
 - [`docs/README.md`][docs-readme] - the `DjangoListField` section states the argument surface,
-  the coordinate ceilings, the offset precondition and the readable-order rule, and the
+  the coordinate ceilings, the offset precondition and its random-order refusal, and the
   ordered-offset contract; its extension and trust-boundary paragraphs state the class or
   factory extension spelling, the per-operation isolation guarantee, and the
   trusted/validated/untrusted parties.
@@ -2953,40 +2641,17 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
       ones: a random model default disqualifies an active-input request whose override leaves
       it selected, an explicit stable order over a random model default backs the window, and
       a random term the compiler does not select cannot disqualify anything. An order only the
-      resolver applied never authorizes an offset. A selected term is judged by the form the
-      compiler resolves it into and is certified only when that form is one this package
-      NAMES - a listed composition, function or aggregate, or a readable leaf (a column, the
-      `*` of a row count, a literal, the framework's `VisibleRowExists`), matched by exact
-      type - and every source it holds is certified too. So an annotation alias over a random
-      expression, an `F` naming one, a nested `Random()`, a `RawSQL` fragment, a bare or
-      project `Func`, a `Transform`, a `Window`, an unlisted aggregate, a SUBCLASS of an
-      approved class - of the `F` and `Q` reference forms as much as of a function - and a
-      `Subquery`'s inner query all disqualify as a literal `"?"` does, while a composition of
-      approved forms over readable leaves still backs the window. A term is read as a string
-      name only when it carries no `resolve_expression`, which is the order the compiler
-      dispatches in. An expression term is resolved as the compiler resolves it - on one clone,
-      in compile order, or as the selected expression it names - and the resolved graph is
-      read: transforms, the lookup the value selects, null compensation and date arithmetic as
-      Django built them, against the same approved sets. An approved node carrying its own
-      template, operator, `extra` or SQL-emitting output field is refused. A string name
-      refuses any piece after an annotation head. One ordering is certified whether written
-      directly or annotated, and a project class an annotation resolves is refused by the seal
-      first. A STRING term naming a relation is judged by the related
-      model's own `Meta.ordering`, which the compiler expands it into and which the term as
-      written never shows, so a random default one or more relations away disqualifies the
-      request while the foreign key column named directly does not; a many-to-many or generic
-      relation name always expands, since the field its join walk ends on carries no `attname`
-      it spells, and an expansion repeating a join anywhere under one top-level term is
-      refused rather than followed; an expression reference to that same relation does NOT
-      expand, resolving to the foreign key column, so it still backs the window. A conditional
-      order's predicate is read on both sides, so the reference a lookup compares FROM
-      disqualifies the request exactly as the value compared against does and a random alias
-      cannot be laundered through `When(coin__gt=...)`. Empty/null order input, cleared or
-      replaced model ordering, random ordering, grouping that suppresses the default, and
-      opaque Python iterables cannot fake the condition. The contract is stated as ORDERED
-      OFFSET; no spec, docstring, glossary, or error text promises a stable or repeatable page,
-      and a published `offset` is documented as a runtime precondition rather than a per-field
-      pagination capability.
+      resolver applied never authorizes an offset. The selected order is refused when it draws
+      any term at random, read by compiling it (`optimizer/plans.py::has_random_term`): `"?"`
+      and `Random()` alone or mixed, behind an annotation alias or an `F` naming one, nested in
+      a composition, inside a `When` condition, or reached through a relation name's related
+      `Meta.ordering`. No other property of a term is judged, and an order Django cannot
+      compile fails as Django's own error when the page compiles. Empty/null order input,
+      cleared or replaced model ordering, random ordering, grouping that suppresses the
+      default, and opaque Python iterables cannot fake the condition. The contract is stated as
+      ORDERED OFFSET; no spec, docstring, glossary, or error text promises a stable or
+      repeatable page, and a published `offset` is documented as a runtime precondition rather
+      than a per-field pagination capability.
 - [ ] A raw-list row source is bounded by slicing when it is a `QuerySet` (a project queryset
       class included, so it keeps its SQL `LIMIT`) or an exact built-in sequence, and by
       counting into a fresh list otherwise. An object whose `__class__` merely claims to be a

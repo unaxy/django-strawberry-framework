@@ -29,10 +29,8 @@ Future cancellation (the JSON error cannot show ``Future.cancelled()``). Live as
 HTTP covers exotic resolver classification, safe completion, and ``aclose`` on a
 rejected window.
 
-A merely-truthy ``default_ordering`` has no wire spelling; a non-expression order
-term never arrives from GraphQL. Live HTTP pins the offset-guard verdicts those
-helpers feed, including a grouped source, hostile ``QuerySet`` subclasses and
-list-degrading Managers. Instance-shadowed ``.all()`` stays in
+Live HTTP pins the offset-guard verdicts, including a grouped source, hostile
+``QuerySet`` subclasses and list-degrading Managers. Instance-shadowed ``.all()`` stays in
 ``tests/utils/test_querysets.py``: the list field iterates the sealed queryset
 and never calls ``.all()`` on the hook result, so HTTP cannot exhibit the leak.
 
@@ -43,7 +41,6 @@ test_library_branches_via_djangolistfield_optimized_nested_selection``.
 
 import asyncio
 import dataclasses
-import datetime
 import gc
 import inspect
 import warnings
@@ -53,25 +50,11 @@ from typing import NoReturn, TypeVar
 
 import pytest
 import strawberry
-from apps.library import models as library_models
 from apps.products import services
 from apps.products.models import Category, Item
 from asgiref.sync import sync_to_async
 from django.db import models
-from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.models import BooleanField, Case, ExpressionWrapper, F, Q, QuerySet, Value, When
-from django.db.models.expressions import (
-    BaseExpression,
-    Combinable,
-    DurationExpression,
-    Expression,
-    RawSQL,
-    TemporalSubtraction,
-)
-from django.db.models.functions import Lower, Now, Random, RowNumber
-from django.db.models.lookups import Exact
-from django.db.models.sql.compiler import SQLCompiler
-from django.db.models.sql.where import AND, OR, ExtraWhere, NothingNode, WhereNode
+from django.db.models import QuerySet
 from django.test import RequestFactory
 from graphql import (
     GraphQLError,
@@ -102,10 +85,6 @@ from django_strawberry_framework.list_field import (
     _build_non_queryset_rejection_error,
     _execute_queryset_pipeline_sync,
     _handle_non_queryset_rejections_async,
-    _has_deterministic_ordering,
-    _is_deterministic_order_term,
-    _is_model_default_ordering_active,
-    _is_readable_order_node,
     _ListArguments,
     _normalize_list_arguments,
     _synthesized_list_signature,
@@ -142,7 +121,6 @@ from tests._idioms import (
 from tests._info import make_info
 
 _M = TypeVar("_M", bound=models.Model)
-_Node = TypeVar("_Node", bound=BaseExpression)
 
 
 def _as_strawberry_info(stand_in: object) -> Info[object, object]:
@@ -1322,454 +1300,6 @@ def test_list_field_declined_sync_cleanup_generator_suspended(
     assert finally_ran is True
 
 
-#: A fixed aware instant a predicate can compare against without a clock in the statement.
-_PREDICATE_STAMP = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc)
-
-
-def _predicate_ordering(lookup: str, threshold: object) -> tuple[models.Case]:
-    """A conditional ordering whose predicate compares ``lookup`` against ``threshold``."""
-    return (
-        models.Case(
-            models.When(**{lookup: threshold}, then=Value(0)),
-            default=Value(1),
-        ),
-    )
-
-
-def test_order_term_classifier_rejects_a_non_expression_term() -> None:
-    """A term that is neither an expression nor a name is not a readable leaf.
-
-    GraphQL never supplies an ``int`` as an ordering term; the classifier still
-    has to fail closed on a term matching neither arm rather than fall through
-    to a verdict.
-    """
-    assert _is_deterministic_order_term(Category.objects.all().query, 42) is False
-
-
-def test_order_term_classifier_refuses_a_reference_with_a_non_str_name() -> None:
-    """An ``F`` whose stored name is not a ``str`` names no field path to classify."""
-    reference = models.F("code")
-    object.__setattr__(reference, "name", 42)
-
-    assert _is_deterministic_order_term(Category.objects.all().query, reference) is False
-
-
-def test_order_term_classifier_refuses_a_relation_ordering_cycle(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Two models whose defaults order by each other compile to an error, never to a page.
-
-    Django raises ``FieldError("Infinite loop caused by ordering.")`` for such a
-    pair, so the classifier has no order to certify and must stop at the repeat
-    rather than follow the relation forever.
-    """
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", ("branch",))
-    monkeypatch.setattr(library_models.Branch._meta, "ordering", ("shelves",))
-
-    assert _is_model_default_ordering_active(library_models.Shelf.objects.all()) is False
-
-
-def test_order_term_classifier_refuses_a_join_repeated_by_sibling_terms(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """One top-level term's whole expansion shares the compiler's set of joins already taken.
-
-    ``Book`` orders by its shelf, and the shelf by its branch twice. Neither
-    branch term re-enters its own chain, but the second repeats the join the
-    first already expanded, which Django rejects with ``FieldError("Infinite
-    loop caused by ordering.")``; ordering by a column of the branch beside it
-    expands that join once and compiles.
-    """
-    monkeypatch.setattr(library_models.Book._meta, "ordering", ("shelf",))
-    monkeypatch.setattr(library_models.Branch._meta, "ordering", ("name",))
-
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", ("branch", "-branch"))
-    assert _is_model_default_ordering_active(library_models.Book.objects.all()) is False
-
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", ("branch", "-branch__name"))
-    assert _is_model_default_ordering_active(library_models.Book.objects.all()) is True
-
-
-def test_order_term_classifier_refuses_a_piece_that_is_not_a_field(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A path piece Django reads as a transform or a lookup is not a column this package can name.
-
-    Only a path resolving to a field all the way down says what the rows are
-    ordered by, so an unresolvable piece is refused instead of certified.
-    """
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", ("code__lower",))
-
-    assert _is_model_default_ordering_active(library_models.Shelf.objects.all()) is False
-
-
-def test_order_term_classifier_reads_a_reverse_relation_target_ordering(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A reverse relation expands into its own model's default exactly as a forward one does.
-
-    The name in front of the ordering is a relation either way, and the order the
-    rows come back in is the related model's.
-    """
-    monkeypatch.setattr(library_models.Branch._meta, "ordering", ("shelves",))
-
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", (Random(),))
-    assert _is_model_default_ordering_active(library_models.Branch.objects.all()) is False
-
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", ("code",))
-    assert _is_model_default_ordering_active(library_models.Branch.objects.all()) is True
-
-
-def test_order_term_classifier_follows_a_chain_of_relation_defaults(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Expansion is recursive, so a random default two relations away still decides.
-
-    ``Book`` orders by its shelf, the shelf by its branch, and the branch at
-    random: the statement the database runs is the random one.
-    """
-    monkeypatch.setattr(library_models.Book._meta, "ordering", ("shelf",))
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", ("branch",))
-
-    monkeypatch.setattr(library_models.Branch._meta, "ordering", (Random(),))
-    assert _is_model_default_ordering_active(library_models.Book.objects.all()) is False
-
-    monkeypatch.setattr(library_models.Branch._meta, "ordering", ("name",))
-    assert _is_model_default_ordering_active(library_models.Book.objects.all()) is True
-
-
-def test_order_reference_classifier_reads_the_annotation_a_reference_names() -> None:
-    """An ``F`` is resolved through the query's annotations before it is read as a column.
-
-    ``Query.resolve_ref`` looks the whole name up as an annotation first, so a
-    reference naming a random one carries that randomness and is refused.
-    """
-    queryset = Category.objects.annotate(rnd=Random()).order_by(models.F("rnd"))
-
-    assert _has_deterministic_ordering(queryset) is False
-
-
-def test_order_reference_classifier_keeps_an_expanded_reference_a_column_order(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A reference lifted out of an expanded ordering names a column, not another default.
-
-    Only a string term reaches the compiler's relation expansion. A ``Book``
-    ordering by its shelf reaches a shelf ordering by ``F("branch")``, which the
-    outer query resolves to the foreign key column - so the branch's own random
-    default is never what the rows come back in.
-    """
-    monkeypatch.setattr(library_models.Book._meta, "ordering", ("shelf",))
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", (models.F("branch"),))
-    monkeypatch.setattr(library_models.Branch._meta, "ordering", (Random(),))
-
-    assert _is_model_default_ordering_active(library_models.Book.objects.all()) is True
-
-
-class _SubclassedLower(Lower):
-    """A subclass of an approved function: an approved name over a different ``as_sql``."""
-
-    @override
-    def as_sql(
-        self,
-        compiler: SQLCompiler,
-        connection: BaseDatabaseWrapper,
-        function: str | None = None,
-        template: str | None = None,
-        arg_joiner: str | None = None,
-        **extra_context: object,
-    ) -> tuple[str, tuple[str | int, ...]]:
-        return "RANDOM()", ()
-
-
-#: What a consumer ``resolve_expression`` raises: the guard refuses such a term before
-#: resolving anything, so a row reaching it fails loudly instead of being refused late.
-_RESOLVED_CONSUMER_CODE = "the guard resolved a consumer form"
-
-
-class _SubclassedF(models.F):
-    """A subclass of the reference form: an ordinary name over a different resolution."""
-
-    @override
-    def resolve_expression(self, *args: object, **kwargs: object) -> Random:
-        raise AssertionError(_RESOLVED_CONSUMER_CODE)
-
-
-class _SubclassedQ(models.Q):
-    """A subclass of the predicate form, resolving to SQL instead of to its children."""
-
-    @override
-    # basedpyright: deliberately resolves to foreign SQL, the predicate subclass the guard refuses
-    def resolve_expression(self, *args: object, **kwargs: object) -> Random:  # pyright: ignore[reportIncompatibleMethodOverride]
-        raise AssertionError(_RESOLVED_CONSUMER_CODE)
-
-
-class _ResolvingName(str):
-    """A field path that is an expression, because it carries ``resolve_expression``."""
-
-    def resolve_expression(self, *_args: object, **_kwargs: object) -> Random:
-        raise AssertionError(_RESOLVED_CONSUMER_CODE)
-
-
-@pytest.mark.parametrize(
-    ("term", "expected"),
-    [
-        (Lower(models.F("code")), True),
-        (_SubclassedLower(models.F("code")), False),
-        (models.Min("id"), True),
-        (models.Count("*"), True),
-        (models.Sum("id"), False),
-        (models.Window(RowNumber()), False),
-        (models.F("code"), True),
-        (_SubclassedF("code"), False),
-        (ExpressionWrapper(models.Q(code__gt="A"), output_field=BooleanField()), True),
-        (ExpressionWrapper(_SubclassedQ(code__gt="A"), output_field=BooleanField()), False),
-        (_ResolvingName("code"), False),
-    ],
-    ids=[
-        "approved-function",
-        "subclass-of-approved-function",
-        "approved-aggregate",
-        "row-count",
-        "unapproved-aggregate",
-        "window",
-        "reference",
-        "subclass-of-reference",
-        "predicate",
-        "subclass-of-predicate",
-        "name-that-resolves",
-    ],
-)
-def test_order_term_classifier_admits_only_named_forms(term: object, *, expected: bool) -> None:
-    """A node is read through because this package names its form, never because it has children.
-
-    An expression's sources say nothing about the SQL it wraps them in, and a
-    subclass of a pure function carries an ``as_sql`` of its own under an
-    approved name - so membership is by exact type, and a form nobody listed is
-    refused however ordinary its children look. The two reference forms are
-    matched exactly for the same reason one step earlier: a subclass of ``F`` or
-    of ``Q`` resolves to an expression of its own, whatever name or children it
-    was built with. Which arm a term takes is decided by ``resolve_expression``
-    the way the compiler decides it, so a ``str`` carrying that method is read as
-    an expression and never as the field path it spells. A term is resolved only
-    once its written shape passes, so none of the three consumer forms is ever
-    resolved: each one's ``resolve_expression`` raises.
-    """
-    query = library_models.Shelf.objects.all().query
-
-    assert _is_deterministic_order_term(query, term) is expected
-
-
-class _SubclassedExact(Exact):
-    """A subclass of an approved lookup: an approved name over a different ``as_sql``."""
-
-    @override
-    def as_sql(
-        self,
-        compiler: SQLCompiler,
-        connection: BaseDatabaseWrapper,
-    ) -> tuple[str, tuple[str | int, ...]]:
-        return "RANDOM() > 0.5", ()
-
-
-def _branch_name_column() -> Expression:
-    """The ``Branch.name`` column, as a resolved predicate holds it."""
-    field = library_models.Branch._meta.get_field("name")
-    assert isinstance(field, models.TextField)
-    return field.get_col("library_branch")
-
-
-@pytest.mark.parametrize(
-    ("children", "connector", "expected"),
-    [
-        (lambda: [Exact(_branch_name_column(), "Bravo")], AND, True),
-        (lambda: [Exact(_branch_name_column(), "Bravo")], OR, True),
-        (lambda: [Exact(_branch_name_column(), "Bravo")], "AND RANDOM() > 0.5 AND", False),
-        (lambda: [_SubclassedExact(_branch_name_column(), "Bravo")], AND, False),
-        (lambda: [NothingNode()], AND, False),
-        (lambda: [ExtraWhere(["RANDOM() > 0.5"], [])], AND, False),
-        (lambda: [RawSQL("RANDOM() > 0.5", [])], AND, False),
-    ],
-    ids=[
-        "approved-lookup",
-        "stock-connector",
-        "connector-override",
-        "subclass-of-approved-lookup",
-        "nothing-node",
-        "extra-where",
-        "bare-raw-sql",
-    ],
-)
-def test_order_term_classifier_reads_a_resolved_predicate_by_its_children(
-    children: Callable[[], list[object]],
-    connector: str,
-    *,
-    expected: bool,
-) -> None:
-    """A resolved predicate is certified only when its operator and every child are.
-
-    These are the ``WhereNode`` shapes an annotation cannot be made to hold over
-    the wire: Django resolves a written ``Q`` into its own lookups, and the seal
-    refuses a project lookup before the guard runs. Read directly, a
-    ``WhereNode`` is punctuation over its children, a subclass of an approved
-    lookup is a different ``as_sql`` and is refused, and an empty-result marker,
-    an ``extra`` fragment or a bare raw fragment carries SQL this package cannot
-    read. The connector is instance state written between the children, so only
-    Django's own are read as punctuation.
-    """
-    node = WhereNode(connector=connector)
-    for child in children():
-        node.add(child, connector)
-
-    assert _is_readable_order_node(node) is expected
-
-
-class _ProjectText(str):
-    """A ``str`` subclass standing in for a name, whose methods are its own."""
-
-    __slots__ = ()
-
-
-#: The literals the temporal arithmetic rows resolve over.
-_DAY_ONE = datetime.date(2020, 1, 1)
-_ONE_DAY = datetime.timedelta(days=1)
-
-
-def _with_state(node: _Node, **state: object) -> _Node:
-    """``node``, with ``state`` written into its instance namespace."""
-    vars(node).update(state)
-    return node
-
-
-def _lower_name_with(**state: object) -> Lower:
-    """``Lower`` over the branch name, with ``state`` written into its instance namespace."""
-    return _with_state(Lower(_branch_name_column()), **state)
-
-
-def _date_difference() -> TemporalSubtraction:
-    """The node ``F("start") - F("finish")`` resolves to over two date literals."""
-    return TemporalSubtraction(Value(_DAY_ONE), Value(_DAY_ONE + _ONE_DAY))
-
-
-def _date_plus_a_day() -> DurationExpression:
-    """The node ``F("start") + timedelta(days=1)`` resolves to over a date literal."""
-    return DurationExpression(Value(_DAY_ONE), Combinable.ADD, Value(_ONE_DAY))
-
-
-@pytest.mark.parametrize(
-    ("term", "expected"),
-    [
-        (lambda: _lower_name_with(function="LOWER"), True),
-        (lambda: _lower_name_with(function="RANDOM"), False),
-        (lambda: _lower_name_with(template=1), False),
-        (lambda: _lower_name_with(connector="+"), False),
-        (lambda: F("r"), False),
-        (lambda: F("nowhere"), False),
-        (lambda: F("shelves__lower"), False),
-        (lambda: Case(When(Q(name__lower__exact="x"), then=Value(1)), default=Value(0)), False),
-        (_date_difference, True),
-        (lambda: _with_state(_date_difference(), connector="+ RANDOM() +"), False),
-        (_date_plus_a_day, True),
-        (lambda: _with_state(_date_plus_a_day(), connector="+ RANDOM() +"), False),
-        (lambda: F(_ProjectText("name")), False),
-    ],
-    ids=[
-        "slot-restating-its-class",
-        "slot-overriding-its-class",
-        "slot-holding-no-text",
-        "connector-on-a-function",
-        "f-naming-an-extra-select",
-        "f-naming-nothing",
-        "f-transforming-a-reverse-relation",
-        "predicate-transform-not-registered",
-        "stock-date-difference",
-        "date-difference-connector-override",
-        "stock-date-plus-duration",
-        "date-plus-duration-connector-override",
-        "f-name-of-a-str-subclass",
-    ],
-)
-def test_order_term_classifier_refuses_what_it_cannot_read_by_construction(
-    term: Callable[[], object],
-    *,
-    expected: bool,
-) -> None:
-    """Shapes the wire cannot build, each refused where the SQL is not the approved class's.
-
-    A node's instance slot is its class's text only when it restates it, and the
-    two temporal arithmetic nodes hold the same connector constants a plain
-    ``CombinedExpression`` does. An ``F`` naming an ``extra`` select, no field
-    at all, or a transform over a reverse relation is a ``FieldError`` when
-    resolved, and so is a predicate piece naming no registered transform:
-    Django would compile none of them. An ``F`` whose name is a ``str``
-    subclass is refused before it is resolved, because resolution would run that
-    subclass's methods.
-    """
-    query = library_models.Branch.objects.extra(select={"r": "1"}).query
-
-    assert _is_deterministic_order_term(query, term()) is expected
-
-
-def test_order_classifier_resolves_on_a_clone_of_the_query() -> None:
-    """Resolving a term sets up its joins, so the guard resolves on a copy of the query.
-
-    A predicate over a reverse relation joins that relation once resolved; the
-    queryset the guard answers for still compiles with only the joins it had.
-    """
-    queryset = library_models.Branch.objects.order_by(
-        Case(When(Q(shelves__code="a"), then=Value(0)), default=Value(1)),
-    )
-    aliases = tuple(queryset.query.alias_map)
-
-    assert _has_deterministic_ordering(queryset) is True
-    assert tuple(queryset.query.alias_map) == aliases
-
-
-def test_order_predicate_classifier_refuses_an_unresolvable_reference(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A predicate naming neither an annotation nor a field is a reference nobody can read.
-
-    The comparison still reaches the statement, so a head this package cannot
-    resolve is refused rather than certified on the strength of its literal.
-    """
-    monkeypatch.setattr(
-        library_models.Shelf._meta,
-        "ordering",
-        _predicate_ordering("nowhere__gt", "A"),
-    )
-
-    assert _is_model_default_ordering_active(library_models.Shelf.objects.all()) is False
-
-
-@pytest.mark.parametrize(
-    ("aliased", "expected"),
-    [(Value(_PREDICATE_STAMP, output_field=models.DateTimeField()), True), (Now(), False)],
-    ids=["readable-alias", "unreadable-alias"],
-)
-def test_order_predicate_classifier_reads_the_annotation_under_a_transform_chain(
-    monkeypatch: pytest.MonkeyPatch,
-    aliased: models.Expression,
-    *,
-    expected: bool,
-) -> None:
-    """A lookup is a reference plus trailing lookups, and the reference is what decides.
-
-    ``stamp__year__gt`` names the annotation ``stamp`` under a ``year`` transform
-    and a ``gt`` lookup, so the verdict follows what ``stamp`` itself is: a
-    literal is readable, while a database function called at statement time is
-    not.
-    """
-    monkeypatch.setattr(
-        library_models.Shelf._meta,
-        "ordering",
-        _predicate_ordering("stamp__year__gt", 2000),
-    )
-    queryset = library_models.Shelf.objects.alias(stamp=aliased)
-
-    assert _is_model_default_ordering_active(queryset) is expected
-
-
 def test_list_field_constructor_validation_precedence() -> None:
     """Constructor validates collection bound before target_type or directives."""
     # Negative bound raises collection bound error even if target_type is invalid
@@ -1813,20 +1343,6 @@ def test_list_arguments_immutability() -> None:
     with pytest.raises(dataclasses.FrozenInstanceError):
         # basedpyright: the undeclared slot write is the rejected operation under test
         args.extra_attribute = "disallowed"  # pyright: ignore[reportAttributeAccessIssue]
-
-
-def test_is_model_default_ordering_active_exact_bool_identity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """_is_model_default_ordering_active requires exact boolean True identity."""
-    monkeypatch.setattr(Category._meta, "ordering", ("name",))
-    queryset = Category.objects.all()
-    # A merely truthy value no queryset pipeline produces: planted past the typed attribute.
-    vars(queryset.query)["default_ordering"] = 1
-    assert _is_model_default_ordering_active(queryset) is False
-
-    queryset.query.default_ordering = True
-    assert _is_model_default_ordering_active(queryset) is True
 
 
 def test_require_orderset_class_rejects_a_target_without_one() -> None:

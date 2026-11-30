@@ -13,74 +13,12 @@ from types import GenericAlias
 from typing import TYPE_CHECKING, Literal, TypeVar, cast, get_args
 
 import strawberry
-from django.core.exceptions import FieldError
-from django.db import connections, models
-from django.db.models import aggregates, sql
-from django.db.models.constants import LOOKUP_SEP
-from django.db.models.expressions import (
-    BaseExpression,
-    Case,
-    Col,
-    Combinable,
-    CombinedExpression,
-    DurationExpression,
-    ExpressionList,
-    ExpressionWrapper,
-    OrderBy,
-    Star,
-    TemporalSubtraction,
-    When,
-)
-from django.db.models.fields.related_lookups import (
-    RelatedExact,
-    RelatedGreaterThan,
-    RelatedGreaterThanOrEqual,
-    RelatedIn,
-    RelatedIsNull,
-    RelatedLessThan,
-    RelatedLessThanOrEqual,
-)
-from django.db.models.functions import (
-    Cast,
-    Coalesce,
-    Concat,
-    ConcatPair,
-    ExtractDay,
-    ExtractMonth,
-    ExtractYear,
-    Length,
-    Lower,
-    TruncDate,
-    TruncMonth,
-    TruncYear,
-    Upper,
-)
-from django.db.models.lookups import (
-    Exact,
-    GreaterThan,
-    GreaterThanOrEqual,
-    In,
-    IntegerFieldExact,
-    IntegerGreaterThan,
-    IntegerGreaterThanOrEqual,
-    IntegerLessThan,
-    IntegerLessThanOrEqual,
-    IsNull,
-    LessThan,
-    LessThanOrEqual,
-    Range,
-    YearExact,
-    YearGt,
-    YearGte,
-    YearLt,
-    YearLte,
-)
-from django.db.models.sql.where import AND, OR, XOR, WhereNode
 from graphql import GraphQLError
 from strawberry.types import Info
 from typing_extensions import override
 
 from .exceptions import ConfigurationError, DjangoStrawberryFrameworkError
+from .optimizer.plans import has_random_term
 from .registry import registry
 from .resource_policy import (
     _cleanup_rejected_async_iterable,
@@ -94,27 +32,14 @@ from .resource_policy import (
 from .types import DjangoType
 from .types.base import _is_relay_shaped
 from .utils import introspection
-from .utils._narrowing import (
-    instance_state,
-    is_class,
-    is_exact_dict,
-    is_list_or_tuple,
-    is_set_or_frozenset,
-    is_str,
-    is_tuple,
-    list_of,
-    read_attr,
-)
+from .utils._narrowing import is_class, is_str
 from .utils.connections import is_supplied, published_page_argument_name
 from .utils.directives import validated_field_directives
 from .utils.errors import coded_error_extensions
 from .utils.execution_mode import async_execution, operation_is_async
 from .utils.input_values import UNSET
 from .utils.querysets import (
-    _SQL_TEMPLATE_ATTRS,
     ORDER_FROM_MODEL_DEFAULT,
-    VisibleRowExists,
-    _type_is_genuinely_django,
     apply_sidecar_async,
     apply_sidecar_sync,
     apply_type_visibility_async,
@@ -126,21 +51,18 @@ from .utils.querysets import (
     reject_awaitable_sync_source,
     reject_residual_async_source,
     require_orderset_class,
-    resolve_order_name,
     selected_order,
-    take_order_expansion_step,
 )
-from .utils.typing import _OptionsAny, is_async_callable
+from .utils.typing import is_async_callable
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
 
-    from django.db.models.sql.query import Query
+    from django.db import models
     from typing_extensions import Never
 
     from .orders.sets import OrderSet
     from .types.definition import DjangoTypeDefinition
-    from .utils.querysets import ResolvedOrderName
 
 __all__ = ("DjangoListField", "ListArgumentError")
 
@@ -509,706 +431,20 @@ def _order_by_parameter(orderset_class: type[OrderSet]) -> tuple[inspect.Paramet
     return parameter, annotation
 
 
-#: The expression leaves this package can read: a column, the ``*`` of a row count,
-#: a literal value, and the framework's own visibility test. Matched by EXACT type,
-#: like every other approved form below, because a subclass carries its own
-#: ``as_sql``. ``VisibleRowExists`` decides only whether an ``OrderSet`` term reads
-#: its column or ``NULL``, and its rows are a target type's ``get_queryset``, which
-#: this guard trusts for the parent rows as well.
-_READABLE_ORDER_LEAVES: frozenset[type[object]] = frozenset(
-    (
-        models.Value,
-        Col,
-        Star,
-        VisibleRowExists,
-    ),
-)
-
-
-def _aggregate_filter_classes() -> tuple[type[object], ...]:
-    """Return Django's ``AggregateFilter``, or nothing on a release without it.
-
-    Django 6.0 wraps an aggregate's ``filter=`` predicate in
-    ``django/db/models/aggregates.py::AggregateFilter``, whose SQL is the
-    ``FILTER (WHERE ...)`` punctuation around that predicate. Below 6.0 the class
-    does not exist and the predicate sits directly among the aggregate's sources.
-    """
-    aggregate_filter = read_attr(aggregates, "AggregateFilter", None)
-    return (aggregate_filter,) if is_class(aggregate_filter) else ()
-
-
-#: Expressions whose own SQL is punctuation around their sources - the branches of
-#: a ``CASE``, an operator between two operands (including the temporal forms
-#: ``CombinedExpression.resolve_expression`` turns date and duration arithmetic
-#: into, which compile the backend's own subtraction or interval arithmetic), a
-#: wrapper that only supplies an output field, the direction marker on a term, the
-#: commas of an expression list an ``__in`` compares against, and the
-#: ``FILTER (WHERE ...)`` around an aggregate's predicate. A node listed here
-#: orders by whatever its sources order by and by nothing else, so it is read
-#: through.
-_TRANSPARENT_ORDER_EXPRESSIONS: tuple[type[object], ...] = (
-    Case,
-    CombinedExpression,
-    DurationExpression,
-    ExpressionList,
-    ExpressionWrapper,
-    OrderBy,
-    TemporalSubtraction,
-    When,
-    *_aggregate_filter_classes(),
-)
-
-#: Database functions whose SQL is a deterministic function of their arguments:
-#: the same arguments produce the same value on every execution, so such a node
-#: is read through to its sources and adds no volatility of its own. Membership
-#: is by EXACT type - a subclass overrides ``as_sql`` and emits whatever it
-#: likes, so it is not this class and is not approved. Nothing is listed for
-#: being harmless-looking: a function reaches this set only by being one of
-#: Django's own and pure.
-_APPROVED_ORDER_FUNCTIONS: tuple[type[object], ...] = (
-    Cast,
-    Coalesce,
-    Concat,
-    ConcatPair,
-    Length,
-    Lower,
-    Upper,
-)
-
-#: Aggregates under the same rule:
-#: ``orders/sets.py::OrderSet._resolve_order_expressions`` annotates ``Min`` /
-#: ``Max`` for a to-many ordering path, and ``Count`` admits the row-count
-#: aggregate a consumer ordering may annotate.
-_APPROVED_ORDER_AGGREGATES: tuple[type[object], ...] = (models.Count, models.Max, models.Min)
-
-#: Transforms under the same purity rule and the same exact-type match. A
-#: transform piece of an ``F`` or a predicate's left-hand side is applied by
-#: resolution, so it is read as the node it resolves into: ``F("stamp__year")``
-#: is ``ExtractYear(...)`` ordered directly and annotated alike.
-_APPROVED_ORDER_TRANSFORMS: frozenset[type[object]] = frozenset(
-    (
-        ExtractDay,
-        ExtractMonth,
-        ExtractYear,
-        Length,
-        Lower,
-        TruncDate,
-        TruncMonth,
-        TruncYear,
-        Upper,
-    ),
-)
-
-#: Lookups a predicate may compare with: Django's own comparison, membership and
-#: null tests, each of which compiles to an operator over its two sides and
-#: contributes no SQL a caller could steer. The integer- and relation-specific
-#: spellings are listed beside the general ones because Django substitutes them
-#: by field type for the same operators - an exact-type match sees the class the
-#: field hands back, not the base it derives from.
-_APPROVED_ORDER_LOOKUPS: frozenset[type[object]] = frozenset(
-    (
-        Exact,
-        GreaterThan,
-        GreaterThanOrEqual,
-        In,
-        IntegerFieldExact,
-        IntegerGreaterThan,
-        IntegerGreaterThanOrEqual,
-        IntegerLessThan,
-        IntegerLessThanOrEqual,
-        IsNull,
-        LessThan,
-        LessThanOrEqual,
-        Range,
-        RelatedExact,
-        RelatedGreaterThan,
-        RelatedGreaterThanOrEqual,
-        RelatedIn,
-        RelatedIsNull,
-        RelatedLessThan,
-        RelatedLessThanOrEqual,
-        YearExact,
-        YearGt,
-        YearGte,
-        YearLt,
-        YearLte,
-    ),
-)
-
-#: Every node read THROUGH to its sources. A term whose type is absent from this
-#: union and from ``_READABLE_ORDER_LEAVES`` is refused, whatever it holds.
-_APPROVED_ORDER_NODES: frozenset[type[object]] = frozenset(
-    (
-        *_TRANSPARENT_ORDER_EXPRESSIONS,
-        *_APPROVED_ORDER_FUNCTIONS,
-        *_APPROVED_ORDER_AGGREGATES,
-        *_APPROVED_ORDER_TRANSFORMS,
-    ),
-)
-
-#: The operators ``CombinedExpression.as_sql`` writes between its two operands,
-#: which are Django's own ``Combinable`` constants. The connector is instance
-#: state, so a node of an approved class can still carry any text there. The
-#: two subclasses a resolved temporal operand produces store one too, and are
-#: held to the same constants: ``DurationExpression`` hands it to the backend's
-#: duration arithmetic, while ``TemporalSubtraction`` stores ``-`` and compiles
-#: the backend's own subtraction without reading it.
-_COMBINED_ORDER_NODES: frozenset[type[object]] = frozenset(
-    (CombinedExpression, DurationExpression, TemporalSubtraction),
-)
-_COMBINED_ORDER_CONNECTORS: tuple[str, ...] = (
-    Combinable.ADD,
-    Combinable.SUB,
-    Combinable.MUL,
-    Combinable.DIV,
-    Combinable.POW,
-    Combinable.MOD,
-    Combinable.BITAND,
-    Combinable.BITOR,
-    Combinable.BITLEFTSHIFT,
-    Combinable.BITRIGHTSHIFT,
-    Combinable.BITXOR,
-)
-
-#: The connectors ``WhereNode.as_sql`` writes between a predicate's children.
-_WHERE_ORDER_CONNECTORS: tuple[str, ...] = (AND, OR, XOR)
-
-#: Approved nodes whose SQL calls a hook on their own output field:
-#: ``Value.as_sql`` asks it for a placeholder and ``Cast.as_sql`` for the type it
-#: casts to. Either hook emits SQL, so such a node is read only over one of
-#: Django's own field classes.
-_FIELD_HOOK_ORDER_NODES: frozenset[type[object]] = frozenset((models.Value, Cast))
-
-
-def _resolve_order_field_path(opts: _OptionsAny, path: str) -> ResolvedOrderName | None:
-    """Resolve a field path against ``opts`` as the compiler does, or return None.
-
-    ``utils/querysets.py::resolve_order_name`` is the ``Query.names_to_path``
-    walk ``setup_joins`` runs for an order name, an ``F`` and a lookup alike, so
-    the field it ends on is the one Django compiles against: for a many-to-many,
-    the through table's key to the target rather than the ``ManyToManyField``.
-    The walk runs against the model alone. The annotation and ``extra`` steps
-    that read the query's own state come first, by name, where the compiler
-    takes them; a piece only the query's annotations or filtered relations could
-    resolve further along a path is not a column this package can name. A path
-    that does not resolve is None, and is never certified.
-    """
-    try:
-        return resolve_order_name(sql.Query(opts.model), path, opts)
-    except FieldError:
-        return None
-
-
-def _is_deterministic_order_field_path(
-    query: Query,
-    path: str,
-    opts: _OptionsAny,
-    seen: set[tuple[object, ...]] | None,
-    start: object,
-    prefix: str,
-) -> bool:
-    """Classify a resolved field path, expanding a relation the way the compiler does.
-
-    ``django/db/models/sql/compiler.py::SQLCompiler.find_ordering_name`` does not
-    order by a relation: when the path ends on a relation whose target model has
-    its own ``Meta.ordering``, and the last piece is neither the ``attname`` of
-    the last hop's join field nor ``pk``, the compiler REPLACES the term with
-    that model's ordering and keeps recursing
-    (``utils/querysets.py::resolve_order_name``). For a many-to-many that
-    join field is the through table's key to the target, and for a generic
-    relation its reverse relation, which has no ``attname``, so either relation
-    name always expands. So the order the rows come back in is the
-    related model's, and it is that ordering - not the relation name standing in
-    front of it - that decides whether the request is repeatable.
-
-    An expansion Django would reject with ``FieldError("Infinite loop caused by
-    ordering.")`` is refused rather than followed. The compiler threads ONE
-    ``already_seen`` set through the whole expansion of a top-level term,
-    sibling items of every related ordering included, so ``seen`` is that set:
-    None on a top-level term, which creates it here, and shared by everything
-    the expansion reaches below. ``start`` is the key of the join the expansion
-    hangs from, and ``utils/querysets.py::take_order_expansion_step`` keys and
-    records each step exactly as the compiler does, so a join one sibling
-    already expanded refuses the next sibling that repeats it. A path with a
-    piece left over once a piece names no field is refused too: that is a
-    transform or a lookup, which this package does not read.
-
-    ``prefix`` is the name the expanded terms hang under. The compiler rewrites
-    an expression it lifts out of a related ordering through
-    ``prefix_references``, so a reference written against the related model
-    arrives at the outer query under the relation path that reached it, and a
-    classifier reading references must name them the same way.
-    """
-    resolved = _resolve_order_field_path(opts, path)
-    if resolved is None or resolved.lookups:
-        return False
-    related_opts = resolved.related_opts
-    if resolved.substitute is None or related_opts is None:
-        return True
-    # A top-level term's expansion owns one set, shared by every sibling below it.
-    taken: set[tuple[object, ...]] = set() if seen is None else seen
-    step = take_order_expansion_step(resolved, start=start, seen=taken)
-    if step is None:
-        return False
-    nested_prefix = f"{prefix}{path}{LOOKUP_SEP}"
-    return all(
-        _is_deterministic_order_term(query, item, related_opts, taken, step[-1], nested_prefix)
-        for item in resolved.substitute
-    )
-
-
-def _is_deterministic_order_name(
-    query: Query,
-    name: str,
-    opts: _OptionsAny | None = None,
-    seen: set[tuple[object, ...]] | None = None,
-    start: object = None,
-    prefix: str = "",
-) -> bool:
-    """Resolve a string ordering term the way the compiler resolves it, then classify it.
-
-    ``django/db/models/sql/compiler.py::SQLCompiler._order_by_pairs`` tests
-    ``field == "?"`` exactly, so a descending spelling such as ``"-?"`` is not a
-    random order at all - Django resolves it as a column named ``?`` and raises
-    ``FieldError``. Every other name is looked up as an annotation (the whole
-    name first, then the head of a transform chain), then as an ``extra`` key,
-    and only then as a field path, so the name that survives to the field path
-    is the only one that could order by a column. This package reads no
-    transform in a string order name: a name whose head alone names an
-    annotation is refused, exactly as a field path with pieces left over is.
-    An annotation is already resolved, so the whole-name match reads it as the
-    resolved graph it is.
-
-    Raw SQL reached through ``extra`` is opaque, which is not the same as
-    deterministic. Those strings are passed through verbatim and this package
-    parses no SQL, so it cannot say what such a term orders by - and a term it
-    cannot read is one it must not certify as repeatable across the two queries
-    an offset window spans.
-
-    Surviving to a field path is still not the end of the resolution:
-    ``django/db/models/sql/compiler.py::SQLCompiler.find_ordering_name`` expands
-    a path ending on a relation into the related model's own ``Meta.ordering``,
-    so a random default one indirection away is what such a name really orders
-    by. ``opts`` names the model a path is resolved against, which is the related
-    model while such an expansion is being read - and at that depth there are no
-    annotations and no ``extra`` to consult, because the compiler resolves those
-    terms against the related model's fields alone.
-    """
-    if name == "?":
-        return False
-    col = name.removeprefix("-")
-    if opts is None:
-        annotation = query.annotations.get(col)
-        if annotation is not None:
-            return _is_readable_order_node(annotation)
-        if col.split(LOOKUP_SEP, maxsplit=1)[0] in query.annotations:
-            return False
-        if col in query.extra:
-            return False
-        if "." in name and name in query.extra_order_by:
-            return False
-        opts = query.get_meta()
-    return _is_deterministic_order_field_path(query, col, opts, seen, start, prefix)
-
-
-def _is_deterministic_order_term(
-    query: Query,
-    term: object,
-    opts: _OptionsAny | None = None,
-    seen: set[tuple[object, ...]] | None = None,
-    start: object = None,
-    prefix: str = "",
-) -> bool:
-    """Classify one selected ordering term by the form Django will compile it into.
-
-    Which arm a term takes is decided the way
-    ``django/db/models/sql/compiler.py::SQLCompiler._order_by_pairs`` decides
-    it: a term carrying ``resolve_expression`` is an expression and is read as
-    one, and only a term without it is read as a string name. A ``str`` subclass
-    that carries that method is therefore classified as the expression Django
-    will resolve it to rather than as the field path it spells.
-
-    A STRING term is resolved through ``query.annotations`` and ``query.extra``
-    before it is read as a field path (``_is_deterministic_order_name``). One
-    that resolves to a relation is one more indirection:
-    ``django/db/models/sql/compiler.py::SQLCompiler.find_ordering_name``
-    replaces it with the related model's ``Meta.ordering``, and every term of
-    that ordering is classified against THAT model - which is what ``opts``
-    carries, together with ``seen`` and ``start`` so a relation cycle Django
-    would reject is refused instead of followed, and ``prefix`` so an expression
-    lifted out of the expansion is named the way the outer query will resolve
-    it.
-
-    An EXPRESSION term is not compiled as written.
-    ``django/db/models/sql/compiler.py::SQLCompiler.get_order_by`` resolves it
-    against the query first, and resolution is where its SQL is decided: an
-    ``F`` becomes a column, an annotation or a transform over either; a ``Q``
-    becomes a ``WhereNode`` of the lookups the field registry hands back for the
-    value given, null compensation for a negated nullable comparison included;
-    arithmetic over temporal operands becomes ``TemporalSubtraction`` or
-    ``DurationExpression``. So the term is resolved the same way
-    (``_resolved_order_expression``) and the resolved graph is what is classified
-    (``_is_readable_order_node``) - the graph an annotation of the same spelling
-    holds, so a spelling gets one verdict ordered directly or annotated first.
-    An expression lifted out of a relation expansion is not a reference to the
-    related model's default, because only a string reaches the expansion:
-    ``F("branch")`` resolves to the foreign key column whatever the branch model
-    declares.
-
-    ``query`` is the clone a verdict resolves on (``_are_deterministic_order_terms``),
-    never the queryset's own query, because resolving sets up joins.
-    """
-    if hasattr(term, "resolve_expression"):
-        resolved = _resolved_order_expression(query, term, prefix)
-        return resolved is not None and _is_readable_order_node(resolved)
-    if isinstance(term, str):
-        return _is_deterministic_order_name(query, term, opts, seen, start, prefix)
-    return False
-
-
-def _resolved_order_expression(query: Query, term: object, prefix: str) -> object | None:
-    """Resolve an expression ordering term as the compiler does, or return None.
-
-    Mirrors ``SQLCompiler._order_by_pairs`` and ``SQLCompiler.get_order_by``:
-    a term that is not an ``OrderBy`` is wrapped in one, an expression lifted
-    out of a related model's ordering is renamed under the relation path that
-    reached it (``find_ordering_name`` calls ``prefix_references`` on the
-    ``OrderBy``, the only form that has it), and the result is resolved against
-    the query with joins allowed and none reserved. A ``When`` over a ``Q`` in
-    such an ordering raises here exactly as it does in that method. A name the
-    query cannot resolve is a ``FieldError`` and is never certified.
-
-    The term must first pass ``_is_readable_order_node`` as written, which keeps
-    a project node class, a subclass of ``F`` or ``Q``, and a ``str`` subclass
-    standing in for a name out of resolution altogether: Django's own
-    ``resolve_expression`` methods are the only ones it runs. Resolution still
-    calls what the compile itself calls - the hooks of the fields a reference
-    reaches, and the constructors of the transforms and lookups those fields
-    register - which is application code inside the trust boundary. A project
-    class those calls produce is in the resolved graph, where it is refused by
-    exact type.
-
-    ``query`` is shared by every expression term of one verdict and resolved
-    in the order the compiler resolves them, because a resolution can change the
-    next one: ``Q.resolve_expression`` promotes the joins it uses, and
-    ``Query.build_filter`` adds its null-compensating ``isnull`` to a negated
-    comparison over a ``LEFT OUTER`` join, so a term after one that promoted a
-    join compiles a test a fresh query would not show. A string term needs no
-    such replay: ``Query.join`` types a new join from its nullability and its
-    parent's type alone, and reusing a join never changes its type.
-    """
-    if not _is_readable_order_node(term) or not isinstance(term, BaseExpression | models.F):
-        return None
-    ordered: BaseExpression = term if type(term) is OrderBy else term.asc()
-    if prefix:
-        ordered = ordered.prefix_references(prefix)
-    try:
-        return ordered.resolve_expression(query, allow_joins=True, reuse=None)
-    except FieldError:
-        return None
-
-
-def _order_select_references(
-    query: Query,
-    term: object,
-    *,
-    nulls_modifier: bool,
-) -> tuple[object, ...]:
-    """Return the selected expressions a top-level expression term orders by, if any.
-
-    ``SQLCompiler._order_by_pairs`` does not resolve a top-level expression term
-    that names a selected one: an ``F`` naming a selected annotation or an
-    ``extra`` select alias, or an expression equal to a selected one, becomes a
-    reference to that select position - unless the term places nulls and the
-    backend cannot say so in SQL, in which case the term is resolved as written.
-    The statement then orders by the SELECTED expression, so that is what is
-    classified: an ``F("name")`` under ``extra(select={"name": "RANDOM()"})``
-    orders by position 1, which is ``RANDOM()``, even though ``name`` is also a
-    column. An ``extra`` select is returned as the ``(sql, params)`` pair the
-    query holds - opaque SQL, which no reader certifies.
-
-    A combined query's own fallback is unreachable here: the post-``OrderSet``
-    seal rewrites a combinator queryset to a primary-key filter, so a combinator
-    never reaches the guard. An empty result means the term is resolved.
-    """
-    if not _is_readable_order_node(term) or not isinstance(term, BaseExpression | models.F):
-        return ()
-    ordered = term if type(term) is OrderBy else term.asc()
-    placement = instance_state(ordered)
-    if not nulls_modifier and (
-        placement.get("nulls_first") is not None or placement.get("nulls_last") is not None
-    ):
-        return ()
-    expression = placement.get("expression")
-    if type(expression) is models.F:
-        # The shape pass proved the name an exact ``str``; ``is_str`` states it for the
-        # checker.
-        name = read_attr(expression, "name")
-        if is_str(name):
-            extra: object = query.extra_select.get(name)
-            if extra is not None:
-                return (extra,)
-            annotation: object = query.annotation_select.get(name)
-            if annotation is not None:
-                return (annotation,)
-    return tuple(
-        selected
-        for selected in list_of(query.annotation_select.values())
-        if selected == expression
-    )
-
-
-def _is_readable_order_node(node: object) -> bool:
-    """Return whether an expression node compiles only to SQL this package can read.
-
-    Certification is positive and the boundary is an explicit list of APPROVED
-    FORMS. Having source expressions is not a promise about a node's own SQL:
-    ``Func``, ``Transform``, ``Aggregate`` and ``Window`` each emit SQL of their
-    own around their sources, and any of them can be subclassed with an
-    ``as_sql`` that emits anything at all - so "it has readable children" would
-    certify a one-class project expression spelling ``RANDOM()`` over a column.
-    A node is therefore read through only when it is one of the forms this
-    package names: a transparent composition
-    (``_TRANSPARENT_ORDER_EXPRESSIONS``), a pure database function
-    (``_APPROVED_ORDER_FUNCTIONS``), an approved aggregate
-    (``_APPROVED_ORDER_AGGREGATES``: ``Min`` / ``Max`` the shipped surface emits,
-    ``Count`` a consumer ordering may annotate), or an approved transform
-    (``_APPROVED_ORDER_TRANSFORMS``). Each of those is then certified only if
-    every source expression it holds is, so an approved wrapper launders
-    nothing: ``Coalesce(Random(), Random())`` is refused through its children. A
-    readable leaf (``_READABLE_ORDER_LEAVES``) carries all of its own SQL and is
-    named outright: a column reference, the ``*`` of a row count, a literal
-    value, and the framework's own ``VisibleRowExists`` visibility test.
-
-    The class is not the whole of a node's SQL, so every approved node and leaf
-    must also carry its class's own SQL (``_order_node_state_is_stock``): an
-    instance can still hold a template, a function name, an operator or an
-    output field whose hooks emit SQL of their own.
-
-    A resolved predicate is a ``WhereNode`` of lookups - what a ``When``
-    condition and an aggregate's ``filter=`` (wrapped in ``AggregateFilter``
-    from Django 6.0) hold once resolved. A ``WhereNode`` is punctuation over its
-    children, and a lookup of an approved class (``_APPROVED_ORDER_LOOKUPS``) is
-    certified when both of its sides are. The lookup is the class Django chose
-    for the value given, its rewrites included, so nothing is re-derived for it.
-
-    An ``F`` or a ``Q`` is the unresolved spelling of a term and is read for its
-    SHAPE only, as the gate ``_resolved_order_expression`` passes before it
-    resolves anything: the exact class with a ``str`` name, or with
-    ``(str, value)`` children and nested predicates and expressions this reader
-    passes. What either resolves to is read after resolution.
-
-    Every match is by EXACT type, the two reference forms included. A subclass
-    of an approved class is a different ``as_sql`` and is refused, which is the
-    whole difference between naming a form and recognizing a family; a subclass
-    of ``F`` or of ``Q`` is a different ``resolve_expression``, which is the
-    same difference one step earlier. Everything unlisted is refused too -
-    ``Random()``, a bare or custom ``Func``, an unlisted ``Transform`` or
-    lookup, an unlisted ``Aggregate``, a ``Window``, a ``RawSQL`` fragment, the
-    inner ``Query`` a ``Subquery`` wraps, a ``NothingNode`` or ``ExtraWhere``
-    predicate child - because a term this package cannot read is one it must
-    not certify as repeatable across the two queries an offset window spans.
-    """
-    if not hasattr(node, "resolve_expression"):
-        return False
-    if type(node) is models.F:
-        # ``F.name`` is the path ``F.__init__`` stored; anything but a ``str`` is not a
-        # name Django's own resolution reads, so it is refused before it is resolved.
-        return type(read_attr(node, "name")) is str
-    if type(node) is models.Q:
-        return _is_readable_order_condition(node)
-    if type(node) in _READABLE_ORDER_LEAVES:
-        return _order_node_state_is_stock(node)
-    if type(node) is WhereNode:
-        children = instance_state(node).get("children")
-        return (
-            is_list_or_tuple(children)
-            and _order_node_state_is_stock(node)
-            and all(_is_readable_order_node(child) for child in children)
-        )
-    if type(node) in _APPROVED_ORDER_LOOKUPS:
-        # Both operands are read from the instance state, as the seal reads them:
-        # ``Lookup.get_source_expressions`` omits a direct right-hand side.
-        operands = instance_state(node)
-        return (
-            _order_node_state_is_stock(node)
-            and _is_readable_order_node(operands.get("lhs"))
-            and _is_deterministic_order_value(operands.get("rhs"))
-        )
-    # Every approved node is a ``BaseExpression`` subclass, so the instance test only
-    # states for the reader of ``get_source_expressions`` what the membership proved.
-    if type(node) not in _APPROVED_ORDER_NODES or not isinstance(node, BaseExpression):
-        return False
-    return _order_node_state_is_stock(node) and all(
-        _is_readable_order_node(source)
-        for source in list_of(node.get_source_expressions())
-        if source is not None
-    )
-
-
-def _is_readable_order_condition(condition: models.Q) -> bool:
-    """Return whether an unresolved predicate has the shape Django's resolution reads.
-
-    A ``Q`` child is either a nested predicate or expression, read by
-    ``_is_readable_order_node``, or a ``(lookup, value)`` pair: an exact ``str``
-    lookup ``Query.build_filter`` splits into a reference, transforms and a
-    lookup, and a value read for the SQL it carries
-    (``_is_deterministic_order_value``). Which column, transforms and lookup
-    class the pair compiles to is decided by resolution and read after it.
-    """
-    for child in condition.children:
-        if not is_tuple(child):
-            if not _is_readable_order_node(child):
-                return False
-            continue
-        # A ``tuple`` subclass would unpack through its own methods.
-        if type(child) is not tuple:
-            return False
-        lookup, value = child
-        if type(lookup) is not str or not _is_deterministic_order_value(value):
-            return False
-    return True
-
-
-def _order_node_state_is_stock(term: object) -> bool:
-    """Return whether an approved node carries only the SQL its class supplies.
-
-    Approving a class approves the ``as_sql`` it defines, and that method
-    formats instance state into the statement. Django formats text from every
-    such slot (``utils/querysets.py::_SQL_TEMPLATE_ATTRS``) and from the ``extra``
-    mapping ``Func`` merges into its template, so ``Lower("name",
-    template="RANDOM()")`` is an exact ``Lower`` that compiles to ``RANDOM()``.
-    The state is read from the instance namespace, which dispatches nothing,
-    and every slot must be absent or restate the text the class itself
-    defines, as ``Subquery`` (so the framework's ``VisibleRowExists``) always
-    stores its ``template``. The operator a ``CombinedExpression`` or
-    ``WhereNode`` always stores has no class value and must be one of Django's
-    own (``_COMBINED_ORDER_CONNECTORS``, ``_WHERE_ORDER_CONNECTORS``). ``extra``
-    must be empty.
-
-    ``Value`` and ``Cast`` also call a hook on their output field
-    (``_FIELD_HOOK_ORDER_NODES``), so such a node is read only when that field
-    is one of Django's own classes. Django infers a ``Value``'s field from the
-    Python type, and gives an ``__in`` list's literal the compared field's
-    class: a project field's ``get_placeholder`` is SQL Django will compile,
-    and is refused like any other. A column's field is the model's own and is
-    not constrained, because no hook of it reaches the order SQL.
-    """
-    state = instance_state(term)
-    for attr in _SQL_TEMPLATE_ATTRS:
-        if attr not in state:
-            continue
-        connector = state[attr]
-        if type(connector) is not str:
-            return False
-        if connector == introspection.class_mro_attr(type(term), attr):
-            continue
-        if attr != "connector":
-            return False
-        if type(term) in _COMBINED_ORDER_NODES:
-            connectors = _COMBINED_ORDER_CONNECTORS
-        elif type(term) is WhereNode:
-            connectors = _WHERE_ORDER_CONNECTORS
-        else:
-            return False
-        if connector not in connectors:
-            return False
-    extra = state.get("extra")
-    if extra is not None and (not is_exact_dict(extra) or extra):
-        return False
-    if type(term) in _FIELD_HOOK_ORDER_NODES:
-        output_field = state.get("output_field")
-        return output_field is None or _type_is_genuinely_django(type(output_field))
-    return True
-
-
-def _is_deterministic_order_value(value: object) -> bool:
-    """Classify one value a predicate's lookup compares its column against.
-
-    A value carries SQL of its own either as an expression or inside a container
-    of them, because a lookup taking a sequence compiles every member into the
-    statement the same way it compiles a value given alone. Reading only the top
-    level would certify a fragment written one bracket deeper - ``name__in`` is
-    a list, ``created__range`` a pair - as an ordinary comparison against
-    literals. A value that is neither an expression nor such a container is a
-    plain literal, which is already as readable as a term gets.
-    """
-    if hasattr(value, "resolve_expression"):
-        return _is_readable_order_node(value)
-    # The container shapes a predicate's right-hand side arrives in: ``__in`` takes a
-    # sequence and ``__range`` a pair, and each member is compiled into the statement.
-    if is_list_or_tuple(value) or is_set_or_frozenset(value):
-        return all(_is_deterministic_order_value(member) for member in value)
-    return True
-
-
-def _has_deterministic_ordering(queryset: models.QuerySet[models.Model]) -> bool:
-    """Return True when every term of the order Django will compile is deterministic.
-
-    Classifies the SELECTED ordering, not every collection holding terms: a
-    ``"?"`` sitting in ``query.order_by`` under an ``extra`` ordering that
-    supersedes it never reaches SQL, while a ``"?"`` the model brought in
-    through ``Meta.ordering`` does. Either way the verdict has to be about the
-    collection Django is going to run.
-
-    The selection is ``utils/querysets.py::selected_order``, the compiler's own
-    one-collection choice (the read the connection order ladder shares). Both
-    questions the offset guard asks - this one and
-    ``_is_model_default_ordering_active`` - read that one selection of the
-    already-sealed queryset, rather than scanning ``order_by``,
-    ``extra_order_by`` and ``Meta.ordering`` separately in ways that can
-    disagree with each other and with the compiler.
-    """
-    _source, terms = selected_order(queryset.query, queryset.model)
-    return _are_deterministic_order_terms(queryset, terms)
-
-
 def _is_model_default_ordering_active(queryset: models.QuerySet[models.Model]) -> bool:
     """Return True when the model's own ``Meta.ordering`` is the order Django will compile.
 
-    The guard's public-order eligibility rule: ordering the resolver alone put on
-    the queryset never authorizes a positive offset, so the only two orders that
-    do are an active ``orderBy`` input and this one. ``default_ordering`` must be
-    exactly ``True`` - a merely truthy stand-in is a shape the queryset pipeline
-    does not produce, and an offset window is not granted on one. Grouping
-    suppresses the default for the same reason ``QuerySet.ordered`` does: an
-    aggregate query does not carry the model's row order. The selection is the
-    one ``_has_deterministic_ordering`` reads.
+    The selection is ``utils/querysets.py::selected_order``, the compiler's own
+    one-collection choice: the model default counts only when no ``extra`` or
+    explicit ordering supersedes it and ``query.default_ordering`` stands.
+    Grouping suppresses the default for the same reason ``QuerySet.ordered``
+    does: an aggregate query does not carry the model's row order. The property
+    itself is not read, because it answers ``True`` for an ``EmptyQuerySet``
+    whatever the query carries.
     """
     query = queryset.query
-    source, terms = selected_order(query, queryset.model)
-    if source != ORDER_FROM_MODEL_DEFAULT:
-        return False
-    if query.default_ordering is not True or query.group_by:
-        return False
-    return _are_deterministic_order_terms(queryset, terms)
-
-
-def _are_deterministic_order_terms(
-    queryset: models.QuerySet[models.Model],
-    terms: tuple[object, ...],
-) -> bool:
-    """Classify every selected ordering term, in compile order, on one resolution of the query.
-
-    Every expression term resolves on the same clone of the queryset's query, in
-    the order ``SQLCompiler.get_order_by`` resolves them, because one
-    resolution can change the next (``_resolved_order_expression``); the
-    queryset's own query is never touched. A top-level term that names a
-    selected expression is read as that expression, as the compiler orders by
-    it (``_order_select_references``); whether a term placing nulls still does
-    is the backend's ``supports_order_by_nulls_modifier``, read on the
-    connection the queryset runs on.
-    """
-    query = queryset.query.clone()
-    nulls_modifier = connections[queryset.db].features.supports_order_by_nulls_modifier
-    for term in terms:
-        selected = _order_select_references(query, term, nulls_modifier=nulls_modifier)
-        if selected:
-            if not all(_is_readable_order_node(expression) for expression in selected):
-                return False
-        elif not _is_deterministic_order_term(query, term):
-            return False
-    return True
+    source, _terms = selected_order(query, queryset.model)
+    return source == ORDER_FROM_MODEL_DEFAULT and not query.group_by
 
 
 def _order_required_error(
@@ -1273,30 +509,42 @@ def _check_nonzero_offset_guard(
     orderset_class: type[OrderSet] | None,
     info: Info[object, object],
 ) -> None:
-    """Validate that non-zero offset pagination is backed by a deterministic ordering.
+    """Refuse a positive ``offset`` unless a visible, non-random order backs the window.
 
-    A positive ``offset`` needs an order the request can name: active ``OrderSet``
-    terms the consumer supplied, or the model's own eligible ``Meta.ordering``.
-    With neither in effect the offset is rejected, because the rows it skips are
-    otherwise whichever rows the database happened to return first.
+    The order must come from a source the request can name: active ``OrderSet``
+    terms the consumer supplied, or the model's own still-effective
+    ``Meta.ordering`` (``_is_model_default_ordering_active``). An order the
+    resolver or a ``get_queryset`` hook alone put on the queryset does not
+    count. With neither in effect the rows the offset skips are whichever rows
+    the database returned first.
 
     The empty-queryset allowance lives inside the active-input branch alone.
-    Django reports ``ordered`` True for an ``EmptyQuerySet`` whatever it carries
-    (``Category.objects.none().ordered is True``), so that half of the branch is
-    vacuous there and an empty window supplied with active terms rides through on
-    an order that orders nothing. A request with no active input and no eligible
-    model ordering is rejected whether its queryset is empty or not.
+    Django reports ``ordered`` True for an ``EmptyQuerySet`` whatever it carries,
+    so an empty window supplied with active terms rides through on an order that
+    orders nothing, while a request with no active input and no effective model
+    ordering is refused whether its queryset is empty or not.
+
+    The order Django will compile (``utils/querysets.py::selected_order``) must
+    also draw none of its terms at random
+    (``optimizer/plans.py::has_random_term``): ``"?"`` or ``Random()``, alone or
+    mixed with other terms, behind an alias, under a composition, in a predicate
+    or through a relation's ``Meta.ordering``, is a new permutation on each of the
+    queries an offset window spans. Only those Django spellings are recognized and
+    nothing else about a term is judged; a stable tiebreak is the consumer's to
+    supply.
     """
     if args_record.offset is None or args_record.offset <= 0:
         return
-    has_active_order = (
+    has_active_input = (
         args_record.order_by_supplied
         and orderset_class is not None
         and orderset_class._input_has_active_terms(args_record.order_by)
         and queryset.ordered
-        and _has_deterministic_ordering(queryset)
     )
-    if not has_active_order and not _is_model_default_ordering_active(queryset):
+    if not has_active_input and not _is_model_default_ordering_active(queryset):
+        raise _order_required_error(info, args_record.offset, orderset_class)
+    _source, terms = selected_order(queryset.query, queryset.model)
+    if has_random_term(terms, queryset):
         raise _order_required_error(info, args_record.offset, orderset_class)
 
 
@@ -1432,9 +680,11 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
     capability claim. Usable only where an order source exists, ``offset > 0``
     requires a materially active order on the post-visibility queryset -- either a
     supplied ``orderBy`` with surviving non-null ordering terms, or a still-effective
-    model ``Meta.ordering``. On a target with neither ``Meta.orderset_class`` nor
-    still-effective model ``Meta.ordering``, positive offset values permanently raise
-    ``ListArgumentError`` with ``reason="order_required"``.
+    model ``Meta.ordering`` -- and that order must draw none of its terms at random.
+    An order a resolver or ``get_queryset`` hook applied is not an order source. On a
+    target with neither ``Meta.orderset_class`` nor still-effective model
+    ``Meta.ordering``, positive offset values permanently raise ``ListArgumentError``
+    with ``reason="order_required"``.
 
     Row bounds and ceilings:
     Every ``DjangoListField`` is bounded. The effective row bound is the minimum of

@@ -22,7 +22,6 @@ No case sets ``DJANGO_ALLOW_ASYNC_UNSAFE``. All tests carry
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import functools
 import inspect
 import json
@@ -34,23 +33,14 @@ from typing import TYPE_CHECKING, TypeAlias, TypedDict, TypeGuard
 import pytest
 import strawberry
 from _list_field_cases import (
-    ANNOTATED_REFUSED_ORDERINGS,
     ERROR_POLICY_PASS_THROUGH,
-    GUARD_ACCEPTED_ORDERINGS,
-    GUARD_REFUSED_ORDERINGS,
     ORDERED_CONTEXT_REQUESTS,
     RANDOM_ORDER_SQL,
-    BranchOrdering,
     FrozenContext,
     ListResolver,
-    LookupRegistration,
     MarkedContext,
     ProjectF,
-    ProjectFunc,
     ProjectName,
-    ProjectTransform,
-    VolatileIsNull,
-    branch_case,
     build_context_schema,
     degrading_branch_manager,
     list_resolver,
@@ -63,12 +53,11 @@ from apps.library.orders import BranchOrder
 from apps.products import services
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import AbstractUser, Permission, User
-from django.db import connection, models
-from django.db.models.expressions import Combinable, OrderBy, RawSQL
-from django.db.models.functions import Lower, Random
+from django.db import models
+from django.db.models.expressions import Combinable, OrderBy
+from django.db.models.functions import Random
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.test import AsyncClient, override_settings
-from django.test.utils import register_lookup
 from django.urls import clear_url_caches, path
 from graphql import GraphQLError
 from graphql_client import (
@@ -1676,42 +1665,6 @@ async def test_async_offset_accepts_a_conditional_order_over_a_column_alias_pred
     assert RANDOM_ORDER_SQL not in statement, statement
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("ordering", "served"),
-    [
-        ((ProjectFunc(models.F("code")),), False),
-        ((Lower("code"),), True),
-    ],
-    ids=["project-func", "approved-func"],
-)
-async def test_async_offset_reads_an_expression_by_its_approved_form(
-    monkeypatch: pytest.MonkeyPatch,
-    record_compiled_sql: RecordCompiledSql,
-    ordering: _ModelOrdering,
-    *,
-    served: bool,
-) -> None:
-    """The async coloring names the same approved forms the sync one does."""
-    await _seed_three_shelves_async()
-    monkeypatch.setattr(library_models.Shelf._meta, "ordering", ordering)
-    shelf_sql = record_compiled_sql("library_shelf")
-
-    payload = await _post_async(_shelf_offset_schema(), _ASYNC_RELATION_DEFAULT_OFFSET)
-
-    if not served:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert shelf_sql == [], shelf_sql
-        return
-    assert "errors" not in payload, payload
-    statement = shelf_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    assert "LOWER(" in statement, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
-
-
 class _ProjectQ(models.Q):
     """A predicate subclass that resolves to SQL of its own instead of to its children."""
 
@@ -1748,7 +1701,7 @@ async def test_async_offset_reads_a_term_by_the_form_it_resolves_into(
     *,
     served: bool,
 ) -> None:
-    """The async coloring reads a reference by its exact type the same way the sync one does."""
+    """The async coloring refuses a term resolving to ``Random()``, as the sync one does."""
     await _seed_three_shelves_async()
     monkeypatch.setattr(library_models.Shelf._meta, "ordering", ordering)
     shelf_sql = record_compiled_sql("library_shelf")
@@ -1774,18 +1727,17 @@ async def test_async_offset_reads_a_term_by_the_form_it_resolves_into(
     [(_ProjectQ(code__gt="A"), False), (models.Q(code__gt="A"), True)],
     ids=["predicate-subclass", "predicate"],
 )
-async def test_async_offset_reads_a_conditional_predicate_by_its_exact_type(
+async def test_async_offset_reads_a_conditional_predicate_by_what_it_resolves_into(
     monkeypatch: pytest.MonkeyPatch,
     record_compiled_sql: RecordCompiledSql,
     condition: models.Q,
     *,
     served: bool,
 ) -> None:
-    """The async coloring reads a ``When`` condition by its exact type as well.
+    """The async coloring compiles a ``When`` condition to what it resolves into as well.
 
-    A subclass of ``Q`` hands the compiler an expression in place of the children
-    this package reads, so the approved ``Case`` / ``When`` composition around it
-    launders nothing on either side of the pipeline.
+    A subclass of ``Q`` resolving to ``Random()`` puts a random value into the
+    ordering the ``Case`` compiles, refused on either side of the pipeline.
     """
     await _seed_three_shelves_async()
     monkeypatch.setattr(library_models.Shelf._meta, "ordering", _case_ordering_over(condition))
@@ -1805,29 +1757,6 @@ async def test_async_offset_reads_a_conditional_predicate_by_its_exact_type(
     assert "OFFSET 1" in statement, statement
     assert "CASE WHEN" in statement, statement
     assert RANDOM_ORDER_SQL not in statement, statement
-
-
-@pytest.mark.django_db(transaction=True)
-async def test_async_offset_rejects_a_predicate_chain_of_project_sql(
-    monkeypatch: pytest.MonkeyPatch,
-    record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """A project transform on a built-in field is SQL the predicate wraps its column in."""
-    await _seed_three_shelves_async()
-    monkeypatch.setattr(
-        library_models.Shelf._meta,
-        "ordering",
-        _coin_case_ordering(lookup="code__jitter__gt", threshold=0.5),
-    )
-    shelf_sql = record_compiled_sql("library_shelf")
-
-    with register_lookup(models.TextField, ProjectTransform):
-        payload = await _post_async(_shelf_offset_schema(), _ASYNC_RELATION_DEFAULT_OFFSET)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert shelf_sql == [], shelf_sql
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1937,244 +1866,6 @@ async def test_async_offset_rejects_an_annotated_random_order(
     assert json_at(err, "extensions", "reason") == "order_required"
     assert json_at(err, "extensions", "argument") == "offset"
     assert branch_sql == [], branch_sql
-
-
-@pytest.mark.django_db(transaction=True)
-async def test_async_offset_rejects_an_extra_select_ordering(
-    monkeypatch: pytest.MonkeyPatch,
-    record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """Raw SQL reached through ``extra`` is opaque on this coloring too.
-
-    The ``extra`` collection already decides the verdict for a term written as
-    ``"?"`` here; a term naming an ``extra`` select is the same collection
-    reached one indirection later, and the package parses no SQL on either
-    coloring.
-    """
-    await _seed_three_branches_async()
-
-    async def _extra_select_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-        **_kwargs: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.extra(select={"rnd": "RANDOM()"}, order_by=["rnd"])
-
-    monkeypatch.setattr(BranchOrder, "apply_async", classmethod(_extra_select_ordering))
-    branch_sql = record_compiled_sql("library_branch")
-
-    payload = await _post_async(_offset_guard_schema(), _ASYNC_OFFSET_WITH_ACTIVE_ORDER)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == [], branch_sql
-
-
-@pytest.mark.django_db(transaction=True)
-async def test_async_offset_rejects_a_raw_sql_order(
-    monkeypatch: pytest.MonkeyPatch,
-    record_compiled_sql: RecordCompiledSql,
-) -> None:
-    """A raw SQL leaf is unreadable on this coloring for the same reason.
-
-    Both pipelines classify the sealed queryset with one term reader, so the
-    fragment that cannot be read into a column order refuses the window here as
-    well, with no row query issued.
-    """
-    await _seed_three_branches_async()
-
-    async def _raw_sql_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-        **_kwargs: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.order_by(RawSQL("RANDOM()", []))
-
-    monkeypatch.setattr(BranchOrder, "apply_async", classmethod(_raw_sql_ordering))
-    branch_sql = record_compiled_sql("library_branch")
-
-    payload = await _post_async(_offset_guard_schema(), _ASYNC_OFFSET_WITH_ACTIVE_ORDER)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == [], branch_sql
-
-
-async def _branch_offset_page_under(
-    monkeypatch: pytest.MonkeyPatch,
-    record_compiled_sql: RecordCompiledSql,
-    ordering: BranchOrdering,
-    registrations: tuple[LookupRegistration, ...] = (),
-    *,
-    extra_settings: Mapping[str, object] | None = None,
-) -> tuple[JSONObject, list[str]]:
-    """Post the active-order offset page with ``apply_async`` returning ``ordering(queryset)``."""
-
-    async def _apply(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-        **_kwargs: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return ordering(queryset)
-
-    monkeypatch.setattr(BranchOrder, "apply_async", classmethod(_apply))
-    branch_sql = record_compiled_sql("library_branch")
-    with contextlib.ExitStack() as stack:
-        for target, lookup_class, lookup_name in registrations:
-            stack.enter_context(register_lookup(target, lookup_class, lookup_name=lookup_name))
-        payload = await _post_async(
-            _offset_guard_schema(),
-            _ASYNC_OFFSET_WITH_ACTIVE_ORDER,
-            extra_settings=extra_settings,
-        )
-    return payload, branch_sql
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("ordering", "registrations"),
-    [row[1:] for row in GUARD_REFUSED_ORDERINGS],
-    ids=[row[0] for row in GUARD_REFUSED_ORDERINGS],
-)
-async def test_async_offset_refuses_an_order_compiling_to_sql_it_cannot_read(
-    monkeypatch: pytest.MonkeyPatch,
-    record_compiled_sql: RecordCompiledSql,
-    ordering: BranchOrdering,
-    registrations: tuple[LookupRegistration, ...],
-) -> None:
-    """The async coloring certifies the SQL Django compiles, as the sync one does.
-
-    Both pipelines hand the sealed queryset to one guard, so every spelling that
-    hides a random value - after an alias or a column, in the operand's own
-    registry, in the ``isnull`` a ``None`` compiles to, in a resolved
-    annotation, or in an approved node's own template, operator or output field
-    - refuses the window here too, before any branch statement.
-    """
-    await _seed_three_branches_async()
-
-    payload, branch_sql = await _branch_offset_page_under(
-        monkeypatch,
-        record_compiled_sql,
-        ordering,
-        registrations,
-    )
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == [], branch_sql
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("ordering", "registrations"),
-    [row[1:] for row in ANNOTATED_REFUSED_ORDERINGS],
-    ids=[row[0] for row in ANNOTATED_REFUSED_ORDERINGS],
-)
-async def test_async_offset_refuses_an_annotated_project_sql_order(
-    monkeypatch: pytest.MonkeyPatch,
-    record_compiled_sql: RecordCompiledSql,
-    ordering: BranchOrdering,
-    registrations: tuple[LookupRegistration, ...],
-) -> None:
-    """``annotate`` resolves the project class into the graph, which the async guard refuses."""
-    await _seed_three_branches_async()
-
-    payload, branch_sql = await _branch_offset_page_under(
-        monkeypatch,
-        record_compiled_sql,
-        ordering,
-        registrations,
-    )
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == [], branch_sql
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("ordering", "registrations", "fragment"),
-    [row[1:] for row in GUARD_ACCEPTED_ORDERINGS],
-    ids=[row[0] for row in GUARD_ACCEPTED_ORDERINGS],
-)
-async def test_async_offset_certifies_an_order_whatever_spelling_resolves_it(
-    monkeypatch: pytest.MonkeyPatch,
-    record_compiled_sql: RecordCompiledSql,
-    ordering: BranchOrdering,
-    registrations: tuple[LookupRegistration, ...],
-    fragment: str,
-) -> None:
-    """A readable order pages on this coloring whether written directly or held by an annotation."""
-    await _seed_three_branches_async()
-
-    payload, branch_sql = await _branch_offset_page_under(
-        monkeypatch,
-        record_compiled_sql,
-        ordering,
-        registrations,
-    )
-
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "branches") == [{"name": "Bravo"}]
-    assert len(branch_sql) == 1, branch_sql
-    statement = branch_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    assert fragment in statement, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize(
-    ("empty_is_null", "served"),
-    [(True, False), (False, True)],
-    ids=["backend-reads-empty-as-null", "backend-reads-empty-as-text"],
-)
-async def test_async_offset_reads_an_empty_string_by_what_the_backend_compiles(
-    monkeypatch: pytest.MonkeyPatch,
-    record_compiled_sql: RecordCompiledSql,
-    *,
-    empty_is_null: bool,
-    served: bool,
-) -> None:
-    """``isil__lower=""`` is a project ``isnull`` where ``""`` reads as null, on this coloring too.
-
-    The feature is patched on the backend's class: the async pipeline runs its
-    ORM work on an executor thread holding a different connection object.
-    """
-    await _seed_three_branches_async()
-    monkeypatch.setattr(
-        type(connection.features),
-        "interprets_empty_strings_as_nulls",
-        empty_is_null,
-    )
-
-    payload, branch_sql = await _branch_offset_page_under(
-        monkeypatch,
-        record_compiled_sql,
-        lambda qs: qs.order_by(branch_case(models.Q(isil__lower="")), "name"),
-        ((models.TextField, Lower, None), (Lower, VolatileIsNull, "isnull")),
-    )
-
-    if not served:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert branch_sql == [], branch_sql
-        return
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "branches") == [{"name": "Bravo"}]
-    assert len(branch_sql) == 1, branch_sql
-    assert RANDOM_ORDER_SQL not in branch_sql[0].upper(), branch_sql
 
 
 async def _evaluated_branches_async() -> models.QuerySet[library_models.Branch]:

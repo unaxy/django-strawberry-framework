@@ -1269,18 +1269,16 @@ class VisibleRowExists(Exists):
     ``optimizer/predicates.py::visible_row_exists`` builds it to read an order value
     only from related rows a target type's ``get_queryset`` lets the request see. It
     defines nothing of its own, so every method the compiler dispatches on it is
-    Django's ``Exists`` code; it exists as a distinct exact type so the code
-    reading an ordering (the ``DjangoListField`` offset guard, the keyset order state)
-    can recognize the framework's test and nothing else.
+    Django's ``Exists`` code; it exists as a distinct exact type so the keyset order
+    state can recognize the framework's test and nothing else.
     """
 
 
 def _type_is_genuinely_django(node_type: type[object]) -> bool:
     """Return whether ``node_type`` is a genuine Django class by IDENTITY, not ``__module__``.
 
-    The ``DjangoListField`` offset guard reads the output field class of a ``Value`` or
-    ``Cast`` ordering node through it, and ``filters/sets.py::_lookups_for_field`` leaves
-    a lookup class it answers ``False`` for out of ``"__all__"``. A
+    ``filters/sets.py::_lookups_for_field`` leaves a lookup class it answers ``False`` for
+    out of ``"__all__"``. A
     ``type(node).__module__.startswith("django.")`` check would not do: ``__module__``
     is a plain writable string, so a class declaring ``__module__ = "django.evil"``
     passes it. Provenance is therefore proven by OBJECT
@@ -1301,22 +1299,6 @@ def _type_is_genuinely_django(node_type: type[object]) -> bool:
     if module is None:
         return False
     return getattr(module, qualname, None) is node_type
-
-
-# SQL-template metadata a genuine Django expression interpolates DIRECTLY into the
-# emitted SQL string during ``as_sql`` -- never routed through ``get_source_expressions``
-# and never bound as a ``%s`` parameter. ``Func`` joins its argument SQL with
-# ``self.arg_joiner.join(...)`` and formats ``self.template % {"function": self.function,
-# ...}``; ``CombinedExpression`` interpolates ``self.connector``; ``RawSQL`` emits
-# ``self.sql`` verbatim. Genuine Django only ever stores strings here.
-_SQL_TEMPLATE_ATTRS: tuple[str, ...] = (
-    "template",
-    "function",
-    "arg_joiner",
-    "connector",
-    "sql",
-    "base_template",
-)
 
 
 def _prefetch_relation_target_or_none(

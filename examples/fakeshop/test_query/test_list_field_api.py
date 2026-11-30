@@ -9,8 +9,6 @@ instead of lazy-loading it.
 
 from __future__ import annotations
 
-import contextlib
-import datetime
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping
 from functools import wraps
 from typing import TYPE_CHECKING, TypeAlias
@@ -18,23 +16,15 @@ from typing import TYPE_CHECKING, TypeAlias
 import pytest
 import strawberry
 from _list_field_cases import (
-    ANNOTATED_REFUSED_ORDERINGS,
     ERROR_POLICY_PASS_THROUGH,
-    GUARD_ACCEPTED_ORDERINGS,
-    GUARD_REFUSED_ORDERINGS,
     ORDERED_CONTEXT_REQUESTS,
     RANDOM_ORDER_SQL,
-    BranchOrdering,
     FrozenContext,
     ListResolver,
-    LookupRegistration,
     MarkedContext,
     ProjectF,
     ProjectFunc,
     ProjectName,
-    ProjectTransform,
-    VolatileIsNull,
-    branch_case,
     build_context_schema,
     degrading_branch_manager,
     list_resolver,
@@ -51,12 +41,11 @@ from apps.products.services import create_users, seed_cascade_split, seed_data
 from django.contrib.auth.models import User
 from django.db import connection, models
 from django.db.backends.base.base import BaseDatabaseWrapper
-from django.db.models.expressions import Combinable, Func, OrderBy, RawSQL
+from django.db.models.expressions import Combinable, OrderBy
 from django.db.models.functions import Coalesce, Lower, Random
-from django.db.models.lookups import GreaterThan
 from django.db.models.sql.compiler import SQLCompiler
 from django.test import Client, override_settings
-from django.test.utils import CaptureQueriesContext, register_lookup
+from django.test.utils import CaptureQueriesContext
 from django.urls import clear_url_caches, path
 from graphql_client import (
     JSONObject,
@@ -918,13 +907,6 @@ def _assert_orderings_pass_checks(*checked: type[models.Model]) -> None:
 _TO_MANY_RELATION_DEFAULTS_REFUSED = [
     pytest.param(("books__genres",), library_models.Genre, (Random(),), id="m2m-random"),
     pytest.param(("branch__tags",), library_models.TaggedItem, (Random(),), id="generic-random"),
-    pytest.param(("books__genres",), library_models.Genre, ("books__shelf",), id="m2m-loop"),
-    pytest.param(
-        ("branch__alt_shelves__alt_branches",),
-        library_models.Branch,
-        ("alt_shelves__alt_branches",),
-        id="m2m-repeated-loop",
-    ),
 ]
 _TO_MANY_RELATION_DEFAULTS_SERVED = [
     pytest.param(("books__genres",), library_models.Genre, ("name",), id="m2m-column"),
@@ -949,8 +931,7 @@ def test_holder_offset_rejects_a_to_many_relation_default_that_expands_to_an_uns
     ``django/db/models/sql/compiler.py::SQLCompiler.find_ordering_name`` keeps a
     relation name as a column only when it is the ``attname`` of the field its
     join walk ends on, and neither relation's walk ends on a field the name
-    spells. So a random target default re-shuffles the shelves, and a target
-    ordering leading back to the shelf is a loop Django raises on: both refused.
+    spells. So a random target default re-shuffles the shelves and is refused.
     """
     seed_three_shelves_with_genres_and_tags()
 
@@ -1056,7 +1037,7 @@ def test_holder_offset_rejects_a_conditional_order_over_a_random_predicate(
 def test_holder_offset_accepts_a_conditional_order_over_a_column_alias_predicate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The control for the row above: the predicate is read, not assumed unreadable.
+    """The control for the row above: the predicate is compiled, not assumed random.
 
     The same conditional ordering over an alias naming a column compares one
     column against a literal, which is as repeatable as ordering on that column.
@@ -1068,27 +1049,6 @@ def test_holder_offset_accepts_a_conditional_order_over_a_column_alias_predicate
         _coin_case_ordering(),
         ("name",),
         resolver=lambda _root, _info: library_models.Shelf.objects.alias(coin=models.F("code")),
-    )
-
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "shelves") == [{"code": "Bravo-1"}]
-    assert len(shelf_sql) == 1
-    statement = shelf_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
-
-
-@pytest.mark.django_db
-def test_holder_offset_accepts_a_conditional_order_over_a_plain_column_predicate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A predicate naming a model column needs no alias to be readable, and still pages."""
-    _seed_three_shelves()
-
-    payload, shelf_sql = _shelf_offset_page(
-        monkeypatch,
-        _coin_case_ordering(lookup="code__gt", threshold="A"),
-        ("name",),
     )
 
     assert "errors" not in payload, payload
@@ -1115,56 +1075,34 @@ class _ProjectLower(Lower):
         return "RANDOM()", ()
 
 
-class _ProjectLookup(GreaterThan):
-    """A project lookup whose SQL has nothing to do with the sides it was given."""
-
-    lookup_name = "jittergt"
-
-    @override
-    def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
-        return "RANDOM() > 0.5", ()
-
-
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("ordering", "served"),
+    "ordering",
     [
-        ((ProjectFunc(models.F("code")),), False),
-        ((_ProjectLower("code"),), False),
-        ((Lower("code"),), True),
+        (ProjectFunc(models.F("code")),),
+        (_ProjectLower("code"),),
+        (Lower("code"),),
     ],
-    ids=["project-func", "subclass-of-approved", "approved-func"],
+    ids=["project-func", "subclass-of-lower", "lower"],
 )
-def test_holder_offset_reads_an_expression_by_its_approved_form(
+def test_holder_offset_serves_an_order_whatever_sql_its_terms_compile(
     monkeypatch: pytest.MonkeyPatch,
     ordering: _ModelOrdering,
-    *,
-    served: bool,
 ) -> None:
-    """Holding readable children is not a promise about a node's own SQL.
+    """The guard judges an order's source and randomness, never the SQL a term emits.
 
-    A ``Func`` emits whatever its ``as_sql`` says around its sources, and a
-    subclass of a pure function is a different ``as_sql`` wearing an approved
-    name. Only the forms this package names are read through, so the project
-    expression and the subclass are both refused while the built-in they imitate
-    still pages.
+    A project expression and a subclass of a Django function each compile SQL of
+    their own, and neither is Django's ``Random``, so a model default built from
+    either backs a positive offset exactly as the built-in function does.
     """
     _seed_three_shelves()
 
     payload, shelf_sql = _shelf_offset_page(monkeypatch, ordering, ("name",))
 
-    if not served:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert shelf_sql == []
-        return
     assert "errors" not in payload, payload
-    assert len(shelf_sql) == 1
-    statement = shelf_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    assert "LOWER(" in statement, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
+    assert len(json_list(payload, "data", "shelves")) == 1, payload
+    assert len(shelf_sql) == 1, shelf_sql
+    assert "OFFSET 1" in shelf_sql[0].upper(), shelf_sql
 
 
 class _ProjectPair(tuple[str, object]):
@@ -1212,15 +1150,13 @@ def test_holder_offset_reads_a_term_by_the_form_it_resolves_into(
     *,
     served: bool,
 ) -> None:
-    """A reference is read by its exact type, and an expression is never read as a name.
+    """A term is judged by what Django resolves it into, not by the name it carries.
 
     ``django/db/models/sql/compiler.py::SQLCompiler._order_by_pairs`` asks a term
-    for ``resolve_expression`` before it reads anything as a string, so what the
-    term resolves to is what the rows come back in. A subclass of ``F`` resolves
-    to whatever it likes while still holding an ordinary column name, and a
-    ``str`` subclass carrying that method is an expression wearing a field path.
-    Neither is the reference this package can read, while ``F`` itself still
-    pages.
+    for ``resolve_expression`` before it reads anything as a string, so a subclass
+    of ``F`` and a ``str`` subclass carrying that method each order by what the
+    method returns - here ``Random()`` - and are refused as a random order, while
+    ``F`` itself still pages.
     """
     _seed_three_shelves()
 
@@ -1250,7 +1186,7 @@ def test_holder_offset_reads_a_term_by_the_form_it_resolves_into(
     ],
     ids=["predicate-subclass", "pair-subclass", "predicate"],
 )
-def test_holder_offset_reads_a_conditional_predicate_by_its_exact_type(
+def test_holder_offset_reads_a_conditional_predicate_by_what_it_resolves_into(
     monkeypatch: pytest.MonkeyPatch,
     condition: models.Q,
     *,
@@ -1258,13 +1194,11 @@ def test_holder_offset_reads_a_conditional_predicate_by_its_exact_type(
 ) -> None:
     """A ``When`` compiles whatever its condition resolves to, subclass or not.
 
-    ``Case`` / ``When`` is an approved composition, so the predicate inside it is
-    the only thing standing between an approved wrapper and arbitrary SQL. A
-    subclass of ``Q`` hands the compiler an expression of its own in place of the
-    children this package reads, which orders the rows by that expression, and a
-    ``tuple`` subclass child unpacks into whatever lookup and value its own
-    ``__iter__`` yields - while the same conditional ordering over ``Q`` itself
-    pages as a comparison between a column and a literal.
+    A subclass of ``Q`` resolving to ``Random()``, and a ``tuple`` subclass child
+    whose own ``__iter__`` unpacks into a comparison against ``Random()``, each put
+    a random value into the ordering the ``Case`` compiles and are refused, while
+    the same conditional ordering over ``Q`` itself pages as a comparison between a
+    column and a literal.
     """
     _seed_three_shelves()
 
@@ -1287,142 +1221,9 @@ def test_holder_offset_reads_a_conditional_predicate_by_its_exact_type(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "lookup_class",
-    [ProjectTransform, _ProjectLookup],
-    ids=["project-transform", "project-lookup"],
-)
-def test_holder_offset_rejects_a_predicate_chain_of_project_sql(
-    monkeypatch: pytest.MonkeyPatch,
-    lookup_class: type[ProjectTransform | _ProjectLookup],
-) -> None:
-    """A predicate's transforms and its lookup are SQL wrapped around the reference.
-
-    Resolving the column the predicate names says nothing about what is done to
-    it afterwards: a project transform or a project lookup registered on a
-    built-in field emits its own fragment, and the rows come back ordered by
-    that fragment.
-    """
-    _seed_three_shelves()
-
-    with register_lookup(models.TextField, lookup_class):
-        payload, shelf_sql = _shelf_offset_page(
-            monkeypatch,
-            _coin_case_ordering(lookup=f"code__{lookup_class.lookup_name}", threshold=0.5),
-            ("name",),
-        )
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert shelf_sql == []
-
-
-@pytest.mark.django_db
-def test_holder_offset_accepts_a_predicate_chain_of_approved_forms(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The control for the rows above: an approved transform under an approved lookup pages.
-
-    ``stamp__year__gt`` applies Django's own date transform and comparison to a
-    readable reference, which is exactly as repeatable as comparing the
-    reference itself. A guard refusing every chain it had to walk would keep the
-    rejections green while breaking ordinary conditional sorts.
-    """
-    _seed_three_shelves()
-    stamp = models.Value(
-        datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc),
-        output_field=models.DateTimeField(),
-    )
-
-    payload, shelf_sql = _shelf_offset_page(
-        monkeypatch,
-        _coin_case_ordering(lookup="stamp__year__gt", threshold=2000),
-        ("name",),
-        resolver=lambda _root, _info: library_models.Shelf.objects.alias(stamp=stamp),
-    )
-
-    assert "errors" not in payload, payload
-    assert len(shelf_sql) == 1
-    statement = shelf_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    assert "CASE WHEN" in statement, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "ordering",
-    [(models.F("coin"),), _coin_case_ordering()],
-    ids=["reference", "predicate"],
-)
-def test_holder_offset_refuses_a_reference_naming_an_extra_select_alias(
-    monkeypatch: pytest.MonkeyPatch,
-    ordering: _ModelOrdering,
-) -> None:
-    """A name that resolves into ``extra`` is raw SQL wherever the reference stands.
-
-    ``extra(select=...)`` strings are handed to the database verbatim, so a
-    reference naming one says nothing about what the rows are ordered by -
-    whether it arrives as the ordering term itself or as the side a conditional
-    predicate compares from.
-    """
-    _seed_three_shelves()
-
-    payload, shelf_sql = _shelf_offset_page(
-        monkeypatch,
-        ordering,
-        ("name",),
-        resolver=lambda _root, _info: library_models.Shelf.objects.extra(select={"coin": "1"}),
-    )
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert shelf_sql == []
-
-
-@pytest.mark.django_db
-def test_holder_offset_accepts_a_predicate_chain_ending_in_a_transform(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A chain whose last piece is a transform is compared under Django's implicit ``exact``.
-
-    ``stamp__year`` names no lookup at all: the year is a transform, and the
-    comparison Django builds around it is the equality it falls back to. The
-    approved-form boundary therefore has to read the fallback as well, or an
-    ordinary conditional sort over a date part is refused for the shape of its
-    lookup string.
-    """
-    _seed_three_shelves()
-    stamp = models.Value(
-        datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc),
-        output_field=models.DateTimeField(),
-    )
-
-    payload, shelf_sql = _shelf_offset_page(
-        monkeypatch,
-        _coin_case_ordering(lookup="stamp__year", threshold=2020),
-        ("name",),
-        resolver=lambda _root, _info: library_models.Shelf.objects.alias(stamp=stamp),
-    )
-
-    assert "errors" not in payload, payload
-    assert len(shelf_sql) == 1
-    statement = shelf_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    assert "CASE WHEN" in statement, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
     ("nested", "served"),
-    [
-        (models.Q(code__lt="Z", coin__gt=0.5), False),
-        (_ProjectQ(code__lt="Z", code__gte="B"), False),
-        (models.Q(code__lt="Z", code__gte="B"), True),
-    ],
-    ids=["nested-random", "nested-predicate-subclass", "nested-columns"],
+    [(models.Q(code__lt="Z", coin__gt=0.5), False), (models.Q(code__lt="Z", code__gte="B"), True)],
+    ids=["nested-random", "nested-columns"],
 )
 def test_holder_offset_reads_a_predicate_nested_inside_a_predicate(
     monkeypatch: pytest.MonkeyPatch,
@@ -1434,9 +1235,8 @@ def test_holder_offset_reads_a_predicate_nested_inside_a_predicate(
 
     Django keeps a combined ``Q`` whose own connector differs as a child node
     rather than flattening it, so a comparison written one bracket deeper is
-    read at that depth - the random alias inside it orders the rows exactly as
-    it would at the top level, and so does a predicate subclass, while columns
-    inside it still page.
+    compiled at that depth - the random alias inside it orders the rows exactly as
+    it would at the top level, while columns inside it still page.
     """
     _seed_three_shelves()
 
@@ -1588,177 +1388,21 @@ def test_shipped_branches_offset_rejects_an_f_reference_to_a_random_annotation(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "term",
-    ["-rnd", "rnd__abs"],
-    ids=["desc-prefix", "lookup-through-alias"],
-)
-def test_shipped_branches_offset_rejects_a_desc_or_lookup_random_alias(
+def test_shipped_branches_offset_rejects_a_descending_random_alias(
     monkeypatch: pytest.MonkeyPatch,
-    term: str,
 ) -> None:
-    """An annotation alias is resolved after a leading ``-``, and a suffix after it is refused.
-
-    The descending spelling still names the random alias. A string order name
-    with a piece after an annotation alias is refused whatever the alias holds:
-    this package reads no transform in a string order name, exactly as it reads
-    none after a column.
-    """
+    """An annotation alias is resolved after a leading ``-``, so ``"-rnd"`` is still random."""
     _seed_three_branches()
 
-    def _aliased(
+    def _descending_alias(
         _cls: type[BranchOrder],
         _order_input: object,
         queryset: models.QuerySet[library_models.Branch],
         _info: object,
     ) -> models.QuerySet[library_models.Branch]:
-        return queryset.annotate(rnd=Random()).order_by(term)
+        return queryset.annotate(rnd=Random()).order_by("-rnd")
 
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_aliased))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
-
-
-@pytest.mark.django_db
-def test_shipped_branches_offset_refuses_a_name_through_a_filtered_relation_alias(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A path only the query's ``FilteredRelation`` alias resolves is not a column it can name.
-
-    Django resolves ``stacked__code`` through the alias the hook queryset holds, so
-    the ordering is legal and compiles. The guard resolves an order name against
-    the model alone, where the alias names nothing, and a path that does not
-    resolve there is never certified.
-    """
-    _seed_three_branches()
-
-    def _filtered_relation_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        stacked = models.FilteredRelation("shelves", condition=models.Q(shelves__code__gte="B"))
-        return queryset.alias(stacked=stacked).order_by("stacked__code")
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_filtered_relation_ordering))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("nulls_modifier", [True, False], ids=["nulls-modifier", "emulated"])
-def test_shipped_branches_offset_reads_a_nulls_placed_reference_as_the_backend_orders_it(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    nulls_modifier: bool,
-) -> None:
-    """A reference naming an ``extra`` select orders by that select only where nulls can be said.
-
-    ``SQLCompiler._order_by_pairs`` turns ``F("isil")`` under
-    ``extra(select={"isil": "RANDOM()"})`` into a reference to the selected
-    ``RANDOM()``, unless the term places nulls on a backend without
-    ``supports_order_by_nulls_modifier`` (MySQL): there it resolves the term as
-    written, to the ``isil`` column, and emulates the placement with ``IS NULL``.
-    The same ordering is refused on the first backend and pages on the second.
-    """
-    _seed_three_branches()
-    monkeypatch.setattr(connection.features, "supports_order_by_nulls_modifier", nulls_modifier)
-
-    def _shadowed_column_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.extra(select={"isil": "RANDOM()"}).order_by(
-            models.F("isil").asc(nulls_last=True),
-            "name",
-        )
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_shadowed_column_ordering))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    if nulls_modifier:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert branch_sql == []
-        return
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "allLibraryBranchesViaListField") == [{"name": "Bravo"}]
-    assert len(branch_sql) == 1
-    statement = branch_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    # Django 5.2 leaves the emulated term's column unquoted (``"library_branch".isil``)
-    assert "LIBRARY_BRANCH.ISIL IS NULL" in statement.replace('"', ""), statement
-
-
-@pytest.mark.django_db
-def test_shipped_branches_offset_rejects_an_extra_select_ordering(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Raw SQL reached through ``extra`` is opaque, and opaque is not deterministic.
-
-    The package passes an ``extra`` select through verbatim and parses no SQL, so
-    it cannot say what ordering by that alias does. A term it cannot read is one
-    it must not certify as repeatable across the two queries an offset window
-    spans - which is the same reason the field does not try to recognize raw SQL
-    dialect by dialect.
-    """
-    _seed_three_branches()
-
-    def _extra_select_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.extra(select={"rnd": "RANDOM()"}, order_by=["rnd"])
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_extra_select_ordering))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "term",
-    ["library_branch.name", "library_branch.city"],
-    ids=["dotted-name", "dotted-city"],
-)
-def test_shipped_branches_offset_rejects_a_dotted_extra_order(
-    monkeypatch: pytest.MonkeyPatch,
-    term: str,
-) -> None:
-    """A dotted ``extra`` term is opaque: the package does not parse that SQL."""
-    _seed_three_branches()
-
-    def _dotted_extra(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.extra(order_by=[term])
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_dotted_extra))
+    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_descending_alias))
 
     payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
 
@@ -1799,182 +1443,6 @@ def test_shipped_branches_offset_rejects_a_composed_random_order(
 
 
 @pytest.mark.django_db
-def test_shipped_branches_offset_rejects_a_raw_sql_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A raw SQL fragment is a leaf carrying its own statement, and none of it is read.
-
-    The package parses no SQL, so the fragment is opaque wherever it is written -
-    through ``extra`` as the row above, or as a ``RawSQL`` expression handed
-    straight to ``order_by``. Certifying the second because it is not one of the
-    random expression classes would make the same unreadable order pageable under
-    a different spelling.
-    """
-    _seed_three_branches()
-
-    def _raw_sql_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.order_by(RawSQL("RANDOM()", []))
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_raw_sql_ordering))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
-
-
-@pytest.mark.django_db
-def test_shipped_branches_offset_rejects_a_bare_database_function_order(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A ``Func`` naming a database function is the same leaf ``Random()`` is.
-
-    ``Random()`` is Django's own name for ``Func(function="RANDOM")``, so a guard
-    recognizing the class rather than reading the term hands a window to the
-    shuffle written the other way round.
-    """
-    _seed_three_branches()
-
-    def _bare_function_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        output_field: models.FloatField[float | int | str | Combinable, float] = (
-            models.FloatField()
-        )
-        return queryset.order_by(Func(function="RANDOM", arity=0, output_field=output_field))
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_bare_function_ordering))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
-
-
-@pytest.mark.django_db
-def test_shipped_branches_offset_rejects_a_subquery_order(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An inner query is where the walk over source expressions ends.
-
-    A ``Subquery`` hands the compiler a whole query of its own, and what that
-    query orders the value by is not reachable from the term. The window is
-    refused for the reason every unreadable term is refused rather than granted
-    because the walk ran out of expressions to look at.
-    """
-    _seed_three_branches()
-
-    def _subquery_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        inner = (
-            library_models.Branch.objects.filter(pk=models.OuterRef("pk"))
-            .annotate(rnd=Random())
-            .values("rnd")
-        )
-        return queryset.order_by(models.Subquery(inner[:1]))
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_subquery_ordering))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
-
-
-@pytest.mark.django_db
-def test_shipped_branches_offset_rejects_raw_sql_inside_a_predicate_container(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A lookup taking a sequence compiles every member, so reading the top level is not enough.
-
-    ``name__in`` holds its operands one bracket deeper than ``name=`` does, and
-    the list itself resolves as no expression at all. A predicate read only at
-    its top level therefore reports the same fragment as an ordinary comparison
-    against literals, and the shuffle pages under a window certified repeatable.
-    """
-    _seed_three_branches()
-
-    def _container_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.order_by(
-            models.Case(
-                models.When(
-                    models.Q(name__in=[RawSQL("RANDOM()", [])]),
-                    then=models.Value(0),
-                ),
-                default=models.Value(1),
-            ),
-        )
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_container_ordering))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
-
-
-@pytest.mark.django_db
-def test_shipped_branches_offset_accepts_a_conditional_order(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The control for the leaf rule: columns and literals are read end to end.
-
-    A ``Case`` orders by the value its predicate picks, and both halves of that -
-    the lookups in the ``When`` and the results it chooses between - are things
-    the guard can name. Refusing every ordering whose leaves it had to walk would
-    keep the rejections above green while breaking conditional sorts.
-    """
-    _seed_three_branches()
-
-    def _conditional_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.order_by(
-            models.Case(
-                models.When(city="Boston", then=models.Value(0)),
-                default=models.Value(1),
-            ),
-            "name",
-        )
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_conditional_ordering))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "allLibraryBranchesViaListField") == [{"name": "Bravo"}]
-    assert len(branch_sql) == 1
-    statement = branch_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    assert "CASE WHEN" in statement, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
-
-
-@pytest.mark.django_db
 def test_shipped_branches_offset_accepts_a_stable_annotated_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2005,264 +1473,6 @@ def test_shipped_branches_offset_accepts_a_stable_annotated_order(
     assert "OFFSET 1" in statement, statement
     assert "LOWER(" in statement, statement
     assert RANDOM_ORDER_SQL not in statement, statement
-
-
-@pytest.mark.django_db
-def test_shipped_branches_offset_accepts_a_container_predicate_of_readable_leaves(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The control for the container rule: a sequence lookup of literals still pages.
-
-    Reading one bracket deeper is what the ``name__in`` rejection above is about,
-    not the container itself. A guard that refused every predicate holding a
-    sequence would keep that rejection green while breaking ordinary conditional
-    sorts - ``__in`` and ``__range`` are how a ``When`` names a set of rows - so
-    this row fails the moment the container branch stops classifying its members
-    and starts refusing them wholesale.
-    """
-    _seed_three_branches()
-
-    def _container_of_literals(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.order_by(
-            models.Case(
-                models.When(
-                    models.Q(name__in=["Alpha", "Charlie"]),
-                    then=models.Value(0),
-                ),
-                default=models.Value(1),
-            ),
-            "name",
-        )
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_container_of_literals))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    assert "errors" not in payload, payload
-    # Alpha and Charlie sort ahead of Bravo, so offset 1 lands on Charlie.
-    assert json_at(payload, "data", "allLibraryBranchesViaListField") == [{"name": "Charlie"}]
-    assert len(branch_sql) == 1
-    statement = branch_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    # Read the fragment out of the ordering itself: the visibility filter is
-    # spelled ``NOT (city = ...)`` today, but a future ``city__in`` would
-    # satisfy a whole-statement assertion without the predicate under test.
-    order_clause = statement.split("ORDER BY", 1)[1]
-    assert "CASE WHEN" in order_clause, statement
-    assert " IN (" in order_clause, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
-
-
-@pytest.mark.django_db
-def test_shipped_branches_offset_accepts_a_row_count_order(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The control for the aggregate leaf: ``Count("*")`` carries no column and is admitted.
-
-    An aggregate's star stands for every row rather than for a named column, so
-    it reaches the leaf test as its own expression type (``Star``). A classifier
-    that certified only columns and literals would refuse it and reject this
-    page. What the row pins is admission, not the arrangement: on a model
-    queryset the count groups by every selected column, so every group is one
-    row and the page equals the name-ordered page; ``COUNT(`` is asserted on the
-    whole statement because Django orders by the annotation's ordinal.
-    """
-    _seed_three_branches()
-
-    def _row_count_ordering(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return queryset.annotate(row_count=models.Count("*")).order_by("row_count", "name")
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_row_count_ordering))
-
-    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "allLibraryBranchesViaListField") == [{"name": "Bravo"}]
-    assert len(branch_sql) == 1
-    statement = branch_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    assert "COUNT(" in statement, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
-
-
-def _branch_offset_page_under(
-    monkeypatch: pytest.MonkeyPatch,
-    ordering: BranchOrdering,
-    registrations: tuple[LookupRegistration, ...] = (),
-    *,
-    extra_settings: Mapping[str, object] | None = None,
-) -> tuple[JSONObject, list[str]]:
-    """Post the active-order offset page with ``apply_sync`` returning ``ordering(queryset)``."""
-
-    def _apply(
-        _cls: type[BranchOrder],
-        _order_input: object,
-        queryset: models.QuerySet[library_models.Branch],
-        _info: object,
-    ) -> models.QuerySet[library_models.Branch]:
-        return ordering(queryset)
-
-    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_apply))
-    with contextlib.ExitStack() as stack:
-        for target, lookup_class, lookup_name in registrations:
-            stack.enter_context(register_lookup(target, lookup_class, lookup_name=lookup_name))
-        if extra_settings:
-            stack.enter_context(override_settings(**extra_settings))
-        return _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("ordering", "registrations"),
-    [row[1:] for row in GUARD_REFUSED_ORDERINGS],
-    ids=[row[0] for row in GUARD_REFUSED_ORDERINGS],
-)
-def test_shipped_branches_offset_refuses_an_order_compiling_to_sql_it_cannot_read(
-    monkeypatch: pytest.MonkeyPatch,
-    ordering: BranchOrdering,
-    registrations: tuple[LookupRegistration, ...],
-) -> None:
-    """The guard certifies the SQL Django compiles, not the spelling the override wrote.
-
-    Each row compiles to a random value somewhere the spelling does not show it:
-    a transform after an annotation alias or a column; a transform or lookup
-    looked up on the operand's own class before its field; the ``isnull`` a
-    comparison with ``None`` turns into; the implicit ``exact`` around a bare
-    condition; a predicate Django stored resolved inside an annotation; and an
-    approved node whose instance carries its own template, operator or output
-    field. Every one is refused before a branch statement runs.
-    """
-    _seed_three_branches()
-
-    payload, branch_sql = _branch_offset_page_under(monkeypatch, ordering, registrations)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("ordering", "registrations"),
-    [row[1:] for row in ANNOTATED_REFUSED_ORDERINGS],
-    ids=[row[0] for row in ANNOTATED_REFUSED_ORDERINGS],
-)
-def test_shipped_branches_offset_refuses_an_annotated_project_sql_order(
-    monkeypatch: pytest.MonkeyPatch,
-    ordering: BranchOrdering,
-    registrations: tuple[LookupRegistration, ...],
-) -> None:
-    """An annotation resolving a project class is refused by the offset guard too.
-
-    ``annotate`` resolves at once, so the project class is a node of the returned
-    query, which the guard reads by exact class and refuses before any branch
-    statement runs.
-    """
-    _seed_three_branches()
-
-    payload, branch_sql = _branch_offset_page_under(monkeypatch, ordering, registrations)
-
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("ordering", "registrations", "fragment"),
-    [row[1:] for row in GUARD_ACCEPTED_ORDERINGS],
-    ids=[row[0] for row in GUARD_ACCEPTED_ORDERINGS],
-)
-def test_shipped_branches_offset_certifies_an_order_whatever_spelling_resolves_it(
-    monkeypatch: pytest.MonkeyPatch,
-    ordering: BranchOrdering,
-    registrations: tuple[LookupRegistration, ...],
-    fragment: str,
-) -> None:
-    """A readable order pages the same way written directly or held by an annotation.
-
-    Django stores an annotation resolved, so a ``Q`` arrives as a tree of lookups,
-    an ``F("stamp__year")`` as the ``ExtractYear`` it became, and a filtered
-    aggregate's predicate inside ``AggregateFilter`` on Django 6.0 and later.
-    Each pair of rows is one ordering in its two spellings, and both must page:
-    a guard reading only the written form refuses the resolved one, and a guard
-    refusing every transform refuses forms the resolved one shows are ordinary
-    functions. The whole-name rows pin that an alias spelled with ``__`` is
-    resolved before its head, as Django resolves it. Date arithmetic resolves to
-    ``TemporalSubtraction`` and ``DurationExpression`` in either spelling, and a
-    comparison over a project field compiles Django's own ``exact`` in either,
-    whatever ``isnull`` that field registers for a comparison with ``None``.
-    """
-    _seed_three_branches()
-
-    payload, branch_sql = _branch_offset_page_under(monkeypatch, ordering, registrations)
-
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "allLibraryBranchesViaListField") == [{"name": "Bravo"}]
-    assert len(branch_sql) == 1
-    statement = branch_sql[0].upper()
-    assert "OFFSET 1" in statement, statement
-    assert fragment in statement, statement
-    assert RANDOM_ORDER_SQL not in statement, statement
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("empty_is_null", "served"),
-    [(True, False), (False, True)],
-    ids=["backend-reads-empty-as-null", "backend-reads-empty-as-text"],
-)
-def test_shipped_branches_offset_reads_an_empty_string_by_what_the_backend_compiles(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    empty_is_null: bool,
-    served: bool,
-) -> None:
-    """On a backend that reads ``""`` as null, ``isil__lower=""`` compiles the ``isnull`` lookup.
-
-    ``Query.build_lookup`` makes the swap from the default connection's
-    ``interprets_empty_strings_as_nulls``, so the same predicate is a project
-    ``isnull`` on one backend and Django's ``exact`` on another. The feature is
-    patched on the backend's class so every connection thread reads it. The
-    project ``isnull`` is registered on ``Lower``, not on ``TextField``: under
-    the patched feature the default manager's ``exclude(city="")`` compiles the
-    column's own ``isnull``, which the visibility seal must still accept.
-    """
-    _seed_three_branches()
-    monkeypatch.setattr(
-        type(connection.features),
-        "interprets_empty_strings_as_nulls",
-        empty_is_null,
-    )
-
-    payload, branch_sql = _branch_offset_page_under(
-        monkeypatch,
-        lambda qs: qs.order_by(branch_case(models.Q(isil__lower="")), "name"),
-        ((models.TextField, Lower, None), (Lower, VolatileIsNull, "isnull")),
-    )
-
-    if not served:
-        err = json_object(payload, "errors", 0)
-        assert json_at(err, "extensions", "reason") == "order_required"
-        assert json_at(err, "extensions", "argument") == "offset"
-        assert branch_sql == []
-        return
-    assert "errors" not in payload, payload
-    assert json_at(payload, "data", "allLibraryBranchesViaListField") == [{"name": "Bravo"}]
-    assert len(branch_sql) == 1
-    assert RANDOM_ORDER_SQL not in branch_sql[0].upper(), branch_sql
 
 
 def _evaluated_branches() -> models.QuerySet[library_models.Branch]:

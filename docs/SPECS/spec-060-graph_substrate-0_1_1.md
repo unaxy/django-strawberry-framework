@@ -385,9 +385,8 @@ of the first foundation card.
     correlated on that joined row's `pk`, or for a path ending on a
     relation keyed by columns other than the related pk on the link's carrier / target
     pairs, or for rows lacking a target column on the related row those carriers name,
-    which adds no join (its exact type,
-    `utils/querysets.py::VisibleRowExists`, is admitted by the
-    `DjangoListField` offset guard in `list_field.py::_READABLE_ORDER_LEAVES`);
+    which adds no join (its exact type is
+    `utils/querysets.py::VisibleRowExists`);
     `optimizer/predicates.py::visible_value` reads a
     field path as `NULL` wherever any such test fails
     (`orders/sets.py::OrderSet._resolve_order_expressions`);

@@ -191,51 +191,18 @@ Spec: [Decision 6][spec-050-d6].
   primary-key tiebreakers changes SQL and usurps a consumer ordering choice; the no-argument fast
   path additionally must remain byte-identical. Unlike a connection, a list mints no cursor that
   requires a package-owned total order.
-- **Classifying a string term from the name as written:** A relation name in a string is not a
-  column. [`SQLCompiler.find_ordering_name`][django-compiler] replaces a path ending on a
-  relation with the related model's own `Meta.ordering`, so a classifier that stops once a name
-  resolves to a field certifies a default it never read and serves a positive offset over a
-  result set the database re-shuffles. Reading the name as far as the compiler reads it is the
-  same rule the annotation and `extra` steps already follow, one indirection further.
-- **Treating a node as transparent because its children are readable:** Django publishes no
-  such contract. `Func`, `Transform`, `Aggregate` and `Window` all emit SQL of their own around
-  their sources, and any expression can be subclassed with an `as_sql` that emits anything -
-  so a rule reading "has source expressions, therefore orders by them" certifies a one-class
-  project expression spelling `RANDOM()` over a column, and a project transform registered on a
-  built-in field does the same inside a predicate. Both reach the wire through `Meta.ordering`
-  and a plain `offset` request. The approved-forms list matched by exact type inverts the
-  exposure: a form nobody listed costs a refused request, where an unlisted volatile class would
-  cost a silently re-shuffled page. Exact type rather than `isinstance` is the load-bearing half -
-  a subclass of a pure function is a different `as_sql` wearing an approved name.
-- **Reading only the value side of a predicate:** A comparison has two operands and both are
-  compiled. A classifier that reads the value alone accepts `When(coin__gt=0.5)` over a random
-  alias while refusing `order_by("coin")`, which makes the predicate a spelling that buys what
-  the direct one is denied - the guard's rule is about the SQL the rows are ordered by, and a
-  bypass reachable by rewriting the same order as a condition is not a narrower rule but a
-  missing one.
-- **Reading an expression reference through that same expansion:** It is the mirror error, and
-  it refuses requests Django answers deterministically. Only strings reach
-  `find_ordering_name`; [`Query.resolve_ref`][django-query] resolves an `F` to a column and
-  never consults the related model's ordering, so `F("branch").asc()` is the foreign key order
-  and classifying it like the string `"branch"` would reject a page over a stable column
-  because a model it never orders by declares `Random()`. One resolution rule for both
-  spellings is wrong in one direction or the other; the compiler's two rules are the contract.
-- **Admitting the two reference forms by `isinstance`:** It leaves the approved list exact
-  everywhere except at the two arms that run first. `F` and `Q` carry no `as_sql`, so what a
-  subclass of either substitutes is `resolve_expression` - the compiler receives whatever that
-  returns, while the classifier is still reading a column name or a set of children that never
-  reach the statement. `Meta.ordering = (VolatileF("code"),)` is an ordinary model declaration,
-  and `Case(When(VolatileQ(code__gt=...), ...))` wraps the same substitution in a composition
-  the spec approves, so both would serve a positive offset over a re-shuffled result set. Exact
-  type at every arm is one rule; exact type at the arms that happen to be reached last is a
-  boundary with a door in it.
-- **Deciding a term's form from its own Python type before asking whether it resolves:**
-  [`_order_by_pairs`][django-compiler] asks for `resolve_expression` first and reads a term as a
-  string only when it has none, so a `str` subclass carrying that method is an expression to
-  Django and a field path to a classifier that tests for `str` first. The two readings disagree
-  about the whole statement, not about a detail of it. Dispatching in the compiler's own order
-  costs nothing and removes the disagreement: a name that resolves is classified as what it
-  resolves to.
+- **Certifying every selected term against an approved-forms list, matched by exact type:**
+  Rejected as the guard's job. Reading which SQL a term emits meant restating Django's compiler
+  (annotation and `extra` resolution, relation expansion, lookup and transform selection, null
+  compensation, per-instance templates) in about seven hundred lines every Django release
+  could move under, while the orders it refused are written by application code inside the
+  trust boundary (Decision 19). The two properties a client can be told about stay: the order
+  comes from a visible source, and it is not random by Django's own spellings, which
+  `django_strawberry_framework/optimizer/plans.py::has_random_term` already reads by compiling
+  the order.
+- **`QuerySet.ordered` alone, dropping the visible-source rule:** Rejected because a resolver's
+  or hook's private order, an empty `orderBy` over one, and `.none()` would all back a positive
+  offset - the hidden-order case Decision 2 refuses - and `ordered` answers `True` for `"?"`.
 
 ### Decision 7 — active order is not total order; no pk tiebreaker is appended
 

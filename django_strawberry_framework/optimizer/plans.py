@@ -1250,7 +1250,7 @@ def deterministic_order(
 
 
 def has_random_term(order_by: Sequence[str | Combinable], queryset: QuerySet[_M]) -> bool:
-    """Return whether a connection order draws any of its terms at random.
+    """Return whether an order draws any of its terms at random.
 
     Django spells a random order two ways: the ``"?"`` name, which
     ``django/db/models/sql/compiler.py::SQLCompiler._order_by_pairs`` compiles
