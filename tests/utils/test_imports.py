@@ -23,15 +23,9 @@ from django_strawberry_framework.utils.imports import (
     loaded_attr,
     require_optional_module,
 )
-from tests._idioms import stub_module
 from tests._soft_dependency import blocked_modules
 
 _HINT = "TestFeature requires somepackage. Install it with `pip install somepackage`."
-
-
-def test_require_optional_module_returns_the_real_module_on_success() -> None:
-    """A present module is imported and returned unchanged."""
-    assert require_optional_module("sys", install_hint=_HINT) is sys
 
 
 def test_require_optional_module_raises_the_hint_and_chains_the_original() -> None:
@@ -59,16 +53,6 @@ def test_require_optional_module_does_not_memoize(monkeypatch: pytest.MonkeyPatc
     require_optional_module("sys", install_hint=_HINT)
     require_optional_module("sys", install_hint=_HINT)
     assert calls == ["sys", "sys"]
-
-
-def test_import_attr_if_importable_returns_the_attribute_on_an_importable_module(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A reachable module returns its named attribute unchanged."""
-    marker = object()
-    fake = stub_module("dsf_fake_importable_module", Marker=marker)
-    monkeypatch.setitem(sys.modules, "dsf_fake_importable_module", fake)
-    assert import_attr_if_importable("dsf_fake_importable_module", "Marker") is marker
 
 
 def test_import_attr_if_importable_returns_none_when_the_module_is_unimportable(

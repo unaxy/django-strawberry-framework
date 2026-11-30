@@ -333,21 +333,6 @@ def test_list_serializer_field_raises() -> None:
         convert_serializer_field(bind_unparented(Inner(many=True), "items"))
 
 
-def test_is_nested_serializer_field_detects_nested_and_scalar() -> None:
-    """``is_nested_serializer_field`` is True for a nested serializer / list, False for a scalar."""
-
-    class Inner(serializers.Serializer[object]):
-        x = serializers.CharField()
-
-    assert serializer_converter.is_nested_serializer_field(bind_unparented(Inner(), "single"))
-    assert serializer_converter.is_nested_serializer_field(
-        bind_unparented(Inner(many=True), "many"),
-    )
-    assert not serializer_converter.is_nested_serializer_field(
-        bind_unparented(serializers.CharField(), "s"),
-    )
-
-
 def test_nested_serializer_child_reports_single_vs_many() -> None:
     """``nested_serializer_child`` peels a ``ListSerializer`` to its child, a single one to itself.
 

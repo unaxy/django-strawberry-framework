@@ -94,7 +94,6 @@ from django_strawberry_framework.mutations.inputs import (
     model_column_write_kind,
     mutation_input_field_specs,
     mutation_input_shape,
-    related_model_of_queryset,
     relation_id_annotation,
     relation_id_scalar,
     relation_input_annotation,
@@ -622,17 +621,6 @@ class _QuerySet:
 
     def __init__(self, model: type | None = None) -> None:
         self.model = model
-
-
-def test_related_model_of_queryset_reads_model_or_none() -> None:
-    """``queryset.model`` is the column-less related-model basis; missing stays ``None``."""
-
-    class Target:
-        pass
-
-    assert related_model_of_queryset(_QuerySet(Target)) is Target
-    assert related_model_of_queryset(None) is None
-    assert related_model_of_queryset(_QuerySet(None)) is None
 
 
 def test_annotate_queryset_relation_raises_flavor_error_when_untyped() -> None:

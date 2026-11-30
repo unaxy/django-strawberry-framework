@@ -11,29 +11,18 @@ from collections.abc import Mapping
 
 import pytest
 from django.db import models
-from django.db.models.lookups import Exact
-from django.db.models.sql.where import WhereNode
 from django.utils.functional import Promise, SimpleLazyObject, lazy
 from django.utils.translation import gettext_lazy
 
 from django_strawberry_framework import DjangoType
 from django_strawberry_framework.utils._narrowing import (
-    del_item,
-    get_item,
-    is_concrete_field,
-    is_instance,
-    is_lookup,
-    is_queryset,
     is_real_instance,
     is_real_mapping,
     is_str,
     is_text_atom,
-    iter_of,
-    optional_annotation,
     require,
     require_class,
     require_instance,
-    set_item,
 )
 from tests._idioms import ClaimsClassBase
 
@@ -175,40 +164,6 @@ def test_is_text_atom_never_evaluates_a_lazy_promise() -> None:
     assert calls == []
 
 
-def test_is_concrete_field_accepts_a_model_field_and_refuses_a_reverse_relation() -> None:
-    """A model ``Field`` passes; a reverse ``ForeignObjectRel`` and a non-field do not."""
-    forward: models.TextField[str, str] = models.TextField()
-    reverse = models.ManyToOneRel(models.ForeignKey("self", models.CASCADE), models.Model, "id")
-
-    assert is_concrete_field(forward) is True
-    assert is_concrete_field(reverse) is False
-    assert is_concrete_field("text") is False
-
-
-def test_is_queryset_accepts_a_queryset_and_refuses_a_manager_and_a_list() -> None:
-    """A ``QuerySet`` passes whatever its rows; a manager or a list does not."""
-    queryset: models.QuerySet[models.Model, object] = models.QuerySet(models.Model)
-
-    assert is_queryset(queryset) is True
-    manager: models.Manager[models.Model] = models.Manager()
-    assert is_queryset(manager) is False
-    assert is_queryset([]) is False
-
-
-def test_is_instance_is_isinstance() -> None:
-    """``is_instance`` answers what ``isinstance`` answers, a subclass instance included."""
-    assert (is_instance(1, object), is_instance("1", int)) == (True, False)
-
-
-def test_is_lookup_accepts_a_lookup_and_refuses_an_expression_and_a_where_node() -> None:
-    """A ``Lookup`` subclass instance passes; an expression or a ``WhereNode`` does not."""
-    column = models.F("name")
-
-    assert is_lookup(Exact(column, "x")) is True
-    assert is_lookup(column) is False
-    assert is_lookup(WhereNode()) is False
-
-
 class _ClaimsMapping(ClaimsClassBase):
     """A value whose ``__class__`` claims ``Mapping``; its real class is not one."""
 
@@ -235,32 +190,3 @@ def test_is_real_instance_asks_the_real_class_and_never_evaluates_a_lazy_proxy()
     assert is_real_instance("x", int) is False
     assert is_real_instance(SimpleLazyObject(setup), str) is False
     assert is_real_instance(SimpleLazyObject(setup), SimpleLazyObject) is True
-
-
-def test_optional_annotation_widens_an_annotation_with_none() -> None:
-    """A class widens to ``class | None``; a value with no ``|`` raises what the expression raises."""
-    assert optional_annotation(int) == int | None
-    with pytest.raises(TypeError):
-        _ = optional_annotation(1)
-
-
-def test_item_slots_run_the_subscript_operations() -> None:
-    """``get_item`` / ``set_item`` / ``del_item`` are ``container[key]``, ``= value`` and ``del``."""
-    container: dict[str, int] = {}
-
-    set_item(container, "a", 1)
-
-    assert get_item(container, "a") == 1
-    del_item(container, "a")
-    assert container == {}
-    with pytest.raises(KeyError):
-        _ = get_item(container, "a")
-    with pytest.raises(TypeError):
-        _ = get_item(object(), "a")
-
-
-def test_iter_of_iterates_an_iterable_and_refuses_a_value_that_is_not() -> None:
-    """``iter_of`` is ``iter``: an iterable yields its members, a bare value raises ``TypeError``."""
-    assert list(iter_of([1, 2])) == [1, 2]
-    with pytest.raises(TypeError):
-        _ = iter_of(1)

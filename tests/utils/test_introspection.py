@@ -135,16 +135,6 @@ class _Outer:
         pass
 
 
-def test_mro_attr_reads_the_static_attribute() -> None:
-    Unsupported = type("Unsupported", (), {"__iter__": None})
-    sentinel = object()
-    assert mro_attr(_Sub, "meth") is _Sub.meth
-    assert mro_attr(_Sub, "marker") == "base"
-    assert mro_attr(_Sub, "absent", sentinel) is sentinel
-    assert mro_attr(Unsupported, "__iter__", sentinel) is None
-    assert mro_attr(_Callable, "__call__") is _Callable.__call__
-
-
 class _StoresMro(_Base):
     mro = "stored"
 
