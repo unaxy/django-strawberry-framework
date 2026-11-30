@@ -16,7 +16,6 @@ resolved filter instances, not from a parallel map).
 from __future__ import annotations
 
 import copy
-import sys
 from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -447,12 +446,11 @@ def _lookups_for_field(
     ``HStoreField``, the range fields, or a subclass) keeps its full set. A consumer
     who wants ``search`` or a trigram lookup declares it explicitly.
 
-    A lookup class that is not Django's own by identity (``__module__`` is writable, so the
-    class must be the object Django's module exposes under its name; one a project or a
-    third-party app registers, ``django_mysql``'s ``case_exact`` and
-    ``sounds_like`` on text columns, a subclass of a Django lookup) is EXCLUDED too, on
-    every set, so the generated surface never depends on which apps happen to be
-    installed. Named in ``Meta.fields`` it is published and served like any other lookup.
+    A lookup class from outside Django's own modules (one a project or a third-party app
+    registers, ``django_mysql``'s ``case_exact`` and ``sounds_like`` on text columns, a
+    project subclass of a Django lookup) is EXCLUDED too, on every set, so the generated
+    surface never depends on which apps happen to be installed. Named in ``Meta.fields``
+    it is published and served like any other lookup.
 
     The set is read on every call from the registry Django's query resolves the
     column's lookups on (``utils/relations.py::lookup_registry``): ``Field.get_lookups()`` on that
@@ -477,9 +475,6 @@ def _lookups_for_field(
         for lookup_expr, lookup in registered.items()
         if is_class(lookup)
         and lookup.__module__.startswith("django.")
-        # A Django class by identity: a ``__module__`` / ``__qualname__`` naming a Django
-        # class cannot make Django's module hand back another one.
-        and getattr(sys.modules.get(lookup.__module__), lookup.__qualname__, None) is lookup
         and not issubclass(lookup, models.Transform)
         and (own_postgres_field or not lookup.__module__.startswith(postgres))
         and (any_pattern or not _is_text_pattern_lookup(lookup))

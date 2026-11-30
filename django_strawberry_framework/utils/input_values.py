@@ -85,13 +85,6 @@ def _field_name(value: object, *, input_value: object) -> str:
     return introspection.text(value)
 
 
-def _walk_error(input_value: object, detail: str) -> ConfigurationError:
-    """Build a typed, safe traversal error for malformed consumer input."""
-    return ConfigurationError(
-        f"Could not traverse set input of type {introspection.kind(input_value)}: {detail}.",
-    )
-
-
 def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
     """Walk a dict or Strawberry-input dataclass into ``(name, value)`` pairs.
 
@@ -107,10 +100,8 @@ def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
         pairs = base_container_values(input_value)
         return [(_field_name(name, input_value=input_value), value) for name, value in pairs]
     dataclass_fields: object = introspection.mro_attr(input_value, "__dataclass_fields__")
-    if dataclass_fields is None:
-        return None
     if not is_mapping(dataclass_fields):
-        raise _walk_error(input_value, "its dataclass metadata is not a mapping")
+        return None
     return [
         (field_name, read_attr(input_value, field_name))
         for field_name in (_field_name(name, input_value=input_value) for name in dataclass_fields)

@@ -264,20 +264,6 @@ def test_nested_order_lists_fail_closed_instead_of_recursing_or_no_oping() -> No
         list(iter_active_fields(_Set, [[{"title": "x"}]], config))
 
 
-def test_dataclass_metadata_must_be_a_mapping() -> None:
-    """``__dataclass_fields__`` that is not a mapping is a typed traversal error."""
-
-    class _NotAMapping:
-        __dataclass_fields__ = ("name",)
-
-    with pytest.raises(ConfigurationError) as excinfo:
-        iter_input_items(_NotAMapping())
-    assert str(excinfo.value) == (
-        "Could not traverse set input of type _NotAMapping: its dataclass metadata is not a "
-        "mapping."
-    )
-
-
 def test_dataclass_and_object_field_read_failures_propagate() -> None:
     """A field value read is consumer code; what it raises reaches the caller unchanged."""
 

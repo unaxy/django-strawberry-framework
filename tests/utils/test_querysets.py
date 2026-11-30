@@ -84,21 +84,20 @@ from django.db.models.functions import (
     Trunc,
     Upper,
 )
-from django.db.models.lookups import GreaterThan, In
+from django.db.models.lookups import In
 from django.db.models.sql import Query as SqlQuery
 from django.db.models.sql.compiler import SQLCompiler
 from django.db.models.sql.datastructures import BaseTable, Join
 from django.db.models.sql.where import ExtraWhere
 from django.http import HttpRequest
 from django.test import override_settings
-from django.test.utils import CaptureQueriesContext, isolate_apps, register_lookup
+from django.test.utils import CaptureQueriesContext, isolate_apps
 from django.utils import timezone
 from django.utils.functional import SimpleLazyObject
 from typing_extensions import Self, override
 
 from django_strawberry_framework import DjangoType
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.filters.sets import _lookups_for_field
 from django_strawberry_framework.orders import Ordering, OrderSet
 from django_strawberry_framework.utils import querysets as querysets_module
 from django_strawberry_framework.utils._narrowing import (
@@ -2606,27 +2605,6 @@ async def test_identity_hook_result_is_resealed_dropping_injected_cache_async() 
     assert names == ["visible_row"]
 
 
-def test_module_spoofed_type_is_not_genuine_django() -> None:
-    """``__module__`` is spoofable, so provenance is proven by object identity.
-
-    A consumer lookup declaring ``__module__ = "django.db.models.lookups"`` and
-    ``__qualname__ = "GreaterThan"`` is NOT the object Django exposes at
-    ``sys.modules[module].<qualname>``, so ``"__all__"`` leaves it out where a
-    ``__module__.startswith("django.")`` check would publish it.
-    """
-
-    class _SpoofAbove(GreaterThan):
-        lookup_name = "spoof_above"
-
-    _SpoofAbove.__module__ = "django.db.models.lookups"
-    _SpoofAbove.__qualname__ = "GreaterThan"
-    with register_lookup(models.IntegerField, _SpoofAbove):
-        assert "spoof_above" not in _lookups_for_field(models.IntegerField())
-    # And a genuine Django lookup class registered under a new name is still published.
-    with register_lookup(models.IntegerField, GreaterThan, lookup_name="above"):
-        assert "above" in _lookups_for_field(models.IntegerField())
-
-
 def test_deferred_plain_model_instance_still_seals() -> None:
     """A plain model instance (no expression protocol) remains a valid reverse-rel value.
 
@@ -2782,18 +2760,6 @@ def test_value_payload_literals_seal_and_rows_survive() -> None:
     annotated: dict[str, object] = vars(rows[0])
     assert annotated["flag"] == 1
     assert annotated["label"] == "x"
-
-
-def test_lookup_naming_an_absent_django_module_fails_closed() -> None:
-    """A ``__module__`` naming a ``django.`` module absent from ``sys.modules`` fails closed."""
-
-    class _Spoof(GreaterThan):
-        lookup_name = "spoof"
-
-    _Spoof.__module__ = "django.this_module_does_not_exist_zzz"
-    _Spoof.__qualname__ = "Spoof"
-    with register_lookup(models.IntegerField, _Spoof):
-        assert "spoof" not in _lookups_for_field(models.IntegerField())
 
 
 def test_concrete_model_probe_never_runs_a_metaclass_meta_hook(
