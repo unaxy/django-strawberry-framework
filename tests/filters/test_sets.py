@@ -534,11 +534,7 @@ def test_filterset_metaclass_collects_related_filters() -> None:
 
 def test_filterset_metaclass_none_removal_survives_diamond_inheritance() -> None:
     """An earlier base's ``None`` tombstone prevents later-base resurrection."""
-
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
+    ShelfFilter = _shelf_filter()
 
     class BaseFilter(FilterSet):
         # ``None`` in a subclass is the django-filter removal idiom, so the slot admits it.
@@ -569,6 +565,35 @@ def test_filterset_metaclass_none_removal_survives_diamond_inheritance() -> None
             for name in filterset_cls.get_filters()
         )
     assert "shelves" in BaseFilter.related_filters
+
+
+def _shelf_filter() -> type[FilterSet]:
+    class ShelfFilter(FilterSet):
+        class Meta:
+            model = library_models.Shelf
+            fields = {"code": ["exact"]}
+
+    return ShelfFilter
+
+
+def _branch_filter(shelf: type[FilterSet]) -> type[FilterSet]:
+    class BranchFilter(FilterSet):
+        shelves = RelatedFilter(shelf, field_name="shelves")
+
+        class Meta:
+            model = library_models.Branch
+            fields = {"name": ["exact"]}
+
+    return BranchFilter
+
+
+def _category_filter() -> type[FilterSet]:
+    class CategoryFilter(FilterSet):
+        class Meta:
+            model = Category
+            fields = {"name": ["exact"]}
+
+    return CategoryFilter
 
 
 def _flat_shelf_filter() -> type[FilterSet]:
@@ -738,12 +763,7 @@ def test_filterset_get_filters_triggers_expansion() -> None:
             model = library_models.Shelf
             fields = {"code": ["exact", "icontains"]}
 
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(ShelfFilter)
 
     filters = BranchFilter.get_filters()
     # Same-class filter plus expanded `<rel>__<child_lookup>` keys.
@@ -753,17 +773,7 @@ def test_filterset_get_filters_triggers_expansion() -> None:
 
 
 def test_filterset_get_filters_caches_after_full_resolution() -> None:
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(_shelf_filter())
 
     first = BranchFilter.get_filters()
     second = BranchFilter.get_filters()
@@ -777,17 +787,7 @@ def test_filterset_get_filters_caches_after_full_resolution() -> None:
 
 
 def test_filterset_get_filters_resets_expansion_guard() -> None:
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(_shelf_filter())
 
     BranchFilter.get_filters()
     assert BranchFilter._is_expanding_filters is False
@@ -3941,13 +3941,7 @@ def test_filterset_whole_set_sweep_under_a_relay_owner_keeps_the_pk_global_id(
     exclude: tuple[str, ...],
 ) -> None:
     """Under a Relay owner the swept primary key is the GlobalID filter, unless excluded."""
-
-    class RelayBookType(DjangoType):
-        class Meta:
-            model = library_models.Book
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(RelayBookType, RelayBookType.__django_strawberry_definition__)
+    RelayBookType = _register_relay_target(library_models.Book)
     meta: dict[str, object] = {"model": library_models.Book, "exclude": exclude}
     if fields is not None:
         meta["fields"] = fields
@@ -5043,18 +5037,9 @@ def test_filter_for_field_picks_global_id_filter_for_relay_forward_fk_target() -
     Complement of the M2M case above - single-valued relations pick the
     single-value Relay primitive.
     """
+    _register_relay_target(library_models.Shelf)
 
-    class ShelfType(DjangoType):
-        class Meta:
-            model = library_models.Shelf
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(ShelfType, ShelfType.__django_strawberry_definition__)
-
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
+    ShelfFilter = _shelf_filter()
 
     class BookFilter(FilterSet):
         shelf = RelatedFilter(ShelfFilter, field_name="shelf")
@@ -5078,13 +5063,7 @@ def test_filter_for_field_marks_non_pk_to_field_relation_globalid_with_pk_path()
     GlobalID carries) rather than the raw FK-stored ``name`` column of
     ``PatronProfile.favorite_genre``.
     """
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Genre)
 
     class ChildFilter(FilterSet):
         class Meta:
@@ -5099,13 +5078,7 @@ def test_filter_for_field_marks_non_pk_to_field_relation_globalid_with_pk_path()
 
 def test_filter_for_field_fk_to_pk_relation_globalid_carries_no_marker() -> None:
     """An ordinary FK-to-pk GlobalID relation filter must NOT carry the marker."""
-
-    class ShelfType(DjangoType):
-        class Meta:
-            model = library_models.Shelf
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(ShelfType, ShelfType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Shelf)
 
     class BookFilter(FilterSet):
         class Meta:
@@ -5126,13 +5099,7 @@ def test_generated_forward_fk_in_is_multiple_choice_over_fk_to_pk() -> None:
     scalar ``GlobalIDFilter`` -- proving only the lookup-aware ``in`` shape is a list and
     the cardinality-selected non-``in`` shape stays scalar.
     """
-
-    class ShelfType(DjangoType):
-        class Meta:
-            model = library_models.Shelf
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(ShelfType, ShelfType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Shelf)
 
     class BookFilter(FilterSet):
         class Meta:
@@ -5156,13 +5123,7 @@ def test_generated_forward_fk_in_is_multiple_choice_over_fk_to_pk() -> None:
 
 def test_generated_forward_fk_in_uses_globalid_multiple_choice_filter() -> None:
     """A generated Relay forward-FK membership keeps its concrete Python filter class."""
-
-    class ShelfType(DjangoType):
-        class Meta:
-            model = library_models.Shelf
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(ShelfType, ShelfType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Shelf)
 
     class BookFilter(FilterSet):
         class Meta:
@@ -5184,13 +5145,7 @@ def test_generated_forward_fk_to_field_in_is_pk_qualified_multiple_choice() -> N
     carries. The sibling exact leaf
     keeps the marked scalar ``GlobalIDFilter`` shape.
     """
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Genre)
 
     class ChildFilter(FilterSet):
         class Meta:
@@ -5250,13 +5205,7 @@ def test_generated_foreign_object_filter_keeps_its_pk_qualification_marker(
 @pytest.mark.django_db
 def test_expanded_globalid_leaf_keeps_its_live_path_and_marker() -> None:
     """The expanded filter copy retains its full live path and boolean pk-qualification marker."""
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Genre)
 
     class ChildFilter(FilterSet):
         class Meta:
@@ -5281,10 +5230,10 @@ def test_expanded_globalid_leaf_keeps_its_live_path_and_marker() -> None:
 def _register_relay_target(model: type[django_models.Model]) -> type[DjangoType]:
     """Register ``model`` as a Relay-Node-shaped ``DjangoType`` for relation resolution.
 
-    Mirrors the inline pattern in the ``filter_for_field`` relation tests above:
-    a relation key's target type is ``registry.get`` of its related model, so a
+    A relation key's target type is ``registry.get`` of its related model, so a
     relation to ``model`` resolves to a Relay node and the Relay wire-shape policy
-    applies.
+    applies. Each call builds a fresh type; the autouse registry-isolation fixture
+    clears it between tests.
     """
     django_type = type(
         f"{model.__name__}RelayType",
@@ -5628,13 +5577,7 @@ def test_declared_to_field_branch_routes_no_generated_exists(case: str) -> None:
 
 def test_direct_m2m_relation_override_on_relay_target_is_honored() -> None:
     """A ``Meta.filter_overrides`` M2M relation filter over a Relay target is kept."""
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Genre)
 
     class CustomRelationFilter(django_filters.ModelMultipleChoiceFilter):
         pass
@@ -5667,13 +5610,7 @@ def test_direct_m2m_relation_override_on_relay_target_is_honored() -> None:
 
 def test_direct_forward_fk_relation_override_on_relay_target_is_honored() -> None:
     """A ``Meta.filter_overrides`` forward-FK filter over a Relay target is kept."""
-
-    class ShelfType(DjangoType):
-        class Meta:
-            model = library_models.Shelf
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(ShelfType, ShelfType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Shelf)
 
     class CustomFKFilter(django_filters.ModelChoiceFilter):
         pass
@@ -5711,13 +5648,7 @@ def test_filter_defaults_shadow_relation_override_on_relay_target_is_honored() -
     conversion: the ownership oracle is what keeps the consumer's class, stamping
     ``override_generated`` instead of ``package_replacement``.
     """
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Genre)
 
     class CustomRelationFilter(django_filters.ModelMultipleChoiceFilter):
         pass
@@ -5762,13 +5693,7 @@ def test_related_filter_expansion_preserves_child_relation_override() -> None:
     consumer's class and its ``override_generated`` origin, so it never becomes a
     correlated-EXISTS candidate.
     """
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Genre)
 
     class CustomRelationFilter(django_filters.ModelMultipleChoiceFilter):
         pass
@@ -5811,13 +5736,7 @@ def test_a_consumer_relation_override_is_absent_from_the_frozen_candidate_table(
     Observable SQL and rowsets belong to the native HTTP module
     ``examples/fakeshop/test_query/test_filter_querysets_api.py``.
     """
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Genre)
 
     class CustomRelationFilter(django_filters.ModelMultipleChoiceFilter):
         pass
@@ -5853,10 +5772,7 @@ def test_filter_for_field_picks_scalar_filter_for_non_relay_target() -> None:
 
     assert registry.get(library_models.Shelf) is ShelfType
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
+    ShelfFilter = _shelf_filter()
 
     class BookFilter(FilterSet):
         shelf = RelatedFilter(ShelfFilter, field_name="shelf")
@@ -6217,13 +6133,7 @@ def test_generated_flat_leaves_never_carry_exclude(name: str) -> None:
 @pytest.mark.parametrize("lookup", ["exact", "in"])
 def test_flat_relay_m2m_leaf_builds_form_field_without_model_choice_extras(lookup: str) -> None:
     """Each Relay M2M replacement has the plain multiple-choice field class and no model-choice kwargs."""
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Genre)
 
     class FlatBookFilter(FilterSet):
         class Meta:
@@ -6244,13 +6154,7 @@ def test_flat_relay_fk_leaf_builds_form_field_without_model_choice_extras() -> N
     ``empty_label`` / ``null_label``, none of which ``GlobalIDFilter``'s plain
     ``CharField`` accepts.
     """
-
-    class BookType(DjangoType):
-        class Meta:
-            model = library_models.Book
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(BookType, BookType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Book)
 
     class FlatLoanFilter(FilterSet):
         class Meta:
@@ -6507,10 +6411,7 @@ def test_generated_deep_loan_query_keeps_only_the_outer_root_alias() -> None:
 
 
 def test_request_from_info_uses_context_request_attribute() -> None:
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     request = HttpRequest()
     info = _make_info(request)
@@ -6518,10 +6419,7 @@ def test_request_from_info_uses_context_request_attribute() -> None:
 
 
 def test_request_from_info_falls_back_to_bare_http_request() -> None:
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     class _Info:
         def __init__(self) -> None:
@@ -6533,10 +6431,7 @@ def test_request_from_info_falls_back_to_bare_http_request() -> None:
 
 
 def test_normalize_input_returns_empty_dict_for_none() -> None:
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     assert CategoryFilter._normalize_input(None) == {}
 
@@ -6562,10 +6457,7 @@ def test_normalize_input_maps_in_python_attr_to_in_form_data_key() -> None:
 
 
 def test_normalize_input_maps_logic_keys_to_short_form() -> None:
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     data = CategoryFilter._normalize_input(
         {"and_": [{"name": "foo"}], "or_": [{"name": "bar"}], "not_": {"name": "baz"}},
@@ -6587,10 +6479,7 @@ def test_normalize_input_walks_strawberry_dataclass() -> None:
     value = _Input(name="hello")
     # `__dataclass_fields__` carries the declared field names.
 
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     data = CategoryFilter._normalize_input(value)
     assert data.get("name") == "hello"
@@ -6654,10 +6543,7 @@ def test_normalize_input_skips_strawberry_unset_attrs() -> None:
         # declared GraphQL annotation, which no typed sentinel satisfies
         name: str | None = strawberry.UNSET  # pyright: ignore[reportAny]
 
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     data = CategoryFilter._normalize_input(_Input())
     assert "name" not in data
@@ -6692,10 +6578,7 @@ def test_run_permission_checks_skips_unset_related_branch() -> None:
     """
     fired: list[str] = []
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
+    ShelfFilter = _shelf_filter()
 
     @strawberry.input
     class BranchInput:
@@ -6731,12 +6614,7 @@ def test_run_permission_checks_recurses_into_active_related_branch() -> None:
         def check_code_permission(self, _request: object) -> None:
             fired.append("shelf.code")
 
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(ShelfFilter)
 
     BranchFilter._run_permission_checks({"name": "x"}, request=HttpRequest())
     assert fired == []
@@ -7032,12 +6910,7 @@ def test_apply_async_nested_related_gate_fires_once() -> None:
         def check_code_permission(self, _request: object) -> None:
             fired.append("code")
 
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(ShelfFilter)
 
     asyncio.run(
         BranchFilter.apply_async(
@@ -7066,10 +6939,7 @@ def test_apply_sync_passes_constrained_queryset_to_filterset_instance() -> None:
 
     explicit_qs = library_models.Shelf.objects.filter(code="active")
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
+    ShelfFilter = _shelf_filter()
 
     class ShelfType(DjangoType):
         """Registered target so the active ``shelves`` branch resolves."""
@@ -9193,11 +9063,7 @@ def test_operator_bag_items_returns_none_for_non_lookup_key_dict(
     A range patch must reach its widget-key normalizer intact. Mixing an ordinary value
     key with a lookup key does not turn that value into a bag either.
     """
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     lookups = CategoryFilter._leaf_lookups_by_attr()["name"]
     assert CategoryFilter._operator_bag_items(value, lookups) is None
@@ -9272,11 +9138,7 @@ def test_a_range_value_stays_a_range_beside_another_field_publishing_its_bound_n
 @pytest.mark.parametrize("value", ["x", ["x"]], ids=["scalar", "sequence"])
 def test_operator_bag_items_still_returns_none_for_scalars(value: object) -> None:
     """Scalar and sequence values are not operator bags."""
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     lookups = CategoryFilter._leaf_lookups_by_attr()["name"]
     assert CategoryFilter._operator_bag_items(value, lookups) is None
@@ -9324,11 +9186,7 @@ def test_filter_queryset_caps_logic_recursion_depth() -> None:
     The depth guard is independent of the ``_run_permission_checks``
     cap; this pins the ``filter_queryset`` / ``_q_for_branch`` arm.
     """
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     filter_set = CategoryFilter(data={"and": [{"name": "x"}]}, queryset=Category.objects.all())
     filter_set._logic_depth = CategoryFilter._MAX_LOGIC_DEPTH + 1
@@ -9366,11 +9224,7 @@ def test_evaluate_logic_tree_caps_a_non_int_knob_at_the_neutral_default() -> Non
 
 def test_filter_queryset_treats_inactive_arms_as_identity() -> None:
     """Inactive AND arms leave the queryset as it was handed in."""
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     queryset = Category.objects.all()
     filter_set = CategoryFilter(data={"and": [None]}, queryset=queryset)
@@ -9408,24 +9262,14 @@ def test_collect_nested_visibility_querysets_async_caps_recursion_depth() -> Non
 
 def test_target_type_for_related_filter_returns_none_without_child_model() -> None:
     """A ``RelatedFilter`` whose filterset has no model resolves to ``None``."""
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     assert CategoryFilter._target_type_for_related_filter(RelatedFilter(None)) is None
 
 
 def test_is_own_pk_under_relay_owner_false_for_relation_field() -> None:
     """An ``is_relation`` field never takes the own-PK Relay branch."""
-
-    class BookType(DjangoType):
-        class Meta:
-            model = library_models.Book
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(BookType, BookType.__django_strawberry_definition__)
+    BookType = _register_relay_target(library_models.Book)
 
     class BookFilter(FilterSet):
         class Meta:
@@ -9442,13 +9286,7 @@ def test_is_own_pk_under_relay_owner_false_for_relation_field() -> None:
 
 def _relay_bound_book_filter(fields: dict[str, object]) -> type[FilterSet]:
     """A ``Book`` set with ``fields``, bound to a Relay-Node ``BookType``."""
-
-    class BookType(DjangoType):
-        class Meta:
-            model = library_models.Book
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(BookType, BookType.__django_strawberry_definition__)
+    BookType = _register_relay_target(library_models.Book)
     meta = type("Meta", (), {"model": library_models.Book, "fields": fields})
     book_filter = type("BookFilter", (FilterSet,), {"__module__": __name__, "Meta": meta})
     assert issubclass(book_filter, FilterSet)
@@ -9491,13 +9329,7 @@ def test_dict_all_narrows_the_own_pk_but_not_a_hop_key_ending_on_it() -> None:
 
 def test_delegating_filter_for_lookup_override_keeps_the_own_pk_global_id() -> None:
     """An override answering ``super().filter_for_lookup()`` keeps the own-PK GlobalID policy."""
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(CategoryType, CategoryType.__django_strawberry_definition__)
+    CategoryType = _register_relay_target(Category)
 
     class DelegatingFilter(FilterSet):
         class Meta:
@@ -9529,18 +9361,9 @@ def test_another_sets_filter_for_lookup_during_generation_reads_as_a_direct_call
     asks ``CategoryFilter`` about Category's primary key meanwhile; the published key
     is Book's, so Category's own pk keeps its GlobalID.
     """
+    CategoryType = _register_relay_target(Category)
 
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(CategoryType, CategoryType.__django_strawberry_definition__)
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     CategoryFilter._owner_definition = CategoryType.__django_strawberry_definition__
     asked: list[type[Filter] | None] = []
@@ -9844,10 +9667,7 @@ def test_dotted_relation_key_targets_its_own_relation_not_a_root_relation_of_the
 
     apply_interfaces(ProxyBranchType, ProxyBranchType.__django_strawberry_definition__)
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
+    ShelfFilter = _shelf_filter()
 
     class ShelfType(DjangoType):
         class Meta:
@@ -9873,18 +9693,9 @@ def test_filter_for_lookup_rejects_unsupported_lookup_on_relay_owner_pk() -> Non
     ``ConfigurationError`` (naming the lookup) instead of silently becoming a
     GlobalID-shaped ``String``. Only ``exact`` / ``in`` / ``isnull`` are allowed.
     """
+    CategoryType = _register_relay_target(Category)
 
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(CategoryType, CategoryType.__django_strawberry_definition__)
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     CategoryFilter._owner_definition = CategoryType.__django_strawberry_definition__
     pk_field = Category._meta.pk
@@ -9968,15 +9779,8 @@ def test_target_type_for_related_filter_registry_fallback_prefers_declared_prima
             fields = ("id", "code")
             primary = True
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    ShelfFilter = _shelf_filter()
+    CategoryFilter = _category_filter()
 
     resolved = CategoryFilter._target_type_for_related_filter(RelatedFilter(ShelfFilter))
     assert resolved is AdminShelfType
@@ -10338,17 +10142,8 @@ def test_iter_active_related_branches_yields_the_declaration_of_each_active_bran
         class Meta:
             model = library_models.Shelf
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    ShelfFilter = _shelf_filter()
+    BranchFilter = _branch_filter(ShelfFilter)
 
     steps = BranchFilter._iter_active_related_branches({"shelves": {"code": "A"}})
     assert len(steps) == 1
@@ -10442,17 +10237,7 @@ def test_apply_async_collect_nested_visibility_querysets_pre_derives_or_branch()
             model = library_models.Shelf
             fields = ("id", "code")
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(_shelf_filter())
 
     inner = {"shelves": {"code": "A"}}
     result = asyncio.run(
@@ -10480,18 +10265,7 @@ def test_apply_async_collect_nested_visibility_querysets_pre_derives_or_branch()
 )
 def test_active_permission_leaf_paths_covers_input_shapes(shape: str, expected: list[str]) -> None:
     """The leaf-path walker ignores inactive/scalar inputs and excludes related and logical keys."""
-
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(_shelf_filter())
 
     @dataclasses.dataclass
     class _Input:
@@ -10630,17 +10404,7 @@ def test_collect_nested_visibility_querysets_async_rejects_malformed_logical_bra
             visibility_called.append("shelf")
             return queryset
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(_shelf_filter())
 
     with pytest.raises(ConfigurationError, match=message):
         asyncio.run(
@@ -10671,17 +10435,7 @@ def test_q_for_branch_falls_back_to_sync_derive_on_stash_miss() -> None:
 
     assert registry.get(library_models.Shelf) is ShelfType
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(_shelf_filter())
 
     child_input = {"shelves": {"code": "A"}}
     filter_set = BranchFilter(data={}, queryset=library_models.Branch.objects.all())
@@ -10762,17 +10516,7 @@ def test_declared_hop_rows_threads_parent_db_alias() -> None:
 
     assert registry.get(library_models.Shelf) is ShelfType
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(_shelf_filter())
 
     shelves = BranchFilter.related_filters["shelves"]
     aliased = BranchFilter._declared_hop_rows("shelves", shelves, None, {}, "shard_b")
@@ -11175,17 +10919,7 @@ def test_related_visibility_hook_receives_parent_db_alias() -> None:
 
     assert registry.get(library_models.Shelf) is ShelfType
 
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(_shelf_filter())
 
     BranchFilter._derive_related_visibility_querysets_sync(
         {"shelves": {"code": {"exact": "AAA"}}},
@@ -11203,11 +10937,7 @@ def test_apply_sync_caps_related_recursion_depth() -> None:
     lives in the raw-argument HTTP tests; this direct call reaches the later guard
     without being refused by an earlier traversal of the same request input.
     """
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     with pytest.raises(ConfigurationError) as excinfo:
         CategoryFilter.apply_sync(
@@ -11221,11 +10951,7 @@ def test_apply_sync_caps_related_recursion_depth() -> None:
 
 def test_apply_async_caps_related_recursion_depth() -> None:
     """Async sibling of ``test_apply_sync_caps_related_recursion_depth``."""
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     with pytest.raises(ConfigurationError) as excinfo:
         asyncio.run(
@@ -11251,11 +10977,7 @@ def test_validate_logic_branch_shape_accepts_inactive_list_element(
     value: list[object],
 ) -> None:
     """A None list arm is inactive in either multi-branch operator and at either list position."""
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     CategoryFilter._validate_logic_branch_shape(operator, value)
 
@@ -11295,11 +11017,7 @@ def test_iter_logic_branches_walks_active_branches_and_filters_inactive(
     message: str | None,
 ) -> None:
     """The private walker preserves operator order, skips inactive arms and refuses bad containers."""
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     if message is not None:
         with pytest.raises(ConfigurationError, match=message):
@@ -11329,18 +11047,9 @@ def test_generation_provenance_framework_default_for_generated_leaf() -> None:
 
 def test_generation_provenance_package_replacement_for_own_pk_global_id() -> None:
     """The own-PK GlobalID branch stamps ``package_replacement`` on the returned instance."""
+    CategoryType = _register_relay_target(Category)
 
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(CategoryType, CategoryType.__django_strawberry_definition__)
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
+    CategoryFilter = _category_filter()
 
     CategoryFilter._owner_definition = CategoryType.__django_strawberry_definition__
     pk_field = Category._meta.pk
@@ -11355,13 +11064,7 @@ def test_generation_provenance_package_replacement_for_own_pk_global_id() -> Non
 
 def test_generation_provenance_package_replacement_for_relay_relation() -> None:
     """The Relay-relation branch stamps ``package_replacement`` on the returned instance."""
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    _register_relay_target(library_models.Genre)
 
     class BookFilter(FilterSet):
         class Meta:
@@ -11807,13 +11510,7 @@ def test_candidate_snapshot_omits_override_generated_leaf() -> None:
 
 def test_candidate_snapshot_includes_package_replacement_global_id_leaf() -> None:
     """An own-PK GlobalID ``package_replacement`` leaf gets a row (ineligible per path)."""
-
-    class GenreType(DjangoType):
-        class Meta:
-            model = library_models.Genre
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(GenreType, GenreType.__django_strawberry_definition__)
+    GenreType = _register_relay_target(library_models.Genre)
 
     class GenreFilter(FilterSet):
         class Meta:
@@ -11957,18 +11654,8 @@ def test_expansion_snapshot_none_before_first_use_and_published_by_first_constru
     non-candidate. Constructing the set is its first use: it publishes the set and its
     ``RelatedFilter`` target, and the instance copies the flat copy the expansion adds.
     """
-
-    class ShelfFilter(FilterSet):
-        class Meta:
-            model = library_models.Shelf
-            fields = {"code": ["exact"]}
-
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    ShelfFilter = _shelf_filter()
+    BranchFilter = _branch_filter(ShelfFilter)
 
     assert ShelfFilter._expansion_snapshot() is None
     assert BranchFilter._expansion_snapshot() is None
@@ -12121,13 +11808,7 @@ def test_filter_override_distinct_is_preserved_on_to_many_path() -> None:
 
 def test_filter_for_lookup_override_own_relay_pk_is_preserved() -> None:
     """A consumer ``filter_for_lookup`` override is not replaced with GlobalID."""
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(CategoryType, CategoryType.__django_strawberry_definition__)
+    CategoryType = _register_relay_target(Category)
 
     class OverrideFilter(FilterSet):
         class Meta:
@@ -12178,13 +11859,7 @@ def test_filter_override_extra_only_does_not_add_distinct_on_to_many_path() -> N
 
 def test_filter_override_own_relay_pk_is_preserved() -> None:
     """A consumer own-PK override is not replaced with a GlobalID filter."""
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            interfaces = (strawberry.relay.Node,)
-
-    apply_interfaces(CategoryType, CategoryType.__django_strawberry_definition__)
+    CategoryType = _register_relay_target(Category)
 
     def _override_extra(_field: object) -> dict[str, object]:
         return {}
@@ -12585,15 +12260,6 @@ def test_method_owned_leaf_is_ineligible_on_framework_many_side_path() -> None:
     assert row.eligible is False  # ...ineligible SOLELY because a method is set
 
 
-def _register_relay(model: type[django_models.Model]) -> type[DjangoType]:
-    # Build the Relay-node type dynamically so each call gets a fresh type bound to
-    # ``model`` (the autouse registry-isolation fixture clears it between tests).
-    meta = type("Meta", (), {"model": model, "interfaces": (strawberry.relay.Node,)})
-    relay_type = type(f"{model.__name__}RelayType", (DjangoType,), {"Meta": meta})
-    apply_interfaces(relay_type, relay_type.__django_strawberry_definition__)
-    return relay_type
-
-
 def _extra_only_shadow_filter(
     model: type[django_models.Model],
     field_cls: type[ModelField],
@@ -12628,7 +12294,7 @@ def _extra_only_shadow_filter(
 
 def test_m2m_extra_only_shadow_is_consumer_owned() -> None:
     """Same base M2M class + a consumer ``extra`` (restricted queryset) is honored."""
-    _register_relay(library_models.Genre)
+    _register_relay_target(library_models.Genre)
     BookFilter = _extra_only_shadow_filter(
         library_models.Book,
         dj_models.ManyToManyField,
@@ -12653,7 +12319,7 @@ def test_m2m_extra_only_shadow_is_consumer_owned() -> None:
 
 def test_fk_extra_only_shadow_is_consumer_owned() -> None:
     """Same base FK class + a consumer ``extra`` (non-default to_field_name) is kept."""
-    _register_relay(library_models.Shelf)
+    _register_relay_target(library_models.Shelf)
     BookFilter = _extra_only_shadow_filter(
         library_models.Book,
         dj_models.ForeignKey,
@@ -12675,7 +12341,7 @@ def test_fk_extra_only_shadow_is_consumer_owned() -> None:
 
 def test_extra_only_shadow_survives_related_filter_expansion() -> None:
     """An ``extra``-only shadow on a child survives ``RelatedFilter`` expansion."""
-    _register_relay(library_models.Genre)
+    _register_relay_target(library_models.Genre)
     ChildBookFilter = _extra_only_shadow_filter(
         library_models.Book,
         dj_models.ManyToManyField,
@@ -12709,7 +12375,7 @@ def test_an_extra_only_relation_override_has_no_frozen_framework_candidate() -> 
     Observable SQL and rowsets belong to the native HTTP module
     ``examples/fakeshop/test_query/test_filter_querysets_api.py``.
     """
-    _register_relay(library_models.Genre)
+    _register_relay_target(library_models.Genre)
     BookFilter = _extra_only_shadow_filter(
         library_models.Book,
         dj_models.ManyToManyField,
@@ -12729,8 +12395,8 @@ def test_shallow_copy_untouched_entry_stays_framework_default() -> None:
     the package GlobalID primitive, while the changed M2M entry is
     ``override_generated`` and keeps the consumer class.
     """
-    _register_relay(library_models.Genre)
-    _register_relay(library_models.Shelf)
+    _register_relay_target(library_models.Genre)
+    _register_relay_target(library_models.Shelf)
     BookFilter = _extra_only_shadow_filter(
         library_models.Book,
         dj_models.ManyToManyField,
@@ -12924,7 +12590,7 @@ def test_replacement_shadow_does_not_contaminate_other_filtersets() -> None:
     so A never mutates the shared table; ownership is decided by normalizing A's
     replaced entry and comparing it by value against upstream's.
     """
-    _register_relay(library_models.Genre)
+    _register_relay_target(library_models.Genre)
 
     def _override_extra(_f: object) -> dict[str, object]:
         return {"queryset": library_models.Genre.objects.none()}
@@ -12966,7 +12632,7 @@ def test_replacement_preserves_its_empty_queryset_and_required_form_metadata() -
     Seeded allowed/refused choices are owned by
     ``examples/fakeshop/test_query/test_filter_querysets_api.py``.
     """
-    _register_relay(library_models.Genre)
+    _register_relay_target(library_models.Genre)
 
     def _override_extra(_f: object) -> dict[str, object]:
         return {"queryset": library_models.Genre.objects.none(), "required": True}
@@ -13254,7 +12920,7 @@ def test_override_shadowed_by_more_derived_default_stays_framework() -> None:
     ``override_generated`` -- declining the conversion (a silent GlobalID -> ModelChoice
     wire-shape regression).
     """
-    _register_relay(library_models.Patron)
+    _register_relay_target(library_models.Patron)
 
     def _override_extra(_f: object) -> dict[str, object]:
         return {}
@@ -13279,7 +12945,7 @@ def test_override_that_actually_governs_is_consumer_owned() -> None:
     overwrites the base default in the merged map, so upstream selects it. The oracle
     agrees (``override_generated``) and the consumer's class is NOT converted.
     """
-    _register_relay(library_models.Patron)
+    _register_relay_target(library_models.Patron)
 
     def _override_extra(_f: object) -> dict[str, object]:
         return {}
@@ -14091,12 +13757,7 @@ def _shelf_and_branch_filters(
         ) -> QuerySet[library_models.Shelf]:
             return queryset.filter(code=value)
 
-    class BranchFilter(FilterSet):
-        shelves = RelatedFilter(ShelfFilter, field_name="shelves")
-
-        class Meta:
-            model = library_models.Branch
-            fields = {"name": ["exact"]}
+    BranchFilter = _branch_filter(ShelfFilter)
 
     BranchFilter.get_filters()
     return BranchFilter

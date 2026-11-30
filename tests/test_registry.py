@@ -78,6 +78,28 @@ def _isolate_global_registry() -> Iterator[None]:
     registry.clear()
 
 
+@pytest.fixture
+def item_type() -> type[DjangoType]:
+    """Return a fresh bare ``ItemType`` stand-in per test."""
+
+    @as_django_type
+    class ItemType:
+        pass
+
+    return ItemType
+
+
+@pytest.fixture
+def category_type() -> type[DjangoType]:
+    """Return a fresh bare ``CategoryType`` stand-in per test."""
+
+    @as_django_type
+    class CategoryType:
+        pass
+
+    return CategoryType
+
+
 # spec-031 - ``definition_for_graphql_name`` (the GlobalID type-name
 # decode entry point: a unique ``graphql_type_name`` lookup over Relay-Node
 # definitions only, raising ``ConfigurationError`` on miss / ambiguity).
@@ -318,42 +340,41 @@ def test_register_enum_different_class_for_same_key_raises(fresh_registry: TypeR
     assert fresh_registry.get_enum(Category, "status") is StatusA
 
 
-def test_clear_drops_all_state(fresh_registry: TypeRegistry) -> None:
+def test_clear_drops_all_state(
+    fresh_registry: TypeRegistry,
+    category_type: type[DjangoType],
+) -> None:
     """``clear()`` empties type, model, enum, definition, and pending stores in one call.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
 
-    @as_django_type
-    class CategoryType:
-        pass
-
     class Status(Enum):
         ACTIVE = "active"
 
     definition = _as_definition(object())
     pending = PendingRelation(
-        source_type=CategoryType,
+        source_type=category_type,
         source_model=Category,
         field_name="items",
         related_model=Item,
     )
-    fresh_registry.register(Category, CategoryType)
+    fresh_registry.register(Category, category_type)
     fresh_registry.register_enum(Category, "status", Status)
-    fresh_registry.register_definition(CategoryType, definition)
+    fresh_registry.register_definition(category_type, definition)
     fresh_registry.add_pending_relation(pending)
-    assert fresh_registry.get(Category) is CategoryType
+    assert fresh_registry.get(Category) is category_type
     assert fresh_registry.get_enum(Category, "status") is Status
-    assert fresh_registry.get_definition(CategoryType) is definition
+    assert fresh_registry.get_definition(category_type) is definition
     assert list(fresh_registry.iter_pending_relations()) == [pending]
 
     fresh_registry.clear()
 
     assert fresh_registry.get(Category) is None
-    assert fresh_registry.model_for_type(CategoryType) is None
+    assert fresh_registry.model_for_type(category_type) is None
     assert fresh_registry.get_enum(Category, "status") is None
-    assert fresh_registry.get_definition(CategoryType) is None
+    assert fresh_registry.get_definition(category_type) is None
     assert list(fresh_registry.iter_pending_relations()) == []
 
 
@@ -383,36 +404,32 @@ def test_clear_runs_owner_registered_subsystem_callback(fresh_registry: TypeRegi
 def test_type_teardowns_run_in_reverse_order_once_before_registration_drops(
     fresh_registry: TypeRegistry,
     action: str,
+    category_type: type[DjangoType],
 ) -> None:
     """Type teardown sees its registration, runs LIFO, and is discarded exactly once.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    @as_django_type
-    class CategoryType:
-        pass
-
     calls: list[str] = []
-    fresh_registry.register(Category, CategoryType)
+    fresh_registry.register(Category, category_type)
 
     def record(label: str) -> Callable[[], None]:
         def teardown() -> None:
-            assert fresh_registry.model_for_type(CategoryType) is Category
+            assert fresh_registry.model_for_type(category_type) is Category
             calls.append(label)
 
         return teardown
 
-    fresh_registry.register_type_teardown(CategoryType, record("first"))
-    fresh_registry.register_type_teardown(CategoryType, record("second"))
+    fresh_registry.register_type_teardown(category_type, record("first"))
+    fresh_registry.register_type_teardown(category_type, record("second"))
 
     if action == "unregister":
-        fresh_registry.unregister(CategoryType)
+        fresh_registry.unregister(category_type)
     else:
         fresh_registry.clear()
     assert calls == ["second", "first"]
-    assert fresh_registry.model_for_type(CategoryType) is None
+    assert fresh_registry.model_for_type(category_type) is None
 
     fresh_registry.clear()
     assert calls == ["second", "first"]
@@ -422,19 +439,15 @@ def test_type_teardowns_run_in_reverse_order_once_before_registration_drops(
 def test_failed_type_teardown_remains_registered_for_retry(
     fresh_registry: TypeRegistry,
     action: str,
+    category_type: type[DjangoType],
 ) -> None:
     """A teardown failure preserves the callback and the type registration.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    @as_django_type
-    class CategoryType:
-        pass
-
     attempts = 0
-    fresh_registry.register(Category, CategoryType)
+    fresh_registry.register(Category, category_type)
 
     def teardown() -> None:
         nonlocal attempts
@@ -446,32 +459,30 @@ def test_failed_type_teardown_remains_registered_for_retry(
         if action == "clear":
             fresh_registry.clear()
         else:
-            fresh_registry.unregister(CategoryType)
+            fresh_registry.unregister(category_type)
 
-    fresh_registry.register_type_teardown(CategoryType, teardown)
+    fresh_registry.register_type_teardown(category_type, teardown)
 
     with pytest.raises(RuntimeError, match="retry teardown"):
         invoke()
 
-    assert fresh_registry.model_for_type(CategoryType) is Category
+    assert fresh_registry.model_for_type(category_type) is Category
     invoke()
     assert attempts == 2
-    assert fresh_registry.model_for_type(CategoryType) is None
+    assert fresh_registry.model_for_type(category_type) is None
 
 
-def test_register_type_teardown_rejects_invalid_registration(fresh_registry: TypeRegistry) -> None:
+def test_register_type_teardown_rejects_invalid_registration(
+    fresh_registry: TypeRegistry,
+    category_type: type[DjangoType],
+) -> None:
     """A teardown must belong to an already-registered type.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    @as_django_type
-    class CategoryType:
-        pass
-
     with pytest.raises(ConfigurationError, match="unregistered type CategoryType"):
-        fresh_registry.register_type_teardown(CategoryType, lambda: None)
+        fresh_registry.register_type_teardown(category_type, lambda: None)
 
 
 def test_before_bind_iteration_excludes_full_clear_only_callbacks() -> None:
@@ -503,25 +514,20 @@ def test_before_bind_iteration_excludes_full_clear_only_callbacks() -> None:
         _subsystem_clears.update(callbacks)
 
 
-def test_iter_types_yields_registered_pairs(fresh_registry: TypeRegistry) -> None:
+def test_iter_types_yields_registered_pairs(
+    fresh_registry: TypeRegistry,
+    category_type: type[DjangoType],
+    item_type: type[DjangoType],
+) -> None:
     """``iter_types()`` yields ``(model, type_cls)`` for each registration.
 
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
     live sibling.
     """
-
-    @as_django_type
-    class CategoryType:
-        pass
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Category, CategoryType)
-    fresh_registry.register(Item, ItemType)
+    fresh_registry.register(Category, category_type)
+    fresh_registry.register(Item, item_type)
     result = dict(fresh_registry.iter_types())
-    assert result == {Category: CategoryType, Item: ItemType}
+    assert result == {Category: category_type, Item: item_type}
 
 
 def test_iter_types_empty_on_fresh_registry(fresh_registry: TypeRegistry) -> None:
@@ -535,28 +541,24 @@ def test_iter_types_empty_on_fresh_registry(fresh_registry: TypeRegistry) -> Non
 
 def test_register_definition_rejects_different_definition_for_same_type(
     fresh_registry: TypeRegistry,
+    category_type: type[DjangoType],
 ) -> None:
     """A type class cannot be rebound to a different collected definition.
 
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
     live sibling.
     """
-
-    @as_django_type
-    class CategoryType:
-        pass
-
     original_definition = _as_definition(object())
-    fresh_registry.register_definition(CategoryType, original_definition)
-    fresh_registry.register_definition(CategoryType, original_definition)
+    fresh_registry.register_definition(category_type, original_definition)
+    fresh_registry.register_definition(category_type, original_definition)
 
     with pytest.raises(
         ConfigurationError,
         match="CategoryType already has a registered DjangoTypeDefinition",
     ):
-        fresh_registry.register_definition(CategoryType, _as_definition(object()))
+        fresh_registry.register_definition(category_type, _as_definition(object()))
 
-    assert fresh_registry.get_definition(CategoryType) is original_definition
+    assert fresh_registry.get_definition(category_type) is original_definition
 
 
 def test_global_registry_is_a_type_registry_instance() -> None:
@@ -951,7 +953,10 @@ def test_discard_pending_uses_identity_match_with_real_pending_relation(
     assert remaining[0] is record_b
 
 
-def test_mutators_reject_calls_after_mark_finalized(fresh_registry: TypeRegistry) -> None:
+def test_mutators_reject_calls_after_mark_finalized(
+    fresh_registry: TypeRegistry,
+    category_type: type[DjangoType],
+) -> None:
     """After ``mark_finalized``, every guarded mutator raises ``ConfigurationError``.
 
     Defense-in-depth: ``DjangoType.__init_subclass__`` already rejects new subclasses
@@ -962,25 +967,21 @@ def test_mutators_reject_calls_after_mark_finalized(fresh_registry: TypeRegistry
     live sibling.
     """
 
-    @as_django_type
-    class CategoryType:
-        pass
-
     class Status(Enum):
         ACTIVE = "active"
 
     fresh_registry.mark_finalized()
     pending = PendingRelation(
-        source_type=CategoryType,
+        source_type=category_type,
         source_model=Category,
         field_name="items",
         related_model=Item,
     )
 
     with pytest.raises(ConfigurationError, match="finalized"):
-        fresh_registry.register(Category, CategoryType)
+        fresh_registry.register(Category, category_type)
     with pytest.raises(ConfigurationError, match="finalized"):
-        fresh_registry.register_definition(CategoryType, _as_definition(object()))
+        fresh_registry.register_definition(category_type, _as_definition(object()))
     with pytest.raises(ConfigurationError, match="finalized"):
         fresh_registry.add_pending_relation(pending)
     with pytest.raises(ConfigurationError, match="finalized"):
@@ -988,9 +989,9 @@ def test_mutators_reject_calls_after_mark_finalized(fresh_registry: TypeRegistry
     with pytest.raises(ConfigurationError, match="finalized"):
         fresh_registry.register_enum(Category, "status", Status)
     with pytest.raises(ConfigurationError, match="finalized"):
-        fresh_registry.register_type_teardown(CategoryType, lambda: None)
+        fresh_registry.register_type_teardown(category_type, lambda: None)
     with pytest.raises(ConfigurationError, match="finalized"):
-        fresh_registry.unregister(CategoryType)
+        fresh_registry.unregister(category_type)
 
 
 def test_clear_does_not_remove_mutation_from_already_finalized_classes() -> None:
@@ -1017,6 +1018,7 @@ def test_clear_does_not_remove_mutation_from_already_finalized_classes() -> None
 
 def test_register_with_definition_rolls_back_register_on_definition_failure(
     fresh_registry: TypeRegistry,
+    category_type: type[DjangoType],
 ) -> None:
     """``register_with_definition`` is atomic across the pair.
 
@@ -1027,25 +1029,20 @@ def test_register_with_definition_rolls_back_register_on_definition_failure(
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
     live sibling.
     """
-
-    @as_django_type
-    class CategoryType:
-        pass
-
     sentinel = _as_definition(object())
-    fresh_registry.register_definition(CategoryType, sentinel)
+    fresh_registry.register_definition(category_type, sentinel)
 
     with pytest.raises(ConfigurationError, match="already has a registered DjangoTypeDefinition"):
-        fresh_registry.register_with_definition(Category, CategoryType, _as_definition(object()))
+        fresh_registry.register_with_definition(Category, category_type, _as_definition(object()))
 
     assert fresh_registry.get(Category) is None
-    assert fresh_registry.model_for_type(CategoryType) is None
+    assert fresh_registry.model_for_type(category_type) is None
     # The pre-existing definition pin survives the rollback.
-    assert fresh_registry.get_definition(CategoryType) is sentinel
+    assert fresh_registry.get_definition(category_type) is sentinel
 
     # Re-registration after the rollback now sees a clean slate for the model.
-    fresh_registry.register_with_definition(Category, CategoryType, sentinel)
-    assert fresh_registry.get(Category) is CategoryType
+    fresh_registry.register_with_definition(Category, category_type, sentinel)
+    assert fresh_registry.get(Category) is category_type
 
 
 # ---------------------------------------------------------------------------
@@ -1105,24 +1102,25 @@ def test_register_second_type_for_same_model_does_not_raise(fresh_registry: Type
         pytest.fail("second registration without primary must not raise")
 
 
-def test_register_same_type_twice_is_idempotent(fresh_registry: TypeRegistry) -> None:
+def test_register_same_type_twice_is_idempotent(
+    fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
+) -> None:
     """Calling ``register(Model, T)`` twice is a no-op for the second call.
 
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
     live sibling.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType)
-    second = fresh_registry.register(Item, ItemType)
+    fresh_registry.register(Item, item_type)
+    second = fresh_registry.register(Item, item_type)
     assert second is False
-    assert fresh_registry.types_for(Item) == (ItemType,)
+    assert fresh_registry.types_for(Item) == (item_type,)
 
 
-def test_register_primary_flag_sets_primary_for(fresh_registry: TypeRegistry) -> None:
+def test_register_primary_flag_sets_primary_for(
+    fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
+) -> None:
     """``primary=True`` populates ``_primaries`` and ``primary_for`` reads it back.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
@@ -1130,19 +1128,15 @@ def test_register_primary_flag_sets_primary_for(fresh_registry: TypeRegistry) ->
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType, primary=True)
-    assert fresh_registry.primary_for(Item) is ItemType
-    assert fresh_registry.get(Item) is ItemType
-    assert fresh_registry.types_for(Item) == (ItemType,)
+    fresh_registry.register(Item, item_type, primary=True)
+    assert fresh_registry.primary_for(Item) is item_type
+    assert fresh_registry.get(Item) is item_type
+    assert fresh_registry.types_for(Item) == (item_type,)
 
 
 def test_register_two_primaries_for_same_model_raises_configuration_error(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """Second ``primary=True`` on the same model raises naming attempt, model, and incumbent primary.
 
@@ -1157,26 +1151,23 @@ def test_register_two_primaries_for_same_model_raises_configuration_error(
     """
 
     @as_django_type
-    class ItemType:
-        pass
-
-    @as_django_type
     class AdminItemType:
         pass
 
-    fresh_registry.register(Item, ItemType, primary=True)
+    fresh_registry.register(Item, item_type, primary=True)
     with pytest.raises(
         ConfigurationError,
         match=r"Cannot register AdminItemType as primary for Item;.*ItemType is already the primary type",
     ):
         fresh_registry.register(Item, AdminItemType, primary=True)
     # The duplicate-primary attempt did not append AdminItemType.
-    assert fresh_registry.types_for(Item) == (ItemType,)
-    assert fresh_registry.primary_for(Item) is ItemType
+    assert fresh_registry.types_for(Item) == (item_type,)
+    assert fresh_registry.primary_for(Item) is item_type
 
 
 def test_register_same_type_re_register_with_flipped_primary_false_raises(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """Flip of stored ``primary=True`` to ``primary=False`` raises.
 
@@ -1185,18 +1176,14 @@ def test_register_same_type_re_register_with_flipped_primary_false_raises(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType, primary=True)
+    fresh_registry.register(Item, item_type, primary=True)
     with pytest.raises(ConfigurationError, match="primary flag cannot be flipped"):
-        fresh_registry.register(Item, ItemType, primary=False)
+        fresh_registry.register(Item, item_type, primary=False)
 
 
 def test_register_same_type_re_register_with_flipped_primary_true_raises(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """Flip of stored ``primary=False`` to ``primary=True`` raises (symmetric guard).
 
@@ -1205,17 +1192,15 @@ def test_register_same_type_re_register_with_flipped_primary_true_raises(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType)
+    fresh_registry.register(Item, item_type)
     with pytest.raises(ConfigurationError, match="primary flag cannot be flipped"):
-        fresh_registry.register(Item, ItemType, primary=True)
+        fresh_registry.register(Item, item_type, primary=True)
 
 
-def test_register_with_definition_rollback_clears_primary(fresh_registry: TypeRegistry) -> None:
+def test_register_with_definition_rollback_clears_primary(
+    fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
+) -> None:
     """``register_with_definition`` rolls back ``_primaries`` for state it added.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
@@ -1223,33 +1208,29 @@ def test_register_with_definition_rollback_clears_primary(fresh_registry: TypeRe
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
     # Pre-poison ``register_definition`` for ItemType so the second
     # ``register_with_definition`` call raises after ``register`` succeeded.
     sentinel = _as_definition(object())
-    fresh_registry.register_definition(ItemType, sentinel)
+    fresh_registry.register_definition(item_type, sentinel)
 
     with pytest.raises(ConfigurationError, match="already has a registered DjangoTypeDefinition"):
         fresh_registry.register_with_definition(
             Item,
-            ItemType,
+            item_type,
             _as_definition(object()),
             primary=True,
         )
 
     assert fresh_registry.types_for(Item) == ()
-    assert fresh_registry.model_for_type(ItemType) is None
+    assert fresh_registry.model_for_type(item_type) is None
     assert fresh_registry.primary_for(Item) is None
     # Pre-existing definition pin survives.
-    assert fresh_registry.get_definition(ItemType) is sentinel
+    assert fresh_registry.get_definition(item_type) is sentinel
 
 
 def test_register_with_definition_rollback_restores_pre_existing_primary(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """Rollback restores ``_primaries[model]`` to the pre-existing primary.
 
@@ -1265,16 +1246,17 @@ def test_register_with_definition_rollback_restores_pre_existing_primary(
     """
 
     @as_django_type
-    class ItemType:
-        pass
-
-    @as_django_type
     class AdminItemType:
         pass
 
     # Set up a pre-existing primary on Item.
-    fresh_registry.register_with_definition(Item, ItemType, _as_definition(object()), primary=True)
-    assert fresh_registry.primary_for(Item) is ItemType
+    fresh_registry.register_with_definition(
+        Item,
+        item_type,
+        _as_definition(object()),
+        primary=True,
+    )
+    assert fresh_registry.primary_for(Item) is item_type
 
     # Pre-poison the definition for AdminItemType so register_definition raises
     # AFTER register() succeeds (appended=True for the new non-primary type).
@@ -1285,14 +1267,15 @@ def test_register_with_definition_rollback_restores_pre_existing_primary(
         fresh_registry.register_with_definition(Item, AdminItemType, _as_definition(object()))
 
     # AdminItemType was rolled back from ``_types`` and ``_models``.
-    assert fresh_registry.types_for(Item) == (ItemType,)
+    assert fresh_registry.types_for(Item) == (item_type,)
     assert fresh_registry.model_for_type(AdminItemType) is None
     # ``_primaries[Item]`` is still ``ItemType`` - the else-branch restore ran.
-    assert fresh_registry.primary_for(Item) is ItemType
+    assert fresh_registry.primary_for(Item) is item_type
 
 
 def test_register_with_definition_idempotent_re_register_does_not_corrupt_state(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """A re-register-with-different-definition failure leaves pre-existing state intact.
 
@@ -1301,28 +1284,24 @@ def test_register_with_definition_idempotent_re_register_does_not_corrupt_state(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
     def1 = _as_definition(object())
     def2 = _as_definition(object())
     assert def2 is not def1
 
-    fresh_registry.register_with_definition(Item, ItemType, def1)
+    fresh_registry.register_with_definition(Item, item_type, def1)
 
     with pytest.raises(ConfigurationError, match="already has a registered DjangoTypeDefinition"):
-        fresh_registry.register_with_definition(Item, ItemType, def2)
+        fresh_registry.register_with_definition(Item, item_type, def2)
 
-    assert fresh_registry.types_for(Item) == (ItemType,)
-    assert fresh_registry.model_for_type(ItemType) is Item
-    assert fresh_registry.get_definition(ItemType) is def1
+    assert fresh_registry.types_for(Item) == (item_type,)
+    assert fresh_registry.model_for_type(item_type) is Item
+    assert fresh_registry.get_definition(item_type) is def1
     assert fresh_registry.primary_for(Item) is None
 
 
 def test_register_with_definition_idempotent_re_register_preserves_primary(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """Primary-preservation corollary: the pre-existing primary survives a re-register failure.
 
@@ -1331,54 +1310,46 @@ def test_register_with_definition_idempotent_re_register_preserves_primary(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
     def1 = _as_definition(object())
     def2 = _as_definition(object())
-    fresh_registry.register_with_definition(Item, ItemType, def1, primary=True)
-    assert fresh_registry.primary_for(Item) is ItemType
+    fresh_registry.register_with_definition(Item, item_type, def1, primary=True)
+    assert fresh_registry.primary_for(Item) is item_type
 
     with pytest.raises(ConfigurationError, match="already has a registered DjangoTypeDefinition"):
-        fresh_registry.register_with_definition(Item, ItemType, def2, primary=True)
+        fresh_registry.register_with_definition(Item, item_type, def2, primary=True)
 
-    assert fresh_registry.primary_for(Item) is ItemType
-    assert fresh_registry.types_for(Item) == (ItemType,)
+    assert fresh_registry.primary_for(Item) is item_type
+    assert fresh_registry.types_for(Item) == (item_type,)
 
 
-def test_register_returns_true_for_new_state(fresh_registry: TypeRegistry) -> None:
+def test_register_returns_true_for_new_state(
+    fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
+) -> None:
     """First registration returns ``True`` (state was added).
 
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
     live sibling.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    assert fresh_registry.register(Item, ItemType) is True
+    assert fresh_registry.register(Item, item_type) is True
 
 
-def test_register_returns_false_for_idempotent_re_register(fresh_registry: TypeRegistry) -> None:
+def test_register_returns_false_for_idempotent_re_register(
+    fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
+) -> None:
     """Idempotent re-register returns ``False`` (no state added).
 
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
     live sibling.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType)
-    assert fresh_registry.register(Item, ItemType) is False
+    fresh_registry.register(Item, item_type)
+    assert fresh_registry.register(Item, item_type) is False
 
 
 def test_get_returns_primary_when_multiple_and_primary_declared(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """``get(Model)`` returns the explicit primary when multiple types are registered.
 
@@ -1389,19 +1360,18 @@ def test_get_returns_primary_when_multiple_and_primary_declared(
     """
 
     @as_django_type
-    class ItemType:
-        pass
-
-    @as_django_type
     class AdminItemType:
         pass
 
-    fresh_registry.register(Item, ItemType, primary=True)
+    fresh_registry.register(Item, item_type, primary=True)
     fresh_registry.register(Item, AdminItemType)
-    assert fresh_registry.get(Item) is ItemType
+    assert fresh_registry.get(Item) is item_type
 
 
-def test_get_returns_none_when_multiple_and_no_primary(fresh_registry: TypeRegistry) -> None:
+def test_get_returns_none_when_multiple_and_no_primary(
+    fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
+) -> None:
     """``get(Model)`` returns ``None`` when multi-type and no primary declared.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
@@ -1411,22 +1381,19 @@ def test_get_returns_none_when_multiple_and_no_primary(fresh_registry: TypeRegis
     """
 
     @as_django_type
-    class ItemType:
-        pass
-
-    @as_django_type
     class AdminItemType:
         pass
 
-    fresh_registry.register(Item, ItemType)
+    fresh_registry.register(Item, item_type)
     fresh_registry.register(Item, AdminItemType)
     assert fresh_registry.get(Item) is None
     # Distinguishing path: types_for still surfaces the registered pair.
-    assert fresh_registry.types_for(Item) == (ItemType, AdminItemType)
+    assert fresh_registry.types_for(Item) == (item_type, AdminItemType)
 
 
 def test_primary_for_returns_none_when_only_implicit_single_type(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """``primary_for`` is strictly ``_primaries``; the single-type convenience lives on ``get``.
 
@@ -1435,14 +1402,9 @@ def test_primary_for_returns_none_when_only_implicit_single_type(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType)
+    fresh_registry.register(Item, item_type)
     assert fresh_registry.primary_for(Item) is None
-    assert fresh_registry.get(Item) is ItemType
+    assert fresh_registry.get(Item) is item_type
 
 
 def test_types_for_preserves_registration_order(fresh_registry: TypeRegistry) -> None:
@@ -1497,18 +1459,13 @@ def test_iter_types_yields_each_type_once_when_multiple_registered_for_same_mode
     assert pairs == [(Item, A), (Item, B)]
 
 
-def test_clear_resets_primaries(fresh_registry: TypeRegistry) -> None:
+def test_clear_resets_primaries(fresh_registry: TypeRegistry, item_type: type[DjangoType]) -> None:
     """``clear()`` wipes ``_primaries`` alongside the other registry maps.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType, primary=True)
+    fresh_registry.register(Item, item_type, primary=True)
     fresh_registry.clear()
     assert fresh_registry.primary_for(Item) is None
     assert fresh_registry.types_for(Item) == ()
@@ -1516,6 +1473,7 @@ def test_clear_resets_primaries(fresh_registry: TypeRegistry) -> None:
 
 def test_models_with_multiple_types_yields_only_models_with_two_or_more(
     fresh_registry: TypeRegistry,
+    category_type: type[DjangoType],
 ) -> None:
     """``models_with_multiple_types`` reports only models with ``>= 2`` registered types.
 
@@ -1524,10 +1482,6 @@ def test_models_with_multiple_types_yields_only_models_with_two_or_more(
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-
-    @as_django_type
-    class CategoryType:
-        pass
 
     @as_django_type
     class ItemTypeA:
@@ -1549,7 +1503,7 @@ def test_models_with_multiple_types_yields_only_models_with_two_or_more(
     class PropertyTypeC:
         pass
 
-    fresh_registry.register(Category, CategoryType)
+    fresh_registry.register(Category, category_type)
     fresh_registry.register(Item, ItemTypeA)
     fresh_registry.register(Item, ItemTypeB)
     fresh_registry.register(Property, PropertyTypeA)
@@ -1678,30 +1632,30 @@ def test_audit_runs_once_per_build(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_unregister_removes_from_types_models_primaries_definitions(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """``unregister`` drops the type from every registry map.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
     sentinel = _as_definition(object())
-    fresh_registry.register(Item, ItemType, primary=True)
-    fresh_registry.register_definition(ItemType, sentinel)
+    fresh_registry.register(Item, item_type, primary=True)
+    fresh_registry.register_definition(item_type, sentinel)
 
-    fresh_registry.unregister(ItemType)
+    fresh_registry.unregister(item_type)
 
     assert fresh_registry.types_for(Item) == ()
-    assert fresh_registry.model_for_type(ItemType) is None
+    assert fresh_registry.model_for_type(item_type) is None
     assert fresh_registry.primary_for(Item) is None
-    assert fresh_registry.get_definition(ItemType) is None
+    assert fresh_registry.get_definition(item_type) is None
 
 
-def test_unregister_evicts_connection_type_cache_entry(fresh_registry: TypeRegistry) -> None:
+def test_unregister_evicts_connection_type_cache_entry(
+    fresh_registry: TypeRegistry,
+    category_type: type[DjangoType],
+    item_type: type[DjangoType],
+) -> None:
     """``unregister`` drops the type's generated-connection-class cache entry.
 
     ``clear()`` already purges the whole identity-keyed cache; ``unregister`` promises "all traces"
@@ -1711,45 +1665,33 @@ def test_unregister_evicts_connection_type_cache_entry(fresh_registry: TypeRegis
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    @as_django_type
-    class CategoryType:
-        pass
-
-    fresh_registry.register(Item, ItemType)
-    _connection_type_cache[ItemType] = DjangoConnection[DjangoType]
-    _connection_type_cache[CategoryType] = sentinel_kept = DjangoConnection[DjangoType]
+    fresh_registry.register(Item, item_type)
+    _connection_type_cache[item_type] = DjangoConnection[DjangoType]
+    _connection_type_cache[category_type] = sentinel_kept = DjangoConnection[DjangoType]
     try:
-        fresh_registry.unregister(ItemType)
-        assert ItemType not in _connection_type_cache
-        assert _connection_type_cache[CategoryType] is sentinel_kept
+        fresh_registry.unregister(item_type)
+        assert item_type not in _connection_type_cache
+        assert _connection_type_cache[category_type] is sentinel_kept
     finally:
-        _connection_type_cache.pop(ItemType, None)
-        _connection_type_cache.pop(CategoryType, None)
+        _connection_type_cache.pop(item_type, None)
+        _connection_type_cache.pop(category_type, None)
 
 
 def test_unregister_refuses_a_connection_cache_that_is_not_a_dict(
     fresh_registry: TypeRegistry,
     monkeypatch: pytest.MonkeyPatch,
+    item_type: type[DjangoType],
 ) -> None:
     """The eviction reads ``connection._connection_type_cache`` by name; another shape raises."""
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType)
+    fresh_registry.register(Item, item_type)
     monkeypatch.setattr("django_strawberry_framework.connection._connection_type_cache", [])
     with pytest.raises(TypeError, match="got list"):
-        fresh_registry.unregister(ItemType)
+        fresh_registry.unregister(item_type)
 
 
 def test_unregister_tolerates_unimportable_connection_submodule(
     fresh_registry: TypeRegistry,
+    item_type: type[DjangoType],
 ) -> None:
     """``unregister`` skips the connection cache when ``connection.py`` is not importable.
 
@@ -1761,44 +1703,33 @@ def test_unregister_tolerates_unimportable_connection_submodule(
     """
     connection_name = "django_strawberry_framework.connection"
 
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Item, ItemType)
+    fresh_registry.register(Item, item_type)
     with blocked_modules(connection_name):
         # Must not raise even though connection.py cannot be imported.
-        fresh_registry.unregister(ItemType)
-        assert fresh_registry.model_for_type(ItemType) is None
+        fresh_registry.unregister(item_type)
+        assert fresh_registry.model_for_type(item_type) is None
 
 
 def test_unregister_removes_pending_relations_sourced_from_type(
     fresh_registry: TypeRegistry,
+    category_type: type[DjangoType],
+    item_type: type[DjangoType],
 ) -> None:
     """``unregister`` discards pending relations whose ``source_type`` matches.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    @as_django_type
-    class CategoryType:
-        pass
-
-    @as_django_type
-    class ItemType:
-        pass
-
-    fresh_registry.register(Category, CategoryType)
-    fresh_registry.register(Item, ItemType)
+    fresh_registry.register(Category, category_type)
+    fresh_registry.register(Item, item_type)
     pending_keep = PendingRelation(
-        source_type=CategoryType,
+        source_type=category_type,
         source_model=Category,
         field_name="items",
         related_model=Item,
     )
     pending_drop = PendingRelation(
-        source_type=ItemType,
+        source_type=item_type,
         source_model=Item,
         field_name="category",
         related_model=Category,
@@ -1806,7 +1737,7 @@ def test_unregister_removes_pending_relations_sourced_from_type(
     fresh_registry.add_pending_relation(pending_keep)
     fresh_registry.add_pending_relation(pending_drop)
 
-    fresh_registry.unregister(ItemType)
+    fresh_registry.unregister(item_type)
 
     remaining = list(fresh_registry.iter_pending_relations())
     assert remaining == [pending_keep]
@@ -1953,6 +1884,7 @@ def test_unregister_raises_after_finalize() -> None:
 def test_clear_tolerates_unimportable_submodules(
     fresh_registry: TypeRegistry,
     package: str,
+    category_type: type[DjangoType],
 ) -> None:
     """``clear()`` itself imports nothing, so a broken ``sys.modules`` cannot break it.
 
@@ -1970,17 +1902,13 @@ def test_clear_tolerates_unimportable_submodules(
     package_name = f"django_strawberry_framework.{package}"
     inputs_name = f"{package_name}.inputs"
 
-    @as_django_type
-    class CategoryType:
-        pass
-
     # ``None`` in ``sys.modules`` is the shape that makes an import of
     # either module raise ImportError. ``clear()`` itself runs no import,
     # and the replayed callbacks look up neither poisoned name directly.
     # The two submodule lookups they do make are best-effort, so nothing
     # on the teardown path can raise OUT of ``clear()``.
     with blocked_modules(inputs_name, package_name):
-        fresh_registry.register(Category, CategoryType)
+        fresh_registry.register(Category, category_type)
         # Must not raise even though neither submodule can be imported.
         fresh_registry.clear()
         assert fresh_registry.get(Category) is None
