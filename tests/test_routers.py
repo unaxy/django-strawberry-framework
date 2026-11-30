@@ -7164,8 +7164,10 @@ async def test_a_non_string_query_delivered_over_a_socket_does_not_break_the_loo
     operation: it must not reach the package's loop containment, whose answer
     would be a close. The error frame it gets carries the error policy's message,
     because a ``TypeError`` is not a client-facing error and its text must not
-    reach the wire. A well-formed operation on the SAME socket must still be
-    served, and the socket must never close. The healthy operation is a
+    reach the wire; the schema is ``_masking_schema``'s, because a plain schema
+    that does not list the policy is masked on no transport. A well-formed
+    operation on the SAME socket must still be served, and the socket must never
+    close. The healthy operation is a
     SUBSCRIPTION on both protocols, because the legacy ``Schema.subscribe`` rejects
     a query outright (and emits no frame for it) - ``_TICK_SUBSCRIPTION`` is the one
     operation that round-trips on both.
@@ -7176,7 +7178,7 @@ async def test_a_non_string_query_delivered_over_a_socket_does_not_break_the_loo
     operation_frame, success_frame = _PROTOCOL_FRAMES[subprotocol]
     rejected: list[dict[object, object]] = []
     served = False
-    async with _open_ws(_router(), subprotocol=subprotocol) as communicator:
+    async with _open_ws(_router(_masking_schema()), subprotocol=subprotocol) as communicator:
         await communicator.send_json_to(
             {"type": operation_frame, "id": "1", "payload": {"query": 42}},
         )

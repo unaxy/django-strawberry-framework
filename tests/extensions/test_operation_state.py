@@ -619,11 +619,14 @@ def _ticking_schema(
     extensions: Iterable[Callable[[], SchemaExtension]] = (),
     rows: int | None = None,
     held: asyncio.Event | None = None,
+    *,
+    masked: bool = True,
 ) -> DjangoSchema:
     """A subscription whose resolver records what each frame is bound to.
 
     With ``held``, every frame after the first waits for that event first, so a
-    pull of the second frame stays pending until the event is set.
+    pull of the second frame stays pending until the event is set. ``masked=False``
+    opts out of the error policy, which masks each streamed frame's errors.
     """
 
     @strawberry.type
@@ -653,6 +656,7 @@ def _ticking_schema(
         subscription=TickingSubscription,
         extensions=list(extensions),
         resource_policy=None if rows is None else ResourcePolicy(max_list_rows=rows),
+        error_policy=None if masked else {"enabled": False},
     )
 
 
@@ -776,7 +780,7 @@ async def test_a_stream_thrown_into_from_another_task_tears_down_its_own_operati
     teardown that disarms what the operation armed.
     """
     seen: dict[str, object] = {"rows": []}
-    schema = _ticking_schema(seen)
+    schema = _ticking_schema(seen, masked=False)
     stream = await schema.subscribe("subscription { ticks }")
     await _frame_in_its_own_task(stream)
 

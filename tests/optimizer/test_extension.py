@@ -4938,7 +4938,6 @@ async def test_strictness_reaches_every_subscription_event(
 
     finalize_django_types()
     optimizer = DjangoOptimizerExtension(strictness=strictness)
-    schema_class = DjangoSchema if schema_kind == "django" else strawberry.Schema
 
     def _optimizer_entry() -> DjangoOptimizerExtension:
         return (
@@ -4947,7 +4946,21 @@ async def test_strictness_reaches_every_subscription_event(
             else DjangoOptimizerExtension(strictness=strictness)
         )
 
-    schema = schema_class(query=Query, subscription=Subscription, extensions=[_optimizer_entry])
+    # The error policy masks each streamed event; this row reads the guard's own message.
+    schema = (
+        DjangoSchema(
+            query=Query,
+            subscription=Subscription,
+            extensions=[_optimizer_entry],
+            error_policy={"enabled": False},
+        )
+        if schema_kind == "django"
+        else strawberry.Schema(
+            query=Query,
+            subscription=Subscription,
+            extensions=[_optimizer_entry],
+        )
+    )
     context = {
         "namespace": SimpleNamespace(),
         "absent": None,
@@ -5014,7 +5027,13 @@ async def test_subscription_event_plans_do_not_authorize_a_later_materialized_ev
 
     finalize_django_types()
     optimizer = DjangoOptimizerExtension(strictness="raise")
-    schema = DjangoSchema(query=Query, subscription=Subscription, extensions=[lambda: optimizer])
+    # The error policy masks each streamed event; this row reads the guard's own message.
+    schema = DjangoSchema(
+        query=Query,
+        subscription=Subscription,
+        extensions=[lambda: optimizer],
+        error_policy={"enabled": False},
+    )
     context = SimpleNamespace()
     stream = await schema.subscribe(
         "subscription { items { name category { name } } }",
@@ -5122,10 +5141,12 @@ async def test_overlapping_subscription_events_keep_their_own_correctness_declar
     finalize_django_types()
     unoptimized = DjangoSchema(query=Query)
     optimizer = DjangoOptimizerExtension(strictness="raise")
+    # The error policy masks each streamed event; this row reads the guard's own message.
     schema = DjangoSchema(
         query=Query,
         subscription=Subscription,
         extensions=[_PauseMaterializedRoot, lambda: optimizer],
+        error_policy={"enabled": False},
     )
     document = "subscription($hold: Boolean!) { items(hold: $hold) { category { %s } } }"
     held = await schema.subscribe(
