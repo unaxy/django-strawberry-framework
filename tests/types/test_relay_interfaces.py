@@ -37,10 +37,7 @@ from django_strawberry_framework.types.base import (
     _build_annotations,
     _validate_interfaces,
 )
-from django_strawberry_framework.types.definition import (
-    DjangoTypeDefinition,
-    origin_has_custom_id_resolver,
-)
+from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.types.relay import (
     _published_node_name_table,
     _resolve_id_attr_default,
@@ -2438,7 +2435,7 @@ def test_relay_node_default_re_export_is_not_an_override() -> None:
 
     assert type(class_namespace(CategoryNode)["resolve_id"]) is MethodType
     assert type(class_namespace(CategoryNode)["resolve_typename"]) is MethodType
-    assert origin_has_custom_id_resolver(CategoryNode, "id") is False
+    assert CategoryNode.__django_strawberry_definition__.has_custom_id_resolver_for("id") is False
     finalize_django_types()
     assert _classmethod_func(CategoryNode, "resolve_id") is read_attr(
         class_namespace(relay.Node)["resolve_id"],
@@ -2465,7 +2462,7 @@ def test_relay_node_resolve_id_re_export_on_a_mixin_is_re_bound_to_the_type() ->
             fields = ("id", "name")
             interfaces = (relay.Node,)
 
-    assert origin_has_custom_id_resolver(CategoryNode, "id") is False
+    assert CategoryNode.__django_strawberry_definition__.has_custom_id_resolver_for("id") is False
     finalize_django_types()
     assert _classmethod_func(CategoryNode, "resolve_id") is read_attr(
         class_namespace(relay.Node)["resolve_id"],

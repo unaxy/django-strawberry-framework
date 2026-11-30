@@ -13,7 +13,7 @@ registry-resolved ``DjangoTypeDefinition``:
 - ``graphql_type_name``: the shared name-derivation rule, including the
   origin-name fallback and the empty / invalid-name rejections.
 - custom Relay ID-resolver detection (``has_custom_id_resolver_for`` /
-  ``origin_has_custom_id_resolver`` / ``_is_framework_relay_id_resolver``):
+  ``_is_framework_relay_id_resolver``):
   memoization, the framework-default exemptions, ``relay.NodeID``
   placement, and a raising consumer ``resolve_id_attr`` propagating.
 
@@ -48,10 +48,7 @@ from typing_extensions import override
 from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.types.definition import (
-    DjangoTypeDefinition,
-    origin_has_custom_id_resolver,
-)
+from django_strawberry_framework.types.definition import DjangoTypeDefinition
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
@@ -289,8 +286,8 @@ def test_custom_id_detection_propagates_and_flags_consumer_relay_resolver() -> N
             return 123
 
     with pytest.raises(RuntimeError, match="resolver exploded"):
-        origin_has_custom_id_resolver(_RaisingNode, "id")
-    assert origin_has_custom_id_resolver(_NonStringNode, "id") is True
+        _malformed_definition(origin=_RaisingNode).has_custom_id_resolver_for("id")
+    assert _malformed_definition(origin=_NonStringNode).has_custom_id_resolver_for("id") is True
 
 
 class _LoudStr(str):
@@ -326,7 +323,7 @@ def test_custom_id_detection_normalizes_the_resolve_id_attr_result_under_its_gua
         def resolve_id_attr(cls) -> str:
             return cast("str", id_attr)
 
-    assert origin_has_custom_id_resolver(_Node, "id") is custom
+    assert _malformed_definition(origin=_Node).has_custom_id_resolver_for("id") is custom
 
 
 def test_related_target_for_caches_resolved_pair_after_finalize() -> None:
@@ -513,7 +510,6 @@ def test_has_custom_id_resolver_for_skips_the_relation_resolver_of_a_relation_pk
         ("patron", True): False,
         ("patron", False): True,
     }
-    assert origin_has_custom_id_resolver(profile_type, "patron", pk_is_relation=True) is False
 
 
 def _patron_profile_postal_node_id(

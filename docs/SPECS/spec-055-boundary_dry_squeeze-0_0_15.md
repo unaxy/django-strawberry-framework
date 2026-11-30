@@ -260,7 +260,7 @@ duplication that makes every cross-cutting change cost more than it should.
   extension derives from), and nine `utils` modules (`conf` only via
   function-local deferred imports in `nested_fetch.py` /
   `single_parent_fetch.py`; `types/` only under `TYPE_CHECKING` plus one
-  function-local import of `types/definition.py::origin_has_custom_id_resolver`
+  function-local import of `types/definition.py::_class_has_custom_id_resolver`
   in `walker.py`); in the other direction `types/resolvers.py` imports the
   private `_context` module, `mutations/resolvers.py` and `connection.py`
   import optimizer internals through `extension` (and `connection.py` also
@@ -413,7 +413,7 @@ Contracts (initial set):
    sanctioned or removed before the contract is green:
    `optimizer/extension.py`'s module-level import of
    `extensions/operation_state.py`, and `optimizer/walker.py`'s
-   function-local import of `types/definition.py::origin_has_custom_id_resolver`.
+   function-local import of `types/definition.py::_class_has_custom_id_resolver`.
 2. **Private-module protection** (`forbidden`): no module outside
    `django_strawberry_framework.optimizer` imports
    `django_strawberry_framework.optimizer._context` (generalize to

@@ -379,33 +379,11 @@ class DjangoTypeDefinition:
         if cache_key in self._custom_id_resolver_cache:
             return self._custom_id_resolver_cache[cache_key]
 
-        result = origin_has_custom_id_resolver(self.origin, pk_name, pk_is_relation=pk_is_relation)
+        names = ("resolve_id",) if pk_is_relation else (pk_name, f"resolve_{pk_name}")
+        found = (_class_has_custom_id_resolver(c, n) for c in self.origin.__mro__ for n in names)
+        result = any(found) or _resolves_id_off_pk(self.origin, pk_name)
         self._custom_id_resolver_cache[cache_key] = result
         return result
-
-
-def origin_has_custom_id_resolver(
-    origin: type[object],
-    pk_name: str,
-    *,
-    pk_is_relation: bool = False,
-) -> bool:
-    """Return whether ``origin`` customizes id resolution away from ``pk_name``.
-
-    Memoized by ``DjangoTypeDefinition.has_custom_id_resolver_for``; see it for
-    the two shapes detected and for what ``pk_is_relation`` changes. A relation key's own name is skipped
-    because ``types/resolvers.py::_attach_relation_resolvers`` installs the
-    relation resolver under it whenever the type lists the key, and that
-    resolver never builds the id.
-    """
-    resolver_names = ("resolve_id",) if pk_is_relation else (pk_name, f"resolve_{pk_name}")
-    if any(
-        _class_has_custom_id_resolver(cls, name)
-        for cls in origin.__mro__
-        for name in resolver_names
-    ):
-        return True
-    return _resolves_id_off_pk(origin, pk_name)
 
 
 def _resolves_id_off_pk(origin: type[object], pk_name: str) -> bool:

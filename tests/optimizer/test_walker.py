@@ -1501,7 +1501,7 @@ def test_plan_does_not_elide_when_target_type_has_custom_id_resolver() -> None:
 
     ``apps/library/schema.py::PublisherType`` moves the GlobalID payload onto
     ``house_code`` with ``relay.NodeID[str]``. That is the second of the two
-    shapes ``types/definition.py::origin_has_custom_id_resolver`` reports - a
+    shapes ``types/definition.py::DjangoTypeDefinition.has_custom_id_resolver_for`` reports - a
     ``resolve_id`` override is the first - and both arms return the same single
     boolean through ``has_custom_id_resolver_for``, so the walker's elision
     guard cannot tell them apart and either one pins the branch. The stored key

@@ -15,8 +15,8 @@ overlap restore, nested same-thread attribution, concurrent sync instance
 isolation at the ``strawberry-graphql==0.328.0`` floor, the post-execution
 diagnostic non-interference degrade, the cursor-construction capture-interval
 boundary, the fail-closed ``settings.DEBUG`` gate's inert
-path (no acquire / no snapshot; spec-048 Decision 5), a DELETED ``DEBUG``
-attribute, Schema.stream (fakeshop has no ASGI/WS mount), and the payload
+path (no acquire / no snapshot; spec-048 Decision 5), Schema.stream
+(fakeshop has no ASGI/WS mount), and the payload
 caps' arithmetic (spec-048 Decision 6, exercised directly against the pure
 ``_apply_payload_caps``).
 

@@ -713,19 +713,6 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
         """Build this operation's capture state."""
         return _DebugOperationState(execution_context)
 
-    def _disclosure_permitted(self) -> bool:
-        """Return whether this operation may publish the debug payload (spec-048 Decision 5).
-
-        ``settings.DEBUG`` is read per operation rather than cached on the
-        instance: the instance IS per operation, and a test or management
-        context may legitimately flip the setting between two of them.
-        Only the exact boolean ``True`` opens the development disclosure path;
-        malformed truthy values fail closed.
-        """
-        if self.allow_unsafe_production:
-            return True
-        return django_setting("DEBUG") is True
-
     @override
     def on_operation(self) -> "Iterator[None]":
         """Bracket the operation with the debug cursor; assemble the payload at teardown.
@@ -745,7 +732,9 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
         database connection's saved ``force_debug_cursor`` value.
         """
         state = self._operation_state()
-        if state is None or not self._disclosure_permitted():
+        # ``settings.DEBUG`` is read per operation (a test may flip it between two); only the
+        # exact boolean ``True`` opens the disclosure path (spec-048 Decision 5).
+        if state is None or not (self.allow_unsafe_production or django_setting("DEBUG") is True):
             # Fail closed: no bracket is acquired, no query log is snapshotted,
             # no payload is built, and ``get_results`` keeps returning ``{}``.
             # The operation itself is untouched - a diagnostic that refuses to

@@ -12,7 +12,7 @@ These stay package-side because they assert what a live query cannot:
   AES-SIV cache identity, soft-dep ``cryptography`` absence, the per-encoding
   forged-payload rejection matrix (a live request only ever shows the uniform
   ``invalid cursor`` error), ``SECRET_KEY_FALLBACKS`` attribute-absent getattr,
-  NULL serialize/mint refusals;
+  NULL mint refusals;
 - shared bounds-contract helper arms (``UnwindowableConnection``, ``ValueError``
   page-size, ``resolve_relay_max_results`` wrapper precedence) - GraphQLError
   wrapping of negative ``first`` is live in
