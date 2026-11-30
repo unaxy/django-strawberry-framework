@@ -98,6 +98,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_class,
     is_concrete_field,
     optional_annotation,
+    read_attr,
     require,
     require_instance,
 )
@@ -206,19 +207,10 @@ def _model_field_converter(field: DRFField) -> SerializerFieldConversion:
     A ``ModelField`` proxies a concrete Django model field for (de)serialization; its
     GraphQL scalar is that wrapped field's scalar, resolved through the shared read-side
     ``scalar_for_field`` MRO walk - so a ``ModelField`` over an unsupported column fails
-    loud THERE (never a silent ``String``), and a ``ModelField`` with no wrapped
-    ``model_field`` cannot be typed and fails loud here.
+    loud THERE (never a silent ``String``).
     """
-    # drf-stubs: ``ModelField.model_field: models.Field``; ``None`` only when never wrapped.
-    model_field: ConcreteField | None = getattr(field, "model_field", None)
-    if model_field is None:
-        raise ConfigurationError(
-            f"Serializer field {field.field_name!r} is a ModelField with no wrapped model_field; "
-            "it has no concrete column to resolve a GraphQL scalar from. Drop it via "
-            "Meta.fields / Meta.exclude, or give it a model_field.",
-        )
     return SerializerFieldConversion(
-        annotation=scalar_for_field(model_field),
+        annotation=scalar_for_field(require(read_attr(field, "model_field"), is_concrete_field)),
         kind=SCALAR,
         required=field.required,
     )

@@ -392,10 +392,8 @@ def origin_has_custom_id_resolver(
 ) -> bool:
     """Return whether ``origin`` customizes id resolution away from ``pk_name``.
 
-    Shared by ``DjangoTypeDefinition.has_custom_id_resolver_for`` (the memoized
-    hot path) and the optimizer's definition-less fallback so the two cannot
-    drift. See ``has_custom_id_resolver_for`` for the two shapes detected and
-    for what ``pk_is_relation`` changes. A relation key's own name is skipped
+    Memoized by ``DjangoTypeDefinition.has_custom_id_resolver_for``; see it for
+    the two shapes detected and for what ``pk_is_relation`` changes. A relation key's own name is skipped
     because ``types/resolvers.py::_attach_relation_resolvers`` installs the
     relation resolver under it whenever the type lists the key, and that
     resolver never builds the id.

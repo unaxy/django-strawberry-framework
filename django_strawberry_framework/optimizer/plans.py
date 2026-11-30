@@ -272,9 +272,7 @@ class OptimizationPlan:
     handoff raises ``AttributeError``; the three ``finalized_*`` metadata fields
     are swapped to frozensets. The ``cacheable`` bool remains a plain settable
     attribute and its post-handoff immutability is a construction-time
-    convention. ``merge_from`` rejects finalized plans on both sides and
-    ``merge_metadata_from`` a finalized target, so the nested planner
-    cannot reopen a handed-off plan.
+    convention.
     """
 
     select_related: Sequence[str] = field(default_factory=_indexed_list)
@@ -474,8 +472,6 @@ class OptimizationPlan:
         construction. A strategy or component builds into an isolated plan,
         then calls this method exactly once only after accepting its work.
         """
-        self._assert_under_construction()
-        other._assert_under_construction()
         append_unique_many(self.select_related, other.select_related)
         for prefetch in other.prefetch_related:
             append_prefetch_unique(self.prefetch_related, prefetch)
@@ -499,26 +495,15 @@ class OptimizationPlan:
         ``only_fields`` to their own queryset before handoff. Only resolver
         metadata and cacheability belong on the root plan, so this narrower
         operation keeps that ownership distinction explicit while sharing the
-        same centralized field handling as ``merge_from``. Only the target
-        must be under construction: the child is read, never reopened, and a
-        child plan reaches this point already reconciled against its base
-        queryset (``diff_plan_for_queryset`` publishes a finalized copy).
+        same centralized field handling as ``merge_from``. The child is read,
+        never reopened, and reaches this point already reconciled against its
+        base queryset (``diff_plan_for_queryset`` publishes a finalized copy).
         """
-        self._assert_under_construction()
         append_unique_many(self.fk_id_elisions, other.fk_id_elisions)
         append_unique_many(self.planned_resolver_keys, other.planned_resolver_keys)
         self.planned_windows.update(other.planned_windows)
         if not other.cacheable:
             self.cacheable = False
-
-    def _assert_under_construction(self) -> None:
-        """Reject merges after ``finalize()`` has published derived metadata."""
-        if (
-            self.finalized_fk_id_elisions is not None
-            or self.finalized_planned_resolver_keys is not None
-            or self.finalized_lookup_paths is not None
-        ):
-            raise RuntimeError("OptimizationPlan merges are construction-time operations.")
 
 
 def resolver_key(

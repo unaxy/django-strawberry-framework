@@ -295,7 +295,6 @@
 "tests/orders/test_sets.py::test_metaclass_none_removal_survives_diamond_inheritance.RemovedOwner.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/orders/test_sets.py::test_orderset_clear_order_input_namespace_clears_subclass_caches.SubOrder.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/rest_framework/test_converter.py::test_consumer_declared_list_field_over_json_column_names_both_scalars.ListOverJsonSer.Meta" = { reportIncompatibleVariableOverride = 1 }
-"tests/rest_framework/test_converter.py::test_model_field_without_wrapped_field_raises" = { reportArgumentType = 1 }
 "tests/rest_framework/test_converter.py::test_register_converter_rejects_non_callable" = { reportArgumentType = 1 }
 "tests/rest_framework/test_converter.py::test_register_converter_rejects_non_field_class" = { reportArgumentType = 1 }
 "tests/rest_framework/test_converter.py::test_registered_converter_malformed_return_is_configuration_error" = { reportArgumentType = 1 }
@@ -317,7 +316,6 @@
 "tests/rest_framework/test_sets.py::test_validate_nested_fields_child_serializer_errors.BrokenConfigChild.fields" = { reportIncompatibleVariableOverride = 1 }
 "tests/rest_framework/test_sets.py::test_validate_nested_fields_child_serializer_errors.BrokenExcChild.fields" = { reportIncompatibleVariableOverride = 1 }
 "tests/test_bench_common.py::test_bootstrap_refuses_an_unknown_mode_before_touching_django" = { reportArgumentType = 1 }
-"tests/test_connection.py::test_a_relay_target_with_no_registered_definition_fails_the_synthesized_connection" = { reportArgumentType = 1 }
 "tests/test_connection.py::test_connection_field_rejects_non_callable_resolver" = { reportArgumentType = 1 }
 "tests/test_connection.py::test_connection_field_requires_djangotype" = { reportArgumentType = 1 }
 "tests/test_connection.py::test_first_and_last_guard_with_unset" = { reportAssignmentType = 1 }
@@ -396,7 +394,6 @@
 "tests/types/test_definition_relations.py::test_custom_id_detection_normalizes_the_resolve_id_attr_result_under_its_guard._Node.resolve_id_attr" = { cast = 1 }
 "tests/types/test_definition_relations.py::test_custom_id_detection_propagates_and_flags_consumer_relay_resolver._NonStringNode.resolve_id_attr" = { reportIncompatibleMethodOverride = 1 }
 "tests/types/test_finalizer.py::test_finalize_rerun_after_phase3_raise_keeps_finalized_sets_wired" = { reportAttributeAccessIssue = 1 }
-"tests/types/test_finalizer.py::test_incomplete_registry_registration_is_typed_at_finalize" = { reportArgumentType = 2 }
 "tests/types/test_relations.py::test_pending_relation_is_frozen_dataclass" = { reportAttributeAccessIssue = 1 }
 "tests/types/test_relay_interfaces.py::_as_definition" = { reportReturnType = 1 }
 "tests/types/test_relay_interfaces.py::_build_seeded_category_node_with_async_get_queryset.CategoryNode.get_queryset" = { reportIncompatibleMethodOverride = 1 }

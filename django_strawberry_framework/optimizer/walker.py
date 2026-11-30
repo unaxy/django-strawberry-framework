@@ -312,7 +312,7 @@ def _build_child_queryset(
         queryset = (
             base_queryset(related_model) if field.is_many_side else related_queryset(related_model)
         )
-    if _target_has_custom_get_queryset(target_type, target_definition):
+    if _target_has_custom_get_queryset(target_definition):
         # The slice axis is the one axis the two child policies differ on, and it
         # differs because the paths do.
         #
@@ -545,31 +545,25 @@ def _walk_selections(
         )
 
         hint = hints_map.get(django_name)
-        if hint is not None:
-            # Hints come only from a registered definition, so ``type_cls`` is set.
-            if type_cls is None:
-                raise TypeError(
-                    f"optimizer hint on {django_name!r} without a registered DjangoType",
-                )
-            if _apply_hint(
-                hint,
-                django_field=django_field,
-                django_name=django_name,
-                type_cls=type_cls,
-                target_type=target_type,
-                target_definition=target_definition,
-                plan=plan,
-                prefix=prefix,
-                lookup_prefix=lookup_prefix,
-                info=info,
-                resolver_identities=resolver_identities,
-                consumer_assigned=consumer_assigned,
-            ):
-                continue
+        if hint is not None and _apply_hint(
+            hint,
+            django_field=django_field,
+            django_name=django_name,
+            type_cls=type_cls,
+            target_type=target_type,
+            target_definition=target_definition,
+            plan=plan,
+            prefix=prefix,
+            lookup_prefix=lookup_prefix,
+            info=info,
+            resolver_identities=resolver_identities,
+            consumer_assigned=consumer_assigned,
+        ):
+            continue
 
         if (
             (hint is not None and hint.force_prefetch)
-            or _target_has_custom_get_queryset(target_type, target_definition)
+            or _target_has_custom_get_queryset(target_definition)
             or django_field.is_many_side
         ):
             _plan_prefetch_relation(
@@ -636,7 +630,7 @@ def _plan_select_relation(
     target_pk_name = django_field.target_pk_name
     if (
         django_field.fk_id_elision_eligible
-        and not _target_has_custom_get_queryset(target_type, target_definition)
+        and not _target_has_custom_get_queryset(target_definition)
         and not _has_custom_id_resolver(
             target_type,
             target_pk_name,
@@ -704,7 +698,7 @@ def _plan_prefetch_relation(
     _record_relation_carriers(plan, django_field, prefix)
     append_unique_many(plan.planned_resolver_keys, resolver_identities)
     lookup_path = f"{lookup_prefix}{instance_accessor(django_field)}"
-    has_custom_get_queryset = _target_has_custom_get_queryset(target_type, target_definition)
+    has_custom_get_queryset = _target_has_custom_get_queryset(target_definition)
     if has_custom_get_queryset:
         plan.cacheable = False
     if django_field.related_model is None:
@@ -863,7 +857,7 @@ def _apply_hint(
     *,
     django_field: FieldMeta,
     django_name: str,
-    type_cls: type[DjangoType],
+    type_cls: type[DjangoType] | None,
     target_type: type[DjangoType] | None,
     target_definition: DjangoTypeDefinition | None,
     plan: OptimizationPlan,
@@ -913,9 +907,6 @@ def _apply_hint(
                 "resolver for the field (consumer-assigned relations may hint with "
                 "to_attr because their resolver owns the attribute contract).",
             )
-        # ``_walk_selections`` refuses a hint without a registered ``type_cls``
-        # before entering here, so the hint error attribution names a real type.
-        #
         # Validate the consumer-supplied Prefetch BEFORE mutating ``plan``:
         # ``_prefetch_hint_for_path`` may raise ``ConfigurationError`` for
         # a missing lookup path or a lookup that does not target the
@@ -964,7 +955,7 @@ def _apply_hint(
         # itself: a consumer-assigned resolver owns its rows (and may read a
         # ``to_attr`` or a deeper lookup), so its winner stays as written.
         if (
-            _target_has_custom_get_queryset(target_type, target_definition)
+            _target_has_custom_get_queryset(target_definition)
             and not consumer_assigned
             and hinted_lookup == f"{lookup_prefix}{instance_accessor(django_field)}"
         ):
@@ -1016,7 +1007,7 @@ def _scoped_hint_prefetch(
     rewrite would serve different rows for fails at plan time. Any other ``Prefetch`` is returned
     unchanged.
     """
-    if _target_has_custom_get_queryset(target_type, target_definition):
+    if _target_has_custom_get_queryset(target_definition):
         scoped = _build_child_queryset(
             django_field,
             target_type,
@@ -1153,25 +1144,14 @@ def _has_custom_id_resolver(
 ) -> bool:
     """Return ``True`` when target type customizes the selected id field.
 
-    Routes through the registered definition's memoized check when one exists,
-    and otherwise delegates to the *same* free function
-    (``definition.origin_has_custom_id_resolver``) so the registered and
-    definition-less paths cannot answer the same type differently.
+    Routes through the registered definition's memoized check (``False`` without one).
     ``pk_is_relation`` says the target key is a relation, whose own name holds
     the relation resolver the framework installs rather than an id resolver.
     """
     if target_type is None or target_pk_name is None:
         return False
     definition = registry.get_definition(target_type)
-    if definition is not None:
-        return definition.has_custom_id_resolver_for(target_pk_name, pk_is_relation=pk_is_relation)
-    # Lazy import: ``types.definition`` pulls in ``optimizer.field_meta`` at
-    # module load, so importing it at the top of the walker risks an
-    # import-time cycle through the optimizer package init.
-    from django_strawberry_framework.types.definition import origin_has_custom_id_resolver  # noqa: PLC0415 - import cycle
-
-    return origin_has_custom_id_resolver(
-        target_type,
+    return definition is not None and definition.has_custom_id_resolver_for(
         target_pk_name,
         pk_is_relation=pk_is_relation,
     )

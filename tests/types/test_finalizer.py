@@ -16,78 +16,8 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, filter_input_type
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.types import finalizer as finalizer_module
-from django_strawberry_framework.types.finalizer import (
-    _audit_model_label_routing,
-    _warn_model_label_secondary_collapse,
-)
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
-
-
-def test_model_label_routing_audit_rejects_a_missing_primary_definition(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The routing audit rejects a primary type carrying no registered definition."""
-    primary = type("Primary", (), {})
-    emitter = type("Emitter", (), {})
-
-    def _emitter_for(_model: object) -> type:
-        return emitter
-
-    def _primary_for(_model: object) -> type:
-        return primary
-
-    def _no_definition(_type_cls: object) -> None:
-        return None
-
-    monkeypatch.setattr(finalizer_module, "_first_model_label_emitter", _emitter_for)
-    monkeypatch.setattr(registry, "primary_for", _primary_for)
-    monkeypatch.setattr(registry, "get_definition", _no_definition)
-
-    with pytest.raises(
-        ConfigurationError,
-        match="registered DjangoType Primary has no DjangoTypeDefinition",
-    ):
-        _audit_model_label_routing((Book,))
-
-
-def test_incomplete_registry_registration_is_typed_at_finalize() -> None:
-    """A registry registration with no definition is a typed error at finalize."""
-
-    class BareModel:
-        pass
-
-    # basedpyright: the bare class and plain types are the incomplete registration under test;
-    # TypeRegistry.register types the parameters as type[Model] and type[DjangoType]
-    registry.register(BareModel, type("PrimaryType", (), {}), primary=True)  # pyright: ignore[reportArgumentType]
-    registry.register(BareModel, type("SecondaryType", (), {}))  # pyright: ignore[reportArgumentType]
-
-    with pytest.raises(
-        ConfigurationError,
-        match="registered DjangoType PrimaryType has no DjangoTypeDefinition",
-    ):
-        finalize_django_types()
-
-
-def test_model_label_collapse_warning_refuses_a_secondary_with_no_definition() -> None:
-    """A registered secondary carrying no definition is a typed error, not a strategy read."""
-
-    class GenrePrimaryType(DjangoType):
-        class Meta:
-            model = Genre
-            fields = ("id", "name")
-            primary = True
-
-    bare_secondary = type("BareGenreType", (DjangoType,), {})
-    registry.register(Genre, bare_secondary)
-
-    with pytest.raises(
-        ConfigurationError,
-        match="registered DjangoType BareGenreType has no DjangoTypeDefinition",
-    ):
-        _warn_model_label_secondary_collapse((Genre,))
-    assert registry.primary_for(Genre) is GenrePrimaryType
 
 
 def test_filterset_multi_owner_model_mismatch_raises_on_secondary_owner() -> None:

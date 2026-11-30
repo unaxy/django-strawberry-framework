@@ -189,28 +189,16 @@ def _select_nested_strategy(hint: OptimizerHint | None) -> NestedConnectionStrat
     return active_strategy()
 
 
-def _target_has_custom_get_queryset(
-    target_type: type[DjangoType] | None,
-    target_definition: DjangoTypeDefinition | None = None,
-) -> bool:
+def _target_has_custom_get_queryset(target_definition: DjangoTypeDefinition | None) -> bool:
     """Report whether a relation target overrides ``get_queryset``.
 
-    Answers from the CAPTURED definition when the walk resolved one, so the
-    verdict that decides ``select_related`` versus ``Prefetch`` - and, through
-    ``_build_child_queryset``, whether the child's visibility hook runs at all -
-    comes from the same object the relation was resolved through, not from a
-    second request-time read of the target class.
-
-    The class fallback is reached only for a registration the registry holds
-    WITHOUT a definition. ``DjangoType.__init_subclass__`` registers the type
-    and its definition in one atomic call, so no real ``DjangoType`` can
-    present that shape; a bare class registered directly through
-    ``registry.register`` carries no definition to read, and its own report is
-    the only answer there is.
+    Answers from the CAPTURED definition the walk resolved (``None``: no
+    registered target), so the verdict that decides ``select_related`` versus
+    ``Prefetch`` - and, through ``_build_child_queryset``, whether the child's
+    visibility hook runs at all - comes from the same object the relation was
+    resolved through, not from a second request-time read of the target class.
     """
-    if target_definition is not None:
-        return target_definition.has_custom_get_queryset
-    return target_type is not None and target_type.has_custom_get_queryset()
+    return target_definition is not None and target_definition.has_custom_get_queryset
 
 
 def _resolve_relation_target(
@@ -1147,7 +1135,7 @@ def plan_connection_relation(
         relation_field_name,
         django_field,
     )
-    has_custom_get_queryset = _target_has_custom_get_queryset(target_type, target_definition)
+    has_custom_get_queryset = _target_has_custom_get_queryset(target_definition)
 
     runtime_paths, resolver_identities = _resolver_identities_for(
         sel,

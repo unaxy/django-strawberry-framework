@@ -242,12 +242,6 @@ class TestOptimizationPlanMerge:
         assert target.planned_resolver_keys == ["child-key"]
         assert target.cacheable is False
 
-    def test_merge_rejects_finalized_source_and_target(self) -> None:
-        with pytest.raises(RuntimeError, match="construction-time"):
-            OptimizationPlan().merge_from(OptimizationPlan().finalize())
-        with pytest.raises(RuntimeError, match="construction-time"):
-            OptimizationPlan().finalize().merge_from(OptimizationPlan())
-
     def test_every_field_has_explicit_merge_ownership(self) -> None:
         """Each dataclass field is merged in full, merged as metadata, derived, or construction-only.
 

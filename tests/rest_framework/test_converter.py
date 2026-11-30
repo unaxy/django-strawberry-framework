@@ -1636,16 +1636,6 @@ def test_model_field_maps_via_wrapped_model_field() -> None:
     assert conversion.kind == SCALAR
 
 
-def test_model_field_without_wrapped_field_raises() -> None:
-    """A ``ModelField`` with no wrapped ``model_field`` fails loud (no scalar to resolve)."""
-    # basedpyright: the missing wrapped model field is the hostile input under test; drf-stubs
-    # types model_field as a Django Field
-    field = serializers.ModelField(model_field=None)  # pyright: ignore[reportArgumentType]
-    field.field_name = "x"
-    with pytest.raises(ConfigurationError, match="ModelField with no wrapped model_field"):
-        convert_serializer_field(field)
-
-
 def test_model_field_over_unsupported_column_fails_loud() -> None:
     """A ``ModelField`` over an UNsupported column type raises (via ``scalar_for_field``, no ``String``)."""
 

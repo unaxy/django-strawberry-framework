@@ -1028,40 +1028,6 @@ def test_consume_window_malformed_pagination_is_graphql_error() -> None:
 # =============================================================================
 
 
-@pytest.mark.django_db
-def test_a_relay_target_with_no_registered_definition_fails_the_synthesized_connection() -> None:
-    """A registered Relay primary carrying no definition is a framework defect, named as one.
-
-    The synthesized relation connection is built from the registry's definition,
-    so the one state that cannot produce one - a primary registered without it -
-    fails loudly rather than silently degrading the declared shape to a list.
-    """
-
-    @strawberry.type
-    class BareNode(relay.Node):
-        id: relay.NodeID[int]
-
-    class BareParentNode(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name", "items")
-            interfaces = (relay.Node,)
-            name = "BareParentNode"
-            relation_shapes = {"items": "connection"}
-            primary = False
-
-    assert registry.get(Category) is BareParentNode
-
-    # basedpyright: the Relay node registered without a definition is the hostile input under test;
-    # TypeRegistry.register types the parameter as type[DjangoType]
-    registry.register(Item, BareNode, primary=True)  # pyright: ignore[reportArgumentType]
-    with pytest.raises(
-        ConfigurationError,
-        match="registered DjangoType BareNode has no DjangoTypeDefinition",
-    ):
-        finalize_django_types()
-
-
 #: One relation, two vocabularies. Planning them from separate documents keeps a
 #: regression in one from hiding behind the other's rows in the same response.
 

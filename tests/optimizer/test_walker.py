@@ -99,13 +99,11 @@ from django_strawberry_framework.optimizer.walker import (
     _build_child_queryset,
     _build_connection_child_queryset,
     _ensure_connector_only_fields,
-    _has_custom_id_resolver,
     _merge_aliased_selections,
     _merge_runtime_prefixes,
     _plan_connection_relation,
     _prefetch_hint_for_path,
     _record_path_resolver_keys,
-    _resolve_field_map,
     _selected_scalar_names,
     plan_optimizations,
 )
@@ -1567,35 +1565,6 @@ def test_plan_uses_definition_custom_id_resolver_cache(monkeypatch: pytest.Monke
     assert plan.only_fields == ("publisher_id", "publisher__id")
 
 
-def test_has_custom_id_resolver_fallback_matches_definition_path() -> None:
-    """The definition-less fallback uses the same shared helper, so it agrees.
-
-    Drift guard: when no ``DjangoTypeDefinition`` is registered for
-    the target, ``_has_custom_id_resolver`` delegates to the same
-    ``origin_has_custom_id_resolver`` free function the registered path uses.
-    A plain consumer ``resolve_id`` counts as custom; the inherited
-    Strawberry Relay default does not.
-    """
-
-    @as_django_type
-    class PlainCustomTarget:
-        def resolve_id(self) -> str:
-            return "custom"
-
-    @as_django_type
-    class FrameworkDefaultTarget(relay.Node):
-        pass
-
-    assert registry.get_definition(PlainCustomTarget) is None
-    assert registry.get_definition(FrameworkDefaultTarget) is None
-
-    assert _has_custom_id_resolver(PlainCustomTarget, "id") is True
-    assert _has_custom_id_resolver(FrameworkDefaultTarget, "id") is False
-    # Guard rails: a ``None`` target / pk short-circuits to ``False``.
-    assert _has_custom_id_resolver(None, "id") is False
-    assert _has_custom_id_resolver(PlainCustomTarget, None) is False
-
-
 # ---------------------------------------------------------------------------
 # get_queryset + Prefetch downgrade
 # ---------------------------------------------------------------------------
@@ -2014,36 +1983,6 @@ def test_plan_honors_optimizer_hints_at_nested_depth() -> None:
     assert prefetch.prefetch_to == "items"
     assert prefetch.queryset is not None
     assert queryset_prefetch_lookups(prefetch.queryset) == ()
-
-
-def test_plan_refuses_a_hint_without_a_registered_type(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A hints map answered beside no registered type is a defect the walk names."""
-
-    class CategoryType:
-        @classmethod
-        def has_custom_get_queryset(cls) -> bool:
-            return False
-
-    _register_type_definition(
-        Category,
-        CategoryType,
-        optimizer_hints={"items": OptimizerHint.SKIP},
-    )
-
-    def unregistered(
-        model: type[Model],
-        *,
-        source_type: type[DjangoType] | None = None,
-    ) -> tuple[None, DjangoTypeDefinition | None, dict[str, FieldMeta]]:
-        _, definition, field_map = _resolve_field_map(model, source_type=source_type)
-        return None, definition, field_map
-
-    monkeypatch.setattr(
-        "django_strawberry_framework.optimizer.walker._resolve_field_map",
-        unregistered,
-    )
-    with pytest.raises(TypeError, match="optimizer hint on 'items' without a registered"):
-        plan_optimizations([_sel("items", selections=[_sel("name")])], Category)
 
 
 def test_plan_honors_prefetch_obj_hint_does_not_walk_inner_selections() -> None:

@@ -107,8 +107,8 @@ def __getattr__(name: str) -> Any:  # pyright: ignore[reportExplicitAny, reportA
 
     PEP 562 module-level ``__getattr__``: ``from django_strawberry_framework import
     SerializerMutation`` (and ``register_serializer_field_converter`` /
-    ``SerializerFieldConversion``) resolves by NAME through
-    ``rest_framework.require_drf()`` (the shared DRF guard), so a DRF-absent consumer
+    ``SerializerFieldConversion``) resolves by NAME through ``rest_framework/``, whose
+    import runs ``require_drf()`` (the shared DRF guard), so a DRF-absent consumer
     gets the install-hint ``ImportError`` only when they reach for one of these names -
     ``import django_strawberry_framework`` itself never eagerly imports
     ``rest_framework/`` and succeeds without DRF. Every OTHER attribute miss raises the
@@ -123,9 +123,6 @@ def __getattr__(name: str) -> Any:  # pyright: ignore[reportExplicitAny, reportA
     """
     submodule = _DRF_SOFT_EXPORTS.get(name)
     if submodule is not None:
-        from .rest_framework import require_drf  # noqa: PLC0415 - DRF is optional
-
-        _ = require_drf()
         return _read_attr(import_module(submodule, __name__), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

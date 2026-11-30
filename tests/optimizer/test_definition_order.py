@@ -15,13 +15,9 @@ import pytest
 import strawberry
 from apps.library.models import Book, Genre, MembershipCard, Patron
 from apps.products.models import Category, Item
-from django.db.models import Model, QuerySet
-from typing_extensions import override
+from django.db.models import Model
 
 from django_strawberry_framework import DjangoOptimizerExtension, DjangoType, finalize_django_types
-from django_strawberry_framework.optimizer.nested_planner import (
-    _target_has_custom_get_queryset,
-)
 from django_strawberry_framework.optimizer.selections import PYTHON_NAME_ATTR
 from django_strawberry_framework.optimizer.walker import plan_optimizations
 from django_strawberry_framework.registry import registry
@@ -103,32 +99,6 @@ def test_relation_plans_match_cardinality_after_finalization() -> None:
     assert _relation_plan(Patron, "card", "barcode") == "select"
     assert _relation_plan(Book, "genres", "name") == "prefetch"
     assert _relation_plan(Genre, "books", "title") == "prefetch"
-
-
-def test_custom_get_queryset_verdict_falls_back_to_the_target_class() -> None:
-    """With no captured definition, the target class's own report decides the downgrade.
-
-    A target that overrides ``get_queryset`` turns a forward FK into a
-    ``Prefetch``. The walk always passes a definition; that captured arm is
-    executed by
-    ``examples/fakeshop/test_query/test_scalars_api.py::test_scalars_optimizer_downgrade_to_prefetch_for_custom_get_queryset_in_http_query``.
-    """
-
-    class FilteredCategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
-
-        @override
-        @classmethod
-        def get_queryset(
-            cls,
-            queryset: QuerySet[Category],
-            info: strawberry.Info,
-        ) -> QuerySet[Category]:
-            return queryset
-
-    assert _target_has_custom_get_queryset(FilteredCategoryType) is True
 
 
 def test_check_schema_returns_no_warnings_for_registered_cyclic_targets() -> None:

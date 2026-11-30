@@ -85,6 +85,7 @@ from django_strawberry_framework.utils.typing import object_result
 
 from .base import DEFAULT_RELATION_SHAPE
 from .converters import resolved_relation_annotation
+from .definition import DjangoTypeDefinition
 from .relay import (
     MODEL_LABEL_STRATEGIES,
     _check_composite_pk_for_relay_node,
@@ -107,7 +108,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.inputs import GeneratedInputArgumentsFactory
 
     from .base import DjangoType
-    from .definition import DjangoTypeDefinition
     from .relations import PendingRelation
 
 # The sidecar family one phase-2.5 binding pass runs over: every hook in one
@@ -268,7 +268,7 @@ def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]
         # ``_audit_primary_ambiguity`` already rejected every multi-type model
         # without a declared primary; a ``None`` primary has no definition either.
         primary = registry.primary_for(model)
-        primary_strategy = _definition_or_raise(model, primary).effective_globalid_strategy
+        primary_strategy = _definition_or_raise(primary).effective_globalid_strategy
         if primary_strategy not in MODEL_LABEL_STRATEGIES:
             offenders.append((model, emitter, primary_strategy))
     if not offenders:
@@ -313,26 +313,15 @@ def _first_model_label_emitter(model: type[models.Model]) -> type[DjangoType] | 
     audit body stays readable.
     """
     for type_cls in registry.types_for(model):
-        strategy = _definition_or_raise(model, type_cls).effective_globalid_strategy
+        strategy = _definition_or_raise(type_cls).effective_globalid_strategy
         if strategy in MODEL_LABEL_STRATEGIES:
             return type_cls
     return None
 
 
-def _definition_or_raise(model: type[models.Model], type_cls: object) -> DjangoTypeDefinition:
-    """Return ``type_cls``'s registered definition, raising when it has none.
-
-    ``registry.register()`` accepts a type without a definition, and
-    ``registry.primary_for`` answers ``None`` for a model with no primary, so a
-    finalize step reading a registered type's definition refuses that type by name.
-    """
-    definition = registry.get_definition(type_cls)
-    if definition is None:
-        raise ConfigurationError(
-            f"Cannot finalize {model.__name__}: registered DjangoType "
-            f"{introspection.name(type_cls)} has no DjangoTypeDefinition.",
-        )
-    return definition
+def _definition_or_raise(type_cls: object) -> DjangoTypeDefinition:
+    """Return the definition ``DjangoType.__init_subclass__`` registered with ``type_cls``."""
+    return require_instance(registry.get_definition(type_cls), DjangoTypeDefinition)
 
 
 def _warn_model_label_secondary_collapse(
@@ -364,7 +353,7 @@ def _warn_model_label_secondary_collapse(
             type_cls
             for type_cls in registry.types_for(model)
             if type_cls is not primary
-            and _definition_or_raise(model, type_cls).effective_globalid_strategy
+            and _definition_or_raise(type_cls).effective_globalid_strategy
             in MODEL_LABEL_STRATEGIES
         )
         if not secondaries:
@@ -610,7 +599,7 @@ def _synthesize_relation_connections() -> None:
             # class this field publishes, the sidecar arguments its signature
             # carries, and the model its pipeline seeds and seals against all
             # come from that one object, and the target class is never asked.
-            target_definition = _definition_or_raise(related_model, target_type)
+            target_definition = _definition_or_raise(target_type)
             generated = f"{name}_connection"
             attached = class_namespace(type_cls).get(generated)
             if read_attr(attached, _SYNTHESIZED_RELATION_CONNECTION_MARKER, False):
@@ -777,7 +766,7 @@ def finalize_django_types() -> None:
             continue
         # Pending records are added after register_with_definition in
         # DjangoType.__init_subclass__, from the same fields the field map holds.
-        definition = _definition_or_raise(pending.source_model, pending.source_type)
+        definition = _definition_or_raise(pending.source_type)
         resolved.append((pending, target_type, definition.field_map[pending.field_name]))
 
     if unresolved:

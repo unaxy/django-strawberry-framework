@@ -19,8 +19,8 @@ Dependency direction: this subpackage consumes ``django_strawberry_framework
 logger).  The dependency is one-way at module-import time: the optimizer
 subpackage must not import from ``types/`` at the top of any module.  The
 single sanctioned exception is an in-function lazy read -
-``optimizer/walker.py``'s ``origin_has_custom_id_resolver`` fallback imports
-``types.definition`` inside the function to dodge the package-init cycle - a
+``optimizer/walker.py``'s ``_relay_id_field`` imports ``types.definition``
+inside the function to dodge the package-init cycle - a
 leaf read that does not reintroduce module-load coupling.  Shared primitives
 otherwise belong in ``optimizer/`` or in a sibling utility module.  This
 subpackage also consumes leaf helpers from ``..utils`` (``pascal_case``,
