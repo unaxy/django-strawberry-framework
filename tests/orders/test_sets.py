@@ -2210,6 +2210,15 @@ _STAFF_INFO = _make_info()
 _ANONYMOUS_INFO = _make_info(user_is_anonymous=True)
 
 
+def get_queryset(
+    _cls: type[DjangoType],
+    queryset: QuerySet[Model],
+    info: object,
+    **_kwargs: object,
+) -> QuerySet[Model]:
+    return queryset if info is _STAFF_INFO else queryset.exclude(name="hidden")
+
+
 def _override_lamp_order(desk_order: type[OrderSet], key: str) -> type[OrderSet]:
     """A lamp set whose ``get_flat_orders`` override orders by the ``key`` relation itself."""
 
@@ -2242,15 +2251,6 @@ def _lamp_orders() -> dict[str, tuple[type[OrderSet], object]]:
     parent's rows do not carry. Every order ends on ``title``, so lamps whose
     value reads as missing keep one order.
     """
-
-    def get_queryset(
-        _cls: type[DjangoType],
-        queryset: QuerySet[Model],
-        info: object,
-        **_kwargs: object,
-    ) -> QuerySet[Model]:
-        return queryset if info is _STAFF_INFO else queryset.exclude(name="hidden")
-
     desk_type = type(
         "HidingDeskType",
         (DjangoType,),
@@ -2436,15 +2436,6 @@ class _OsTierLamp(_OsUnmanagedModel):
 
 def _tier_lamp_orders(authority_model: type[Model]) -> dict[str, type[OrderSet]]:
     """The tier-lamp sets ordering by ``leaf`` through an ancestor type hiding ``"hidden"``."""
-
-    def get_queryset(
-        _cls: type[DjangoType],
-        queryset: QuerySet[Model],
-        info: object,
-        **_kwargs: object,
-    ) -> QuerySet[Model]:
-        return queryset if info is _STAFF_INFO else queryset.exclude(name="hidden")
-
     tier_type = type(
         "HidingTierType",
         (DjangoType,),
@@ -2618,15 +2609,6 @@ class _OsChainLamp(_OsUnmanagedModel):
 
 def _staff_sees_all_type(model: type[Model], name: str) -> type[DjangoType]:
     """Register a type for ``model`` hiding the row named ``"hidden"`` from all but ``_STAFF_INFO``."""
-
-    def get_queryset(
-        _cls: type[DjangoType],
-        queryset: QuerySet[Model],
-        info: object,
-        **_kwargs: object,
-    ) -> QuerySet[Model]:
-        return queryset if info is _STAFF_INFO else queryset.exclude(name="hidden")
-
     return type(
         name,
         (DjangoType,),

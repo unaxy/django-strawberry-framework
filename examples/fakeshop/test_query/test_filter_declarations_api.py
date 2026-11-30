@@ -52,7 +52,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RangeFilter, RelatedFilter
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils._narrowing import dict_of
-from tests._idioms import consumer_module, consumer_query
+from tests._idioms import consumer_module, consumer_query, no_value_refusal
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -986,23 +986,6 @@ def _overridden_specimen_schema(
     return DjangoSchema(query=Query, config=strawberry_config())
 
 
-def _no_value(
-    subject: str,
-    column: str,
-    form: str,
-    lookup: str,
-) -> str:
-    """The refusal of a leaf whose own form and lookup answer no value of its column."""
-    return (
-        f"{subject} is published as {column} values, but its own form field ({form}) and "
-        f"lookup {lookup!r} answer no value of that column, so every value of its input would "
-        "be refused or would constrain nothing (match every row); filter a transform of the "
-        'column whose output its form cleans (a TimeFilter on `field_name="<column>__time"`), '
-        "declare a filter class whose form cleans the column's kind, or read the value in "
-        "`method=`."
-    )
-
-
 @pytest.mark.parametrize(
     ("make_schema", "expected"),
     [
@@ -1011,7 +994,7 @@ def _no_value(
                 ScalarSpecimen,
                 _DateRangesInFilter(field_name="label", lookup_expr="in"),
             ),
-            _no_value(
+            no_value_refusal(
                 "ChoiceDeclarationFilter: DateRangesInFilter on 'label'",
                 "ScalarSpecimen.label",
                 "ChoiceInField",
@@ -1021,7 +1004,7 @@ def _no_value(
         ),
         pytest.param(
             lambda: _overridden_specimen_schema("label", "in", DateRangeFilter),
-            _no_value(
+            no_value_refusal(
                 "OverrideDeclarationFilter: DateRangeInFilter on 'label'",
                 "ScalarSpecimen.label",
                 "ChoiceInField",
@@ -1034,7 +1017,7 @@ def _no_value(
                 ScalarSpecimen,
                 _DateRangesRangeFilter(field_name="occurred_on", lookup_expr="range"),
             ),
-            _no_value(
+            no_value_refusal(
                 "ChoiceDeclarationFilter: DateRangesRangeFilter on 'occurred_on'",
                 "ScalarSpecimen.occurred_on",
                 "ChoiceRangeField",
@@ -1047,7 +1030,7 @@ def _no_value(
                 ScalarSpecimen,
                 _DateRangesRangeFilter(field_name="label", lookup_expr="range"),
             ),
-            _no_value(
+            no_value_refusal(
                 "ChoiceDeclarationFilter: DateRangesRangeFilter on 'label'",
                 "ScalarSpecimen.label",
                 "ChoiceRangeField",
@@ -1064,7 +1047,7 @@ def _no_value(
                     choices=[("alpha", "Alpha")],
                 ),
             ),
-            _no_value(
+            no_value_refusal(
                 "ChoiceDeclarationFilter: MultipleChoicesInFilter on 'label'",
                 "ScalarSpecimen.label",
                 "MultipleChoiceInField",
@@ -1081,7 +1064,7 @@ def _no_value(
                     choices=Shelf.Condition.choices,
                 ),
             ),
-            _no_value(
+            no_value_refusal(
                 "ChoiceDeclarationFilter: MultipleChoicesInFilter on 'condition'",
                 "Shelf.condition",
                 "MultipleChoiceInField",
@@ -1094,7 +1077,7 @@ def _no_value(
                 ScalarSpecimen,
                 _ChoicesInFilter(field_name="occurred_on", lookup_expr="in", choices=[("x", "X")]),
             ),
-            _no_value(
+            no_value_refusal(
                 "ChoiceDeclarationFilter: ChoicesInFilter on 'occurred_on'",
                 "ScalarSpecimen.occurred_on",
                 "ChoiceInField",

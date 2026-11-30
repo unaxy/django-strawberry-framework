@@ -171,6 +171,7 @@ from tests._idioms import (
     consumer_module,
     consumer_query,
     is_object_list,
+    no_value_refusal,
     type_args,
 )
 from tests._info import make_info
@@ -7112,23 +7113,6 @@ def _overridden_set(filter_class: type[Filter]) -> type[FilterSet]:
     return type("OverriddenSpecimenSet", (FilterSet,), {"Meta": type("Meta", (), meta)})
 
 
-def _no_value_refusal(
-    subject: str,
-    column: str,
-    form: str,
-    lookup: str,
-) -> str:
-    """The refusal of a leaf whose own form and lookup answer no value of its column."""
-    return (
-        f"{subject} is published as {column} values, but its own form field ({form}) and "
-        f"lookup {lookup!r} answer no value of that column, so every value of its input would "
-        "be refused or would constrain nothing (match every row); filter a transform of the "
-        "column whose output its form cleans (a "
-        'TimeFilter on `field_name="<column>__time"`), declare a filter class whose form '
-        "cleans the column's kind, or read the value in `method=`."
-    )
-
-
 @dataclass(frozen=True)
 class _NoValueCase:
     """A set whose one consumer leaf answers no value of its column, and what its refusal names."""
@@ -7353,7 +7337,7 @@ def test_a_declared_filter_no_value_of_its_column_answers_is_refused(case: str) 
     entry = _NO_VALUE_CASES[case]
     with pytest.raises(ConfigurationError) as excinfo:
         _ = _build_input_fields(entry.make_set())
-    assert str(excinfo.value) == _no_value_refusal(
+    assert str(excinfo.value) == no_value_refusal(
         entry.subject,
         entry.column,
         entry.form,
@@ -7381,7 +7365,7 @@ def test_a_child_leaf_no_value_of_its_column_answers_is_refused_under_its_declar
     _serve_model(library_models.Shelf, None)
     _serve_model(library_models.Book, parent)
 
-    assert _build_refusal() == _no_value_refusal(
+    assert _build_refusal() == no_value_refusal(
         f"{child.__name__}.leaf: DateFilter on 'tier' (reached through {parent.__name__}.shelf)",
         "Shelf.tier",
         "DateField",
@@ -7800,7 +7784,7 @@ def test_iterator_member_choices_of_a_multiple_choice_member_are_refused_as_a_li
     )
     with pytest.raises(ConfigurationError) as excinfo:
         _ = _build_input_fields(payload_set)
-    assert str(excinfo.value) == _no_value_refusal(
+    assert str(excinfo.value) == no_value_refusal(
         "PayloadValueSet: MultipleChoicesInFilter on 'label'",
         "ScalarSpecimen.label",
         "MultipleChoiceInField",

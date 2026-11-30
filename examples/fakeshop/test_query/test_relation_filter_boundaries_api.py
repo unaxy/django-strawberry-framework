@@ -34,6 +34,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.filters import FilterSet, RelatedFilter
+from tests._idioms import root_table_sql
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -81,23 +82,13 @@ def _post(
         )
 
 
-def _root_sql(sqls: Sequence[str], model: type[django_models.Model]) -> list[str]:
-    return [
-        sql
-        for sql in sqls
-        if sql.lstrip().upper().startswith("SELECT ")
-        and " FROM " in sql
-        and sql.split(" FROM ", 1)[1].startswith(f'"{model._meta.db_table}"')
-    ]
-
-
 def _active_sql(
     sqls: Sequence[str],
     root_model: type[django_models.Model],
     targets: Sequence[type[django_models.Model]],
     carriers: Sequence[str],
 ) -> None:
-    roots = _root_sql(sqls, root_model)
+    roots = root_table_sql(sqls, root_model)
     assert len(roots) == 2, sqls
     filtered = [sql for sql in roots if "EXISTS" in sql.upper()]
     assert len(filtered) == 1, roots
@@ -340,7 +331,7 @@ def test_expanded_child_column_runs_on_the_descendant_model_where_it_resolves(
     sql = record_compiled_sql()
     assert _post(schema, _where(path, value), "code") == _tickets(codes)
     if value is None:
-        roots = _root_sql(sql, models.RepairTicket)
+        roots = root_table_sql(sql, models.RepairTicket)
         assert len(roots) == 2, sql
         assert all("EXISTS" not in statement.upper() for statement in roots), roots
         assert all('"library_lendingdesk"' not in statement for statement in sql), sql

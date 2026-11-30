@@ -55,7 +55,7 @@ from django_strawberry_framework.utils.typing import (
     graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import saved_pk
+from tests._idioms import root_table_sql, rows_page, saved_pk
 
 _M = TypeVar("_M", bound=django_models.Model)
 
@@ -184,33 +184,6 @@ def _document(schema: DjangoSchema, scalar: str) -> str:
     )
 
 
-def _expected(
-    row_type: type[DjangoType],
-    rows: Sequence[tuple[django_models.Model, str]],
-) -> JSONObject:
-    return {
-        "data": {
-            "rows": {
-                "totalCount": len(rows),
-                "edges": [
-                    {"node": {"id": global_id_for(row_type, saved_pk(row)), "name": name}}
-                    for row, name in rows
-                ],
-            },
-        },
-    }
-
-
-def _root_sql(sqls: Sequence[str], model: type[django_models.Model]) -> list[str]:
-    return [
-        sql
-        for sql in sqls
-        if sql.lstrip().upper().startswith("SELECT ")
-        and " FROM " in sql
-        and sql.split(" FROM ", 1)[1].startswith(f'"{model._meta.db_table}"')
-    ]
-
-
 def _shelf(code: str = "METHOD") -> models.Shelf:
     branch = models.Branch.objects.create(name=code)
     return models.Shelf.objects.create(branch=branch, code=code)
@@ -275,8 +248,8 @@ def test_projected_method_distinguishes_constraining_none_from_identity(
         _where(schema, ("patron_decision", "exact"), answer),
     )
     expected = [(first, "one"), (second, "two")] if answer == "identity" else []
-    assert payload == _expected(row_type, expected)
-    statements = _root_sql(sqls, models.Loan)
+    assert payload == rows_page(row_type, expected)
+    statements = root_table_sql(sqls, models.Loan)
     assert len(statements) == 2, sqls
     if answer == "none":
         # Exists(queryset.none()) compiles as a false constant on the parent;
@@ -647,7 +620,7 @@ def test_own_callable_keeps_its_owner_exclusion_and_null_extension_on_each_execu
         _where(schema, leaf, value),
         transport=transport,
     )
-    assert payload == _expected(row_type, [(rows[key], name) for key, name in expected])
+    assert payload == rows_page(row_type, [(rows[key], name) for key, name in expected])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -684,7 +657,7 @@ def test_a_restored_own_callable_runs_on_the_parent_with_no_relation_gate_or_tar
         _where(schema, ("books_titled", "exact"), "x"),
         transport=transport,
     )
-    assert payload == _expected(row_type, [(rows[key], name) for key, name in expected])
+    assert payload == rows_page(row_type, [(rows[key], name) for key, name in expected])
     assert fired == gates
 
 
@@ -749,7 +722,7 @@ def test_projected_method_with_exclude_true_still_selects_its_positive_visible_m
         _where(schema, ("genres_named", "exact"), name),
     )
     expected = [(first, "Visible match")] if name == "named" else []
-    assert payload == _expected(row_type, expected)
+    assert payload == rows_page(row_type, expected)
 
 
 class _RawOwnGlobalIDFilter(GlobalIDFilter):
@@ -882,7 +855,7 @@ def test_globalid_consumer_binding_refusals_follow_the_filter_that_actually_runs
     accepted = global_id_for(target, saved_pk(book)) if decoder else "plain"
     sqls = record_compiled_sql()
     positive = _post(schema, _document(schema, scalar), _where(schema, leaf, accepted))
-    assert positive == _expected(row_type, expected)
+    assert positive == rows_page(row_type, expected)
     boundary = len(sqls)
     value = "\ud800" if bad_text == "surrogate" else "a\x00b"
     payload = _post(schema, _document(schema, scalar), _where(schema, leaf, value))
@@ -904,8 +877,8 @@ def test_globalid_consumer_binding_refusals_follow_the_filter_that_actually_runs
             "code": "FILTER_INVALID",
             "errors": {form_key: [{"message": message, "code": refusal}]},
         }
-    assert _root_sql(sqls[boundary:], models.Book) == []
-    assert _root_sql(sqls[boundary:], models.Shelf) == []
+    assert root_table_sql(sqls[boundary:], models.Book) == []
+    assert root_table_sql(sqls[boundary:], models.Shelf) == []
 
 
 def _encode_by_name(
@@ -1056,4 +1029,4 @@ def test_globalid_declared_reentry_decodes_against_the_secondary_its_set_is_boun
         ),
     )
 
-    assert payload == _expected(row_type, [(named, "named"), (beside, "beside")])
+    assert payload == rows_page(row_type, [(named, "named"), (beside, "beside")])

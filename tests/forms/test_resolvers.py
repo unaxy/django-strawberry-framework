@@ -129,6 +129,7 @@ from tests._idioms import (
     TEST_ASYNC_RECOURSE,
     AllowAll,
     PingQuery,
+    async_identity_hook,
     is_object_dict,
     json_at,
     saved_pk,
@@ -1072,13 +1073,6 @@ def test_sync_create_meeting_async_get_queryset_raises_the_sync_misuse_class() -
     seed_data(0)
     catalog_categories = categories_from_seed(("__fixture_category_0__", False))
 
-    async def _async_get_queryset(
-        _cls: type[DjangoType],
-        qs: models.QuerySet[models.Model],
-        _info: object,
-    ) -> models.QuerySet[models.Model]:
-        return qs
-
     CategoryT = type(
         "CategoryT",
         (DjangoType, relay.Node),
@@ -1088,7 +1082,7 @@ def test_sync_create_meeting_async_get_queryset_raises_the_sync_misuse_class() -
                 (),
                 {"model": product_models.Category, "fields": ("id", "name"), "primary": True},
             ),
-            "get_queryset": classmethod(_async_get_queryset),
+            "get_queryset": classmethod(async_identity_hook),
         },
     )
 

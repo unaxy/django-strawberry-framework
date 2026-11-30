@@ -19,7 +19,6 @@ import strawberry
 from apps.products import models as product_models
 from django import forms
 from graphql import GraphQLField
-from strawberry import relay
 from strawberry.schema_directive import Location, schema_directive
 from strawberry.types.base import StrawberryObjectDefinition
 from typing_extensions import override
@@ -30,7 +29,6 @@ from django_strawberry_framework import (
     DjangoMutation,
     DjangoMutationField,
     DjangoSchema,
-    DjangoType,
     SerializerMutation,
     finalize_django_types,
 )
@@ -48,25 +46,10 @@ from tests._idioms import (
     ModelSerializerBase,
     PingQuery,
     is_object_dict,
+    item_category_primaries,
 )
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
-
-
-def _declare_item_primaries() -> tuple[type[DjangoType], type[DjangoType]]:
-    class CategoryT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-    class ItemT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name", "category")
-            primary = True
-
-    return CategoryT, ItemT
 
 
 def _operation_mutations() -> tuple[type[DjangoMutation], ...]:
@@ -120,7 +103,7 @@ def test_no_class_attribute_annotation_builds_and_types_payload() -> None:
     the lazy ref. (If this assertion ever fails at schema build, that triggers the
     documented ``.field()`` contingency.)
     """
-    _declare_item_primaries()
+    item_category_primaries()
     CreateItem, _UpdateItem, _DeleteItem = _operation_mutations()
 
     @strawberry.type
@@ -134,7 +117,7 @@ def test_no_class_attribute_annotation_builds_and_types_payload() -> None:
 
 def test_payload_lazy_ref_resolves_to_materialized_payload_after_bind() -> None:
     """The field's return type resolves to the payload materialized at finalize phase 2.5."""
-    _declare_item_primaries()
+    item_category_primaries()
     CreateItem, _UpdateItem, _DeleteItem = _operation_mutations()
 
     @strawberry.type
@@ -387,7 +370,7 @@ def test_model_flavor_names_mutations_inputs_and_model_arguments() -> None:
     signature is the model one per operation, and the seam dispatch
     (``resolve_sync`` / ``resolve_async``) delegates to the model pipeline.
     """
-    _declare_item_primaries()
+    item_category_primaries()
     CreateItem, UpdateItem, DeleteItem = _operation_mutations()
 
     @strawberry.type
@@ -427,7 +410,7 @@ def test_django_mutation_field_generalizes_to_serializer_mutation() -> None:
     `SerializerMutation` is imported BY NAME from the package root (NOT via the root
     `__all__` / star import, which stays DRF-free while DRF is soft).
     """
-    _declare_item_primaries()
+    item_category_primaries()
 
     class ItemSerializer(ModelSerializerBase[product_models.Item]):
         class Meta:
@@ -468,7 +451,7 @@ def test_django_mutation_field_generalizes_to_serializer_mutation() -> None:
 
 def test_mutation_field_metadata_passthrough() -> None:
     """`DjangoMutationField` forwards description and deprecation_reason to Strawberry."""
-    _declare_item_primaries()
+    item_category_primaries()
     CreateItem, _, _ = _operation_mutations()
 
     @strawberry.type
@@ -506,7 +489,7 @@ def test_bare_string_or_bytes_directives_raise_at_construction(bare: str | bytes
     containment is single-sited in
     `utils/directives.py::validated_field_directives` and shared with them).
     """
-    _declare_item_primaries()
+    item_category_primaries()
     CreateItem, _, _ = _operation_mutations()
 
     with pytest.raises(ConfigurationError, match="directives must be a sequence"):
@@ -515,7 +498,7 @@ def test_bare_string_or_bytes_directives_raise_at_construction(bare: str | bytes
 
 def test_non_iterable_directives_raise_configuration_error() -> None:
     """A non-iterable `directives` value fails loud instead of a raw TypeError."""
-    _declare_item_primaries()
+    item_category_primaries()
     CreateItem, _, _ = _operation_mutations()
 
     with pytest.raises(ConfigurationError, match="directives could not be read") as exc:
@@ -538,7 +521,7 @@ def test_valid_directives_reach_the_built_field() -> None:
     class Tagged:
         value: str
 
-    _declare_item_primaries()
+    item_category_primaries()
     CreateItem, _, _ = _operation_mutations()
 
     @strawberry.type

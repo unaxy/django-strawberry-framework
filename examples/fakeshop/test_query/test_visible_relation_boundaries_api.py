@@ -40,7 +40,7 @@ from django_strawberry_framework.utils.typing import (
     graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import saved_pk
+from tests._idioms import rows_page, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -210,23 +210,6 @@ def _document(schema: DjangoSchema, scalar: str) -> str:
     )
 
 
-def _expected(
-    row_type: type[DjangoType],
-    rows: Sequence[tuple[django_models.Model, str]],
-) -> JSONObject:
-    return {
-        "data": {
-            "rows": {
-                "totalCount": len(rows),
-                "edges": [
-                    {"node": {"id": global_id_for(row_type, saved_pk(row)), "name": name}}
-                    for row, name in rows
-                ],
-            },
-        },
-    }
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "case",
@@ -310,7 +293,7 @@ def test_async_only_target_hook_is_awaited_for_relation_keys_exclusion_and_negat
         where = _arm(schema, "not_", _where(schema, ("books", "is_null"), value=False))
         names = ["hidden-only", "empty"]
     payload = _post(schema, _document(schema, "name"), where, transport="async")
-    assert payload == _expected(row_type, [(genres[name], name) for name in names])
+    assert payload == rows_page(row_type, [(genres[name], name) for name in names])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -381,7 +364,7 @@ def test_async_only_undeclared_target_hook_scopes_keys_and_columns_independently
         where.update(_where(schema, ("alt_shelves_code", "exact"), "match"))
         names = [(alpha, "alpha")]
     payload = _post(schema, _document(schema, "name"), where, transport="async")
-    assert payload == _expected(row_type, names)
+    assert payload == rows_page(row_type, names)
 
 
 class _ShelfWorld(NamedTuple):
@@ -493,7 +476,7 @@ def test_one_declared_multirelation_branch_respects_its_intermediate_scope(
     if spelling.endswith("-or"):
         where = _arm(schema, "or_", [where])
     payload = _post(schema, _document(schema, "title"), where, transport=transport)
-    assert payload == _expected(root, [(world.rows[key], key) for key in ["open", "no_topic"]])
+    assert payload == rows_page(root, [(world.rows[key], key) for key in ["open", "no_topic"]])
 
 
 @pytest.mark.django_db
@@ -507,7 +490,7 @@ def test_multirelation_branch_cannot_match_a_hidden_or_missing_terminal(target: 
         _document(schema, "title"),
         _where(schema, ("branch_name", "exact"), target),
     )
-    assert payload == _expected(root, [])
+    assert payload == rows_page(root, [])
 
 
 _TWO_HOP_CASES = [
@@ -582,7 +565,7 @@ def test_two_declared_forward_hops_treat_each_hidden_link_as_absent(case: str) -
             ["open", "on_restricted"] if case == "positive-topic" else ["on_secret", "no_topic"]
         )
     payload = _post(schema, _document(schema, "title"), where)
-    assert payload == _expected(root, [(world.rows[key], key) for key in expected])
+    assert payload == rows_page(root, [(world.rows[key], key) for key in expected])
 
 
 @pytest.mark.django_db
@@ -636,7 +619,7 @@ def test_relation_before_date_transform_still_reads_the_target_scope(
         _where(schema, ("opened_" + lookup, "exact"), value),
     )
     expected = [(first, "open")] if value in {2020, 6} else []
-    assert payload == _expected(row_type, expected)
+    assert payload == rows_page(row_type, expected)
 
 
 @pytest.mark.django_db

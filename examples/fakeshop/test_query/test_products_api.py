@@ -5918,18 +5918,19 @@ async def _post_async_shipped(
     return response_json(result.response)
 
 
+def _user_and_category() -> tuple[User, models.Category]:
+    user = User.objects.get(username="view_item_1")
+    perm = Permission.objects.get(codename="add_item", content_type__app_label="products")
+    user.user_permissions.add(perm)
+    user = User.objects.get(username=user.username)
+    return user, models.Category.objects.earliest("pk")
+
+
 @pytest.mark.django_db(transaction=True)
 async def test_create_item_over_graphql_async() -> None:
     """``createItem`` over ``/graphql-async/`` writes the row through the async view."""
     await sync_to_async(create_users)(1)
     await sync_to_async(seed_data)(1)
-
-    def _user_and_category() -> tuple[User, models.Category]:
-        user = User.objects.get(username="view_item_1")
-        perm = Permission.objects.get(codename="add_item", content_type__app_label="products")
-        user.user_permissions.add(perm)
-        user = User.objects.get(username=user.username)
-        return user, models.Category.objects.earliest("pk")
 
     user, category = await sync_to_async(_user_and_category)()
     client = AsyncClient()
@@ -5961,13 +5962,6 @@ async def test_create_item_via_form_over_graphql_async() -> None:
     """``createItemViaForm`` over ``/graphql-async/`` writes the row through one sync boundary."""
     await sync_to_async(create_users)(1)
     await sync_to_async(seed_data)(1)
-
-    def _user_and_category() -> tuple[User, models.Category]:
-        user = User.objects.get(username="view_item_1")
-        perm = Permission.objects.get(codename="add_item", content_type__app_label="products")
-        user.user_permissions.add(perm)
-        user = User.objects.get(username=user.username)
-        return user, models.Category.objects.earliest("pk")
 
     user, category = await sync_to_async(_user_and_category)()
     client = AsyncClient()
@@ -6028,13 +6022,6 @@ async def test_create_item_via_serializer_over_graphql_async() -> None:
     """``createItemViaSerializer`` over ``/graphql-async/`` writes the row through one sync boundary."""
     await sync_to_async(create_users)(1)
     await sync_to_async(seed_data)(1)
-
-    def _user_and_category() -> tuple[User, models.Category]:
-        user = User.objects.get(username="view_item_1")
-        perm = Permission.objects.get(codename="add_item", content_type__app_label="products")
-        user.user_permissions.add(perm)
-        user = User.objects.get(username=user.username)
-        return user, models.Category.objects.earliest("pk")
 
     user, category = await sync_to_async(_user_and_category)()
     client = AsyncClient()

@@ -178,6 +178,7 @@ from typing_extensions import override
 
 from django_strawberry_framework import DjangoModelPermission, DjangoSchema, DjangoType
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import (
     instance_state,
     is_awaitable,
@@ -193,6 +194,7 @@ if TYPE_CHECKING:
     from asgiref.typing import WebSocketScope
     from channels.testing import WebsocketCommunicator
     from django.db.models.fetch_modes import FetchMode
+    from graphql_client import JSONObject
     from strawberry.types.field import StrawberryField
     from typing_extensions import TypeIs
 
@@ -940,3 +942,73 @@ def respelled_filter(filter_instance: Filter, **values: object) -> Filter:
     for name, value in values.items():
         setattr(filter_instance, name, value)
     return filter_instance
+
+
+def root_table_sql(sqls: Sequence[str], model: type[Model]) -> list[str]:
+    """The ``SELECT`` statements in ``sqls`` whose ``FROM`` table is ``model``'s."""
+    return [
+        sql
+        for sql in sqls
+        if sql.lstrip().upper().startswith("SELECT ")
+        and " FROM " in sql
+        and sql.split(" FROM ", 1)[1].startswith(f'"{model._meta.db_table}"')
+    ]
+
+
+def no_value_refusal(
+    subject: str,
+    column: str,
+    form: str,
+    lookup: str,
+) -> str:
+    """The refusal of a leaf whose own form and lookup answer no value of its column."""
+    return (
+        f"{subject} is published as {column} values, but its own form field ({form}) and "
+        f"lookup {lookup!r} answer no value of that column, so every value of its input would "
+        "be refused or would constrain nothing (match every row); filter a transform of the "
+        'column whose output its form cleans (a TimeFilter on `field_name="<column>__time"`), '
+        "declare a filter class whose form cleans the column's kind, or read the value in "
+        "`method=`."
+    )
+
+
+def rows_page(row_type: type[DjangoType], rows: Sequence[tuple[Model, str]]) -> "JSONObject":
+    """The ``rows`` connection payload listing each ``(row, name)`` of ``rows`` as a node."""
+    return {
+        "data": {
+            "rows": {
+                "totalCount": len(rows),
+                "edges": [
+                    {"node": {"id": global_id_for(row_type, saved_pk(row)), "name": name}}
+                    for row, name in rows
+                ],
+            },
+        },
+    }
+
+
+async def async_identity_hook(
+    _cls: type[DjangoType],
+    qs: QuerySet[Model],
+    _info: object,
+) -> QuerySet[Model]:
+    """An ``async def`` ``get_queryset`` hook that hands ``qs`` back unchanged."""
+    return qs
+
+
+def item_category_primaries() -> tuple[type[DjangoType], type[DjangoType]]:
+    """Declare the Relay ``Category`` / ``Item`` primaries the product shapes decode against."""
+
+    class CategoryT(DjangoType, relay.Node):
+        class Meta:
+            model = product_models.Category
+            fields = ("id", "name")
+            primary = True
+
+    class ItemT(DjangoType, relay.Node):
+        class Meta:
+            model = product_models.Item
+            fields = ("id", "name", "category")
+            primary = True
+
+    return CategoryT, ItemT

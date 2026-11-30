@@ -36,7 +36,7 @@ from django_strawberry_framework.utils.typing import (
     graphql_input_fields,
     graphql_type_of,
 )
-from tests._idioms import rows_filter_input, saved_pk
+from tests._idioms import root_table_sql, rows_filter_input, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -187,18 +187,8 @@ def _profiles(world: _World, *names: str) -> JSONObject:
     return {"data": {"rows": [{"postalCode": world.profiles[name].postal_code} for name in names]}}
 
 
-def _root_sql(sqls: Sequence[str], model: type[django_models.Model]) -> list[str]:
-    return [
-        sql
-        for sql in sqls
-        if sql.lstrip().upper().startswith("SELECT ")
-        and " FROM " in sql
-        and sql.split(" FROM ", 1)[1].startswith(f'"{model._meta.db_table}"')
-    ]
-
-
 def _assert_profile_request_sql(sqls: Sequence[str]) -> None:
-    root = _root_sql(sqls, models.PatronProfile)
+    root = root_table_sql(sqls, models.PatronProfile)
     assert len(root) == 1, sqls
     assert '"favorite_genre_id"' in root[0], root
     assert "EXISTS" in root[0].upper(), root
@@ -408,7 +398,7 @@ def test_reverse_to_field_name_carrier_scopes_targets_without_scoping_plain_root
     # ModelChoiceField.clean performs its own Genre lookup. The explicit
     # ordered consumer query is the root scan, separate from that preparation.
     roots = [
-        sql for sql in _root_sql(sqls, models.Genre) if 'ORDER BY "library_genre"."id"' in sql
+        sql for sql in root_table_sql(sqls, models.Genre) if 'ORDER BY "library_genre"."id"' in sql
     ]
     assert len(roots) == 1, sqls
     assert "EXISTS" in roots[0].upper(), roots

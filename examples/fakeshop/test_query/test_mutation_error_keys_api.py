@@ -59,7 +59,14 @@ from django_strawberry_framework.auth import register_mutation
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
-from tests._idioms import AllowAll, ModelSerializerBase, is_object_dict, is_object_list, saved_pk
+from tests._idioms import (
+    AllowAll,
+    ModelSerializerBase,
+    is_object_dict,
+    is_object_list,
+    item_category_primaries,
+    saved_pk,
+)
 
 if TYPE_CHECKING:
     from django_strawberry_framework.rest_framework.serializer_converter import DRFSerializer
@@ -120,24 +127,6 @@ def _django_error(raised: _Raised) -> DjangoValidationError:
     )
 
 
-def _category_types() -> tuple[type[DjangoType], type[DjangoType]]:
-    """Declare the Relay ``Category`` / ``Item`` primaries the product shapes decode against."""
-
-    class CategoryT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Category
-            fields = ("id", "name")
-            primary = True
-
-    class ItemT(DjangoType, relay.Node):
-        class Meta:
-            model = product_models.Item
-            fields = ("id", "name", "category")
-            primary = True
-
-    return CategoryT, ItemT
-
-
 def _execute(
     mutation_field: object,
     data_literal: Callable[[], str],
@@ -194,7 +183,7 @@ def _run_model(
     seam: _Seam = "clean",
 ) -> list[tuple[str, list[str]]]:
     """``DjangoMutation`` over ``Item``; ``Item.clean`` or ``Item.save`` raises."""
-    category_type, _item_type = _category_types()
+    category_type, _item_type = item_category_primaries()
     meta: dict[str, object] = {
         "model": product_models.Item,
         "operation": "create",
@@ -230,7 +219,7 @@ def _run_model_update_save(
     ``ValidationError`` keys through the same model map the create path uses.
     """
     del shape
-    category_type, item_type = _category_types()
+    category_type, item_type = item_category_primaries()
     item = product_models.Item.objects.order_by("pk").first()
     assert item is not None
     update_item = type(
@@ -267,7 +256,7 @@ def _run_modelform(
     seam: _Seam = "clean",
 ) -> list[tuple[str, list[str]]]:
     """``DjangoModelFormMutation`` over an ``Item`` form whose ``clean()`` or model save raises."""
-    category_type, _item_type = _category_types()
+    category_type, _item_type = item_category_primaries()
 
     class KeyedItemForm(forms.ModelForm[product_models.Item]):
         class Meta:
@@ -310,7 +299,7 @@ def _run_plain_form(
 ) -> list[tuple[str, list[str]]]:
     """Plain ``DjangoFormMutation`` over a form whose ``clean()`` or ``perform_mutate`` raises."""
     del monkeypatch
-    category_type, _item_type = _category_types()
+    category_type, _item_type = item_category_primaries()
 
     class KeyedContactForm(forms.Form):
         full_name = forms.CharField()
@@ -372,7 +361,7 @@ def _run_serializer(
         monkeypatch: pytest.MonkeyPatch,
     ) -> list[tuple[str, list[str]]]:
         del shape, monkeypatch
-        category_type, _item_type = _category_types()
+        category_type, _item_type = item_category_primaries()
         name, message = raised
 
         class KeyedItemSerializer(ModelSerializerBase[product_models.Item]):
@@ -790,7 +779,7 @@ def test_rename_onto_an_unexposed_model_name_shares_one_key(
     keeps its model field name. Both entries are kept; nothing refuses the shape.
     """
     seed_data(1)
-    _category_types()
+    item_category_primaries()
 
     @strawberry.input
     class ItemNameAsCategory:
@@ -828,7 +817,7 @@ def test_decode_error_keeps_its_input_name_under_a_swapped_rename(
     on model ``name`` in the same shape keys to ``description`` through the map.
     """
     seed_data(1)
-    category_type, _item_type = _category_types()
+    category_type, _item_type = item_category_primaries()
 
     @strawberry.input
     class ItemSwap:
@@ -849,7 +838,7 @@ def test_decode_error_keeps_its_input_name_under_a_swapped_rename(
     assert decoded == [("description", ["description"])]
 
     registry.clear()
-    category_type, _item_type = _category_types()
+    category_type, _item_type = item_category_primaries()
 
     @strawberry.input
     class ItemSwapAgain:
@@ -888,7 +877,7 @@ def test_constraint_listing_a_forward_key_column_keys_to_its_input(
     ``category``.
     """
     seed_data(1)
-    category_type, _item_type = _category_types()
+    category_type, _item_type = item_category_primaries()
     constraint = UniqueConstraint(fields=["category_id"], name="one_item_per_keyed_category")
 
     # ``get_constraints`` is the seam ``validate_constraints`` reads; patching it leaves

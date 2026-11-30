@@ -433,7 +433,6 @@
 "tests/utils/test_policies.py::test_a_non_mapping_override_is_rejected_with_the_derived_article" = { reportArgumentType = 1 }
 "tests/utils/test_querysets.py::test_coerce_field_value_or_none_returns_none_for_non_field" = { reportArgumentType = 1 }
 "tests/utils/test_querysets.py::test_extra_order_by_none_and_string_sequence_seal" = { reportAttributeAccessIssue = 1 }
-"tests/utils/test_querysets.py::test_manager_result_degrading_to_list_fails_closed._ListManager.all" = { reportIncompatibleMethodOverride = 1 }
 "tests/utils/test_querysets.py::test_none_hints_seals_to_fresh_dict" = { reportArgumentType = 1 }
 "tests/utils/test_querysets.py::test_validate_post_orderset_result_routing_hints_none_vs_empty" = { reportArgumentType = 1 }
 "tests/utils/test_querysets.py::test_visibility_source_must_be_a_queryset" = { reportArgumentType = 1 }

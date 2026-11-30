@@ -162,6 +162,7 @@ from django_strawberry_framework.utils.querysets import (
 from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.utils.write_transaction import write_pipeline
 from tests._catalog_data import categories_from_seed, items_from_seed
+from tests._connection_field_schemas import _degrading_manager
 from tests._idioms import (
     FETCH_MODES,
     STR_ENUM,
@@ -2299,16 +2300,7 @@ def test_cross_model_union_source_fails_closed() -> None:
 
 def test_manager_result_degrading_to_list_fails_closed() -> None:
     """A hook returning a Manager whose ``.all()`` yields a list fails closed (never a bypass)."""
-
-    class _ListManager(models.Manager[Category]):
-        @override
-        # basedpyright: deliberately degrades ``all()`` into a list, the bypass shape the guard refuses
-        def all(self) -> list[str]:  # pyright: ignore[reportIncompatibleMethodOverride]
-            return ["secret"]
-
-    manager = _ListManager()
-    manager.model = Category
-    manager._db = None
+    manager = _degrading_manager()
     with pytest.raises(ConfigurationError, match="must produce a QuerySet"):
         apply_type_visibility_sync(
             _sync_hook_type(manager),

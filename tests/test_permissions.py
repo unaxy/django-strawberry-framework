@@ -131,6 +131,7 @@ from django_strawberry_framework.utils._queryset_private import (
 from django_strawberry_framework.utils.relations import is_single_column_foreign_key
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import (
+    async_identity_hook,
     is_object_dict,
     saved_pk,
 )
@@ -2045,15 +2046,7 @@ def test_sync_helper_raises_syncmisuseerror_on_async_target_hook() -> None:
     wraps this same sync walk and cannot await an async hook either - pointing a
     cascade consumer at an "async resolver" would be a dead end.
     """
-
-    async def _async_hook(
-        _cls: type[DjangoType],
-        qs: models.QuerySet[models.Model],
-        _info: object,
-    ) -> models.QuerySet[models.Model]:
-        return qs
-
-    _make_type("AsyncTargetItemType", Item, get_queryset=_async_hook)
+    _make_type("AsyncTargetItemType", Item, get_queryset=async_identity_hook)
     entry_type = _make_type("AsyncTargetEntryType", Entry, primary=False)
     finalize_django_types()
 
@@ -2109,16 +2102,9 @@ async def test_aapply_runs_walk_off_event_loop() -> None:
 async def test_aapply_async_target_hook_still_raises() -> None:
     """An ``async def`` target hook raises SyncMisuseError from the async variant too (Decision 10)."""
 
-    async def _async_hook(
-        _cls: type[DjangoType],
-        qs: models.QuerySet[models.Model],
-        _info: object,
-    ) -> models.QuerySet[models.Model]:
-        return qs
-
     @sync_to_async
     def _setup() -> type[DjangoType]:
-        _make_type("AAsyncTargetItemType", Item, get_queryset=_async_hook)
+        _make_type("AAsyncTargetItemType", Item, get_queryset=async_identity_hook)
         entry_type = _make_type("AAsyncTargetEntryType", Entry, primary=False)
         finalize_django_types()
         return entry_type
