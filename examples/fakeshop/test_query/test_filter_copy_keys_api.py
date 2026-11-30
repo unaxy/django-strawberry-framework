@@ -17,7 +17,7 @@ from django.http import HttpRequest
 from django_filters import CharFilter
 from django_filters import RangeFilter as DjangoRangeFilter
 from django_filters.widgets import SuffixedMultiWidget
-from graphql_client import JSONObject, SchemaMount, graphql_payload
+from graphql_client import JSONObject, SchemaMount
 from strawberry.scalars import JSON
 from typing_extensions import override
 
@@ -163,12 +163,11 @@ def _world() -> None:
 
 
 def _post(schema: DjangoSchema, where: JSONObject) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            "query($where: JSON!) { rows(where: $where) { name } allRows { name } }",
-            variables={"where": where},
-            url="/graphql-copy-keys/",
-        )
+    return _MOUNT.payload(
+        schema,
+        "query($where: JSON!) { rows(where: $where) { name } allRows { name } }",
+        variables={"where": where},
+    )
 
 
 def _expected(names: list[str]) -> JSONObject:

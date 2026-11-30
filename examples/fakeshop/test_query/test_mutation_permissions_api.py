@@ -29,7 +29,7 @@ from django_strawberry_framework import (
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.views import DjangoGraphQLView
-from tests._idioms import saved_pk
+from tests._idioms import PingQuery, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _CURRENT: dict[str, object] = {"schema": None, "actor": None}
@@ -100,13 +100,6 @@ _ASYNC_REPAIR = (
 )
 
 
-@strawberry.type
-class _Query:
-    @strawberry.field
-    def ping(self) -> int:
-        return 1
-
-
 def _build_auth_schema(
     *,
     create_permission_classes: list[type[object]] | None = None,
@@ -158,7 +151,7 @@ def _build_auth_schema(
         delete_item = DjangoMutationField(DeleteItem)
 
     finalize_django_types()
-    schema = DjangoSchema(query=_Query, mutation=Mutation, error_policy=_NO_ERROR_MASKING)
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy=_NO_ERROR_MASKING)
     return schema, (CategoryT, ItemT)
 
 
@@ -392,7 +385,7 @@ def test_async_check_permission_override_is_rejected_not_bypassed() -> None:
         create_item = DjangoMutationField(AsyncCheckCreateItem)
 
     finalize_django_types()
-    schema = DjangoSchema(query=_Query, mutation=Mutation, error_policy=_NO_ERROR_MASKING)
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy=_NO_ERROR_MASKING)
     cat = product_models.Category.objects.earliest("pk")
     res = _post(
         schema,
@@ -481,7 +474,7 @@ def test_hook_rebinding_the_validated_permission_slot_fails_closed() -> None:
         create_item = DjangoMutationField(CreateItem)
 
     finalize_django_types()
-    schema = DjangoSchema(query=_Query, mutation=Mutation, error_policy=_NO_ERROR_MASKING)
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy=_NO_ERROR_MASKING)
     cat = product_models.Category.objects.earliest("pk")
 
     res = _post(
@@ -604,7 +597,7 @@ def test_check_permission_override_returning_a_truthy_non_bool_is_refused_not_al
         create_item = DjangoMutationField(NonBoolCheckCreateItem)
 
     finalize_django_types()
-    schema = DjangoSchema(query=_Query, mutation=Mutation, error_policy=_NO_ERROR_MASKING)
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy=_NO_ERROR_MASKING)
     cat = product_models.Category.objects.earliest("pk")
     res = _post(
         schema,

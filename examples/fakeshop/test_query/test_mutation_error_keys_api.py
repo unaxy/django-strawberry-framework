@@ -62,6 +62,7 @@ from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
 from tests._idioms import (
     AllowAll,
     ModelSerializerBase,
+    PingQuery,
     is_object_dict,
     is_object_list,
     item_category_primaries,
@@ -90,13 +91,6 @@ def _isolate_registry() -> Iterator[None]:
     registry.clear()
     yield
     registry.clear()
-
-
-@strawberry.type
-class _Query:
-    @strawberry.field
-    def ping(self) -> int:
-        return 1
 
 
 #: Where a cell's validator raises: the flavor's validation hook, or consumer save-time
@@ -144,7 +138,7 @@ def _execute(
         write = mutation_field
 
     finalize_django_types()
-    schema = DjangoSchema(query=_Query, mutation=Mutation, error_policy={"enabled": False})
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy={"enabled": False})
     id_argument = "" if id_literal is None else f'id: "{id_literal()}", '
     query = (
         f"mutation {{ write({id_argument}data: {{ {data_literal()} }}) "

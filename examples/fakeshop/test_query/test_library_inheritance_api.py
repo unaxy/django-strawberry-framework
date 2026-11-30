@@ -94,6 +94,7 @@ from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django_filters import CharFilter
 from graphql_client import (
+    CONFLICT_ERRORS,
     DeleteAfterAuthorization,
     JSONObject,
     RecordCompiledSql,
@@ -131,7 +132,7 @@ from django_strawberry_framework.connection import _connection_type_for
 from django_strawberry_framework.filters import FilterSet, GlobalIDFilter, RelatedFilter
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
 from django_strawberry_framework.testing import AsyncTestClient
-from tests._idioms import ModelSerializerBase, saved_pk
+from tests._idioms import ModelSerializerBase, PingQuery, saved_pk
 
 
 def _sql_from_table(captured: CaptureQueriesContext, table: str) -> list[str]:
@@ -1842,14 +1843,6 @@ _DESK_UPDATE_INPUTS = {
     "updateLendingDeskViaSerializer": "LendingDeskSerializerPartialInput",
 }
 
-_DESK_CONFLICT_ERRORS = [
-    {
-        "field": "id",
-        "messages": ["The row was changed or removed by a concurrent operation; retry."],
-        "codes": ["conflict"],
-    },
-]
-
 
 def _desk_update_mutation(mutation: str) -> type[DjangoMutation]:
     """The mutation class the rebuilt schema serves, read off its module at test time."""
@@ -2083,7 +2076,7 @@ def test_lending_desk_update_of_a_row_deleted_after_authorization_is_conflict_ov
 
     result, sql = _post_desk_update(mutation, desk)
 
-    assert result == {"result": None, "errors": _DESK_CONFLICT_ERRORS}
+    assert result == {"result": None, "errors": CONFLICT_ERRORS}
     assert statement_shapes_after_last_delete(sql) == [*writes, *_REFUSED_TAIL]
     assert _stored_desk(desk.pk) == before
 
@@ -2152,7 +2145,7 @@ def test_lending_desk_update_naming_a_ticket_that_vanished_with_the_row_is_confl
             variables={"id": desk.pk, "d": {"name": "Renamed Desk", "leadTicketId": ticket.pk}},
         )
 
-    assert json_at(data, "updateLendingDesk") == {"result": None, "errors": _DESK_CONFLICT_ERRORS}
+    assert json_at(data, "updateLendingDesk") == {"result": None, "errors": CONFLICT_ERRORS}
     sql = [query["sql"] for query in captured.captured_queries]
     assert statement_shapes_after_last_delete(sql) == ["SELECT", "SELECT", *_REFUSED_TAIL]
     assert select_tables_after_last_delete(sql) == [
@@ -2427,12 +2420,6 @@ def _family_schema() -> DjangoSchema:
             permission_classes = []
 
     @strawberry.type
-    class Query:
-        @strawberry.field
-        def ping(self) -> int:
-            return 1
-
-    @strawberry.type
     class Mutation:
         create_venue_family = DjangoMutationField(CreateVenueFamily)
         update_venue_family = DjangoMutationField(UpdateVenueFamily)
@@ -2443,7 +2430,7 @@ def _family_schema() -> DjangoSchema:
 
     del VenueNode, OpenVenueNode, LendingDeskNode
     finalize_django_types()
-    return DjangoSchema(query=Query, mutation=Mutation, error_policy={"enabled": False})
+    return DjangoSchema(query=PingQuery, mutation=Mutation, error_policy={"enabled": False})
 
 
 #: (root field suffix, serializer class name) per backing model.

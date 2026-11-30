@@ -22,6 +22,7 @@ import pytest
 
 from docs.fleet.scripts import fleet, load_balancing
 from scripts import workspace
+from tests._idioms import fleet_row, write_fleet_list
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -129,24 +130,6 @@ def _machine(
         weights={"light": light, "heavy": heavy},
         floors=floors or {"light": {}, "heavy": {}},
     )
-
-
-def _write_list(tmp_path: Path, machines: list[dict[str, object]]) -> Path:
-    path = tmp_path / "machines.json"
-    _ = path.write_text(json.dumps({"machines": machines}), encoding="utf-8")
-    return path
-
-
-def _entry(name: str, os_name: str, **fields: object) -> dict[str, object]:
-    return {
-        "name": name,
-        "ssh": name,
-        "os": os_name,
-        "repo": "~/projects/repo",
-        "weight": {"light": 1, "heavy": 1},
-        "floors": {"light": {}, "heavy": {}},
-        **fields,
-    }
 
 
 # -- parsing ------------------------------------------------------------------------------
@@ -498,17 +481,17 @@ def test_a_failed_probe_is_a_reason_never_an_exception(
 
 
 def _fleet(tmp_path: Path) -> Path:
-    return _write_list(
+    return write_fleet_list(
         tmp_path,
         [
-            _entry(
+            fleet_row(
                 "desk",
                 "linux",
                 weight={"light": 1, "heavy": 1},
                 floors={"heavy": {"heavy_slots": 1}},
             ),
-            _entry("mac", "macos", weight={"light": 0.5, "heavy": 0.1}),
-            _entry("win", "windows"),
+            fleet_row("mac", "macos", weight={"light": 0.5, "heavy": 0.1}),
+            fleet_row("win", "windows"),
         ],
     )
 
@@ -550,11 +533,11 @@ def test_heavy_pick_with_no_qualifying_machine_exits_nonzero_and_says_why(
         "memorystatus_vm_pressure_level: 1",
         "memorystatus_vm_pressure_level: 4",
     )
-    path = _write_list(
+    path = write_fleet_list(
         tmp_path,
         [
-            _entry("desk", "linux", floors={"heavy": {"heavy_slots": 1}}),
-            _entry("mac", "macos", floors={"heavy": {"max_vm_pressure_level": 2}}),
+            fleet_row("desk", "linux", floors={"heavy": {"heavy_slots": 1}}),
+            fleet_row("mac", "macos", floors={"heavy": {"max_vm_pressure_level": 2}}),
         ],
     )
     _patch(monkeypatch, _FakeRun({"local": (0, busy_mac, ""), "desk": (0, LINUX_OUTPUT, "")}))
@@ -664,9 +647,9 @@ def test_an_unidentified_host_measures_every_machine_over_ssh(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """No ``--here`` and no row named this host (an alias is none): no probe runs locally."""
-    path = _write_list(
+    path = write_fleet_list(
         tmp_path,
-        [_entry("desk", "linux", aliases=["stranger"]), _entry("mac", "macos")],
+        [fleet_row("desk", "linux", aliases=["stranger"]), fleet_row("mac", "macos")],
     )
     fake = _FakeRun({"desk": (0, LINUX_OUTPUT, ""), "mac": (0, MACOS_OUTPUT, "")})
     _patch(monkeypatch, fake)
@@ -682,7 +665,7 @@ def test_the_machine_override_names_the_local_machine_as_it_names_this_one(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """``$DSF_MACHINE_ID`` is the identity rule's raw name here too: that row runs locally."""
-    path = _write_list(tmp_path, [_entry("desk", "linux"), _entry("mac", "macos")])
+    path = write_fleet_list(tmp_path, [fleet_row("desk", "linux"), fleet_row("mac", "macos")])
     fake = _FakeRun({"local": (0, LINUX_OUTPUT, ""), "mac": (0, MACOS_OUTPUT, "")})
     _patch(monkeypatch, fake)
     monkeypatch.setenv(fleet.MACHINE_ENV, "Desk")
@@ -697,7 +680,7 @@ def test_an_impossible_measurement_excludes_the_machine_with_its_reason(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A NaN load or an infinite Windows disk is a reason in the table, never a crash or a pick."""
-    path = _write_list(tmp_path, [_entry("desk", "linux"), _entry("win", "windows")])
+    path = write_fleet_list(tmp_path, [fleet_row("desk", "linux"), fleet_row("win", "windows")])
     _patch(
         monkeypatch,
         _FakeRun(
@@ -721,7 +704,7 @@ def test_a_nan_weight_or_floor_in_the_list_exits_two(
 ) -> None:
     """``NaN`` is valid JSON to ``json.loads`` but never a weight or a floor."""
     path = tmp_path / "machines.json"
-    entry = json.dumps(_entry("a", "linux")).replace('"light": 1', '"light": NaN', 1)
+    entry = json.dumps(fleet_row("a", "linux")).replace('"light": 1', '"light": NaN', 1)
     _ = path.write_text('{"machines": [' + entry + "]}", encoding="utf-8")
     assert load_balancing.main(["--machines", str(path)]) == 2
     assert "weight.light must be a finite number" in capsys.readouterr().err

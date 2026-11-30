@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-
 import pytest
 import strawberry
 from apps.products import models as product_models
@@ -11,7 +9,7 @@ from apps.products.services import seed_data
 from django import forms
 from django.db import connection, models
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list, json_object
+from graphql_client import SchemaMount, json_list, json_object
 from strawberry import relay
 from typing_extensions import override
 
@@ -31,7 +29,7 @@ from django_strawberry_framework.utils._narrowing import dict_of
 from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
 from django_strawberry_framework.utils.typing import call_forwarded
 from tests._catalog_data import categories_from_seed, items_from_seed
-from tests._idioms import saved_pk
+from tests._idioms import PingQuery, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -40,30 +38,17 @@ _MOUNT = SchemaMount(__name__, "graphql-form-construction/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-@strawberry.type
-class _Query:
-    @strawberry.field
-    def ping(self) -> int:
-        return 1
-
-
 def _schema(mutation: type) -> DjangoSchema:
     optimizer = DjangoOptimizerExtension()
     return DjangoSchema(
-        query=_Query,
+        query=PingQuery,
         mutation=mutation,
         extensions=[lambda: optimizer],
         error_policy={"enabled": False},
     )
 
 
-def _post(schema: DjangoSchema, document: str, *, variables: Mapping[str, object]) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            document,
-            variables=variables,
-            url="/graphql-form-construction/",
-        )
+_post = _MOUNT.payload
 
 
 @pytest.mark.django_db
@@ -578,7 +563,7 @@ def test_plain_form_passed_deadline_stops_before_perform_mutate_or_any_read() ->
 
     finalize_django_types()
     schema = DjangoSchema(
-        query=_Query,
+        query=PingQuery,
         mutation=Mutation,
         resource_policy=ResourcePolicy(execution_deadline_seconds=0.000000000001),
         error_policy={"enabled": False},

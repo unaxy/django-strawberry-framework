@@ -135,12 +135,11 @@ def _schema(filters: type[FilterSet], *, ranged: bool = False) -> DjangoSchema:
 
 
 def _post(schema: DjangoSchema, where: object) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            "query($where: JSON!) { rows(where: $where) { name } }",
-            variables={"where": where},
-            url="/graphql-filter-widgets/",
-        )
+    return _MOUNT.payload(
+        schema,
+        "query($where: JSON!) { rows(where: $where) { name } }",
+        variables={"where": where},
+    )
 
 
 _RANGE_DOCUMENT = (
@@ -149,12 +148,11 @@ _RANGE_DOCUMENT = (
 
 
 def _range_post(schema: DjangoSchema, start: str | None, end: str | None) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            _RANGE_DOCUMENT,
-            variables={"start": start, "end": end},
-            url="/graphql-filter-widgets/",
-        )
+    return _MOUNT.payload(
+        schema,
+        _RANGE_DOCUMENT,
+        variables={"start": start, "end": end},
+    )
 
 
 def _expected(names: Sequence[str]) -> JSONObject:

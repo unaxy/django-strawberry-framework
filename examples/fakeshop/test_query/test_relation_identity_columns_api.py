@@ -620,12 +620,11 @@ def _schema(
 
 
 def _post(schema: DjangoSchema, where: JSONObject) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            "query($where: JSON!) { rows(where: $where) { name } allRows { name } }",
-            variables={"where": where},
-            url="/graphql-identity-columns/",
-        )
+    return _MOUNT.payload(
+        schema,
+        "query($where: JSON!) { rows(where: $where) { name } allRows { name } }",
+        variables={"where": where},
+    )
 
 
 def _names(source: type[Model]) -> list[str]:

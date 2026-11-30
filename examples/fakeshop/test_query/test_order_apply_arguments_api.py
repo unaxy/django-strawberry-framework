@@ -88,9 +88,9 @@ def _schema(metadata: str) -> DjangoSchema:
 
 
 def _post(schema: DjangoSchema) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            """
+    return _MOUNT.payload(
+        schema,
+        """
             {
               rows(descending: false) {
                 name
@@ -100,8 +100,7 @@ def _post(schema: DjangoSchema) -> JSONObject:
               }
             }
             """,
-            url="/graphql-order-arguments/",
-        )
+    )
 
 
 @pytest.mark.django_db

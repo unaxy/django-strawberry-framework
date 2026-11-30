@@ -19,7 +19,7 @@ from apps.library import models
 from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from graphql import GraphQLError
-from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list, json_str
+from graphql_client import JSONObject, SchemaMount, json_list, json_str
 from strategy_schemas import make_django_type
 
 from django_strawberry_framework import (
@@ -115,11 +115,10 @@ def _world() -> None:
 
 
 def _names(schema: DjangoSchema, arguments: str) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            f"{{ branches({arguments}) {{ edges {{ node {{ name }} }} }} }}",
-            url="/graphql-related-declaration-names/",
-        )
+    return _MOUNT.payload(
+        schema,
+        f"{{ branches({arguments}) {{ edges {{ node {{ name }} }} }} }}",
+    )
 
 
 def _expected(names: list[str]) -> JSONObject:

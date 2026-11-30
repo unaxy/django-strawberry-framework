@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, TypeVar
 
 import pytest
@@ -18,7 +18,6 @@ from django_filters import CharFilter, Filter, ModelMultipleChoiceFilter
 from graphql_client import (
     JSONObject,
     SchemaMount,
-    graphql_payload,
     json_list,
     json_object,
     json_str,
@@ -49,14 +48,7 @@ _MOUNT = SchemaMount(__name__, "graphql-filter-querysets/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(
-    schema: DjangoSchema,
-    query: str,
-    *,
-    variables: Mapping[str, object] | None = None,
-) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(query, variables=variables, url="/graphql-filter-querysets/")
+_post = _MOUNT.payload
 
 
 def _named_type(description: object) -> tuple[str, str]:

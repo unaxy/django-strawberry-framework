@@ -19,7 +19,7 @@ from django.db import models as django_models
 from django.db import transaction
 from django.http import HttpRequest
 from django_filters import BooleanFilter, CharFilter
-from graphql_client import JSONObject, RecordCompiledSql, SchemaMount, graphql_payload
+from graphql_client import JSONObject, RecordCompiledSql, SchemaMount
 from strawberry.scalars import JSON
 
 from django_strawberry_framework import (
@@ -278,13 +278,12 @@ def _schema(world: _World) -> DjangoSchema:
 
 
 def _post(schema: DjangoSchema, where: JSONObject, label: str) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            f"query($where: JSON!) {{ rows(where: $where) {{ label: {label} }} "
-            f"allRows {{ label: {label} }} }}",
-            variables={"where": where},
-            url="/graphql-relation-worlds/",
-        )
+    return _MOUNT.payload(
+        schema,
+        f"query($where: JSON!) {{ rows(where: $where) {{ label: {label} }} "
+        f"allRows {{ label: {label} }} }}",
+        variables={"where": where},
+    )
 
 
 @pytest.mark.django_db

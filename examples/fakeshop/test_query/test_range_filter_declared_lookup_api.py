@@ -38,7 +38,7 @@ from apps.scalars import models as scalars
 from django.db.models import Model, QuerySet
 from django.http import QueryDict
 from django.utils import timezone
-from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list, json_str
+from graphql_client import JSONObject, SchemaMount, json_list, json_str
 from strawberry import relay
 
 from django_strawberry_framework import (
@@ -216,13 +216,7 @@ def _profile_schema(cell: _Cell) -> DjangoSchema:
     return DjangoSchema(query=Query, config=strawberry_config())
 
 
-def _post(schema: DjangoSchema, query: str, variables: JSONObject) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            query,
-            variables=variables,
-            url="/graphql-range-declared-lookup/",
-        )
+_post = _MOUNT.payload
 
 
 def _span_key(schema: DjangoSchema) -> str:

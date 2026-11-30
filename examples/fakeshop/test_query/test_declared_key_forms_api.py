@@ -1,7 +1,7 @@
 """Native key filters publish their stored-column scalar and validate raw key bounds over HTTP."""
 
 import uuid
-from collections.abc import Generator, Mapping
+from collections.abc import Generator
 from contextlib import contextmanager
 from decimal import Decimal
 
@@ -14,7 +14,6 @@ from graphql_client import (
     JSONObject,
     JSONValue,
     SchemaMount,
-    graphql_payload,
     json_list,
     json_object,
     json_str,
@@ -48,13 +47,7 @@ _MOUNT = SchemaMount(__name__, "graphql-declared-keys/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(
-    schema: DjangoSchema,
-    document: str,
-    variables: Mapping[str, object] | None = None,
-) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(document, variables=variables, url="/graphql-declared-keys/")
+_post = _MOUNT.payload
 
 
 def _key(self: Model) -> str:

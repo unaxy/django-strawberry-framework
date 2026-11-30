@@ -56,6 +56,14 @@ JSONValue: TypeAlias = (
 )
 #: ``json.loads`` typed as the ``object`` a decode returns; :func:`json_object` narrows it.
 json_loads: Callable[[str | bytes], object] = json.loads
+#: The ``errors`` envelope a located row deleted after authorization answers with.
+CONFLICT_ERRORS = [
+    {
+        "field": "id",
+        "messages": ["The row was changed or removed by a concurrent operation; retry."],
+        "codes": ["conflict"],
+    },
+]
 
 
 def _is_object_dict(value: object) -> TypeIs[dict[object, object]]:
@@ -454,6 +462,7 @@ class SchemaMount:
     ) -> None:
         """Build the sync route at ``route`` and the async one at ``async_route``, if named."""
         self.module = module
+        self.route = route
         self.schema: strawberry.Schema | None = None
         self.urlpatterns: list[URLPattern] = []
         if route is not None:
@@ -475,3 +484,13 @@ class SchemaMount:
                 yield
         finally:
             self.schema = None
+
+    def payload(
+        self,
+        schema: strawberry.Schema,
+        query: str,
+        variables: Mapping[str, object] | None = None,
+    ) -> JSONObject:
+        """POST ``query`` to the sync route while ``schema`` is served; return the parsed JSON."""
+        with self.serving(schema):
+            return graphql_payload(query, variables=variables, url=f"/{self.route}")

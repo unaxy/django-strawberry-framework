@@ -2744,10 +2744,7 @@ def _project_schema_under(converter: str) -> DjangoSchema:
     )
 
 
-def _post_schema(schema: DjangoSchema, query: str) -> JSONObject:
-    """POST ``query`` to ``schema`` over the module's ``/graphql-cursor/`` mount."""
-    with _CURSOR_MOUNT.serving(schema):
-        return graphql_payload(query, url="/graphql-cursor/")
+_post_schema = _CURSOR_MOUNT.payload
 
 
 def _coded_errors(payload: JSONObject) -> list[tuple[object, object]]:

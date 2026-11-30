@@ -60,7 +60,6 @@ from django.utils.functional import SimpleLazyObject
 from graphql_client import (
     JSONObject,
     SchemaMount,
-    graphql_payload,
     json_at,
     json_list,
     json_object,
@@ -117,14 +116,7 @@ _MOUNT = SchemaMount(__name__, "graphql-refetch/", async_route="graphql-refetch-
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(
-    schema: strawberry.Schema,
-    query: str,
-    *,
-    variables: Mapping[str, object] | None = None,
-) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(query, variables=variables, url="/graphql-refetch/")
+_post = _MOUNT.payload
 
 
 async def _post_async(

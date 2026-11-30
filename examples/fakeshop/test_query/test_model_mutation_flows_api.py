@@ -1,6 +1,6 @@
 """Live HTTP tests for model-mutation identities, relation decoding and write-error names."""
 
-from collections.abc import Generator, Mapping
+from collections.abc import Generator
 from contextlib import contextmanager
 
 import pytest
@@ -13,7 +13,7 @@ from django.db import connection
 from django.db.models import Model, QuerySet
 from django.db.models.signals import m2m_changed, pre_save
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount, graphql_payload, json_at, json_list
+from graphql_client import JSONObject, SchemaMount, json_at, json_list
 from strawberry import relay
 from strawberry.schema.config import StrawberryConfig
 from strawberry.schema.name_converter import NameConverter
@@ -33,19 +33,13 @@ from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.input_values import UNSET
 from tests._catalog_data import categories_from_seed
+from tests._idioms import PingQuery
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
 
 _MOUNT = SchemaMount(__name__, "graphql-model-flows/")
 urlpatterns = _MOUNT.urlpatterns
-
-
-@strawberry.type
-class _Query:
-    @strawberry.field
-    def ping(self) -> int:
-        return 1
 
 
 def _schema(
@@ -56,7 +50,7 @@ def _schema(
 ) -> DjangoSchema:
     optimizer = DjangoOptimizerExtension()
     return DjangoSchema(
-        query=_Query,
+        query=PingQuery,
         mutation=mutation,
         config=config,
         resource_policy=resource_policy,
@@ -64,14 +58,7 @@ def _schema(
     )
 
 
-def _post(
-    schema: DjangoSchema,
-    document: str,
-    variables: Mapping[str, object] | None = None,
-) -> JSONObject:
-    """Decode the entire HTTP envelope and restore this mount even when the request raises."""
-    with _MOUNT.serving(schema):
-        return graphql_payload(document, variables=variables, url="/graphql-model-flows/")
+_post = _MOUNT.payload
 
 
 def _error(field: str) -> JSONObject:

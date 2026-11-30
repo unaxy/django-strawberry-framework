@@ -12,7 +12,7 @@ comparison return the wrong row. Published input names come from the executing
 schema's Strawberry definitions and configured NameConverter.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import TypeVar
 
 import pytest
@@ -20,7 +20,7 @@ import strawberry
 from apps.library import models as library_models
 from django.db import connection, models
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount, graphql_payload, json_at, json_list, json_str
+from graphql_client import JSONObject, SchemaMount, json_at, json_list, json_str
 from strategy_schemas import make_django_type
 from typing_extensions import override
 
@@ -45,13 +45,7 @@ _MOUNT = SchemaMount(__name__, "graphql-generated-relations/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(schema: DjangoSchema, document: str, *, variables: Mapping[str, object]) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            document,
-            variables=variables,
-            url="/graphql-generated-relations/",
-        )
+_post = _MOUNT.payload
 
 
 def _schema(

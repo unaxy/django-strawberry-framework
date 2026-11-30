@@ -29,7 +29,6 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
-    graphql_payload,
     json_at,
     json_list,
     json_str,
@@ -60,7 +59,7 @@ from django_strawberry_framework.utils.typing import (
     graphql_type_of,
     object_result,
 )
-from tests._idioms import model_tables
+from tests._idioms import PingQuery, model_tables
 
 if TYPE_CHECKING:
     from django.db.models.expressions import Combinable
@@ -72,14 +71,7 @@ _MOUNT = SchemaMount(__name__, "graphql-converter/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(
-    schema: DjangoSchema,
-    query: str,
-    *,
-    variables: Mapping[str, object] | None = None,
-) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(query, variables=variables, url="/graphql-converter/")
+_post = _MOUNT.payload
 
 
 _EMPTY_LABEL_CHOICES: list[tuple[str | None, str]] = [
@@ -394,18 +386,12 @@ def test_a_nullable_empty_label_choice_write_preserves_the_three_stored_values(
             permission_classes = []
 
     @strawberry.type
-    class Query:
-        @strawberry.field
-        def ping(self) -> int:
-            return 1
-
-    @strawberry.type
     class Mutation:
         create_owner = DjangoMutationField(CreateNullableChoice)
 
     finalize_django_types()
     assert registry.get(owner_model) is NullableChoiceType
-    schema = DjangoSchema(query=Query, mutation=Mutation, config=strawberry_config())
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, config=strawberry_config())
     document = """
     mutation ($status: NullableChoiceTypeStatusEnum) {
       createOwner(data: { status: $status }) {
@@ -695,18 +681,12 @@ def test_a_literal_cased_choice_member_writes_its_stored_value(literal: str, sto
             permission_classes = []
 
     @strawberry.type
-    class Query:
-        @strawberry.field
-        def ping(self) -> int:
-            return 1
-
-    @strawberry.type
     class Mutation:
         create_owner = DjangoMutationField(CreateLiteralChoice)
 
     finalize_django_types()
     assert registry.get(owner_model) is LiteralChoiceType
-    schema = DjangoSchema(query=Query, mutation=Mutation, config=strawberry_config())
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, config=strawberry_config())
     document = (
         "mutation { createOwner(data: { status: "
         + literal

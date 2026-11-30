@@ -16,7 +16,6 @@ request has no wire shape for any of it, so there is no live sibling in
 from __future__ import annotations
 
 import dataclasses
-import json
 import shlex
 import socket
 import subprocess
@@ -26,6 +25,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from docs.fleet.scripts import fleet
+from tests._idioms import fleet_row, write_fleet_list
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -42,29 +42,11 @@ def _machine(name: str, os_name: str = "linux") -> fleet.Machine:
     )
 
 
-def _write_list(tmp_path: Path, machines: list[dict[str, object]]) -> Path:
-    path = tmp_path / "machines.json"
-    _ = path.write_text(json.dumps({"machines": machines}), encoding="utf-8")
-    return path
-
-
-def _entry(name: str, os_name: str, **fields: object) -> dict[str, object]:
-    return {
-        "name": name,
-        "ssh": name,
-        "os": os_name,
-        "repo": "~/projects/repo",
-        "weight": {"light": 1, "heavy": 1},
-        "floors": {"light": {}, "heavy": {}},
-        **fields,
-    }
-
-
 def _checkout(tmp_path: Path, machines: list[dict[str, object]]) -> Path:
     """Return a checkout root under ``tmp_path`` holding ``machines`` as its list."""
     listed = tmp_path / fleet.MACHINES_PATH
     listed.parent.mkdir(parents=True)
-    _ = _write_list(listed.parent, machines)
+    _ = write_fleet_list(listed.parent, machines)
     return tmp_path
 
 
@@ -83,9 +65,9 @@ def test_the_tracked_machine_list_loads_with_the_current_fleet() -> None:
 
 
 def test_other_projects_defaults_to_false_and_reads_a_boolean(tmp_path: Path) -> None:
-    listed = _write_list(
+    listed = write_fleet_list(
         tmp_path,
-        [_entry("a", "macos", other_projects=True), _entry("b", "linux")],
+        [fleet_row("a", "macos", other_projects=True), fleet_row("b", "linux")],
     )
     assert [machine.other_projects for machine in fleet.load_machines(listed)] == [True, False]
 
@@ -94,68 +76,71 @@ def test_other_projects_defaults_to_false_and_reads_a_boolean(tmp_path: Path) ->
     ("machines", "message"),
     [
         ([], "non-empty list"),
-        ([_entry("a", "linux"), _entry("a", "linux")], "duplicate machine name(s) a"),
-        ([_entry("a", "plan9")], "is not one of"),
-        ([_entry("a", "linux", weight={"light": 1})], "no 'heavy' weight"),
-        ([_entry("a", "linux", weight={"light": "1", "heavy": 1})], "must be a number"),
-        ([_entry("a", "linux", weight={"light": True, "heavy": 1})], "must be a number"),
+        ([fleet_row("a", "linux"), fleet_row("a", "linux")], "duplicate machine name(s) a"),
+        ([fleet_row("a", "plan9")], "is not one of"),
+        ([fleet_row("a", "linux", weight={"light": 1})], "no 'heavy' weight"),
+        ([fleet_row("a", "linux", weight={"light": "1", "heavy": 1})], "must be a number"),
+        ([fleet_row("a", "linux", weight={"light": True, "heavy": 1})], "must be a number"),
         (
-            [_entry("a", "linux", weight={"light": 1, "heavy": 1, "medium": 1})],
+            [fleet_row("a", "linux", weight={"light": 1, "heavy": 1, "medium": 1})],
             "unknown mode(s) medium",
         ),
         (
-            [_entry("a", "macos", floors={"light": {"heavy_slots": 3}})],
+            [fleet_row("a", "macos", floors={"light": {"heavy_slots": 3}})],
             "heavy_slots cannot be measured on macos",
         ),
         (
-            [_entry("a", "windows", floors={"heavy": {"max_psi_memory_full_avg10": 5}})],
+            [fleet_row("a", "windows", floors={"heavy": {"max_psi_memory_full_avg10": 5}})],
             "cannot be measured on windows",
         ),
-        ([_entry("a", "linux", ssh="")], "ssh must be a non-empty string"),
-        ([_entry("a", "linux", ssh="-oProxyCommand=x")], "which ssh reads as an option"),
+        ([fleet_row("a", "linux", ssh="")], "ssh must be a non-empty string"),
+        ([fleet_row("a", "linux", ssh="-oProxyCommand=x")], "which ssh reads as an option"),
         (
-            [_entry("a", "linux", weight={"light": float("nan"), "heavy": 1})],
+            [fleet_row("a", "linux", weight={"light": float("nan"), "heavy": 1})],
             "weight.light must be a finite number of at least 0, got nan",
         ),
         (
-            [_entry("a", "linux", weight={"light": -1, "heavy": 1})],
+            [fleet_row("a", "linux", weight={"light": -1, "heavy": 1})],
             "weight.light must be a finite number of at least 0",
         ),
         (
-            [_entry("a", "linux", floors={"light": {"min_mem_available_gib": float("nan")}})],
+            [fleet_row("a", "linux", floors={"light": {"min_mem_available_gib": float("nan")}})],
             "min_mem_available_gib must be a finite number of at least 0, got nan",
         ),
         (
-            [_entry("a", "linux", floors={"light": {"min_disk_free_gib": float("inf")}})],
+            [fleet_row("a", "linux", floors={"light": {"min_disk_free_gib": float("inf")}})],
             "min_disk_free_gib must be a finite number of at least 0, got inf",
         ),
         (
-            [_entry("a", "linux", floors={"heavy": {"heavy_slots": 10**400}})],
+            [fleet_row("a", "linux", floors={"heavy": {"heavy_slots": 10**400}})],
             "heavy_slots must be finite",
         ),
-        ([_entry("a", "linux", aliases="box")], "aliases must be a list"),
-        ([_entry("a", "macos", other_projects="yes")], "other_projects must be true or false"),
-        ([_entry("a", "macos", other_projects=1)], "other_projects must be true or false"),
-        ([_entry("a", "linux", aliases=[""])], "aliases must be a list"),
+        ([fleet_row("a", "linux", aliases="box")], "aliases must be a list"),
+        ([fleet_row("a", "macos", other_projects="yes")], "other_projects must be true or false"),
+        ([fleet_row("a", "macos", other_projects=1)], "other_projects must be true or false"),
+        ([fleet_row("a", "linux", aliases=[""])], "aliases must be a list"),
         (
-            [_entry("a", "linux", aliases=["Box.local"]), _entry("b", "macos", aliases=["box"])],
+            [
+                fleet_row("a", "linux", aliases=["Box.local"]),
+                fleet_row("b", "macos", aliases=["box"]),
+            ],
             "name(s) box listed more than once",
         ),
         (
-            [_entry("a", "linux"), _entry("b", "macos", aliases=["A"])],
+            [fleet_row("a", "linux"), fleet_row("b", "macos", aliases=["A"])],
             "name(s) a listed more than once",
         ),
-        ([_entry("a", "linux", aliases=["a.lan"])], "name(s) a listed more than once"),
-        ([_entry(".", "linux")], "name '.' is empty before its first dot"),
-        ([_entry(".local", "linux")], "name '.local' is empty before its first dot"),
-        ([_entry("a", "linux", aliases=[".x"])], "aliases: '.x' empty before the first dot"),
-        ([_entry(" ", "linux")], "name ' ' is empty before its first dot"),
-        ([_entry("a", "linux", aliases=[" "])], "aliases: ' ' empty before the first dot"),
+        ([fleet_row("a", "linux", aliases=["a.lan"])], "name(s) a listed more than once"),
+        ([fleet_row(".", "linux")], "name '.' is empty before its first dot"),
+        ([fleet_row(".local", "linux")], "name '.local' is empty before its first dot"),
+        ([fleet_row("a", "linux", aliases=[".x"])], "aliases: '.x' empty before the first dot"),
+        ([fleet_row(" ", "linux")], "name ' ' is empty before its first dot"),
+        ([fleet_row("a", "linux", aliases=[" "])], "aliases: ' ' empty before the first dot"),
         (
-            [_entry("a", "linux", hostnames=["a"])],
+            [fleet_row("a", "linux", hostnames=["a"])],
             "unknown key hostnames; former names go in aliases",
         ),
-        ([_entry("a", "linux", floors=[])], "floors must be an object"),
+        ([fleet_row("a", "linux", floors=[])], "floors must be an object"),
     ],
 )
 def test_a_machine_list_breaking_the_schema_is_refused(
@@ -165,7 +150,7 @@ def test_a_machine_list_breaking_the_schema_is_refused(
 ) -> None:
     """Each schema rule refuses with a message naming the entry and the rule."""
     with pytest.raises(fleet.MachineListError) as raised:
-        _ = fleet.load_machines(_write_list(tmp_path, machines))
+        _ = fleet.load_machines(write_fleet_list(tmp_path, machines))
     assert message in str(raised.value)
 
 
@@ -185,19 +170,19 @@ def test_machines_reads_the_list_of_the_checkout_named() -> None:
 
 
 def test_machines_of_another_checkout_reads_that_checkouts_list(tmp_path: Path) -> None:
-    repo = _checkout(tmp_path, [_entry("b", "linux"), _entry("a", "macos")])
+    repo = _checkout(tmp_path, [fleet_row("b", "linux"), fleet_row("a", "macos")])
     assert [entry.name for entry in fleet.machines(repo)] == ["b", "a"]
 
 
 def test_machine_returns_the_entry_of_that_name(tmp_path: Path) -> None:
-    repo = _checkout(tmp_path, [_entry("a", "linux"), _entry("b", "macos")])
+    repo = _checkout(tmp_path, [fleet_row("a", "linux"), fleet_row("b", "macos")])
     found = fleet.machine("b", repo)
     assert (found.name, found.os) == ("b", "macos")
 
 
 def test_machine_refuses_a_name_the_list_lacks_naming_the_list(tmp_path: Path) -> None:
     """No ``KeyError`` and no ``None``: a list error naming the file and what it holds."""
-    repo = _checkout(tmp_path, [_entry("a", "linux"), _entry("b", "macos")])
+    repo = _checkout(tmp_path, [fleet_row("a", "linux"), fleet_row("b", "macos")])
     with pytest.raises(fleet.MachineListError) as raised:
         _ = fleet.machine("c", repo)
     message = str(raised.value)
@@ -207,7 +192,7 @@ def test_machine_refuses_a_name_the_list_lacks_naming_the_list(tmp_path: Path) -
 
 
 def test_machine_refuses_a_broken_list(tmp_path: Path) -> None:
-    repo = _checkout(tmp_path, [_entry("a", "plan9")])
+    repo = _checkout(tmp_path, [fleet_row("a", "plan9")])
     with pytest.raises(fleet.MachineListError, match="is not one of"):
         _ = fleet.machine("a", repo)
 
@@ -249,8 +234,8 @@ def _named(monkeypatch: pytest.MonkeyPatch, hostname: str, override: str | None 
 
 
 ALIASED = [
-    _entry("rio-ubu", "linux"),
-    _entry("rio-air", "macos", aliases=["Riordens-MacBook-Air"]),
+    fleet_row("rio-ubu", "linux"),
+    fleet_row("rio-air", "macos", aliases=["Riordens-MacBook-Air"]),
 ]
 
 
@@ -312,7 +297,7 @@ def test_a_stored_name_reads_as_the_row_whose_name_or_alias_it_is(
     assert fleet.canonical(stored, fleet.machines(repo)) == expected
 
 
-@pytest.mark.parametrize("listed", [None, [_entry("a", "plan9")]])
+@pytest.mark.parametrize("listed", [None, [fleet_row("a", "plan9")]])
 def test_a_stored_name_reads_as_itself_short_when_the_list_is_unreadable(
     tmp_path: Path,
     listed: list[dict[str, object]] | None,
@@ -571,8 +556,8 @@ def test_a_host_name_reaches_the_row_whose_name_alias_or_ssh_host_it_is(
     repo = _checkout(
         tmp_path,
         [
-            _entry("rio-ubu", "linux"),
-            _entry("rio-air", "macos", ssh="air-ssh", aliases=["Riordens-MacBook-Air"]),
+            fleet_row("rio-ubu", "linux"),
+            fleet_row("rio-air", "macos", ssh="air-ssh", aliases=["Riordens-MacBook-Air"]),
         ],
     )
     found = fleet.reached_as(host, fleet.machines(repo))

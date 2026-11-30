@@ -30,7 +30,6 @@ from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
     SchemaMount,
-    graphql_payload,
     json_at,
     json_list,
     json_object,
@@ -55,14 +54,7 @@ _MOUNT = SchemaMount(__name__, "graphql-keyset-order/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(
-    schema: DjangoSchema,
-    query: str,
-    *,
-    variables: Mapping[str, object] | None = None,
-) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(query, variables=variables, url="/graphql-keyset-order/")
+_post = _MOUNT.payload
 
 
 def _names(page: JSONObject) -> list[str]:

@@ -135,6 +135,7 @@ from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import instance_state
 from django_strawberry_framework.utils._queryset_private import set_queryset_hints
+from tests._idioms import PingQuery
 
 _UPDATE_BOOK_TITLE_VALIDATOR_MUTATION = """
 mutation($id: ID!, $d: AliasValidatedBookSerializerPartialInput!) {
@@ -1726,18 +1727,12 @@ def test_custom_nodeid_mutation_resolves_real_pk_on_write_alias() -> None:
             operation = "update"
 
     @strawberry.type
-    class Query:
-        @strawberry.field
-        def ping(self) -> int:
-            return 1
-
-    @strawberry.type
     class Mutation:
         update_category = DjangoMutationField(UpdateCategory)
 
     finalize_django_types()
     _MOUNT.schema = DjangoSchema(
-        query=Query,
+        query=PingQuery,
         mutation=Mutation,
         config=strawberry_config(),
         extensions=[],

@@ -75,7 +75,7 @@ from django_strawberry_framework import (
     finalize_django_types,
 )
 from django_strawberry_framework.testing import AsyncTestClient
-from tests._idioms import ModelSerializerBase, saved_pk
+from tests._idioms import ModelSerializerBase, PingQuery, saved_pk
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -353,12 +353,6 @@ def _schema() -> DjangoSchema:
             permission_classes = []
 
     @strawberry.type
-    class Query:
-        @strawberry.field
-        def ping(self) -> int:
-            return 1
-
-    @strawberry.type
     class Mutation:
         create_hold = DjangoMutationField(CreateHold)
         create_hold_via_form = DjangoMutationField(CreateHoldViaForm)
@@ -368,7 +362,7 @@ def _schema() -> DjangoSchema:
 
     del ItemNode, ItemHoldNode
     finalize_django_types()
-    return DjangoSchema(query=Query, mutation=Mutation, error_policy={"enabled": False})
+    return DjangoSchema(query=PingQuery, mutation=Mutation, error_policy={"enabled": False})
 
 
 _RESULT = "result { reason } errors { field messages codes }"
@@ -972,12 +966,6 @@ def _family_schema() -> DjangoSchema:
             permission_classes = []
 
     @strawberry.type
-    class Query:
-        @strawberry.field
-        def ping(self) -> int:
-            return 1
-
-    @strawberry.type
     class Mutation:
         create_venue_family = DjangoMutationField(CreateVenueFamily)
         update_venue_family = DjangoMutationField(UpdateVenueFamily)
@@ -992,7 +980,7 @@ def _family_schema() -> DjangoSchema:
 
     del VenueNode, OpenVenueNode, LendingDeskNode
     finalize_django_types()
-    return DjangoSchema(query=Query, mutation=Mutation, error_policy={"enabled": False})
+    return DjangoSchema(query=PingQuery, mutation=Mutation, error_policy={"enabled": False})
 
 
 #: (root field suffix, serializer class name) per backing model.

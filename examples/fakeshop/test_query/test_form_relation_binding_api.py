@@ -1,7 +1,5 @@
 """Live HTTP form tests for relation-key reconstruction, replacement and decode refusals."""
 
-from collections.abc import Mapping
-
 import pytest
 import strawberry
 from apps.library import models
@@ -14,7 +12,6 @@ from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
     SchemaMount,
-    graphql_payload,
     json_at,
     json_list,
     post_lock_rereads,
@@ -35,6 +32,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import dict_of, read_attr
 from tests._catalog_data import categories_from_seed
+from tests._idioms import PingQuery
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -43,23 +41,13 @@ _MOUNT = SchemaMount(__name__, "graphql-form-relations/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-@strawberry.type
-class _Query:
-    @strawberry.field
-    def ping(self) -> int:
-        return 1
-
-
 def _schema(mutation: type[object]) -> DjangoSchema:
     finalize_django_types()
     optimizer = DjangoOptimizerExtension()
-    return DjangoSchema(query=_Query, mutation=mutation, extensions=[lambda: optimizer])
+    return DjangoSchema(query=PingQuery, mutation=mutation, extensions=[lambda: optimizer])
 
 
-def _post(schema: DjangoSchema, document: str, variables: Mapping[str, object]) -> JSONObject:
-    """Read the native HTTP response and restore this test's schema mount on every exit."""
-    with _MOUNT.serving(schema):
-        return graphql_payload(document, variables=variables, url="/graphql-form-relations/")
+_post = _MOUNT.payload
 
 
 def _relation_error(field: str) -> JSONObject:
@@ -354,7 +342,7 @@ def test_sync_form_create_meeting_an_async_relation_hook_is_a_sync_misuse_error(
 
     del ItemNode
     finalize_django_types()
-    schema = DjangoSchema(query=_Query, mutation=Mutation, error_policy={"enabled": False})
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy={"enabled": False})
 
     payload = _post(
         schema,

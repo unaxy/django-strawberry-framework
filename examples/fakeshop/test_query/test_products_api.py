@@ -80,6 +80,7 @@ from django.db.models.signals import post_save, pre_save
 from django.test import AsyncClient, Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
+    CONFLICT_ERRORS,
     DeleteAfterAuthorization,
     JSONObject,
     SchemaMount,
@@ -7115,16 +7116,6 @@ _UPDATE_ITEM_INPUTS = {
     "updateItemViaSerializer": "ItemSerializerPartialInput",
 }
 
-#: The envelope a located row deleted after authorization answers with.
-_CONFLICT_ERRORS = [
-    {
-        "field": "id",
-        "messages": ["The row was changed or removed by a concurrent operation; retry."],
-        "codes": ["conflict"],
-    },
-]
-
-
 #: The write a forced update of a deleted ``Item`` runs: the zero-row ``UPDATE`` inside its
 #: own savepoint, rolled back; the absence probe; the pipeline's rollback and releases.
 _FORCED_UPDATE_CONFLICT = [
@@ -7239,7 +7230,7 @@ def test_update_of_an_item_deleted_after_authorization_is_conflict_over_http(
 
     payload = response_json(response)
     assert "errors" not in payload, payload
-    assert json_at(payload, "data", mutation) == {"node": None, "errors": _CONFLICT_ERRORS}
+    assert json_at(payload, "data", mutation) == {"node": None, "errors": CONFLICT_ERRORS}
     assert (
         statement_shapes_after_last_delete(
             [query["sql"] for query in captured.captured_queries],
@@ -7279,7 +7270,7 @@ def test_delete_of_an_item_deleted_after_authorization_is_conflict_over_http(
 
     payload = response_json(response)
     assert "errors" not in payload, payload
-    assert json_at(payload, "data", "deleteItem") == {"node": None, "errors": _CONFLICT_ERRORS}
+    assert json_at(payload, "data", "deleteItem") == {"node": None, "errors": CONFLICT_ERRORS}
     assert _stored_item(item.pk) == before
 
 
@@ -7405,7 +7396,7 @@ def test_item_update_whose_category_delete_cascaded_to_the_row_is_conflict_over_
 
     result, sql = _post_item_race(mutation, item, _item_race_input(shape, category, other))
 
-    assert result == {"node": None, "errors": _CONFLICT_ERRORS}
+    assert result == {"node": None, "errors": CONFLICT_ERRORS}
     assert statement_shapes_after_last_delete(sql) == [
         *["SELECT"] * (category_reads + 1),
         *_ITEM_REFUSED_TAIL,
@@ -7443,7 +7434,7 @@ def test_item_update_leaving_out_a_category_whose_delete_cascaded_to_the_row_is_
 
     result, sql = _post_item_race("updateItem", item, _item_race_input("omit", category, other))
 
-    assert result == {"node": None, "errors": _CONFLICT_ERRORS}
+    assert result == {"node": None, "errors": CONFLICT_ERRORS}
     assert statement_shapes_after_last_delete(sql) == [
         "SELECT",
         "SAVEPOINT",
@@ -7645,7 +7636,7 @@ def test_update_whose_saved_row_vanishes_before_the_refetch_is_conflict_over_htt
 
     payload = response_json(response)
     assert "errors" not in payload, payload
-    assert json_at(payload, "data", "updateItem") == {"node": None, "errors": _CONFLICT_ERRORS}
+    assert json_at(payload, "data", "updateItem") == {"node": None, "errors": CONFLICT_ERRORS}
     assert _stored_item(item.pk) == before
 
 

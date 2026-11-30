@@ -19,7 +19,7 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django_filters import BooleanFilter, CharFilter, ChoiceFilter, Filter, ModelChoiceFilter
 from django_filters.filterset import BaseFilterSet
-from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list, json_object
+from graphql_client import JSONObject, SchemaMount, json_list, json_object
 from strawberry import relay
 from strawberry.scalars import JSON
 from strawberry.types import Info
@@ -43,13 +43,7 @@ _MOUNT = SchemaMount(__name__, "graphql-filter-absence/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(schema: DjangoSchema, query: str, variables: Mapping[str, object]) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            query,
-            variables=variables,
-            url="/graphql-filter-absence/",
-        )
+_post = _MOUNT.payload
 
 
 class _OpenIssuesCharFilter(CharFilter):

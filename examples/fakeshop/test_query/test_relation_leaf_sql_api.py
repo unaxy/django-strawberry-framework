@@ -12,7 +12,7 @@ import strawberry
 from apps.library import models
 from django.db.models import QuerySet
 from django_filters import CharFilter
-from graphql_client import JSONObject, RecordCompiledSql, SchemaMount, graphql_payload
+from graphql_client import JSONObject, RecordCompiledSql, SchemaMount
 from strawberry.scalars import JSON
 from typing_extensions import override
 
@@ -133,12 +133,11 @@ def _world() -> None:
 
 
 def _post(schema: DjangoSchema, where: JSONObject) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            "query($where: JSON!) { rows(where: $where) { name } allRows { name } }",
-            variables={"where": where},
-            url="/graphql-relation-leaf-sql/",
-        )
+    return _MOUNT.payload(
+        schema,
+        "query($where: JSON!) { rows(where: $where) { name } allRows { name } }",
+        variables={"where": where},
+    )
 
 
 def _expected(names: Sequence[str]) -> JSONObject:

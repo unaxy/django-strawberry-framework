@@ -1331,3 +1331,36 @@ class UpperCaseNames(NameConverter):
     @override
     def get_graphql_name(self, obj: HasGraphQLName) -> str:
         return super().get_graphql_name(obj).upper()
+
+
+class RenameRelayId(NameConverter):
+    """Publishes every field Strawberry declares as ``id`` under ``identity``.
+
+    ``relay.Node``'s GlobalID field is one, so every Relay type's id reads ``identity``.
+    """
+
+    @override
+    def get_graphql_name(self, obj: HasGraphQLName) -> str:
+        if obj.graphql_name == "id":
+            return "identity"
+        return super().get_graphql_name(obj)
+
+
+def write_fleet_list(tmp_path: Path, machines: list[dict[str, object]]) -> Path:
+    """Write ``machines`` as a fleet ``machines.json`` under ``tmp_path``; return its path."""
+    path = tmp_path / "machines.json"
+    _ = path.write_text(json.dumps({"machines": machines}), encoding="utf-8")
+    return path
+
+
+def fleet_row(name: str, os_name: str, **fields: object) -> dict[str, object]:
+    """One ``machines.json`` row for ``name`` on ``os_name``, ``fields`` added or overriding."""
+    return {
+        "name": name,
+        "ssh": name,
+        "os": os_name,
+        "repo": "~/projects/repo",
+        "weight": {"light": 1, "heavy": 1},
+        "floors": {"light": {}, "heavy": {}},
+        **fields,
+    }

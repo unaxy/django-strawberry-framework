@@ -35,7 +35,7 @@ from django_filters import (
     TypedMultipleChoiceFilter,
 )
 from django_filters.fields import ChoiceField
-from graphql_client import JSONObject, SchemaMount, graphql_payload
+from graphql_client import JSONObject, SchemaMount
 from strawberry import relay
 from strawberry.schema.name_converter import HasGraphQLName, NameConverter
 from typing_extensions import override
@@ -68,9 +68,7 @@ _MOUNT = SchemaMount(__name__, "graphql-filter-declarations/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(schema: DjangoSchema, document: str) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(document, url="/graphql-filter-declarations/")
+_post = _MOUNT.payload
 
 
 _DEFERRED_CONSUMER = """

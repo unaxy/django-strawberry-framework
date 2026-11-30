@@ -17,7 +17,6 @@ from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
     SchemaMount,
-    graphql_payload,
     json_list,
     json_object,
     json_str,
@@ -51,7 +50,7 @@ from django_strawberry_framework.rest_framework.serializer_converter import (
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import dict_of
 from tests._catalog_data import categories_from_seed, items_from_seed
-from tests._idioms import ModelSerializerBase, is_object_dict, is_object_list
+from tests._idioms import ModelSerializerBase, PingQuery, is_object_dict, is_object_list
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -71,13 +70,6 @@ pytestmark = pytest.mark.usefixtures("private_registry")
 
 _MOUNT = SchemaMount(__name__, "graphql-serializer-runtime/")
 urlpatterns = _MOUNT.urlpatterns
-
-
-@strawberry.type
-class _Query:
-    @strawberry.field
-    def ping(self) -> int:
-        return 1
 
 
 def _schema(
@@ -117,7 +109,7 @@ def _schema(
     finalize_django_types()
     optimizer = DjangoOptimizerExtension()
     schema = DjangoSchema(
-        query=_Query,
+        query=PingQuery,
         mutation=Mutation,
         extensions=[lambda: optimizer],
         error_policy=ErrorPolicy(enabled=False) if expose_errors else None,
@@ -125,18 +117,7 @@ def _schema(
     return schema, CategoryNode, ItemNode
 
 
-def _post(
-    schema: DjangoSchema,
-    document: str,
-    variables: Mapping[str, object] | None = None,
-) -> JSONObject:
-    """Return the complete native HTTP envelope and restore the function's schema mount."""
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            document,
-            variables=variables,
-            url="/graphql-serializer-runtime/",
-        )
+_post = _MOUNT.payload
 
 
 def _document(schema: DjangoSchema, *, update: bool = False) -> str:
@@ -569,7 +550,7 @@ def test_serializer_field_outside_the_input_may_carry_any_name(
 
     del CategoryNode
     finalize_django_types()
-    schema = DjangoSchema(query=_Query, mutation=Mutation)
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation)
     document = _document(schema)
     input_name = document.split("$d: ", 1)[1].split("!", 1)[0]
     described = _post(schema, f'{{ __type(name: "{input_name}") {{ inputFields {{ name }} }} }}')
@@ -672,7 +653,7 @@ def _code_schema(scalar_mode: str, *, narrowed: bool) -> DjangoSchema:
     if second_code is not first_code:
         scalars[second_code] = strawberry.scalar(name="SecondCode")
     return DjangoSchema(
-        query=_Query,
+        query=PingQuery,
         mutation=Mutation,
         types=[CodeGenreType],
         config=strawberry_config(extra_scalar_map=scalars),

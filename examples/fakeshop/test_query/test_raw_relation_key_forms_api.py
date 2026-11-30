@@ -80,12 +80,11 @@ def _schema(filterset: type[FilterSet], model: type[Model], label: str) -> Djang
 
 
 def _post(schema: DjangoSchema, where: JSONObject, label: str) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            f"query($where: JSON!) {{ rows(where: $where) {{ {label} }} allRows {{ {label} }} }}",
-            variables={"where": where},
-            url="/graphql-raw-relation-form/",
-        )
+    return _MOUNT.payload(
+        schema,
+        f"query($where: JSON!) {{ rows(where: $where) {{ {label} }} allRows {{ {label} }} }}",
+        variables={"where": where},
+    )
 
 
 @pytest.mark.django_db

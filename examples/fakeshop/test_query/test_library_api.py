@@ -55,6 +55,7 @@ from django_filters import (
     TypedMultipleChoiceFilter,
 )
 from graphql_client import (
+    CONFLICT_ERRORS,
     DeleteAfterAuthorization,
     JSONObject,
     JSONValue,
@@ -123,7 +124,7 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils._queryset_private import (
     set_queryset_hints,
 )
-from tests._idioms import UpperCaseNames
+from tests._idioms import RenameRelayId, UpperCaseNames
 
 if TYPE_CHECKING:
     from django.db.backends.utils import _ExecuteParameters, _ExecuteQuery
@@ -4654,19 +4655,6 @@ async def test_async_publisher_relay_id_is_read_from_the_loaded_house_code(
     assert '"house_code"' in publisher_sql[0], publisher_sql
 
 
-class _RenameRelayId(NameConverter):
-    """Publishes every field Strawberry declares as ``id`` under ``identity``.
-
-    ``relay.Node``'s GlobalID field is one, so every Relay type's id reads ``identity``.
-    """
-
-    @override
-    def get_graphql_name(self, obj: HasGraphQLName) -> str:
-        if obj.graphql_name == "id":
-            return "identity"
-        return super().get_graphql_name(obj)
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("position", list(_ASYNC_PUBLISHER_ID_DOCUMENTS))
 async def test_async_publisher_relay_id_renamed_by_a_name_converter_reads_the_loaded_house_code(
@@ -4682,7 +4670,7 @@ async def test_async_publisher_relay_id_renamed_by_a_name_converter_reads_the_lo
     optimizer = DjangoOptimizerExtension()
     renamed = DjangoSchema(
         query=config_schema.Query,
-        config=strawberry_config(name_converter=_RenameRelayId()),
+        config=strawberry_config(name_converter=RenameRelayId()),
         extensions=[lambda: optimizer],
     )
     gollancz: JSONObject = {
@@ -26508,14 +26496,6 @@ def test_update_shelf_condition_writes_blank_over_http() -> None:
 # ``Meta.select_for_update = False``) answers ``conflict`` through the ``ModelForm`` flavor:
 # the form's save is split around ``commit=False`` and the row UPDATEd, never re-INSERTed.
 
-_FORM_UPDATE_CONFLICT_ERRORS = [
-    {
-        "field": "id",
-        "messages": ["The row was changed or removed by a concurrent operation; retry."],
-        "codes": ["conflict"],
-    },
-]
-
 
 def _forced_update_conflict(table: str) -> list[str]:
     """The write a forced update of a deleted single-table row runs, after its form's reads.
@@ -26650,7 +26630,7 @@ def test_form_update_of_a_row_deleted_after_authorization_is_conflict_over_http(
 
     assert "errors" not in payload, payload
     (result,) = json_object(payload, "data").values()
-    assert json_at(result, "errors") == _FORM_UPDATE_CONFLICT_ERRORS
+    assert json_at(result, "errors") == CONFLICT_ERRORS
     assert (
         statement_shapes_after_last_delete(
             [query["sql"] for query in captured.captured_queries],
@@ -26952,7 +26932,7 @@ def test_update_whose_row_vanished_before_validation_failed_is_conflict_over_htt
 
     assert "errors" not in payload, payload
     (result,) = json_object(payload, "data").values()
-    assert json_at(result, "errors") == _FORM_UPDATE_CONFLICT_ERRORS
+    assert json_at(result, "errors") == CONFLICT_ERRORS
     sql = [query["sql"] for query in captured.captured_queries]
     assert statement_shapes_after_last_delete(sql) == [
         *["SELECT"] * len(reads),
@@ -27001,9 +26981,7 @@ def test_update_leaving_out_a_relation_whose_row_vanished_is_conflict_at_the_wri
         payload = response_json(_post_graphql(case.query, variables=case.variables))
 
     assert "errors" not in payload, payload
-    assert json_at(payload, "data", "updateBookViaCustomInput", "errors") == (
-        _FORM_UPDATE_CONFLICT_ERRORS
-    )
+    assert json_at(payload, "data", "updateBookViaCustomInput", "errors") == CONFLICT_ERRORS
     sql = [query["sql"] for query in captured.captured_queries]
     assert statement_shapes_after_last_delete(sql) == [
         *["SELECT"] * (len(reads) - 1),

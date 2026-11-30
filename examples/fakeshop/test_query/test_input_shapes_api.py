@@ -55,6 +55,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils._narrowing import dict_of
+from tests._idioms import PingQuery
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -270,17 +271,11 @@ def test_a_validating_nullable_boolean_form_field_requires_a_boolean_over_http(
             called.append(dict_of(form.cleaned_data)["flag"])
 
     @strawberry.type
-    class InputQuery:
-        @strawberry.field
-        def ping(self) -> int:
-            return 1
-
-    @strawberry.type
     class InputMutation:
         submit_required = DjangoMutationField(SubmitRequired)
 
     finalize_django_types()
-    with _MOUNT.serving(DjangoSchema(query=InputQuery, mutation=InputMutation)):
+    with _MOUNT.serving(DjangoSchema(query=PingQuery, mutation=InputMutation)):
         response = post_graphql(
             f"mutation {{ submitRequired(data: {input_literal}) {{ ok errors {{ field }} }} }}",
             url="/graphql-input/",
@@ -321,13 +316,6 @@ def _holder_input_fields(
     }
 
 
-@strawberry.type
-class _HolderQuery:
-    @strawberry.field
-    def ping(self) -> int:
-        return 1
-
-
 @pytest.mark.django_db
 @pytest.mark.usefixtures("private_registry")
 def test_one_to_one_to_a_relay_primary_is_a_global_id_over_http() -> None:
@@ -362,7 +350,7 @@ def test_one_to_one_to_a_relay_primary_is_a_global_id_over_http() -> None:
     del PatronNode, MembershipCardNode
     finalize_django_types()
     fields = _holder_input_fields(
-        DjangoSchema(query=_HolderQuery, mutation=Mutation),
+        DjangoSchema(query=PingQuery, mutation=Mutation),
         "MembershipCardInput",
     )
 
@@ -431,7 +419,7 @@ def _digit_boundary_schema(
     del DigitBoundaryNode
     finalize_django_types()
     schema_cls = strawberry.Schema if plain else DjangoSchema
-    return schema_cls(query=_HolderQuery, mutation=Mutation, config=config), DigitBoundary
+    return schema_cls(query=PingQuery, mutation=Mutation, config=config), DigitBoundary
 
 
 @pytest.mark.django_db
@@ -626,6 +614,6 @@ def test_merged_narrowed_inputs_recased_alike_publish_both_names_over_http(
     finalize_django_types()
 
     assert _holder_input_fields(
-        DjangoSchema(query=_HolderQuery, mutation=Mutation),
+        DjangoSchema(query=PingQuery, mutation=Mutation),
         type_name,
     ) == (fields)

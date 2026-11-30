@@ -29,7 +29,6 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
-    graphql_payload,
     json_list,
     json_str,
     response_json,
@@ -47,6 +46,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.testing import AsyncTestClient
+from tests._idioms import PingQuery
 from tests._mti_relations import (
     create_mti_tag_tables,
     declare_mti_tag_models,
@@ -67,13 +67,7 @@ _MOUNT = SchemaMount(
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(
-    schema: DjangoSchema,
-    document: str,
-    variables: Mapping[str, object] | None = None,
-) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(document, variables=variables, url="/graphql-mti-composite/")
+_post = _MOUNT.payload
 
 
 async def _post_async(
@@ -303,18 +297,12 @@ def _composite_update_schema() -> DjangoSchema:
             permission_classes = []
 
     @strawberry.type
-    class Query:
-        @strawberry.field
-        def ping(self) -> int:
-            return 1
-
-    @strawberry.type
     class Mutation:
         update_composite = DjangoMutationField(UpdateComposite)
 
     del RpParentRow
     finalize_django_types()
-    return DjangoSchema(query=Query, mutation=Mutation, config=strawberry_config())
+    return DjangoSchema(query=PingQuery, mutation=Mutation, config=strawberry_config())
 
 
 def _composite_update_variables(member: str | None) -> dict[str, object]:

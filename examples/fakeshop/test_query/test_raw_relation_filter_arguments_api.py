@@ -15,7 +15,7 @@ import strawberry
 from apps.library import models
 from django.db import models as django_models
 from django_filters import BooleanFilter, CharFilter, ModelChoiceFilter, NumberFilter
-from graphql_client import JSONObject, RecordCompiledSql, SchemaMount, graphql_payload
+from graphql_client import RecordCompiledSql, SchemaMount
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -35,13 +35,7 @@ _MOUNT = SchemaMount(__name__, "graphql-raw-relation-arguments/")
 urlpatterns = _MOUNT.urlpatterns
 
 
-def _post(schema: DjangoSchema, document: str, variables: JSONObject) -> JSONObject:
-    with _MOUNT.serving(schema):
-        return graphql_payload(
-            document,
-            variables=variables,
-            url="/graphql-raw-relation-arguments/",
-        )
+_post = _MOUNT.payload
 
 
 def _schema(query: type[object], types: Sequence[type[DjangoType]]) -> DjangoSchema:

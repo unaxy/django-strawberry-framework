@@ -74,6 +74,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.views import DjangoGraphQLView
+from tests._idioms import PingQuery
 
 
 def _read_all(handle: "File[bytes]") -> object:
@@ -916,18 +917,12 @@ def _spare_image_form_schema() -> DjangoSchema:
             permission_classes = []
 
     @strawberry.type
-    class Query:
-        @strawberry.field
-        def ping(self) -> int:
-            return 1
-
-    @strawberry.type
     class Mutation:
         update_media = DjangoMutationField(UpdateMedia)
 
     del MediaNode
     finalize_django_types()
-    return DjangoSchema(query=Query, mutation=Mutation)
+    return DjangoSchema(query=PingQuery, mutation=Mutation)
 
 
 @pytest.mark.django_db

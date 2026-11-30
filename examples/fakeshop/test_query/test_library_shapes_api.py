@@ -138,8 +138,6 @@ from graphql_client import (
 )
 from strategy_schemas import make_django_type
 from strawberry.relay.utils import to_base64
-from strawberry.schema.name_converter import HasGraphQLName, NameConverter
-from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoConnectionField,
@@ -152,6 +150,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import decode_global_id, global_id_for
+from tests._idioms import RenameRelayId
 
 
 def _sql_from_table(captured: CaptureQueriesContext, table: str) -> list[str]:
@@ -336,25 +335,12 @@ def test_publisher_relay_id_reads_its_node_id_column_in_the_statement_that_loads
     assert all(('."name"' in sql) is name_selected for sql in publisher_sql), publisher_sql
 
 
-class _RenameRelayId(NameConverter):
-    """Publishes every field Strawberry declares as ``id`` under ``identity``.
-
-    ``relay.Node``'s GlobalID field is one, so every Relay type's id reads ``identity``.
-    """
-
-    @override
-    def get_graphql_name(self, obj: HasGraphQLName) -> str:
-        if obj.graphql_name == "id":
-            return "identity"
-        return super().get_graphql_name(obj)
-
-
 def _renamed_relay_id_schema() -> DjangoSchema:
-    """The project's composed ``Query`` under ``_RenameRelayId``, with the optimizer."""
+    """The project's composed ``Query`` under ``RenameRelayId``, with the optimizer."""
     optimizer = DjangoOptimizerExtension()
     return DjangoSchema(
         query=config_schema.Query,
-        config=strawberry_config(name_converter=_RenameRelayId()),
+        config=strawberry_config(name_converter=RenameRelayId()),
         extensions=[lambda: optimizer],
     )
 
