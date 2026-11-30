@@ -1253,20 +1253,8 @@ class AsyncDjangoGraphQLView(_RequestBodyBoundaryMixin, AsyncGraphQLView[Context
         cls,
         **initkwargs: object,
     ) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
-        """Return upstream's coroutine view callback, stamped with the ordering protocol.
-
-        Strawberry's ``AsyncGraphQLView.as_view`` marks the callback a coroutine
-        function; an ``as_view`` placed between it and this view that drops the mark
-        would have Django call an async view synchronously, so it is refused here.
-        """
-        upstream_view = super().as_view(**initkwargs)
-        if not is_marked_coroutine_function(upstream_view):
-            raise ConfigurationError(
-                f"{cls.__qualname__}.as_view() needs a coroutine view callback, but the "
-                f"as_view it extends returned {introspection.describe(upstream_view)}; keep "
-                "AsyncGraphQLView.as_view's coroutine marking on the callback.",
-            )
-        return _boundary_view(upstream_view)
+        """Return upstream's coroutine view callback, stamped with the ordering protocol."""
+        return _boundary_view(require(super().as_view(**initkwargs), is_marked_coroutine_function))
 
     @override
     # basedpyright: upstream overloads run(HttpRequest) to two response types; this must meet both

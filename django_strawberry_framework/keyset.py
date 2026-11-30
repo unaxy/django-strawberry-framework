@@ -436,16 +436,7 @@ def serialize_cursor_value(field: ConcreteField, value: object) -> str:
     ``Field.to_python`` is its documented inverse. Comparison happens only
     in the database as bind parameters, so column collation governs string
     ordering, never Python's.
-
-    ``None`` is rejected here (not passed to ``value_to_string``): Char/Text
-    fields stringify ``None`` as the literal ``"None"``, which would mint a
-    cursor that seeks the string ``"None"`` and collide with a real row of
-    that title. Nullable columns are already excluded at finalization; a
-    runtime NULL is a contract violation and must fail loudly.
     """
-    if value is None:
-        attname = getattr(field, "attname", getattr(field, "name", "?"))
-        raise ValueError(f"NULL value for keyset cursor column {attname!r}")
     # basedpyright: value_from_object reads only obj.<attname>, which the shim carries; it rejects
     # the ``SimpleNamespace`` shim for the ``Model`` param
     return field.value_to_string(SimpleNamespace(**{field.attname: value}))  # pyright: ignore[reportArgumentType]

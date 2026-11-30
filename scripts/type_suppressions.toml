@@ -372,8 +372,6 @@
 "tests/test_views.py::_asgi_request" = { reportAttributeAccessIssue = 1 }
 "tests/test_views.py::_multipart_request" = { reportAttributeAccessIssue = 1 }
 "tests/test_views.py::test_the_async_view_evaluates_the_lazy_actor_off_the_loop_without_auser" = { reportAttributeAccessIssue = 1 }
-"tests/test_views_async_callback.py::_UnmarkedAsView.as_view" = { reportIncompatibleMethodOverride = 1 }
-"tests/test_views_async_callback.py::test_async_view_refuses_an_unmarked_upstream_callback._Unmarked" = { reportIncompatibleMethodOverride = 1 }
 "tests/test_workspace.py::test_runs_started_during_the_first_sync_reuse_its_copy_and_every_edit_since" = { cast = 2 }
 "tests/test_write_mixins.py::test_whole_record_swap_and_deletion_on_a_real_mutation_class_are_sealed" = { reportAttributeAccessIssue = 1 }
 "tests/testing/test_client.py::test_export_surface_is_the_testing_root_not_the_package_root" = { reportAny = 1 }

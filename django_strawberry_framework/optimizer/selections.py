@@ -370,7 +370,7 @@ def response_keys(selection: FieldSelection) -> tuple[str, ...]:
 # INLINE, SKIP, or RECURSE_FRAGMENTS_ONLY. The recursion mode drops direct fields for an unknown
 # composite/union condition while still re-checking nested fragments.
 def included_field_selections(
-    selections: Iterable[ConvertedSelection],
+    selections: Sequence[ConvertedSelection],
 ) -> Sequence[FieldSelection]:
     """Return included fields with fragment bodies inlined before field merging.
 
@@ -385,18 +385,7 @@ def included_field_selections(
     instead, mirroring ``walker._merge_aliased_selections``'s passthrough.
     The result may be the input list itself; callers only iterate it, so
     sharing it is safe.
-
-    Non-``list``/``tuple`` iterables are materialized once at entry. The
-    fast-path probe loop and the rebuild loop below BOTH iterate the
-    collection, so a one-shot iterable (Strawberry's converter always builds
-    lists, but the parameter accepts any ``Iterable`` from a direct caller)
-    would be silently exhausted between them: fields before the first
-    fragment, and a fragment's whole body, would vanish from the plan
-    without any error. Re-iterable list/tuple inputs keep the identity
-    passthrough above.
     """
-    if not isinstance(selections, (list, tuple)):
-        selections = list(selections)
     for selection in selections:
         if is_fragment(selection) or not should_include(selection):
             break
@@ -425,7 +414,7 @@ def named_children(selection: ConvertedSelection, name: str) -> list[FieldSelect
     published it as. ``included_field_selections`` enters fragment wrappers and
     never a field's own sub-selections, and drops every directive-excluded member.
     """
-    members: Iterable[ConvertedSelection] = getattr(selection, "selections", None) or []
+    members: Sequence[ConvertedSelection] = getattr(selection, "selections", None) or []
     return [s for s in included_field_selections(members) if selection_python_name(s) == name]
 
 
@@ -448,7 +437,7 @@ def with_runtime_prefix(
     eventually plans.
     """
     if is_fragment(selection):
-        members: Iterable[ConvertedSelection] = getattr(selection, "selections", None) or []
+        members: Sequence[ConvertedSelection] = getattr(selection, "selections", None) or []
         return SimpleNamespace(
             name=getattr(selection, "name", None),
             # ``is_fragment`` accepted it, so it carries a ``type_condition``.
@@ -477,7 +466,7 @@ def node_children_with_runtime_prefix(
     runtime_prefixes: tuple[tuple[str, ...], ...],
 ) -> list[SimpleNamespace]:
     """Clone node children with a connection-aware runtime prefix."""
-    members: Iterable[ConvertedSelection] = getattr(node_selection, "selections", None) or []
+    members: Sequence[ConvertedSelection] = getattr(node_selection, "selections", None) or []
     return [
         with_runtime_prefix(child, runtime_prefixes) for child in members if should_include(child)
     ]
@@ -527,7 +516,7 @@ def connection_node_children(
     return node_children
 
 
-def direct_child_selected(selection_roots: Iterable[ConvertedSelection], name: str) -> bool:
+def direct_child_selected(selection_roots: Sequence[ConvertedSelection], name: str) -> bool:
     """Return whether the field Python-named ``name`` is a direct child, through fragments only.
 
     A same-named field deep inside ``edges { node { ... } }`` (a nested
@@ -550,7 +539,7 @@ def connection_total_count_selected(selection: ConvertedSelection) -> bool:
     construction - and match the field by its Python name ``total_count``,
     so neither depends on the wire name the schema publishes it under.
     """
-    children: Iterable[ConvertedSelection] = getattr(selection, "selections", None) or []
+    children: Sequence[ConvertedSelection] = getattr(selection, "selections", None) or []
     return direct_child_selected(children, _TOTAL_COUNT)
 
 

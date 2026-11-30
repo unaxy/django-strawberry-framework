@@ -572,7 +572,6 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_strawberry_patches.py    # Tests for the Strawberry connection-page rebind.
 ├── test_typing_delta.py          # Script tests for the typing-change report in ``scripts/typing_delta.py``.
 ├── test_views.py                 # Package-tier contracts for the package's Django GraphQL views.
-├── test_views_async_callback.py  # The async package view's ``as_view`` returns a coroutine view callback, or refuses.
 ├── test_work.py                  # Repo-tooling tests for the private-working-copy manager's names, copies, pins, landing and cleanup.
 ├── test_workspace.py             # Repo-tooling tests for the agentflow workspace tool's copies, pool, evidence and cleanup.
 ├── test_write_mixins.py          # Pins for the write-flavor substrate shared by every ``Mutation`` family.
@@ -971,7 +970,6 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_strawberry_patches.py    # Tests for the Strawberry connection-page rebind.
 ├── test_typing_delta.py          # Script tests for the typing-change report in ``scripts/typing_delta.py``.
 ├── test_views.py                 # Package-tier contracts for the package's Django GraphQL views.
-├── test_views_async_callback.py  # The async package view's ``as_view`` returns a coroutine view callback, or refuses.
 ├── test_work.py                  # Repo-tooling tests for the private-working-copy manager's names, copies, pins, landing and cleanup.
 ├── test_workspace.py             # Repo-tooling tests for the agentflow workspace tool's copies, pool, evidence and cleanup.
 ├── test_write_mixins.py          # Pins for the write-flavor substrate shared by every ``Mutation`` family.

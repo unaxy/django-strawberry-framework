@@ -77,7 +77,7 @@ from .selections import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from django.db.models import QuerySet
     from graphql.type.definition import GraphQLResolveInfo
@@ -117,7 +117,7 @@ def _introduces_projection_for_operation(info: GraphQLResolveInfo[object] | None
 
 
 def plan_optimizations(
-    selected_fields: Iterable[ConvertedSelection],
+    selected_fields: Sequence[ConvertedSelection],
     model: type[models.Model],
     info: GraphQLResolveInfo[object] | None = None,
     *,
@@ -394,7 +394,7 @@ def _relay_id_field(node_type: type[_RelayDjangoType]) -> ConcreteField | None:
 
 
 def _walk_selections(
-    selections: Iterable[ConvertedSelection],
+    selections: Sequence[ConvertedSelection],
     model: type[models.Model],
     plan: OptimizationPlan,
     prefix: str = "",
@@ -1073,7 +1073,7 @@ def _prefetch_hint_for_path(
 
 
 def _selected_scalar_names(
-    selections: Iterable[ConvertedSelection],
+    selections: Sequence[ConvertedSelection],
     model: type[models.Model] | None,
 ) -> set[str] | None:
     """Return selected scalar Django field names, or ``None`` when elision is unsafe.
@@ -1228,12 +1228,7 @@ def _merge_aliased_selections(selections: Sequence[FieldSelection]) -> Sequence[
         key = sel.name
         if key in seen:
             merged = seen[key]
-            # Keep duplicate selections as defensive as the first-seen
-            # construction below; Strawberry currently provides a list here,
-            # but some tests and future integration shims may omit it.
-            merged.selections = list_of(read_attr(merged, "selections")) + list(
-                getattr(sel, "selections", None) or [],
-            )
+            merged.selections = list_of(read_attr(merged, "selections")) + list(sel.selections)
             key_name = response_key(sel)
             # The first-seen branch below built this as a list of response keys.
             merged_keys = require(read_attr(merged, "_optimizer_response_keys"), is_list)

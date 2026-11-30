@@ -442,7 +442,6 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "tests/test_strawberry_patches.py",
     "tests/test_typing_delta.py",
     "tests/test_views.py",
-    "tests/test_views_async_callback.py",
     "tests/test_work.py",
     "tests/test_workspace.py",
     "tests/test_write_mixins.py",

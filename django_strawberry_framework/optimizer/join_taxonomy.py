@@ -128,16 +128,14 @@ class RelationJoinDescriptor:
     link of any width has no single ``column`` / ``db_type`` to join or cast on,
     so the correlated strategies refuse it and the windowed body serves it); for
     ``THROUGH_TABLE`` the through table's parent-side FK and child-side FK
-    respectively; ``None`` when the shape is ``UNSUPPORTED`` or the field does
-    not carry them (synthetic doubles).
+    respectively; ``None`` when the shape is ``UNSUPPORTED``.
 
     ``content_type_column`` is the child ``content_type_id`` attname a
     ``GenericRelation`` needs alongside the ``object_id`` partition column:
     Django's prefetch attach key is ``(object_id, content_type_id)``, and the
     composite-index advisory recommends ``(content_type_id, object_id, ...)``
     because every generic query also carries a constant morph WHERE. ``None``
-    for every non-generic shape and for a synthetic generic double that does
-    not carry it.
+    for every non-generic shape.
 
     ``prefetch_attach_columns`` is the derived attach-complete set projection
     writers must ``.only()`` (every connector, plus morph when present) so
@@ -235,15 +233,13 @@ def _m2m_join_columns(field: object) -> tuple[str, ...]:
     and keys ``rel_obj_attr`` on those), so the related row contributes no link
     column of its own.
     """
-    related_model = read_attr(field, "related_model", None)
-    if related_model is None:
-        return ()
+    related_model = read_attr(field, "related_model")
     # A model's pk ``attname`` is its column name, a string.
     pk = read_attr(read_attr(related_model, "_meta"), "pk")
     return (require(read_attr(pk, "attname"), is_str),)
 
 
-def _generic_child_attname(field: object, name_attr: str) -> str | None:
+def _generic_child_attname(field: object, name_attr: str) -> str:
     """Return the child column attname a ``GenericRelation`` names via ``name_attr``.
 
     A ``GenericForeignKey`` stores the parent id in an ordinary column
@@ -255,15 +251,12 @@ def _generic_child_attname(field: object, name_attr: str) -> str | None:
     Laravel morphMany precedent) and constrains the ``content_type`` attname by
     EQUALITY (Django's alias-late morph WHERE), so the content-type column
     belongs ahead of ``object_id`` in a covering composite index even though it
-    is not part of the partition. ``None`` when the related model or the field
-    name is missing (synthetic doubles).
+    is not part of the partition.
     ``get_field`` resolves for a genuine ``GenericRelation``, so no defensive
     ``FieldDoesNotExist`` swallow is needed once both inputs exist.
     """
-    related_model = read_attr(field, "related_model", None)
-    child_field_name = read_attr(field, name_attr, None)
-    if related_model is None or child_field_name is None:
-        return None
+    related_model = read_attr(field, "related_model")
+    child_field_name = read_attr(field, name_attr)
     # A resolved child field's ``attname`` is its column name, a string.
     child = call_method(read_attr(related_model, "_meta"), "get_field", child_field_name)
     return require(read_attr(child, "attname"), is_str)
@@ -296,9 +289,8 @@ def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescrip
         # STAYS None so the lateral backend refuses at ``_build_lateral_spec``
         # and the strategy degrades to the windowed body - no
         # ``LateralJoinShape.GENERIC`` arm exists (or is wanted).
-        object_id_attname = _generic_child_attname(field, "object_id_field_name")
-        partition = object_id_attname
-        parent_join_columns = (object_id_attname,) if object_id_attname is not None else ()
+        partition = _generic_child_attname(field, "object_id_field_name")
+        parent_join_columns = (partition,)
         content_type_column = _generic_child_attname(field, "content_type_field_name")
         lateral_shape = LateralJoinShape.DIRECT_FK
     elif is_m2m:

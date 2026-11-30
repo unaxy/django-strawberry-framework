@@ -422,16 +422,6 @@ def test_serialize_cursor_value_uses_field_codec() -> None:
     assert serialize_cursor_value(number_field, 7) == "7"
 
 
-def test_serialize_cursor_value_rejects_null() -> None:
-    """NULL must not reach ``value_to_string`` (Char/Text would mint ``"None"``)."""
-    title_field = concrete_field(Issue, "title")
-    with pytest.raises(ValueError, match="NULL value for keyset cursor column"):
-        serialize_cursor_value(title_field, None)
-    number_field = concrete_field(Issue, "number")
-    with pytest.raises(ValueError, match="NULL value for keyset cursor column"):
-        serialize_cursor_value(number_field, None)
-
-
 def test_encode_keyset_cursor_rejects_null_ordering_value() -> None:
     """Minting with a NULL column fails loudly instead of encoding string ``"None"``."""
     columns = cursor_columns_for(Issue, ("title", "id"))

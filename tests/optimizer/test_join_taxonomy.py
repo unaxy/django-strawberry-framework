@@ -227,53 +227,6 @@ def test_composite_fk_forward_hop_classifies_forward_single_on_every_target() ->
     )
 
 
-def test_generic_double_without_related_model_classifies_unwindowable() -> None:
-    """A generic double lacking ``related_model`` -> partition ``None``, windowable ``False``.
-
-    The classifier never raises: an unresolvable ``object_id`` column yields a
-    ``None`` partition and the caller owns the fallback posture.
-    """
-    double = SimpleNamespace(
-        name="tags",
-        many_to_many=False,
-        one_to_many=True,
-        one_to_one=False,
-        auto_created=False,
-        content_type_field_name="content_type",
-        object_id_field_name="object_id",
-        related_model=None,
-    )
-    descriptor = classify_relation_join(_as_field(double))
-    assert descriptor.kind == "generic"
-    assert descriptor.windowable is False
-    assert descriptor.partition_expr is None
-    assert descriptor.parent_join_columns == ()
-    assert descriptor.lateral_shape is LateralJoinShape.DIRECT_FK
-    assert descriptor.parent_link_field is None
-
-
-def test_m2m_double_without_related_model_has_no_connector() -> None:
-    """An M2M double lacking ``related_model`` -> connector ``None`` (defensive)."""
-    double = SimpleNamespace(
-        name="tags",
-        many_to_many=True,
-        one_to_many=False,
-        one_to_one=False,
-        auto_created=False,
-        remote_field=SimpleNamespace(attname=None, name="posts", through=None),
-        through=None,
-        related_model=None,
-    )
-    descriptor = classify_relation_join(_as_field(double))
-    assert descriptor.windowable is True
-    assert descriptor.partition_expr == "posts"
-    assert descriptor.parent_join_columns == ()
-    assert descriptor.lateral_shape is LateralJoinShape.THROUGH_TABLE
-    # No through model -> no resolvable through-link FK pair either.
-    assert descriptor.parent_link_field is None
-    assert descriptor.through_child_field is None
-
-
 class _BrokenMeta:
     """A model ``_meta`` whose every field lookup raises."""
 

@@ -76,7 +76,7 @@ from django_strawberry_framework.optimizer import walker as walker_mod
 from django_strawberry_framework.optimizer.walker import plan_optimizations
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Mapping, Sequence
 
     from _bench_common import BenchProvenance
     from django.db import models
@@ -149,7 +149,7 @@ CANDIDATES: dict[str, str] = {
 class _Capture(NamedTuple):
     """One recorded ``plan_optimizations`` invocation, replayable in isolation."""
 
-    selections: Iterable[ConvertedSelection]
+    selections: Sequence[ConvertedSelection]
     model: type[models.Model]
     info: GraphQLResolveInfo[object] | None
     source_type: type[DjangoType] | None
@@ -183,7 +183,7 @@ def _capture_walk_inputs(
     captured: list[_Capture] = []
 
     def _recorder(
-        selected_fields: Iterable[ConvertedSelection],
+        selected_fields: Sequence[ConvertedSelection],
         model: type[models.Model],
         info: GraphQLResolveInfo[object] | None = None,
         *,
