@@ -67,7 +67,7 @@ from django_strawberry_framework.filters import FilterSet, GlobalIDFilter, Relat
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import list_of, read_attr, require_instance
-from tests._idioms import respelled_filter, rows_node
+from tests._idioms import model_tables, respelled_filter, rows_node
 
 _M = TypeVar("_M", bound=Model)
 if TYPE_CHECKING:
@@ -1958,15 +1958,8 @@ def round_trip_source_tables(transactional_db: None) -> Generator[dict[str, type
     """Give the three native HTTP source shapes real tables for their relation joins."""
     _ = transactional_db
     source_models = _round_trip_source_models()
-    with connection.schema_editor() as editor:
-        for model in source_models.values():
-            editor.create_model(model)
-    try:
+    with model_tables(*source_models.values()):
         yield source_models
-    finally:
-        with connection.schema_editor() as editor:
-            for model in reversed(tuple(source_models.values())):
-                editor.delete_model(model)
 
 
 def _create_round_trip_row(

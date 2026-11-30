@@ -89,7 +89,6 @@ from apps.scalars.models import ScalarSpecimen
 from asgiref.sync import sync_to_async
 from django.contrib.auth.models import User
 from django.contrib.contenttypes.models import ContentType
-from django.db import connection as db_connection
 from django.db import models
 from django.db.models import Manager
 from django.db.models.expressions import Combinable
@@ -133,6 +132,7 @@ from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import (
     async_identity_hook,
     is_object_dict,
+    model_tables,
     saved_pk,
 )
 from tests._relation_fixtures import RpGenericTag
@@ -165,25 +165,6 @@ def _assert_contextvar_clean() -> Iterator[None]:
     """
     yield
     assert _cascade_state.get() is None
-
-
-@contextlib.contextmanager
-def _tables(*model_classes: type[models.Model]) -> Generator[None, None, None]:
-    """Create real tables for ``managed = False`` synthetic models, then drop them.
-
-    The ``connection.schema_editor()`` create/delete pattern from
-    ``tests/test_relay_connection.py``; models are created in declaration order and
-    dropped in reverse so FK constraints resolve.
-    """
-    with db_connection.schema_editor() as schema_editor:
-        for model_class in model_classes:
-            schema_editor.create_model(model_class)
-    try:
-        yield
-    finally:
-        with db_connection.schema_editor() as schema_editor:
-            for model_class in reversed(model_classes):
-                schema_editor.delete_model(model_class)
 
 
 def _make_type(
@@ -496,7 +477,7 @@ def test_acyclic_diamond_composes_sink_through_both_branches() -> None:
             app_label = "products"
             managed = False
 
-    with _tables(AdSink, AdLeft, AdRight, AdSource):
+    with model_tables(AdSink, AdLeft, AdRight, AdSource):
         source_type = _make_type("AdSourceType", AdSource, get_queryset=_cascade_only)
         _make_type("AdLeftType", AdLeft, get_queryset=_cascade_only)
         _make_type("AdRightType", AdRight, get_queryset=_cascade_only)
@@ -1159,7 +1140,7 @@ def test_cascade_returns_the_sources_queryset_class(
     ``.values()`` source keeps its projection and routing. The sync walk and its
     async twin agree.
     """
-    with _tables(_CtTarget, _CtParent):
+    with model_tables(_CtTarget, _CtParent):
         parent_type = _register_ct_pair(lambda _cls, qs, _info: qs.exclude(name="hidden"))
         visible = _CtTarget.objects.create(name="visible")
         hidden = _CtTarget.objects.create(name="hidden")
@@ -1222,7 +1203,7 @@ def test_reentrant_zero_edge_cascade_returns_the_sources_queryset_class() -> Non
         seen.append(type(narrowed))
         return require_instance(narrowed, _ReNodeQuerySet).visible()
 
-    with _tables(_ReNode):
+    with model_tables(_ReNode):
         node_type = _make_type("ReNodeType", _ReNode, get_queryset=hook)
         finalize_django_types()
         hidden = _ReNode.objects.create(name="hidden")
@@ -1314,7 +1295,7 @@ def test_hook_values_and_values_list_projections_are_normalized(hook: _Hook) -> 
     wrong-column narrowing) and a multi-column ``.values()`` evaluates without
     raising. Both shapes narrow by the hook's FILTER, not its projection.
     """
-    with _tables(_CtTarget, _CtParent):
+    with model_tables(_CtTarget, _CtParent):
         parent_type = _register_ct_pair(hook)
 
         visible = _CtTarget.objects.create(name="t")
@@ -1577,7 +1558,7 @@ def test_annotation_alias_shadow_cannot_bypass_visibility() -> None:
     target exists. The guard rejects it at composition; this test also builds
     the un-guarded predicate by hand to prove the bypass is real, not theoretical.
     """
-    with _tables(_CtTarget, _CtParent):
+    with model_tables(_CtTarget, _CtParent):
         visible = _CtTarget.objects.create(name="visible")
         hidden = _CtTarget.objects.create(name="hidden")
         _CtParent.objects.create(name="keeps", target=visible)
@@ -1801,7 +1782,7 @@ def test_values_root_is_supported_input() -> None:
     them, exactly as it accepts a ``.values()`` hook RETURN. Sealing the root
     must not quietly narrow the accepted input to model rows.
     """
-    with _tables(_CtTarget, _CtParent):
+    with model_tables(_CtTarget, _CtParent):
         parent_type = _register_ct_pair(
             lambda _cls, qs, _info: qs.exclude(name="hidden"),
         )

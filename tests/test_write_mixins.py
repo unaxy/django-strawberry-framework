@@ -25,7 +25,6 @@ from apps.products import models as product_models
 from django import forms
 from django.utils.functional import SimpleLazyObject, lazy
 from django.utils.translation import gettext_lazy
-from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoModelPermission,
@@ -61,7 +60,13 @@ from django_strawberry_framework.write_mixins import (
     require_subclass,
     validate_select_for_update,
 )
-from tests._idioms import InheritingModelPermission, OverridingModelPermission
+from tests._idioms import (
+    UNHASHABLE_AND_NON_STRING_OPERATIONS,
+    HostileHashStr,
+    HostileRepr,
+    InheritingModelPermission,
+    OverridingModelPermission,
+)
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
@@ -80,36 +85,6 @@ def _create_item_mutation() -> type[DjangoMutation]:
 def _meta_class(**attrs: object) -> type[object]:
     """A ``Meta`` class carrying exactly ``attrs``, the shape ``_validate_meta`` reads."""
     return type("Meta", (), attrs)
-
-
-# Each value an operation key can never be: unhashable containers and non-string scalars.
-_UNHASHABLE_AND_NON_STRING_OPERATIONS: tuple[object, ...] = (
-    list[object](),
-    dict[object, object](),
-    {"a": 1},
-    set[object](),
-    123,
-    True,
-    None,
-)
-
-
-class _HostileRepr:
-    @override
-    def __repr__(self) -> str:
-        raise RuntimeError("HostileRepr exploded")
-
-    @override
-    def __str__(self) -> str:
-        raise RuntimeError("HostileRepr str exploded")
-
-
-class _HostileHashStr(str):
-    """A str subclass whose __hash__ raises (hostile-Meta truthful-read parity test)."""
-
-    @override
-    def __hash__(self) -> int:
-        raise RuntimeError("hostile hash")
 
 
 def test_write_flavor_meta_vocabulary_composition() -> None:
@@ -393,7 +368,7 @@ def test_model_and_plain_form_binds_ride_bind_write_declarations() -> None:
     assert "build_payload_type" in bind_write_declarations.__code__.co_names
 
 
-@pytest.mark.parametrize("invalid_op", _UNHASHABLE_AND_NON_STRING_OPERATIONS)
+@pytest.mark.parametrize("invalid_op", UNHASHABLE_AND_NON_STRING_OPERATIONS)
 def test_require_non_delete_operation_rejects_unhashable_and_non_string_operation(
     invalid_op: object,
 ) -> None:
@@ -411,14 +386,14 @@ def test_require_non_delete_operation_rejects_unhashable_and_non_string_operatio
 
 def test_require_model_class_hostile_repr_propagates() -> None:
     """The rejection renders the value through its own ``__repr__``; what that raises propagates."""
-    hostile = _HostileRepr()
+    hostile = HostileRepr()
     with pytest.raises(RuntimeError, match="HostileRepr exploded"):
         require_model_class("Probe", hostile, base_label="DjangoMutation")
 
 
 def test_validate_select_for_update_hostile_repr_propagates() -> None:
     """The non-bool rejection renders the value through its own ``__repr__``; it propagates."""
-    hostile = _HostileRepr()
+    hostile = HostileRepr()
 
     class BadMeta:
         select_for_update = hostile
@@ -560,7 +535,7 @@ def test_require_non_delete_operation_reads_a_hostile_hash_operation_as_its_text
     operation = require_non_delete_operation(
         "SerializerMutation",
         "HashOpMutation",
-        _meta_class(operation=_HostileHashStr("create")),
+        _meta_class(operation=HostileHashStr("create")),
     )
     assert operation == "create"
     assert type(operation) is str

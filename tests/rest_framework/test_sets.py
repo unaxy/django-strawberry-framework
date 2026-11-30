@@ -106,6 +106,7 @@ from django_strawberry_framework.utils._narrowing import dict_of, read_attr
 from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
 from tests._idioms import (
     ClassReadRaises,
+    IsIdentifierRaisesStr,
     ModelSerializerBase,
     PingQuery,
     bind_unparented,
@@ -2363,16 +2364,6 @@ def test_serializer_input_field_may_carry_a_soft_keyword_name(key: str) -> None:
     assert key in field_map(SoftKeywordNameMutation._input_class)
 
 
-class _IsIdentifierRaisesStr(str):
-    """A ``str`` key whose ``isidentifier`` override raises; its text is a valid identifier."""
-
-    __slots__ = ()
-
-    @override
-    def isidentifier(self) -> NoReturn:
-        raise RuntimeError("hostile isidentifier boom")
-
-
 def test_input_field_name_check_reads_the_base_str_slot() -> None:
     """The identifier test asks the base ``str`` method, so a key's own override never runs."""
     declare_products_primaries()
@@ -2380,7 +2371,7 @@ def test_input_field_name_check_reads_the_base_str_slot() -> None:
     class Child(serializers.Serializer[object]):
         @override
         def get_fields(self) -> dict[str, DRFField]:
-            return {_IsIdentifierRaisesStr("ok"): serializers.CharField()}
+            return {IsIdentifierRaisesStr("ok"): serializers.CharField()}
 
     class Parent(ModelSerializerBase[product_models.Category]):
         child = Child()

@@ -171,6 +171,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import is_dict, is_list_or_tuple
 from django_strawberry_framework.utils.typing import object_result
+from tests._idioms import STORED_JSON
 
 _UNSTORABLE = "Enter a value the database can represent."
 _UNREPRESENTABLE_IN_ZONE = "Enter a value the current time zone can represent."
@@ -1903,18 +1904,8 @@ def test_json_text_field_refuses_text_that_is_no_json(operation: str) -> None:
     assert list(models.NullableScalarSpecimen.objects.values_list("label", "payload")) == stored
 
 
-#: The JSON value an update omitting ``payload`` starts from, and keeps.
-_STORED_JSON = [
-    pytest.param({"k": "v"}, id="object"),
-    pytest.param(["x", 1], id="list"),
-    pytest.param("s", id="string"),
-    pytest.param(5, id="number"),
-    pytest.param(None, id="null"),
-]
-
-
 @pytest.mark.django_db
-@pytest.mark.parametrize("stored", _STORED_JSON)
+@pytest.mark.parametrize("stored", STORED_JSON)
 def test_update_omitting_a_json_text_field_reads_its_presentation_back(stored: object) -> None:
     """An update omitting ``payload`` binds the field's presentation and keeps the stored value.
 

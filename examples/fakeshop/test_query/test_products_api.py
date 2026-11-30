@@ -107,6 +107,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils.permissions import _GATE_ASYNC_RECOURSE
+from tests._idioms import NULL_IS_PRIVATE_ERROR
 
 #: Settings that open the spec-048 error policy's pass-through gate for ONE live
 #: request. ``settings.DEBUG`` is the gate, and on this tier it is the only
@@ -729,11 +730,6 @@ _PREFIXED_FORM_SHAPES = {
         ("updateItemViaRekeyedPrefixedForm", "PrefixedItemFlagsModelFormPartialInput"),
     ),
 }
-_NULL_IS_PRIVATE_ERROR = {
-    "field": "isPrivate",
-    "messages": ["This field cannot be null."],
-    "codes": ["null"],
-}
 
 
 def _create_via_prefixed_form(shape: str) -> tuple[str, str]:
@@ -844,7 +840,7 @@ def test_update_item_via_prefixed_form_binds_the_one_field(shape: str) -> None:
 @pytest.mark.parametrize("shape", list(_PREFIXED_FORM_SHAPES))
 @pytest.mark.parametrize(
     ("input_name", "error"),
-    [("description", _NULL_DESCRIPTION_ERROR), ("isPrivate", _NULL_IS_PRIVATE_ERROR)],
+    [("description", _NULL_DESCRIPTION_ERROR), ("isPrivate", NULL_IS_PRIVATE_ERROR)],
     ids=["description", "is-private"],
 )
 def test_create_item_via_prefixed_form_explicit_null_is_a_field_error(
@@ -886,7 +882,7 @@ def test_create_item_via_prefixed_form_explicit_null_is_a_field_error(
 @pytest.mark.parametrize("shape", list(_PREFIXED_FORM_SHAPES))
 @pytest.mark.parametrize(
     ("input_name", "error"),
-    [("description", _NULL_DESCRIPTION_ERROR), ("isPrivate", _NULL_IS_PRIVATE_ERROR)],
+    [("description", _NULL_DESCRIPTION_ERROR), ("isPrivate", NULL_IS_PRIVATE_ERROR)],
     ids=["description", "is-private"],
 )
 def test_update_item_via_prefixed_form_explicit_null_is_a_field_error(

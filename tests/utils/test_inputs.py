@@ -87,10 +87,12 @@ from django_strawberry_framework.utils.inputs import (
     resolve_set_meta_fields,
 )
 from tests._idioms import (
+    NAME_LOOKUPS,
     STR_ENUM,
     STR_SUBCLASS_KINDS,
     ClaimsClass,
     ClassReadRaises,
+    IsIdentifierRaisesStr,
     canonical_order,
     module_binding,
     scrambled,
@@ -106,12 +108,6 @@ _BOOK_NAMES = (
     "subtitle",
     "circulation_status",
     "shelf",
-)
-_NAME_LOOKUPS = (
-    "exact",
-    "icontains",
-    "istartswith",
-    "iendswith",
 )
 
 # ---------------------------------------------------------------------------
@@ -174,16 +170,6 @@ def test_builder_rejects_non_string_name_and_description(kwargs: dict[str, objec
 # ---------------------------------------------------------------------------
 
 
-class _IsIdentifierRaisesStr(str):
-    """A ``str`` whose ``isidentifier`` override raises."""
-
-    __slots__ = ()
-
-    @override
-    def isidentifier(self) -> NoReturn:
-        raise RuntimeError("hostile isidentifier boom")
-
-
 class _HashRaisesStr(str):
     """A ``str`` whose ``__hash__`` override raises, so a set membership test on it raises."""
 
@@ -203,7 +189,7 @@ class _HashRaisesStr(str):
         ("9lead", False),
         pytest.param(5, False, id="int"),
         pytest.param(None, False, id="none"),
-        pytest.param(_IsIdentifierRaisesStr("ok"), True, id="isidentifier-override"),
+        pytest.param(IsIdentifierRaisesStr("ok"), True, id="isidentifier-override"),
         pytest.param(_HashRaisesStr("ok"), True, id="hash-override"),
         pytest.param(_HashRaisesStr("class"), False, id="hash-override-keyword"),
     ],
@@ -702,7 +688,7 @@ def test_reject_unknown_meta_keys_rejects_non_class_meta(invalid_meta: object) -
 def test_read_set_meta_fields_canonicalizes_sets_without_mutating_source() -> None:
     """Expansion reads process-stable order; class Meta keeps the original set."""
     names = scrambled(set, _BOOK_NAMES)
-    lookups = scrambled(set, _NAME_LOOKUPS)
+    lookups = scrambled(set, NAME_LOOKUPS)
     snapshot = (set(names), set(lookups))
 
     class Meta:

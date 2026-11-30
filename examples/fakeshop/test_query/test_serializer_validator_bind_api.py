@@ -42,7 +42,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.rest_framework.validator_guard import _GuardInstaller
 from django_strawberry_framework.utils._narrowing import is_dict, read_attr, require
 from django_strawberry_framework.utils.typing import object_result
-from tests._idioms import ModelSerializerBase, saved_pk
+from tests._idioms import ModelSerializerBase, model_tables, saved_pk
 
 if TYPE_CHECKING:
     from django_strawberry_framework.rest_framework.serializer_converter import DRFSerializer
@@ -178,15 +178,8 @@ def _post(
 @pytest.fixture
 def _tables(transactional_db: None) -> Generator[None]:
     _ = transactional_db
-    with connection.schema_editor() as editor:
-        editor.create_model(_Parent)
-        editor.create_model(_Other)
-    try:
+    with model_tables(_Parent, _Other):
         yield
-    finally:
-        with connection.schema_editor() as editor:
-            editor.delete_model(_Other)
-            editor.delete_model(_Parent)
 
 
 @pytest.fixture

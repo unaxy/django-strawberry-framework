@@ -141,7 +141,7 @@ from tests._cleaned_filter_sets import (
     cleaned_specimen,
     registered_lookup,
 )
-from tests._idioms import respelled_filter, saved_pk
+from tests._idioms import model_tables, respelled_filter, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _CURRENT: dict[str, DjangoSchema | None] = {"schema": None}
@@ -3078,13 +3078,8 @@ class _RawElapsedSet(FilterSet):
 def raw_elapsed_table(transactional_db: None) -> Generator[None]:
     """Create the duration consumer's table without changing a shipped model."""
     _ = transactional_db
-    with connection.schema_editor() as editor:
-        editor.create_model(_RawElapsedProbe)
-    try:
+    with model_tables(_RawElapsedProbe):
         yield
-    finally:
-        with connection.schema_editor() as editor:
-            editor.delete_model(_RawElapsedProbe)
 
 
 def _raw_elapsed_schema() -> DjangoSchema:

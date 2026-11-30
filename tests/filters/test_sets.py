@@ -208,6 +208,8 @@ from django_strawberry_framework.utils.widgets import multi_widget_keys
 from tests._cleaned_filter_sets import priced_filter_class
 from tests._filter_key_models import _DecimalKeyedHolder
 from tests._idioms import (
+    CATEGORY_COLUMNS,
+    NAME_LOOKUPS,
     STR_ENUM,
     STR_SUBCLASS_KINDS,
     canonical_order,
@@ -4788,24 +4790,6 @@ def test_a_str_enum_class_meta_fields_is_refused_a_declared_filter_like_a_collec
     )
 
 
-_CATEGORY_COLUMNS = (
-    "name",
-    "description",
-    "is_private",
-    "created_date",
-    "updated_date",
-    "id",
-)
-
-
-_NAME_LOOKUPS = (
-    "exact",
-    "icontains",
-    "istartswith",
-    "iendswith",
-)
-
-
 class _CanonicalOrderRow(NamedTuple):
     """One unordered ``Meta`` declaration and the order it must expand in."""
 
@@ -4819,7 +4803,7 @@ _RowBuilder: TypeAlias = Callable[[], _CanonicalOrderRow]
 
 def _names_meta(key: str, kind: type[set[str] | frozenset[str]]) -> _RowBuilder:
     def build() -> _CanonicalOrderRow:
-        names = scrambled(kind, _CATEGORY_COLUMNS)
+        names = scrambled(kind, CATEGORY_COLUMNS)
         return _CanonicalOrderRow(
             {key: names},
             [(name, ["exact"]) for name in canonical_order(names)],
@@ -4829,7 +4813,7 @@ def _names_meta(key: str, kind: type[set[str] | frozenset[str]]) -> _RowBuilder:
 
 
 def _excluded_meta() -> _CanonicalOrderRow:
-    kept = tuple(name for name in _CATEGORY_COLUMNS if name != "updated_date")
+    kept = tuple(name for name in CATEGORY_COLUMNS if name != "updated_date")
     names = scrambled(set, kept, drop=("updated_date",))
     return _CanonicalOrderRow(
         {"fields": names, "exclude": {"updated_date"}},
@@ -4838,7 +4822,7 @@ def _excluded_meta() -> _CanonicalOrderRow:
 
 
 def _lookup_set_meta() -> _CanonicalOrderRow:
-    lookups = scrambled(set, _NAME_LOOKUPS)
+    lookups = scrambled(set, NAME_LOOKUPS)
     return _CanonicalOrderRow(
         {"fields": {"name": lookups, "description": ["exact"]}},
         [("name", canonical_order(lookups)), ("description", ["exact"])],

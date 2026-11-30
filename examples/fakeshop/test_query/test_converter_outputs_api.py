@@ -14,8 +14,7 @@ needs the optional PostgreSQL driver. These requests exercise the published scal
 types and their serialized values.
 """
 
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from types import ModuleType
 from typing import TYPE_CHECKING, Annotated
@@ -24,7 +23,7 @@ import pytest
 import strawberry
 from apps.library import models as library_models
 from apps.scalars import models as scalar_models
-from django.db import connection, models
+from django.db import models
 from graphql import GraphQLEnumType, GraphQLInputObjectType, get_named_type
 from graphql_client import (
     JSONObject,
@@ -61,6 +60,7 @@ from django_strawberry_framework.utils.typing import (
     graphql_type_of,
     object_result,
 )
+from tests._idioms import model_tables
 
 if TYPE_CHECKING:
     from django.db.models.expressions import Combinable
@@ -357,17 +357,6 @@ def test_a_nullable_empty_label_choice_reads_null_blank_and_a_declared_member() 
     }
 
 
-@contextmanager
-def _choice_table(model: type[models.Model]) -> Generator[None, None, None]:
-    with connection.schema_editor() as editor:
-        editor.create_model(model)
-    try:
-        yield
-    finally:
-        with connection.schema_editor() as editor:
-            editor.delete_model(model)
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("wire", "stored"),
@@ -425,7 +414,7 @@ def test_a_nullable_empty_label_choice_write_preserves_the_three_stored_values(
       }
     }
     """
-    with _choice_table(owner_model):
+    with model_tables(owner_model):
         payload = _post(schema, document, variables={"status": wire})
         if stored == "refused":
             assert payload["data"] is None, payload
@@ -723,7 +712,7 @@ def test_a_literal_cased_choice_member_writes_its_stored_value(literal: str, sto
         + literal
         + " }) { result { status } errors { field messages } } }"
     )
-    with _choice_table(owner_model):
+    with model_tables(owner_model):
         payload = _post(schema, document)
         if stored == "refused":
             assert payload["data"] is None, payload
@@ -1007,7 +996,7 @@ def test_a_blank_enum_member_applies_its_predicate_and_excludes_null_on_every_te
     model = _choice_model(_EMPTY_LABEL_CHOICES, blank=True)
     schema = _filtered_choice_schema(model, [lookup])
     where_type, enum_type = _choice_filter_types(schema, wire_lookup)
-    with _choice_table(model):
+    with model_tables(model):
         _store_choice_values(
             model,
             [
@@ -1047,7 +1036,7 @@ def test_a_null_spelled_enum_member_selects_the_literal_value_instead_of_sql_nul
     model = _choice_model([("null", "Null"), ("other", "Other")])
     schema = _filtered_choice_schema(model, [lookup])
     where_type, enum_type = _choice_filter_types(schema, wire_lookup)
-    with _choice_table(model):
+    with model_tables(model):
         _store_choice_values(model, [None, "null", "other"])
         assert _filter_choices(schema, where_type, {}) == _choice_members_payload(
             enum_type,
@@ -1074,7 +1063,7 @@ def test_a_padded_enum_member_selects_its_untrimmed_value_over_the_trimmed_decoy
     model = _choice_model([(" padded ", "Padded"), ("padded", "Trimmed")])
     schema = _filtered_choice_schema(model, [lookup])
     where_type, enum_type = _choice_filter_types(schema, wire_lookup)
-    with _choice_table(model):
+    with model_tables(model):
         _store_choice_values(model, [None, " padded ", "padded"])
         assert _filter_choices(schema, where_type, {}) == _choice_members_payload(
             enum_type,
@@ -1109,7 +1098,7 @@ def test_a_raw_empty_form_string_keeps_the_upstream_skip_on_every_text_choice_lo
     model = _choice_model(_EMPTY_LABEL_CHOICES, blank=True)
     schema = _filtered_choice_schema(model, [lookup])
     _where_type, enum_type = _choice_filter_types(schema, wire_lookup)
-    with _choice_table(model):
+    with model_tables(model):
         _store_choice_values(
             model,
             [
@@ -1137,7 +1126,7 @@ def test_a_raw_null_form_string_keeps_the_upstream_null_choice_meaning() -> None
     model = _choice_model([("null", "Null"), ("other", "Other")])
     schema = _filtered_choice_schema(model, ["exact"])
     _where_type, enum_type = _choice_filter_types(schema, "exact")
-    with _choice_table(model):
+    with model_tables(model):
         _store_choice_values(model, [None, "null", "other"])
         assert _raw_filter_choices(schema, "other") == _choice_members_payload(
             enum_type,
@@ -1157,7 +1146,7 @@ def test_a_raw_text_choice_pattern_accepts_text_outside_the_enum_members() -> No
     model = _choice_model(_EMPTY_LABEL_CHOICES, blank=True)
     schema = _filtered_choice_schema(model, ["icontains"])
     _where_type, enum_type = _choice_filter_types(schema, "iContains")
-    with _choice_table(model):
+    with model_tables(model):
         _store_choice_values(model, [None, "good", "worn"])
         assert _raw_filter_choices(schema, "wo") == _choice_members_payload(
             enum_type,
@@ -1190,7 +1179,7 @@ def test_a_raw_empty_integer_choice_argument_keeps_the_unfiltered_rows() -> None
 
     schema = _filtered_choice_schema(IntegerChoiceCarrier, ["exact"])
     _where_type, enum_type = _choice_filter_types(schema, "exact")
-    with _choice_table(IntegerChoiceCarrier):
+    with model_tables(IntegerChoiceCarrier):
         _store_choice_values(IntegerChoiceCarrier, [1, 2, None])
         assert _raw_filter_choices(schema, "1") == _choice_members_payload(
             enum_type,

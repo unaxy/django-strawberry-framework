@@ -8,7 +8,6 @@ from decimal import Decimal
 import pytest
 import strawberry
 from apps.library import models
-from django.db import connection
 from django.db.models import Model, QuerySet
 from django_filters import CharFilter, Filter
 from graphql_client import (
@@ -40,7 +39,7 @@ from tests._filter_key_models import (
     _UuidKeyed,
     _UuidKeyedProfile,
 )
-from tests._idioms import saved_pk
+from tests._idioms import model_tables, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -203,15 +202,8 @@ def _key_tables(source: type[Model]) -> Generator[None]:
         if source in {_DecimalKeyed, _UuidKeyed}
         else ()
     )
-    with connection.schema_editor() as editor:
-        for model in tables:
-            editor.create_model(model)
-    try:
+    with model_tables(*tables):
         yield
-    finally:
-        with connection.schema_editor() as editor:
-            for model in reversed(tables):
-                editor.delete_model(model)
 
 
 def _seed_keys(source: type[Model]) -> tuple[str | int, str | int]:

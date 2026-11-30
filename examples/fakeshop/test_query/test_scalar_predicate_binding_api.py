@@ -85,7 +85,7 @@ from tests._cleaned_filter_sets import (
     priced_filter_class,
     registered_lookup,
 )
-from tests._idioms import saved_pk
+from tests._idioms import model_tables, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _M = TypeVar("_M", bound=django_models.Model)
@@ -1805,26 +1805,16 @@ def test_declared_year_bounds_follow_the_executing_databases_integer_range(
 def duration_table(transactional_db: None) -> Iterator[None]:
     """Create the duration consumer's table without changing the shipped scalar model."""
     _ = transactional_db
-    with connection.schema_editor() as editor:
-        editor.create_model(_ScalarElapsedProbe)
-    try:
+    with model_tables(_ScalarElapsedProbe):
         yield
-    finally:
-        with connection.schema_editor() as editor:
-            editor.delete_model(_ScalarElapsedProbe)
 
 
 @pytest.fixture
 def stamp_key_table(transactional_db: None) -> Iterator[None]:
     """Create the consumer's actual datetime-primary-key table for its HTTP rows."""
     _ = transactional_db
-    with connection.schema_editor() as editor:
-        editor.create_model(_ScalarStampKeyProbe)
-    try:
+    with model_tables(_ScalarStampKeyProbe):
         yield
-    finally:
-        with connection.schema_editor() as editor:
-            editor.delete_model(_ScalarStampKeyProbe)
 
 
 class _DurationCase(NamedTuple):

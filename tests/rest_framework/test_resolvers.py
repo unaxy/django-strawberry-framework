@@ -89,7 +89,7 @@ import sys
 import threading
 import uuid
 import zoneinfo
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
@@ -193,6 +193,9 @@ from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._generated_inputs import keyword_constructor as _keyword_constructor
 from tests._idioms import (
+    CONSTRAINT_ENVELOPE,
+    NULL_AMOUNT_ERROR,
+    PAST_NUMERIC,
     AllowAll,
     ModelSerializerBase,
     PingQuery,
@@ -200,6 +203,7 @@ from tests._idioms import (
     item_category_primaries,
     json_at,
     json_object,
+    model_tables,
     run_capturing,
     saved_pk,
 )
@@ -1054,19 +1058,7 @@ def test_save_time_integrity_error_maps_to_all_sentinel_envelope() -> None:
 
 _PICK_CHOICES = [(1, "One"), (2, "Two")]
 
-_NULL_AMOUNT_ERROR = {
-    "field": "amount",
-    "messages": ["This field cannot be null."],
-    "codes": ["null"],
-}
 _NULL_PICK_ERROR = {"field": "pick", "messages": ["This field cannot be null."], "codes": ["null"]}
-_CONSTRAINT_ENVELOPE = [
-    {
-        "field": NON_FIELD_ERROR_KEY,
-        "messages": ["A database constraint was violated."],
-        "codes": ["constraint"],
-    },
-]
 
 
 def _blank_columns_model(name: str) -> type[Model]:
@@ -1085,18 +1077,6 @@ def _blank_columns_model(name: str) -> type[Model]:
             "Meta": type("Meta", (), {"app_label": "products", "managed": False}),
         },
     )
-
-
-@contextlib.contextmanager
-def _synthetic_table(model_class: type[Model]) -> Generator[None, None, None]:
-    """Give a ``managed = False`` synthetic model a real table for the test, then drop it."""
-    with connections["default"].schema_editor() as schema_editor:
-        schema_editor.create_model(model_class)
-    try:
-        yield
-    finally:
-        with connections["default"].schema_editor() as schema_editor:
-            schema_editor.delete_model(model_class)
 
 
 def _blank_columns_schema(
@@ -1236,7 +1216,7 @@ def _run_row_write(
             "generated",
             "create",
             {},
-            [_NULL_AMOUNT_ERROR, _NULL_PICK_ERROR],
+            [NULL_AMOUNT_ERROR, _NULL_PICK_ERROR],
             id="omitted",
         ),
         pytest.param(
@@ -1250,14 +1230,14 @@ def _run_row_write(
             "declared",
             "create",
             {"amount": None},
-            [_NULL_AMOUNT_ERROR],
+            [NULL_AMOUNT_ERROR],
             id="create-null",
         ),
         pytest.param(
             "declared",
             "update",
             {"amount": None},
-            [_NULL_AMOUNT_ERROR],
+            [NULL_AMOUNT_ERROR],
             id="update-null",
         ),
     ],
@@ -1290,7 +1270,7 @@ def test_save_time_null_on_not_null_column_is_field_keyed_null_error(
         if amount_field == "declared"
         else _serializer_over(model_class, ("amount", "pick"))
     )
-    with _synthetic_table(model_class):
+    with model_tables(model_class):
         schema, create_input, update_input = _blank_columns_schema(serializer_cls, model_class)
         if operation == "create":
             payload = _run_row_write(schema, create_input, data)
@@ -1325,7 +1305,7 @@ def test_save_time_null_filled_in_by_model_save_writes() -> None:
                 self.amount = 5
             call_forwarded(super().save, args, kwargs)
 
-    with _synthetic_table(FilledAmountRow):
+    with model_tables(FilledAmountRow):
         schema, create_input, _ = _blank_columns_schema(
             _serializer_over(FilledAmountRow, ("amount",)),
             FilledAmountRow,
@@ -1354,10 +1334,10 @@ def test_save_time_integrity_error_with_no_attempted_row_is_the_constraint_envel
         ("amount", "pick"),
         methods={"create": _raise_integrity_error},
     )
-    with _synthetic_table(model_class):
+    with model_tables(model_class):
         schema, create_input, _ = _blank_columns_schema(serializer_cls, model_class)
         payload = _run_row_write(schema, create_input, {})
-        assert payload == {"result": None, "errors": _CONSTRAINT_ENVELOPE}
+        assert payload == {"result": None, "errors": CONSTRAINT_ENVELOPE}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1394,10 +1374,10 @@ def test_save_time_integrity_error_ignores_another_threads_attempted_row() -> No
         ("amount", "pick"),
         methods={"create": _create_racing},
     )
-    with _synthetic_table(model_class):
+    with model_tables(model_class):
         schema, create_input, _ = _blank_columns_schema(serializer_cls, model_class)
         payload = _run_row_write(schema, create_input, {})
-        assert payload == {"result": None, "errors": _CONSTRAINT_ENVELOPE}
+        assert payload == {"result": None, "errors": CONSTRAINT_ENVELOPE}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1434,7 +1414,7 @@ def test_save_time_integrity_error_skips_a_column_outside_update_fields() -> Non
             "label": serializers.CharField(),
         },
     )
-    with _synthetic_table(NarrowedSaveRow):
+    with model_tables(NarrowedSaveRow):
         schema, _, update_input = _blank_columns_schema(serializer_cls, NarrowedSaveRow)
         _ = NarrowedSaveRow._default_manager.create(amount=7, label="taken")
         row = NarrowedSaveRow._default_manager.create(amount=8, label="mine")
@@ -1444,7 +1424,7 @@ def test_save_time_integrity_error_skips_a_column_outside_update_fields() -> Non
             {"amount": None, "label": "taken"},
             saved_pk(row),
         )
-        assert payload == {"result": None, "errors": _CONSTRAINT_ENVELOPE}
+        assert payload == {"result": None, "errors": CONSTRAINT_ENVELOPE}
         stored = NarrowedSaveRow._default_manager.order_by("pk").values_list("amount", "label")
         assert list(stored) == [(7, "taken"), (8, "mine")]
 
@@ -3705,7 +3685,7 @@ def test_serializer_datetime_from_a_date_hook_is_held_to_its_default_zone_date(
         ("day",),
         methods={"validate_day": _evening_utc},
     )
-    with _synthetic_table(model_class), override_settings(TIME_ZONE="Asia/Tokyo"):
+    with model_tables(model_class), override_settings(TIME_ZONE="Asia/Tokyo"):
         schema, create_input, _ = _blank_columns_schema(serializer_cls, model_class)
         payload = _run_row_write(schema, create_input, {"day": sent})
         stored_days = list(model_class._default_manager.values_list("day", flat=True))
@@ -3754,7 +3734,7 @@ def test_serializer_duration_past_the_backend_integer_is_refused(
         ("span",),
         declared={"span": serializers.DurationField()},
     )
-    with _synthetic_table(model_class):
+    with model_tables(model_class):
         schema, create_input, _ = _blank_columns_schema(serializer_cls, model_class)
         payload = _run_row_write(schema, create_input, {"span": sent})
         stored_spans = list(model_class._default_manager.values_list("span", flat=True))
@@ -3833,7 +3813,7 @@ def test_serializer_duration_past_the_backend_integer_is_refused_before_its_uniq
     )
     serializer_cls = _serializer_over(model_class, ("span", "amount"))
     stored = datetime.timedelta(days=2)
-    with _synthetic_table(model_class):
+    with model_tables(model_class):
         row_id = (
             saved_pk(model_class._default_manager.create(span=stored, amount=1))
             if operation == "update"
@@ -3889,7 +3869,7 @@ def test_serializer_validate_setting_an_aware_unique_time_is_refused_after_is_va
     """
     model_class = _unique_stamp_model()
     serializer_cls = _serializer_over(model_class, ("stamp",), methods={"validate": _aware_stamp})
-    with _synthetic_table(model_class):
+    with model_tables(model_class):
         schema, create_input, _ = _blank_columns_schema(serializer_cls, model_class)
         payload = _run_row_write(schema, create_input, {"stamp": "09:30:00"})
         stored = list(model_class._default_manager.values_list("stamp", flat=True))
@@ -3927,7 +3907,7 @@ def test_serializer_hold_passes_a_non_mapping_value_on_to_drf(
         ("stamp",),
         methods={"to_internal_value": _keys_only},
     )
-    with _synthetic_table(model_class), caplog.at_level(logging.ERROR):
+    with model_tables(model_class), caplog.at_level(logging.ERROR):
         schema, create_input, _ = _blank_columns_schema(serializer_cls, model_class)
         request = HttpRequest()
         request.user = User(username="u")
@@ -4093,7 +4073,7 @@ def test_serializer_nested_duration_a_uniqueness_validator_cannot_bind_is_the_it
         level,
     )
     path = _NESTED_PATHS[level]
-    with _synthetic_table(parent_model), _synthetic_table(child_model):
+    with model_tables(parent_model), model_tables(child_model):
         row_id = (
             saved_pk(parent_model._default_manager.create(amount=1))
             if operation == "update"
@@ -4180,7 +4160,7 @@ def test_serializer_nested_duration_a_constraint_condition_binds_is_the_item_err
         child_cls(),
         "single",
     )
-    with _synthetic_table(parent_model), _synthetic_table(child_model):
+    with model_tables(parent_model), model_tables(child_model):
         schema, create_input, _ = _blank_columns_schema(
             serializer_cls,
             parent_model,
@@ -4257,7 +4237,7 @@ def test_serializer_nested_duration_only_a_validator_bind_holds(
         "single",
         clamp=shape == "plain",
     )
-    with _synthetic_table(parent_model), _synthetic_table(child_model):
+    with model_tables(parent_model), model_tables(child_model):
         schema, create_input, _ = _blank_columns_schema(
             serializer_cls,
             parent_model,
@@ -4341,7 +4321,7 @@ def test_serializer_declared_unique_validator_over_another_model_holds_its_bind(
         declared,
         {"create": create, "update": _unchanged_instance},
     )
-    with _synthetic_table(parent_model), _synthetic_table(other_model):
+    with model_tables(parent_model), model_tables(other_model):
         schema, create_input, _ = _blank_columns_schema(
             serializer_cls,
             parent_model,
@@ -4415,7 +4395,7 @@ def test_nested_together_read_only_callable_default_is_evaluated_once(
         "single",
         clamp=True,
     )
-    with _synthetic_table(parent_model), _synthetic_table(child_model):
+    with model_tables(parent_model), model_tables(child_model):
         schema, create_input, _ = _blank_columns_schema(
             serializer_cls,
             parent_model,
@@ -4488,7 +4468,7 @@ def test_serializer_together_value_drf_binds_in_no_query_is_not_held(
     item: dict[str, object] = {"span": _PAST_64_BITS}
     if case != "omitted-partner":
         item["amount"] = None
-    with _synthetic_table(parent_model), _synthetic_table(child_model):
+    with model_tables(parent_model), model_tables(child_model):
         schema, create_input, _ = _blank_columns_schema(
             serializer_cls,
             parent_model,
@@ -4586,7 +4566,7 @@ def test_serializer_together_condition_value_is_held_only_where_drf_queries(
     data: dict[str, object] = {} if amount is None else {"amount": amount}
     connection = connections["default"]
     other_table = connection.ops.quote_name(other_model._meta.db_table)
-    with _synthetic_table(parent_model), _synthetic_table(other_model):
+    with model_tables(parent_model), model_tables(other_model):
         schema, create_input, update_input = _blank_columns_schema(serializer_cls, parent_model)
         input_name = create_input if operation == "create" else update_input
 
@@ -4638,7 +4618,7 @@ def test_serializer_unique_for_date_value_is_held_only_with_its_date(
         child_cls(),
         "single",
     )
-    with _synthetic_table(parent_model), _synthetic_table(child_model):
+    with model_tables(parent_model), model_tables(child_model):
         schema, create_input, _ = _blank_columns_schema(
             serializer_cls,
             parent_model,
@@ -4940,7 +4920,7 @@ def test_serializer_m2m_ids_spelling_a_stored_key_differently_link_its_row(
     prefix = "decimal" if is_decimal else "stamp"
     with contextlib.ExitStack() as tables:
         for model in (target, owner_model):
-            tables.enter_context(_synthetic_table(model))
+            tables.enter_context(model_tables(model))
         _ = target._default_manager.create(pk=stored)
         request = HttpRequest()
         request.user = User(username="u")
@@ -5042,19 +5022,6 @@ class UnboundedAmountSerializer(ModelSerializerBase[SerializerUnboundedAmount]):
         )
 
 
-#: A column of ``SerializerUnboundedAmount`` and a spelling its serializer field and
-#: validator pass that ``numeric`` refuses: past the integer digits, the fraction digits,
-#: or a zero's written exponent.
-_PAST_NUMERIC = [
-    pytest.param("amount", "1e1000000", id="huge-exponent"),
-    pytest.param("amount", "-1e1000000", id="negative-huge-exponent"),
-    pytest.param("amount", "1e-1000000", id="tiny-exponent"),
-    pytest.param("amount", "1E+131072", id="131073-integer-digits"),
-    pytest.param("amount", "0E-16384", id="zero-16384-fraction-digits"),
-    pytest.param("spare", "1e1000000", id="nullable-huge-exponent"),
-    pytest.param("priced", "0E+1073741824", id="bounded-zero-past-exponent-limit"),
-]
-
 _REQUIRES_UNBOUNDED_DECIMAL = pytest.mark.skipif(
     django.VERSION < (6, 1),
     reason="a DecimalField without max_digits is read back from Django 6.1",
@@ -5133,7 +5100,7 @@ def _stored_serializer_amounts() -> list[tuple[object, ...]]:
 @_REQUIRES_UNBOUNDED_DECIMAL
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize(("column", "wire"), _PAST_NUMERIC)
+@pytest.mark.parametrize(("column", "wire"), PAST_NUMERIC)
 def test_serializer_write_refuses_a_decimal_past_postgresql_numeric(
     operation: str,
     column: str,
@@ -5253,7 +5220,7 @@ def test_serializer_unique_validator_without_django_stubs_runtime_patch(
     """
     model = _unique_amount_model()
     serializer = _serializer_over(model, ("amount",))
-    with _synthetic_table(model):
+    with model_tables(model):
         row = model._default_manager.create(amount=1)
         _ = model._default_manager.create(amount=2)
         schema, create_input, update_input = _blank_columns_schema(serializer, model)

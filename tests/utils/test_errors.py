@@ -101,8 +101,7 @@ from django_strawberry_framework.utils.errors import (
     validation_error_to_field_errors,
 )
 from django_strawberry_framework.utils.inputs import RELATION_SINGLE, SCALAR, InputFieldSpec
-from django_strawberry_framework.utils.typing import object_result
-from tests._idioms import saved_pk
+from tests._idioms import CentsDecimalField, UnrangedIntegerField, saved_pk
 from tests._postgres_fields import FakeArrayField, patch_array_field, real_array_of
 from tests._postgresql_stand_in import (
     BINDING_MODES,
@@ -1501,14 +1500,6 @@ def test_refuses_numeric_format_reads_each_element_of_a_list_parameter(
         assert refuses_numeric_format(connections[alias], [parameter]) is refused
 
 
-class _UnrangedIntegerField(models.IntegerField[int, int]):
-    """An integer column type naming an internal type no backend states a range for."""
-
-    @override
-    def get_internal_type(self) -> str:
-        return "UnrangedIntegerField"
-
-
 def _read_default_ranges(monkeypatch: pytest.MonkeyPatch) -> BaseDatabaseWrapper:
     """The default connection, its operations reading Django's default integer ranges (PostgreSQL's)."""
     wrapper = connections[DEFAULT_DB_ALIAS]
@@ -1537,8 +1528,8 @@ def _read_default_ranges(monkeypatch: pytest.MonkeyPatch) -> BaseDatabaseWrapper
             True,
             id="non-integer-as-bigint",
         ),
-        pytest.param(_UnrangedIntegerField(), 2**70, True, id="unranged-past-int64"),
-        pytest.param(_UnrangedIntegerField(), -(2**70), True, id="unranged-before-int64"),
+        pytest.param(UnrangedIntegerField(), 2**70, True, id="unranged-past-int64"),
+        pytest.param(UnrangedIntegerField(), -(2**70), True, id="unranged-before-int64"),
     ],
 )
 def test_binds_integer_holds_a_number_to_the_range_the_backend_states(
@@ -1614,7 +1605,7 @@ _PAST_ANY_INTEGER = Decimal("-1e999999999999999999")
             2**63,
             id="non-integer-as-bigint",
         ),
-        pytest.param(_UnrangedIntegerField(), _PAST_ANY_INTEGER, None, id="no-stated-range"),
+        pytest.param(UnrangedIntegerField(), _PAST_ANY_INTEGER, None, id="no-stated-range"),
     ],
 )
 def test_integer_past_range_answers_the_end_a_decimal_lies_past_without_converting_it(
@@ -1739,7 +1730,7 @@ def test_refuses_integer_range_holds_each_integer_a_query_binds_to_the_element_r
             True,
             id="small-past-int16",
         ),
-        pytest.param(_UnrangedIntegerField(), [[2**70]], False, id="unranged"),
+        pytest.param(UnrangedIntegerField(), [[2**70]], False, id="unranged"),
     ],
 )
 def test_refuses_integer_range_reads_the_element_type_range(
@@ -1778,15 +1769,6 @@ _NESTED_DECIMALS: models.Field[object, object] = FakeArrayField(
 )
 
 
-class _CentsDecimalField(models.DecimalField[object, object]):
-    """A project ``DecimalField`` whose ``to_python`` rounds to cents: the value its save binds."""
-
-    @override
-    def to_python(self, value: object) -> object:
-        number = object_result(super().to_python, value)
-        return number.quantize(Decimal("0.01")) if isinstance(number, Decimal) else number
-
-
 #: A spelling ``numeric`` refuses that rounds to a cent ``numeric`` holds: past its
 #: fraction digits by its exponent, and by its written digits.
 _ROUNDED_TO_ZERO = [
@@ -1802,7 +1784,7 @@ def test_unstorable_decimal_holds_the_value_the_column_to_python_gives(raw: str)
     A column rounding to cents binds ``0.00`` for a spelling ``numeric`` refuses as written,
     so it stores; the same spelling in a plain column with no ``max_digits`` is refused.
     """
-    cents = _CentsDecimalField(max_digits=None, decimal_places=None)
+    cents = CentsDecimalField(max_digits=None, decimal_places=None)
     driver, cursor_factory, _ = BINDING_MODES["psycopg3-client"]
     with postgresql_stand_in(driver, cursor_factory) as alias:
         assert unstorable_decimal(cents, Decimal(raw), lambda: alias) is False

@@ -144,8 +144,9 @@ import itertools
 import json
 import pickle
 import sys
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence, Sized
 from contextlib import contextmanager, suppress
+from decimal import Decimal
 from pathlib import Path
 from types import FunctionType, ModuleType
 from typing import (
@@ -169,9 +170,10 @@ import strawberry
 from apps.library.models import Genre
 from apps.products import models as product_models
 from django import forms
-from django.db.models import Field, Model, QuerySet
+from django.db import connection
+from django.db.models import DecimalField, Field, IntegerField, Model, QuerySet
 from django.test.testcases import SimpleTestCase
-from django_filters import Filter
+from django_filters import Filter, TypedChoiceFilter
 from graphql import GraphQLInputObjectType, get_named_type
 from rest_framework import serializers
 from strawberry import relay
@@ -188,6 +190,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import (
     call_method,
+    dict_of,
     instance_state,
     is_awaitable,
     is_list_or_tuple,
@@ -197,6 +200,7 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils.canonical import canonical_sort_key
+from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
 from django_strawberry_framework.utils.querysets import model_for
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
@@ -388,6 +392,16 @@ def _layouts(kind: _UnorderedKind, names: tuple[str, ...]) -> Iterator[set[str] 
         yield grown if kind is set else frozenset(grown)
 
 
+CATEGORY_COLUMNS = (
+    "name",
+    "description",
+    "is_private",
+    "created_date",
+    "updated_date",
+    "id",
+)
+
+
 def scrambled(
     kind: _UnorderedKind,
     members: Sequence[str],
@@ -555,6 +569,56 @@ class ClaimsStr(ClaimsClassBase):
     claimed = str
 
 
+class HostileRepr:
+    """A value whose ``repr`` and ``str`` both raise."""
+
+    @override
+    def __repr__(self) -> str:
+        raise RuntimeError("HostileRepr exploded")
+
+    @override
+    def __str__(self) -> str:
+        raise RuntimeError("HostileRepr str exploded")
+
+
+class RaisingRepr:
+    """A value whose ``repr`` raises while the rejection message is being built."""
+
+    @override
+    def __repr__(self) -> str:
+        raise RuntimeError("hostile __repr__")
+
+
+class HostileHashStr(str):
+    """A str subclass whose __hash__ raises (hostile-Meta truthful-read parity test)."""
+
+    @override
+    def __hash__(self) -> int:
+        raise RuntimeError("hostile hash")
+
+
+class IsIdentifierRaisesStr(str):
+    """A ``str`` key whose ``isidentifier`` override raises; its text is a valid identifier."""
+
+    __slots__ = ()
+
+    @override
+    def isidentifier(self) -> NoReturn:
+        raise RuntimeError("hostile isidentifier boom")
+
+
+#: Each value an operation key can never be: unhashable containers and non-string scalars.
+UNHASHABLE_AND_NON_STRING_OPERATIONS: tuple[object, ...] = (
+    list[object](),
+    dict[object, object](),
+    {"a": 1},
+    set[object](),
+    123,
+    True,
+    None,
+)
+
+
 def pickle_roundtrip(value: _T) -> _T:
     """``value`` after a pickle dump and load: the one place a test unpickles."""
     # The bytes were produced from ``value`` on the same line, so loading them reads no untrusted input.
@@ -569,6 +633,61 @@ def saved_pk(row: Model) -> int:
     if type(pk) is not int:
         raise TypeError(f"expected a saved row with an integer pk, got {pk!r}")
     return pk
+
+
+@contextmanager
+def model_tables(*models: type[Model]) -> Generator[None]:
+    """Give unmanaged ``models`` real tables in order for the block, then drop them reversed."""
+    with connection.schema_editor() as editor:
+        for model in models:
+            editor.create_model(model)
+    try:
+        yield
+    finally:
+        with connection.schema_editor() as editor:
+            for model in reversed(models):
+                editor.delete_model(model)
+
+
+#: A column of an unbounded-amount model and a spelling its form, serializer and validator pass
+#: that ``numeric`` refuses: past the integer digits, the fraction digits, or a zero's written
+#: exponent.
+PAST_NUMERIC = [
+    pytest.param("amount", "1e1000000", id="huge-exponent"),
+    pytest.param("amount", "-1e1000000", id="negative-huge-exponent"),
+    pytest.param("amount", "1e-1000000", id="tiny-exponent"),
+    pytest.param("amount", "1E+131072", id="131073-integer-digits"),
+    pytest.param("amount", "0E-16384", id="zero-16384-fraction-digits"),
+    pytest.param("spare", "1e1000000", id="nullable-huge-exponent"),
+    pytest.param("priced", "0E+1073741824", id="bounded-zero-past-exponent-limit"),
+]
+
+#: The JSON value an update omitting ``payload`` starts from, and keeps.
+STORED_JSON = [
+    pytest.param({"k": "v"}, id="object"),
+    pytest.param(["x", 1], id="list"),
+    pytest.param("s", id="string"),
+    pytest.param(5, id="number"),
+    pytest.param(None, id="null"),
+]
+
+CONSTRAINT_ENVELOPE = [
+    {
+        "field": NON_FIELD_ERROR_KEY,
+        "messages": ["A database constraint was violated."],
+        "codes": ["constraint"],
+    },
+]
+NULL_AMOUNT_ERROR = {
+    "field": "amount",
+    "messages": ["This field cannot be null."],
+    "codes": ["null"],
+}
+NULL_IS_PRIVATE_ERROR = {
+    "field": "isPrivate",
+    "messages": ["This field cannot be null."],
+    "codes": ["null"],
+}
 
 
 def run_capturing(errors: list[BaseException], fn: Callable[[], object]) -> None:
@@ -937,6 +1056,37 @@ def inner_type(field: "StrawberryField") -> object:
     return field.type.of_type if isinstance(field.type, StrawberryOptional) else field.type
 
 
+class CentsDecimalField(DecimalField[object, object]):
+    """A project ``DecimalField`` whose ``to_python`` rounds to cents: the value its save binds."""
+
+    @override
+    def to_python(self, value: object) -> object:
+        number = object_result(super().to_python, value)
+        return number.quantize(Decimal("0.01")) if isinstance(number, Decimal) else number
+
+
+class UnrangedIntegerField(IntegerField[int, int]):
+    """An integer column type naming an internal type no backend states a range for."""
+
+    @override
+    def get_internal_type(self) -> str:
+        return "UnrangedIntegerField"
+
+
+class PairWidget(forms.MultiWidget):
+    """Two text boxes holding a ``"<left>:<right>"`` value."""
+
+    def __init__(self) -> None:
+        super().__init__((forms.TextInput, forms.TextInput))
+
+    @override
+    def decompress(self, value: object) -> list[object]:
+        """Split ``"<left>:<right>"``; an empty value is two empty boxes."""
+        if isinstance(value, str) and value:
+            return list(value.split(":", 1))
+        return [None, None]
+
+
 class MultipartTextarea(forms.Textarea):
     """A text widget that asks for a multipart form yet reads ``data``, as every ``Textarea``."""
 
@@ -949,6 +1099,61 @@ class ListReadingField(forms.Field):
     @override
     def to_python(self, value: object) -> object:
         return list_of(value)
+
+
+def counted_choices(calls: list[None]) -> Callable[[], list[tuple[str, str]]]:
+    """Choices recording each evaluation in ``calls``."""
+
+    def choices() -> list[tuple[str, str]]:
+        calls.append(None)
+        return [("good", "Good")]
+
+    return choices
+
+
+class CountingChoiceField(forms.TypedChoiceField):
+    """A consumer choice form whose ``__init__`` reads ``len()`` of its own ``choices``."""
+
+    choice_count: int
+
+    def __init__(
+        self,
+        *,
+        choices: Iterable[tuple[str, str]],
+        coerce: Callable[[str], object] = str,
+        required: bool,
+        label: str | None,
+    ) -> None:
+        super().__init__(choices=choices, coerce=coerce, required=required, label=label)
+        field_choices: object = self.choices
+        assert isinstance(field_choices, Sized)
+        self.choice_count = len(field_choices)
+
+
+class CountingFieldClassFilter(TypedChoiceFilter):
+    """A ``TypedChoiceFilter`` whose ``field_class`` counts its ``choices`` when built."""
+
+    field_class: type[forms.TypedChoiceField] = CountingChoiceField
+
+
+class CountingFieldOverrideFilter(TypedChoiceFilter):
+    """A ``TypedChoiceFilter`` whose ``field`` override reads ``len()`` of its ``choices``."""
+
+    @property
+    @override
+    def field(self) -> forms.Field:
+        choices = dict_of(self.extra).get("choices")
+        assert isinstance(choices, Sized)
+        self.choice_count: int = len(choices)
+        return super().field
+
+
+NAME_LOOKUPS = (
+    "exact",
+    "icontains",
+    "istartswith",
+    "iendswith",
+)
 
 
 def rows_filter_input(schema: DjangoSchema) -> GraphQLInputObjectType:

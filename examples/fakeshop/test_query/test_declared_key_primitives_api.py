@@ -14,7 +14,6 @@ from collections.abc import Callable, Iterator
 import pytest
 import strawberry
 from apps.library import models
-from django.db import connection
 from django.db.models import FilteredRelation, Model, QuerySet
 from django_filters.filters import Filter
 from strategy_schemas import make_django_type
@@ -30,7 +29,7 @@ from django_strawberry_framework.filters.base import (
     RelationPkMultipleFilter,
 )
 from tests._filter_key_models import _BigKeyed, _BigKeyedProfile, _UuidKeyed, _UuidKeyedProfile
-from tests._idioms import saved_pk
+from tests._idioms import model_tables, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -215,15 +214,8 @@ def keyed_columns() -> Iterator[None]:
         _UuidKeyed,
         _UuidKeyedProfile,
     )
-    with connection.schema_editor() as editor:
-        for model in columns:
-            editor.create_model(model)
-    try:
+    with model_tables(*columns):
         yield
-    finally:
-        with connection.schema_editor() as editor:
-            for model in reversed(columns):
-                editor.delete_model(model)
 
 
 @pytest.mark.django_db(transaction=True)

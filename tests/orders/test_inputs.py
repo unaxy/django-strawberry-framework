@@ -24,7 +24,6 @@ import strawberry
 from apps.library.models import Book, Shelf
 from django.db.models import F
 from django.db.models.expressions import OrderBy
-from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.orders import (
@@ -54,7 +53,7 @@ from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.input_values import UNSET
 from tests._definition import make_definition
 from tests._generated_inputs import keyword_constructor as _keyword_constructor
-from tests._idioms import consumer_module, consumer_query
+from tests._idioms import RaisingRepr, consumer_module, consumer_query
 from tests._soft_dependency import blocked_modules
 from tests._subprocess import run_in_fresh_process
 
@@ -625,14 +624,6 @@ def test_order_input_subscript_rejects_non_orderset_naming_the_subscript() -> No
     assert _helper_referenced_ordersets == initial
 
 
-class _RaisingRepr:
-    """A value whose ``repr`` raises while the rejection message is being built."""
-
-    @override
-    def __repr__(self) -> str:
-        raise RuntimeError("hostile __repr__")
-
-
 def _order_input_call_form(value: object) -> object:
     # basedpyright: the hostile value is the input under test; order_input_type types the
     # parameter as type[OrderSet]
@@ -662,7 +653,7 @@ def test_order_input_helpers_propagate_a_rejected_value_whose_repr_raises(
     """
     initial = set(_helper_referenced_ordersets)
     with pytest.raises(RuntimeError, match="hostile __repr__"):
-        spell(_RaisingRepr())
+        spell(RaisingRepr())
     assert _helper_referenced_ordersets == initial
 
 

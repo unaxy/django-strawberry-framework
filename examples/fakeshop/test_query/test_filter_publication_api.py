@@ -62,7 +62,7 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing import AsyncTestClient
-from tests._idioms import ModelSerializerBase, canonical_order, scrambled
+from tests._idioms import CATEGORY_COLUMNS, ModelSerializerBase, canonical_order, scrambled
 
 if TYPE_CHECKING:
     from django.db.models.expressions import Combinable
@@ -749,14 +749,6 @@ def test_a_consumer_can_read_choices_from_a_deferred_all_values_copy(title: str)
     }
 
 
-_CATEGORY_COLUMNS = (
-    "name",
-    "description",
-    "is_private",
-    "created_date",
-    "updated_date",
-    "id",
-)
 _GRAPHQL_NAMES = {
     "is_private": "isPrivate",
     "created_date": "createdDate",
@@ -778,7 +770,7 @@ def _unordered_declaration(row: str) -> tuple[dict[str, object], list[tuple[str,
             ("description", ["exact"]),
         ]
     kind = frozenset if row.endswith("frozenset") else set
-    names = scrambled(kind, _CATEGORY_COLUMNS)
+    names = scrambled(kind, CATEGORY_COLUMNS)
     key = "filter_fields" if row.startswith("filter-fields") else "fields"
     meta: dict[str, object] = {key: names}
     kept = canonical_order(names)

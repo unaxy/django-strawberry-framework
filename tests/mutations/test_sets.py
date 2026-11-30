@@ -92,7 +92,10 @@ from django_strawberry_framework.types.base import (
 from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import RELATION_SINGLE, SCALAR
 from tests._idioms import (
+    UNHASHABLE_AND_NON_STRING_OPERATIONS,
     AllowAll,
+    HostileHashStr,
+    HostileRepr,
     PingQuery,
     canonical_order,
     declare_products_primaries,
@@ -1791,19 +1794,7 @@ def test_public_metaclasses_pin_public_identity_and_pickle(
     assert pickle_roundtrip(metaclass) is metaclass
 
 
-# Each value an operation key can never be: unhashable containers and non-string scalars.
-_UNHASHABLE_AND_NON_STRING_OPERATIONS: tuple[object, ...] = (
-    list[object](),
-    dict[object, object](),
-    {"a": 1},
-    set[object](),
-    123,
-    True,
-    None,
-)
-
-
-@pytest.mark.parametrize("invalid_op", _UNHASHABLE_AND_NON_STRING_OPERATIONS)
+@pytest.mark.parametrize("invalid_op", UNHASHABLE_AND_NON_STRING_OPERATIONS)
 def test_django_mutation_validate_meta_rejects_unhashable_and_non_string_operation(
     invalid_op: object,
 ) -> None:
@@ -1825,19 +1816,9 @@ def test_django_mutation_validate_meta_rejects_unhashable_and_non_string_operati
                 operation = invalid_op
 
 
-class _HostileRepr:
-    @override
-    def __repr__(self) -> str:
-        raise RuntimeError("HostileRepr exploded")
-
-    @override
-    def __str__(self) -> str:
-        raise RuntimeError("HostileRepr str exploded")
-
-
 def test_validate_input_class_hostile_repr_propagates() -> None:
     """The non-input rejection renders the value through its own ``__repr__``; it propagates."""
-    hostile = _HostileRepr()
+    hostile = HostileRepr()
     with pytest.raises(RuntimeError, match="HostileRepr exploded"):
         _validate_input_class(
             "Probe",
@@ -1848,14 +1829,6 @@ def test_validate_input_class_hostile_repr_propagates() -> None:
             fields=None,
             exclude=None,
         )
-
-
-class _HostileHashStr(str):
-    """A str subclass whose __hash__ raises (hostile-Meta truthful-read parity test)."""
-
-    @override
-    def __hash__(self) -> int:
-        raise RuntimeError("hostile hash")
 
 
 def test_django_mutation_validate_meta_reads_a_hostile_hash_operation_as_its_text() -> None:
@@ -1870,7 +1843,7 @@ def test_django_mutation_validate_meta_reads_a_hostile_hash_operation_as_its_tex
     class HashOpMutation(DjangoMutation):
         class Meta:
             model = product_models.Item
-            operation = _HostileHashStr("create")
+            operation = HostileHashStr("create")
 
     operation = HashOpMutation._mutation_meta.operation
     assert operation == "create"

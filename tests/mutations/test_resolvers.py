@@ -118,13 +118,16 @@ from django_strawberry_framework.utils.write_transaction import (
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._idioms import (
     FETCH_MODES,
+    PAST_NUMERIC,
     TEST_ASYNC_RECOURSE,
     AllowAll,
+    CentsDecimalField,
     PingQuery,
     is_object_dict,
     json_at,
     json_list,
     json_object,
+    model_tables,
     requires_fetch_modes,
     saved_pk,
 )
@@ -563,20 +566,6 @@ class _DeleteDeskTableAfterLocate:
         return True
 
 
-@contextlib.contextmanager
-def _tables(*model_classes: type[Model]) -> Generator[None, None, None]:
-    """Give ``managed = False`` synthetic models real tables for the test, then drop them."""
-    with connection.schema_editor() as schema_editor:
-        for model_class in model_classes:
-            schema_editor.create_model(model_class)
-    try:
-        yield
-    finally:
-        with connection.schema_editor() as schema_editor:
-            for model_class in reversed(model_classes):
-                schema_editor.delete_model(model_class)
-
-
 def _create_row(model: type[Model], fields: tuple[str, ...], data: dict[str, object]) -> object:
     """Run one model-flavor ``createRow`` of ``fields`` over ``model``; answer its ``errors``."""
     type(
@@ -645,7 +634,7 @@ def test_child_create_inserts_its_client_keyed_parent_row(key: str) -> None:
         seen.append(read_attr(instance, "code"))
         _ = KeyedVenue._base_manager.bulk_create([KeyedVenue(code="K1", name="Competing")])
 
-    with _tables(KeyedVenue, KeyedDesk), CaptureQueriesContext(connection) as queries:
+    with model_tables(KeyedVenue, KeyedDesk), CaptureQueriesContext(connection) as queries:
         if key == "raced":
             pre_save.connect(
                 _insert_competing_venue,
@@ -718,7 +707,7 @@ def test_create_through_a_save_override_that_saves_twice(
     and the override forwards ``force_insert`` to both saves, so the second is the
     ``constraint`` envelope with nothing written, as under ``QuerySet.create``.
     """
-    with _tables(model):
+    with model_tables(model):
         answered = _create_row(model, fields, data)
         stored = list(model._base_manager.values_list("pk", "slug"))
 
@@ -735,7 +724,7 @@ def test_create_omitting_a_column_a_save_override_fills_in_writes() -> None:
     row reaches ``save()`` holding ``None``, the override stores ``5`` and the row is
     written with no error. No fakeshop model fills a column in from ``save()``.
     """
-    with _tables(OmittedAmountRow):
+    with model_tables(OmittedAmountRow):
         errors = _create_row(OmittedAmountRow, ("amount",), {})
         stored = list(OmittedAmountRow._base_manager.values_list("amount", flat=True))
 
@@ -760,7 +749,7 @@ def test_child_create_refused_at_its_parent_table_names_the_childs_null_column()
     def _insert_competing_venue(**_kwargs: object) -> None:
         _ = SlugVenue._base_manager.bulk_create([SlugVenue(slug="taken")])
 
-    with _tables(SlugVenue, SlugDesk):
+    with model_tables(SlugVenue, SlugDesk):
         pre_save.connect(
             _insert_competing_venue,
             sender=SlugDesk,
@@ -839,7 +828,7 @@ def test_save_located_row_updates_both_tables_through_a_non_key_parent_link() ->
     Django accepts the named parent link and leaves the generated column to the database:
     the parent table and the child's own each take one ``UPDATE``, no ``INSERT``.
     """
-    with _tables(LinkedVenue, LinkedDesk):
+    with model_tables(LinkedVenue, LinkedDesk):
         desk = LinkedDesk.objects.create(name="Linked", seats=2)
         desk.name = "Renamed"
         desk.seats = 5
@@ -905,7 +894,7 @@ def test_update_of_a_columnless_child_table_deleted_after_the_locate_is_conflict
         update_desk = DjangoMutationField(update)
 
     finalize_django_types()
-    with _tables(BareVenue, BareDesk):
+    with model_tables(BareVenue, BareDesk):
         desk = BareDesk.objects.create(name="Bare")
         input_type = "BareDeskFormPartialInput" if flavor == "form" else "BareDeskPartialInput"
         post_save.connect(_record, sender=BareDesk, weak=False)
@@ -1452,7 +1441,7 @@ def test_partial_update_validates_every_unique_check_django_runs_for_the_row(
     generated column, so Django's own uniqueness error answers before the save and the
     stored row is unchanged. No fakeshop model has any of these shapes.
     """
-    with _tables(*tables):
+    with model_tables(*tables):
         _ = model.objects.create(a="x", b="1", c="live")
         row = model.objects.create(a="y", b="1", c="live")
         answered = _write_row(model, data, pk=pk_of(row))
@@ -1489,7 +1478,7 @@ def test_partial_update_violating_a_check_constraint_through_an_unprovided_colum
     the stored row is unchanged. No fakeshop model a ``DjangoMutation`` writes declares a
     ``CheckConstraint``.
     """
-    with _tables(*tables):
+    with model_tables(*tables):
         _ = model.objects.create(a="x", b="1")
         row = model.objects.create(a="y", b="1")
         answered = _write_row(model, {"a": "1"}, pk=pk_of(row))
@@ -1508,7 +1497,7 @@ def test_partial_update_satisfying_a_check_constraint_through_an_unprovided_colu
 ) -> None:
     """A provided ``a`` that differs from the stored, unprovided ``b`` passes the check and saves."""
     del name
-    with _tables(*tables):
+    with model_tables(*tables):
         row = model.objects.create(a="y", b="1")
         answered = _write_row(model, {"a": "z"}, pk=pk_of(row))
         stored = list(model._base_manager.values_list("a", "b"))
@@ -1587,7 +1576,7 @@ def test_create_validates_a_constraint_over_a_column_save_fills_without_field_va
     against the row (no published row carries the empty slug), while the unprovided
     ``slug`` is left to ``save()``, which fills it, instead of failing ``blank``.
     """
-    with _tables(UqSlugged):
+    with model_tables(UqSlugged):
         answered = _write_row(
             UqSlugged,
             {"name": "Hello", "published": True},
@@ -1632,7 +1621,7 @@ def test_update_checks_a_stored_column_outside_its_choices_without_field_validat
     the stored ``legacy`` status and refuses a negative ``n``, while ``status`` itself, left
     out of the input, never answers ``invalid_choice``.
     """
-    with _tables(UqStatus):
+    with model_tables(UqStatus):
         row = UqStatus.objects.create(n=1, status="live")
         _ = UqStatus.objects.filter(pk=pk_of(row)).update(status="legacy")
         answered = _write_row(UqStatus, {"n": n}, pk=pk_of(row), fields=("a", "n", "status"))
@@ -1668,7 +1657,7 @@ def test_partial_update_validates_unique_for_date_through_an_unprovided_member(
     Django's ``_get_unique_checks`` skips the date check when either is excluded, so the
     unprovided one stays in: its duplicate is Django's ``unique_for_date`` error.
     """
-    with _tables(UqDated):
+    with model_tables(UqDated):
         created = [UqDated.objects.create(slug=slug, pub=pub) for slug, pub in rows]
         answered = _write_row(UqDated, data, pk=pk_of(created[1]), fields=("a", "slug", "pub"))
         stored = list(UqDated._base_manager.order_by("pk").values_list("slug", "pub"))
@@ -1694,7 +1683,7 @@ def test_a_field_failing_validation_is_left_out_of_its_uniqueness_checks() -> No
     and ``validate_constraints``, so the blank ``slug`` is not also reported as a
     ``unique_for_date`` duplicate of the stored blank slug on the same date.
     """
-    with _tables(UqDated):
+    with model_tables(UqDated):
         _ = UqDated.objects.create(slug="", pub="2026-01-01")
         row = UqDated.objects.create(slug="t", pub="2026-01-01")
         answered = _write_row(UqDated, {"slug": ""}, pk=pk_of(row), fields=("a", "slug", "pub"))
@@ -3691,15 +3680,6 @@ class NonNegativeDecimalField(models.DecimalField[object, object]):
     default_validators = [MinValueValidator(0)]
 
 
-class CentsDecimalField(models.DecimalField[object, object]):
-    """A project ``DecimalField`` whose ``to_python`` rounds to cents: the value its save binds."""
-
-    @override
-    def to_python(self, value: object) -> object:
-        number = object_result(super().to_python, value)
-        return number.quantize(Decimal("0.01")) if isinstance(number, Decimal) else number
-
-
 class UnboundedAmount(models.Model):
     """Decimal columns a write can carry past PostgreSQL ``numeric``'s format.
 
@@ -3746,18 +3726,6 @@ class UnboundedAmount(models.Model):
         managed = False
         db_table = "mutations_unbounded_amount"
 
-
-#: A column of ``UnboundedAmount`` and a spelling its validator passes that ``numeric``
-#: refuses: past the integer digits, the fraction digits, or a zero's written exponent.
-_PAST_NUMERIC = [
-    pytest.param("amount", "1e1000000", id="huge-exponent"),
-    pytest.param("amount", "-1e1000000", id="negative-huge-exponent"),
-    pytest.param("amount", "1e-1000000", id="tiny-exponent"),
-    pytest.param("amount", "1E+131072", id="131073-integer-digits"),
-    pytest.param("amount", "0E-16384", id="zero-16384-fraction-digits"),
-    pytest.param("spare", "1e1000000", id="nullable-huge-exponent"),
-    pytest.param("priced", "0E+1073741824", id="bounded-zero-past-exponent-limit"),
-]
 
 _REQUIRES_UNBOUNDED_DECIMAL = pytest.mark.skipif(
     not _decimal_reads_back(),
@@ -3844,7 +3812,7 @@ def _stored_amounts() -> list[tuple[Decimal, Decimal | None, Decimal | None]]:
 @_REQUIRES_UNBOUNDED_DECIMAL
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["create", "update"])
-@pytest.mark.parametrize(("column", "wire"), _PAST_NUMERIC)
+@pytest.mark.parametrize(("column", "wire"), PAST_NUMERIC)
 def test_model_write_refuses_a_decimal_past_postgresql_numeric(
     operation: str,
     column: str,
@@ -4164,7 +4132,7 @@ def test_model_clean_datetime_the_unique_date_column_cannot_store_is_the_field_e
     already refused keeps its own error alone, and an in-range day is stored as its date in
     the default time zone.
     """
-    with _tables(CleanedStamp):
+    with model_tables(CleanedStamp):
         result = _create_cleaned_stamp({"label": label, "day": day}, "day")
         stored = _stored_cleaned_stamps()
 
@@ -4185,7 +4153,7 @@ def test_model_clean_value_on_a_column_the_input_does_not_provide_stays_the_appl
     at the save raises the ``OverflowError`` as the request's error, nothing written.
     """
     caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
-    with _tables(CleanedStamp):
+    with model_tables(CleanedStamp):
         result = _create_cleaned_stamp({"label": "noted-instant"}, "day")
         stored = _stored_cleaned_stamps()
 
@@ -4236,7 +4204,7 @@ def test_text_scalar_duration_parsed_past_the_backend_integer_is_the_field_error
     ``span`` ``invalid`` error with nothing written, while a one-day duration is stored.
     """
     monkeypatch.setitem(SCALAR_MAP, models.DurationField, str)
-    with _tables(CleanedStamp):
+    with model_tables(CleanedStamp):
         result = _create_cleaned_stamp({"label": "spanned", "span": span}, "span")
         written = _stored_cleaned_stamps()
 
@@ -4272,7 +4240,7 @@ class CheckedStampedSlug(_UnmanagedProductsModel):
 @pytest.mark.django_db(transaction=True)
 def test_date_field_date_check_in_year_9999_west_of_utc_is_written() -> None:
     """A ``DateField``'s date check bounds the year in dates, which no zone moves: stored."""
-    with override_settings(TIME_ZONE="America/New_York"), _tables(DayStampedSlug):
+    with override_settings(TIME_ZONE="America/New_York"), model_tables(DayStampedSlug):
         payload = _write_row(
             DayStampedSlug,
             {"slug": "s", "day": "9999-12-31"},
@@ -4291,7 +4259,7 @@ def test_consumer_validate_unique_overflow_is_not_the_date_checks_error() -> Non
     The guard answers only a refusal compiling the date check's year lookup, so the
     override's arithmetic is the masked top-level error with nothing written.
     """
-    with _tables(CheckedStampedSlug):
+    with model_tables(CheckedStampedSlug):
         payload = _write_row(
             CheckedStampedSlug,
             {"slug": "boom", "pub": "2021-01-01T00:00:00+00:00"},

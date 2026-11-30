@@ -30,7 +30,7 @@ import typing
 import uuid
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sized
+from collections.abc import Callable, Mapping, Sized
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType, SimpleNamespace
@@ -167,9 +167,13 @@ from django_strawberry_framework.utils.typing import object_result
 from tests._cleaned_filter_sets import cleaned_specimen
 from tests._generated_inputs import keyword_constructor as _keyword_constructor
 from tests._idioms import (
+    CountingFieldClassFilter,
+    CountingFieldOverrideFilter,
     ModelSerializerBase,
+    RaisingRepr,
     consumer_module,
     consumer_query,
+    counted_choices,
     is_object_list,
     no_value_refusal,
     type_args,
@@ -2944,14 +2948,6 @@ def test_filter_input_subscript_rejects_non_filterset_naming_the_subscript() -> 
     assert _helper_referenced_filtersets == set()
 
 
-class _RaisingRepr:
-    """A value whose ``repr`` raises while the rejection message is being built."""
-
-    @override
-    def __repr__(self) -> str:
-        raise RuntimeError("hostile __repr__")
-
-
 def _filter_input_call_form(value: object) -> object:
     # basedpyright: the hostile value is the input under test; filter_input_type types the
     # parameter as type[FilterSet]
@@ -2980,7 +2976,7 @@ def test_filter_input_helpers_propagate_a_rejected_value_whose_repr_raises(
     argument through its own ``repr``, which is the value's consumer ``__repr__``.
     """
     with pytest.raises(RuntimeError, match="hostile __repr__"):
-        spell(_RaisingRepr())
+        spell(RaisingRepr())
     assert _helper_referenced_filtersets == set()
 
 
@@ -7862,17 +7858,7 @@ _OVERRIDDEN_TEXT_REFUSAL = (
 
 def _counted_lazy(calls: list[None]) -> object:
     """A ``SimpleLazyObject`` recording each evaluation."""
-    return SimpleLazyObject(_counted_callable(calls))
-
-
-def _counted_callable(calls: list[None]) -> Callable[[], list[tuple[str, str]]]:
-    """A callable recording each evaluation."""
-
-    def choices() -> list[tuple[str, str]]:
-        calls.append(None)
-        return [("good", "Good")]
-
-    return choices
+    return SimpleLazyObject(counted_choices(calls))
 
 
 _ChoicesMaker: TypeAlias = Callable[[list[None]], object]
@@ -7884,10 +7870,10 @@ _DEFERRED_KIND_CASES: dict[str, tuple[_ChoicesMaker, bool]] = {
     "iterator": (lambda _calls: iter([("good", "Good")]), False),
     "choices-class": (lambda _calls: _SHELF.Condition, False),
     "mapping": (lambda _calls: {"good": "Good"}, False),
-    "callable": (_counted_callable, True),
-    "lazy-promise": (lambda calls: lazy(_counted_callable(calls), list)(), True),
+    "callable": (counted_choices, True),
+    "lazy-promise": (lambda calls: lazy(counted_choices(calls), list)(), True),
     "simple-lazy-object": (_counted_lazy, True),
-    "choice-iterator": (lambda calls: CallableChoiceIterator(_counted_callable(calls)), True),
+    "choice-iterator": (lambda calls: CallableChoiceIterator(counted_choices(calls)), True),
     "queryset": (lambda _calls: Category.objects.values_list("name", "name"), True),
 }
 
@@ -7951,48 +7937,11 @@ def test_copied_filter_choices_answer_the_declared_ones_when_read() -> None:
         assert len(calls) == evaluated
 
 
-class _CountingChoiceField(forms.TypedChoiceField):
-    """A consumer choice form whose ``__init__`` reads ``len()`` of its own ``choices``."""
-
-    choice_count: int
-
-    def __init__(
-        self,
-        *,
-        choices: Iterable[tuple[str, str]],
-        coerce: Callable[[str], object] = str,
-        required: bool,
-        label: str | None,
-    ) -> None:
-        super().__init__(choices=choices, coerce=coerce, required=required, label=label)
-        field_choices: object = self.choices
-        assert isinstance(field_choices, Sized)
-        self.choice_count = len(field_choices)
-
-
-class _CountingFieldClassFilter(TypedChoiceFilter):
-    """A ``TypedChoiceFilter`` whose ``field_class`` counts its ``choices`` when built."""
-
-    field_class: type[forms.TypedChoiceField] = _CountingChoiceField
-
-
-class _CountingFieldOverrideFilter(TypedChoiceFilter):
-    """A ``TypedChoiceFilter`` whose ``field`` override reads ``len()`` of its ``choices``."""
-
-    @property
-    @override
-    def field(self) -> forms.Field:
-        choices = dict_of(self.extra).get("choices")
-        assert isinstance(choices, Sized)
-        self.choice_count: int = len(choices)
-        return super().field
-
-
 @pytest.mark.parametrize(
     "filter_class",
     [
-        pytest.param(_CountingFieldClassFilter, id="field-class-init"),
-        pytest.param(_CountingFieldOverrideFilter, id="field-override"),
+        pytest.param(CountingFieldClassFilter, id="field-class-init"),
+        pytest.param(CountingFieldOverrideFilter, id="field-override"),
     ],
 )
 def test_consumer_code_counting_lazy_choices_builds_evaluating_them_as_declared(
@@ -8016,8 +7965,8 @@ def test_consumer_code_counting_lazy_choices_builds_evaluating_them_as_declared(
 @pytest.mark.parametrize(
     "filter_class",
     [
-        pytest.param(_CountingFieldClassFilter, id="field-class-init"),
-        pytest.param(_CountingFieldOverrideFilter, id="field-override"),
+        pytest.param(CountingFieldClassFilter, id="field-class-init"),
+        pytest.param(CountingFieldOverrideFilter, id="field-override"),
     ],
 )
 @pytest.mark.django_db

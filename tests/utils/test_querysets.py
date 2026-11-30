@@ -168,6 +168,7 @@ from tests._idioms import (
     TEST_ASYNC_RECOURSE,
     ClaimsClassBase,
     ClassReadRaisesBase,
+    UnrangedIntegerField,
     as_django_type,
     instances_of,
     requires_fetch_modes,
@@ -658,14 +659,6 @@ def test_coerce_field_value_or_none_reads_the_range_of_the_named_database(
         del connections.databases[alias]
 
 
-class _UnrangedIntegerField(models.IntegerField[int, int]):
-    """An integer column type naming an internal type no backend states a range for."""
-
-    @override
-    def get_internal_type(self) -> str:
-        return "UnrangedIntegerField"
-
-
 def test_coerce_field_value_or_none_holds_a_type_without_a_stated_range_to_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -685,7 +678,7 @@ def test_coerce_field_value_or_none_holds_a_type_without_a_stated_range_to_none(
             "integer_field_range",
             functools.partial(BaseDatabaseOperations.integer_field_range, operations),
         )
-        assert coerce_field_value_or_none(_UnrangedIntegerField(), 2**70, alias=alias) == 2**70
+        assert coerce_field_value_or_none(UnrangedIntegerField(), 2**70, alias=alias) == 2**70
         assert coerce_field_value_or_none(models.IntegerField(), 2**31, alias=alias) is None
         assert (
             coerce_field_value_or_none(models.IntegerField(), 2**31 - 1, alias=alias) == 2**31 - 1

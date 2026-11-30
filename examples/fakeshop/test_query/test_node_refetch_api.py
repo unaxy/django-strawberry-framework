@@ -86,7 +86,13 @@ from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import is_list, read_attr
 from django_strawberry_framework.utils.typing import object_result
-from tests._idioms import FETCH_MODES, pickle_roundtrip, requires_fetch_modes, saved_pk
+from tests._idioms import (
+    FETCH_MODES,
+    model_tables,
+    pickle_roundtrip,
+    requires_fetch_modes,
+    saved_pk,
+)
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -603,14 +609,9 @@ def _spelled_model(kind: str) -> type[Model]:
 
 @contextlib.contextmanager
 def _key_table(model: type[Model], key: object) -> Generator[None, None, None]:
-    with connection.schema_editor() as editor:
-        editor.create_model(model)
-    try:
+    with model_tables(model):
         _ = model._default_manager.create(pk=key, name="stored")
         yield
-    finally:
-        with connection.schema_editor() as editor:
-            editor.delete_model(model)
 
 
 def _spelled_answer(model: type[Model], spelled: str, root: str) -> JSONObject:

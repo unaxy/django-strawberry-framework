@@ -7,7 +7,7 @@ import logging
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Iterable, Mapping, Sized
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 
 import pytest
@@ -51,8 +51,15 @@ from django_strawberry_framework import (
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RangeFilter, RelatedFilter
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.utils._narrowing import dict_of
-from tests._idioms import UpperCaseNames, consumer_module, consumer_query, no_value_refusal
+from tests._idioms import (
+    CountingFieldClassFilter,
+    CountingFieldOverrideFilter,
+    UpperCaseNames,
+    consumer_module,
+    consumer_query,
+    counted_choices,
+    no_value_refusal,
+)
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -627,16 +634,6 @@ def test_a_choice_declaration_sharing_a_value_with_its_column_serves_its_own_cho
 _Choices = Callable[[], list[tuple[str, str]]]
 
 
-def _counted_choices(calls: list[None]) -> _Choices:
-    """Choices recording each evaluation; a deep copy keeps the function itself."""
-
-    def choices() -> list[tuple[str, str]]:
-        calls.append(None)
-        return [("good", "Good")]
-
-    return choices
-
-
 def _as_called(choices: _Choices) -> object:
     """Hand the declaration the callable itself."""
     return choices
@@ -752,7 +749,7 @@ def test_deferred_choices_are_evaluated_per_request_never_at_schema_build(
     with CaptureQueriesContext(connection) as captured:
         schema = _declared_choice_schema(
             Shelf,
-            declare(wrap(_counted_choices(calls))),
+            declare(wrap(counted_choices(calls))),
             ("id", "code"),
         )
     assert calls == []
@@ -787,49 +784,12 @@ def test_queryset_choices_are_run_per_request_never_at_schema_build(
     assert len(served.captured_queries) == _QUERYSET_CHOICES_REQUEST_STATEMENTS
 
 
-class _CountingChoiceField(forms.TypedChoiceField):
-    """A consumer choice form whose ``__init__`` reads ``len()`` of its own ``choices``."""
-
-    choice_count: int
-
-    def __init__(
-        self,
-        *,
-        choices: Iterable[tuple[str, str]],
-        coerce: Callable[[str], object] = str,
-        required: bool,
-        label: str | None,
-    ) -> None:
-        super().__init__(choices=choices, coerce=coerce, required=required, label=label)
-        field_choices: object = self.choices
-        assert isinstance(field_choices, Sized)
-        self.choice_count = len(field_choices)
-
-
-class _CountingFieldClassFilter(TypedChoiceFilter):
-    """A ``TypedChoiceFilter`` whose ``field_class`` counts its ``choices`` when built."""
-
-    field_class: type[forms.TypedChoiceField] = _CountingChoiceField
-
-
-class _CountingFieldOverrideFilter(TypedChoiceFilter):
-    """A ``TypedChoiceFilter`` whose ``field`` override reads ``len()`` of its ``choices``."""
-
-    @property
-    @override
-    def field(self) -> forms.Field:
-        choices = dict_of(self.extra).get("choices")
-        assert isinstance(choices, Sized)
-        self.choice_count: int = len(choices)
-        return super().field
-
-
 def _counting_field_class(choices: object) -> Filter:
-    return _CountingFieldClassFilter(field_name="condition", choices=choices, coerce=str)
+    return CountingFieldClassFilter(field_name="condition", choices=choices, coerce=str)
 
 
 def _counting_field_override(choices: object) -> Filter:
-    return _CountingFieldOverrideFilter(field_name="condition", choices=choices, coerce=str)
+    return CountingFieldOverrideFilter(field_name="condition", choices=choices, coerce=str)
 
 
 @pytest.mark.parametrize(
@@ -886,7 +846,7 @@ def test_consumer_code_counting_its_choices_at_build_builds_and_serves(
     with CaptureQueriesContext(connection) as built:
         schema = _declared_choice_schema(
             Shelf,
-            declare(wrap(_counted_choices(calls))),
+            declare(wrap(counted_choices(calls))),
             ("id", "code"),
         )
     assert (len(calls), len(built.captured_queries)) == (build_calls, build_statements)

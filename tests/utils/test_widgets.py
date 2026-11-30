@@ -28,23 +28,10 @@ from typing_extensions import override
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import widgets
 from django_strawberry_framework.utils.widgets import widget_entries, widget_keys
+from tests._idioms import PairWidget
 from tests._postgres_fields import FakeSplitArrayWidget
 
 _STAMP = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
-
-
-class _PairWidget(forms.MultiWidget):
-    """Two text boxes holding a ``"<left>:<right>"`` value."""
-
-    def __init__(self) -> None:
-        super().__init__((forms.TextInput, forms.TextInput))
-
-    @override
-    def decompress(self, value: object) -> list[object]:
-        """Split ``"<left>:<right>"``; an empty value is two empty boxes."""
-        if isinstance(value, str) and value:
-            return list(value.split(":", 1))
-        return [None, None]
 
 
 class _TupleSplitWidget(forms.MultiWidget):
@@ -130,7 +117,7 @@ def test_a_suffixed_multi_widget_binds_under_its_own_suffixes() -> None:
 
 def test_a_consumer_multi_widget_splits_its_value_with_its_own_decompress() -> None:
     """A consumer ``MultiWidget`` is asked for its parts; nested widgets recurse."""
-    widget = forms.MultiWidget((forms.TextInput, _PairWidget()))
+    widget = forms.MultiWidget((forms.TextInput, PairWidget()))
 
     assert widget_keys(widget, "f") == ["f_0", "f_1_0", "f_1_1"]
     assert widget_entries(widget, "f", ["top", "left:right"]) == {
@@ -259,7 +246,7 @@ def test_a_split_array_widget_recurses_into_its_element_widget(
 ) -> None:
     """Each element is bound through the element widget, a ``MultiWidget`` split in turn."""
     monkeypatch.setattr(widgets, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
-    widget = FakeSplitArrayWidget(_PairWidget(), size=2)
+    widget = FakeSplitArrayWidget(PairWidget(), size=2)
 
     assert widget_keys(widget, "t") == [
         "t_0_0",

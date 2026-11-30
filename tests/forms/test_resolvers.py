@@ -117,7 +117,6 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils.errors import (
-    NON_FIELD_ERROR_KEY,
     FieldError,
 )
 from django_strawberry_framework.utils.input_values import UNSET
@@ -126,12 +125,19 @@ from django_strawberry_framework.utils.typing import call_forwarded, object_resu
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._generated_inputs import keyword_constructor as _keyword_constructor
 from tests._idioms import (
+    CONSTRAINT_ENVELOPE,
+    NULL_AMOUNT_ERROR,
+    NULL_IS_PRIVATE_ERROR,
+    PAST_NUMERIC,
+    STORED_JSON,
     TEST_ASYNC_RECOURSE,
     AllowAll,
+    PairWidget,
     PingQuery,
     async_identity_hook,
     is_object_dict,
     json_at,
+    model_tables,
     saved_pk,
 )
 from tests._info import make_info, unread_info
@@ -1710,13 +1716,8 @@ def _pg_one_value_schema(*, presents_initial: bool) -> strawberry.Schema:
 def _pg_tagged_note_table() -> Generator[type[models.Model], None, None]:
     """Give the unmanaged ``PgTaggedNote`` a real table for the test, then drop it."""
     model = _pg_tagged_note_model()
-    with connection.schema_editor() as editor:
-        editor.create_model(model)
-    try:
+    with model_tables(model):
         yield model
-    finally:
-        with connection.schema_editor() as editor:
-            editor.delete_model(model)
 
 
 _CREATE_NOTE = (
@@ -2058,18 +2059,6 @@ def test_decode_form_relation_multi_materializes_before_any_visibility_query() -
 # ---------------------------------------------------------------------------
 
 
-@contextlib.contextmanager
-def _blank_choice_table(model_class: type[models.Model]) -> Generator[None, None, None]:
-    """Give a ``managed = False`` synthetic model a real table for the test, then drop it."""
-    with connection.schema_editor() as schema_editor:
-        schema_editor.create_model(model_class)
-    try:
-        yield
-    finally:
-        with connection.schema_editor() as schema_editor:
-            schema_editor.delete_model(model_class)
-
-
 def _blank_choice_schema(
     model_class: type[models.Model],
     fields: tuple[str, ...],
@@ -2229,7 +2218,7 @@ def test_modelform_blank_choice_save_failure_is_field_keyed_null_error(
     too, on a text column that stores it, so it is never reported.
     """
     model_class = _blank_choice_model("BlankPickRow", column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, create_input, update_input = _blank_choice_schema(model_class, ("pick", "note"))
         if operation == "create":
             res = schema.execute_sync(
@@ -2278,7 +2267,7 @@ def test_modelform_blank_choice_filled_in_by_model_save_writes() -> None:
                 self.pick = 2
             call_forwarded(super().save, args, kwargs)
 
-    with _blank_choice_table(FilledPickRow):
+    with model_tables(FilledPickRow):
         schema, create_input, _ = _blank_choice_schema(FilledPickRow, ("pick",))
         res = schema.execute_sync(
             f"mutation($d: {create_input}!){{ createRow(data:$d){{ "
@@ -2318,7 +2307,7 @@ def test_modelform_unrelated_save_value_error_propagates() -> None:
         def save(self, *args: object, **kwargs: object) -> None:
             raise _CONSUMER_SAVE_ERROR
 
-    with _blank_choice_table(FailingPickRow):
+    with model_tables(FailingPickRow):
         schema, create_input, _ = _blank_choice_schema(FailingPickRow, ("pick", "note"))
         res = schema.execute_sync(
             f"mutation($d: {create_input}!){{ createRow(data:$d){{ "
@@ -2390,7 +2379,7 @@ def test_modelform_optional_field_over_required_column_cleaned_to_empty_string_i
         "RequiredPickRow",
         models.IntegerField(),
     )
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, create_input, update_input = _form_class_schema(
             _optional_pick_form(model_class, kind),
             model_class,
@@ -2453,7 +2442,7 @@ def test_modelform_optional_field_over_required_column_filled_in_by_model_save_w
                 self.pick = 2
             call_forwarded(super().save, args, kwargs)
 
-    with _blank_choice_table(FilledRequiredPickRow):
+    with model_tables(FilledRequiredPickRow):
         schema, create_input, _ = _form_class_schema(
             _optional_pick_form(FilledRequiredPickRow, "typed-choice"),
             FilledRequiredPickRow,
@@ -2502,7 +2491,7 @@ def test_modelform_optional_char_field_over_json_column_explicit_null_is_null_er
     create is the form's own resolution of the field, so its ``""`` is stored.
     """
     model_class = _blank_choice_model("JsonPickRow", models.JSONField(blank=blank))
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, create_input, update_input = _form_class_schema(
             _optional_pick_form(model_class, "char"),
             model_class,
@@ -2719,7 +2708,7 @@ def test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal(
     )
     operation = _BLANK_SETTING_SHAPES[shape][0]
     model_class = _keyed_row_model("BlankSetRow", value=column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         res = _blank_setting_write(model_class, shape, sent=sent, stored=stored)
         assert res.errors is None, res.errors
         root = "createRow" if operation == "create" else "updateRow"
@@ -2788,7 +2777,7 @@ def test_modelform_blank_a_nullable_column_to_python_refuses_otherwise_is_not_na
         "UnnamedBlankRow",
         value=column_class(null=True, blank=True),
     )
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         res = _blank_setting_write(model_class, "hook-binds-blank", sent=None, stored=None)
         assert res.errors is not None
         assert [type(error.original_error) for error in res.errors] == [ValueError]
@@ -3001,7 +2990,7 @@ def test_modelform_blank_array_cleaned_to_empty_string_is_field_keyed_null_error
     """
     client_key = operation == "keyed-create"
     model_class = _blank_tags_model(client_key=client_key, blank=column == "blank")
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, create_input, update_input = _form_class_schema(
             _blank_tags_form(model_class, kind, client_key=client_key),
             model_class,
@@ -3070,7 +3059,7 @@ def test_modelform_unrelated_save_data_error_propagates(operation: str, mode: st
         def clean_tags(self) -> object:
             return _wrap_a_present_tag(self)
 
-    with _blank_choice_table(CastingTagsRow):
+    with model_tables(CastingTagsRow):
         schema, create_input, update_input = _form_class_schema(
             WrappingTagsForm,
             CastingTagsRow,
@@ -3121,13 +3110,6 @@ def _blank_amount_model(name: str) -> type[models.Model]:
     )
 
 
-_NULL_AMOUNT_ERROR = {
-    "field": "amount",
-    "messages": ["This field cannot be null."],
-    "codes": ["null"],
-}
-
-
 @pytest.mark.parametrize(
     ("operation", "amount_input", "stored"),
     [
@@ -3151,7 +3133,7 @@ def test_modelform_none_on_not_null_scalar_is_field_keyed_null_error(
     value unchanged on update).
     """
     model_class = _blank_amount_model("BlankAmountRow")
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, create_input, update_input = _blank_choice_schema(model_class, ("amount",))
         if operation == "create":
             res = schema.execute_sync(
@@ -3169,7 +3151,7 @@ def test_modelform_none_on_not_null_scalar_is_field_keyed_null_error(
             )
             payload = res.data and res.data["updateRow"]
         assert res.errors is None, res.errors
-        assert payload == {"result": None, "errors": [_NULL_AMOUNT_ERROR]}
+        assert payload == {"result": None, "errors": [NULL_AMOUNT_ERROR]}
         assert list(model_class.objects.values_list("amount", flat=True)) == (
             [] if stored is None else [stored]
         )
@@ -3197,7 +3179,7 @@ def test_modelform_none_filled_in_by_model_save_writes() -> None:
                 self.amount = 5
             call_forwarded(super().save, args, kwargs)
 
-    with _blank_choice_table(FilledAmountRow):
+    with model_tables(FilledAmountRow):
         schema, create_input, _ = _blank_choice_schema(FilledAmountRow, ("amount",))
         res = schema.execute_sync(
             f"mutation($d: {create_input}!){{ createRow(data:$d){{ "
@@ -3243,15 +3225,6 @@ def test_modelform_update_null_on_not_null_foreign_key_is_field_keyed_null_error
         ],
     }
     assert list(product_models.ItemHold.objects.values_list("item", flat=True)) == [item.pk]
-
-
-_CONSTRAINT_ENVELOPE = [
-    {
-        "field": NON_FIELD_ERROR_KEY,
-        "messages": ["A database constraint was violated."],
-        "codes": ["constraint"],
-    },
-]
 
 
 def _narrowed_save_model(name: str, update_field: str) -> type[models.Model]:
@@ -3300,7 +3273,7 @@ def test_modelform_save_time_null_skips_a_column_outside_update_fields(
     seed_data(1)
     category = product_models.Category.objects.earliest("pk")
     model_class = _narrowed_save_model("NarrowedLabelRow", "label")
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, _, update_input = _blank_choice_schema(
             model_class,
             ("amount", "label"),
@@ -3319,7 +3292,7 @@ def test_modelform_save_time_null_skips_a_column_outside_update_fields(
             variable_values={"id": str(saved_pk(row)), "d": {"amount": None, "label": "taken"}},
         )
         assert res.errors is None, res.errors
-        assert res.data == {"updateRow": {"result": None, "errors": _CONSTRAINT_ENVELOPE}}
+        assert res.data == {"updateRow": {"result": None, "errors": CONSTRAINT_ENVELOPE}}
         stored = model_class.objects.order_by("pk").values_list("amount", "label")
         assert list(stored) == [(7, "taken"), (8, "mine")]
 
@@ -3339,7 +3312,7 @@ def test_modelform_save_time_null_inside_update_fields_by_name_or_attname_is_fie
     seed_data(1)
     category = product_models.Category.objects.earliest("pk")
     model_class = _narrowed_save_model("NarrowedCategoryRow", update_field)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, _, update_input = _blank_choice_schema(
             model_class,
             ("label", "category"),
@@ -3388,7 +3361,7 @@ def test_modelform_save_refused_before_the_row_saves_is_the_consumers_own_error(
         def save(self, *args: object, **kwargs: object) -> None:
             raise ValidationError({"label": ValidationError("Not this label.", code="taken")})
 
-    with _blank_choice_table(RefusingRow):
+    with model_tables(RefusingRow):
         schema, create_input, _ = _blank_choice_schema(RefusingRow, ("amount", "label"))
         res = schema.execute_sync(
             f"mutation($d: {create_input}!){{ createRow(data:$d){{ "
@@ -3432,7 +3405,7 @@ def test_modelform_save_time_null_is_read_from_the_refused_row_only() -> None:
                 type(self)(amount=None, label="sibling").save()
             call_forwarded(super().save, args, kwargs)
 
-    with _blank_choice_table(SiblingFirstRow):
+    with model_tables(SiblingFirstRow):
         schema, create_input, _ = _blank_choice_schema(SiblingFirstRow, ("amount", "label"))
         res = schema.execute_sync(
             f"mutation($d: {create_input}!){{ createRow(data:$d){{ "
@@ -3440,7 +3413,7 @@ def test_modelform_save_time_null_is_read_from_the_refused_row_only() -> None:
             variable_values={"d": {"amount": None, "label": "x"}},
         )
         assert res.errors is None, res.errors
-        assert res.data == {"createRow": {"result": None, "errors": _CONSTRAINT_ENVELOPE}}
+        assert res.data == {"createRow": {"result": None, "errors": CONSTRAINT_ENVELOPE}}
         assert not SiblingFirstRow.objects.exists()
 
 
@@ -3480,7 +3453,7 @@ def test_modelform_save_time_null_reads_the_latest_attempt_of_the_row(
                     self.label = "free"
             call_forwarded(models.Model.save, (self, *args), kwargs)
 
-    with _blank_choice_table(RetryingRow):
+    with model_tables(RetryingRow):
         schema, _, update_input = _blank_choice_schema(RetryingRow, ("amount", "label"))
         _ = RetryingRow.objects.create(amount=7, label="taken")
         row = RetryingRow.objects.create(amount=8, label="mine")
@@ -3532,7 +3505,7 @@ def test_modelform_failure_after_the_row_saved_names_no_column() -> None:
         def _save_m2m(self) -> None:
             raise IntegrityError("the m2m rows were refused")
 
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, _, update_input = _form_class_schema(
             RefusingM2MForm,
             model_class,
@@ -3545,16 +3518,9 @@ def test_modelform_failure_after_the_row_saved_names_no_column() -> None:
             variable_values={"id": str(saved_pk(row)), "d": {"amount": None, "label": "other"}},
         )
         assert res.errors is None, res.errors
-        assert res.data == {"updateRow": {"result": None, "errors": _CONSTRAINT_ENVELOPE}}
+        assert res.data == {"updateRow": {"result": None, "errors": CONSTRAINT_ENVELOPE}}
         stored = model_class.objects.values_list("amount", "label")
         assert list(stored) == [(8, "mine")]
-
-
-_NULL_IS_PRIVATE_ERROR = {
-    "field": "isPrivate",
-    "messages": ["This field cannot be null."],
-    "codes": ["null"],
-}
 
 
 def _dotted_prefix_item_form() -> type[forms.ModelForm[product_models.Item]]:
@@ -3573,7 +3539,7 @@ def _dotted_prefix_item_form() -> type[forms.ModelForm[product_models.Item]]:
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("is_private", "errors", "stored"),
-    [(None, [_NULL_IS_PRIVATE_ERROR], []), (True, [], [True])],
+    [(None, [NULL_IS_PRIVATE_ERROR], []), (True, [], [True])],
     ids=["explicit-null", "value"],
 )
 def test_modelform_create_binds_and_reads_through_the_form_add_prefix(
@@ -3828,7 +3794,7 @@ def test_modelform_null_on_blank_text_choice_is_field_keyed_null_error(
     is not an explicit ``null``, so it is never named.
     """
     model_class = _blank_choice_model("TextPickRow", column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, create_input, update_input = _blank_choice_schema(model_class, ("pick", "note"))
         if operation == "create":
             res = schema.execute_sync(
@@ -3863,7 +3829,7 @@ def test_modelform_update_null_on_nullable_column_clears_it() -> None:
         "NullablePickRow",
         models.IntegerField(blank=True, null=True),
     )
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         schema, _, update_input = _blank_choice_schema(model_class, ("pick",))
         row = model_class.objects.create(pick=3)
         res = schema.execute_sync(
@@ -3911,7 +3877,7 @@ def _assert_nullable_write(
     ``stored`` is the update's row value (``None`` for a stored ``NULL``); a create ignores it.
     """
     model_class = _keyed_row_model("NullableValueRow", value=column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _nullable_value_form(model_class, form_field, attrs),
@@ -4049,7 +4015,7 @@ def test_modelform_null_coerced_on_a_not_null_column_is_refused_before_a_filling
             call_forwarded(super().save, args, kwargs)
 
     model_class = NotNullFlagRow
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _keyed_row_form(model_class, "value", forms.BooleanField(required=False)),
@@ -4191,7 +4157,7 @@ def test_modelform_create_omitting_a_field_a_hook_binds_under_its_widget_parts_w
     """
     column, form_field, bind, written = _HOOK_BOUND_PARTS[kind]()
     model_class = _keyed_row_model("HookPartsRow", value=column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _keyed_row_form(model_class, "value", form_field),
@@ -4247,7 +4213,7 @@ def test_modelform_null_a_model_clean_fills_on_a_nullable_column_writes_the_mode
     the model flavor writes it, never replaced by ``NULL``.
     """
     model_class = _FilledValueRow
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _keyed_row_form(model_class, "value", forms.CharField(required=False)),
@@ -4704,7 +4670,7 @@ def test_modelform_create_over_a_client_key_saves_through_commit_false(
 
     finalize_django_types()
     assert create._input_class is not None
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         res = _schema(Mutation).execute_sync(
             f"mutation($d: {create._input_class.__name__}!){{ createRow(data: $d){{ "
             "errors{ field messages codes } } }",
@@ -6134,7 +6100,7 @@ def test_modelform_split_array_field_writes_the_list_sent(
     """
     column, form_field = _array_column_and_field(shape)
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _keyed_row_form(model_class, "tags", form_field, prefix=prefix),
@@ -6176,7 +6142,7 @@ def test_modelform_split_array_field_omitted_keeps_the_stored_list(
     """
     column, form_field = _array_column_and_field(shape)
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         form_class = _keyed_row_form(model_class, "tags", form_field, prefix=prefix)
         payload = _write_keyed_row(
             model_class,
@@ -6274,7 +6240,7 @@ def test_modelform_split_array_field_longer_than_size_is_refused(
     """
     column, form_field = _array_column_and_field("text-optional-drop-nulls")
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _keyed_row_form(model_class, "tags", form_field),
@@ -6304,7 +6270,7 @@ def test_modelform_split_array_field_explicit_null_is_the_column_null_error(
     """
     column, form_field = _array_column_and_field("text-optional-drop-nulls")
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _keyed_row_form(model_class, "tags", form_field),
@@ -6387,7 +6353,7 @@ def test_modelform_split_array_field_reads_a_hook_bound_mapping(
     """
     column, form_field = _array_column_and_field("text-optional-drop-nulls")
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         prefix = "pfx" if bind.startswith("prefixed") else None
         payload = _write_keyed_row(
             model_class,
@@ -6427,7 +6393,7 @@ def test_modelform_disabled_split_array_field_keeps_a_stored_list_past_size(
         disabled=True,
     )
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _keyed_row_form(model_class, "tags", form_field, prefix=prefix),
@@ -6458,24 +6424,10 @@ def test_modelform_disabled_split_array_field_keeps_a_stored_list_past_size(
         ]
 
 
-class _PairWidget(forms.MultiWidget):
-    """Two text boxes holding a ``"<left>:<right>"`` value."""
-
-    def __init__(self) -> None:
-        super().__init__((forms.TextInput, forms.TextInput))
-
-    @override
-    def decompress(self, value: object) -> list[object]:
-        """Split ``"<left>:<right>"``; an empty value is two empty boxes."""
-        if isinstance(value, str) and value:
-            return list(value.split(":", 1))
-        return [None, None]
-
-
 class _PairField(forms.MultiValueField):
     """A ``MultiValueField`` over two required text parts, compressed to ``"<left>:<right>"``."""
 
-    widget = _PairWidget
+    widget = PairWidget
 
     def __init__(self) -> None:
         super().__init__((forms.CharField(), forms.CharField()))
@@ -6541,7 +6493,7 @@ def test_modelform_multi_widget_field_writes_the_compressed_value(
     """
     column_class, field_class, sent, written, stored = _MULTI_WIDGET_KINDS[kind]
     model_class = _keyed_row_model("MultiKeyRow", value=column_class())
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         form_class = _keyed_row_form(
             model_class,
             "value",
@@ -6612,7 +6564,7 @@ def test_modelform_split_array_widget_binds_each_element_padded_to_size(
     """
     monkeypatch.setattr(widgets_module, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
     model_class = _keyed_row_model("SplitJsonRow", tags=models.JSONField())
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _split_json_form(model_class, bind=bind),
@@ -6660,7 +6612,7 @@ def test_modelform_split_array_widget_value_past_size_is_refused(
     """
     monkeypatch.setattr(widgets_module, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
     model_class = _keyed_row_model("SplitJsonRow", tags=models.JSONField())
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _split_json_form(model_class, bind=bind),
@@ -6689,7 +6641,7 @@ def test_disabled_split_widget_field_keeps_its_stored_value_past_size(
     """
     monkeypatch.setattr(widgets_module, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
     model_class = _keyed_row_model("SplitJsonRow", tags=models.JSONField())
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _split_json_form(model_class, bind=bind, disabled=True),
@@ -6765,7 +6717,7 @@ def test_omitted_initial_binds_under_the_split_widget_keys(
     """
     monkeypatch.setattr(widgets_module, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
     model_class = _keyed_row_model("SplitInitialRow", tags=models.TextField())
-    with _blank_choice_table(model_class):
+    with model_tables(model_class):
         payload = _write_keyed_row(
             model_class,
             _split_initial_form(model_class),
@@ -7519,7 +7471,7 @@ def _update_omitting(
     schema = _schema(Mutation)
     assert update._input_class is not None
     columns = [field.attname for field in model._meta.concrete_fields if not field.primary_key]
-    with _blank_choice_table(model):
+    with model_tables(model):
         row = model._base_manager.create(title="Old", **stored)
         res = schema.execute_sync(
             f"mutation($id: ID!, $d: {update._input_class.__name__}!){{ "
@@ -7933,16 +7885,7 @@ class _DroppedTextForm(_JsonTextForm):
         del self.fields["payload"]
 
 
-_STORED_JSON = [
-    pytest.param({"k": "v"}, id="object"),
-    pytest.param(["x", 1], id="list"),
-    pytest.param("s", id="string"),
-    pytest.param(5, id="number"),
-    pytest.param(None, id="null"),
-]
-
-
-@pytest.mark.parametrize("stored", _STORED_JSON)
+@pytest.mark.parametrize("stored", STORED_JSON)
 @pytest.mark.parametrize(
     "form_class",
     [
@@ -8265,19 +8208,6 @@ class DeclaredUnboundedAmountForm(forms.ModelForm[FormUnboundedAmount]):
         fields = ("amount", "spare", "priced")
 
 
-#: A column of ``FormUnboundedAmount`` and a spelling its form field and validator pass
-#: that ``numeric`` refuses: past the integer digits, the fraction digits, or a zero's
-#: written exponent.
-_PAST_NUMERIC = [
-    pytest.param("amount", "1e1000000", id="huge-exponent"),
-    pytest.param("amount", "-1e1000000", id="negative-huge-exponent"),
-    pytest.param("amount", "1e-1000000", id="tiny-exponent"),
-    pytest.param("amount", "1E+131072", id="131073-integer-digits"),
-    pytest.param("amount", "0E-16384", id="zero-16384-fraction-digits"),
-    pytest.param("spare", "1e1000000", id="nullable-huge-exponent"),
-    pytest.param("priced", "0E+1073741824", id="bounded-zero-past-exponent-limit"),
-]
-
 _AMOUNT_FORMS = [
     pytest.param(UnboundedAmountForm, id="auto"),
     pytest.param(DeclaredUnboundedAmountForm, id="declared"),
@@ -8356,7 +8286,7 @@ def _stored_form_amounts() -> list[tuple[object, ...]]:
 @pytest.mark.django_db
 @pytest.mark.parametrize("operation", ["create", "update"])
 @pytest.mark.parametrize("form_class", _AMOUNT_FORMS)
-@pytest.mark.parametrize(("column", "wire"), _PAST_NUMERIC)
+@pytest.mark.parametrize(("column", "wire"), PAST_NUMERIC)
 def test_modelform_write_refuses_a_decimal_past_postgresql_numeric(
     operation: str,
     form_class: type[forms.ModelForm[FormUnboundedAmount]],
@@ -8920,7 +8850,7 @@ def test_model_validation_overrides_run_once_with_the_refused_column_excluded(
     error is the answer.
     """
     _CountedUniqueTime.calls = {}
-    with _blank_choice_table(_CountedUniqueTime):
+    with model_tables(_CountedUniqueTime):
         payload = _write_via_form(
             _CountedUniqueTime,
             _CountedUniqueTimeForm,
@@ -8970,7 +8900,7 @@ def test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept
         forms_built.append(form)
 
     _CountedUniqueTime.calls = {}
-    with _blank_choice_table(_CountedUniqueTime):
+    with model_tables(_CountedUniqueTime):
         payload = _write_via_form(
             _CountedUniqueTime,
             _CountedUniqueTimeForm,
@@ -9018,7 +8948,7 @@ def test_a_form_clean_skipping_super_still_refuses_the_unstorable_value(
     """
     _CountedUniqueTime.calls = {}
     monkeypatch.setattr(_CountedUniqueTime, "clean_sets", clean_sets)
-    with _blank_choice_table(_CountedUniqueTime):
+    with model_tables(_CountedUniqueTime):
         payload = _write_via_form(
             _CountedUniqueTime,
             _NoSuperCleanForm,
@@ -9043,7 +8973,7 @@ def test_a_refused_column_without_a_form_field_is_answered_after_is_valid() -> N
     under the column's own name, with nothing written.
     """
     _CountedUniqueTime.calls = {}
-    with _blank_choice_table(_CountedUniqueTime):
+    with model_tables(_CountedUniqueTime):
         payload = _write_via_form(_CountedUniqueTime, _UnfieldedOpenedForm, {"label": "row"})
         rows = _CountedUniqueTime.objects.count()
 
