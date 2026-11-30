@@ -287,7 +287,6 @@ from django_strawberry_framework.utils.write_values import (
     decode_field_handlers,
     decode_provided_fields,
     decode_visible_relation,
-    materialize_relation_id_container,
     refused_save,
     unstorable_columns,
 )
@@ -528,11 +527,8 @@ def _decode_form_relation_multi(
     """
     if values in form_field.empty_values:
         return [], None
-    container = materialize_relation_id_container(values, graphql_name)
-    if container[1] is not None:
-        return None, container[1]
     keys: list[object] = []
-    for index, value in enumerate(container[0]):
+    for index, value in enumerate(list_of(values)):
         key, error = decode_visible_relation(
             value,
             graphql_name=graphql_name,

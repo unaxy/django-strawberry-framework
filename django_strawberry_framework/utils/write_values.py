@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import inspect
 import threading
-from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from enum import Enum
 from operator import attrgetter
@@ -57,7 +56,6 @@ from ._narrowing import (
     enum_value,
     is_class,
     is_list,
-    is_text_atom,
     list_of,
     read_attr,
 )
@@ -71,7 +69,6 @@ from .errors import (
 )
 from .input_values import UNSET
 from .inputs import FILE, RELATION_MULTI, RELATION_SINGLE
-from .lazy import unwrap_lazy_object
 from .querysets import (
     coerce_field_value_or_none,
     identity_key,
@@ -83,7 +80,7 @@ from .querysets import (
 from .typing import _FieldAny, strawberry_schema_from_info
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Container, Generator
+    from collections.abc import Callable, Container, Generator, Iterable, Mapping
     from types import FrameType
     from typing import TypeAlias
 
@@ -378,41 +375,6 @@ def decode_visible_relation(
     return project(obj), None
 
 
-def materialize_relation_id_container(
-    values: object,
-    graphql_name: str,
-) -> tuple[list[object], None] | tuple[None, FieldError]:
-    """Materialize a relation-id container, or return the uniform field-keyed error.
-
-    GraphQL normally supplies a list, but every write flavor's M2M seam can be
-    reached with an arbitrary iterable, including a one-shot iterator. A
-    non-iterable is an invalid relation VALUE, not a resolver exception, so it
-    collapses to the same field-keyed ``relation_field_error`` envelope every
-    other relation rejection uses; an iterable's own iteration is its
-    behaviour, and whatever it raises propagates.
-
-    Security-relevant, which is why it is one body rather than a copied one:
-    the container is materialized BEFORE any member is decoded, so a
-    partially-consumed iterator can never reach a visibility query, and a text,
-    bytes-like or mapping atom is rejected outright rather than iterated into
-    per-character or per-key "ids". A lazy translation ``Promise`` is a text atom
-    too (``utils/_narrowing.py::is_text_atom``), whatever result class it wraps,
-    so a ``lazy(..., list)`` value is refused with it. The atom check reads the
-    real class of the object a ``SimpleLazyObject`` stands for, so a
-    ``__class__`` claim neither hides an atom nor turns a container into one.
-
-    Returns ``(provided_values, None)`` or ``(None, field_error)``.
-    """
-    unwrapped = unwrap_lazy_object(values)
-    if is_text_atom(unwrapped) or issubclass(type(unwrapped), Mapping):
-        return None, relation_field_error(graphql_name)
-    try:
-        return list_of(values), None
-    except TypeError:
-        # ``list()``'s documented refusal of a non-iterable.
-        return None, relation_field_error(graphql_name)
-
-
 def decode_visible_relation_ids(
     values: object,
     *,
@@ -465,17 +427,13 @@ def decode_visible_relation_ids(
     The ``relay`` imports are function-local for the same cycle dodge the
     ``type_check_relation_id`` docstring documents.
     """
-    container = materialize_relation_id_container(values, graphql_name)
-    if container[1] is not None:
-        return None, container[1]
-
     from django_strawberry_framework.relay import (  # noqa: PLC0415 - import cycle
         GlobalIDDecode,
         _decode_and_coerce,
         _resolve_real_pks_batched,
     )
 
-    members = container[0]
+    members = list_of(values)
     takes_global_id = relation_takes_global_id(registry.get(related_model))
     pks: list[object] = [None] * len(members)
     pending: list[tuple[int, type[_RelayDjangoType], object]] = []

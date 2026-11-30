@@ -10,7 +10,7 @@ from typing_extensions import override
 from django_strawberry_framework.management.commands._imports import (
     import_module_symbol_or_command_error,
 )
-from django_strawberry_framework.utils import introspection
+from django_strawberry_framework.utils._narrowing import is_str, require
 
 
 class Command(BaseCommand):
@@ -41,14 +41,8 @@ class Command(BaseCommand):
         rejected earlier by argparse, before ``handle`` runs. A non-empty
         target is encoded as UTF-8 and replaced without prompting.
         """
-        # A direct ``handle`` call bypasses argparse's ``type=str``; ``call_command`` cannot.
-        schema_location = options["schema"]
-        if not isinstance(schema_location, str):
-            raise CommandError(
-                f"The schema location must be a string; got {introspection.kind(schema_location)}.",
-            )
         schema_symbol = import_module_symbol_or_command_error(
-            schema_location,
+            require(options["schema"], is_str),
             default_symbol_name="schema",
         )
 

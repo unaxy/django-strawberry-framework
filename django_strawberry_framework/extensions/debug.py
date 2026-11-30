@@ -100,7 +100,6 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict
 
-from django.core.exceptions import ImproperlyConfigured
 from django.db import connections
 from graphql import ExecutionResult as GraphQLExecutionResult
 from graphql import GraphQLError
@@ -723,20 +722,9 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
         Only the exact boolean ``True`` opens the development disclosure path;
         malformed truthy values fail closed.
         """
-        # A ``DEBUG`` that cannot be read at all answers inert: a deployment (or a
-        # test) that DELETED the setting raises ``AttributeError``, and a schema
-        # answering outside a configured Django process raises
-        # ``ImproperlyConfigured`` - either must get the same inert refusal a
-        # malformed value gets, not a request that dies inside the gate. Only the
-        # exact boolean ``True`` opens the disclosure path; anything absent,
-        # unreadable, or malformed fails closed without touching the operation.
         if self.allow_unsafe_production:
             return True
-        try:
-            debug = django_setting("DEBUG")
-        except (AttributeError, ImproperlyConfigured):
-            return False
-        return debug is True
+        return django_setting("DEBUG") is True
 
     @override
     def on_operation(self) -> "Iterator[None]":

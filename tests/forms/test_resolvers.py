@@ -1396,23 +1396,6 @@ def test_decode_form_relation_multi_keeps_a_member_whose_to_field_name_value_is_
     assert len(captured.captured_queries) == 1
 
 
-def test_decode_form_relation_multi_non_iterable_returns_field_error() -> None:
-    """Passing a non-iterable to _decode_form_relation_multi returns a field-keyed error."""
-    field = forms.ModelMultipleChoiceField(queryset=library_models.Genre.objects.all())
-    keys, error = form_resolvers._decode_form_relation_multi(
-        12345,
-        graphql_name="genres",
-        related_model=library_models.Genre,
-        key_attname=None,
-        form_field=field,
-        info=unread_info(),
-    )
-    assert keys is None
-    assert error is not None
-    assert error.field == "genres"
-    assert error.codes == ["invalid"]
-
-
 @pytest.mark.django_db
 def test_partial_update_reconstruct_with_extra_model_choice_field() -> None:
     """A ModelForm with an extra ModelChoiceField does not crash reconstruction on non-model attrs."""
@@ -2013,41 +1996,6 @@ def test_partial_update_reconstruct_reports_an_unresolvable_stored_key(
             == ProfileForm.base_fields["favorite_genre"].error_messages["invalid_choice"]
         )
         assert error.params == {"value": genre.name}
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        "123",
-        b"bytes",
-        bytearray(b"bytes"),
-        memoryview(b"view"),
-        {"key": "val"},
-    ],
-    ids=[
-        "text",
-        "bytes",
-        "bytearray",
-        "memoryview",
-        "mapping",
-    ],
-)
-def test_decode_form_relation_multi_rejects_non_collection_sequences(bad: object) -> None:
-    """A scalar or mapping cannot impersonate a collection of relation keys."""
-    form_field: forms.ModelMultipleChoiceField[models.Model] = forms.ModelMultipleChoiceField(
-        queryset=None,
-    )
-    val, err = _decode_form_relation_multi(
-        bad,
-        graphql_name="genres",
-        related_model=library_models.Genre,
-        key_attname=None,
-        form_field=form_field,
-        info=unread_info(),
-    )
-    assert val is None
-    assert err is not None
-    assert err.field == "genres"
 
 
 @pytest.mark.django_db

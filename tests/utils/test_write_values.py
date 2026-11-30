@@ -30,8 +30,6 @@ from django.db.models import Model
 from django.db.models.expressions import Combinable
 from django.dispatch import Signal
 from django.test.utils import CaptureQueriesContext
-from django.utils.functional import SimpleLazyObject, lazy
-from django.utils.translation import gettext_lazy
 from strawberry import relay
 from typing_extensions import override
 
@@ -62,7 +60,6 @@ from django_strawberry_framework.utils.write_values import (
     decode_visible_relation,
     decode_visible_relation_ids,
     decoded_into,
-    materialize_relation_id_container,
     raw_choice_value,
     refused_save,
     relation_into,
@@ -191,108 +188,6 @@ def test_decode_visible_relation_ids_rejects_uncoercible_member_without_a_visibi
     assert error is not None
     assert error.field == "genreIds"
     assert ctx.captured_queries == []
-
-
-def test_decode_visible_relation_ids_maps_a_non_iterable_to_relation_error() -> None:
-    """A non-iterable container stays inside the field error envelope."""
-    pks, error = decode_visible_relation_ids(
-        object(),
-        graphql_name="genreIds",
-        related_model=Genre,
-        info=unread_info(),
-        async_recourse="Use a synchronous visibility hook.",
-    )
-    assert pks is None
-    assert error is not None
-    assert error.field == "genreIds"
-
-
-def test_materialize_relation_id_container_iteration_error_propagates() -> None:
-    """An iterable's own iteration runs untouched; what it raises propagates."""
-
-    class RaisingIterator:
-        def __iter__(self) -> Iterator[int]:
-            yield 1
-            raise RuntimeError("relation iterator detonated")
-
-    with pytest.raises(RuntimeError, match="relation iterator detonated"):
-        materialize_relation_id_container(RaisingIterator(), "genreIds")
-
-
-class _TextSub(str):
-    pass
-
-
-class _MappingSub(dict[str, object]):
-    pass
-
-
-@pytest.mark.parametrize(
-    "values",
-    [
-        pytest.param("12", id="str"),
-        pytest.param(_TextSub("ab"), id="str-subclass"),
-        pytest.param(b"12", id="bytes"),
-        pytest.param(bytearray(b"1"), id="bytearray"),
-        pytest.param(memoryview(b"1"), id="memoryview"),
-        pytest.param({"a": 1}, id="dict"),
-        pytest.param(_MappingSub({"a": 1}), id="dict-subclass"),
-        pytest.param(SimpleLazyObject(lambda: "12"), id="lazy-str"),
-        pytest.param(SimpleLazyObject(lambda: {"a": 1}), id="lazy-dict"),
-        pytest.param(gettext_lazy("12"), id="lazy-translation"),
-        pytest.param(SimpleLazyObject(lambda: gettext_lazy("12")), id="simple-lazy-over-lazy"),
-        pytest.param(SimpleLazyObject(lambda: b"12"), id="simple-lazy-bytes"),
-        pytest.param(lazy(lambda: [1, 2], list)(), id="lazy-translation-list"),
-        pytest.param(7, id="int"),
-        pytest.param(object(), id="object"),
-    ],
-)
-def test_materialize_relation_id_container_rejects_text_mapping_and_non_iterable_atoms(
-    values: object,
-) -> None:
-    """Text / bytes-like / mapping atoms (subclasses included) and non-iterables are the uniform error.
-
-    A text atom iterated would decompose into per-character "ids" and a mapping
-    into per-key "ids"; a non-iterable would raise ``TypeError`` out of ``list()``.
-    A ``SimpleLazyObject`` is judged by the object it stands for; a lazy translation
-    ``Promise`` is text by its own class, whatever result class it wraps.
-    """
-    provided_values, error = materialize_relation_id_container(values, "genreIds")
-    assert provided_values is None
-    assert error is not None
-    assert error.field == "genreIds"
-
-
-@pytest.mark.parametrize(
-    "values",
-    [
-        pytest.param([1, 2], id="list"),
-        pytest.param(SimpleLazyObject(lambda: [1, 2]), id="lazy-list"),
-    ],
-)
-def test_materialize_relation_id_container_materializes_a_list(values: object) -> None:
-    """A list, or a lazy proxy standing for one, is materialized member by member."""
-    provided_values, error = materialize_relation_id_container(values, "genreIds")
-    assert error is None
-    assert provided_values == [1, 2]
-
-
-def test_materialize_relation_id_container_materializes_once() -> None:
-    """A one-shot generator is fully consumed by exactly one materialization pass.
-
-    The decoded set is what the container yielded, never a re-iteration.
-    """
-    consumed: list[int] = []
-
-    def _one_shot() -> Iterator[int]:
-        for item in (1, 2):
-            consumed.append(item)
-            yield item
-
-    provided_values, error = materialize_relation_id_container(_one_shot(), "genreIds")
-    assert error is None
-    assert provided_values == [1, 2]
-    assert consumed == [1, 2]
 
 
 def _spec(
@@ -678,42 +573,6 @@ def test_form_and_serializer_decode_walks_share_field_handlers() -> None:
     assert module_binding(mutation_resolvers, "decode_provided_fields") is decode_provided_fields
     assert module_binding(mutation_resolvers, "decoded_into") is decoded_into
     assert module_binding(mutation_resolvers, "relation_into") is relation_into
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "shape",
-    [
-        "text",
-        "bytes",
-        "bytearray",
-        "memoryview",
-        "mapping",
-    ],
-)
-def test_decode_visible_relation_ids_rejects_non_collection_types(shape: str) -> None:
-    """An atom that could yield a real key still receives the typed refusal before SQL."""
-    row = Genre.objects.create(name="NonCollTarget")
-    encoded = str(saved_pk(row)).encode("ascii")
-    container = {
-        "text": str(saved_pk(row)),
-        "bytes": encoded,
-        "bytearray": bytearray(encoded),
-        "memoryview": memoryview(encoded),
-        "mapping": {saved_pk(row): "value"},
-    }[shape]
-    with CaptureQueriesContext(connection) as captured:
-        pks, error = decode_visible_relation_ids(
-            container,
-            graphql_name="genreIds",
-            related_model=Genre,
-            info=unread_info(),
-            async_recourse="Use a synchronous visibility hook.",
-        )
-    assert pks is None
-    assert error is not None
-    assert error.field == "genreIds"
-    assert captured.captured_queries == []
 
 
 def test_coerce_relation_pk_or_none_handles_uncoercible_values() -> None:
@@ -1268,12 +1127,11 @@ def test_decode_visible_relation_ids_materializes_generators_once_and_clears_emp
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("container", [None, [None]], ids=["null-container", "null-member"])
-def test_relation_ids_refuse_null_as_a_container_or_member(container: object) -> None:
-    """A null container and a null member each remain a field-keyed typed refusal."""
+def test_relation_ids_refuse_a_null_member() -> None:
+    """A null member remains a field-keyed typed refusal."""
     Genre.objects.create(name="BoundaryTarget")
     pks, error = decode_visible_relation_ids(
-        container,
+        [None],
         graphql_name="genreIds",
         related_model=Genre,
         info=unread_info(),

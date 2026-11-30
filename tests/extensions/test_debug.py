@@ -65,10 +65,7 @@ from types import SimpleNamespace
 from typing import NoReturn, SupportsIndex
 
 import pytest
-import pytest_django
 import strawberry
-from django.conf import settings as django_settings
-from django.core.exceptions import ImproperlyConfigured
 from django.db import connection, connections
 from django.db.backends.base.base import BaseDatabaseWrapper
 from django.test.utils import override_settings
@@ -1541,91 +1538,10 @@ def test_build_payload_routes_its_assembled_rows_through_the_caps() -> None:
 # ---------------------------------------------------------------------------
 # Scenario 23 - hostile shapes degrade, never raise: a non-finite duration in
 # the query log (refused at the serializer - NaN/Infinity would ride through a
-# default ``json.dumps`` and break strict decoders downstream), a DELETED
-# ``settings.DEBUG`` (the gate reads it with a defaulted ``getattr``, so a test
-# or deployment that deleted the attribute gets the inert refusal a malformed
-# value gets, never an ``AttributeError`` the engine would coerce into a
-# synthetic error), a non-iterable ``errors`` scalar (the two-phase failure
-# policy contains it), and a hook generator abandoned mid-operation.
+# default ``json.dumps`` and break strict decoders downstream), a non-iterable
+# ``errors`` scalar (the two-phase failure policy contains it), and a hook
+# generator abandoned mid-operation.
 # ---------------------------------------------------------------------------
-
-
-@override_settings(DEBUG=False)
-def test_deleted_debug_setting_is_an_inert_refusal(
-    settings: pytest_django.Settings,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A DELETED ``settings.DEBUG`` gets the inert refusal, not a crashed request.
-
-    ``getattr(settings, "DEBUG", None)`` with a default, not attribute access:
-    a deployment (or a test) that DELETED the setting must receive the same
-    inert refusal a malformed value gets, never an ``AttributeError`` escaping
-    the gate - the engine would coerce that into a synthetic error for the
-    very request the gate exists to leave untouched.
-    """
-    schema = strawberry.Schema(query=_OkQuery, extensions=[DjangoDebugExtension])
-
-    del settings.DEBUG
-    try:
-        with caplog.at_level(logging.WARNING, logger="django_strawberry_framework"):
-            result = schema.execute_sync("{ ok }")
-    finally:
-        settings.DEBUG = False
-
-    # The operation itself is untouched and the payload is withheld.
-    assert result.errors is None
-    assert result.data == {"ok": "ok"}
-    assert "debug" not in (result.extensions or {})
-    assert debug_module._coordinator._active == {}
-    warnings = [
-        record
-        for record in caplog.records
-        if record.levelno == logging.WARNING and record.name == "django_strawberry_framework"
-    ]
-    assert len(warnings) == 1
-    assert "allow_unsafe_production" in warnings[0].getMessage()
-
-
-def test_unconfigured_settings_is_an_inert_refusal(
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """An UNCONFIGURED settings proxy gets the inert refusal, not a crashed request.
-
-    Replacing the wrapped holder with one raising ``ImproperlyConfigured`` simulates a schema
-    answering outside a configured Django process: the gate must survive the second documented
-    settings failure the way it survives a deleted ``DEBUG``, leaving the operation's data
-    intact instead of coercing the escape into a synthetic error.
-    """
-
-    class _UnconfiguredSettings:
-        """A wrapped-settings stand-in raising ``ImproperlyConfigured`` on every read."""
-
-        def __getattr__(self, name: str) -> object:
-            raise ImproperlyConfigured(
-                f"Requested setting {name}, but settings are not configured.",
-            )
-
-    if "DEBUG" in django_settings.__dict__:
-        monkeypatch.delitem(django_settings.__dict__, "DEBUG")
-    monkeypatch.setattr(django_settings, "_wrapped", _UnconfiguredSettings())
-    schema = strawberry.Schema(query=_OkQuery, extensions=[DjangoDebugExtension])
-
-    with caplog.at_level(logging.WARNING, logger="django_strawberry_framework"):
-        result = schema.execute_sync("{ ok }")
-
-    # The operation itself is untouched and the payload is withheld.
-    assert result.errors is None
-    assert result.data == {"ok": "ok"}
-    assert "debug" not in (result.extensions or {})
-    assert debug_module._coordinator._active == {}
-    warnings = [
-        record
-        for record in caplog.records
-        if record.levelno == logging.WARNING and record.name == "django_strawberry_framework"
-    ]
-    assert len(warnings) == 1
-    assert "allow_unsafe_production" in warnings[0].getMessage()
 
 
 @pytest.mark.parametrize(
