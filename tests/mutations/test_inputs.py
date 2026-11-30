@@ -85,7 +85,6 @@ from django_strawberry_framework.mutations.inputs import (
     annotate_queryset_relation,
     build_mutation_input,
     build_payload_type,
-    clear_mutation_input_namespace,
     editable_input_fields,
     input_field_required,
     materialize_mutation_input_class,
@@ -99,7 +98,6 @@ from django_strawberry_framework.mutations.inputs import (
     relation_input_annotation,
     relation_input_python_attr,
 )
-from django_strawberry_framework.registry import registry
 from django_strawberry_framework.rest_framework.inputs import (
     build_serializer_input_class,
     materialize_serializer_input_class,
@@ -141,21 +139,7 @@ if TYPE_CHECKING:
     _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry_and_ledger() -> Iterator[None]:
-    """Reset registry + the mutation-input ledger so each test starts clean.
-
-    ``clear_mutation_input_namespace`` is not wired into
-    ``registry.clear()`` here, so the ledger is cleared explicitly
-    here. ``registry.clear()`` is still needed because the products
-    ``DjangoType``s and the local fixtures register themselves on import /
-    declaration.
-    """
-    registry.clear()
-    clear_mutation_input_namespace()
-    yield
-    registry.clear()
-    clear_mutation_input_namespace()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _build_input(

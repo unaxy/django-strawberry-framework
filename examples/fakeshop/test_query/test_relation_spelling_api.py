@@ -33,7 +33,6 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.connection import _connection_type_cache
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 from tests.optimizer._spelling_models import (
@@ -78,7 +77,6 @@ def _schema(
     card_hook: _Hook | None = None,
 ) -> DjangoSchema:
     registry.clear()
-    _connection_type_cache.clear()
     make_django_type("SpGenreType", SpGenre, ("id", "name"))
     make_django_type(
         "SpCardType",

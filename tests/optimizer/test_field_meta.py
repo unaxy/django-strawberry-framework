@@ -6,7 +6,7 @@ walker metadata have no wire shape. Relation SQL on shipped types is
 """
 
 import copy
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -54,12 +54,7 @@ def _as_field(stand_in: object) -> "ModelField":
     return stand_in  # pyright: ignore[reportReturnType]
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Drop registry state on entry/exit so each test starts clean."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # ---------------------------------------------------------------------------

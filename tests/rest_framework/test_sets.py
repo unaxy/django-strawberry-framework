@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import MISSING
 from typing import TYPE_CHECKING, NoReturn
 
@@ -137,18 +137,7 @@ if TYPE_CHECKING:
     _Char: TypeAlias = models.CharField[str | int | Combinable, str]
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Reset the registry (co-clearing the serializer-input ledger via the seam).
-
-    ``registry.clear()`` iterates the
-    ``register_subsystem_clear`` list, which includes the serializer input ledger,
-    plus the serializer shape-cache reset. The products ``DjangoType``s register on
-    import, so the clear is needed before/after.
-    """
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _item_serializer() -> type[ModelSerializerBase[product_models.Item]]:

@@ -43,7 +43,6 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.connection import _connection_type_cache
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils._narrowing import is_dict, is_list, is_str, require
@@ -99,7 +98,6 @@ def _parent_visibility(
 
 def _schema(*, optimizer: bool, parent_hook: bool) -> DjangoSchema:
     registry.clear()
-    _connection_type_cache.clear()
     make_django_type("LnkPairChildType", LnkPairChild, ("id", "name"))
     column_type = make_django_type("LnkColumnChildType", LnkColumnChild, ("id", "name", "parent"))
     slug_type = make_django_type("LnkSlugChildType", LnkSlugChild, ("id", "name", "parent"))
@@ -418,7 +416,6 @@ def _pair_parent_schema(*, optimizer: bool, route: str) -> DjangoSchema:
     planning with ``OptimizerHint.prefetch_related()``.
     """
     registry.clear()
-    _connection_type_cache.clear()
     parent_namespace: dict[str, object] = {
         "Meta": type("Meta", (), {"model": LnkParent, "fields": ("id", "label")}),
     }
@@ -498,7 +495,6 @@ def _generated_pair_schema(
     ``Prefetch``.
     """
     registry.clear()
-    _connection_type_cache.clear()
     reverse = ("pair_children",) if child_model is LnkPairChild else ()
     make_django_type(
         "LnkParentType",

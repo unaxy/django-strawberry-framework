@@ -44,7 +44,6 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.connection import _connection_type_cache
 from django_strawberry_framework.optimizer import logger as optimizer_logger
 from django_strawberry_framework.optimizer.nested_fetch import (
     NestedConnectionRequest,
@@ -498,7 +497,6 @@ class TestAdvisoryDeferredUntilWindowAccepted:
     @staticmethod
     def _reset_type_caches() -> None:
         registry.clear()
-        _connection_type_cache.clear()
         _emit_index_advisory.cache_clear()
 
     @pytest.fixture(autouse=True)

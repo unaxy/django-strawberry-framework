@@ -25,7 +25,7 @@ import importlib
 import itertools
 import json
 import threading
-from collections.abc import Callable, Generator, Iterable, Iterator, MutableMapping
+from collections.abc import Callable, Generator, Iterable, MutableMapping
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, Protocol, runtime_checkable
 
@@ -172,12 +172,7 @@ class _LogoutPayload(Protocol):
 _acreate_users = database_sync_to_async(create_users)
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Reset the registry (co-clearing the auth declaration ledger) per test."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 _app_label_counter = itertools.count(1)

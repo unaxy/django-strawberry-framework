@@ -40,10 +40,7 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.connection import (
-    _connection_type_cache,
-    _connection_type_for,
-)
+from django_strawberry_framework.connection import _connection_type_for
 from django_strawberry_framework.extensions import DjangoResourcePolicyExtension
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.registry import registry
@@ -293,7 +290,6 @@ def test_divergent_aliases_wire_parity() -> None:
     with _capture_relations(windows=2):
         fast = _exec(_genres_list_schema(optimizer=True), query)
     registry.clear()
-    _connection_type_cache.clear()
     slow = _exec(_genres_list_schema(optimizer=False), query)
     assert fast.data == slow.data
     # And the fast payload is substantively right, not vacuously equal.
@@ -470,7 +466,6 @@ def test_fast_path_wire_parity_with_pipeline(
     with _capture_relations(windows=1):
         fast = _exec(schema, query)
     registry.clear()
-    _connection_type_cache.clear()
     slow = _exec(_genres_list_schema(optimizer=False), query)
     assert fast.data == slow.data
 
@@ -516,7 +511,6 @@ def test_fast_path_wire_parity_last_only() -> None:
     assert json_at(fast_conn, "pageInfo", "hasNextPage") is False
 
     registry.clear()
-    _connection_type_cache.clear()
     slow = _exec(_genres_list_schema(optimizer=False), query)
     assert fast.data == slow.data
 
@@ -562,7 +556,6 @@ def test_windowed_last_page_reverses_a_bare_expression_ordering() -> None:
     assert json_at(fast_conn, "pageInfo", "hasNextPage") is False
 
     registry.clear()
-    _connection_type_cache.clear()
     slow = _exec(_genres_expression_ordered_schema(optimizer=False), query)
     assert fast.data == slow.data
 
@@ -610,7 +603,6 @@ def test_nested_window_count_observers_follow_a_non_camel_case_schema() -> None:
     assert [json_at(e, "node", "title") for e in json_list(conn, "edges")] == ["a", "b"]
 
     registry.clear()
-    _connection_type_cache.clear()
     camel = (
         "booksConnection(first: 2) { totalCount "
         "pageInfo { hasNextPage hasPreviousPage } edges { node { title } } }"
@@ -794,7 +786,6 @@ def test_fast_path_non_pk_ordering_applies_explicit_deterministic_order_by() -> 
         assert outer_order.strip() == f"{aliases[0]} ASC, {aliases[1]} ASC", window_sql
 
         registry.clear()
-        _connection_type_cache.clear()
         slow = _exec(_build(optimizer=False), query)
         assert fast.data == slow.data
         assert fast.data is not None
@@ -846,7 +837,6 @@ def test_fast_path_cursor_round_trips_to_fallback_after() -> None:
     end_cursor = json_at(fast.data, "objs", 0, "booksConnection", "pageInfo", "endCursor")
 
     registry.clear()
-    _connection_type_cache.clear()
     page_two = _exec(
         _genres_list_schema(optimizer=False),
         f'{{ objs {{ booksConnection(first: 2, after: "{end_cursor}") '
@@ -1104,7 +1094,6 @@ def test_fast_path_ambiguous_empty_served_from_marker_row(
     with _capture_relations():  # parent + window; the fallback never fires.
         fast = _exec(_genres_list_schema(optimizer=True, book_total_count=True), query)
     registry.clear()
-    _connection_type_cache.clear()
     slow = _exec(_genres_list_schema(optimizer=False, book_total_count=True), query)
     assert fast.data == slow.data
     # The marker carries the true totalCount (3), never a spurious 0 from
@@ -1194,7 +1183,6 @@ def test_fast_path_last_zero_serves_the_first_zero_page() -> None:
     assert "_dst_row_number" in child_sql[0]
     assert fast.data == _exec(schema, f"{{ objs {{ booksConnection(first: 0) {page} }} }}").data
     registry.clear()
-    _connection_type_cache.clear()
     slow = _exec(_genres_list_schema(optimizer=False, book_total_count=True), query)
     assert fast.data == slow.data
     assert fast.data is not None
@@ -1282,7 +1270,6 @@ def test_fast_path_zero_children_parent_serves_under_ambiguous_shapes(
     with _capture_relations():  # parent + the (empty) window; no fallback
         fast = _exec(_genres_list_schema(optimizer=True, book_total_count=True), query)
     registry.clear()
-    _connection_type_cache.clear()
     slow = _exec(_genres_list_schema(optimizer=False, book_total_count=True), query)
     assert fast.data == slow.data
     assert fast.data is not None

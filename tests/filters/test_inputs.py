@@ -30,7 +30,7 @@ import typing
 import uuid
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sized
+from collections.abc import Callable, Iterable, Mapping, Sized
 from dataclasses import dataclass
 from enum import Enum
 from types import MappingProxyType, SimpleNamespace
@@ -223,15 +223,7 @@ class _ScratchInput(Protocol):
     count: int | None
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    registry.clear()
-    _field_specs.clear()
-    _helper_referenced_filtersets.clear()
-    yield
-    registry.clear()
-    _field_specs.clear()
-    _helper_referenced_filtersets.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # ---------------------------------------------------------------------------

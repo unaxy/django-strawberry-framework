@@ -20,7 +20,6 @@ unmanaged hosts of the ``tests/_postgres_fields.py`` container doubles.
 
 import sys
 import types
-from collections.abc import Iterator
 from enum import Enum
 from functools import partial
 from io import StringIO
@@ -56,13 +55,7 @@ from tests._idioms import stub_module
 from tests._postgres_fields import FakeArrayField, FakeHStoreField, patch_array_field
 from tests.optimizer import _link_models
 
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Drop registry state on entry/exit so each test starts clean."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # The namer a ``--schema``-less run uses: Strawberry's converter for a ``strawberry_config()`` schema.

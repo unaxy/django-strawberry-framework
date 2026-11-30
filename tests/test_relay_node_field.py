@@ -24,7 +24,7 @@ primary's) is pinned here on function-local types.
 """
 
 import re
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterable
 from types import UnionType
 
 import pytest
@@ -72,13 +72,7 @@ from tests._idioms import (
     saved_pk,
 )
 
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Drop registry state (and the co-cleared node-field ledger) around each test."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _gid(type_name: str, node_id: object) -> str:

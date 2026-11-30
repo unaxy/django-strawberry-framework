@@ -44,7 +44,7 @@ import dataclasses
 import gc
 import inspect
 import warnings
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator
 from types import SimpleNamespace
 from typing import NoReturn, TypeVar
 
@@ -135,17 +135,7 @@ def _as_strawberry_info(stand_in: object) -> Info[object, object]:
     return stand_in  # pyright: ignore[reportReturnType]
 
 
-@pytest.fixture(autouse=True)
-def _isolate_global_registry() -> Iterator[None]:
-    """Clear the global registry on entry/exit so tests touching it don't leak.
-
-    Mirrors the autouse fixture in ``tests/test_registry.py::_isolate_global_registry``. Tests
-    that declare ``DjangoType`` subclasses at function scope would otherwise
-    leave registered types behind for subsequent tests.
-    """
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # =============================================================================

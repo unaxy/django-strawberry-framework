@@ -42,7 +42,7 @@ import functools
 import logging
 import re
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from enum import Enum
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -75,7 +75,6 @@ from django_strawberry_framework.forms.inputs import (
     _form_basis_content_identity,
     _model_column_for,
     build_form_input_class,
-    clear_form_input_namespace,
     form_input_type_name,
     get_form_fields,
     guard_create_required_fields,
@@ -131,20 +130,7 @@ def _as_form_class(stand_in: object) -> FormClass:
     return stand_in  # pyright: ignore[reportReturnType]
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry_and_ledger() -> Iterator[None]:
-    """Reset registry + the form-input ledger so each test starts clean.
-
-    ``clear_form_input_namespace`` is not wired into ``registry.clear()``
-    here, so the ledger is cleared explicitly. ``registry.clear()``
-    is still needed because the products ``DjangoType``s and local fixtures
-    register themselves on import / declaration.
-    """
-    registry.clear()
-    clear_form_input_namespace()
-    yield
-    registry.clear()
-    clear_form_input_namespace()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _make_non_relay_target() -> tuple[type[library_models.Branch], type[DjangoType]]:

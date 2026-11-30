@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import MISSING
 from typing import TYPE_CHECKING, NoReturn
 
@@ -64,7 +64,6 @@ from django_strawberry_framework.rest_framework.inputs import (
     _fingerprint_relation_target,
     _serializer_shape_build_cache,
     build_serializer_input_class,
-    clear_serializer_input_namespace,
     clear_serializer_shape_build_cache,
     dedupe_serializer_input_shape,
     describe_serializer_input,
@@ -130,18 +129,7 @@ if TYPE_CHECKING:
     )
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry_and_ledger() -> Iterator[None]:
-    """Reset registry + the serializer-input ledger so each test starts clean.
-
-    ``clear_serializer_input_namespace`` is not wired into
-    ``registry.clear()`` here, so the ledger is cleared explicitly.
-    """
-    registry.clear()
-    clear_serializer_input_namespace()
-    yield
-    registry.clear()
-    clear_serializer_input_namespace()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _build_serializer_inputs(

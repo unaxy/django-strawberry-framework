@@ -193,18 +193,8 @@ def _is_filter_map(value: object) -> TypeIs[OrderedDict[str, Filter]]:
 @pytest.fixture(autouse=True)
 def _isolate_registry() -> Iterator[None]:
     registry.clear()
-    _field_specs.clear()
-    _helper_referenced_filtersets.clear()
-    _materialized_names.clear()
-    FilterArgumentsFactory.input_object_types.clear()
-    FilterArgumentsFactory._type_filterset_registry.clear()
     yield
     registry.clear()
-    _field_specs.clear()
-    _helper_referenced_filtersets.clear()
-    _materialized_names.clear()
-    FilterArgumentsFactory.input_object_types.clear()
-    FilterArgumentsFactory._type_filterset_registry.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -1396,6 +1386,8 @@ def test_registry_clear_clears_filter_input_namespace_and_helper_set() -> None:
     materialize_input_class("LedgerStubInputType", _Stub)
     inputs_module = sys.modules[INPUTS_MODULE_PATH]
     assert hasattr(inputs_module, "LedgerStubInputType")
+    FilterArgumentsFactory.input_object_types["LedgerStubInputType"] = _Stub
+    FilterArgumentsFactory._type_filterset_registry["LedgerStubInputType"] = BookFilter
 
     registry.clear()
 
@@ -1403,6 +1395,8 @@ def test_registry_clear_clears_filter_input_namespace_and_helper_set() -> None:
     # class object stays in `module.__dict__` for any held LazyType.
     assert _materialized_names == {}
     assert _field_specs == {}
+    assert FilterArgumentsFactory.input_object_types == {}
+    assert FilterArgumentsFactory._type_filterset_registry == {}
     assert _helper_referenced_filtersets == set()
     assert hasattr(inputs_module, "LedgerStubInputType")
     assert read_attr(inputs_module, "LedgerStubInputType") is _Stub

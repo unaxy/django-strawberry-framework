@@ -300,10 +300,8 @@ LOGIC_OPERATORS_BY_PYTHON_ATTR: Mapping[str, LogicOperatorDescriptor] = MappingP
 # runtime by ``FilterSet._normalize_input`` and ``normalize_input_value``.
 # Cleanup contract: keyed by ``(FilterSet subclass, python_attr)`` and
 # emptied ONLY by ``clear_filter_input_namespace`` (driven by
-# ``registry.clear()``). A consumer test suite that reloads model / filter
-# modules WITHOUT routing through ``registry.clear()`` retains stale entries
-# from the prior build; the filter test files' ``_isolate_registry`` autouse
-# fixture clears this map explicitly for exactly that reason.
+# ``registry.clear()``), so a consumer test suite that reloads model / filter
+# modules WITHOUT routing through ``registry.clear()`` retains stale entries.
 #
 # spec-027 Decision 9 namespace lifecycle. Mechanics live in
 # ``utils/inputs.py::make_set_input_namespace`` (heavy clear: ledger +

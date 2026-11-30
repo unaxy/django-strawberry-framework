@@ -18,7 +18,6 @@ live in ``examples/fakeshop/test_query/``.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -64,13 +63,7 @@ from django_strawberry_framework.write_mixins import (
 )
 from tests._idioms import InheritingModelPermission, OverridingModelPermission
 
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Reset the registry, co-clearing every mutation ledger and the shape build caches."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _create_item_mutation() -> type[DjangoMutation]:

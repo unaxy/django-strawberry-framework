@@ -18,7 +18,6 @@ from django.db import models
 from django.db.models.sql import Query
 from typing_extensions import Self
 
-from django_strawberry_framework.connection import _connection_type_cache
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.resource_policy import (
     begin_resource_budget,
@@ -36,7 +35,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def isolate_global_registry() -> Iterator[None]:
-    """Clear the global registry and the connection-type cache around a test.
+    """Clear the global registry, and so every registered subsystem cache, around a test.
 
     The shared test-isolation invariant for modules that declare fresh
     function-scope ``DjangoType`` classes: connection classes are cached on
@@ -50,10 +49,8 @@ def isolate_global_registry() -> Iterator[None]:
     it as an explicit argument or is requested by an argument instead.
     """
     registry.clear()
-    _connection_type_cache.clear()
     yield
     registry.clear()
-    _connection_type_cache.clear()
 
 
 @pytest.fixture

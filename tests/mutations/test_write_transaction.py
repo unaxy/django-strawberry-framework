@@ -25,7 +25,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterator, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, SupportsIndex, TypeAlias
@@ -76,7 +76,6 @@ from django_strawberry_framework import schema as schema_module
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations.permissions import DjangoModelPermission
 from django_strawberry_framework.mutations.resolvers import forced_save_or_field_errors
-from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import querysets as querysets_module
 from django_strawberry_framework.utils import write_transaction as write_transaction_module
 from django_strawberry_framework.utils._narrowing import (
@@ -154,11 +153,7 @@ def _json_object(value: object, *path: str | int) -> dict[object, object]:
     return found
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 _category_name_counter = itertools.count(1)

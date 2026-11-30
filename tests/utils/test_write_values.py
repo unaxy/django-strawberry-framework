@@ -104,11 +104,7 @@ _TRI_STATE_SPECS = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 @pytest.mark.django_db

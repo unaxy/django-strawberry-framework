@@ -19,7 +19,7 @@ identities and private cache/plan observations remain here.
 import datetime
 import inspect
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Sized
+from collections.abc import Callable, Iterable, Sized
 from contextlib import AbstractContextManager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Literal, NoReturn
@@ -91,7 +91,7 @@ def _parent_type(
 ) -> type[DjangoType]:
     """Declare a real ``DjangoType`` over ``model``, the parent a relation resolver is built for.
 
-    The autouse ``_isolate_registry`` fixture clears the registration at the next test.
+    The module's ``isolate_global_registry`` mark clears the registration at the next test.
     """
     meta = type("Meta", (), {"model": model, "fields": fields})
     return type(name or f"{model.__name__}Type", (DjangoType,), {"Meta": meta})
@@ -120,12 +120,7 @@ def _as_field(stand_in: object) -> "ModelField":
     return stand_in  # pyright: ignore[reportReturnType]
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Drop registry state on entry/exit so each test starts clean."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # ---------------------------------------------------------------------------

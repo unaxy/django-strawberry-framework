@@ -64,13 +64,11 @@ from django_strawberry_framework.orders import (
     OrderInput,
     OrderSet,
     RelatedOrder,
-    _helper_referenced_ordersets,
     order_input_type,
 )
 from django_strawberry_framework.orders.factories import OrderArgumentsFactory
 from django_strawberry_framework.orders.inputs import (
     INPUTS_MODULE_PATH,
-    _field_specs,
     _materialized_names,
 )
 from django_strawberry_framework.registry import registry
@@ -96,18 +94,8 @@ if TYPE_CHECKING:
 @pytest.fixture(autouse=True)
 def _isolate_registry() -> Iterator[None]:
     registry.clear()
-    _field_specs.clear()
-    _helper_referenced_ordersets.clear()
-    _materialized_names.clear()
-    OrderArgumentsFactory.input_object_types.clear()
-    OrderArgumentsFactory._type_orderset_registry.clear()
     yield
     registry.clear()
-    _field_specs.clear()
-    _helper_referenced_ordersets.clear()
-    _materialized_names.clear()
-    OrderArgumentsFactory.input_object_types.clear()
-    OrderArgumentsFactory._type_orderset_registry.clear()
 
 
 # ---------------------------------------------------------------------------

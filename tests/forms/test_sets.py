@@ -102,20 +102,7 @@ if TYPE_CHECKING:
     from strawberry.types import Info
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Reset the registry (co-clearing the form-input ledger + the plain-form registry).
-
-    ``registry.clear()`` co-clears
-    ``clear_form_input_namespace`` (the form-input + form-payload globals ledger)
-    and ``clear_form_mutation_registry`` (the plain-form declaration registry), so
-    a single ``registry.clear()`` resets every form-side ledger (and the mutation
-    ledgers the ``ModelForm`` flavor rides). The products ``DjangoType``s register
-    on import, so the clear is needed before/after.
-    """
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _item_model_form() -> type[forms.ModelForm[product_models.Item]]:

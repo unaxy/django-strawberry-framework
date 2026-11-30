@@ -22,7 +22,7 @@ int/str/UUID round-trips through the helper (kanban UUID types are non-Relay).
 """
 
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import TYPE_CHECKING, NoReturn
 
 import pytest
@@ -45,12 +45,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.definition import GlobalIDStrategy
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Drop registry state on entry/exit so each test starts clean."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _make_node_type(

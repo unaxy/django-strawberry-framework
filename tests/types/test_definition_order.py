@@ -23,7 +23,6 @@ import importlib
 import sys
 import types
 import uuid
-from collections.abc import Iterator
 from typing import TYPE_CHECKING, Annotated, get_args
 
 import pytest
@@ -109,12 +108,7 @@ class _FakeUnsupportedField(models.Field[object, object]):
     """
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Drop registry state on entry/exit so each test starts clean."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _strawberry_field(type_cls: type[object], field_name: str) -> StrawberryField:
@@ -1706,7 +1700,7 @@ def test_filterset_class_resolves_across_module_boundary() -> None:
     Imports both fixture modules under fresh ``sys.modules`` keys so the
     module bodies (which declare ``DjangoType`` plus ``FilterSet`` and
     register them against the global registry) run inside this test
-    after the autouse-fixture ``registry.clear()``. Pins the spec-027
+    after the ``isolate_global_registry`` ``registry.clear()``. Pins the spec-027
     contract that the finalizer's filter-binding pass works across
     module boundaries without ``ImportError``.
     """
