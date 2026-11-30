@@ -484,11 +484,7 @@ class _CrLooseLamp(django_models.Model):
         managed = False
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 class _RequestContext:
@@ -5216,8 +5212,8 @@ def _register_relay_target(model: type[django_models.Model]) -> type[DjangoType]
 
     A relation key's target type is ``registry.get`` of its related model, so a
     relation to ``model`` resolves to a Relay node and the Relay wire-shape policy
-    applies. Each call builds a fresh type; the autouse registry-isolation fixture
-    clears it between tests.
+    applies. Each call builds a fresh type; ``isolate_global_registry`` clears it
+    between tests.
     """
     django_type = type(
         f"{model.__name__}RelayType",
@@ -8310,7 +8306,6 @@ class _GriddedBin(django_models.Model):
         app_label = "test_nested_array_leaf"
 
 
-@pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.parametrize(
     (
         "filter_class",
@@ -8424,7 +8419,6 @@ def test_a_cached_flat_consumer_array_comparison_cleans_elements(
     assert hooks == ["shelf"]
 
 
-@pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.parametrize(
     ("value", "errors", "cleaned"),
     [
@@ -9261,8 +9255,8 @@ def test_is_own_pk_under_relay_owner_false_for_relation_field() -> None:
             fields = {"title": ["exact"]}
 
     # Bind a Relay owner directly on the throwaway local class so the early
-    # ``owner is None`` guard is passed; ``registry.clear()`` (autouse
-    # teardown) strips the binding afterward.
+    # ``owner is None`` guard is passed; ``registry.clear()`` (the
+    # ``isolate_global_registry`` teardown) strips the binding afterward.
     BookFilter._owner_definition = BookType.__django_strawberry_definition__
     relation_field = library_models.Book._meta.get_field("genres")
     assert BookFilter._is_own_pk_under_relay_owner(relation_field, "genres") is False
@@ -10514,7 +10508,6 @@ _ManagerShape = Callable[[type[models.Model], str, str], AbstractContextManager[
 
 
 @pytest.mark.django_db
-@pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.parametrize("shape", ["from_queryset", "hand_written", "polymorphic"])
 @pytest.mark.parametrize("hop", ["declared", "undeclared"])
 def test_filter_hop_hook_reads_every_target_row_in_the_default_manager_class(
@@ -10586,7 +10579,6 @@ def test_filter_hop_hook_reads_every_target_row_in_the_default_manager_class(
 
 
 @pytest.mark.django_db
-@pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.parametrize("annotated_by", ["manager", "type"])
 def test_declared_hop_reads_no_default_manager_annotation(
     *,
@@ -10664,7 +10656,6 @@ def test_declared_hop_reads_no_default_manager_annotation(
 
 
 @pytest.mark.django_db
-@pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.parametrize(
     ("mark", "lookup", "value"),
     [
@@ -10793,7 +10784,6 @@ def _passthrough_hook(
 
 
 @pytest.mark.django_db
-@pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.parametrize(
     (
         "walk",

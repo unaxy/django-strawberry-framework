@@ -9,7 +9,7 @@ internals a request cannot name.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import pytest
@@ -34,7 +34,6 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.filters.base import RelationPkFilter, RelationPkMultipleFilter
 from django_strawberry_framework.filters.factories import FilterArgumentsFactory
-from django_strawberry_framework.filters.inputs import _field_specs
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.relay import apply_interfaces
 from django_strawberry_framework.utils import introspection
@@ -43,18 +42,7 @@ from django_strawberry_framework.utils.typing import peel_strawberry_containers
 from tests._idioms import declare_django_type, type_args
 from tests.filters.fixtures.filtersets import SelfReferentialBranchFilter
 
-
-@pytest.fixture(autouse=True)
-def _isolate_state() -> Iterator[None]:
-    registry.clear()
-    _field_specs.clear()
-    FilterArgumentsFactory.input_object_types.clear()
-    FilterArgumentsFactory._type_filterset_registry.clear()
-    yield
-    registry.clear()
-    _field_specs.clear()
-    FilterArgumentsFactory.input_object_types.clear()
-    FilterArgumentsFactory._type_filterset_registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # ---------------------------------------------------------------------------

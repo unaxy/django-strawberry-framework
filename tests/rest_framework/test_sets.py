@@ -1537,8 +1537,12 @@ class _PlainItemInline(serializers.Serializer[object]):
 
 
 def _category_with_items(
-    child: type[serializers.Serializer[object] | serializers.ModelSerializer[models.Model]],
-) -> type[serializers.ModelSerializer[product_models.Category]]:
+    child: type[
+        serializers.Serializer[object]
+        | serializers.ModelSerializer[models.Model]
+        | ModelSerializerBase[product_models.Item]
+    ],
+) -> type[ModelSerializerBase[product_models.Category]]:
     """A ``Category`` serializer nesting ``child`` as writable ``items`` (create overridden)."""
 
     class CategoryWithItems(ModelSerializerBase[product_models.Category]):
@@ -2941,16 +2945,7 @@ def test_nested_fields_stored_on_snapshot_and_builds() -> None:
             model = product_models.Item
             fields = ("name",)
 
-    class CategoryWithItems(ModelSerializerBase[product_models.Category]):
-        items = ItemInline(many=True)
-
-        class Meta:
-            model = product_models.Category
-            fields = ("name", "items")
-
-        @override
-        def create(self, validated_data: dict[str, object]) -> NoReturn:
-            raise AssertionError("the nested-write check reads this override; nothing calls it")
+    CategoryWithItems = _category_with_items(ItemInline)
 
     class CategoryT(DjangoType):
         class Meta:
@@ -2990,16 +2985,7 @@ def test_nested_hidden_field_source_collision_raises_at_class_creation() -> None
             model = product_models.Item
             fields = ("name", "hidden_name")
 
-    class CategoryWithItems(ModelSerializerBase[product_models.Category]):
-        items = ItemInline(many=True)
-
-        class Meta:
-            model = product_models.Category
-            fields = ("name", "items")
-
-        @override
-        def create(self, validated_data: dict[str, object]) -> NoReturn:
-            raise AssertionError("the nested-write check reads this override; nothing calls it")
+    CategoryWithItems = _category_with_items(ItemInline)
 
     with pytest.raises(ConfigurationError, match="nested serializer path 'items'"):
 
@@ -3022,16 +3008,7 @@ def test_nested_star_source_field_raises_at_class_creation() -> None:
             model = product_models.Item
             fields = ("name", "whole")
 
-    class CategoryWithItems(ModelSerializerBase[product_models.Category]):
-        items = ItemInline(many=True)
-
-        class Meta:
-            model = product_models.Category
-            fields = ("name", "items")
-
-        @override
-        def create(self, validated_data: dict[str, object]) -> NoReturn:
-            raise AssertionError("the nested-write check reads this override; nothing calls it")
+    CategoryWithItems = _category_with_items(ItemInline)
 
     with pytest.raises(ConfigurationError, match=r"nested serializer path 'items'.*source='\*'"):
 
@@ -3172,18 +3149,7 @@ def _nested_category_serializer() -> type[ModelSerializerBase[product_models.Cat
             model = product_models.Item
             fields = ("name",)
 
-    class CategoryWithItems(ModelSerializerBase[product_models.Category]):
-        items = ItemInline(many=True)
-
-        class Meta:
-            model = product_models.Category
-            fields = ("name", "items")
-
-        @override
-        def create(self, validated_data: dict[str, object]) -> NoReturn:
-            raise AssertionError("the nested-write check reads this override; nothing calls it")
-
-    return CategoryWithItems
+    return _category_with_items(ItemInline)
 
 
 def test_nested_input_materialized_in_ledger_after_finalize() -> None:
@@ -3234,18 +3200,7 @@ def _relay_item_mutation(shape: str) -> type[SerializerMutation]:
                 model = product_models.Item
                 fields = ("name", "category")
 
-        class CategoryWithItems(ModelSerializerBase[product_models.Category]):
-            items = ItemInline(many=True)
-
-            class Meta:
-                model = product_models.Category
-                fields = ("name", "items")
-
-            @override
-            def create(self, validated_data: dict[str, object]) -> NoReturn:
-                raise AssertionError(
-                    "the nested-write check reads this override; nothing calls it",
-                )
+        CategoryWithItems = _category_with_items(ItemInline)
 
         meta: dict[str, object] = {
             "serializer_class": CategoryWithItems,

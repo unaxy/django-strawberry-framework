@@ -8,7 +8,7 @@ windows are ``examples/fakeshop/test_query/test_single_parent_fastpath_api.py``.
 """
 
 import base64
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, Protocol, TypeVar, runtime_checkable
@@ -147,25 +147,9 @@ class _WalkerTypeClass(Protocol):
         ...
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Clear the global registry around every walker test (order-independence).
-
-    ``plan_optimizations`` resolves a relation's target type - and that type's
-    ``get_queryset`` (the ``Prefetch``-downgrade probe) - from the global registry,
-    so a test must not inherit registry state from a neighbour. The cardinality-
-    dispatch tests below assert the no-custom-``get_queryset`` path (forward FK ->
-    plain ``select_related``), which only holds when no real type is registered for the
-    target model. In serial collection that happened to be true, but under ``pytest -n
-    auto --dist loadscope`` a sibling module on the same worker can leave the real
-    ``apps.products.schema`` types registered, whose ``get_queryset`` reads
-    ``info.context`` - so ``plan_optimizations([_sel("category")], Item)`` would plan a
-    relation to that hook with no resolve info and raise. Clearing before each test makes
-    every case deterministic regardless of order (and co-clears the node-field ledger).
-    """
-    registry.clear()
-    yield
-    registry.clear()
+# plan_optimizations resolves relation target types (and their get_queryset) from the
+# global registry, so no test may inherit types a sibling module left registered.
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # ---------------------------------------------------------------------------
@@ -5923,7 +5907,6 @@ def _shelves_and_books() -> Branch:
 
 
 @pytest.mark.django_db
-@pytest.mark.usefixtures("isolate_global_registry")
 @pytest.mark.parametrize("shape", ["from_queryset", "hand_written", "polymorphic"])
 def test_single_valued_child_hook_reads_every_target_row_in_the_default_manager_class(
     shape: str,

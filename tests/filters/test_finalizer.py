@@ -190,11 +190,7 @@ def _is_filter_map(value: object) -> TypeIs[OrderedDict[str, Filter]]:
     )
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # ---------------------------------------------------------------------------
@@ -1401,7 +1397,7 @@ def test_registry_clear_clears_filter_input_namespace_and_helper_set() -> None:
     assert hasattr(inputs_module, "LedgerStubInputType")
     assert read_attr(inputs_module, "LedgerStubInputType") is _Stub
 
-    # Teardown the parked global so the autouse fixture starts clean.
+    # Teardown the parked global so the next test starts clean.
     delattr(inputs_module, "LedgerStubInputType")
 
 
@@ -1425,7 +1421,7 @@ def test_clear_filter_input_namespace_can_be_called_directly() -> None:
     assert hasattr(inputs_module, "DirectClearInputType")
     assert read_attr(inputs_module, "DirectClearInputType") is _Stub
 
-    # Teardown the parked global so the autouse fixture starts clean.
+    # Teardown the parked global so the next test starts clean.
     delattr(inputs_module, "DirectClearInputType")
 
 

@@ -9,8 +9,8 @@ The prefetch lookup for a reverse FK declared without ``related_name`` (the
 accessor, never the query name) is pinned live over ``Venue.repairticket`` in
 ``examples/fakeshop/test_query/test_library_inheritance_api.py``.
 
-Every test uses the autouse ``_isolate_registry`` fixture so the
-global ``registry`` is cleared on entry and exit.
+Every test uses ``tests/conftest.py::isolate_global_registry`` (the module
+``pytestmark``) so the global ``registry`` is cleared on entry and exit.
 """
 
 import asyncio
@@ -225,12 +225,7 @@ def _list_at(value: object, *keys: str) -> list[object]:
     return require(_at(value, *keys), is_object_list)
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Drop registry state on entry/exit so each test starts clean."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def _force_unregister_after_finalize(type_cls: type[DjangoType]) -> None:

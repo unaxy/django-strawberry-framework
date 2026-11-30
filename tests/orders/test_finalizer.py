@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import sys
 from collections import OrderedDict
-from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, TypeAlias, TypeVar
 
@@ -91,11 +90,7 @@ if TYPE_CHECKING:
     _Text: TypeAlias = models.TextField[str | Combinable, str]
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # ---------------------------------------------------------------------------

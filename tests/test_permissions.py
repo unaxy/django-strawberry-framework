@@ -146,12 +146,7 @@ _Hook: TypeAlias = Callable[[type[DjangoType], models.QuerySet[models.Model], ob
 _INFO = SimpleNamespace(context=SimpleNamespace(user=None))
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Drop registry state on entry/exit so each test starts clean."""
-    registry.clear()
-    yield
-    registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 @pytest.fixture(autouse=True)

@@ -55,7 +55,7 @@ from django_strawberry_framework.utils._narrowing import read_attr
 def _isolate_registry() -> Iterator[None]:
     """Clear both subsystems' caches around every test.
 
-    Mirrors ``tests/orders/test_finalizer.py::_isolate_registry`` extended
+    Mirrors ``tests/conftest.py::isolate_global_registry`` extended
     to also reset the filter-side ledgers + factory caches so the
     composition test starts from a clean state on BOTH subsystems. The
     ``registry.clear()`` call already triggers
