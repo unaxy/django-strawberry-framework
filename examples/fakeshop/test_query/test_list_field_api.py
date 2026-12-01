@@ -1361,27 +1361,38 @@ def test_shipped_branches_offset_rejects_a_random_term_beside_a_qualified_extra_
 
     payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
 
-    err = json_object(payload, "errors", 0)
-    assert json_at(err, "extensions", "code") == "LIST_ARGUMENT_INVALID"
-    assert json_at(err, "extensions", "reason") == "order_required"
-    assert json_at(err, "extensions", "argument") == "offset"
-    assert branch_sql == []
+    assert json_at(payload, "data") is None, payload
+    (error,) = json_list(payload, "errors")
+    assert json_at(error, "path") == ["allLibraryBranchesViaListField"], payload
+    assert json_at(error, "extensions") == {
+        "code": "LIST_ARGUMENT_INVALID",
+        "reason": "order_required",
+        "argument": "offset",
+        "value": 1,
+    }, payload
+    assert branch_sql == [], branch_sql
 
 
 @pytest.mark.django_db
 def test_shipped_branches_offset_accepts_a_qualified_extra_column_with_a_key_tiebreak(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The stable control for the row above: the qualified column with a primary-key tiebreak."""
-    _seed_three_branches()
+    """A stable extra order uses the qualified city and the primary key to pick the page."""
+    library_models.Branch.objects.create(name="Alpha", city="Boston")
+    library_models.Branch.objects.create(name="Bravo", city="Austin")
+    library_models.Branch.objects.create(name="Charlie", city="Boston")
     _patch_extra_branch_order(monkeypatch, ["library_branch.city", "id"])
 
     payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
 
     assert "errors" not in payload, payload
-    assert json_at(payload, "data", "allLibraryBranchesViaListField") == [{"name": "Bravo"}]
-    assert len(branch_sql) == 1
+    assert json_at(payload, "data") == {"allLibraryBranchesViaListField": [{"name": "Alpha"}]}, (
+        payload
+    )
+    assert len(branch_sql) == 1, branch_sql
     statement = branch_sql[0].upper()
+    order_by = statement.partition("ORDER BY")[2]
+    assert '("LIBRARY_BRANCH".CITY) ASC, "LIBRARY_BRANCH"."ID" ASC' in order_by, statement
     assert "OFFSET 1" in statement, statement
     assert RANDOM_ORDER_SQL not in statement, statement
 
