@@ -1309,16 +1309,17 @@ register_subsystem_clear(_connection_type_cache.clear, owner="connection.type_ca
 
 
 def _generate_connection_class(
+    target_type: type[_DjangoTypeT],
     definition: DjangoTypeDefinition,
-    base: type[DjangoConnection[_DjangoTypeT]],
+    populate: Callable[[dict[str, object]], None] | None = None,
     *,
     description: str | None = None,
 ) -> type[DjangoConnection[_DjangoTypeT]]:
-    """Generate a concrete ``<TypeName>Connection`` subclass of ``base`` (specialized).
+    """Generate a concrete ``<TypeName>Connection`` subclass of ``DjangoConnection[target_type]``.
 
     The single-sited generation tail shared by both ``_connection_type_for``
-    branches: ``base`` is ``DjangoConnection[target_type]`` or the ``totalCount``
-    variant ``_TotalCountConnection[target_type]``; ``description`` is forwarded to
+    branches: ``populate`` (when given) fills the class namespace (the
+    ``totalCount`` variant's members); ``description`` is forwarded to
     ``strawberry.type`` (the bare variant preserves the parent's inherited SDL
     description; the opted variant ships description-less).
 
@@ -1346,40 +1347,59 @@ def _generate_connection_class(
         # connection mints and the ones it decodes are the ones the class was
         # generated with.
         namespace["_dst_keyset_state"] = declared_cursor_state_for_definition(definition)
+        if populate is not None:
+            populate(namespace)
 
     name = f"{definition.graphql_type_name}Connection"
-    generated = types.new_class(name, (base,), exec_body=_populate)
+    generated = types.new_class(name, (DjangoConnection[target_type],), exec_body=_populate)
     return strawberry.type(generated, name=name, description=description)
 
 
-def _total_count(self: object) -> int:
-    """Return the count ``resolve_connection`` attached for a selected ``totalCount``.
+def _build_total_count_connection(
+    target_type: type[_DjangoTypeT],
+    definition: DjangoTypeDefinition,
+) -> type[DjangoConnection[_DjangoTypeT]]:
+    """Generate the concrete ``<TypeName>Connection`` carrying ``totalCount``.
 
-    ``-> int`` is honest because the count path is QuerySet-only (the connection
-    field's spec-030 Decision 7 rule raises a ``GraphQLError`` before a non-queryset
-    return can reach ``totalCount``).
-    """
-    return require_instance(read_attr(self, _TOTAL_COUNT_ATTR), int)
-
-
-@strawberry.type(name=_LIST_CONNECTION_DEFINITION.name)
-class _TotalCountConnection(DjangoConnection[NodeType], Generic[NodeType]):
-    """The opted ``<TypeName>Connection`` base: ``DjangoConnection`` plus ``totalCount``.
-
-    Inherits the ``first`` + ``last`` guard AND the whole resolve dispatch; flipping
-    ``_resolves_total_count`` makes the inherited ``resolve_connection`` attach the
-    post-filter pre-slice count ONLY when ``totalCount`` is in the selection set.
-    Optimized windows read the count annotation, keyset pages count through the
-    framework slicer, and ordinary non-window offset querysets use sync ``.count()`` /
-    async ``.acount()`` before or after delegating slicing to the base (spec-030
-    Decision 4). No description, so the opted variant's SDL stays description-less.
+    The generated class subclasses ``DjangoConnection[target_type]`` (so it
+    inherits the ``first`` + ``last`` guard AND the whole resolve dispatch),
+    declares a ``total_count`` field whose resolver reads a private instance
+    attribute, and flips ``_resolves_total_count`` so the inherited
+    ``resolve_connection`` attaches the post-filter pre-slice count ONLY when
+    ``totalCount`` is in the selection set. Optimized windows read the count
+    annotation, keyset pages count through the framework slicer, and ordinary
+    non-window offset querysets use sync ``.count()`` / async ``.acount()`` before
+    or after delegating slicing to the base (spec-030 Decision 4).
     """
 
-    _resolves_total_count: ClassVar[bool] = True
-    total_count: int = strawberry.field(
+    def _total_count(self: object) -> int:
+        # The field renders ``Int!`` (the ``__annotations__`` below win for the
+        # SDL); ``-> int`` is the honest return type because the count path is
+        # QuerySet-only (the connection field's spec-030 Decision 7 rule raises a ``GraphQLError``
+        # before a non-queryset return can reach ``totalCount``). The attribute
+        # is always set by ``resolve_connection`` when the field is selected
+        # over a queryset source.
+        return require_instance(read_attr(self, _TOTAL_COUNT_ATTR), int)
+
+    total_count = strawberry.field(
         resolver=_total_count,
         description="Total number of nodes in the connection.",
     )
+
+    def _populate(namespace: dict[str, object]) -> None:
+        namespace["__annotations__"] = {"total_count": int}
+        namespace["total_count"] = total_count
+        # Opt this variant into the count half of the INHERITED
+        # ``DjangoConnection.resolve_connection`` rather than re-declaring the
+        # method: the dispatch and its upstream signature stay single-sited.
+        # Declared as a ``ClassVar`` on the base, so Strawberry never reads it
+        # as a field of the generated class.
+        namespace["_resolves_total_count"] = True
+
+    # ``description=None`` keeps the opted variant's shipped description-less
+    # SDL shape (the bare/opted description asymmetry is shipped surface - see
+    # ``_connection_type_for``).
+    return _generate_connection_class(target_type, definition, _populate, description=None)
 
 
 def _guard_total_count_countable(nodes: object) -> models.QuerySet[models.Model, object]:
@@ -1458,11 +1478,7 @@ def _connection_type_for(
 
     connection_options = definition.connection
     if connection_options and connection_options.get("total_count"):
-        # The default ``description=None`` keeps the opted variant's description-less SDL.
-        connection_type = _generate_connection_class(
-            definition,
-            _TotalCountConnection[target_type],
-        )
+        connection_type = _build_total_count_connection(target_type, definition)
     else:
         # WHY concrete and not the ``DjangoConnection[target_type]`` alias:
         # handing the schema a generic ALIAS loses the package's
@@ -1474,8 +1490,8 @@ def _connection_type_for(
         # read from the parent's strawberry definition (never copied as a package
         # literal), so the SDL is byte-for-byte the bare alias's.
         connection_type = _generate_connection_class(
+            target_type,
             definition,
-            DjangoConnection[target_type],
             # ``ListConnection``'s ``strawberry.type`` decoration is inherited here.
             description=get_object_definition(DjangoConnection, strict=True).description,
         )

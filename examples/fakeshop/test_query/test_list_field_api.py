@@ -1325,6 +1325,67 @@ def test_shipped_branches_offset_rejects_extra_random_ordering_over_a_stable_ord
     assert branch_sql == []
 
 
+def _patch_extra_branch_order(monkeypatch: pytest.MonkeyPatch, extra_order: list[str]) -> None:
+    """Order the branches by ``extra(order_by=extra_order)`` in place of the supplied ``orderBy``."""
+
+    def _extra_order(
+        _cls: type[BranchOrder],
+        _order_input: object,
+        queryset: models.QuerySet[library_models.Branch],
+        _info: object,
+    ) -> models.QuerySet[library_models.Branch]:
+        return queryset.extra(order_by=extra_order)
+
+    monkeypatch.setattr(BranchOrder, "apply_sync", classmethod(_extra_order))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "extra_order",
+    [["library_branch.city", "?"], ["?", "library_branch.city"]],
+    ids=["random-tiebreak", "random-lead"],
+)
+def test_shipped_branches_offset_rejects_a_random_term_beside_a_qualified_extra_column(
+    monkeypatch: pytest.MonkeyPatch,
+    extra_order: list[str],
+) -> None:
+    """A table-qualified ``extra`` name does not hide the ``"?"`` beside it.
+
+    ``extra(order_by=...)`` accepts a dotted ``table.column`` name that the
+    ordinary ``order_by`` slot refuses, so the guard reads the order in the slot
+    Django compiles it from; either placement of the random term is refused
+    before any branch statement runs.
+    """
+    _seed_three_branches()
+    _patch_extra_branch_order(monkeypatch, extra_order)
+
+    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
+
+    err = json_object(payload, "errors", 0)
+    assert json_at(err, "extensions", "code") == "LIST_ARGUMENT_INVALID"
+    assert json_at(err, "extensions", "reason") == "order_required"
+    assert json_at(err, "extensions", "argument") == "offset"
+    assert branch_sql == []
+
+
+@pytest.mark.django_db
+def test_shipped_branches_offset_accepts_a_qualified_extra_column_with_a_key_tiebreak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stable control for the row above: the qualified column with a primary-key tiebreak."""
+    _seed_three_branches()
+    _patch_extra_branch_order(monkeypatch, ["library_branch.city", "id"])
+
+    payload, branch_sql = _branch_offset_page(_OFFSET_WITH_ACTIVE_ORDER)
+
+    assert "errors" not in payload, payload
+    assert json_at(payload, "data", "allLibraryBranchesViaListField") == [{"name": "Bravo"}]
+    assert len(branch_sql) == 1
+    statement = branch_sql[0].upper()
+    assert "OFFSET 1" in statement, statement
+    assert RANDOM_ORDER_SQL not in statement, statement
+
+
 @pytest.mark.django_db
 def test_shipped_branches_offset_rejects_an_annotated_random_order(
     monkeypatch: pytest.MonkeyPatch,

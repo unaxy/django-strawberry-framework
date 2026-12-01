@@ -135,9 +135,13 @@ from graphql_client import (
     json_object,
     json_str,
     middleware_without_debug_toolbar,
+    read_attr,
 )
 from strategy_schemas import make_django_type
 from strawberry.relay.utils import to_base64
+from strawberry.schema.name_converter import NameConverter
+from strawberry.types.field import StrawberryField
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoConnectionField,
@@ -372,6 +376,49 @@ def test_publisher_relay_id_renamed_by_the_name_converter_reads_its_node_id_colu
     publisher_sql = _sql_touching(captured, "library_publisher")
     assert publisher_sql, captured.captured_queries
     assert all('."house_code"' in sql for sql in publisher_sql), publisher_sql
+
+
+class _RenameGenreCount(NameConverter):
+    """Publish ``GenreTypeConnection``'s count as ``genreCount``, read from the field's ``origin``."""
+
+    @override
+    def from_field(self, field: StrawberryField) -> str:
+        origin = read_attr(field, "origin")
+        if (
+            field.python_name == "total_count"
+            and isinstance(origin, type)
+            and origin.__name__ == "GenreTypeConnection"
+        ):
+            return "genreCount"
+        return super().from_field(field)
+
+
+@pytest.mark.django_db
+def test_genre_connection_count_renamed_by_its_own_origin_leaves_other_counts_alone() -> None:
+    """A consumer converter sees each generated connection as the owner of its ``totalCount``.
+
+    The opted count is declared on the concrete ``<TypeName>Connection`` the framework
+    generates for its target, so a ``from_field`` reading the field's public ``origin``
+    renames the genre count alone, and the issue connection still publishes ``totalCount``.
+    """
+    models.Genre.objects.create(name="Mystery")
+    models.Genre.objects.create(name="Poetry")
+    optimizer = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=config_schema.Query,
+        config=strawberry_config(name_converter=_RenameGenreCount()),
+        extensions=[lambda: optimizer],
+    )
+
+    payload = _post(
+        "{ allLibraryGenresConnection(first: 1) { count: genreCount } "
+        "allLibraryIssuesConnection(first: 1) { totalCount } }",
+        schema=schema,
+    )
+
+    assert "errors" not in payload, payload
+    assert json_int(payload, "data", "allLibraryGenresConnection", "count") == 2
+    assert json_int(payload, "data", "allLibraryIssuesConnection", "totalCount") == 0
 
 
 @pytest.mark.django_db

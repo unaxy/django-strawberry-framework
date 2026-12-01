@@ -1234,7 +1234,7 @@ def deterministic_order(
     return (*effective, model._meta.pk.attname)
 
 
-def has_random_term(order_by: Sequence[str | Combinable], queryset: QuerySet[_M]) -> bool:
+def has_random_term(order_by: Sequence[str | Combinable] | None, queryset: QuerySet[_M]) -> bool:
     """Return whether an order draws any of its terms at random.
 
     Django spells a random order two ways: the ``"?"`` name, which
@@ -1242,8 +1242,10 @@ def has_random_term(order_by: Sequence[str | Combinable], queryset: QuerySet[_M]
     into ``Random()``, and the ``Random()`` expression itself. Either is a new
     permutation every time the database evaluates it. The terms are compiled
     the way the statement compiles them: ``SQLCompiler.get_order_by`` runs on a
-    clone of ``queryset``'s query ordered by ``order_by`` alone and resolves each
-    term (``"?"`` into ``Random()``, a name or an ``F`` into the annotation it
+    clone of ``queryset``'s query ordered by ``order_by`` alone (``None`` keeps the
+    clone's own ordering, in whichever slot Django compiles it from: an
+    ``extra(order_by=...)`` name such as ``"table.column"`` resolves only there)
+    and resolves each term (``"?"`` into ``Random()``, a name or an ``F`` into the annotation it
     names, a transform onto it, a relation name into the related
     ``Meta.ordering``, a ``When`` condition into its lookups, whose string
     values stay the literals they are), and the order is random when any
@@ -1272,8 +1274,9 @@ def has_random_term(order_by: Sequence[str | Combinable], queryset: QuerySet[_M]
     evaluate to the same value every time one statement compiles it.
     """
     probe = queryset.query.clone()
-    probe.clear_ordering(force=True)
-    probe.order_by = tuple(order_by)
+    if order_by is not None:
+        probe.clear_ordering(force=True)
+        probe.order_by = tuple(order_by)
     try:
         compiled = _query_compiler(probe, queryset.db).get_order_by()
     except (FieldError, AttributeError):

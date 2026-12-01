@@ -53,6 +53,7 @@ from django_strawberry_framework.optimizer.plans import (
 from django_strawberry_framework.optimizer.selections import connection_total_count_selected
 from django_strawberry_framework.orders import _helper_referenced_ordersets
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.querysets import SyncMisuseError
 from tests._connection_field_schemas import (
@@ -148,7 +149,9 @@ def test_connection_type_for_generates_named_subclass_when_opted_in() -> None:
 
     connection_type = _connection_type_for(node_type, node_type.__django_strawberry_definition__)
     assert connection_type.__name__ == "OptedNodeConnection"
-    assert get_object_definition(connection_type, strict=True).get_field("total_count")
+    count_field = get_object_definition(connection_type, strict=True).get_field("total_count")
+    # Each generated connection owns the declaration: a consumer name converter reads ``origin``.
+    assert read_attr(count_field, "origin") is connection_type
     assert issubclass(connection_type, DjangoConnection)
 
 

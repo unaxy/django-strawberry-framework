@@ -508,8 +508,8 @@ def _check_nonzero_offset_guard(
     orders nothing, while a request with no active input and no effective model
     ordering is refused whether its queryset is empty or not.
 
-    The order Django will compile (``utils/querysets.py::selected_order``) must
-    also draw none of its terms at random
+    The order Django will compile, read by compiling the queryset's ordering in
+    the slot it stands in, must also draw none of its terms at random
     (``optimizer/plans.py::has_random_term``): ``"?"`` or ``Random()``, alone or
     mixed with other terms, behind an alias, under a composition, in a predicate
     or through a relation's ``Meta.ordering``, is a new permutation on each of the
@@ -525,11 +525,11 @@ def _check_nonzero_offset_guard(
         and orderset_class._input_has_active_terms(args_record.order_by)
         and queryset.ordered
     )
-    source, terms = selected_order(queryset.query, queryset.model)
+    source = selected_order(queryset.query, queryset.model)[0]
     # Grouping suppresses the model default as it suppresses ``QuerySet.ordered``: an
     # aggregate query does not carry the model's row order.
     model_default = source == ORDER_FROM_MODEL_DEFAULT and not queryset.query.group_by
-    if (not has_active_input and not model_default) or has_random_term(terms, queryset):
+    if (not has_active_input and not model_default) or has_random_term(None, queryset):
         raise _order_required_error(info, args_record.offset, orderset_class)
 
 

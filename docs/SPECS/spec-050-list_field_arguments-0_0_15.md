@@ -583,8 +583,9 @@ or remove `orderBy` from SDL after validation had proved the target declares one
 
 The connection field holds the same invariant on the same object, because it shares the
 validator. `DjangoConnectionField` threads its captured definition into the generated
-connection class (`django_strawberry_framework/connection.py::_generate_connection_class`,
-reached through `django_strawberry_framework/connection.py::_connection_type_for`), into its
+connection class (`django_strawberry_framework/connection.py::_generate_connection_class`, and
+through it `django_strawberry_framework/connection.py::_connection_type_for` and
+`django_strawberry_framework/connection.py::_build_total_count_connection`), into its
 synthesized signature, into both pipelines, and into the resolve-time total order
 (`django_strawberry_framework/connection.py::_finalize_queryset`, whose model and `cursor_field`
 both come from it). The keyset vocabulary is fixed at class generation from that definition
@@ -1043,8 +1044,9 @@ Django `Random()` expression does not satisfy the guard, alone or mixed with oth
 whether they came from model metadata or a custom apply override. The check is
 `django_strawberry_framework/optimizer/plans.py::has_random_term`, the one the nested
 connection planner uses: it compiles the selected terms the way the statement compiles them
-(`SQLCompiler.get_order_by` on a clone of the query ordered by those terms alone) and answers
-whether any resolved tree holds a `Random`. [`SQLCompiler._order_by_pairs`][django-compiler]
+(`SQLCompiler.get_order_by` on an unmodified clone of the query, so each term resolves in the
+collection Django selected and a table-qualified `extra(order_by=...)` name stays legal) and
+answers whether any resolved tree holds a `Random`. [`SQLCompiler._order_by_pairs`][django-compiler]
 compiles `"?"` into `Random()` and tests `field == "?"` exactly, so a descending spelling
 such as `"-?"` is not a random order at all - Django resolves it as a column named `?` and
 raises `FieldError`. Because the order is compiled rather than read as written, `Random()`
@@ -1748,8 +1750,8 @@ Where each part of the surface lives, keyed to the slice checklist:
   `alias(coin=F("code"))` is served, and a `Random()` one predicate deeper is found the same
   way. Project transforms and lookups, raw fragments inside an `__in` sequence and unlisted
   lookups such as `iexact` are not inspected.
-- An expression term is compiled as the statement compiles it, on a clone of the query ordered
-  by the selected terms alone, so the `isnull` a comparison with `None` becomes, the null
+- An expression term is compiled as the statement compiles it, on an unmodified clone of the
+  query, so the `isnull` a comparison with `None` becomes, the null
   compensation a negation adds and date arithmetic are compiled as Django builds them; only a
   `Random` among them refuses the window.
 - An ordering held by an annotation is compiled through the annotation, so a random value
