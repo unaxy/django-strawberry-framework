@@ -1752,7 +1752,7 @@ def _book_t() -> type[DjangoType]:
 def test_update_over_a_field_of_another_kind_than_its_column_fails_finalize() -> None:
     """An update binds every declared field, so an excluded relation field over text refuses.
 
-    The update rebinds the stored status as a ``Genre`` name on every request; the
+    The update cleans the stored status as a ``Genre`` name on every request; the
     refusal is raised by ``finalize_django_types()``, naming the form and the column.
     """
     _book_t()

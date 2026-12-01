@@ -594,7 +594,7 @@ def test_narrowed_update_preserves_excluded_required_fk_and_validates_constraint
     *,
     collision: bool,
 ) -> None:
-    """A ``Meta.fields``-narrowed update reconstructs an EXCLUDED required FK from the row.
+    """A ``Meta.fields``-narrowed update cleans an EXCLUDED required FK from the row.
 
     The ModelForm declares ``('name', 'category')`` while the update mutation
     narrows the GraphQL input to ``('name',)``. A name-only update must preserve

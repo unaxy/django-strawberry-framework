@@ -390,8 +390,8 @@ class UpdateItemWithFileViaForm(DjangoModelFormMutation):
     """Update an ``Item`` through ``ItemFileModelForm`` - the omit-the-file partial update.
 
     The preserve half of the file contract: a partial update that omits ``attachment``
-    must leave the stored file untouched. The reconstruction supplies the row's other
-    fields under their form keys but contributes NO key for a file field, so the bound
+    must leave the stored file untouched. The update disables the row's other omitted
+    fields, so each cleans its stored value, but never a file field, so the bound
     ``ItemFileModelForm(instance=...)`` resolves ``attachment`` from its ``initial`` -
     never re-supplied from the stored path and never cleared. An explicit
     ``attachment: null`` is the clear: the resolver binds it as Django's ``False``

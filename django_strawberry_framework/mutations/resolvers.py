@@ -391,7 +391,7 @@ def run_write_pipeline_sync(
     ``decode_step`` / ``write_step`` (and delete's ``tail_step``) are the ONLY
     per-flavor seams: the model passes a relation-decode + ``setattr`` / construct
     step and a ``full_clean`` -> ``save`` -> M2M step; the form passes a form-decode
-    + partial-reconstruction step and a ``get_form`` -> ``is_valid`` -> persist
+    step and a ``get_form`` -> ``is_valid`` -> persist
     step; the serializer passes a serializer-field-keyed decode step and a
     ``serializer.is_valid`` -> ``save`` step; delete passes a no-op decode, a
     snapshot-then-delete write, and a snapshot ``tail_step``. A step returning a

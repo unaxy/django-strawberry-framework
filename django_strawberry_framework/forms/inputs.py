@@ -358,9 +358,8 @@ def resolve_effective_form_fields(
     ``exclude`` cases; honors the caller's order for ``fields``.
 
     For the ``PARTIAL`` (update) ``operation_kind`` the basis leaves out every field
-    that writes the row's primary key: an omitted field is
-    rebound from the located row by the partial reconstruction, so the bound form
-    still validates it, at its stored value. ``None`` (and every create-shaped kind)
+    that writes the row's primary key: an omitted field stays on the bound form,
+    disabled, so the form still validates it, at its stored value. ``None`` (and every create-shaped kind)
     keeps the full basis.
 
     The narrowing spine + the pinned error wording are single-sited in
@@ -568,7 +567,7 @@ def require_column_kind_agreement(
 
     The input types and decodes a column-backed field by the column's kind
     (``model_column_write_kind``: a relation id, an ``Upload``, a scalar), and an update
-    rebinds an omitted field from the row's stored value; the bound form reads the field by
+    cleans an omitted field from the row's stored value; the bound form reads the field by
     its own kind (``converter.form_field_kind``): a relation field looks a key up in its
     queryset, a file field (by class, or by a ``forms.FileInput`` widget) reads ``files``,
     a scalar field reads ``data``. A field of another kind than its column fails or drops
@@ -700,7 +699,7 @@ def require_class_choice_models(
     not. A queryset-less class-level field is left to the form, and a model-choice field
     over a column that is no relation to ``require_column_kind_agreement``.
     ``form_fields`` is the set the operation binds: every declared field for an update, whose
-    reconstruction rebinds them all, and the input's own fields for a create, which pass
+    bound form validates them all, and the input's own fields for a create, which pass
     ``required_only`` so that only a field the input makes required
     (``converter.form_field_required``, the rule that makes its argument non-null) is
     refused. A create may omit an optional field, and then never binds it: such a field fails
@@ -739,8 +738,8 @@ def require_readable_choice_keys(
 
     A relation id names its row by primary key. The decode reads that row through the
     target's visibility query and binds the value ``to_field_name`` reads off it
-    (the field's own ``ModelChoiceField.prepare_value``); an omitted relation is rebound the same
-    way from the stored row. The bound form then resolves that value with
+    (the field's own ``ModelChoiceField.prepare_value``); an omitted relation's initial is the
+    same value read off the stored row. The bound form then resolves that value with
     ``queryset.get(<to_field_name>=key)`` (a ``ModelMultipleChoiceField`` with
     ``filter(<to_field_name>__in=keys)``), so the key must name the one row the decode
     admitted. ``to_field_name`` must be unset, ``""``, ``"pk"``, or a concrete field of the
@@ -753,7 +752,7 @@ def require_readable_choice_keys(
     ``MultipleObjectsReturned`` or resolve another row, and the multiple field would link
     every row sharing the key, a row the target's visibility query hides included.
     ``form_fields`` is the set the operation binds: the full declared basis for an update,
-    whose reconstruction rebinds every declared field, including those the input leaves
+    whose bound form validates every declared field, including those the input leaves
     out, and the input's own fields for a create. A field whose target model is unknown at
     build (no model column and no class-level queryset) is refused by its relation
     annotation instead.
@@ -821,8 +820,8 @@ def _input_shape_disagrees(field: forms.Field, column: ConcreteField) -> bool:
       ``JSONField``) reads the column's list, and a bare ``forms.Field`` or a consumer field
       no registered class covers is typed by the column, as nothing states what it reads.
 
-    An update binds such a field's omitted value from the form's initial
-    (``forms/resolvers.py::_bind_omitted_shape_disagreeing_initials``), never the stored value.
+    An update cleans such a field's omitted value from the form's initial
+    (``forms/resolvers.py::_disable_omitted``: Django cleans a disabled field's initial).
     """
     if array_element_field(column) is not None:
         return form_field_reads_one_value(field)
@@ -887,43 +886,6 @@ def _input_typing_column(field: forms.Field, column: ConcreteField | None) -> Co
     return None
 
 
-def shape_disagreeing_column(
-    form_class: FormClass,
-    name: str,
-    field: forms.Field,
-) -> ConcreteField | None:
-    """Return the column form field ``name`` reads in another shape than it stores, or ``None``.
-
-    The backing column (``_model_column_for``) when ``_input_shape_disagrees`` holds for
-    it, else ``None``.
-    """
-    column = _model_column_for(form_class, name)
-    if column is None or not _input_shape_disagrees(field, column):
-        return None
-    return column
-
-
-def presented_column(form_class: FormClass, name: str, field: forms.Field) -> ConcreteField | None:
-    """Return the column form field ``name`` reads through its presentation of the value, or ``None``.
-
-    The backing column (``_model_column_for``) of a field reading posted text that the
-    stored value is not: a built-in single-value field over a column holding JSON as given
-    (``_reads_one_value_of_held_json``: a ``CharField`` over a ``JSONField`` listing no
-    choices), or a field parsing the text it reads as JSON (``utils/widgets.py::reads_json_text``:
-    a ``forms.JSONField``, subclasses included, whose widget reads one key), over any column.
-    An update omitting such a field binds the field's presentation of its initial
-    (``forms/resolvers.py::_bind_omitted_json_presentations``), the text an HTML edit form
-    posts back for the unchanged field, never the stored value, which a ``forms.JSONField``
-    would read as the JSON text a string spells.
-    """
-    column = _model_column_for(form_class, name)
-    if column is None:
-        return None
-    if reads_json_text(field) or _reads_one_value_of_held_json(field, column):
-        return column
-    return None
-
-
 def _advise_shape_disagreement(
     form_class: FormClass,
     form_fields: Mapping[str, forms.Field] | None,
@@ -935,15 +897,15 @@ def _advise_shape_disagreement(
     The build cannot see the value a bound form's ``clean_<field>`` returns, so it advises
     instead of refusing. Each warning names the direction (a scalar input over a list
     column, or a list input over a single-value column) and what the form must do to turn
-    the input into the column's value. An update's also names the initial: an update binds
-    every declared field and an omitted one from the form's initial
-    (``forms/resolvers.py::_bind_omitted_shape_disagreeing_initials``), which a ``ModelForm``
+    the input into the column's value. An update's also names the initial: an update
+    validates every declared field and cleans an omitted one from the form's initial
+    (``forms/resolvers.py::_disable_omitted``), which a ``ModelForm``
     reads off the row: the stored value, in the column's shape, which the field refuses
     unless the form presents it in the field's.
     """
     for name, field in _form_field_basis(form_class, form_fields).items():
-        column = shape_disagreeing_column(form_class, name, field)
-        if column is None:
+        column = _model_column_for(form_class, name)
+        if column is None or not _input_shape_disagrees(field, column):
             continue
         column_label = f"{column.model.__name__}.{column.name}"
         if array_element_field(column) is None:
@@ -1237,8 +1199,8 @@ def build_form_input_class(
     ``operation_kind`` is ``CREATE`` / ``FORM`` (the create-shaped input - each
     field's requiredness from ``field.required``, graphene-django parity) or
     ``PARTIAL`` (the update-shaped input). In the partial input, model-backed
-    fields are forced optional (the reconstruction supplies them from the
-    located row), but a **non-model extra field keeps its declared
+    fields are forced optional (an omitted one is cleaned from the located
+    row), but a **non-model extra field keeps its declared
     ``field.required``** (spec-038 Decision 7 - so a required ``confirm`` stays
     required on update). Optional fields widen ``annotation | None`` + a
     ``strawberry.UNSET`` default, the ``036`` shape.
@@ -1249,7 +1211,7 @@ def build_form_input_class(
     (``require_column_kind_agreement``), and read a relation key that names one row
     (``require_readable_choice_keys``). The build then logs a warning for each field it binds
     whose input shape disagrees with its column (``_advise_shape_disagreement``); an update's
-    also names the initial its omitted field binds. A plain form has no column to disagree with.
+    also names the initial its omitted field cleans. A plain form has no column to disagree with.
     """
     effective = resolve_effective_form_fields(
         form_class,
@@ -1258,7 +1220,7 @@ def build_form_input_class(
         form_fields=form_fields,
         operation_kind=operation_kind,
     )
-    # The update reconstruction rebinds every declared field; a create binds only its own.
+    # An update validates every declared field; a create binds only its own.
     bound_fields = form_fields if operation_kind == PARTIAL else effective
     require_column_kind_agreement(form_class, bound_fields)
     require_readable_choice_keys(form_class, bound_fields)
@@ -1386,17 +1348,17 @@ def guard_partial_required_column_less_fields(
 
     The partial counterpart to ``guard_create_required_fields``, but scoped to
     column-less fields ONLY. On update the input maps to ``PARTIAL``: a model-backed
-    required field is widened optional and reconstructed from the located row by
-    ``_reconstruct_partial_data``, so dropping it from the input via ``Meta.fields`` /
-    ``Meta.exclude`` is harmless. But a required field with NO backing model column -
-    a declarative extra like ``confirm = forms.CharField(required=True)`` - cannot be
-    reconstructed from model state (``model_to_dict`` only returns columns), so if it
+    required field is widened optional and an omitted one is cleaned from the located row
+    (``forms/resolvers.py::_disable_omitted``), so dropping it from the input via
+    ``Meta.fields`` / ``Meta.exclude`` is harmless. But a required field with NO backing
+    model column - a declarative extra like ``confirm = forms.CharField(required=True)`` -
+    has no stored value (``model_to_dict`` only returns columns), so if it
     is dropped the bound form fails its required validation on EVERY request while the
     schema still finalizes cleanly. Reject that at bind, naming the field(s).
 
     Scoping the required set to ``_model_column_for(...) is None`` is load-bearing:
     a blanket reuse of ``guard_create_required_fields`` here would wrongly reject
-    reconstructable model-backed required fields that the partial path
+    model-backed required fields with a stored value that the partial path
     legitimately drops. Drop detection itself is
     ``utils/inputs.py::guard_dropped_required`` (same spine as the create guard);
     only the required-set filter is form-partial-specific. The ``get_form_kwargs`` /
@@ -1413,8 +1375,8 @@ def guard_partial_required_column_less_fields(
         effective_field_names,
         make_error=lambda dropped: ConfigurationError(
             f"DjangoModelFormMutation update input for {form_class.__name__} drops required "
-            f"column-less form field(s) {dropped!r} via Meta.fields / Meta.exclude; they cannot "
-            "be reconstructed from the row, so a bound form can never validate without them. Keep "
+            f"column-less form field(s) {dropped!r} via Meta.fields / Meta.exclude; the row holds "
+            "no value for them, so a bound form can never validate without them. Keep "
             "them in the input, or override get_form_kwargs / get_form to supply them (which "
             "waives this guard).",
         ),

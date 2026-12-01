@@ -240,7 +240,6 @@
 "tests/forms/test_inputs.py::_as_form_class" = { reportReturnType = 1 }
 "tests/forms/test_inputs.py::test_form_basis_content_identity_propagates_a_raw_requiredness_read_failure._HostileRequiredField.required" = { reportIncompatibleVariableOverride = 1 }
 "tests/forms/test_inputs.py::test_get_form_fields_does_not_instantiate_kwarg_requiring_form" = { reportCallIssue = 1 }
-"tests/forms/test_resolvers.py::test_partial_update_reconstruct_with_extra_model_choice_field" = { reportAttributeAccessIssue = 1 }
 "tests/forms/test_sets.py::test_modelform_mutation_rejects_non_class_meta.BadModelMeta" = { reportAssignmentType = 1 }
 "tests/forms/test_sets.py::test_modelform_non_model_meta_model_raises_at_class_creation" = { reportAttributeAccessIssue = 1, reportGeneralTypeIssues = 1 }
 "tests/middleware/test_debug_toolbar.py::test_streaming_response_gets_no_package_mutation" = { reportArgumentType = 1 }

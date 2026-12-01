@@ -1,4 +1,4 @@
-"""Live HTTP form tests for relation-key reconstruction, replacement and decode refusals."""
+"""Live HTTP form tests for omitted and supplied relation keys, replacement and decode refusals."""
 
 import pytest
 import strawberry
@@ -162,7 +162,11 @@ def test_form_m2m_name_keys_preserve_omission_and_obey_explicit_replacement(valu
 @pytest.mark.django_db
 @pytest.mark.parametrize("value", ["omitted", "supplied"])
 def test_form_m2m_member_with_an_empty_name_is_preserved_or_attached(value: str) -> None:
-    """An empty form key names a real M2M member and costs the same four genre reads."""
+    """An empty form key names a real M2M member, omitted or supplied.
+
+    An omitted ``genres`` cleans its initial, the stored members (three genre reads); a
+    supplied one decodes its member first (four, plus the post-lock re-read where rows lock).
+    """
     book = _book()
     empty = models.Genre.objects.create(name="")
     schema, book_type, genre_type = _book_schema()
@@ -187,7 +191,8 @@ def test_form_m2m_member_with_an_empty_name_is_preserved_or_attached(value: str)
         if query["sql"].lstrip().upper().startswith("SELECT")
         and 'FROM "library_genre"' in query["sql"]
     ]
-    assert len(genre_reads) == 4 + post_lock_rereads(int(value == "supplied")), genre_reads
+    expected = 3 if value == "omitted" else 4 + post_lock_rereads(1)
+    assert len(genre_reads) == expected, genre_reads
 
 
 def _hiding_genre_book_schema() -> tuple[DjangoSchema, type[DjangoType], type[DjangoType]]:

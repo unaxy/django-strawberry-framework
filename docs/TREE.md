@@ -601,7 +601,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── forms/    # Package tests for form conversion, generated inputs, and form-backed mutation behavior.
 │   ├── test_converter.py         # Converter tests for the form-field -> Strawberry annotation registry.
 │   ├── test_inputs.py            # Form-derived input tests for the generated ``<FormClass>Input`` / ``PartialInput``.
-│   ├── test_resolvers.py         # Form-mutation construction, reconstruction, binding and save-time seam tests.
+│   ├── test_resolvers.py         # Form-mutation construction, omitted-field, binding and save-time seam tests.
 │   └── test_sets.py              # ``DjangoFormMutation`` / ``DjangoModelFormMutation`` bases, ``Meta`` validation, and the bind.
 ├── management/    # Package tests for django-strawberry-framework management commands.
 │   ├── test_export_schema.py     # Package tests for export_schema argparse contracts and newline-preserving file writes.
@@ -789,7 +789,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_filter_widget_binding_api.py  # Native filter widgets read supplied values through their bound forms over HTTP.
 ├── test_flat_copy_binding_api.py # A walked flat copy filters as a filter of the hop's target set, model included.
 ├── test_form_construction_api.py # Live HTTP form construction, validation and narrowed-update contracts.
-├── test_form_relation_binding_api.py  # Live HTTP form tests for relation-key reconstruction, replacement and decode refusals.
+├── test_form_relation_binding_api.py  # Live HTTP form tests for omitted and supplied relation keys, replacement and decode refusals.
 ├── test_generated_relation_filters_api.py  # Native HTTP generated relation filters over Relay keys, ForeignObject and to_field links.
 ├── test_generated_reverse_filters_api.py  # Generated reverse relation predicates through native sync and async HTTP.
 ├── test_generic_connection_api.py  # Live HTTP tests for generic-connection content types, projection and pagination.
@@ -1003,7 +1003,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── forms/    # Package tests for form conversion, generated inputs, and form-backed mutation behavior.
 │   ├── test_converter.py         # Converter tests for the form-field -> Strawberry annotation registry.
 │   ├── test_inputs.py            # Form-derived input tests for the generated ``<FormClass>Input`` / ``PartialInput``.
-│   ├── test_resolvers.py         # Form-mutation construction, reconstruction, binding and save-time seam tests.
+│   ├── test_resolvers.py         # Form-mutation construction, omitted-field, binding and save-time seam tests.
 │   └── test_sets.py              # ``DjangoFormMutation`` / ``DjangoModelFormMutation`` bases, ``Meta`` validation, and the bind.
 ├── graph/    # planned by TODO-BETA-060-0.1.1 - Graph substrate: shared graph policy and dependency planning.
 ├── management/    # Package tests for django-strawberry-framework management commands.

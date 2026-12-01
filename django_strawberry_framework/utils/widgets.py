@@ -16,8 +16,7 @@ neither of which owns a widget:
 - ``reads_json_text`` - whether a form field parses the text its widget reads under one
   key as JSON (a ``forms.JSONField``), so a JSON value is bound as the field's
   ``prepare_value`` of it, the text an HTML form posts: the form flavors through
-  ``forms/resolvers.py::_bind_provided_presentations`` and
-  ``forms/inputs.py::presented_column``, the filter side through
+  ``forms/resolvers.py::_bind_provided_presentations``, the filter side through
   ``filters/inputs.py::FilterLookupTable``'s ``json_text_fields``.
 """
 

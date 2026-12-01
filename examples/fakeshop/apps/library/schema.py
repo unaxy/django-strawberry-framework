@@ -2162,8 +2162,8 @@ class UpdateBookViaForm(DjangoModelFormMutation):
 
     ``BookType`` is Relay-Node, so the update ``id`` is a decodable ``GlobalID`` (a
     non-Relay primary takes its raw pk instead). A ``title``-only update OMITS the required
-    ``genres`` M2M, so it is reconstructed from the located row
-    (``forms/resolvers.py::_reconstruct_partial_data`` - the M2M branch) rather than
+    ``genres`` M2M, so the field is disabled and cleans the located row's members
+    (``forms/resolvers.py::_disable_omitted``) rather than being
     cleared. ``permission_classes = []`` keeps write-auth out
     of the path under test; ``BookType.get_queryset`` still scopes the located row.
     """
@@ -2210,7 +2210,7 @@ class UpdatePatronProfileByGenreNameViaForm(DjangoModelFormMutation):
     """Update a ``PatronProfile`` via ``PatronProfileGenreNameForm`` - a name-keyed ``to_field`` FK.
 
     The form's generated ``favorite_genre`` resolves a genre by the name the column stores, so
-    an update that omits ``favoriteGenreId`` rebinds the stored name as is. A genre whose name
+    an update that omits ``favoriteGenreId`` cleans the stored name as is. A genre whose name
     the optional field cleans to empty cannot be named through it: a stored or supplied genre
     named ``""`` is the field's ``invalid_choice`` error, never a clear. ``PatronProfileType``
     is Relay-Node, so the update ``id`` is a ``GlobalID``.
@@ -3521,7 +3521,7 @@ class Mutation:
     one-to-one ``patron`` and the ISBN text): the key is a required create input, while
     every update input leaves it out.
     ``updatePatronProfileViaForm`` is the ``ModelForm`` write of the same key through a
-    genre-id-keyed form field: an omitted genre is rebound by its id, never by the stored name.
+    genre-id-keyed form field: an omitted genre is cleaned by its id, never by the stored name.
     ``createPatronProfileViaForm`` is the ``ModelForm`` create through the same form, naming the
     client-assigned ``patron`` key.
     ``updatePatronProfileByGenreNameViaForm`` writes it through the generated name-keyed field,

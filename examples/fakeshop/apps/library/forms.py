@@ -11,11 +11,11 @@ scalars (not ``GlobalID``); the ``branch`` field sets ``to_field_name="name"``
 request-time queryset in ``__init__``, so schema construction and relation decoding
 cannot re-derive the target model from the class-level field. ``BookGenresModelForm`` adds the live FORM
 partial-update M2M-preservation case over the Relay-Node ``BookType``: an omitted
-required ``genres`` M2M is reconstructed from the located row rather than cleared.
+required ``genres`` M2M keeps the located row's members rather than being cleared.
 ``BookRepairDeskForm`` declares a ``circulation_status`` ``ChoiceField`` narrower than
 the column, so its generated input publishes only the values the form admits.
 ``PatronProfileGenreForm`` declares a genre-id-keyed ``favorite_genre`` over the ``to_field``
-key ``PatronProfile.favorite_genre``, so a partial update omitting it rebinds the stored
+key ``PatronProfile.favorite_genre``, so a partial update omitting it cleans the stored
 genre by its id; it also names the primary-key relation ``patron``, which the create input
 carries and the update input leaves out. ``PatronProfileGenreNameForm`` keeps the generated
 name-keyed field over the same key, so the stored name is the form key.
@@ -101,10 +101,11 @@ class BookGenresModelForm(forms.ModelForm[models.Book]):
 
     ``Book`` is the Relay-Node ``BookType`` primary (so the update ``id`` is a
     decodable ``GlobalID`` - unlike the non-Relay ``Shelf``, which supports create
-    only). On a ``title``-only partial update two omitted shapes are reconstructed from
-    the located row by ``forms/resolvers.py::_reconstruct_partial_data`` rather than
-    cleared: the required ``genres`` M2M (no ``to_field_name``; the bound form would
-    otherwise fail required-validation - the M2M branch) and the genuinely-optional,
+    only). On a ``title``-only partial update two omitted shapes keep the located row's
+    values, each field disabled so it cleans its initial
+    (``forms/resolvers.py::_disable_omitted``), rather than being cleared: the required
+    ``genres`` M2M (no ``to_field_name``; unbound, the form would fail
+    required-validation) and the genuinely-optional,
     nullable ``subtitle`` scalar (``blank=True, null=True`` - distinct from a
     ``default=""`` field). ``shelf`` is intentionally NOT a form field, so the located
     row's shelf is preserved untouched by ``save()``.
@@ -146,7 +147,7 @@ class PatronProfileGenreForm(forms.ModelForm[models.PatronProfile]):
     genre name. The form declares the field itself to list the genres alphabetically and
     sets no ``to_field_name``, so it resolves a choice by genre id, not by the name the
     column stores (the generated field passes ``to_field_name="name"``). A partial update
-    that omits ``favoriteGenreId`` therefore has to rebind the stored genre by its id.
+    that omits ``favoriteGenreId`` therefore has to clean the stored genre by its id.
     The form also names the primary-key relation ``patron``: a create takes it as the
     client-assigned key, while the update input leaves it out (an update never carries the
     row's primary key), so the bound form validates the stored patron.
@@ -167,7 +168,7 @@ class PatronProfileGenreNameForm(forms.ModelForm[models.PatronProfile]):
 
     ``favorite_genre`` is a ``ForeignKey(Genre, to_field="name")`` and the form keeps the
     generated field, which resolves a choice by ``to_field_name="name"``: the key the column
-    stores, so an omitted genre rebinds the stored name as is. The field is optional
+    stores, so an omitted genre cleans the stored name as is. The field is optional
     (``blank=True``), so a name the field cleans to empty (``""``) would clear the relation
     instead of naming the genre that carries it.
     """

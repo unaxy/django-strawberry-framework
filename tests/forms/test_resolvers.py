@@ -1,11 +1,11 @@
-"""Form-mutation construction, reconstruction, binding and save-time seam tests.
+"""Form-mutation construction, omitted-field, binding and save-time seam tests.
 
 Package-side contracts include generated input and returned-form identities,
 private data/file mappings, original exception details and optimizer-plan state.
 Consumer-visible construction hooks, scoped choices, narrowed updates and the
 plain form's write-phase guard and expired deadline live in
-``examples/fakeshop/test_query/test_form_construction_api.py``; relation-key
-reconstruction, replacement and decode refusals (a hidden Relay many-to-many member
+``examples/fakeshop/test_query/test_form_construction_api.py``; omitted relation
+keys, replacement and decode refusals (a hidden Relay many-to-many member
 and an ``async def get_queryset`` relation target included) live in
 ``examples/fakeshop/test_query/test_form_relation_binding_api.py``. An explicit
 ``null`` the form coerces to a storable value is answered over HTTP by the shipped
@@ -72,7 +72,7 @@ from apps.products.services import seed_data
 from apps.scalars import models as scalars_models
 from asgiref.sync import async_to_sync
 from django import forms
-from django.core.exceptions import ValidationError
+from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.core.files.base import File
 from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -141,7 +141,7 @@ from tests._idioms import (
     saved_pk,
 )
 from tests._info import make_info, unread_info
-from tests._postgres_fields import FakeArrayField, FakeSplitArrayWidget, patch_array_field
+from tests._postgres_fields import FakeSplitArrayWidget
 from tests._postgresql_stand_in import numeric_refusing_postgresql
 
 if TYPE_CHECKING:
@@ -566,61 +566,8 @@ def test_bound_form_validation_preserves_the_construction_hooks_returned_object(
 
 
 # ---------------------------------------------------------------------------
-# partial-update reconstruction
+# partial-update omitted fields
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "file_field_name",
-    ["attachment", "image"],
-)
-def test_partial_reconstruction_excludes_every_file_field_flavor(file_field_name: str) -> None:
-    """Both a ``FileField`` and its ``ImageField`` subclass stay out of the reconstructed data.
-
-    The exclusion is one ``isinstance(form_field, forms.FileField)``, and
-    ``forms.ImageField`` subclasses ``forms.FileField``, so the two flavors are
-    driven as separate rows over one form: an omitted column of either kind must
-    contribute NO key to the bound ``data=``, while the omitted scalar beside them
-    is reconstructed from the row. ``model_to_dict`` would otherwise hand a
-    ``FieldFile`` to a field whose value can only arrive through ``files=``.
-    """
-
-    class MediaForm(forms.ModelForm[scalars_models.MediaSpecimen]):
-        class Meta:
-            model = scalars_models.MediaSpecimen
-            fields = ("label", "attachment", "image")
-
-    class MediaT(DjangoType):
-        class Meta:
-            model = scalars_models.MediaSpecimen
-            fields = ("id", "label")
-            primary = True
-
-    assert registry.get(scalars_models.MediaSpecimen) is MediaT
-
-    class UpdateMedia(DjangoModelFormMutation):
-        class Meta:
-            form_class = MediaForm
-            operation = "update"
-            permission_classes = [AllowAll]
-
-    @strawberry.type
-    class Mutation:
-        update_media = DjangoMutationField(UpdateMedia)
-
-    finalize_django_types()
-    _schema(Mutation)
-    specimen = scalars_models.MediaSpecimen.objects.create(
-        label=_uniq("Spec"),
-        attachment="scalar_media/files/stored.txt",
-        image="scalar_media/images/stored.png",
-    )
-
-    reconstructed, unresolved = form_resolvers._reconstruct_partial_data(UpdateMedia, specimen, {})
-    assert unresolved == {}
-    assert file_field_name not in reconstructed
-    assert reconstructed["label"] == specimen.label
 
 
 def _update_media_file_schema(
@@ -1402,9 +1349,51 @@ def test_decode_form_relation_multi_keeps_a_member_whose_to_field_name_value_is_
     assert len(captured.captured_queries) == 1
 
 
+def _table_reads(captured: CaptureQueriesContext, table: str) -> int:
+    """Count the ``SELECT`` statements ``captured`` ran against ``table``."""
+    return sum(
+        1
+        for query in captured.captured_queries
+        if query["sql"].lstrip().upper().startswith("SELECT") and f'FROM "{table}"' in query["sql"]
+    )
+
+
+def _update_through_schema(
+    mutation_cls: type[DjangoModelFormMutation],
+    located: models.Model,
+    data: dict[str, object],
+    *,
+    fields: tuple[str, ...] = ("id",),
+) -> object:
+    """Run ``mutation_cls``'s update of ``located`` with the input ``data``; its ``errors``.
+
+    The model's primary type publishes ``fields``.
+    """
+    type(
+        f"{type(located).__name__}UpdatedT",
+        (DjangoType,),
+        {"Meta": type("Meta", (), {"model": type(located), "fields": fields, "primary": True})},
+    )
+
+    @strawberry.type
+    class Mutation:
+        update_row = DjangoMutationField(mutation_cls)
+
+    finalize_django_types()
+    schema = _schema(Mutation)
+    input_name = require_instance(mutation_cls._input_class, type).__name__
+    res = schema.execute_sync(
+        f"mutation($id: ID!, $d: {input_name}!){{ updateRow(id:$id, data:$d){{ "
+        "result{ __typename } errors{ field messages codes } } }",
+        variable_values={"id": str(saved_pk(located)), "d": data},
+    )
+    assert res.errors is None, res.errors
+    return json_at(res.data, "updateRow", "errors")
+
+
 @pytest.mark.django_db
-def test_partial_update_reconstruct_with_extra_model_choice_field() -> None:
-    """A ModelForm with an extra ModelChoiceField does not crash reconstruction on non-model attrs."""
+def test_partial_update_with_an_omitted_extra_model_choice_field() -> None:
+    """An omitted column-less ``ModelChoiceField`` cleans its empty initial; the FK keeps its row."""
     seed_data(1)
     catalog_categories = categories_from_seed(("__fixture_category_0__", False))
     catalog_items = items_from_seed(catalog_categories[0], ("__fixture_item_0__", False))
@@ -1425,9 +1414,6 @@ def test_partial_update_reconstruct_with_extra_model_choice_field() -> None:
         category=cat,
     )
     item.refresh_from_db()
-    # basedpyright: the instance attribute the model does not declare is the non-model attr
-    # under test
-    item.extra_choice = "not a model object"  # pyright: ignore[reportAttributeAccessIssue]
 
     class CustomItemForm(forms.ModelForm[product_models.Item]):
         extra_choice = forms.ModelChoiceField(
@@ -1444,179 +1430,11 @@ def test_partial_update_reconstruct_with_extra_model_choice_field() -> None:
         class Meta:
             form_class = CustomItemForm
             operation = "update"
+            permission_classes = []
 
-    data, unresolved = form_resolvers._reconstruct_partial_data(
-        CustomItemMutation,
-        item,
-        {"name": "updated"},
-    )
-    assert unresolved == {}
-    assert "extra_choice" not in data
-    assert data["name"] == "updated"
-    assert data["category"] == saved_pk(cat)
-
-
-class _CityPicksForm(forms.ModelForm[library_models.Branch]):
-    """A ``MultipleChoiceField`` over the single text column ``Branch.city``."""
-
-    city = forms.MultipleChoiceField(choices=[("north", "North")])
-
-    class Meta:
-        model = library_models.Branch
-        fields = ("name", "city")
-
-
-def _update_city_picks() -> type[DjangoModelFormMutation]:
-    """Declare an update mutation over ``_CityPicksForm``."""
-
-    class UpdateCityPicks(DjangoModelFormMutation):
-        class Meta:
-            form_class = _CityPicksForm
-            operation = "update"
-
-    return UpdateCityPicks
-
-
-@pytest.mark.django_db
-def test_partial_reconstruction_leaves_an_omitted_list_field_over_a_single_value_column_out() -> (
-    None
-):
-    """The stored single value of a list field is never rebound; the form's initial is.
-
-    ``Branch.city`` stores the text the form joined, which the ``MultipleChoiceField``
-    refuses, so the reconstruction leaves it out for ``_bind_omitted_shape_disagreeing_initials``.
-    """
-    branch = library_models.Branch.objects.create(name=_uniq("Br"), city="north")
-    data, unresolved = form_resolvers._reconstruct_partial_data(_update_city_picks(), branch, {})
-    assert unresolved == {}
-    assert data == {"name": branch.name}
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(("dropped", "bound"), [(False, {"city": "north"}), (True, {})])
-def test_omitted_list_field_binds_the_initial_of_the_field_the_bound_form_declares(
-    *,
-    dropped: bool,
-    bound: dict[str, object],
-) -> None:
-    """An omitted list field over a single-value column binds the bound form's own initial.
-
-    The initial is read off the field the built form declares, so a field the form's
-    ``__init__`` (or a ``get_form`` override) removed binds nothing and is left to the form.
-    """
-    branch = library_models.Branch.objects.create(name=_uniq("Br"), city="north")
-    form = _CityPicksForm(data={"name": "Renamed"}, instance=branch)
-    original = form.data
-    if dropped:
-        del form.fields["city"]
-    form_resolvers._bind_omitted_shape_disagreeing_initials(
-        _update_city_picks(),
-        form,
-        {"name": "Renamed"},
-    )
-    assert dict(form.data) == {"name": "Renamed", **bound}
-    assert (form.data is original) is dropped
-
-
-@pytest.mark.django_db
-def test_omitted_list_field_initial_joins_an_immutable_query_dict_as_its_values() -> None:
-    """A ``QueryDict`` bound form keeps every other field's values and gains the initial's.
-
-    The ``QueryDict`` an HTML form post binds is immutable and holds a list per key, so the
-    initial is set on a copy as its list of values; unpacking it into a ``dict`` would bind
-    ``name`` as its raw value list.
-    """
-    branch = library_models.Branch.objects.create(name=_uniq("Br"), city="north")
-    posted = QueryDict("name=Renamed")
-    form = _CityPicksForm(data=posted, instance=branch)
-    form_resolvers._bind_omitted_shape_disagreeing_initials(
-        _update_city_picks(),
-        form,
-        {"name": "Renamed"},
-    )
-    bound = form.data
-    assert isinstance(bound, QueryDict)
-    assert bound.getlist("name") == ["Renamed"]
-    assert bound.getlist("city") == ["north"]
-    assert posted.getlist("city") == []
-
-
-@pytest.mark.django_db
-def test_omitted_list_field_initial_binds_under_the_form_prefix() -> None:
-    """A prefixed form reads ``<prefix>-<name>``, so the initial is bound under that key."""
-    branch = library_models.Branch.objects.create(name=_uniq("Br"), city="north")
-    form = _CityPicksForm(data={"p-name": "Renamed"}, instance=branch, prefix="p")
-    form_resolvers._bind_omitted_shape_disagreeing_initials(
-        _update_city_picks(),
-        form,
-        {"name": "Renamed"},
-    )
-    assert dict(form.data) == {"p-name": "Renamed", "p-city": "north"}
-
-
-class _PlainTagged(models.Model):
-    """An unmanaged owner of a choiceless ``tags`` array column beside a ``title``."""
-
-    title: models.TextField[str | Combinable, str] = models.TextField()
-    tags = FakeArrayField(models.TextField())
-
-    class Meta:
-        managed = False
-        app_label = "test_forms_one_tag"
-
-
-class _OneTagForm(forms.ModelForm[_PlainTagged]):
-    """A single-value ``ChoiceField`` over the ``tags`` array column."""
-
-    tags = forms.ChoiceField(choices=[("x", "X"), ("y", "Y")])
-
-    class Meta:
-        model = _PlainTagged
-        fields = ("title", "tags")
-
-
-def _update_one_tag(monkeypatch: pytest.MonkeyPatch) -> type[DjangoModelFormMutation]:
-    """Declare an update mutation over ``_OneTagForm``, its column read as an ``ArrayField``."""
-    patch_array_field(monkeypatch)
-
-    class UpdateOneTag(DjangoModelFormMutation):
-        class Meta:
-            form_class = _OneTagForm
-            operation = "update"
-
-    return UpdateOneTag
-
-
-def test_partial_reconstruction_leaves_an_omitted_single_value_field_over_an_array_out(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The stored list of a single-value field over an ``ArrayField`` is never rebound.
-
-    ``tags`` stores the list the form wrapped, which the ``ChoiceField`` refuses, so the
-    reconstruction leaves it out for ``_bind_omitted_shape_disagreeing_initials``.
-    """
-    row = _PlainTagged(pk=1, title="Kept", tags=["x"])
-    data, unresolved = form_resolvers._reconstruct_partial_data(
-        _update_one_tag(monkeypatch),
-        row,
-        {},
-    )
-    assert unresolved == {}
-    assert data == {"title": "Kept"}
-
-
-def test_omitted_single_value_field_over_an_array_binds_the_form_initial(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An omitted single-value field over an ``ArrayField`` binds the one value the form presents."""
-    row = _PlainTagged(pk=1, title="Kept", tags=["y", "x"])
-    form = _OneTagForm(data={"title": "Renamed"}, instance=row, initial={"tags": "y"})
-    form_resolvers._bind_omitted_shape_disagreeing_initials(
-        _update_one_tag(monkeypatch),
-        form,
-        {"title": "Renamed"},
-    )
-    assert dict(form.data) == {"title": "Renamed", "tags": "y"}
+    assert _update_through_schema(CustomItemMutation, item, {"name": "updated"}) == []
+    item.refresh_from_db()
+    assert (item.name, item.category_id) == ("updated", cat.pk)
 
 
 @functools.cache
@@ -1817,8 +1635,8 @@ def test_single_value_fields_over_array_columns_update(
 
 
 @pytest.mark.django_db
-def test_partial_update_reconstruct_with_reverse_relation_field() -> None:
-    """A ModelForm with a field name matching a reverse relation does not crash reconstruction."""
+def test_partial_update_with_an_omitted_field_named_after_a_reverse_relation() -> None:
+    """An omitted field named after a reverse relation cleans its empty initial; the FK keeps its row."""
     seed_data(1)
     catalog_categories = categories_from_seed(("__fixture_category_0__", False))
     catalog_items = items_from_seed(catalog_categories[0], ("__fixture_item_0__", False))
@@ -1843,7 +1661,6 @@ def test_partial_update_reconstruct_with_reverse_relation_field() -> None:
     class CustomItemForm(forms.ModelForm[product_models.Item]):
         entries = forms.ModelChoiceField(
             queryset=product_models.Entry.objects.all(),
-            to_field_name="value",
             required=False,
         )
 
@@ -1855,34 +1672,32 @@ def test_partial_update_reconstruct_with_reverse_relation_field() -> None:
         class Meta:
             form_class = CustomItemForm
             operation = "update"
+            permission_classes = []
 
-    data, unresolved = form_resolvers._reconstruct_partial_data(
-        CustomItemMutation,
-        item,
-        {"name": "updated"},
-    )
-    assert unresolved == {}
-    assert "entries" not in data
-    assert data["name"] == "updated"
-    assert data["category"] == saved_pk(cat)
+    assert _update_through_schema(CustomItemMutation, item, {"name": "updated"}) == []
+    item.refresh_from_db()
+    assert (item.name, item.category_id) == ("updated", cat.pk)
 
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("to_field_name", "reads"),
-    [(None, 0), ("pk", 0), ("code", 1)],
-    ids=["pk_keyed_by_default", "pk_keyed_by_name_pk", "keyed_by_another_column"],
+    [(None, 2), ("pk", 2)],
+    ids=["pk_keyed_by_default", "pk_keyed_by_name_pk"],
 )
-def test_partial_update_reconstruct_reads_the_related_row_only_off_the_stored_key(
+def test_partial_update_cleans_an_omitted_fk_by_its_stored_key(
     to_field_name: str | None,
     reads: int,
 ) -> None:
-    """An omitted FK is read back from its related row only when the form key is another column.
+    """An omitted FK whose field resolves its choice by the pk cleans the stored pk.
 
     ``Book.shelf`` stores the shelf pk. A declared ``ModelChoiceField`` resolving its
-    choice by the pk (no ``to_field_name``, or ``"pk"``) is rebound from the stored value
-    with no query; one keyed by ``code`` needs the shelf row, read once, to rebind by its
-    code. A field keyed by the target's own name (every generated field) is pinned live by
+    choice by the pk (no ``to_field_name``, or ``"pk"``) cleans the stored value, its
+    ``model_to_dict`` initial, so the shelf is kept, in two shelf reads either way. A field
+    keyed by another column of the target than the stored one gets the related row's key
+    as its initial, pinned by
+    ``test_partial_update_reports_an_omitted_fks_unresolvable_stored_key``; a field keyed
+    by the target's own name (every generated field) is pinned live by
     ``examples/fakeshop/test_query/test_products_api.py::test_update_item_via_form_non_colliding_partial_update``.
     """
     branch = library_models.Branch.objects.create(name=_uniq("Br"))
@@ -1903,38 +1718,32 @@ def test_partial_update_reconstruct_reads_the_related_row_only_off_the_stored_ke
         class Meta:
             form_class = BookForm
             operation = "update"
+            permission_classes = []
 
-    located = library_models.Book.objects.get(pk=saved_pk(book))
     with CaptureQueriesContext(connection) as captured:
-        data, unresolved = form_resolvers._reconstruct_partial_data(UpdateBook, located, {})
-    assert len(captured.captured_queries) == reads
-    assert unresolved == {}
-    assert data["shelf"] == (shelf.code if to_field_name == "code" else saved_pk(shelf))
+        assert _update_through_schema(UpdateBook, book, {"title": "New"}) == []
+    assert _table_reads(captured, "library_shelf") == reads
+    book.refresh_from_db()
+    assert (book.title, book.shelf_id) == ("New", saved_pk(shelf))
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    ("stored", "reads"),
-    [
-        ("null", 0),
-        ("genre", 1),
-        ("dangling", 1),
-        ("dangling_select_related", 0),
-    ],
-)
-def test_partial_update_reconstruct_reports_an_unresolvable_stored_key(
+@pytest.mark.parametrize(("stored", "reads"), [("null", 0), ("genre", 3), ("dangling", 1)])
+def test_partial_update_reports_an_omitted_fks_unresolvable_stored_key(
     stored: str,
     reads: int,
 ) -> None:
-    """An omitted FK whose stored key names no row is reported, never bound by that key.
+    """An omitted FK whose stored key names no row is reported, never cleaned by that key.
 
     ``PatronProfile.favorite_genre`` stores the genre name; the declared field resolves a
-    genre by id, so the omitted field is projected from the related row. A NULL column is
-    the form's empty value with no read and a stored genre binds by its id. A stored name
-    no genre carries (read through the descriptor, or a ``select_related`` join that
-    cached no row) has no id to bind: the field is reported with the form field's own
-    ``invalid_choice`` error and left out of the data, so neither the stored name, read
-    as an id, nor the empty value, which would clear the relation, is ever bound.
+    genre by id, so the omitted field's initial is the related row's id
+    (``_disable_omitted``). A NULL column cleans to the form's empty value and a stored
+    genre by its id, so the relation is kept. A stored name no genre carries has no id: the
+    field is reported with the form field's own ``invalid_choice`` error, so neither the
+    stored name, read as an id (here the id of another genre), nor the empty value, which
+    would clear the relation, is ever cleaned, and nothing is written: the column keeps the
+    dangling name. The update reads no genre over ``NULL``, three over a stored genre and one
+    over the dangling name.
     """
     other = library_models.Genre.objects.create(name=_uniq("Other"))
     genre = library_models.Genre.objects.create(name=str(saved_pk(other)))
@@ -1958,10 +1767,8 @@ def test_partial_update_reconstruct_reports_an_unresolvable_stored_key(
         class Meta:
             form_class = ProfileForm
             operation = "update"
+            permission_classes = []
 
-    profiles = library_models.PatronProfile.objects.all()
-    if stored == "dangling_select_related":
-        profiles = profiles.select_related("favorite_genre")
     with connection.constraint_checks_disabled():
         if stored.startswith("dangling"):
             with connection.cursor() as cursor:
@@ -1970,33 +1777,31 @@ def test_partial_update_reconstruct_reports_an_unresolvable_stored_key(
                     [saved_pk(genre)],
                 )
         try:
-            located = profiles.get(pk=saved_pk(patron))
+            located = library_models.PatronProfile.objects.get(pk=saved_pk(patron))
+            before = (located.address_2, read_attr(located, "favorite_genre_id"))
             with CaptureQueriesContext(connection) as captured:
-                data, unresolved = form_resolvers._reconstruct_partial_data(
+                errors = _update_through_schema(
                     UpdateProfile,
                     located,
-                    {"address_2": "Suite 9"},
+                    {"address2": "Suite 9"},
+                    fields=("address_2",),
                 )
+            profile = library_models.PatronProfile.objects.get(pk=saved_pk(patron))
+            written = (profile.address_2, read_attr(profile, "favorite_genre_id"))
         finally:
             library_models.PatronProfile.objects.filter(pk=saved_pk(patron)).update(
                 favorite_genre=None,
             )
-    assert len(captured.captured_queries) == reads
-    assert data["address_2"] == "Suite 9"
-    if stored == "null":
-        assert (data["favorite_genre"], unresolved) == (None, {})
-    elif stored == "genre":
-        assert (data["favorite_genre"], unresolved) == (saved_pk(genre), {})
+    if stored == "dangling":
+        message = ProfileForm.base_fields["favorite_genre"].error_messages["invalid_choice"]
+        assert errors == [
+            {"field": "favoriteGenreId", "messages": [str(message)], "codes": ["invalid_choice"]},
+        ]
+        assert written == before
     else:
-        assert "favorite_genre" not in data
-        assert list(unresolved) == ["favorite_genre"]
-        [error] = unresolved["favorite_genre"]
-        assert error.code == "invalid_choice"
-        assert (
-            error.message
-            == ProfileForm.base_fields["favorite_genre"].error_messages["invalid_choice"]
-        )
-        assert error.params == {"value": genre.name}
+        assert errors == []
+        assert written == ("Suite 9", None if stored == "null" else genre.name)
+    assert _table_reads(captured, "library_genre") == reads
 
 
 @pytest.mark.django_db
@@ -2618,9 +2423,8 @@ def _clean_value_to_blank(_form: forms.BaseForm) -> str:
 
 
 #: ``shape -> (operation, sends the value, get_form_kwargs bind, form attrs)``: how consumer
-#: code sets ``""`` on the column: a ``clean_value`` (create and update), a
-#: ``get_form_kwargs`` binding ``""``, and an update hook dropping the key the
-#: reconstruction bound for the omitted field.
+#: code sets ``""`` on the column: a ``clean_value`` (create and update) and a
+#: ``get_form_kwargs`` binding ``""``.
 _BLANK_SETTING_SHAPES: dict[str, tuple[str, bool, str, dict[str, object]]] = {
     "clean-value": (
         "create",
@@ -2638,12 +2442,6 @@ _BLANK_SETTING_SHAPES: dict[str, tuple[str, bool, str, dict[str, object]]] = {
         "create",
         True,
         "blank-value",
-        {},
-    ),
-    "hook-drops-key": (
-        "update",
-        False,
-        "drop-value",
         {},
     ),
 }
@@ -2691,13 +2489,12 @@ def test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal(
 ) -> None:
     """A ``""`` consumer code sets on a column that cannot store it is that column's refusal.
 
-    A ``clean_value`` answering ``""``, a ``get_form_kwargs`` binding ``""`` and an update
-    hook dropping the key the reconstruction bound each leave ``""`` on an integer,
-    decimal, date or UUID column, which ``save()`` refuses. On a ``null=True`` column the
-    envelope carries the column's own ``to_python("")`` refusal, keyed and pathed like the
-    ``null`` error: code ``invalid`` and Django's message with its ``value`` applied, never
-    "This field cannot be null." for a column that stores ``NULL``. A ``null=False``
-    column keeps its ``null`` error. Nothing is written.
+    A ``clean_value`` answering ``""`` and a ``get_form_kwargs`` binding ``""`` each leave
+    ``""`` on an integer, decimal, date or UUID column, which ``save()`` refuses. On a
+    ``null=True`` column the envelope carries the column's own ``to_python("")`` refusal, keyed
+    and pathed like the ``null`` error: code ``invalid`` and Django's message with its
+    ``value`` applied, never "This field cannot be null." for a column that stores ``NULL``. A
+    ``null=False`` column keeps its ``null`` error. Nothing is written.
     """
     factory, sent, stored = _BLANK_REFUSING_COLUMNS[kind]
     column = factory(null)
@@ -2725,6 +2522,32 @@ def test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal(
         }
         rows = list(model_class._base_manager.values_list("title", "value"))
         assert rows == ([] if operation == "create" else [("Old", stored)])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_hook_dropping_an_omitted_fields_key_keeps_the_stored_value() -> None:
+    """A ``get_form_kwargs`` binding a copy without an omitted field's key changes nothing.
+
+    The update binds no key for a field its input omits: the field is disabled and cleans
+    its initial, the stored value (``_disable_omitted``), so a hook leaving its key out of
+    the data it binds writes the stored value back, never ``""``.
+    """
+    model_class = _keyed_row_model(
+        "DroppedKeyRow",
+        value=models.IntegerField(null=True, blank=True),
+    )
+    with model_tables(model_class):
+        payload = _write_keyed_row(
+            model_class,
+            _keyed_row_form(model_class, "value", forms.CharField(required=False)),
+            operation="update",
+            data={"title": "New"},
+            stored={"value": 3},
+            mode="sync",
+            bind="drop-value",
+        )
+        assert payload == {"result": {"title": "New"}, "errors": []}
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", 3)]
 
 
 class _TypeRefusingIntegerField(models.IntegerField[object, object]):
@@ -3790,7 +3613,7 @@ def test_modelform_null_on_blank_text_choice_is_field_keyed_null_error(
     The column's ``TypedChoiceField`` cleans the ``null`` to its ``empty_value`` ``""``,
     which a text column stores, so the save would clear the column the client sent
     ``null`` for. The error is keyed by the column with Django's ``null`` message and
-    code and nothing is written. The omitted (create) or reconstructed (update) ``note``
+    code and nothing is written. The omitted (create) or disabled (update) ``note``
     is not an explicit ``null``, so it is never named.
     """
     model_class = _blank_choice_model("TextPickRow", column)
@@ -5101,7 +4924,7 @@ def test_bound_choice_disagreeing_with_the_decode_is_refused_before_validation(
     it; a bound field rebuilt by ``__init__`` or ``get_form`` would look that key up under
     another column (the hidden patron or genre carries it there) or in another model's
     rows. The request is the fail-closed ``ConfigurationError`` and nothing is written,
-    whether the relation is provided, omitted from an update (rebound from the stored
+    whether the relation is provided, omitted from an update (cleaned from the stored
     key), single or many-to-many.
     """
     schema, document, variables, message, unchanged = probe()
@@ -5553,7 +5376,7 @@ def test_class_choice_over_a_model_the_column_never_names_is_refused_at_build(
     related model nor a subclass of it (a multi-table parent or grandparent, a proxy
     target's concrete model, a sibling proxy, an unrelated model, single, one-to-one or
     many-to-many). A create refuses a field its input makes required, which every create
-    sends; an update refuses every declared field, since its reconstruction binds them all,
+    sends; an update refuses every declared field, since its bound form validates them all,
     so a field its ``Meta.fields`` leaves out of the input is refused too.
     A ``get_form_kwargs`` override keeps Django's construction; a ``get_form`` override on
     another declaration that built the same input shape first does not exempt this one.
@@ -6221,7 +6044,7 @@ _TAGS_TOO_LONG_ERROR = {
                 "y",
                 "z",
             ],
-            id="update-reconstructed",
+            id="update-omitted",
         ),
     ],
 )
@@ -6236,7 +6059,7 @@ def test_modelform_split_array_field_longer_than_size_is_refused(
     The widget reads no key past ``size``, so binding the list would drop its tail and
     write a shorter one. It is refused before validation with Django's own
     ``ArrayMaxLengthValidator`` message and code, keyed like every field error, whether
-    the client sent it or an update reconstructed it from the located row.
+    the client sent it or an update cleaned it from the located row.
     """
     column, form_field = _array_column_and_field("text-optional-drop-nulls")
     model_class = _keyed_row_model("SplitTagsRow", tags=column)
@@ -6594,7 +6417,7 @@ def test_modelform_split_array_widget_binds_each_element_padded_to_size(
     [
         pytest.param("create", {"title": "New", "tags": [1, 2, 3]}, None, id="create"),
         pytest.param("update", {"title": "New", "tags": [1, 2, 3]}, [9], id="update-sent"),
-        pytest.param("update", {"title": "New"}, [7, 8, 9], id="update-reconstructed"),
+        pytest.param("update", {"title": "New"}, [7, 8, 9], id="update-omitted"),
     ],
 )
 def test_modelform_split_array_widget_value_past_size_is_refused(
@@ -6606,7 +6429,7 @@ def test_modelform_split_array_widget_value_past_size_is_refused(
 ) -> None:
     """A list longer than the widget's ``size`` is the field's ``max_length`` error before validation.
 
-    Sent or reconstructed, from the package's mapping, a ``MultiValueDict`` or a
+    Sent or cleaned from the row, from the package's mapping, a ``MultiValueDict`` or a
     ``doseq`` ``QueryDict`` a ``get_form_kwargs`` override binds (the whole list read, never
     its last element), or a hook's own prefixed copy; nothing is written.
     """
@@ -6701,19 +6524,18 @@ def _split_initial_form(model_class: type[models.Model]) -> type[forms.BaseForm]
         ),
     ],
 )
-def test_omitted_initial_binds_under_the_split_widget_keys(
+def test_omitted_field_cleans_its_initial_under_a_split_widget(
     stored: str,
     errors: list[dict[str, object]],
     kept: tuple[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An omitted field's initial is bound under its widget's keys; one past ``size`` is refused.
+    """An omitted field cleans the form's own initial; one past the widget's ``size`` is refused.
 
-    A list field over a text column binds the form's own initial when omitted
-    (``_bind_omitted_shape_disagreeing_initials``): here ``get_initial_for_field`` splits the
-    stored text, and the split list is bound under ``tags_0``, so the unchanged field validates and
-    is written back; an initial longer than the widget's ``size`` is the field's
-    ``max_length`` error, nothing written.
+    A list field over a text column cleans the form's own initial when omitted
+    (``_disable_omitted``): here ``get_initial_for_field`` splits the stored text, so the
+    unchanged field validates and is written back; an initial longer than the widget's
+    ``size`` is the field's ``max_length`` error, nothing written.
     """
     monkeypatch.setattr(widgets_module, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
     model_class = _keyed_row_model("SplitInitialRow", tags=models.TextField())
@@ -7503,7 +7325,7 @@ def test_update_omitting_a_datetime_under_a_lossy_date_field_keeps_it(
 ) -> None:
     """A ``DateField`` subclass over a ``DateTimeField`` keeps the omitted stored datetime.
 
-    The form field cleans the reconstructed datetime to its date, ``Model.clean_fields``
+    The form field cleans the stored datetime to its date, ``Model.clean_fields``
     converts that date to local midnight (``DateTimeField.to_python``), and the instance
     gets the stored datetime back: never midnight, and under ``Asia/Tokyo`` never the
     ``invalid`` error year 1's local midnight would answer.
@@ -7751,7 +7573,7 @@ def test_update_omitting_an_empty_column_a_model_clean_fills_never_converts_it(
 def test_update_omitting_an_empty_json_value_keeps_it(stored: object) -> None:
     """A stored empty JSON value under the default ``forms.JSONField`` is kept when omitted.
 
-    ``forms.JSONField`` cleans the reconstructed ``{}`` / ``[]``, both empty values, to
+    ``forms.JSONField`` cleans the stored ``{}`` / ``[]``, both empty values, to
     ``None``, which the ``null=False`` column cannot store; the instance gets the stored
     value back, so the update writes instead of answering the column's ``null`` error.
     """
@@ -7799,10 +7621,10 @@ class _PickedJsonForm(forms.ModelForm[_PickedJsonRow]):
 )
 @pytest.mark.django_db(transaction=True)
 def test_update_omitting_a_json_choice_column_keeps_it(stored: object) -> None:
-    """An update omitting a ``JSONField`` listing choices reconstructs it from the row.
+    """An update omitting a ``JSONField`` listing choices cleans it from the row.
 
     The column is a choice column, so its field keeps the column's enum and the omitted
-    value is reconstructed from the stored value, as any choice column's is.
+    value is cleaned from the stored value, as any choice column's is.
     """
     row = _update_omitting(_PickedJsonRow, _PickedJsonForm, {"pick": stored})
     assert row == {"title": "New", "pick": stored}
@@ -7895,19 +7717,17 @@ class _DroppedTextForm(_JsonTextForm):
     ],
 )
 @pytest.mark.django_db(transaction=True)
-def test_update_omitting_a_json_text_field_binds_its_presentation(
+def test_update_omitting_a_json_text_field_cleans_its_initial(
     form_class: type[forms.BaseForm],
     stored: object,
 ) -> None:
-    """An omitted text field over a JSON column binds what the form presents for it.
+    """An omitted text field over a JSON column cleans its initial; the column keeps its value.
 
-    The field is typed ``String`` and reads JSON text, so the update binds the field's
-    ``prepare_value`` of its initial: an ``__init__`` setting ``self.initial`` to the stored
-    value's JSON text, which ``clean_payload`` parses, reads the stored value back, every JSON
-    kind and ``NULL`` included. A field presenting the stored value as JSON text and cleaning
-    that text as text binds its presentation of the stored value, so the restore keeps the
-    stored value, never its JSON text as a JSON string. A field the form's ``__init__`` drops
-    binds nothing and keeps the column.
+    The field is disabled, so Django cleans its initial, never posted text: an ``__init__``
+    setting ``self.initial`` to the stored value's JSON text, which ``clean_payload`` parses,
+    reads the stored value back, every JSON kind and ``NULL`` included. A field cleaning the
+    stored value as given makes the stored value's text of it, which the restore replaces
+    with the stored value. A field the form's ``__init__`` drops keeps the column.
     """
     row = _update_omitting(_NullJsonRow, form_class, {"payload": stored})
     assert row == {"title": "New", "payload": stored}
@@ -7919,7 +7739,6 @@ def test_update_omitting_a_json_text_field_binds_its_presentation(
         pytest.param("copy", {"payload": '{"n": 2}'}, {"n": 2}, id="hook-bound"),
         pytest.param("copy", {"payload": "null"}, None, id="hook-bound-null"),
         pytest.param("in-place", {"payload": "[3]"}, [3], id="hook-in-place"),
-        pytest.param("initial", {"payload": {"n": 3}}, {"n": 3}, id="hook-initial"),
     ],
 )
 @pytest.mark.django_db(transaction=True)
@@ -7928,12 +7747,11 @@ def test_update_omitting_a_json_text_field_writes_the_consumers_value(
     bind: dict[str, object],
     written: object,
 ) -> None:
-    """A value a hook binds, or an initial it sets, for the omitted JSON text field is written.
+    """A value a hook binds for the omitted JSON text field is written.
 
     A ``get_form_kwargs`` binding the field's text, in a copy of the mapping it is handed or
-    in that mapping in place, keeps it (the presentation is bound only where the form holds
-    nothing for the field); an ``initial=`` naming another value than
-    the stored one presents that value, which the form cleans and the update writes.
+    in that mapping in place, keeps it: the field is disabled only where the form holds
+    nothing for it.
     """
     row = _update_omitting(
         _NullJsonRow,
@@ -8080,8 +7898,8 @@ def test_a_json_form_field_parses_its_presentation_with_its_decoder(
     """The field's decoder reads the presentation bound for it, as it reads an HTML post.
 
     An object sent is bound as its JSON text, which the field's ``to_python`` parses with its
-    decoder, so the decoded object is written; an update omitting the field binds the stored
-    object's presentation, which the decoder reads to its cleaning, and keeps the stored object.
+    decoder, so the decoded object is written; an update omitting the field cleans the stored
+    object as given (a disabled ``forms.JSONField``'s ``to_python``) and keeps it.
     """
     row = _update_omitting(_NullJsonRow, _DecodingJsonForm, {"payload": {"a": 1}}, sent=sent)
     assert row == {"title": "New", "payload": written}
@@ -8148,7 +7966,7 @@ def test_update_omitting_a_column_a_rebound_instance_holds_writes_its_value() ->
     """A hook's rebound instance's own value for the omitted ``kind`` is the one written.
 
     The ``get_form_kwargs`` hook hands the form a fresh copy of the row holding
-    ``_Kind.B`` over the stored ``"a"``; the form validates the reconstructed ``"a"``, and
+    ``_Kind.B`` over the stored ``"a"``; the form validates the stored ``"a"``, and
     the instance gets back the value it held when the form was built, the hook's member.
     """
     row = _update_omitting(
@@ -8982,3 +8800,967 @@ def test_a_refused_column_without_a_form_field_is_answered_after_is_valid() -> N
     ]
     assert payload == _unstorable_payload("opened")
     assert rows == 0
+
+
+# ---------------------------------------------------------------------------
+# An update disables each field its input omits (``_disable_omitted``)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_writes_a_consumer_initial_for_an_omitted_field() -> None:
+    """A ``get_form_kwargs`` ``initial=`` for an omitted field is cleaned and written.
+
+    The omitted field is disabled, so Django cleans its initial: the consumer's value, which
+    replaces the stored one ``ModelForm`` reads off the row.
+    """
+    row = _update_omitting(
+        _KeptRow,
+        _KeptNoteForm,
+        {"note": "stored"},
+        bind={"note": "from-initial"},
+        hook="initial",
+    )
+    assert row["note"] == "from-initial"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("kind", list(_HOOK_BOUND_PARTS))
+def test_update_writes_the_parts_a_hook_binds_for_an_omitted_field(kind: str, mode: str) -> None:
+    """A value a hook binds under an omitted field's widget part keys is cleaned and written.
+
+    The field is disabled only where the bound form holds nothing under any key it reads
+    (``_binds_nothing``), so parts a ``get_form_kwargs`` binds under a
+    ``SplitDateTimeWidget``'s or ``SelectDateWidget``'s own keys are the consumer's value and
+    replace the stored one; sync and async.
+    """
+    column, form_field, bind, written = _HOOK_BOUND_PARTS[kind]()
+    stored = _STAMP if isinstance(column, models.DateTimeField) else datetime.date(2020, 5, 6)
+    model_class = _keyed_row_model("HookPartsUpdateRow", value=column)
+    with model_tables(model_class):
+        payload = _write_keyed_row(
+            model_class,
+            _keyed_row_form(model_class, "value", form_field),
+            operation="update",
+            data={"title": "New"},
+            stored={"value": stored},
+            mode=mode,
+            bind=bind,
+        )
+        assert payload == {"result": {"title": "New"}, "errors": []}
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", written)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_omitting_a_field_whose_clean_refuses_its_python_initial_raises() -> None:
+    """A consumer field whose ``clean()`` cannot take its own Python initial raises.
+
+    Django hands a disabled field's ``clean()`` the initial as the stored Python value, never
+    its ``prepare_value`` text: ``_JsonTextField`` reads text as JSON, so the stored object's
+    ``str()`` is no JSON and ``json.loads`` raises, the application's exception, at the top
+    level. Nothing is written.
+    """
+    with model_tables(_NullJsonRow):
+        schema, _create_input, update_input = _keyed_row_schema(_JsonTextForm, _NullJsonRow)
+        row = _NullJsonRow._base_manager.create(title="Old", payload={"k": "v"})
+        res = schema.execute_sync(
+            f"mutation($id: ID!, $d: {update_input}!){{ updateRow(id:$id, data:$d){{ "
+            "result{ title } errors{ field codes } } }",
+            variable_values={"id": str(saved_pk(row)), "d": {"title": "New"}},
+        )
+        assert res.data is None
+        assert [error.message for error in res.errors or []] == [
+            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)",
+        ]
+        assert list(_NullJsonRow._base_manager.values_list("title", "payload")) == [
+            ("Old", {"k": "v"}),
+        ]
+
+
+class _UnitWidget(forms.TextInput):
+    """A widget reading its value under ``<name>_unit``, a key no other widget names."""
+
+    @override
+    def value_from_datadict(
+        self,
+        data: Mapping[str, object],
+        files: Mapping[str, object],
+        name: str,
+    ) -> object:
+        return data.get(f"{name}_unit")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_omitting_a_field_under_a_widget_reading_another_key_keeps_it() -> None:
+    """An omitted required field under a widget reading another key keeps its stored value.
+
+    The field is disabled, so Django cleans its initial and never asks the widget for data.
+    """
+    model_class = _keyed_row_model("UnitRow", value=models.FloatField())
+    with model_tables(model_class):
+        payload = _write_keyed_row(
+            model_class,
+            _keyed_row_form(model_class, "value", forms.FloatField(widget=_UnitWidget())),
+            operation="update",
+            data={"title": "New"},
+            stored={"value": 2.5},
+            mode="sync",
+        )
+        assert payload == {"result": {"title": "New"}, "errors": []}
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", 2.5)]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_disables_an_omitted_field_on_its_own_bound_form_alone() -> None:
+    """Disabling an omitted field touches only that request's form: the next update sends it.
+
+    Django deep-copies the class's ``base_fields`` into each form, so the first update's
+    disabled ``value`` leaves the class field enabled, and a second update through the same
+    mutation that sends ``value`` writes it.
+    """
+    model_class = _keyed_row_model("TwiceRow", value=models.IntegerField())
+    form_class = _keyed_row_form(model_class, "value", forms.IntegerField())
+    with model_tables(model_class):
+        schema, _create_input, update_input = _keyed_row_schema(form_class, model_class)
+        row = model_class._base_manager.create(title="Old", value=1)
+        query = (
+            f"mutation($id: ID!, $d: {update_input}!){{ updateRow(id:$id, data:$d){{ "
+            "result{ title } errors{ field codes } } }"
+        )
+        for data in ({"title": "One"}, {"title": "Two", "value": 7}):
+            res = schema.execute_sync(query, variable_values={"id": str(saved_pk(row)), "d": data})
+            assert res.errors is None, res.errors
+            assert json_at(res.data, "updateRow", "errors") == []
+        assert list(model_class._base_manager.values_list("title", "value")) == [("Two", 7)]
+        class_field = dict_of(read_attr(form_class, "base_fields"))["value"]
+        assert require_instance(class_field, forms.Field).disabled is False
+
+
+def _hooked_media_schema(
+    *,
+    data: Mapping[str, object],
+    files: Mapping[str, object],
+) -> tuple[strawberry.Schema, type[DjangoType]]:
+    """An ``updateMedia`` over ``label`` / ``optional_attachment`` whose hook adds ``data`` / ``files``."""
+
+    class MediaForm(forms.ModelForm[scalars_models.MediaSpecimen]):
+        class Meta:
+            model = scalars_models.MediaSpecimen
+            fields = ("label", "optional_attachment")
+
+    class MediaT(DjangoType, relay.Node):
+        class Meta:
+            model = scalars_models.MediaSpecimen
+            fields = ("id", "label")
+            primary = True
+
+    class UpdateMedia(DjangoModelFormMutation):
+        class Meta:
+            form_class = MediaForm
+            operation = "update"
+            permission_classes = [AllowAll]
+
+        @override
+        def get_form_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> dict[str, object]:
+            kwargs = super().get_form_kwargs(info, data=data, files=files, instance=instance)
+            kwargs["data"] = {**data, **hook_data}
+            kwargs["files"] = {**files, **hook_files}
+            return kwargs
+
+    hook_data, hook_files = dict(data), dict(files)
+
+    @strawberry.type
+    class Mutation:
+        update_media = DjangoMutationField(UpdateMedia)
+
+    finalize_django_types()
+    return _schema(Mutation), MediaT
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("data", "upload", "written"),
+    [
+        pytest.param({"optional_attachment-clear": "on"}, False, "", id="clear-key"),
+        pytest.param({}, True, "scalar_media/files/hooked.txt", id="hooked-file"),
+    ],
+)
+def test_update_omitting_a_file_field_reads_what_a_hook_binds_for_it(
+    tmp_path: Path,
+    data: dict[str, object],
+    written: str,
+    *,
+    upload: bool,
+) -> None:
+    """An omitted file field is never disabled: a hook's clear key or upload is read.
+
+    ``ClearableFileInput`` reads ``<name>-clear``, so a hook binding it clears the optional
+    file; a hook binding an upload under ``files`` writes it. File fields keep reading the
+    bound form, as Django cleans a disabled one's initial through ``to_python``.
+    """
+    files = {"optional_attachment": SimpleUploadedFile("hooked.txt", b"x")} if upload else {}
+    storages = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+            "OPTIONS": {"location": str(tmp_path)},
+        },
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    }
+    schema, media_type = _hooked_media_schema(data=data, files=files)
+    specimen = _stored_media_specimen()
+    with override_settings(STORAGES=storages):
+        res = schema.execute_sync(
+            _UPDATE_MEDIA,
+            variable_values={
+                "id": global_id_for(media_type, saved_pk(specimen)),
+                "d": {"label": "renamed"},
+            },
+        )
+    assert res.errors is None, res.errors
+    assert json_at(res.data, "updateMedia", "errors") == []
+    specimen.refresh_from_db()
+    assert (specimen.label, specimen.optional_attachment.name) == ("renamed", written)
+
+
+class _WindowRow(models.Model):
+    """An unmanaged ``lo`` .. ``hi`` window whose model ``clean()`` keys an error to each end."""
+
+    title: _Text = models.TextField()
+    lo: _Int = models.IntegerField()
+    hi: _Int = models.IntegerField()
+
+    class Meta:
+        managed = False
+        app_label = "test_forms_kept_columns"
+
+    @override
+    def clean(self) -> None:
+        if self.lo > self.hi:
+            raise ValidationError({"hi": "hi must be at least lo", "lo": "lo must be at most hi"})
+
+
+class _WindowForm(forms.ModelForm[_WindowRow]):
+    class Meta:
+        model = _WindowRow
+        fields = ("title", "lo", "hi")
+
+
+class _WidthForm(_WindowForm):
+    """A form ``clean()`` reading both ends from ``cleaned_data``, an omitted one included."""
+
+    @override
+    def clean(self) -> dict[str, object] | None:
+        cleaned = super().clean()
+        values = dict_of(cleaned)
+        if require_instance(values["hi"], int) - require_instance(values["lo"], int) > 10:
+            raise ValidationError("The window is wider than 10.")
+        return cleaned
+
+
+def _update_row_payload(
+    form_class: type[forms.BaseForm],
+    model_class: type[models.Model],
+    row: models.Model,
+    data: dict[str, object],
+) -> object:
+    """Run ``form_class``'s update of ``row`` with ``data``; its payload."""
+    schema, _create_input, update_input = _keyed_row_schema(form_class, model_class)
+    res = schema.execute_sync(
+        f"mutation($id: ID!, $d: {update_input}!){{ updateRow(id:$id, data:$d){{ "
+        "result{ title } errors{ field messages codes } } }",
+        variable_values={"id": str(saved_pk(row)), "d": data},
+    )
+    assert res.errors is None, res.errors
+    return json_at(res.data, "updateRow")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_answers_a_model_clean_error_keyed_to_an_omitted_field() -> None:
+    """A model ``clean()`` error keyed to an omitted field is that field's error.
+
+    The omitted ``hi`` stays on the form, disabled, so ``Model.clean()``'s error keyed to it
+    lands on its form field beside ``lo``'s, as a complete form answers it.
+    """
+    with model_tables(_WindowRow):
+        row = _WindowRow._base_manager.create(title="Old", lo=1, hi=5)
+        payload = _update_row_payload(_WindowForm, _WindowRow, row, {"lo": 9})
+        assert payload == {
+            "result": None,
+            "errors": [
+                {"field": "hi", "messages": ["hi must be at least lo"], "codes": []},
+                {"field": "lo", "messages": ["lo must be at most hi"], "codes": []},
+            ],
+        }
+        assert list(_WindowRow._base_manager.values_list("lo", "hi")) == [(1, 5)]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("lo", "errors"),
+    [
+        pytest.param(2, [], id="narrow"),
+        pytest.param(
+            -20,
+            [{"field": "__all__", "messages": ["The window is wider than 10."], "codes": []}],
+            id="wide",
+        ),
+    ],
+)
+def test_update_form_clean_reads_an_omitted_fields_stored_value(
+    lo: int,
+    errors: list[dict[str, object]],
+) -> None:
+    """A form ``clean()`` reading ``cleaned_data`` of an omitted field gets its stored value."""
+    with model_tables(_WindowRow):
+        row = _WindowRow._base_manager.create(title="Old", lo=1, hi=5)
+        payload = _update_row_payload(_WidthForm, _WindowRow, row, {"lo": lo})
+        assert json_at(payload, "errors") == errors
+        assert list(_WindowRow._base_manager.values_list("lo", "hi")) == [
+            ((1 if errors else lo), 5),
+        ]
+
+
+class _PairRow(models.Model):
+    """An unmanaged row unique on ``(title, code)``."""
+
+    title: _Text = models.TextField()
+    code: _Text = models.TextField()
+
+    class Meta:
+        managed = False
+        app_label = "test_forms_kept_columns"
+        unique_together = (("title", "code"),)
+
+
+class _PairForm(forms.ModelForm[_PairRow]):
+    class Meta:
+        model = _PairRow
+        fields = ("title", "code")
+        error_messages = {
+            NON_FIELD_ERRORS: {"unique_together": "That pair is taken."},
+        }
+
+
+class _PairOwnUniqueForm(_PairForm):
+    """A form ``validate_unique()`` override keying its own error to ``code``."""
+
+    @override
+    def validate_unique(self) -> None:
+        self.add_error("code", "Pick another code.")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("form_class", "error"),
+    [
+        pytest.param(
+            _PairForm,
+            {
+                "field": "__all__",
+                "messages": ["That pair is taken."],
+                "codes": ["unique_together"],
+            },
+            id="meta-error-messages",
+        ),
+        pytest.param(
+            _PairOwnUniqueForm,
+            {"field": "code", "messages": ["Pick another code."], "codes": []},
+            id="validate-unique-override",
+        ),
+    ],
+)
+def test_update_uniqueness_between_a_sent_and_an_omitted_field_runs_through_the_form(
+    form_class: type[forms.ModelForm[_PairRow]],
+    error: dict[str, object],
+) -> None:
+    """A sent ``title`` colliding with another row through the omitted ``code`` is the form's.
+
+    The omitted ``code`` stays on the form, disabled, so the collision is checked by the
+    form's own ``validate_unique()``: ``Meta.error_messages`` words Django's error, and a
+    consumer override replaces the check.
+    """
+    with model_tables(_PairRow):
+        _PairRow._base_manager.create(title="Taken", code="x")
+        row = _PairRow._base_manager.create(title="Mine", code="x")
+        payload = _update_row_payload(form_class, _PairRow, row, {"title": "Taken"})
+        assert payload == {"result": None, "errors": [error]}
+        assert sorted(_PairRow._base_manager.values_list("title", flat=True)) == ["Mine", "Taken"]
+
+
+def _hooked_update_schema(
+    form_class: type[forms.BaseForm],
+    model_class: type[models.Model],
+    hooks: Mapping[str, object],
+) -> tuple[strawberry.Schema, str]:
+    """A non-Relay primary + an update over ``form_class`` carrying ``hooks``; the input name."""
+    type(
+        "HookedRowT",
+        (DjangoType,),
+        {"Meta": type("Meta", (), {"model": model_class, "fields": ("id", "title")})},
+    )
+    meta = type(
+        "Meta",
+        (),
+        {"form_class": form_class, "operation": "update", "permission_classes": []},
+    )
+    update = type("UpdateRow", (DjangoModelFormMutation,), {"Meta": meta, **hooks})
+
+    @strawberry.type
+    class Mutation:
+        update_row = DjangoMutationField(update)
+
+    finalize_django_types()
+    return _schema(Mutation), require_instance(update._input_class, type).__name__
+
+
+def _run_hooked_update(
+    schema: strawberry.Schema,
+    update_input: str,
+    row: models.Model,
+    data: dict[str, object],
+) -> ExecutionResult:
+    return schema.execute_sync(
+        f"mutation($id: ID!, $d: {update_input}!){{ updateRow(id:$id, data:$d){{ "
+        "result{ title } errors{ field messages codes } } }",
+        variable_values={"id": str(saved_pk(row)), "d": data},
+    )
+
+
+#: A field object a ``get_form`` hook installs on every form it builds, shared across requests.
+_SHARED_VALUE_FIELD = forms.IntegerField()
+
+
+class _SharedValueForm(forms.ModelForm[models.Model]):
+    """A form over ``title`` / ``value`` whose ``save()`` refuses the title ``"Boom"``."""
+
+    @override
+    def save(self, commit: bool = True) -> models.Model:
+        if dict_of(self.cleaned_data).get("title") == "Boom":
+            raise ValueError("The save refused the row.")
+        return super().save(commit)
+
+
+def _install_shared_value_field(
+    self: DjangoModelFormMutation,
+    info: strawberry.Info[object, object],
+    *,
+    data: dict[str, object],
+    files: dict[str, object],
+    instance: models.Model | None = None,
+) -> forms.BaseForm:
+    form = DjangoModelFormMutation.get_form(self, info, data=data, files=files, instance=instance)
+    form.fields["value"] = _SHARED_VALUE_FIELD
+    return form
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("first", "answered"),
+    [
+        pytest.param({"title": "One"}, "written", id="first-written"),
+        pytest.param({"title": ""}, "invalid", id="first-invalid"),
+        pytest.param({"title": "Boom"}, "raised", id="first-save-raises"),
+    ],
+)
+def test_update_enables_a_shared_field_object_again_after_its_write(
+    first: dict[str, object],
+    answered: str,
+) -> None:
+    """A field object a ``get_form`` hook shares is enabled again however the write ends.
+
+    The first update omits ``value``, so the shared field object is disabled for its form;
+    whether that write succeeds, fails validation or its ``save()`` raises, the object is
+    enabled again after it, so a second update sending ``value`` writes the value sent.
+    """
+    _SHARED_VALUE_FIELD.disabled = False
+    model_class = _keyed_row_model("SharedFieldRow", value=models.IntegerField())
+    form_class = type(
+        "SharedValueForm",
+        (_SharedValueForm,),
+        {"Meta": type("Meta", (), {"model": model_class, "fields": ("title", "value")})},
+    )
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(
+            form_class,
+            model_class,
+            {"get_form": _install_shared_value_field},
+        )
+        row = model_class._base_manager.create(title="Old", value=1)
+        res = _run_hooked_update(schema, update_input, row, first)
+        if answered == "raised":
+            assert [error.message for error in res.errors or []] == ["The save refused the row."]
+        else:
+            assert res.errors is None, res.errors
+            errors = json_at(res.data, "updateRow", "errors")
+            assert bool(errors) is (answered == "invalid")
+        assert _SHARED_VALUE_FIELD.disabled is False
+        res = _run_hooked_update(schema, update_input, row, {"title": "Two", "value": 7})
+        assert res.errors is None, res.errors
+        assert json_at(res.data, "updateRow", "errors") == []
+        assert list(model_class._base_manager.values_list("title", "value")) == [("Two", 7)]
+        assert _SHARED_VALUE_FIELD.disabled is False
+
+
+def _read_value_bound_field(
+    self: DjangoModelFormMutation,
+    info: strawberry.Info[object, object],
+    *,
+    data: dict[str, object],
+    files: dict[str, object],
+    instance: models.Model | None = None,
+) -> forms.BaseForm:
+    form = DjangoModelFormMutation.get_form(self, info, data=data, files=files, instance=instance)
+    _ = form["value"]
+    return form
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_omitting_a_field_whose_bound_field_a_hook_read_keeps_it() -> None:
+    """A ``get_form`` hook reading ``form["value"]`` caches its bound field; omitted, it is kept.
+
+    The omitted field object itself is disabled, so the bound field Django cached for it
+    cleans the stored value, never the empty data.
+    """
+    model_class = _keyed_row_model("ReadBoundRow", value=models.IntegerField(null=True))
+    form_class = _keyed_row_form(model_class, "value", forms.IntegerField(required=False))
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(
+            form_class,
+            model_class,
+            {"get_form": _read_value_bound_field},
+        )
+        row = model_class._base_manager.create(title="Old", value=3)
+        res = _run_hooked_update(schema, update_input, row, {"title": "New"})
+        assert res.errors is None, res.errors
+        assert json_at(res.data, "updateRow", "errors") == []
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", 3)]
+
+
+def _bind_no_data(
+    self: DjangoModelFormMutation,
+    info: strawberry.Info[object, object],
+    *,
+    data: dict[str, object],
+    files: dict[str, object],
+    instance: models.Model | None = None,
+) -> dict[str, object]:
+    kwargs = DjangoModelFormMutation.get_form_kwargs(
+        self,
+        info,
+        data=data,
+        files=files,
+        instance=instance,
+    )
+    kwargs["data"] = None
+    return kwargs
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_hook_binding_no_data_refuses_the_sent_field_and_keeps_the_omitted_one() -> None:
+    """A ``get_form_kwargs`` binding ``data=None`` leaves the sent ``title`` unbound.
+
+    Django binds the form through ``files``, so the sent ``title`` reads nothing and is its
+    ``required`` error, while the omitted ``value`` is disabled and cleans its stored value;
+    nothing is written.
+    """
+    model_class = _keyed_row_model("NoDataRow", value=models.IntegerField())
+    form_class = _keyed_row_form(model_class, "value", forms.IntegerField())
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(
+            form_class,
+            model_class,
+            {"get_form_kwargs": _bind_no_data},
+        )
+        row = model_class._base_manager.create(title="Old", value=3)
+        res = _run_hooked_update(schema, update_input, row, {"title": "New"})
+        assert res.errors is None, res.errors
+        assert json_at(res.data, "updateRow", "errors") == [
+            {"field": "title", "messages": ["This field is required."], "codes": ["required"]},
+        ]
+        assert list(model_class._base_manager.values_list("title", "value")) == [("Old", 3)]
+
+
+@pytest.mark.django_db
+def test_partial_update_refuses_an_omitted_relation_whose_form_key_is_empty() -> None:
+    """An omitted relation whose related row's form key is ``""`` is refused, never cleared.
+
+    ``Loan.patron`` stores the patron pk and the field resolves its choice by ``name``, so
+    the omitted field's initial is the related patron's name, ``""``, which
+    ``ModelChoiceField`` reads as no choice: the field's own ``invalid_choice`` error, the
+    relation kept and nothing written.
+    """
+    shelf = library_models.Shelf.objects.create(
+        code=_uniq("Sh"),
+        branch=library_models.Branch.objects.create(name=_uniq("Br")),
+    )
+    book = library_models.Book.objects.create(title="Book", shelf=shelf)
+    patron = library_models.Patron.objects.create(name="")
+    loan = library_models.Loan.objects.create(book=book, patron=patron, note="Original")
+
+    class LoanForm(forms.ModelForm[library_models.Loan]):
+        patron = forms.ModelChoiceField(
+            queryset=library_models.Patron.objects.all(),
+            to_field_name="name",
+        )
+
+        class Meta:
+            model = library_models.Loan
+            fields = ("note", "patron")
+
+    class UpdateLoan(DjangoModelFormMutation):
+        class Meta:
+            form_class = LoanForm
+            operation = "update"
+            permission_classes = []
+
+    message = LoanForm.base_fields["patron"].error_messages["invalid_choice"]
+    assert _update_through_schema(UpdateLoan, loan, {"note": "Renamed"}) == [
+        {"field": "patronId", "messages": [str(message)], "codes": ["invalid_choice"]},
+    ]
+    loan.refresh_from_db()
+    assert (loan.note, read_attr(loan, "patron_id")) == ("Original", patron.pk)
+
+
+#: The ``changed_data`` each ``_ChangedDataForm.save()`` read.
+_SEEN_CHANGED: list[list[str]] = []
+
+
+class _ChangedDataForm(forms.ModelForm[models.Model]):
+    """Records ``changed_data`` when saved."""
+
+    @override
+    def save(self, commit: bool = True) -> models.Model:
+        _SEEN_CHANGED.append(sorted(self.changed_data))
+        return super().save(commit)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_reports_an_omitted_field_unchanged_in_changed_data() -> None:
+    """An omitted field is unchanged in ``changed_data``, Django's answer for a disabled field.
+
+    The stored ``value`` is padded text a ``CharField`` strips, which the form would report
+    changed were it bound; disabled, only the sent ``title`` is reported.
+    """
+    _SEEN_CHANGED.clear()
+    model_class = _keyed_row_model("ChangedDataRow", value=models.TextField())
+    form_class = type(
+        "ChangedForm",
+        (_ChangedDataForm,),
+        {"Meta": type("Meta", (), {"model": model_class, "fields": ("title", "value")})},
+    )
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(form_class, model_class, {})
+        row = model_class._base_manager.create(title="Old", value="  padded  ")
+        res = _run_hooked_update(schema, update_input, row, {"title": "New"})
+        assert res.errors is None, res.errors
+        assert json_at(res.data, "updateRow", "errors") == []
+        assert _SEEN_CHANGED == [["title"]]
+        assert list(model_class._base_manager.values_list("title", "value")) == [
+            ("New", "  padded  "),
+        ]
+
+
+#: The ``cleaned_data`` each ``_SeenCleanedForm.save()`` read for ``value``.
+_SEEN_CLEANED_VALUE: list[object] = []
+
+
+class _SeenCleanedForm(forms.ModelForm[models.Model]):
+    """Records ``cleaned_data["value"]`` when saved."""
+
+    @override
+    def save(self, commit: bool = True) -> models.Model:
+        _SEEN_CLEANED_VALUE.append(dict_of(self.cleaned_data).get("value"))
+        return super().save(commit)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("meta", ["fields", "exclude"])
+@pytest.mark.parametrize("required", [True, False], ids=["required", "optional"])
+def test_update_omitting_a_declared_field_meta_leaves_out_cleans_its_stored_value(
+    meta: str,
+    *,
+    required: bool,
+) -> None:
+    """A declared field over a column ``Meta.fields`` / ``Meta.exclude`` leaves out cleans it.
+
+    ``model_to_dict`` builds no initial for such a column, so the omitted field's initial is
+    the column's stored value, as ``model_to_dict`` reads it: a required field validates and
+    ``cleaned_data`` holds the stored value. The column stays as stored, since
+    ``construct_instance`` never writes a column the form's ``Meta`` leaves out.
+    """
+    _SEEN_CLEANED_VALUE.clear()
+    model_class = _keyed_row_model("MetaGapRow", value=models.FloatField())
+    options = {"fields": ("title",)} if meta == "fields" else {"exclude": ("value",)}
+    form_class = type(
+        "MetaGapForm",
+        (_SeenCleanedForm,),
+        {
+            "value": forms.FloatField(required=required),
+            "Meta": type("Meta", (), {"model": model_class, **options}),
+        },
+    )
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(form_class, model_class, {})
+        row = model_class._base_manager.create(title="Old", value=2.5)
+        res = _run_hooked_update(schema, update_input, row, {"title": "New"})
+        assert res.errors is None, res.errors
+        assert json_at(res.data, "updateRow", "errors") == []
+        assert _SEEN_CLEANED_VALUE == [2.5]
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", 2.5)]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("null", [True, False], ids=["nullable", "required"])
+def test_update_omitting_a_field_whose_part_key_a_sent_field_fills_keeps_it(*, null: bool) -> None:
+    """A key the input supplies for a sent field is never a hook's value for an omitted one.
+
+    The omitted ``value`` reads ``value_year`` through its ``SelectDateWidget``, and the form
+    declares a ``value_year`` field the input sends: the field is still disabled and keeps
+    its stored date, never refused as ``required`` nor cleared to ``NULL``.
+    """
+    stored = datetime.date(2020, 1, 2)
+    model_class = _keyed_row_model("PartKeyRow", value=models.DateField(null=null, blank=null))
+    form_class = type(
+        "PartKeyForm",
+        (forms.ModelForm,),
+        {
+            "value": forms.DateField(
+                required=not null,
+                widget=forms.SelectDateWidget(years=range(2000, 2030)),
+            ),
+            "value_year": forms.CharField(required=False),
+            "Meta": type("Meta", (), {"model": model_class, "fields": ("title", "value")}),
+        },
+    )
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(form_class, model_class, {})
+        row = model_class._base_manager.create(title="Old", value=stored)
+        res = _run_hooked_update(schema, update_input, row, {"title": "New", "valueYear": "2001"})
+        assert res.errors is None, res.errors
+        assert json_at(res.data, "updateRow", "errors") == []
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", stored)]
+
+
+def _bind_value_extra(
+    self: DjangoModelFormMutation,
+    info: strawberry.Info[object, object],
+    *,
+    data: dict[str, object],
+    files: dict[str, object],
+    instance: models.Model | None = None,
+) -> dict[str, object]:
+    kwargs = DjangoModelFormMutation.get_form_kwargs(
+        self,
+        info,
+        data=data,
+        files=files,
+        instance=instance,
+    )
+    kwargs["data"] = {**data, "value_extra": "x"}
+    return kwargs
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_omitting_a_field_beside_a_bound_one_its_name_prefixes_keeps_it() -> None:
+    """A hook's ``value_extra`` is no value for the omitted ``value``: its key is not ``value``."""
+    model_class = _keyed_row_model("NamePrefixRow", value=models.TextField())
+    form_class = type(
+        "NamePrefixForm",
+        (forms.ModelForm,),
+        {
+            "value_extra": forms.CharField(required=False),
+            "Meta": type("Meta", (), {"model": model_class, "fields": ("title", "value")}),
+        },
+    )
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(
+            form_class,
+            model_class,
+            {"get_form_kwargs": _bind_value_extra},
+        )
+        row = model_class._base_manager.create(title="Old", value="kept")
+        res = _run_hooked_update(schema, update_input, row, {"title": "New"})
+        assert res.errors is None, res.errors
+        assert json_at(res.data, "updateRow", "errors") == []
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", "kept")]
+
+
+def _bind_prefixed_value(
+    self: DjangoModelFormMutation,
+    info: strawberry.Info[object, object],
+    *,
+    data: dict[str, object],
+    files: dict[str, object],
+    instance: models.Model | None = None,
+) -> dict[str, object]:
+    kwargs = DjangoModelFormMutation.get_form_kwargs(
+        self,
+        info,
+        data=data,
+        files=files,
+        instance=instance,
+    )
+    kwargs["data"] = {**{f"p-{name}": value for name, value in data.items()}, "p-value": "hooked"}
+    return kwargs
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_writes_a_prefixed_key_a_hook_binds_for_an_omitted_field() -> None:
+    """A hook binding ``p-value`` on a form prefixed ``p`` binds the omitted ``value``: written."""
+    model_class = _keyed_row_model("PrefixedHookRow", value=models.TextField())
+    form_class = _keyed_row_form(model_class, "value", forms.CharField(), prefix="p")
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(
+            form_class,
+            model_class,
+            {"get_form_kwargs": _bind_prefixed_value},
+        )
+        row = model_class._base_manager.create(title="Old", value="stored")
+        res = _run_hooked_update(schema, update_input, row, {"title": "New"})
+        assert res.errors is None, res.errors
+        assert json_at(res.data, "updateRow", "errors") == []
+        assert list(model_class._base_manager.values_list("title", "value")) == [
+            ("New", "hooked"),
+        ]
+
+
+#: One field object a form declares under two names.
+_ALIASED_FIELD = forms.IntegerField(required=False)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("aliased", [True, False], ids=["one-object", "two-objects"])
+def test_update_refuses_an_omitted_field_object_another_field_name_holds(*, aliased: bool) -> None:
+    """One field object under two names cannot be disabled for one of them alone.
+
+    Disabling the omitted ``lo`` would disable the sent ``hi`` too and drop its value, so
+    the request is a ``ConfigurationError`` naming both fields, nothing written; two field
+    objects of one class are two fields.
+    """
+    model_class = _keyed_row_model(
+        "AliasedRow",
+        lo=models.IntegerField(null=True),
+        hi=models.IntegerField(null=True),
+    )
+    lo = _ALIASED_FIELD if aliased else forms.IntegerField(required=False)
+    hi = _ALIASED_FIELD if aliased else forms.IntegerField(required=False)
+    form_class = type(
+        "AliasedForm",
+        (forms.ModelForm,),
+        {
+            "lo": lo,
+            "hi": hi,
+            "Meta": type("Meta", (), {"model": model_class, "fields": ("title", "lo", "hi")}),
+        },
+    )
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(form_class, model_class, {})
+        row = model_class._base_manager.create(title="Old", lo=0, hi=10)
+        res = _run_hooked_update(schema, update_input, row, {"hi": 20})
+        written = list(model_class._base_manager.values_list("lo", "hi"))
+    if aliased:
+        refusal = (
+            "AliasedForm: form fields 'lo' and 'hi' hold one field object, and one field "
+            "object cannot serve two form fields: disabling the omitted 'lo' would disable "
+            "'hi' too. Declare a field object for each."
+        )
+        assert [error.message for error in res.errors or []] == [refusal]
+        assert written == [(0, 10)]
+    else:
+        assert res.errors is None, res.errors
+        assert written == [(0, 20)]
+    assert _ALIASED_FIELD.disabled is False
+
+
+#: A field object a ``get_form`` hook installs already ``disabled``, shared across requests.
+_SHARED_DISABLED_FIELD = forms.IntegerField(disabled=True, required=False)
+
+
+def _install_shared_disabled_field(
+    self: DjangoModelFormMutation,
+    info: strawberry.Info[object, object],
+    *,
+    data: dict[str, object],
+    files: dict[str, object],
+    instance: models.Model | None = None,
+) -> forms.BaseForm:
+    form = DjangoModelFormMutation.get_form(self, info, data=data, files=files, instance=instance)
+    form.fields["value"] = _SHARED_DISABLED_FIELD
+    return form
+
+
+@pytest.mark.django_db(transaction=True)
+def test_update_leaves_a_field_the_consumer_disabled_disabled() -> None:
+    """A field the consumer disabled, omitted by an update, is still disabled after it."""
+    model_class = _keyed_row_model("ConsumerDisabledRow", value=models.IntegerField(null=True))
+    form_class = _keyed_row_form(model_class, "value", forms.IntegerField(required=False))
+    with model_tables(model_class):
+        schema, update_input = _hooked_update_schema(
+            form_class,
+            model_class,
+            {"get_form": _install_shared_disabled_field},
+        )
+        row = model_class._base_manager.create(title="Old", value=3)
+        res = _run_hooked_update(schema, update_input, row, {"title": "New"})
+        assert res.errors is None, res.errors
+        assert list(model_class._base_manager.values_list("title", "value")) == [("New", 3)]
+    assert _SHARED_DISABLED_FIELD.disabled is True
+
+
+@pytest.mark.django_db
+def test_partial_update_cleans_a_consumer_initial_for_an_omitted_fk_under_to_field_name() -> None:
+    """A consumer initial for an omitted FK keyed by ``name`` is cleaned, never replaced.
+
+    The initial names another patron in the field's own key column, so the form cleans it
+    and the loan is moved to that patron; the stored key's projection replaces only the
+    initial ``ModelForm`` read off the row.
+    """
+    shelf = library_models.Shelf.objects.create(
+        code=_uniq("Sh"),
+        branch=library_models.Branch.objects.create(name=_uniq("Br")),
+    )
+    book = library_models.Book.objects.create(title="Book", shelf=shelf)
+    previous = library_models.Patron.objects.create(name=_uniq("Previous"))
+    chosen = library_models.Patron.objects.create(name=_uniq("Chosen"))
+    loan = library_models.Loan.objects.create(book=book, patron=previous, note="Original")
+
+    class LoanForm(forms.ModelForm[library_models.Loan]):
+        patron = forms.ModelChoiceField(
+            queryset=library_models.Patron.objects.all(),
+            to_field_name="name",
+        )
+
+        class Meta:
+            model = library_models.Loan
+            fields = ("note", "patron")
+
+    class UpdateLoan(DjangoModelFormMutation):
+        class Meta:
+            form_class = LoanForm
+            operation = "update"
+            permission_classes = []
+
+        @override
+        def get_form_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> dict[str, object]:
+            kwargs = super().get_form_kwargs(info, data=data, files=files, instance=instance)
+            kwargs["initial"] = {"patron": chosen.name}
+            return kwargs
+
+    assert _update_through_schema(UpdateLoan, loan, {"note": "Renamed"}) == []
+    loan.refresh_from_db()
+    assert (loan.note, read_attr(loan, "patron_id")) == ("Renamed", chosen.pk)

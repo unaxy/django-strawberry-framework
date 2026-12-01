@@ -584,8 +584,9 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     **constructor-only** `get_serializer_kwargs(self, info, *, data, hook_context)` hook
     merged in for non-reserved kwargs only, and `data` / `instance` / `partial` /
     `context["request"]` / `context["write_alias"]` framework-owned — `partial=True` on
-    `update` (DRF's native partial-update, no full-payload reconstruction, the divergence
-    from `038`'s form reconstruction) and
+    `update` (DRF's native partial-update, validating only the provided fields, the
+    divergence from `038`'s form, which validates every declared field and cleans an
+    omitted one from the row) and
     `context["request"] = request_from_info(info, family_label="SerializerMutation")`
     (the package's shared request-extraction helper,
     [`utils/permissions.py`][utils-permissions]) set unconditionally after the merge, so
@@ -1034,8 +1035,8 @@ takes `ItemSerializerPartialInput` (all-optional); the resolver locates the row 
 `ItemType.get_queryset(...)` (a row the caller cannot see is a not-found `FieldError`
 on `id`, never an existence leak), then constructs
 `ItemSerializer(instance=<row>, data=provided, partial=True, context={"request": …})`.
-DRF's `partial=True` is the native partial-update mechanism — no full-payload
-reconstruction (the `038` form flavor needed reconstruction because a bound Django form
+DRF's `partial=True` is the native partial-update mechanism (the `038` form flavor
+disables each omitted field so it cleans its stored value, because a bound Django form
 re-validates the whole field set; a DRF serializer with `partial=True` validates only
 the provided fields). So changing only `name` preserves `category` / `description` /
 `isPrivate`, while a `UniqueTogetherValidator` still validates against the unchanged
@@ -2278,11 +2279,11 @@ choice is locked by a **live renamed-field error test** ([Test plan](#test-plan)
 a plain `name` error, so decode errors, validation errors, and renamed-field errors all
 agree on the key space.
 
-**`update` is DRF-native partial, not a reconstruction (the divergence from `038`).**
-Where the `038` form flavor reconstructs the full bound payload from the located
-instance (a bound Django form re-validates the whole field set), a DRF serializer with
-`partial=True` validates **only the provided fields** natively — so `update` passes
-`provided_data` directly with `partial=True`, no `model_to_dict` reconstruction. This
+**`update` is DRF-native partial (the divergence from `038`).**
+Where the `038` form flavor keeps every declared field on the bound form and disables
+each omitted one so it cleans its stored value (a bound Django form re-validates the
+whole field set), a DRF serializer with `partial=True` validates **only the provided
+fields** natively — so `update` passes `provided_data` directly with `partial=True`. This
 is simpler and is the DRF idiom; a `UniqueTogetherValidator` still validates the
 provided field against the instance's unchanged members.
 

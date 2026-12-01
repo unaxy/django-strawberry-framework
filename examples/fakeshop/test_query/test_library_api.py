@@ -17084,8 +17084,8 @@ def test_update_book_via_form_partial_update_preserves_m2m_over_http() -> None:
 
     The live FORM partial-update M2M-preservation case: the
     bound ``ModelForm`` would fail required-validation on ``genres`` unless the omitted
-    M2M is reconstructed from the located row (``_reconstruct_partial_data`` ->
-    ``ModelChoiceField.prepare_value``). ``BookType`` is Relay-Node so the update ``id`` is a
+    M2M stays on the form, disabled, and cleans its initial, the located row's members
+    (``forms/resolvers.py::_disable_omitted``). ``BookType`` is Relay-Node so the update ``id`` is a
     ``GlobalID``; ``title`` changes while the two genres survive untouched.
     """
     shelf = _seed_shelf()
@@ -17106,7 +17106,7 @@ def test_update_book_via_form_partial_update_preserves_m2m_over_http() -> None:
     assert json_at(result, "node", "title") == "AfterFormTitle"
     book.refresh_from_db()
     assert book.title == "AfterFormTitle"
-    # The OMITTED required M2M was reconstructed from the row (not cleared).
+    # The OMITTED required M2M kept the row's members (not cleared).
     assert set(book.genres.values_list("pk", flat=True)) == {genre_one.pk, genre_two.pk}
 
 
@@ -17319,9 +17319,9 @@ def test_update_book_via_form_partial_update_preserves_optional_nullable_scalar_
 
     The distinct live optional-scalar case: ``Book.subtitle`` is genuinely optional AND
     nullable (``blank=True, null=True``), unlike the products ``description``
-    (``default=""``). Omitted on a partial update, it is reconstructed from the located
-    row (``_reconstruct_partial_data`` via ``model_to_dict``) rather than reset to null,
-    so the seeded subtitle survives a ``title``-only change.
+    (``default=""``). Omitted on a partial update, it cleans its initial, the located
+    row's value (``forms/resolvers.py::_disable_omitted``), rather than being reset to
+    null, so the seeded subtitle survives a ``title``-only change.
     """
     shelf = _seed_shelf()
     genre = models.Genre.objects.create(name="SubtitleGenre")
@@ -17343,7 +17343,7 @@ def test_update_book_via_form_partial_update_preserves_optional_nullable_scalar_
     assert result["errors"] == []
     book.refresh_from_db()
     assert book.title == "SubAfterTitle"
-    # The OMITTED optional nullable scalar was reconstructed (not reset to null).
+    # The OMITTED optional nullable scalar was kept (not reset to null).
     assert book.subtitle == "Original Subtitle"
 
 
@@ -17777,7 +17777,7 @@ def test_update_book_via_custom_partial_input_happy_path() -> None:
     The ``partial_input_class`` makes ``title`` required on update; supplying it renames
     the located row, which is located through ``BookType.get_queryset`` visibility (the
     available book is visible to the anonymous caller) then re-fetched into the payload.
-    The omitted optional ``subtitle`` is reconstructed from the row, not reset.
+    The omitted optional ``subtitle`` keeps the row's value, not reset.
     """
     shelf = _seed_shelf()
     book = models.Book.objects.create(title="OldBookTitle", subtitle="keep", shelf=shelf)
@@ -20421,8 +20421,8 @@ def test_form_to_field_relation_update_refuses_an_omitted_dangling_genre_over_ht
 
     The genre row is removed under disabled constraint checks, so the column keeps a name
     that resolves to no genre. ``PatronProfileGenreForm.favorite_genre`` resolves a genre
-    by id, so that name has no id to rebind: the omitted field is its own
-    ``invalid_choice`` error keyed to ``favoriteGenreId``, the form is never bound and no
+    by id, so that name has no id to clean: the omitted field is its own
+    ``invalid_choice`` error keyed to ``favoriteGenreId``, the form is never validated and no
     ``UPDATE`` runs, so neither ``address_2`` nor the column changes. Reading the stored
     name as an id would link the genre whose id it equals, and binding the empty value
     would clear the relation. A supplied genre still replaces the name and an explicit
@@ -20580,7 +20580,7 @@ def test_update_sending_the_primary_key_is_a_validation_error_over_http(
 def test_update_keeps_the_primary_key_and_writes_only_its_row_over_http(flavor: str) -> None:
     """An update writes the located profile under its own key and leaves every other row.
 
-    The bound form and serializer still hold ``patron``: the form rebinds it from the
+    The bound form and serializer still hold ``patron``: the form cleans it from the
     located row and the partial serializer skips it, so the save updates the located
     profile in place, never another patron's.
     """
@@ -21170,7 +21170,7 @@ def test_form_name_keyed_genre_update_refuses_a_genre_named_empty_over_http(
 def test_form_name_keyed_genre_update_keeps_or_replaces_the_genre_over_http(value: str) -> None:
     """The name-keyed form keeps an omitted genre and lets a supplied value replace ``""``.
 
-    An omitted genre rebinds the stored name as is, and an unset genre stays unset. Over a
+    An omitted genre cleans the stored name as is, and an unset genre stays unset. Over a
     stored ``""`` no genre carries (the genre row is removed under disabled constraint
     checks), a supplied genre still replaces the name and an explicit ``null`` still clears
     it: only the omitted ``""`` is refused.
@@ -21249,7 +21249,7 @@ def test_form_shelf_update_refuses_a_branch_named_empty_over_http(
     report the required branch as missing. Either way it is the field's own
     ``invalid_choice`` error keyed to ``branchId`` and no ``UPDATE`` runs. The supplied
     branch is refused at the decode, after its read by pk and that read's post-lock re-read;
-    the omitted one after the reconstruction read the stored branch once and the
+    the omitted one after its initial read the stored branch once and the
     ``alt_branches`` members once.
     """
     empty = models.Branch.objects.create(name="", city="open")
@@ -21279,7 +21279,7 @@ def test_form_shelf_update_refuses_a_branch_named_empty_over_http(
 @pytest.mark.django_db
 @pytest.mark.parametrize("value", ["omitted", "replaced"])
 def test_form_shelf_update_keeps_or_replaces_the_branch_over_http(value: str) -> None:
-    """An omitted branch rebinds by its name; a supplied branch replaces one named ``""``."""
+    """An omitted branch is cleaned by its name; a supplied branch replaces one named ``""``."""
     empty = models.Branch.objects.create(name="", city="open")
     old = models.Branch.objects.create(name="EmptyNameShelfOld", city="open")
     new = models.Branch.objects.create(name="EmptyNameShelfNew", city="open")
@@ -21323,11 +21323,11 @@ def test_form_printing_update_refuses_a_stored_edition_keyed_empty_over_http() -
     """An omitted edition whose stored ISBN is ``""`` is refused by value, with nothing written.
 
     ``PrintingForm.edition`` is the generated field keyed by the ISBN the column stores, so
-    the omitted edition rebinds its stored key with no read. An edition whose ISBN is ``""``
+    the omitted edition cleans its stored key with no read. An edition whose ISBN is ``""``
     exists, but the field cleans ``""`` to empty before its lookup, so binding it would
     report the required edition as missing: it is the field's ``invalid_choice`` error
     keyed to ``editionId``, decided without reading the edition by its key: the one edition
-    read is the omitted ``boundWith`` members' reconstruction.
+    read is the omitted ``boundWith`` members' initial.
     """
     publisher = models.Publisher.objects.create(name="EmptyIsbnPublisher")
     edition = models.Edition.objects.create(isbn_13="", publisher=publisher)
@@ -26644,8 +26644,8 @@ def test_form_update_of_a_row_deleted_after_authorization_is_conflict_over_http(
 # stand-in below deletes the located row itself or a row whose ``CASCADE`` takes it (the
 # book's shelf, the printing's edition, the profile's patron, the shelf's branch), so the
 # decode or validation that ran after it fails on a row that no longer exists: the form
-# rebuilding an omitted many-to-many from the database (now empty) or an omitted relation
-# from its stored key, ``full_clean`` validating the stored shelf as a co-member of a unique
+# cleaning an omitted many-to-many's initial read from the database (now empty) or an omitted
+# relation's stored key, ``full_clean`` validating the stored shelf as a co-member of a unique
 # constraint, the relation lookup of an id the input names. Every one answers ``conflict``
 # on ``id`` instead of the field error, after probing the located row.
 
@@ -26845,12 +26845,12 @@ _STEP_FAILURE_TAIL = ["ROLLBACK", "RELEASE", "RELEASE"]
         ),
         pytest.param(
             lambda: _book_race("updateBookViaForm", "omit", "row"),
-            ['"library_genre"', '"library_genre"', '"library_book"'],
+            ['"library_genre"', '"library_book"'],
             id="updateBookViaForm-omit-row",
         ),
         pytest.param(
             lambda: _book_race("updateBookViaForm", "omit", "shelf"),
-            ['"library_genre"', '"library_genre"', '"library_book"'],
+            ['"library_genre"', '"library_book"'],
             id="updateBookViaForm-omit-shelf",
         ),
         pytest.param(
@@ -26865,12 +26865,7 @@ _STEP_FAILURE_TAIL = ["ROLLBACK", "RELEASE", "RELEASE"]
         ),
         pytest.param(
             lambda: _printing_race("updatePrintingViaForm", "omit"),
-            [
-                '"library_edition"',
-                '"library_edition"',
-                '"library_edition"',
-                '"library_printing"',
-            ],
+            ['"library_edition"', '"library_edition"', '"library_printing"'],
             id="updatePrintingViaForm-omit-edition",
         ),
         pytest.param(
@@ -27002,8 +26997,8 @@ def test_form_partial_update_after_a_kept_genre_was_deleted_keeps_required_over_
 ) -> None:
     """A partial form update after its only kept genre was deleted keeps ``genres`` ``required``.
 
-    The stand-in deletes the genre the book keeps, not the book: the form rebuilds the
-    omitted ``genres`` from the database, now empty, and refuses it. The probe finds the
+    The stand-in deletes the genre the book keeps, not the book: the omitted ``genres``
+    cleans its initial, read from the database, now empty, and refuses it. The probe finds the
     located book still present, so the field error stands, a true answer about the row.
     Nothing is written.
     """
@@ -27022,17 +27017,8 @@ def test_form_partial_update_after_a_kept_genre_was_deleted_keeps_required_over_
         ],
     }
     sql = [query["sql"] for query in captured.captured_queries]
-    assert statement_shapes_after_last_delete(sql) == [
-        "SELECT",
-        "SELECT",
-        "SELECT",
-        *_STEP_FAILURE_TAIL,
-    ]
-    assert select_tables_after_last_delete(sql) == [
-        '"library_genre"',
-        '"library_genre"',
-        '"library_book"',
-    ]
+    assert statement_shapes_after_last_delete(sql) == ["SELECT", "SELECT", *_STEP_FAILURE_TAIL]
+    assert select_tables_after_last_delete(sql) == ['"library_genre"', '"library_book"']
     assert case.stored() == before
 
 
@@ -27350,7 +27336,7 @@ def test_branch_city_picks_create_stores_the_joined_picks_over_http(
         ),
     ],
 )
-def test_branch_city_picks_update_binds_an_omitted_city_from_the_form_initial_over_http(
+def test_branch_city_picks_update_cleans_an_omitted_city_from_the_form_initial_over_http(
     project_schema_override: Callable[[], None],
     mutation: str,
     data: dict[str, object],
@@ -27358,15 +27344,15 @@ def test_branch_city_picks_update_binds_an_omitted_city_from_the_form_initial_ov
     stored: tuple[str, str],
     statements: int,
 ) -> None:
-    """An omitted ``city`` binds the form's initial: kept when the form splits it, else refused.
+    """An omitted ``city`` cleans the form's initial: kept when the form splits it, else refused.
 
-    A provided list replaces the stored text through either form. An omitted ``city`` binds
+    A provided list replaces the stored text through either form. An omitted ``city`` cleans
     the field's initial value from the form the update constructs: ``BranchCityPicksSplitForm``
     splits the stored text into its initial picks, so the update keeps them; the unsplit
     ``BranchCityPicksForm`` presents the stored text, which the field refuses, so nothing
-    is written. The split form keeps its picks bound to the immutable ``QueryDict`` an HTML
-    form post arrives as, every other field keeping its own value, and bound under a form
-    prefix. Binding the initial reads nothing: a write runs the same statements whether
+    is written. The split form keeps its picks under the immutable ``QueryDict`` an HTML
+    form post arrives as, every other field keeping its own value, and under a form
+    prefix. Cleaning the initial reads nothing: a write runs the same statements whether
     ``city`` is omitted or provided, and the refusal runs no write statement.
     """
     branch = models.Branch.objects.create(name="Picks", city="north,east")

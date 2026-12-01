@@ -2060,7 +2060,7 @@ def _assert_columns_kept(root: str, payload: JSONObject, stored: Mapping[str, ob
 def test_update_omitting_a_column_keeps_its_stored_value(stored: Mapping[str, object]) -> None:
     """An update omitting ``label`` and ``payload`` keeps each column's stored value.
 
-    The reconstruction binds each omitted column's stored value, so the form validates
+    The update disables each omitted field, which cleans its stored value, so the form validates
     the whole row, and the form's own cleaning of it would rewrite the column: the
     ``label`` ``CharField`` strips ``"  padded  "`` and cleans a stored ``NULL`` to ``""``,
     the ``payload`` ``CharField`` turns a JSON object or list into its Python text. The

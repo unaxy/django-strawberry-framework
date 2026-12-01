@@ -289,10 +289,10 @@ requests would otherwise reroute one another's validators.
 - **Skip `is_valid()` and rely on the model's `full_clean()`.** Rejected: it loses the
   serializer's `validate_<field>` / `validate()` logic — the whole point of the
   flavor.
-- **Reconstruct the full payload for `update` (the `038` shape).** Rejected: DRF's
-  `partial=True` is the native partial-update mechanism and is cleaner than a
-  `model_to_dict` overlay; reconstruction is a form-flavor necessity, not a serializer
-  one.
+- **Validate every field on `update` (the `038` shape).** Rejected: DRF's
+  `partial=True` is the native partial-update mechanism and validates only the provided
+  fields; cleaning each omitted field from the row is a form-flavor necessity, not a
+  serializer one.
 - **Pass relation ids straight to the serializer without the visibility decode.**
   Rejected: a `PrimaryKeyRelatedField`'s default queryset is `Model.objects.all()`
   (not request-scoped), so a hidden target would be writable — the package's

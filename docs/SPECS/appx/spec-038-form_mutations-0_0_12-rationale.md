@@ -199,8 +199,9 @@ composition `036` proves.
   rides.
 - **Graphene-style full update** (dropping `PartialInput` and requiring every
   form-required field on update). Rejected for cross-flavor consistency with the
-  model-driven `DjangoMutation.update`: the reconstruction from the located instance
-  gives partial semantics while the bound `ModelForm` still validates the whole set.
+  model-driven `DjangoMutation.update`: disabling each omitted field, so it cleans the
+  located instance's value, gives partial semantics while the bound `ModelForm` still
+  validates the whole set.
 - **One `form.save()` (commit=True) as the update write.** Rejected: `form.save()`
   calls the model's bare `save()`, whose UPDATE-then-INSERT re-inserts a located row a
   concurrent transaction deleted after the locate and reports it updated, and no
@@ -325,12 +326,12 @@ needs no per-file alignment.
   `errors: [FieldError!]!` with the `perform_mutate(self, form, info) -> None` hook
   ([Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling));
   the rejected cleaned-data echo is under Decision 6.
-- **Partial update for an exotic form.** The reconstruction supplies model-backed
-  fields only; a required column-less field stays required in the partial input and a
+- **Partial update for an exotic form.** Only a model-backed field has a stored value
+  to clean; a required column-less field stays required in the partial input and a
   narrowing that drops one is rejected at bind
   ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)).
   A stored value that no longer satisfies a tightened validator blocks the update
-  until the caller supplies a valid replacement — the reconstructed form revalidates
+  until the caller supplies a valid replacement — the bound form revalidates
   every declared field and never silently excludes an untouched one.
 - **Relation visibility is not the form's queryset.** A default `ModelChoiceField`
   queryset is not request-scoped, so the decode resolves every relation id (Relay and

@@ -1117,7 +1117,7 @@ def test_update_input_refuses_a_kind_mismatch_on_a_narrowed_out_field(
     make_field: Callable[[], forms.Field],
     kinds: str,
 ) -> None:
-    """An update rebinds every declared field from the row, the narrowed-out one included."""
+    """An update validates every declared field, the narrowed-out one at its stored value."""
     form_class = _column_form(product_models.Item, name, make_field(), fields=("name",))
     with pytest.raises(ConfigurationError, match=re.escape(f"field {name!r} {kinds}")):
         _ = build_form_input_class(form_class, operation_kind=PARTIAL, fields=("name",))
@@ -1311,7 +1311,7 @@ def test_datetime_over_date_refusal_names_the_zone_shift_and_the_remedy() -> Non
 
 
 def test_update_input_refuses_an_unreadable_temporal_field_on_a_narrowed_out_field() -> None:
-    """An update rebinds every declared field from the row, the narrowed-out one included."""
+    """An update validates every declared field, the narrowed-out one at its stored value."""
     form_class = _column_form(
         scalar_models.ScalarSpecimen,
         "occurred_time",
@@ -2398,7 +2398,7 @@ def test_create_input_builds_without_the_guard() -> None:
 def test_partial_guard_rejects_dropping_required_column_less_field() -> None:
     """A partial (update) narrowing dropping a required COLUMN-LESS field raises naming it.
 
-    ``confirm`` is a non-model required extra; on update it cannot be reconstructed
+    ``confirm`` is a non-model required extra; on update it has no stored value to clean
     from the row (``model_to_dict`` only returns columns), so dropping it would
     finalize a form that fails required-validation on every request. The effective
     set here keeps only the model-backed fields, dropping ``confirm``.
@@ -2412,7 +2412,7 @@ def test_partial_guard_allows_dropping_model_backed_required_field() -> None:
     """Dropping a MODEL-BACKED required field on update does NOT raise (the scoping rule).
 
     The load-bearing column-less scoping: ``name`` is a required model column, so the
-    partial path widens it optional and reconstructs it from the located row - dropping
+    partial path widens it optional and cleans it from the located row - dropping
     it from the input is harmless and must NOT trip the guard (a blanket reuse of the
     create guard would wrongly reject it). Only ``confirm`` (column-less) would.
     """
@@ -3079,7 +3079,7 @@ def test_require_readable_choice_keys_reads_a_column_less_field_target_from_its_
 def test_update_input_refuses_an_unreadable_key_on_a_narrowed_out_field() -> None:
     """An update reads the full declared basis, so a field the input leaves out still fails.
 
-    The update reconstruction rebinds every declared field, the narrowed-out ``book``
+    The update validates every declared field, the narrowed-out ``book``
     included, through the same ``to_field_name`` read.
     """
     with pytest.raises(ConfigurationError, match="field 'book' sets to_field_name='shelf__code'"):

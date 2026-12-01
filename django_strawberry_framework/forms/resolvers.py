@@ -58,42 +58,15 @@ and the form-specific invariants this module owns:
   ``empty_values`` is a clear; an M2M list element never is, so every element, ``""``
   included, is decoded.
 
-- **``update`` reconstructs the full bound payload** (spec-038 Decision 8): for
-  every non-file declared form field the input did not provide, supply the located
-  row's value under the form field name, then overlay ``provided_data``; ``files =
-  provided_files``. Scalars, and a FK whose ``ModelChoiceField`` resolves its choice by
-  the column the FK stores (``to_field_name or "pk"`` names ``ForeignKey.target_field``,
-  as every generated field does), come from ``model_to_dict``: the stored value already
-  is the form key. M2M and every other ``ModelChoiceField`` FK, including a
-  ``to_field_name``-less field over a ``ForeignKey(to_field=...)``, are reconstructed
-  from the related object(s) through the form field's own ``prepare_value`` so an omitted
-  relation binds in the SAME shape a provided one decodes to (Decision 8). A single FK's
-  form key, stored or provided, must be a value the ``ModelChoiceField`` looks up: one in the field's
-  ``empty_values`` (a ``to_field`` or text key holding ``""``) cleans to empty, never to
-  the row, so it is the form field's own ``invalid_choice`` error, keyed like every form
-  error, before the form is bound. A non-null stored key of a FK reconstructed from its
-  related object that resolves to no row is the same error: the stored key is never read
-  under the form's lookup field and never replaced by an empty value. An
-  omitted file is preserved via the bound ``form_class(instance=...)``'s ``initial``
-  (never re-supplied, never cleared). An omitted field whose input shape disagrees with
-  its column (a ``MultipleChoiceField`` over a single-value column without choices, a
-  built-in single-value field over an ``ArrayField``) binds the bound form's own initial for the
-  field (``_bind_omitted_shape_disagreeing_initials``), never the stored value. An omitted built-in
-  single-value field over a ``JSONField`` listing no choices, typed by the form field, and an
-  omitted ``forms.JSONField`` reading one key over any column bind the field's ``prepare_value``
-  of its initial, what the form presents for it (``_bind_omitted_json_presentations``). A
-  ``forms.JSONField`` sent a JSON value binds its ``prepare_value`` of it, the JSON text an HTML
-  form posts, so a JSON string is stored as that string, never read as the JSON text it spells
-  (``_bind_provided_presentations``). A required
-  non-model extra field stays
-  required in the partial input, so it is always present in
-  ``provided_data``. This is a partial-input transport, not partial validation:
-  the reconstructed bound ``ModelForm`` revalidates every declared field. An
-  omitted value that is already stored but no longer satisfies the current form
-  (for example after a validator was tightened) therefore blocks the mutation.
-  The caller must supply a valid replacement in the same request, or repair the
-  row out of band when the field is excluded from the generated input; the
-  framework never silently excludes an invalid untouched field from validation.
+- **``update`` disables every declared field its input omitted** (spec-038 Decision 8)
+  after ``get_form`` (``_disable_omitted``), unless a hook bound a value for it: Django
+  then cleans the field's initial, the stored value ``ModelForm`` builds through
+  ``model_to_dict`` or a consumer's ``initial``, never bound data, and the whole form
+  validates in one pass. A ``forms.JSONField`` sent a JSON value binds its
+  ``prepare_value`` of it, the JSON text an HTML form posts
+  (``_bind_provided_presentations``). An omitted value that no longer satisfies the
+  current form blocks the mutation; the framework never silently excludes an untouched
+  field from validation.
 
 - **The form is constructed once via the overridable ``get_form`` /
   ``get_form_kwargs`` hooks** (spec-038 Decision 8 / Decision 6); ``form.is_valid()``
@@ -160,11 +133,7 @@ and the form-specific invariants this module owns:
   flavor stores on a ``blank=True`` column and Django's own form field cleans to there; a
   text column (``empty_strings_allowed``) keeps a ``""``, Django's empty value for it, and
   a model ``clean()``'s value is written.
-  An update omitting a field keeps its column's stored value, ``NULL`` included, where
-  the form field's own cleaning of the reconstructed value rewrote it (a ``CharField``'s
-  ``strip`` of a text column, its text of a ``JSONField`` value, its ``""`` for a
-  ``NULL``): the form validated the cleaned value, and the instance gets the stored one
-  back before the save (``_keep_omitted_columns``). So does a ``disabled`` field's column,
+  An update keeps a ``disabled`` column's stored value, an omitted field's included,
   sent or omitted: Django cleans the field's initial, the stored value, never a value
   bound for it, and a ``DateTimeInput`` / ``TimeInput`` presents a stored ``datetime`` /
   ``time`` there with its microseconds zeroed. A value a ``get_form`` hook binds, a
@@ -193,8 +162,8 @@ and the form-specific invariants this module owns:
   (``mutations/resolvers.py::save_located_row``, whose ``force_update`` the model's
   ``save()`` receives, inside ``forced_save_or_field_errors``): a located row a
   concurrent transaction deleted after the locate is the ``conflict`` envelope on
-  ``id``, never re-INSERTed. A bound form that fails over such a row (the omitted
-  M2M rebuilt from the now-empty database, an omitted relation's stored key whose
+  ``id``, never re-INSERTed. A bound form that fails over such a row (an omitted
+  M2M's initial read from the now-empty database, an omitted relation's stored key whose
   target cascaded away with it) is the same envelope, not ``form.errors``: the
   shared skeleton probes the located row on a step failure
   (``mutations/resolvers.py::run_write_pipeline_sync``). Every other create is one
@@ -219,8 +188,8 @@ and the form-specific invariants this module owns:
 Single-sourced: the locate / authorize / id-decode / re-fetch / payload /
 validation-mapper / save-mapper are the model flavor's public helpers, CALLED
 not re-implemented. The form-specific code is the visibility-on-every-branch
-relation decoder, the ``kind``-split decode, and the partial-update
-reconstruction.
+relation decoder, the ``kind``-split decode, and an update's disabling of the
+fields its input omitted.
 """
 
 from __future__ import annotations
@@ -233,7 +202,6 @@ from typing import TYPE_CHECKING, Literal
 from django import forms
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import DataError, IntegrityError, models
-from django.forms.models import model_to_dict
 from django.utils.datastructures import MultiValueDict
 
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -295,9 +263,7 @@ from django_strawberry_framework.write_mixins import backing_model_of
 from .inputs import (
     _MODEL_CHOICE_FIELD,
     _MODEL_MULTIPLE_CHOICE_FIELD,
-    presented_column,
     relation_target_model,
-    shape_disagreeing_column,
 )
 from .sets import _is_form_class
 
@@ -331,7 +297,7 @@ if TYPE_CHECKING:
     # A form-flavor mutation class: the ``ModelForm`` or the model-less plain base.
     _FormMutationClass: TypeAlias = type[DjangoModelFormMutation | DjangoFormMutation]
     # The form ``decode_step`` product: the form-keyed bound ``(data, files)`` pair and
-    # the names of the fields an update's input omitted that the reconstruction bound.
+    # the names of the declared fields an update's input omitted.
     _DecodedForm: TypeAlias = tuple[dict[str, object], dict[str, object], frozenset[str]]
 
     _FormT = TypeVar("_FormT", bound=forms.BaseForm)
@@ -459,7 +425,7 @@ def _decode_form_relation_single(
     column holding ``""``) cannot be linked through a single ``ModelChoiceField``: binding
     that key would clear the relation the client named. It is the field's own
     ``invalid_choice`` error keyed to ``graphql_name`` (``_unrepresentable_choice``, the
-    check an omitted relation's stored key passes in ``_reconstruct_partial_data``), and no
+    check an omitted relation's stored key passes in ``_disable_omitted``), and no
     form is bound.
     """
 
@@ -601,177 +567,6 @@ def _decode_form_data(
     return provided_data, provided_files, None
 
 
-def _reconstruct_partial_data(
-    mutation_cls: _FormMutationClass,
-    instance: models.Model,
-    provided_data: dict[str, object],
-) -> tuple[dict[str, object], dict[str, list[ValidationError]]]:
-    """Reconstruct the full bound ``data=`` for a partial ``ModelForm`` update.
-
-    For every non-file declared form field NOT overridden by ``provided_data``,
-    supply the located row's value under the form field name, then overlay
-    ``provided_data``; ``files`` is supplied separately and an omitted file is
-    preserved via the bound ``form_class(instance=...)``'s ``initial``. The result
-    lets the bound form validate a one-field change against the row's other
-    (unchanged) values - e.g. a ``unique_together`` co-member comes from the row,
-    not the input. That full-form validation is deliberate: if an unchanged stored
-    value no longer passes the form's current validators, the mutation fails without
-    writing any field. The client must include a valid replacement in the same
-    partial input (or the consumer must repair the row out of band if narrowing
-    excluded that field); untouched fields are not silently exempted.
-
-    Three reconstruction shapes, each matching what the DECODE produces for a PROVIDED
-    field so an omitted field binds byte-compatibly with a provided one:
-
-    - **Scalars + a FK / OneToOne stored by its form key** come from ``model_to_dict``.
-      A FK's value there is its ``attname``: the value of ``ForeignKey.target_field``
-      (the related pk, or the ``ForeignKey(to_field=...)`` column). When the bound
-      ``ModelChoiceField`` resolves its choice by that same column
-      (``_stored_key_is_form_key``; every generated field does, since
-      ``ForeignKey.formfield`` passes the target's name as ``to_field_name``), the
-      stored value is exactly what ``ModelChoiceField.prepare_value`` produces for a provided FK,
-      with no related-object fetch. A non-empty stored key that resolves to no row needs
-      no fetch either: the bound form's own lookup refuses it as ``invalid_choice``.
-      A column storing ``NULL`` binds ``None``; the write keeps the ``NULL`` where the form
-      field's own cleaning made a value of it (``_keep_omitted_columns``).
-    - **Every other single ``ModelChoiceField`` FK / OneToOne** is reconstructed from
-      the related object via ``ModelChoiceField.prepare_value``, NOT ``model_to_dict``. The bound
-      form validates it with ``queryset.get(<to_field_name or "pk">=value)``, so the
-      stored value of another column fails ``to_python`` for an OMITTED unchanged FK
-      ("Select a valid choice"), or matches a different row whose key equals it, while
-      a PROVIDED unchanged FK passes: a ``to_field_name`` naming another column, or a
-      ``to_field_name``-less field (keyed by pk) over a ``ForeignKey(to_field=...)``.
-      The fetch reads the related row through the FK descriptor, unscoped by
-      visibility like ``model_to_dict``. A FK whose column is NULL falls through to
-      ``model_to_dict`` (the form's empty value). A non-null stored key that resolves to
-      no row (a dangling key, which a ``db_constraint=False`` FK admits) cannot be
-      projected: the stored key and the form key are different namespaces, so binding
-      the stored key would let the form resolve an unrelated row whose form key equals
-      it, and binding the empty value would clear the relation.
-
-    - **M2M** is reconstructed as a list of ``form_field.prepare_value(obj)``
-      (the ``to_field_name`` value, default ``obj.pk``) - NOT ``model_to_dict``'s
-      list of related INSTANCES. For a ``ModelMultipleChoiceField`` with
-      ``to_field_name`` set, the bound form looks members up by THAT key, so a
-      ``model_to_dict`` (instance) shape would fail validation for an omitted M2M
-      while a PROVIDED list (decoded to ``to_field_name`` values) passes - an
-      omitted-vs-provided inconsistency (spec-038 Decision 8). Only a
-      form field that is a real forward M2M on the model is reconstructed this way;
-      a non-model extra is left to ``model_to_dict`` (which ignores non-columns).
-
-    Every non-null stored single FK then passes one representability check
-    (``_unrepresentable_choice``) before anything is bound: its form key (the stored value
-    of a FK stored by its form key, else the projection of the related row) must be a value
-    the field looks up. ``ModelChoiceField.to_python`` answers ``None`` for anything in the
-    field's ``empty_values`` before its lookup, so a form key of ``""`` (a ``to_field`` or
-    text key holding ``""``) would bind as empty and clear the relation, whether a row
-    carries that key or not. Such a form key, and a projected FK's dangling stored key, are
-    reported as the form field's own ``invalid_choice`` error (the error the form gives a
-    choice it cannot resolve), and nothing is bound. A FK stored by its form key is decided
-    by the stored value alone, with no query. A provided relation passes the same check in
-    ``_decode_form_relation_single``.
-
-    - **A field whose input shape disagrees with its column**
-      (``forms/inputs.py::shape_disagreeing_column``: a ``MultipleChoiceField`` over a
-      column that is neither an ``ArrayField`` nor a ``JSONField`` and lists no choices, or
-      a built-in single-value field over an ``ArrayField``) is left out here: its stored
-      value is in the column's shape, the single value the form made of a list or the list
-      the form made of a single value, which the field refuses (or, for a field accepting
-      the stored list itself, reads as a value made of it: a ``CharField`` its text, a
-      ``BooleanField`` its truthiness).
-      ``_bind_omitted_shape_disagreeing_initials`` binds it from the constructed form's own
-      initial instead, so a form presenting the stored value in the field's shape (an
-      ``__init__`` setting ``self.initial``) validates an omitted field unchanged, and one
-      that does not fails it under the full-form validation above or, through such a field,
-      writes the value made of the stored list.
-    - **A field reading text the stored value is not** (``forms/inputs.py::presented_column``:
-      a built-in single-value field over a ``JSONField`` listing no choices, typed by the form
-      field, or a ``forms.JSONField`` reading one key, which parses a stored string as the JSON
-      text it spells) is left out here too: ``_bind_omitted_json_presentations`` binds the
-      field's presentation of the form's initial instead, the text an HTML form posts back for
-      the unchanged field.
-
-    Reconstruction reads the form's FULL declared field set (``get_form_fields``),
-    NOT the (possibly narrowed) generated input: a ``Meta.fields`` / ``Meta.exclude``
-    narrowing drops excluded model-backed fields from the GraphQL input, but the
-    bound ``ModelForm`` still validates EVERY field it declares, so an excluded
-    required field (e.g. a narrowed-away ``category``) must still be reconstructed
-    from the located row. A file field's ``model_to_dict`` value
-    is the stored relative path, not a re-bindable ``data=`` value, so file fields
-    are excluded (``forms.ImageField`` subclasses ``forms.FileField``, so the one
-    ``isinstance`` catches both). The model flavor's update instead does
-    ``setattr`` on the located instance, not a bound-data reconstruction.
-
-    Returns ``(data, unresolved)``: ``unresolved`` maps each form field whose stored key
-    the field cannot bind to its errors, in the ``form.errors.as_data()`` shape
-    ``_form_errors_to_field_errors`` maps; the caller binds ``data`` only when ``unresolved``
-    is empty.
-    """
-    # Only a ``ModelForm`` update locates a row to reconstruct from.
-    model = backing_model_of(mutation_cls._mutation_meta)
-    form_class = require(mutation_cls._mutation_meta.form_class, _is_form_class)
-    form_fields = dict(mutation_cls.get_form_fields())
-    m2m_field_names = {field.name for field in model._meta.many_to_many}
-    links = {
-        field.name: field
-        for field in model._meta.concrete_fields
-        if is_single_column_foreign_key(field)
-    }
-
-    m2m_data: dict[str, object] = {}
-    relation_data: dict[str, object] = {}
-    unresolved: dict[str, list[ValidationError]] = {}
-    scalar_names: list[str] = []
-    for name, form_field in form_fields.items():
-        if name in provided_data or isinstance(form_field, forms.FileField):
-            continue
-        if shape_disagreeing_column(form_class, name, form_field) is not None:
-            # Bound from the form's initial (``_bind_omitted_shape_disagreeing_initials``).
-            continue
-        if presented_column(form_class, name, form_field) is not None:
-            # Bound from the form's presentation (``_bind_omitted_json_presentations``).
-            continue
-        if is_instance(form_field, _MODEL_MULTIPLE_CHOICE_FIELD) and name in m2m_field_names:
-            related_objs = call_method(read_attr(instance, name), "all")
-            m2m_data[name] = form_field.prepare_value(related_objs)
-        elif (
-            name in links
-            and is_instance(form_field, _MODEL_CHOICE_FIELD)
-            and not is_instance(form_field, _MODEL_MULTIPLE_CHOICE_FIELD)
-        ):
-            stored_key = read_attr(instance, links[name].attname, None)
-            if stored_key is None:
-                scalar_names.append(name)
-                continue
-            same_key = _stored_key_is_form_key(links[name], form_field)
-            if same_key:
-                form_key = stored_key
-            else:
-                try:
-                    related = read_attr(instance, name, None)
-                except ObjectDoesNotExist:
-                    related = None
-                form_key = None if related is None else form_field.prepare_value(related)
-            choice_error = _unrepresentable_choice(form_field, form_key, value=stored_key)
-            if choice_error is not None:
-                unresolved[name] = [choice_error]
-            elif same_key:
-                scalar_names.append(name)
-            else:
-                relation_data[name] = form_key
-        else:
-            scalar_names.append(name)
-
-    base = model_to_dict(instance, fields=scalar_names)
-    data = {
-        **base,
-        **m2m_data,
-        **relation_data,
-        **provided_data,
-    }
-    return data, unresolved
-
-
 def _form_errors_to_field_errors(
     errors: dict[str, list[ValidationError]],
     specs: Sequence[InputFieldSpec],
@@ -779,7 +574,7 @@ def _form_errors_to_field_errors(
     """Map form-field-keyed errors onto the ``FieldError`` envelope.
 
     ``errors`` is a failed form's ``form.errors.as_data()``, or the omitted relations
-    ``_reconstruct_partial_data`` could not resolve, in the same shape. Reuses the
+    ``_disable_omitted`` could not resolve, in the same shape. Reuses the
     ``036`` ``validation_error_to_field_errors`` over a ``ValidationError(errors)``: the
     ``{field: [ValidationError, ...]}`` shape is what the mapper's ``error_dict`` branch
     consumes, so the form's ``NON_FIELD_ERRORS`` bucket keys to the ``"__all__"``
@@ -800,18 +595,17 @@ def _modelform_decode_step(
     instance: models.Model | None,
     specs: Sequence[InputFieldSpec],
 ) -> _DecodedForm | StepFailure:
-    """Run the form ``decode_step``: form-decode + (ModelForm update) partial reconstruction.
+    """Run the form ``decode_step``: decode the input, and name what an update omits.
 
     Decodes the bound input into a FORM-field-keyed ``(provided_data,
     provided_files)`` (the ``038`` ``_decode_form_data`` contract: visibility on
-    every relation branch), then - for update - reconstructs the full bound
-    ``data=`` so a one-field change validates against the row's unchanged values.
-    A plain form has no located instance, so reconstruction is skipped. Returns
-    ``(form_data, provided_files, omitted)`` for the write step, ``omitted`` naming the
-    fields the reconstruction bound from the located row (none on a create or a plain
-    form; ``_keep_omitted_columns`` reads it), or a ``StepFailure``
-    on a decode failure or an omitted relation whose stored key resolves to no row
-    (the shared skeleton maps it to the error envelope; no form is bound).
+    every relation branch). Returns ``(provided_data, provided_files, omitted)`` for the
+    write step, ``omitted`` naming every declared form field (``get_form_fields``) an
+    update's input left out, which the write step disables on the bound form
+    (``_disable_omitted``) so a one-field change validates against the row's unchanged
+    values (none on a create or a plain form, which locate no row), or a ``StepFailure``
+    on a decode failure (the shared skeleton maps it to the error envelope; no form is
+    bound).
     """
     provided_data, provided_files, decode_error = _decode_form_data(
         mutation_cls,
@@ -823,10 +617,10 @@ def _modelform_decode_step(
         return StepFailure([decode_error])
     if instance is None:
         return provided_data, provided_files, frozenset()
-    form_data, unresolved = _reconstruct_partial_data(mutation_cls, instance, provided_data)
-    if unresolved:
-        return StepFailure(_form_errors_to_field_errors(unresolved, specs))
-    return form_data, provided_files, frozenset(form_data).difference(provided_data)
+    omitted = (
+        frozenset(mutation_cls.get_form_fields()) - provided_data.keys() - provided_files.keys()
+    )
+    return provided_data, provided_files, omitted
 
 
 def _choice_key_identity(model: type[models.Model], key: str | None) -> object:
@@ -855,16 +649,16 @@ def _choice_key_label(key: object) -> str:
 def _assert_bound_choice_agreement(
     mutation_cls: _FormMutationClass,
     form: forms.BaseForm,
-    form_data: dict[str, object],
+    form_data: Iterable[str],
 ) -> None:
     """Refuse a bound model-choice field that resolves its key other than the decode did.
 
     The decode resolves each relation id against the input's target model (the backing
     column's related model, else the class-level field's ``queryset.model``:
     ``forms/inputs.py::relation_target_model``) and binds the value the class-level
-    field's ``to_field_name`` reads off that row (``ModelChoiceField.prepare_value``); an update binds
-    an omitted relation's stored key the same way (``_reconstruct_partial_data``). The bound
-    form looks that value up through ITS field, which an ``__init__`` or ``get_form``
+    field's ``to_field_name`` reads off that row (``ModelChoiceField.prepare_value``); an update
+    cleans an omitted relation's stored key, its initial, the same way (``_disable_omitted``).
+    The bound form looks that value up through ITS field, which an ``__init__`` or ``get_form``
     override may have rebuilt. For every bound name whose class-level and bound fields are
     both model-choice fields and whose bound field has a queryset, the bound queryset's model
     must be the target or a subclass of it, and the bound key must resolve to the same
@@ -918,81 +712,6 @@ def _assert_bound_choice_agreement(
                 "to_field_name get_form or the form's __init__ sets must name the column "
                 "get_form_fields() declares.",
             )
-
-
-def _bind_omitted_shape_disagreeing_initials(
-    mutation_cls: _FormMutationClass,
-    form: forms.BaseForm,
-    form_data: Mapping[str, object],
-) -> dict[str, list[ValidationError]]:
-    """Bind an update's omitted fields that read another shape than their column from the initial.
-
-    ``_reconstruct_partial_data`` leaves such a field (``shape_disagreeing_column``)
-    out of ``form_data`` when the input omits it. The form ``get_form`` built reads the
-    field's initial (``form.get_initial_for_field``: the ``initial`` a ``ModelForm`` builds
-    from the row and the ``initial=`` kwarg, after any ``__init__`` adjustment), which is
-    bound under the keys the field's widget reads (``_bind_form_values``) before
-    ``is_valid()``: the value the form itself presents for the unchanged field. A name the
-    bound form no longer declares is left out. Returns the initials that cannot be bound,
-    as ``_bind_form_values`` does.
-    """
-    form_class = require(mutation_cls._mutation_meta.form_class, _is_form_class)
-    initials: dict[str, object] = {}
-    for name, basis_field in mutation_cls.get_form_fields().items():
-        if name in form_data or shape_disagreeing_column(form_class, name, basis_field) is None:
-            continue
-        bound_field = form.fields.get(name)
-        if bound_field is not None:
-            initials[name] = form.get_initial_for_field(bound_field, name)
-    return _bind_form_values(form, initials)
-
-
-def _bind_omitted_json_presentations(
-    mutation_cls: _FormMutationClass,
-    form: forms.BaseForm,
-    form_data: Mapping[str, object],
-) -> tuple[dict[str, object], dict[str, list[ValidationError]]]:
-    """Bind an update's omitted fields reading text the stored value is not from their presentation.
-
-    ``_reconstruct_partial_data`` leaves such a field (``presented_column``: a ``CharField`` over
-    a ``JSONField`` listing no choices, typed by the form field, or a ``forms.JSONField`` reading
-    one key) out of ``form_data`` when the input omits it. Each is bound to what the form
-    presents for it, the value an HTML form posts back for an unchanged field: the field's
-    ``prepare_value`` of the form's initial for it
-    (``form.get_initial_for_field``: the ``initial`` a ``ModelForm`` builds from the row and the
-    ``initial=`` kwarg, after any ``__init__`` adjustment), as Django's ``BoundField.value``
-    presents an unbound field. A ``CharField`` presents a stored object as is, and cleans it to its
-    Python text; a field presenting the stored value as JSON text (a ``prepare_value`` returning
-    ``json.dumps``, as ``forms.JSONField``'s does, or an ``__init__`` setting ``self.initial``)
-    reads the text back. A name the bound form no longer declares, and one a ``get_form`` hook
-    bound a value for (``_binds_nothing``), are left out: the hook's value is the consumer's. A
-    ``disabled`` field ignores the bound value and cleans its initial. The field's
-    ``prepare_value`` is handed the stored value, so it must accept it, as Django's own rendering
-    of an edit form requires, and a ``forms.JSONField``'s must present it as text its
-    ``to_python`` reads back to the value (``json.dumps`` / ``json.loads`` with the column's
-    encoder and decoder), as Django's edit round trip requires.
-
-    Returns ``(presented, errors)``: ``presented`` maps each bound name to the field's
-    ``prepare_value`` of the value ``form.instance`` holds in the column, the presentation the
-    row's own value gets, which ``_keep_omitted_columns`` compares the bound value with, so an
-    initial consumer code sets is the consumer's; ``errors`` the values that cannot be bound,
-    as ``_bind_form_values`` answers them, any of which refuses the update before
-    ``presented`` is read.
-    """
-    form_class = require(mutation_cls._mutation_meta.form_class, _is_form_class)
-    instance = require_instance(read_attr(form, "instance"), models.Model)
-    bindings: dict[str, object] = {}
-    presented: dict[str, object] = {}
-    for name, basis_field in mutation_cls.get_form_fields().items():
-        if name in form_data:
-            continue
-        column = presented_column(form_class, name, basis_field)
-        form_field = form.fields.get(name)
-        if column is None or form_field is None or not _binds_nothing(form, name):
-            continue
-        bindings[name] = form_field.prepare_value(form.get_initial_for_field(form_field, name))
-        presented[name] = form_field.prepare_value(column.value_from_object(instance))
-    return presented, _bind_form_values(form, bindings)
 
 
 def _bind_provided_presentations(
@@ -1363,13 +1082,14 @@ def _bound_form_or_field_errors(
     *,
     instance: models.Model | None,
     specs: Sequence[InputFieldSpec],
+    disabled: list[forms.Field] | None = None,
 ) -> tuple[_FormT, None] | tuple[None, list[FieldError]]:
     """Construct the bound form and run ``is_valid()`` once (both form flavors).
 
     Returns ``(form, None)`` on success or ``(None, errors)`` on a validation
     failure, the errors keyed through the request's published ``specs``. A value the bound
-    form's widget cannot read (a list longer than a ``SplitArrayWidget``'s ``size``, sent,
-    reconstructed from the located row, or an omitted field's initial; a datetime a
+    form's widget cannot read (a list longer than a ``SplitArrayWidget``'s ``size``, sent
+    or an omitted field's initial, ``_disable_omitted``; a datetime a
     ``SplitDateTimeWidget`` cannot split into the current time zone's wall clock) is that
     field's error before ``is_valid()`` runs (``_bind_under_form_keys``). ``holder``
     is the ``mutation_cls`` instance whose ``get_form`` hook builds the form. On the
@@ -1377,7 +1097,9 @@ def _bound_form_or_field_errors(
     model (or a subclass), or the request is a ``ConfigurationError`` before any bind or
     ``is_valid()``, nothing written (``_require_backing_row``). On an update, a column
     the input omitted, or a ``disabled`` field's, keeps its stored value where the form
-    field's cleaning of it is the form field's own (``_keep_omitted_columns``).
+    field's cleaning of it is the form field's own (``_keep_disabled_columns``). Each field
+    object an update disables is appended to ``disabled``, for the caller to enable again
+    once the write is done.
 
     Django's model validation converts a ``ModelForm``'s cleaned values and binds them in
     queries inside ``is_valid()`` (``_post_clean``: ``construct_instance``, then the
@@ -1394,26 +1116,32 @@ def _bound_form_or_field_errors(
     """
     form_data, provided_files, omitted = decoded
     # Read before ``get_form``: a hook may set a field in the mapping it is handed.
-    reconstructed = {name: form_data[name] for name in omitted}
-    sent = {name: value for name, value in form_data.items() if name not in omitted}
+    sent = dict(form_data)
+    sent_names = [*sent, *provided_files]
     form = holder.get_form(info, data=form_data, files=provided_files, instance=instance)
     # ``_primary_type is None`` is the plain flavor, whose form has no row to write.
     model_form = mutation_cls._primary_type is not None
     if model_form:
         _ = _require_backing_row(mutation_cls, form, saved=False)
     unbindable = _bind_under_form_keys(form)
+    # The keys the input's own fields are read from: never a hook's value for an omitted one.
+    sent_keys = {
+        key
+        for name in sent_names
+        if name in form.fields
+        for key in (form.add_prefix(name), *_widget_keys(form, name))
+    }
+    for name in omitted:
+        if _disables_omitted(form, name, sent_keys):
+            if disabled is not None:
+                disabled.append(form.fields[name])
+            unbindable |= _disable_omitted(form, name)
     unbindable |= _bind_provided_presentations(form, sent, specs)
-    if instance is not None:
-        unbindable |= _bind_omitted_shape_disagreeing_initials(mutation_cls, form, form_data)
-        presented, unpresentable = _bind_omitted_json_presentations(mutation_cls, form, form_data)
-        unbindable |= unpresentable
-        omitted = omitted.union(presented)
-        reconstructed.update(presented)
-    _assert_bound_choice_agreement(mutation_cls, form, form_data)
+    _assert_bound_choice_agreement(mutation_cls, form, [*form_data, *omitted])
     if unbindable:
         return None, _form_errors_to_field_errors(unbindable, specs)
-    stored = _omitted_column_values(form, omitted, updating=instance is not None)
-    # A ``disabled`` field's column is restored like an omitted one, whether the input sent it.
+    stored = _disabled_column_values(form, updating=instance is not None)
+    # A ``disabled`` field's column is restored, whether the input sent it.
     kept = omitted.union(field.name for field in stored)
     checks: AbstractContextManager[None] = (
         _unstorable_values_kept_from_checks(require_instance(form, _ModelFormAny), kept)
@@ -1424,8 +1152,97 @@ def _bound_form_or_field_errors(
         valid = form.is_valid()
     if not valid:
         return None, _form_errors_to_field_errors(form.errors.as_data(), specs)
-    _keep_omitted_columns(form, stored, reconstructed)
+    _keep_disabled_columns(form, stored)
     return form, None
+
+
+def _disables_omitted(form: forms.BaseForm, name: str, sent_keys: Container[str]) -> bool:
+    """Whether an update disables its omitted field ``name`` on the bound form.
+
+    Not when the bound form no longer declares it, and not when a ``get_form`` /
+    ``get_form_kwargs`` hook or the form's ``__init__`` bound a value for it under any key
+    it reads (``_binds_nothing``): the decode binds nothing for an omitted field, so such a
+    key is the consumer's, unless a sent field reads it too (``sent_keys``: a declared
+    ``value_year`` beside a ``SelectDateWidget``'s ``value``), whose value the decode put
+    there. Key presence decides, never ``value_omitted_from_data``. Not a
+    file field: Django cleans a disabled one's initial through ``to_python`` (a storage
+    ``size()`` read, an ``ImageField``'s Pillow open), while an unbound one returns it as is.
+    """
+    field = form.fields.get(name)
+    return (
+        field is not None
+        and not field.disabled
+        and not isinstance(field, forms.FileField)
+        and _binds_nothing(form, name, ignored=sent_keys)
+    )
+
+
+def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[ValidationError]]:
+    """Disable the omitted field ``name`` so Django cleans its initial, the stored value.
+
+    ``form.fields`` is the form's own deep copy, so the class is untouched, and the write step
+    enables the field again once the write is done (``_modelform_write_step``), so a field
+    object a ``get_form`` hook shares across forms is never left disabled. Django hands a
+    disabled field's ``clean()`` its initial as the Python value, never the text
+    ``prepare_value`` presents, so the field must clean that value (Django's own fields do:
+    ``forms.JSONField`` and ``MultiValueField`` return it as is). A single
+    ``ModelChoiceField`` over a stored foreign key passes the check a sent key passes
+    (``_unrepresentable_choice``): its form key is the stored key when the field resolves
+    its choice by the column the key is stored in, else the related row's
+    ``prepare_value``, set as the initial; one the field cleans to empty, or a dangling key,
+    is the field's ``invalid_choice`` error, returned in the ``form.errors.as_data()`` shape.
+    An initial its widget could not present (``utils/widgets.py::widget_entries``: a list
+    longer than a ``SplitArrayWidget``'s ``size``) is that error instead, as a sent one is.
+    A field over an editable column ``Meta.fields`` / ``Meta.exclude`` keeps out of the
+    ``model_to_dict`` initial, with no initial of its own or the consumer's, gets the
+    column's stored value as ``model_to_dict`` reads it. One field object the form holds
+    under another name too is a ``ConfigurationError``: disabling it would disable that
+    field as well and drop a value sent for it.
+    """
+    form_field = form.fields[name]
+    aliases = [other for other, field in form.fields.items() if field is form_field]
+    if len(aliases) > 1:
+        other = next(alias for alias in aliases if alias != name)
+        raise ConfigurationError(
+            f"{introspection.name(form)}: form fields {name!r} and {other!r} hold one field "
+            "object, and one field object cannot serve two form fields: disabling the "
+            f"omitted {name!r} would disable {other!r} too. Declare a field object for each.",
+        )
+    instance = require_instance(read_attr(form, "instance"), models.Model)
+    meta = instance._meta
+    column = next(
+        (field for field in (*meta.concrete_fields, *meta.many_to_many) if field.name == name),
+        None,
+    )
+    # A column ``Meta.fields`` / ``Meta.exclude`` keeps out of ``model_to_dict``.
+    no_initial = name not in form.initial and read_attr(form_field, "initial") is None
+    if column is not None and column.editable and no_initial:
+        form.initial[name] = column.value_from_object(instance)
+    initial = call_method(form, "get_initial_for_field", form_field, name)
+    try:
+        _ = widget_entries(read_attr(form_field, "widget"), form.add_prefix(name), initial)
+    except ValidationError as error:
+        return {name: [error]}
+    form_field.disabled = True
+    if not is_instance(form_field, _MODEL_CHOICE_FIELD) or is_instance(
+        form_field,
+        _MODEL_MULTIPLE_CHOICE_FIELD,
+    ):
+        return {}
+    link = column if column is not None and is_single_column_foreign_key(column) else None
+    stored_key = None if link is None else read_attr(instance, link.attname, None)
+    if link is None or stored_key is None or form.initial.get(name) != stored_key:
+        return {}
+    form_key: object = stored_key
+    if not _stored_key_is_form_key(link, form_field):
+        try:
+            related = read_attr(instance, name, None)
+        except ObjectDoesNotExist:
+            related = None
+        form_key = None if related is None else form_field.prepare_value(related)
+        form.initial[name] = form_key
+    choice_error = _unrepresentable_choice(form_field, form_key, value=stored_key)
+    return {} if choice_error is None else {name: [choice_error]}
 
 
 #: The model methods ``ModelForm._post_clean`` reaches that convert a column's value or bind it
@@ -1460,7 +1277,7 @@ def _unstorable_values_kept_from_checks(
     model flavor keeps (``mutations/resolvers.py::_full_clean_or_field_errors``). A column
     an update keeps (``kept``: one its input omitted, or a ``disabled`` field's, sent or not,
     whose value there is the form field's cleaning of the stored value, put back after
-    ``is_valid()`` by ``_keep_omitted_columns`` and held again after it) joins ``exclude``
+    ``is_valid()`` by ``_keep_disabled_columns`` and held again after it) joins ``exclude``
     without an error, and so does a column the form declares no field for (a form
     ``clean()`` setting it, checked by a ``validate_unique()`` called with no ``exclude``),
     which the check after ``is_valid()`` answers. Each ``unique_for_date`` /
@@ -1507,29 +1324,14 @@ def _unstorable_values_kept_from_checks(
         namespace.update(held)
 
 
-def _omitted_column_values(
-    form: forms.BaseForm,
-    omitted: frozenset[str],
-    *,
-    updating: bool,
-) -> dict[_FieldAny, object]:
-    """Read the value ``form.instance`` holds in each scalar column no input value reaches.
+def _disabled_column_values(form: forms.BaseForm, *, updating: bool) -> dict[_FieldAny, object]:
+    """Read the value ``form.instance`` holds in each scalar column a ``disabled`` field writes.
 
     Read before ``is_valid()``, whose ``construct_instance`` overwrites the instance in
-    place: the value the instance held when ``get_form`` built the form, the located row's
-    stored value or the one a hook's ``instance`` carries. Only a concrete column
-    ``construct_instance`` writes is read: an editable one the form declares a field for,
-    inside ``Meta.fields`` and outside ``Meta.exclude``, whose field the input omitted and
-    the reconstruction bound from the row (``_modelform_decode_step``), or, on an
-    ``updating`` form, whose field is ``disabled``, sent or not: Django cleans a disabled
-    field's initial and never reads the bound value. A relation is not: the form field's own
-    cleaning of a stored key is the row that key names, so its write already keeps the
-    column. Nor is a file field: the reconstruction binds no file, so it is never omitted,
-    and a disabled one cleans its initial, the stored ``FieldFile`` itself, so a restore
-    would write back what the instance already holds, while checking it would run Django's
-    ``FileField.to_python`` again, a second ``storage.size()`` read and, for an
-    ``ImageField``, a second Pillow open and verify. A plain form, or a create, omits
-    nothing.
+    place: the value the instance held when ``get_form`` built the form. Only a concrete,
+    editable, non-relation, non-file column inside ``Meta.fields`` and outside
+    ``Meta.exclude`` whose form field is ``disabled`` (by the consumer, or because an
+    update's input omitted it: ``_disable_omitted``) on an ``updating`` form.
     """
     if not updating:
         return {}
@@ -1540,13 +1342,8 @@ def _omitted_column_values(
         field: field.value_from_object(instance)
         for field in instance._meta.concrete_fields
         if field.name in form.fields
-        and (
-            field.name in omitted
-            or (
-                form.fields[field.name].disabled
-                and not isinstance(form.fields[field.name], forms.FileField)
-            )
-        )
+        and form.fields[field.name].disabled
+        and not isinstance(form.fields[field.name], forms.FileField)
         and field.editable
         and not field.is_relation
         and (options.fields is None or field.name in options.fields)
@@ -1554,39 +1351,20 @@ def _omitted_column_values(
     }
 
 
-def _keep_omitted_columns(
-    form: forms.BaseForm,
-    stored: Mapping[_FieldAny, object],
-    reconstructed: Mapping[str, object],
-) -> None:
-    """Write each omitted column's ``stored`` value back where the form field's cleaning made it.
+def _keep_disabled_columns(form: forms.BaseForm, stored: Mapping[_FieldAny, object]) -> None:
+    """Write each ``disabled`` column's ``stored`` value back where the form field's cleaning made it.
 
-    The reconstruction binds an omitted field's stored value so the form validates the
-    whole row (``_reconstruct_partial_data``), and ``construct_instance`` writes the
-    form field's cleaning of it: a ``CharField``'s ``strip`` of a text column, a
-    ``CharField``'s text of a ``JSONField`` value, a date a ``DateField`` subclass reads
-    off a ``DateTimeField`` value, a ``CharField``'s ``""`` for a stored ``NULL``. The
-    client sent none of it, so the instance gets the stored value back, through
-    ``Field.save_form_data``, the call ``construct_instance`` made with the cleaned value.
-    The form and the model validated the cleaned value, so either one's refusal of it
-    still fails the update. ``reconstructed`` holds the value the reconstruction bound
-    for each omitted field, read before ``get_form`` ran, so a hook or form ``__init__``
-    setting the field in the bound mapping in place reads as the consumer's value; for a
-    field bound from its presentation (``_bind_omitted_json_presentations``) it holds the
-    field's presentation of the stored value. A
-    ``disabled`` field, whose column ``stored`` holds whether the input sent it or not, reads
-    no bound value: Django cleans its initial, which ``ModelForm`` builds from
-    ``form.instance``, so its ``stored`` value is the one compared, and an initial consumer
-    code sets is the consumer's value. A consumer ``save()`` runs after and may still write
-    another value.
+    Django cleans a disabled field's initial, which ``ModelForm`` builds from
+    ``form.instance``, and ``construct_instance`` writes the form field's cleaning of it (a
+    ``CharField``'s ``strip``, its ``""`` for ``NULL``, a ``DateTimeInput``'s zeroed
+    microseconds). The instance gets the stored value back through ``Field.save_form_data``;
+    an initial consumer code sets is the consumer's value.
     """
     if not stored:
         return
     instance = require_instance(read_attr(form, "instance"), models.Model)
     for field, value in stored.items():
-        # A ``disabled`` field cleans the initial the form built from ``form.instance``.
-        source = value if form.fields[field.name].disabled else reconstructed[field.name]
-        if _holds_own_cleaning(form, instance, field, source):
+        if _holds_own_cleaning(form, instance, field, value):
             field.save_form_data(instance, value)
 
 
@@ -1594,16 +1372,16 @@ def _holds_own_cleaning(
     form: forms.BaseForm,
     instance: models.Model,
     field: _FieldAny,
-    reconstructed: object,
+    source: object,
 ) -> bool:
-    """Whether ``instance`` holds only the form field's own cleaning of ``reconstructed``.
+    """Whether ``instance`` holds only the form field's own cleaning of ``source``.
 
-    ``reconstructed`` is the value the reconstruction bound for an update's omitted field
-    (``_keep_omitted_columns``; the value ``form.instance`` held for a ``disabled`` field),
-    or the bound ``None`` of an explicit ``null`` or the ``_UNBOUND`` of a create's omission
-    on a ``null=True`` column (``_coerced_null_fields``). Three readings agree: the field
-    read the value the reconstruction bound (``_bound_form_value``; a ``disabled`` field
-    reads the initial set for it, ``_set_initial``), so no ``get_form`` hook bound its own
+    ``source`` is the value ``form.instance`` held for a ``disabled`` field's column, an
+    update's omitted field included (``_keep_disabled_columns``), or the bound ``None`` of
+    an explicit ``null`` or the ``_UNBOUND`` of a create's omission on a ``null=True``
+    column (``_coerced_null_fields``). Three readings agree: the field read ``source``
+    (``_bound_form_value``; a ``disabled`` field reads the initial set for it,
+    ``_set_initial``), so no ``get_form`` hook bound its own
     and no consumer code set the initial; the cleaned value is what the field's
     ``_clean_bound_field`` makes of it, the value ``Form._clean_fields`` stores before a
     ``clean_<field>``, so no ``clean_<field>`` or form ``clean()`` set its own; and the
@@ -1625,7 +1403,7 @@ def _holds_own_cleaning(
     bound_field = form[name]
     form_field = bound_field.field
     read = _set_initial(form, name) if form_field.disabled else _bound_form_value(form, name)
-    if read != reconstructed:
+    if read != source:
         return False
     cleaned: object = form.cleaned_data.get(name)
     if cleaned != call_method(form_field, "_clean_bound_field", bound_field):
@@ -1708,7 +1486,7 @@ def _unstorable_cleaned_fields(
       array literal) on an ``ArrayField``.
 
     A ``null=True`` column holding ``""`` (consumer code set it: a ``clean_<field>``, a
-    ``get_form_kwargs`` binding, an update hook dropping the reconstructed key; the form
+    ``get_form_kwargs`` binding; the form
     field's own cleaning of a client's ``null`` or create omission is stored as ``NULL``
     before the save, ``_coerced_null_fields``) is named only where the column's own
     ``to_python`` refuses ``""`` with a ``ValidationError`` (``_blank_type_errors``), and
@@ -1778,7 +1556,7 @@ def _is_unstorable_blank(field: _FieldAny, value: object) -> bool:
     )
 
 
-def _binds_nothing(form: forms.BaseForm, name: str) -> bool:
+def _binds_nothing(form: forms.BaseForm, name: str, *, ignored: Container[str] = ()) -> bool:
     """Whether the bound form holds nothing, in ``data`` or ``files``, for its field ``name``.
 
     Every key the field reads counts: ``form.add_prefix(name)`` and each key its widget
@@ -1786,10 +1564,11 @@ def _binds_nothing(form: forms.BaseForm, name: str) -> bool:
     a multi-key widget's own keys (a ``SplitDateTimeWidget``'s ``_0`` / ``_1``, a
     ``SelectDateWidget``'s ``_year`` / ``_month`` / ``_day``) are a value, and an upload
     bound through ``files=`` is never an omission. Not the widget's
-    ``value_omitted_from_data``: ``CheckboxInput`` answers ``False`` for an absent key.
+    ``value_omitted_from_data``: ``CheckboxInput`` answers ``False`` for an absent key. A key
+    in ``ignored`` does not count.
     """
     keys = (form.add_prefix(name), *_widget_keys(form, name))
-    return not any(key in form.data or key in form.files for key in keys)
+    return not any(key in form.data or key in form.files for key in keys if key not in ignored)
 
 
 def _coerced_null_fields(form: _ModelFormAny, *, creating: bool) -> list[_FieldAny]:
@@ -1797,12 +1576,9 @@ def _coerced_null_fields(form: _ModelFormAny, *, creating: bool) -> list[_FieldA
 
     ``form.data`` is what ``get_form`` bound (after any override of the hook), read under
     the field's prefixed name (``_bound_form_value``). It holds ``None`` under a column's
-    form field for an explicit ``null`` and, on a ``null=True`` column, for an update
-    omitting the field over a stored ``NULL``, which the reconstruction binds as the row
-    holds it (``_reconstruct_partial_data``) and whose ``NULL`` the instance already holds
-    again where the form field's own cleaning made a value of it
-    (``_keep_omitted_columns``), so such a column is named only where consumer code set a
-    value that skipped the restore. A ``creating`` form binds nothing under any key the
+    form field for an explicit ``null``; an update's omitted field is ``disabled``
+    (``_disable_omitted``), and its stored ``NULL`` is kept by ``_keep_disabled_columns``.
+    A ``creating`` form binds nothing under any key the
     field's widget reads for a field the input omitted (``_binds_nothing``); on a
     ``null=True`` column with no ``default`` that absent key
     counts as the ``None``. A value a hook binds under the widget's own part keys, and an
@@ -2088,14 +1864,13 @@ def _modelform_write_step(
     maps ``form.errors`` onto the envelope via the reused
     ``validation_error_to_field_errors``) and, on an update, keeps the stored value of each
     column the input omitted, and of each ``disabled`` field's column, sent or omitted,
-    where the form field's own cleaning rewrote it (``_keep_omitted_columns``), answers an
+    where the form field's own cleaning rewrote it (``_keep_disabled_columns``), answers an
     update's explicit ``null`` on a required file field with its ``required`` error
     (``_required_file_clears``), refuses
     an explicit ``null`` a ``null=False`` column's own form field cleaned to a storable
     value as that column's field-keyed ``null`` error (``_coerced_null_fields``), stores
-    ``NULL`` in a ``null=True`` column whose explicit ``null``, create omission (no
-    ``default``) or omitted stored ``NULL`` whose restore a consumer-set value skipped its
-    own form field cleaned to a value (through ``Field.save_form_data``, the call
+    ``NULL`` in a ``null=True`` column whose explicit ``null`` or create omission (no
+    ``default``) its own form field cleaned to a value (through ``Field.save_form_data``, the call
     ``construct_instance`` made with the cleaned value; a consumer ``save()`` may still
     write another value), refuses a
     date, datetime, time, duration or decimal the write alias cannot store as that column's
@@ -2111,52 +1886,60 @@ def _modelform_write_step(
     """
     if instance is not None:
         decoded = (decoded[0], _file_clears(decoded[1]), decoded[2])
-    bound = _bound_form_or_field_errors(
-        mutation_cls,
-        mutation_cls(),
-        info,
-        decoded,
-        instance=instance,
-        specs=specs,
-    )
-    if bound[1] is not None:
-        return StepFailure(bound[1])
-    form: _ModelFormAny = bound[0]
-    kept_files = _required_file_clears(form)
-    if kept_files:
-        return StepFailure(_form_errors_to_field_errors(kept_files, specs))
-    coerced_fields = _coerced_null_fields(form, creating=instance is None)
-    refused_fields = [field for field in coerced_fields if not field.null]
-    if refused_fields:
-        return StepFailure(
-            _form_errors_to_field_errors(
-                {
-                    field.name: [ValidationError(field.error_messages["null"], code="null")]
-                    for field in refused_fields
-                },
-                specs,
-            ),
-        )
-    for field in coerced_fields:
-        field.save_form_data(form.instance, None)
-    storability_errors = _unstorable_value_errors(form)
-    if storability_errors:
-        return StepFailure(_form_errors_to_field_errors(storability_errors, specs))
-
-    # The pinned-alias WRITE phase opens for exactly the form's save: the form
-    # construction + ``is_valid()`` above are database-read-only under the
-    # pipeline's phased alias guard.
-    with pipeline_write_phase():
-        write_error = _modelform_save_or_field_errors(
-            form,
+    # Enabled again however the write ends: a field object a ``get_form`` hook shares across
+    # forms is never left disabled for a later request.
+    disabled: list[forms.Field] = []
+    try:
+        bound = _bound_form_or_field_errors(
             mutation_cls,
-            creating=instance is None,
+            mutation_cls(),
+            info,
+            decoded,
+            instance=instance,
             specs=specs,
+            disabled=disabled,
         )
-    if write_error is not None:
-        return StepFailure(write_error)
-    # The form's ``instance`` is the saved row, read again after the save.
-    return _require_backing_row(mutation_cls, form, saved=True)
+        if bound[1] is not None:
+            return StepFailure(bound[1])
+        form: _ModelFormAny = bound[0]
+        kept_files = _required_file_clears(form)
+        if kept_files:
+            return StepFailure(_form_errors_to_field_errors(kept_files, specs))
+        coerced_fields = _coerced_null_fields(form, creating=instance is None)
+        refused_fields = [field for field in coerced_fields if not field.null]
+        if refused_fields:
+            return StepFailure(
+                _form_errors_to_field_errors(
+                    {
+                        field.name: [ValidationError(field.error_messages["null"], code="null")]
+                        for field in refused_fields
+                    },
+                    specs,
+                ),
+            )
+        for field in coerced_fields:
+            field.save_form_data(form.instance, None)
+        storability_errors = _unstorable_value_errors(form)
+        if storability_errors:
+            return StepFailure(_form_errors_to_field_errors(storability_errors, specs))
+
+        # The pinned-alias WRITE phase opens for exactly the form's save: the form
+        # construction + ``is_valid()`` above are database-read-only under the
+        # pipeline's phased alias guard.
+        with pipeline_write_phase():
+            write_error = _modelform_save_or_field_errors(
+                form,
+                mutation_cls,
+                creating=instance is None,
+                specs=specs,
+            )
+        if write_error is not None:
+            return StepFailure(write_error)
+        # The form's ``instance`` is the saved row, read again after the save.
+        return _require_backing_row(mutation_cls, form, saved=True)
+    finally:
+        for field in disabled:
+            field.disabled = False
 
 
 def _plain_form_write_step(
@@ -2211,7 +1994,7 @@ def _run_form_pipeline_sync(
     ONE skeleton call serves both bases - the ``transaction.atomic()`` boundary
     + the locate preamble + the authorize-before-decode security ordering + the
     payload tail are single-sited in the skeleton, and the two form flavors
-    share the form ``decode_step`` (form decode + partial reconstruction)
+    share the form ``decode_step`` (form decode, naming an update's omitted fields)
     verbatim. The ONLY divergence is the ``write_step``, picked on
     ``mutation_cls._primary_type``:
 

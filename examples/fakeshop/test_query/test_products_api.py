@@ -678,7 +678,7 @@ def test_update_item_explicit_null_description_is_a_field_error(document: str, r
     """An explicit ``description: null`` update leaves the stored description unchanged.
 
     The update twin of ``test_create_item_explicit_null_description_is_a_field_error``:
-    the ``ModelForm`` binds the client's ``null`` over the reconstructed row, its
+    the ``ModelForm`` binds the client's ``null`` over the located row, its
     ``CharField`` cleans it to ``""``, and the pre-write check answers the model flavor's
     ``description`` / ``null`` error instead of clearing the column.
     """
@@ -796,7 +796,7 @@ def test_create_item_via_prefixed_form_binds_every_field(shape: str) -> None:
 def test_update_item_via_prefixed_form_binds_the_one_field(shape: str) -> None:
     """An update through a prefixed form writes the one field sent and keeps the rest.
 
-    The reconstructed row values bind under the prefix with the client's ``isPrivate``,
+    The client's ``isPrivate`` binds under the prefix beside the disabled omitted fields,
     so a form without required fields would otherwise read the missing checkbox as
     ``False`` and answer success over defaults.
     """
@@ -4775,9 +4775,9 @@ def test_update_item_via_form_non_colliding_partial_update() -> None:
     """A `name`-only `updateItemViaForm` persists `name`, leaving the row otherwise intact.
 
     The non-colliding partial-update success: `ItemModelFormPartialInput` provides only
-    `name`; the unprovided `description` / `category` are reconstructed from the located
-    row via `model_to_dict` and left unchanged. The generated `category` field resolves its
-    choice by the category pk the column stores, so the reconstruction reads no category:
+    `name`; the unprovided `description` / `category` are disabled, cleaned from the located
+    row's `model_to_dict` initial and left unchanged. The generated `category` field resolves its
+    choice by the category pk the column stores, so the omitted field reads no category:
     the only real `products_category` SELECT is the bound form's choice lookup, beside
     the `SELECT 1` existence query of
     `django/db/models/fields/related.py::ForeignKey.validate` (`qs.exists()` during
@@ -4828,10 +4828,10 @@ def test_update_item_via_form_partial_update_preserves_category_and_description(
     """RIGHT-PATH / LOAD-BEARING: a `name`-only update preserves `category` (FK) + `description`.
 
     The mutation's `data:` is `{name: ...}` ONLY, so the test can only exercise the
-    partial-update reconstruction path - it cannot accidentally pass `category` /
+    partial-update path for omitted fields - it cannot accidentally pass `category` /
     `description` through. After the update, the located row's `category_id` and
     `description` are UNCHANGED from their seeded values while `name` IS the new value.
-    If reconstruction dropped the FK / scalar, this assertion would fail.
+    If an omitted FK / scalar were dropped, this assertion would fail.
     """
     create_users(1)
     seed_data(1)
@@ -4857,7 +4857,7 @@ def test_update_item_via_form_partial_update_preserves_category_and_description(
     assert json_at(result, "errors") == []
     item.refresh_from_db()
     assert item.name == "PreserveAfter"
-    # The unprovided FK + scalar are reconstructed (not dropped) - the partial-update preservation.
+    # The unprovided FK + scalar are kept (not dropped) - the partial-update preservation.
     assert item.category_id == original_category_id
     assert item.description == "preserve this description"
 
@@ -4867,7 +4867,7 @@ def test_update_item_via_form_refuses_an_omitted_dangling_category() -> None:
     """An omitted `category` whose stored pk names no row is the form's own choice error.
 
     The generated `category` field resolves its choice by the pk the column stores, so the
-    stored pk is rebound as is and the bound form's own lookup refuses it: the update fails
+    stored pk is cleaned as is and the bound form's own lookup refuses it: the update fails
     with the `categoryId`-keyed `invalid_choice` error and nothing is written. The
     `Category` row is removed through a raw cursor with constraint checks disabled.
     """
@@ -4932,7 +4932,7 @@ def test_update_item_via_form_revalidates_an_untouched_stale_name() -> None:
     The row is written through the ORM carrying `REJECTED_ITEM_NAME`, which
     `ItemModelForm.clean_name` refuses - the shape a row written before the form
     gained a stricter rule has. `updateItemViaForm` sends only `description`, so the
-    omitted `name` is reconstructed from the located row and revalidated by the bound
+    omitted `name` is cleaned from the located row and revalidated by the bound
     form: the whole update fails on `name` and nothing persists. Sending a valid
     replacement `name` in the same mutation repairs the row and lets the requested
     `description` change land, which is what separates "revalidated" from "never
@@ -5065,8 +5065,8 @@ def test_update_item_via_form_partial_collision_fires_unique_constraint_on_name_
 
     Two `Item`s `A` / `B` under one category; `updateItemViaForm(A, {name: "B"})`. The
     mutation's `data:` carries ONLY `name`, so the unchanged `category` co-participates
-    in the composite constraint via the `model_to_dict` reconstruction (the right-path
-    proof - if reconstruction dropped `category`, the constraint could not fire). The
+    in the composite constraint at its stored value (the right-path
+    proof - if the omitted `category` were dropped, the constraint could not fire). The
     form's `_post_clean` -> `validate_constraints()` catches it as a `NON_FIELD_ERRORS`
     entry mapped to the `"__all__"` sentinel; `node` is null, exactly one `errors` entry,
     and `A`'s name is unchanged.
@@ -5487,8 +5487,8 @@ def test_update_item_with_file_via_form_omitting_the_file_preserves_it(tmp_path:
     """A `name`-only `updateItemWithFileViaForm` leaves the stored file byte-identical.
 
     The preserve half of the file contract, over real HTTP. The row is created with a
-    multipart upload, then updated with `name` alone: the partial reconstruction
-    contributes NO key for `attachment`, so the bound `ItemFileModelForm(instance=...)`
+    multipart upload, then updated with `name` alone: the update binds
+    NO key for `attachment` and never disables a file field, so the bound `ItemFileModelForm(instance=...)`
     resolves it from `initial` - never re-supplied from the stored relative path and
     never cleared. **Load-bearing:** the new `name` landed, and the stored
     `attachment.name` plus its bytes are unchanged.

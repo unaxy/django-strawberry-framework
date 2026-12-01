@@ -253,7 +253,7 @@ def _cached_build_form_input(
     mutation keeps the default ``get_form``) is a fact of the declaration the cache key
     excludes, so a mutation whose ``get_form`` rebuilds the field cannot cache a shape that
     lets a later default-``get_form`` mutation skip the refusal. It reads every declared
-    field for an update, whose reconstruction binds them all, and for a create only the
+    field for an update, whose bound form validates them all, and for a create only the
     input's own fields the input makes required, which every create sends.
     Every kind then builds its own input through ``build_form_input_class`` (the
     guard already ran); ``PARTIAL`` is never create-required guarded - it widens
@@ -281,8 +281,8 @@ def _cached_build_form_input(
     # declaration, not the built input shape (spec-038 Decision 7). The create
     # shape rejects ANY dropped required field; the partial (update) shape rejects
     # only dropped required COLUMN-LESS fields - a model-backed
-    # required field is widened optional and reconstructed from the row, but a
-    # column-less extra cannot be reconstructed, so dropping it finalizes a form that
+    # required field is widened optional and an omitted one is cleaned from the row, but
+    # a column-less extra has no stored value, so dropping it finalizes a form that
     # can never validate.
     if binds_class_fields:
         if operation_kind == PARTIAL:

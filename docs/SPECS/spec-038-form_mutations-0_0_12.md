@@ -331,14 +331,12 @@ package-internal; Slice 4 is the live consumer surface.
     **construct** the form once via the overridable
     `get_form_kwargs(info, *, data, files, instance=None)` hook — create:
     `form_class(**get_form_kwargs(info, data=provided_data, files=provided_files))`;
-    **update (partial):** reconstruct the full bound `data` from the located row's
-    values under the form's **full declared** field set, overlaid by `provided_data`,
-    with `files = provided_files`, then
-    `form_class(**get_form_kwargs(info, data=, files=, instance=<row>))` (omitted fields
-    preserved; an omitted single-value field over a `JSONField` listing no choices, and an
-    omitted `forms.JSONField`, binds the field's `prepare_value` of its initial, what the
-    form presents for it; a `forms.JSONField` sent a value binds its `prepare_value` of it,
-    so a JSON string is stored as that string); **bind**
+    **update (partial):** `form_class(**get_form_kwargs(info, data=provided_data,
+    files=provided_files, instance=<row>))`, then every field of the form's **full
+    declared** field set the input omitted is disabled on the bound form, so Django
+    cleans its initial, the stored value (omitted fields preserved; a `forms.JSONField`
+    sent a value binds its `prepare_value` of it, so a JSON string is stored as that
+    string); **bind**
     each value under the keys its widget reads
     (`form.add_prefix`, a multi-key widget's own keys; a list longer than a
     `SplitArrayWidget`'s `size` → that field's `max_length` error; a
@@ -409,7 +407,7 @@ package-internal; Slice 4 is the live consumer surface.
   - [ ] Package coverage: [`tests/forms/test_resolvers.py`][test-forms] — create /
     update happy paths, the `form.errors` → envelope (incl. a `NON_FIELD_ERRORS`
     `clean()` error → `"__all__"`), the **decode split** (`categoryId` → `{"category":
-    pk}` in `data=`, an `Upload` → `files=`), the **partial-update reconstruction**
+    pk}` in `data=`, an `Upload` → `files=`), the **partial update's disabled omitted fields**
     (omitted scalar / FK / M2M / file preserved, an omitted column a form field's
     cleaning would rewrite kept as stored while a consumer hook's, `clean_<field>`'s,
     form `clean()`'s or model `clean()`'s value other than that cleaning is written;
@@ -610,7 +608,7 @@ metaclass-options surface the package replaces with a nested `class Meta`.
 | [`fields_for_form` + `convert_form_field`][upstream-forms-converter] (Django form field → GraphQL type) | [`forms/converter.py`][forms-converter] `convert_form_field` registry, reusing the read-side [scalar][glossary-scalar-field-conversion] / [choice-enum][glossary-choice-enum-generation] / [`Upload`][glossary-upload-scalar] converters where overlapping ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)) | shipped — required parity |
 | [`ErrorType.from_errors(form.errors)`][upstream-forms-types] on the payload | `form.errors` → the shared [`FieldError` envelope][glossary-fielderror-envelope], `NON_FIELD_ERRORS` → the `"__all__"` sentinel ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | shipped — reuse the `036` envelope, adding no member |
 | graphene-django `Meta.return_field_name` (per-mutation output field name) | not adopted — the `036` uniform `node` / `result` slot supersedes it ([Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling)) | deliberate non-adoption |
-| graphene-django `DjangoModelFormMutation` **full** update (a bound form over the raw input) | **partial** update via full-payload reconstruction from the located instance ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | deliberate divergence — matches the package's own `036` `PartialInput` contract |
+| graphene-django `DjangoModelFormMutation` **full** update (a bound form over the raw input) | **partial** update: each omitted field disabled on the form bound to the located instance, so it cleans its stored value ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | deliberate divergence — matches the package's own `036` `PartialInput` contract |
 | graphene-django form file fields (multipart `request.FILES` → form `files=`) | `Upload` input typing + the `data=` / `files=` decode split + `form_class(data=, files=, instance=)` ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | shipped — runtime correctness owned here (raw multipart live test) |
 | graphene-django [`get_form` / `get_form_kwargs`][upstream-forms-mutation] (constructor-kwarg seam) | `get_form_kwargs(info, *, data, files, instance=None)` / `get_form(...)` hooks (default the package kwargs) + schema-time discovery via `form_class.base_fields` / `get_form_fields()` ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth) / [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | shipped — parity seam for migrated forms needing `user` / request / tenant |
 | graphene-django relation visibility (none — form's own queryset only) | every relation id (Relay + raw pk) visibility-checked through the related primary `get_queryset` before the form, then `to_field_name`-converted ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)) | package security invariant beyond graphene parity (the `036` contract, raw-pk gap closed) |
@@ -619,13 +617,13 @@ metaclass-options surface the package replaces with a nested `class Meta`.
 ### From `graphene-django` — borrow the user-facing shape
 
 - **`Form` / `ModelForm` consumption.** The mutation runs the consumer's existing
-  form — `form_class(data=…, files=…)` (create) / a full-payload-reconstructed
-  `form_class(data=…, files=…, instance=<row>)` (update), `form.is_valid()`,
+  form — `form_class(data=…, files=…)` (create) / `form_class(data=…, files=…,
+  instance=<row>)` with each omitted field disabled (update), `form.is_valid()`,
   `form.save()`. The form's `clean_<field>` / `clean()` validation and widget
   coercions are honored for free; the one deliberate divergence is **partial** update
   semantics (graphene-django's form update is full), via the
   [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)
-  reconstruction, for consistency with the model-driven `036` `PartialInput`.
+  disabled omitted fields, for consistency with the model-driven `036` `PartialInput`.
 - **`form.errors` → field-keyed envelope.** graphene-django's
   `ErrorType.from_errors(form.errors)` is the parity shape; here it maps onto the
   shared `036` [`FieldError`][glossary-fielderror-envelope].
@@ -738,9 +736,9 @@ model-backed fields (a required *non-model* extra field, were there one, stays
 required, [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload));
 the resolver locates the row through
 `ItemType.get_queryset(...)` (a row the caller cannot see is a not-found `FieldError`
-on `id`, never an existence leak), then reconstructs the **full** bound-form payload
-from the located row's current values overlaid with the provided fields before
-constructing the form
+on `id`, never an existence leak), then binds the provided fields to a form over the
+located row and disables every field the input omitted, so each cleans the row's
+current value
 ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)).
 So changing only `name` preserves `category` / `description` / `isPrivate` (and any
 file field), while `unique_item_per_category` still validates against the unchanged
@@ -1041,8 +1039,8 @@ relation form field over a column that is no relation or over a relation of the 
 cardinality, a file field (a `FileField`, or a field with a `forms.FileInput` widget) over a
 column that is no file column, and a scalar field over a file column are a schema-build [`ConfigurationError`][glossary-configurationerror]
 (`django_strawberry_framework/forms/inputs.py::require_column_kind_agreement`) on any field
-the operation binds: every declared field for an update, whose reconstruction rebinds the
-fields the input leaves out, and the input's own fields for a create. A scalar field over a
+the operation binds: every declared field for an update, whose bound form validates the
+fields the input leaves out at their stored values, and the input's own fields for a create. A scalar field over a
 relation column agrees: it takes the relation's id input, and the decode hands it the
 visible row's key, as an HTML form posts it, for the form to resolve (a `clean_<field>`
 returning the row). A built-in temporal form field must also read its temporal column's
@@ -1131,7 +1129,7 @@ column is that column's `null` error, Decision 8 step 5). A
 create's and an update's build each log one `logger.warning` per such field it binds, naming
 its direction and what the form must do to turn the input into the column's value
 (`django_strawberry_framework/forms/inputs.py::_advise_shape_disagreement`); an update's also
-names the initial: an omitted one binds the form's own initial (Decision 8), which must
+names the initial: an omitted one cleans the form's own initial (Decision 8), which must
 present the stored value in the field's shape. A field reading a list or any JSON value over a
 `JSONField` column (a `MultipleChoiceField`, a `forms.JSONField`), and a bare `forms.Field` or a
 consumer field no registered class covers, keep `JSON`. A built-in single-value form field
@@ -1149,14 +1147,14 @@ truthiness. The input is `String` (`Int`, `Boolean`, ...), the form reads the cl
 HTML post carries it, and a form that reads JSON text parses it itself (a `to_python`, a
 `clean_<field>`); a non-string value is GraphQL's variable coercion error, nothing written. No
 warning is logged: the plain `CharField` stores the text as a JSON string, Django's own behavior.
-An update omitting such a field binds the form's presentation of it (Decision 8).
+An update omitting such a field cleans its initial, the stored Python value (Decision 8).
 A field admitting no non-empty value the column lists is a
 `ConfigurationError` (its input could carry at most the empty value, so no non-empty value
 passes the form). The input is built once, at schema
 build, from the field basis, so callable choices (re-evaluated on every read) and choices
 assigned in `__init__` are request-time state: they keep the column's enum and the bound form
 refuses a value outside its request-time choices. The narrowing covers the values a client
-sends; a partial update validates an omitted narrowed field's stored value (reconstructed
+sends; a partial update validates an omitted narrowed field's stored value (cleaned
 from the row, Decision 8) against the form's choices, as Django's form does, so a row holding a value the form does not admit
 cannot be partially updated through that form (a field-keyed `invalid_choice` error,
 nothing written) until the request sends an admitted replacement. A **plain
@@ -1272,7 +1270,7 @@ Django's fields.E311 test for a `ForeignKey.to_field`, extended to the declarati
 target inherits, as E311 reads only the target's own)
 (`django_strawberry_framework/forms/inputs.py::require_readable_choice_keys`, run over
 the fields the operation binds: the full declared field set for an update, whose
-reconstruction rebinds every declared field, and the input's own fields for a create).
+bound form validates every declared field, and the input's own fields for a create).
 A lookup path, an annotation, a property, an unknown name or a column two rows may share
 is a schema-build `ConfigurationError`, never a fall back to `obj.pk`: the form's
 `queryset.get(<to_field_name>=key)` would resolve another row or raise
@@ -1285,7 +1283,7 @@ column as the class-level field the decode read, every spelling of the primary k
 counting as one column
 (`django_strawberry_framework/forms/resolvers.py::_assert_bound_choice_agreement`, run
 after `get_form` and before `is_valid()` over every bound name, an update's
-reconstructed relations included). A disagreeing field is a `ConfigurationError` on the
+omitted relations included). A disagreeing field is a `ConfigurationError` on the
 request with nothing written. The bound `ModelForm`'s `instance` must likewise be a row of
 the mutation's model or a subclass of it (an MTI child or a proxy subclass), the table its
 save writes, never another model's, a concrete base of a proxy-backed mutation's model, a
@@ -1302,7 +1300,7 @@ class-level queryset is over a model that is neither the column's related model 
 subclass of it would fail every request that binds it, so it is a schema-build
 `ConfigurationError` instead wherever every write binds it
 (`django_strawberry_framework/forms/inputs.py::require_class_choice_models`, run per
-declaration over every declared field for an update, whose reconstruction binds them all,
+declaration over every declared field for an update, whose bound form validates them all,
 and for a create over the input's fields the input makes required, its non-null
 arguments). A create may omit an optional field and then never binds it, so such a field
 builds and only a create that sends it is refused at request time; an
@@ -1321,17 +1319,17 @@ form-key value is in the field's `empty_values` (a `to_field_name` column holdin
 binding it would clear the relation the client named. The decoder reports it as the
 form field's own `invalid_choice` error keyed to the input field, before any form is
 bound (`django_strawberry_framework/forms/resolvers.py::_unrepresentable_choice`, the same check an omitted
-relation passes in Decision 8 step 4). A `ModelMultipleChoiceField` looks every member
+relation's stored key passes in Decision 8). A `ModelMultipleChoiceField` looks every member
 key up, `""` included, so a member keyed `""` is linked, not refused.
 
 **Two generated inputs: create (`field.required`) + partial.** Like the `036`
 `Input` / `PartialInput` split, the form flavor generates `<FormClass>Input` (create;
 each field's requiredness from the form field's `field.required`) and
 `<FormClass>PartialInput` (update). In the partial input, **model-backed** form fields
-are forced optional — [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)'s
-reconstruction supplies them from the located row — but a **non-model** extra form
-field (a `confirm`, a captcha, an action flag, with no model column to reconstruct
-from) keeps its declared `field.required` (see
+are forced optional — [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)
+cleans an omitted one from the located row — but a **non-model** extra form
+field (a `confirm`, a captcha, an action flag, with no model column holding a stored
+value) keeps its declared `field.required` (see
 [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)'s
 required-extra-field rule), so a required extra field stays required on update and an
 optional one may be omitted.
@@ -1344,8 +1342,8 @@ input (a create names its row by it) and is left out of `<FormClass>PartialInput
 mutation's `id` argument names the row, and `construct_instance` would assign a sent key
 to the located instance so that `save()` updates or inserts a different row (an
 `editable=False` key is exempt: `construct_instance` never writes it, so a declared field
-named like one stays an input). Decision 8's
-reconstruction rebinds the omitted field from the located row, so the bound form still
+named like one stays an input). Decision 8
+disables the omitted field on the bound form, so the form still
 validates it at its stored value. An update `Meta.fields` naming such a field raises
 [`ConfigurationError`][glossary-configurationerror] at class creation, an update
 `Meta.exclude` naming it is accepted as the no-op it states, and a form whose only field
@@ -1424,14 +1422,14 @@ the explicit override rather than block a legitimate scoped form).
 
 **There are TWO narrowing guards, keyed on that one waiver.** `update` is not exempt,
 only narrower: a required **model-backed** field dropped from a partial input is
-harmless, because [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)'s reconstruction supplies it
+harmless, because [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload) cleans it
 from the located row — but a required **column-less** field (a declarative
-`confirm = forms.CharField(required=True)`) has no row value to reconstruct from, so
+`confirm = forms.CharField(required=True)`) has no stored value, so
 dropping it finalizes a form whose bound validation fails on every request while the
 schema still builds. [`forms/inputs.py`][forms-inputs]`::guard_partial_required_column_less_fields`
 rejects that narrowing at bind, naming the field(s). Scoping the partial guard to
 column-less fields is load-bearing: reusing the create guard here would wrongly reject
-the reconstructable model-backed fields the partial path legitimately drops.
+the model-backed fields with a stored value the partial path legitimately drops.
 
 **Materialization + the `data:`-ref seam.** [`forms/inputs.py`][forms-inputs] builds
 one `@strawberry.input` from the form fields — reusing
@@ -1507,10 +1505,10 @@ write flavor rides.
    not-found `FieldError` on `id`. This step
    **only locates** — the form is **not** constructed here (the located row is
    carried to step 4 as the `instance=` kwarg), so the form is built exactly once, in
-   step 4, from the reconstructed `data=` / `files=` payload. (graphene-django builds
+   step 4, from the provided `data=` / `files=` payload. (graphene-django builds
    its form once too via `get_form_kwargs`, but as a *full* update; the package's
-   step-4 merge is what adds true partial semantics on top of that single
-   construction.)
+   step-4 disabling of the omitted fields is what adds true partial semantics on top of
+   that single construction.)
 2. **Authorize**: the inherited `check_permission` / `Meta.permission_classes`
    (before validation for `create`; after the locate for `update`). A denial raises
    a top-level `GraphQLError` ([`spec-036`][spec-036] Decision 15).
@@ -1589,7 +1587,7 @@ write flavor rides.
    widget reads are `django_strawberry_framework/utils/widgets.py::widget_keys` /
    `django_strawberry_framework/utils/widgets.py::widget_entries`, the owner the filter
    side's `multi_widget_keys` lives in). A list longer than a `SplitArrayWidget`'s `size`
-   (sent, reconstructed from the located row, or an omitted field's initial), whose tail
+   (sent, or an omitted field's initial), whose tail
    the widget would drop, is refused before `is_valid()` as that field's error with
    Django's own `ArrayMaxLengthValidator` message and code `max_length`, keyed like every
    field error, nothing written. Only those field names move; any other key (a CSRF token,
@@ -1635,127 +1633,118 @@ write flavor rides.
    - **`update` (the pinned partial-update contract)** — a bound `ModelForm`
      validates **every** field, so handing it only the provided fields would reject a
      valid partial update (missing-required) or clear omitted optional fields. So the
-     resolver **reconstructs the complete bound payload from the located instance plus
-     the provided values**, overlaid by `provided_data`, and passes
-     `files = provided_files` **only** (an omitted file field is
-     preserved by the bound `form_class(instance=…)` via its `initial`, never
-     re-supplied and never cleared; an explicit `null` file is bound as Django's clear
-     sentinel `False`, see [Edge cases](#edge-cases-and-constraints)); then
-     `form_class(**get_form_kwargs(info, data=data, files=files, instance=<located row>))`.
-     - **The reconstruction reads the form's FULL declared field set**
-       (`get_form_fields()`), not the narrowed input: a `Meta.fields` /
+     resolver binds `data = provided_data` and `files = provided_files` (an explicit
+     `null` file is bound as Django's clear sentinel `False`, see
+     [Edge cases](#edge-cases-and-constraints)), builds
+     `form_class(**get_form_kwargs(info, data=data, files=files, instance=<located row>))`,
+     and then **disables every declared field the input omitted** on the bound form
+     (`django_strawberry_framework/forms/resolvers.py::_disable_omitted`). Django cleans a
+     `disabled` field's initial, never bound data, and `ModelForm` builds that initial from
+     the located row through `model_to_dict`, so the form validates the whole row in one
+     pass, exactly as Django validates a complete form.
+     - **The omitted set is the form's FULL declared field set** (`get_form_fields()`)
+       minus the provided names, not the narrowed input: a `Meta.fields` /
        `Meta.exclude` narrowing drops fields from the GraphQL input, but the bound
        `ModelForm` still validates every field it declares, so an excluded
-       model-backed field must still be supplied from the located row.
-     - **Every omitted field binds in the shape a provided one decodes to**, which
-       takes **three** forms, single-sited in
-       [`forms/resolvers.py`][forms-resolvers]`::_reconstruct_partial_data`:
-       `model_to_dict` for scalars and for a FK / one-to-one whose `ModelChoiceField`
-       resolves its choice by the column the relation stores (`to_field_name or "pk"`
-       names `ForeignKey.target_field`, as every generated field does), so the stored
-       value is already the form key and no related row is read; the form field's
-       `prepare_value` per member for a real forward M2M (the `to_field_name` value, default
-       `obj.pk` — not `model_to_dict`'s list of related *instances*); and
-       `prepare_value` of the related row for every other single
-       `ModelChoiceField` FK / one-to-one: a `to_field_name` naming another column, or
-       a `to_field_name`-**less** field over a `ForeignKey(to_field=…)`, which resolves
-       by pk while the column stores the `to_field` value. Getting any of the three
-       wrong makes an omitted unchanged field fail, or bind the row whose key equals
-       the stored value, where a provided unchanged field passes.
+       model-backed field is still validated, at its stored value.
+     - **A field a hook bound a value for is not disabled.** The decode binds nothing for
+       an omitted field, so a key the bound form holds for it, in `data` or `files`, under
+       `form.add_prefix(<field>)` or any key its widget reads (a `MultiWidget`'s parts, a
+       `SelectDateWidget`'s year / month / day keys), is the consumer's
+       (`django_strawberry_framework/forms/resolvers.py::_binds_nothing`): key presence
+       decides, never the widget's `value_omitted_from_data` (`CheckboxInput` answers
+       `False` for an absent key). A value a form `__init__` binds into `self.data` counts
+       the same way. A key the decode supplied for a sent field never counts (a declared
+       `value_year` the input sends beside an omitted `SelectDateWidget` `value`). A name the bound form no longer declares, and a field
+       the consumer already declared `disabled`, are left as they are. `form.fields` is the
+       deep copy `BaseForm.__init__` makes of `base_fields`, and the write step enables each
+       field it disabled again once the write ends, however it ends
+       (`django_strawberry_framework/forms/resolvers.py::_modelform_write_step`), so a field
+       object a `get_form` hook shares across forms is never left disabled for a later
+       request. A disabled field is never in `changed_data`, Django's own answer. One field
+       object the form holds under two names is a request-time `ConfigurationError` naming
+       both, nothing written: disabling it for the omitted name would disable the sent one
+       and drop its value. A field object shared between forms is never left disabled, but
+       two requests running at once would share the flag, so it must not be shared.
+     - **What the consumer's form sees.** `self.fields[<field>].disabled` is `True` for an
+       omitted field during `clean()` and `save()`. `form.data` holds only the keys the
+       request sent, plus any a hook bound, so an omitted field is read from `cleaned_data`
+       or `self.instance`. `cleaned_data` holds the form field's cleaning of the stored
+       value (a `DateTimeInput` drops microseconds there), while the column keeps the stored
+       value exactly. A declared field over an editable column `Meta.fields` / `Meta.exclude`
+       keeps out of the `model_to_dict` initial, with no initial of its own or the
+       consumer's, gets the column's stored value as `model_to_dict` reads it.
+     - **A file field is never disabled.** Django cleans a disabled file field's initial
+       through `FileField.to_python`, a storage `size()` read (an `ImageField` also opens
+       the file for Pillow), while an unbound one returns its initial, the stored file, as
+       is. An omitted file is preserved by the bound `form_class(instance=…)` via its
+       `initial`, never re-supplied and never cleared, and an upload or a
+       `ClearableFileInput` clear key a hook binds is read.
+     - **The field cleans its Python initial.** Django hands a disabled field's `clean()`
+       its initial as the Python value, never the text `prepare_value` presents: Django's
+       own fields take it (`forms.JSONField` and `MultiValueField` return it as is,
+       `ModelMultipleChoiceField.clean` reads a list of related rows through its own
+       `prepare_value`, by the `to_field_name` key). A consumer field whose `clean()`
+       cannot take its Python initial raises, and the exception propagates. A field whose
+       input shape disagrees with its column (Decision 7: a `MultipleChoiceField` over a
+       column without choices that is neither an `ArrayField` nor a `JSONField`, a built-in
+       single-value field over an `ArrayField`) cleans the stored value in the column's
+       shape, which it refuses unless the form presents it in the field's shape
+       (`self.initial[<field>]` in `__init__`, a `get_initial_for_field` override), or,
+       through a field that accepts the stored list itself, writes the value it makes of
+       it; the build warns of each such field. An initial the field's widget cannot present
+       (a list longer than a `SplitArrayWidget`'s `size`, a `datetime` a
+       `SplitDateTimeWidget` cannot split into the current time zone's wall clock) is that
+       field's error before `is_valid()`, as a sent one is.
      - **A single FK's form key must be one the form field looks up.** A NULL column
-       still comes from `model_to_dict` (the form's empty value). Every non-null stored
-       key passes one representability check
-       (`django_strawberry_framework/forms/resolvers.py::_unrepresentable_choice`) before the form is bound, and a
-       failure is the form field's own `invalid_choice` error mapped through
-       `_form_errors_to_field_errors`: the mutation fails before the form is bound, so
-       nothing is written, and the stored key is never reinterpreted or replaced by an
-       empty value. Two keys fail it. A form key in the field's `empty_values` (a
-       `to_field` or text key holding `""`, stored when the form key is the stored
-       column, projected from the related row for the third shape) cleans to empty in
-       `ModelChoiceField.to_python` before any lookup, so it would bind as a clear
-       whether or not a row carries it; the stored-column case is decided by the stored
-       value alone, with no query. And for the third shape a stored key whose related
-       row is missing (a `db_constraint=False` key left dangling) has no form-key value:
-       the stored key and the form key are different namespaces, so binding the stored
-       key could resolve an unrelated row whose form key equals it. When the form key is
-       the stored column and is not empty, the bound form's own lookup already refuses a
-       dangling key with the same error. A provided relation passes the same check at
-       its decode (Decision 7).
-     - **A file field contributes no key at all.** `model_to_dict` yields the stored
-       relative path, which is not a re-bindable `data=` value for a field fed from
-       `files=`, so file fields are excluded from the reconstruction entirely.
-     - **A field whose input shape disagrees with its column binds the form's initial.**
-       A `MultipleChoiceField` over a column without choices that is neither an
-       `ArrayField` nor a `JSONField` stores the single value its form made of a list, and a
-       built-in single-value field over an `ArrayField` the list its form made of one value
-       (Decision 7); the field refuses either stored value, except a field that accepts the
-       stored list itself (a `CharField` reads its text, a `BooleanField` its truthiness).
-       The reconstruction leaves it
-       out, and once `get_form` has built the form its omitted value is bound from
-       `form.get_initial_for_field`
-       (`django_strawberry_framework/forms/resolvers.py::_bind_omitted_shape_disagreeing_initials`):
-       the `ModelForm`'s row-derived `initial` after any `__init__` adjustment, so a form
-       that presents the stored value in the field's shape in `self.initial[<field>]`
-       (splitting the text, picking an element of the list) keeps it unchanged, and one
-       that does not fails the update under full-form validation or, through a field
-       that accepts the stored list itself, writes the value it makes of it. Reading the
-       built form rather
-       than constructing another honors `get_form` / `get_form_kwargs` overrides and adds no
-       query. The initial is bound under `form.add_prefix(<field>)`, and in parts under the
-       keys a multi-key widget reads, into a replacement of the bound data
-       (`django_strawberry_framework/forms/resolvers.py::_bind_form_values`): a
-       `MultiValueDict` (a `QueryDict`, immutable or not) is copied and the
-       initial set with `setlist`, any other mapping merged into a `dict`; an initial longer
-       than a `SplitArrayWidget`'s `size` is the field's `max_length` error.
-
-     - **A single-value field over a `JSONField` listing no choices, and a `forms.JSONField`
-       over any column, bind the form's presentation.** A field typed by the form field over
-       a column holding JSON as given (Decision 7) reads text, and the stored value is a JSON
-       value; a `forms.JSONField` reading one key parses a stored string as the JSON text it
-       spells (`django_strawberry_framework/forms/inputs.py::presented_column` names both).
-       So the reconstruction leaves it out and, once `get_form` has built the form, binds the
-       field's
-       `prepare_value` of `form.get_initial_for_field`
-       (`django_strawberry_framework/forms/resolvers.py::_bind_omitted_json_presentations`),
-       what Django's `BoundField.value` presents for an unbound field and an HTML post sends
-       back unchanged: a `CharField` presents the stored object as is and cleans it to its
-       Python text, which `_keep_omitted_columns` writes back as the stored value; a field
-       presenting JSON text (a `prepare_value` returning `json.dumps`, as
-       `forms.JSONField`'s does, or an `__init__` setting `self.initial[<field>]`) reads the
-       stored value back, and one presenting no JSON text while parsing it fails as Django's
-       own edit form does. The restore compares the bound value with the field's
-       `prepare_value` of the instance's stored value, so an `initial=` or `__init__`
-       presenting another value is the consumer's and is written as the form cleans it; a
-       value a `get_form` hook binds for the field is kept, never replaced by the
-       presentation. The field's `prepare_value` is handed the stored value (as the initial,
-       and for the restore's comparison), so it must accept every value the column stores,
-       as Django's own rendering of an edit form over the row requires.
+       cleans to the form's empty value. A non-null stored key passes one representability
+       check (`django_strawberry_framework/forms/resolvers.py::_unrepresentable_choice`)
+       before `is_valid()`, and a failure is the form field's own `invalid_choice` error
+       mapped through `_form_errors_to_field_errors`: nothing is written, and the stored
+       key is never reinterpreted or replaced by an empty value. When the field resolves
+       its choice by the column the relation stores (`to_field_name or "pk"` names
+       `ForeignKey.target_field`, as every generated field does,
+       `django_strawberry_framework/forms/resolvers.py::_stored_key_is_form_key`), the
+       stored key is the form key and no related row is read; otherwise (a `to_field_name`
+       naming another column, or a `to_field_name`-**less** field over a
+       `ForeignKey(to_field=…)`) the field's initial is set to its `prepare_value` of the
+       related row. Two keys fail the check. A form key in the field's `empty_values` (a
+       `to_field` or text key holding `""`) cleans to empty in `ModelChoiceField.to_python`
+       before any lookup, so it would clear the relation whether or not a row carries it;
+       the stored-column case is decided by the stored value alone, with no query. And a
+       projected key's related row that is missing (a `db_constraint=False` key left
+       dangling) has no form-key value: the stored key and the form key are different
+       namespaces, so cleaning the stored key could resolve an unrelated row whose form
+       key equals it. When the form key is the stored column and is not empty, the
+       field's own lookup already refuses a dangling key with the same error. An initial
+       consumer code sets for the field is the consumer's and is cleaned as given. A
+       provided relation passes the same check at its decode (Decision 7).
 
      This yields true partial
      semantics — omitted scalars,
      FKs, M2Ms, and files are preserved; provided fields update — **and** the form
-     validates the full merged set, so `unique_item_per_category` validates correctly
-     when only `name` changes (the unchanged `category` comes from the instance). The
+     validates the full row in one pass: `unique_item_per_category` validates correctly
+     when only `name` changes (the unchanged `category` is cleaned from the instance), a
+     form `clean()` reads every field in `cleaned_data`, a model `clean()` error keyed to
+     an omitted field lands on that field, and uniqueness runs through the form's own
+     `validate_unique()` with its `Meta.error_messages`. The
      form validates each omitted field's cleaning of its stored value, so a field or
      uniqueness refusal of that cleaned value still blocks the update; once the form
-     is valid, each omitted non-relation column `construct_instance` writes gets its
+     is valid, each disabled non-relation, non-file column `construct_instance` writes,
+     an omitted field's or one the consumer declared `disabled`, sent or omitted, gets its
      stored value back on the instance (`Field.save_form_data`) where the form field's
      own cleaning rewrote it (a `CharField`'s `strip` of a text column, its text of a
      `JSONField` value, its `""` for a stored `NULL`, a date a `DateField` subclass reads
-     off a `DateTimeField`)
-     (`django_strawberry_framework/forms/resolvers.py::_keep_omitted_columns`). A value a
-     `get_form` / `get_form_kwargs` hook binds (in a copy of the data or set in place
-     in the mapping it is handed, which the package reads before `get_form` runs), a
+     off a `DateTimeField`, the zeroed microseconds a `DateTimeInput`, `TimeInput` or
+     `SplitDateTimeWidget` presents a stored `datetime` / `time` with)
+     (`django_strawberry_framework/forms/resolvers.py::_keep_disabled_columns`). A value a
+     `get_form` / `get_form_kwargs` hook binds for an omitted field (in a copy of the data
+     or set in place in the mapping it is handed), a
      `clean_<field>` or form `clean()` sets, or a model `clean()` sets for an omitted
      field is the consumer's and is written, as is anything a consumer `save()` writes
      after; a value equal to the form field's own cleaning of the stored value cannot
      be told from that cleaning and keeps the stored value, so a consumer `save()` is
-     where such a value is written. A `disabled` field's column keeps its stored value
-     too, whether the input omits the field or sends a value: Django cleans the initial
-     `ModelForm` built from the instance, never a bound value, and a `DateTimeInput`,
-     `TimeInput` or `SplitDateTimeWidget` presents a stored `datetime` / `time` there with
-     its microseconds zeroed (`BaseForm.get_initial_for_field`), so the form field's own
-     cleaning drops them. The initial is read through the form's own
+     where such a value is written. The initial is read through the form's own
      `get_initial_for_field`, asked of a copy of the field whose widget keeps microseconds
      (`django_strawberry_framework/forms/resolvers.py::_set_initial`), so an initial
      consumer code sets (a `get_form_kwargs` `initial=`, an `__init__`, a
@@ -1765,18 +1754,19 @@ write flavor rides.
      kept. It
      matches the `036` model-driven `PartialInput` contract (consistent partial-update
      UX across both mutation flavors), not graphene-django's full-update form.
-     - **Required extra (non-model) form fields.** The reconstruction only supplies
-       **model-backed** fields, so a `ModelForm`'s extra declared field with no model
-       column (a `confirm`, a captcha, an action flag) has **no instance value to
-       reconstruct**. The pinned rule: in the `<FormClass>PartialInput`, model-backed
-       fields are forced optional (reconstructed), but a **non-model form field keeps
+     - **Required extra (non-model) form fields.** An omitted model-backed field cleans
+       its stored value, but a `ModelForm`'s extra declared field with no model
+       column (a `confirm`, a captcha, an action flag) has **no stored value**. The
+       pinned rule: in the `<FormClass>PartialInput`, model-backed
+       fields are forced optional (cleaned from the row when omitted), but a **non-model
+       form field keeps
        its declared `field.required`** ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)).
        So a **required** extra field stays required on update (the caller must supply
        it — it is in `provided_data`, never silently `None`), while an **optional**
-       extra field may be omitted (and the bound form applies its own `initial` /
+       extra field may be omitted (disabled, the bound form cleans its own `initial` /
        empty value). This avoids both failure modes — an all-optional
        input that lets a caller omit a required extra field (then the bound form fails
-       required validation confusingly) and a meaningless reconstructed `initial`.
+       required validation confusingly) and a meaningless empty `initial`.
    Then `form.is_valid()`. A failure maps `form.errors` onto the
    [`FieldError` envelope][glossary-fielderror-envelope] by **reusing the `036`
    mapper directly, not a parallel one**: `form.errors.as_data()` yields the
@@ -1852,11 +1842,8 @@ write flavor rides.
    for a form-declared, non-`disabled`, editable non-pk column that
    `construct_instance` writes (its `Meta.fields` / `Meta.exclude` keep it) and whose
    bound `form.data` (what `get_form` bound, after any override, read under
-   `form.add_prefix(<field>)`) holds `None` (an explicit `null`, or, on a `null=True`
-   column, an update omitting the field over a stored `NULL`, which the reconstruction
-   binds as the row holds it and whose `NULL` the instance already holds again where
-   the form field's own cleaning made a value of it, step 4; a `null=False` column
-   stores no `NULL`), or, on a create, nothing under any key the field's widget reads, in
+   `form.add_prefix(<field>)`) holds `None` (an explicit `null`; an update's omitted
+   field is disabled and keeps its stored `NULL`, step 4), or, on a create, nothing under any key the field's widget reads, in
    `form.data` or `form.files`, for a `null=True` column with no `default` (the input
    omitted it and no hook bound a value or its parts; Django's
    `construct_instance` keeps a default only for a column that has one), a cleaned value
@@ -1995,8 +1982,8 @@ write flavor rides.
    Django `error_messages["null"]` as the message, the model flavor's message too
    (`django_strawberry_framework/utils/errors.py::null_field_error`), so a custom or
    translated message is sent as is. A `""` consumer code sets on a `null=True` column the
-   refused save writes (a `clean_<field>`, a `get_form` / `get_form_kwargs` binding, an
-   update hook dropping the reconstructed key; the form field's own cleaning of a client's
+   refused save writes (a `clean_<field>`, a `get_form` / `get_form_kwargs` binding; the
+   form field's own cleaning of a client's
    `null` or create omission is stored as `NULL` before the save) is named only where the
    column's own `to_python("")` raises a `ValidationError`, and is that error, keyed and
    pathed like the `null` error: Django's code `invalid` and message with its `params`
@@ -2290,7 +2277,7 @@ Rationale companion: [Decision 14][rationale-d14].
 | --- | --- | --- |
 | 1 — form-field converter + reverse map + the two form-derived inputs | [`forms/converter.py`][forms-converter] (`convert_form_field` fail-loud dispatch + the four `kind` constants, re-exported from [`utils/inputs.py`][utils-inputs]), [`forms/inputs.py`][forms-inputs] (`<FormClass>Input` + `<FormClass>PartialInput` from `base_fields`, the per-field [`utils/inputs.py`][utils-inputs]`::InputFieldSpec` reverse-map record, a choice field's narrowed column enum, shape identity, narrowing + create / partial required guards, `get_form_fields()` basis), [`forms/__init__.py`][forms-init] | [`tests/forms/test_converter.py`][test-forms] + [`tests/forms/test_inputs.py`][test-forms] — every form-field class, id mapping, `Upload`, the reverse-map + `kind` flag, custom-field raise, `base_fields` discovery, the create + partial input shapes, shape-identity collision/dedupe, `Meta.fields`/`exclude` fail-loud + empty-set + required guards |
 | 2 — the two base classes + `Meta` validation + bind seams | [`forms/sets.py`][forms-sets] (the form bases, their declaration registry via the shared `make_declaration_registry`), [`mutations/sets.py`][mutations-sets] (the overridable `_validate_meta` / `build_input` / `input_type_name` / `input_module_path` / `resolve_sync` / `resolve_async` seams, model-defaulted), [`mutations/inputs.py`][mutations-inputs] (`build_payload_type` emits the model-less `{ ok errors }` plain-form payload from the same builder + materialize ledger, selected by a `resolve_object_type` returning `None`), [`types/finalizer.py`][types-finalizer] (`bind_form_mutations()` in phase 2.5), the three form clear rows announced via `register_subsystem_clear` and drained by [`registry.py`][registry]'s `iter_subsystem_clears()`, [`__init__.py`][init] (two exports) | [`tests/forms/test_sets.py`][test-forms] + [`tests/mutations/test_sets.py`][test-mutations] — `Meta` matrix incl. `delete`-rejected + `form_class`-accepted, both bind paths, no-primary error, model-flavor seam defaults |
-| 3 — form relation decoder + resolver pipeline + field-factory dispatch | [`forms/resolvers.py`][forms-resolvers] (the visibility-on-every-branch form relation decoder, the `kind`-split decode, the partial-update reconstruction, the sync/async entries over `run_write_pipeline_sync`), [`forms/sets.py`][forms-sets] (the `ModelForm` base's `resolve_*` seams via `resolver_seams` and the plain base's own model-less pair, `get_form_kwargs` / `get_form` construction hooks on both bases, `perform_mutate` / `check_permission` on the plain base, the `guard_required` waiver, `_input_field_specs` stashed at bind for the decode reverse map), [`mutations/fields.py`][mutations-fields] (the own-`_mutation_meta` + declaration-ledger target check, `resolve_sync` / `resolve_async` dispatch with the `operation != "form"` `id` gate, `data:` lazy-ref via `input_type_name` / `input_module_path`) | [`tests/forms/test_resolvers.py`][test-forms] + [`tests/mutations/test_fields.py`][test-mutations] — create/update, decode `data=`/`files=` split, relation visibility on Relay **and** raw-pk single+multi (the hidden Relay multi member live in `test_form_relation_binding_api.py::test_form_relay_m2m_member_the_target_hook_hides_is_refused`), `to_field_name`, `IntegrityError` envelope, `get_form_kwargs`/`get_form` hooks, partial-update preservation + required-extra rule, envelope + `"__all__"`, plain-form `ok`+`errors`, visibility locate, write-auth, sync+async, G2 plan-shape, model-flavor dispatch |
+| 3 — form relation decoder + resolver pipeline + field-factory dispatch | [`forms/resolvers.py`][forms-resolvers] (the visibility-on-every-branch form relation decoder, the `kind`-split decode, the partial update's disabling of omitted fields, the sync/async entries over `run_write_pipeline_sync`), [`forms/sets.py`][forms-sets] (the `ModelForm` base's `resolve_*` seams via `resolver_seams` and the plain base's own model-less pair, `get_form_kwargs` / `get_form` construction hooks on both bases, `perform_mutate` / `check_permission` on the plain base, the `guard_required` waiver, `_input_field_specs` stashed at bind for the decode reverse map), [`mutations/fields.py`][mutations-fields] (the own-`_mutation_meta` + declaration-ledger target check, `resolve_sync` / `resolve_async` dispatch with the `operation != "form"` `id` gate, `data:` lazy-ref via `input_type_name` / `input_module_path`) | [`tests/forms/test_resolvers.py`][test-forms] + [`tests/mutations/test_fields.py`][test-mutations] — create/update, decode `data=`/`files=` split, relation visibility on Relay **and** raw-pk single+multi (the hidden Relay multi member live in `test_form_relation_binding_api.py::test_form_relay_m2m_member_the_target_hook_hides_is_refused`), `to_field_name`, `IntegrityError` envelope, `get_form_kwargs`/`get_form` hooks, partial-update preservation + required-extra rule, envelope + `"__all__"`, plain-form `ok`+`errors`, visibility locate, write-auth, sync+async, G2 plan-shape, model-flavor dispatch |
 | 4 — products live form surface | [`products/forms.py`][products-forms], [`products/schema.py`][products-schema], `Item.attachment` | [`test_products_api.py`][test-products-api] — live create/update via `ModelForm`, `categoryId`-through-form, partial-update preservation, `form.errors` envelope, write-auth, a raw multipart `Upload` test, plain-form success + validation + deny-by-default |
 | 5 — docs | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`GOAL.md`][goal], [`TODAY.md`][today], [`docs/TREE.md`][tree] | — |
 
@@ -2318,15 +2305,17 @@ Rationale companion: [Decision 14][rationale-d14].
   (`django_strawberry_framework/forms/resolvers.py::_require_backing_row`). The message names
   the instance's class, never the row, whose `__str__` may read a relation an unsaved row
   does not hold.
-- **`update` partial-update preservation.** The resolver reconstructs the full
-  bound payload from the located row's values over the form's **full declared** field
-  set, overlaid by the provided fields, with `files = provided_files`, before
-  `form_class(data=, files=, instance=<row located via get_queryset>)` — in **three**
-  shapes, so an omitted field binds exactly as a provided one decodes to
+- **`update` partial-update preservation.** The resolver binds the provided fields to
+  `form_class(data=, files=, instance=<row located via get_queryset>)` and disables
+  every field of the form's **full declared** field set the input omitted, so Django
+  cleans each one's initial, the stored value
   ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)).
   So a `name`-only update preserves the unprovided scalar (`description`), the FK
-  (`category`, as its current pk), the M2M (`genres`, as the current pk list), and any
-  file field (omitted → kept via the bound form's `initial`). An omitted column keeps
+  (`category`), the M2M (`genres`), and any file field (never disabled; omitted → kept
+  via the bound form's `initial`). An initial consumer code sets for an omitted field is
+  cleaned and written; a value a hook binds under any key the field reads, its widget's
+  part keys included, is the consumer's and the field is not disabled; a consumer field
+  whose `clean()` cannot take its Python initial raises. An omitted column keeps
   its stored value even where the form field's own cleaning would rewrite it (a
   stripped `"  padded  "`, a `JSONField` value's text, `""` for a stored `NULL`, a
   lossy `DateField` subclass's midnight): the form validates the cleaned value, so its
@@ -2400,11 +2389,11 @@ Rationale companion: [Decision 14][rationale-d14].
   `ArrayField` whose
   `base_field` lists choices takes the element's read enum, or the generated enum of the
   element values its choices admit. A create and an update naming the field store the list
-  `clean_<field>` makes; an omitted one binds the form's initial (its `__init__` or
+  `clean_<field>` makes; an omitted one cleans the form's initial (its `__init__` or
   `get_form_kwargs`): kept when it presents one stored element, otherwise the stored list is
-  bound and the update is refused field-keyed with nothing written (`invalid_choice` for a
+  cleaned and the update is refused field-keyed with nothing written (`invalid_choice` for a
   choice field, `invalid` for a number field), except through a field that accepts the
-  stored list itself (a `CharField` binds its text, a `BooleanField` its truthiness), whose
+  stored list itself (a `CharField` cleans its text, a `BooleanField` its truthiness), whose
   value is then written. A value the form accepts and leaves un-wrapped (no `clean_<field>`)
   reaches Django's list validation inside `is_valid()` as a scalar and fails there with
   Django's own exception (`JSONDecodeError`, `TypeError`): a top-level error, masked under
@@ -2421,17 +2410,17 @@ Rationale companion: [Decision 14][rationale-d14].
   `Boolean`), optional on create and update; a JSON object, list, number or boolean sent to a
   `String` is the variable coercion error with nothing written, and text sent is cleaned by the
   form (a plain `CharField` stores `'{"a": 1}'` as that JSON string, a parsing one the object).
-  An explicit `null` stores `NULL`. An update omitting it binds the field's presentation of its
-  initial: a plain `CharField` keeps a stored object, list, string or `NULL` (the restore), a
-  field presenting JSON text (`prepare_value`, or `self.initial` in `__init__`) reads every
-  stored JSON kind back, a field the form's `__init__` drops keeps the column, an `initial=`
-  naming another value writes that value and a hook-bound text is kept; a field parsing JSON
-  text it was never presented as text fails on a stored object as Django's own edit form does.
+  An explicit `null` stores `NULL`. An update omitting it cleans the field's initial, the
+  stored Python value: a plain `CharField` keeps a stored object, list, string or `NULL` (the
+  restore), a field whose `__init__` sets `self.initial` to the stored value's JSON text, or
+  whose `clean()` reads the stored value as given, reads every stored JSON kind back, a field
+  the form's `__init__` drops keeps the column, and a hook-bound text is kept; a field parsing
+  its value as JSON text raises on a stored object, the Python value it is handed.
   A `forms.JSONField`, a `MultipleChoiceField`, a bare `forms.Field` and a column subclass
   converting in `to_python` keep `JSON`. A `JSONField` listing choices is a choice column: the
   `TypedChoiceField` Django builds for it, and a declared `ChoiceField` / `TypedChoiceField`,
   keep the column's choice enum (narrowed by the form's choices as any choice column's is), and
-  an update omitting it reconstructs the stored value from the row.
+  an update omitting it cleans the stored value from the row.
 - **A `forms.JSONField` sent a JSON value.** A `forms.JSONField` reading one key parses a
   string as JSON text, so the value its `JSON` or choice-enum input sends is bound as its
   `prepare_value` of it: a JSON string (`"hi"`, one whose text is JSON, `"null"`, `""`, text
@@ -2439,8 +2428,8 @@ Rationale companion: [Decision 14][rationale-d14].
   spells, and `{}` / `[]` are stored, not read as empty; numbers, booleans, objects and lists
   as sent; an explicit `null` stores `NULL`. The default `ModelForm` field, a subclass, a
   prefixed form and a plain `Form` alike; the field's decoder reads the presentation as it
-  reads an HTML post. An update omitting it binds its presentation of the stored value and
-  keeps every stored kind. A `disabled` field, a field an `__init__` rebuilds as a text field
+  reads an HTML post. An update omitting it cleans the stored value as given (Django's
+  `forms.JSONField` returns a disabled field's initial as is) and keeps every stored kind. A `disabled` field, a field an `__init__` rebuilds as a text field
   and a value a hook binds are left as bound; over a text column listing no choices it is
   typed `String` and the text sent is parsed. A consumer `prepare_value` that does not
   round-trip through its `to_python` fails as Django's own edit form does.
@@ -2450,7 +2439,7 @@ Rationale companion: [Decision 14][rationale-d14].
   the list sent, created or updated (Django's own `required` rule stands: a required one sent a list with no truthy element, `[0]` included, answers "This field is required."): the list is bound one element per
   `<field>_<index>` key, padded to `size` with `None`, so `[]` is a value (the column
   default fills only a create omitting the field) and an update omitting it keeps the
-  stored list. A list longer than `size`, sent or reconstructed from the stored row, is
+  stored list. A list longer than `size`, sent or the stored list of an omitted field, is
   the field's `max_length` error with `ArrayMaxLengthValidator`'s message, nothing
   written; a shorter one keeps Django's own semantics (`remove_trailing_nulls` drops the
   padding, otherwise each padded `None` is cleaned by the base field). A
@@ -2460,8 +2449,8 @@ Rationale companion: [Decision 14][rationale-d14].
   `get_form_kwargs` / `get_form` hook or a form `__init__` that rebinds the values as
   their text (a `QueryDict` of each value's `str()`, as a browser posts it) hands
   `decompress` text it cannot split: the `AttributeError` it raises propagates before
-  `is_valid()`, masked on the wire, nothing written (created, updated, or an
-  update omitting the field, whose stored value is bound); a hook keeps the package's
+  `is_valid()`, masked on the wire, nothing written (created or updated); a hook keeps
+  the package's
   values (a `QueryDict` built with `setlist`) or binds the parts under the widget's keys,
   and a one-key `DateTimeField` parses the text. A datetime whose wall clock in the
   current time zone leaves years 1..9999, which `SplitDateTimeWidget.decompress` cannot
@@ -2508,7 +2497,7 @@ Rationale companion: [Decision 14][rationale-d14].
   `DjangoModelPermission` default / no optimizer re-fetch
   ([Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling)).
 - **A required extra (non-model) `ModelForm` field on `update`.** It has no
-  instance value to reconstruct, so it keeps its `field.required` in the partial
+  stored value, so it keeps its `field.required` in the partial
   input (the caller must supply it); an optional extra field may be omitted
   ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)).
 - **A relation field with `to_field_name`.** A `ModelChoiceField` /
@@ -2523,14 +2512,14 @@ Rationale companion: [Decision 14][rationale-d14].
   create never binds such a field and builds. A bound form whose `__init__` or `get_form`
   rebuilt a relation field over another model (a subclass of the target agrees) or another
   key column is a request-time `ConfigurationError` before `is_valid()`, nothing written,
-  on a provided relation and on one an update rebinds from the stored key alike. A row whose stored `to_field` key is `NULL` is the relation error,
+  on a provided relation and on one an update cleans from the stored key alike. A row whose stored `to_field` key is `NULL` is the relation error,
   whatever the field is keyed by, including a field keyed by the stored column itself;
-  a key `""` stays the field's `invalid_choice` error (below). An `update` that omits the field rebinds the located row's related object the same
+  a key `""` stays the field's `invalid_choice` error (below). An `update` that omits the field cleans the located row's related object's key the same
   way whenever the form's key is not the column the relation stores, including a
   `to_field_name`-less field over a `ForeignKey(to_field=…)`
   ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)).
   An omitted field whose stored key names no row is that field's `invalid_choice` error
-  with nothing written, never a rebind by the stored key or a clear. So is a single
+  with nothing written, never a lookup by the stored key or a clear. So is a single
   relation, omitted or provided, whose form-key value the field cleans to empty (a
   `to_field_name` or text key holding `""`), whether or not a row carries it; an M2M
   member keyed `""` is looked up like any member and linked. An M2M list element is never
@@ -2550,7 +2539,7 @@ Rationale companion: [Decision 14][rationale-d14].
   [`ConfigurationError`][glossary-configurationerror] naming the missing field(s) — a
   bound form cannot succeed without it and `initial` is no substitute; an **update**
   narrowing that drops a required **column-less** field is rejected at bind for the
-  same reason, since the reconstruction can only supply model-backed fields. Both are
+  same reason, since only a model-backed field has a stored value to clean. Both are
   waived when `get_form_kwargs` / `get_form` is overridden to supply the values.
 - **Write-time `IntegrityError`.** A valid `ModelForm` save (or the plain-form
   `perform_mutate` save) that loses a concurrent-uniqueness race or hits a residual DB
@@ -2648,7 +2637,7 @@ Rationale companion: [Decision 14][rationale-d14].
   Django's own form field. A `null=True` text column (`empty_strings_allowed`) keeps a
   `""` its form field cleans `None` or the absent key to, Django's empty value for it. A
   `""` consumer code sets on a non-text `null=True` column (a `clean_<field>`, a
-  `get_form_kwargs` binding, an update hook dropping the reconstructed key) is refused
+  `get_form_kwargs` binding) is refused
   by the save, and answers the column's own `to_python("")` refusal, code `invalid` and
   Django's message, keyed by the column, nothing written; where `to_python` raises no
   `ValidationError` the save's own exception propagates
@@ -2735,7 +2724,7 @@ behavior reachable through `/graphql/`, package tests own internals.
   preservation** — a `name`-only `updateItemViaForm` preserves `description` and
   `category` (FK), and `unique_item_per_category` still fires when only `name` changes
   to a value already taken under the unchanged `category` (the partial-update
-  contract); a non-colliding partial update whose reconstruction reads no category (the
+  contract); a non-colliding partial update whose omitted `category` reads no category (the
   one real `products_category` SELECT is the bound form's choice lookup); write
   authorization (anonymous denied, a
   caller missing the model perm denied, a permitted caller succeeds); the
@@ -2786,12 +2775,12 @@ behavior reachable through `/graphql/`, package tests own internals.
   `updateBranchCityPicksViaForm` / `updateBranchCityPicksSplitViaForm` write `Branch.city`
   through a `MultipleChoiceField` joined in `clean_city`: the inputs type `city` as a list,
   a create stores the joined picks, a provided list replaces them, and an omitted `city`
-  keeps them through the form splitting the stored text into its initial (bound as given, to
-  an immutable `QueryDict`, or under the form prefix `p`:
+  keeps them through the form splitting the stored text into its initial (cleaned alike under
+  an immutable `QueryDict` hook and the form prefix `p`:
   `updateBranchCityPicksQueryDictViaForm` / `updateBranchCityPicksPrefixedViaForm`) and is refused
   "Enter a list of values." with nothing written through the one that does not, at the
   statements a provided `city` runs
-  (`test_library_api.py::test_branch_city_picks_update_binds_an_omitted_city_from_the_form_initial_over_http`).
+  (`test_library_api.py::test_branch_city_picks_update_cleans_an_omitted_city_from_the_form_initial_over_http`).
   **A prefixed form** — over a class-level prefix (`createItemViaPrefixedForm` /
   `updateItemViaPrefixedForm`), a `get_form_kwargs` `prefix=` over the package's data
   (`...KwargsPrefixedForm`) or `dict(data)` copies (`...CopiedKwargsPrefixedForm`) and
@@ -3136,8 +3125,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     `SelectDateWidget`'s part keys over such a column with no default is written, sync and
     async
     (`tests/forms/test_resolvers.py::test_modelform_create_omitting_a_field_a_hook_binds_under_its_widget_parts_writes_it`);
-    a `""` a `clean_value` (create and update), a `get_form_kwargs` binding or an update hook
-    dropping the reconstructed key sets on an integer, decimal, date or UUID column is the
+    a `""` a `clean_value` (create and update) or a `get_form_kwargs` binding sets on an
+    integer, decimal, date or UUID column is the
     column's own `to_python` refusal (code `invalid`, Django's message) on a `null=True`
     column and its `null` error on a `null=False` twin, nothing written
     (`tests/forms/test_resolvers.py::test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal`),
@@ -3165,7 +3154,7 @@ behavior reachable through `/graphql/`, package tests own internals.
     (`::test_modelform_split_array_field_writes_the_list_sent`), keeps the stored list on
     an update omitting it and the column default on a create omitting it
     (`::test_modelform_split_array_field_omitted_keeps_the_stored_list`), refuses a list
-    longer than `size`, sent or reconstructed, as `max_length` with nothing written
+    longer than `size`, sent or an omitted field's stored list, as `max_length` with nothing written
     (`::test_modelform_split_array_field_longer_than_size_is_refused`), and answers an
     explicit `null` with the column's `null` error
     (`::test_modelform_split_array_field_explicit_null_is_the_column_null_error`), sync
@@ -3199,12 +3188,12 @@ behavior reachable through `/graphql/`, package tests own internals.
     beside a hook's own prefixed copy
     (`::test_modelform_multi_widget_field_writes_the_compressed_value`); the padding, the
     refusal (also from a `MultiValueDict`, a `doseq` `QueryDict` and a hook's prefixed
-    copy), a `disabled` field's stored value and an omitted field's initial bound under a
-    split widget's keys run on SQLite through a driver-free `SplitArrayWidget` double
+    copy), a `disabled` field's stored value and an omitted field's initial under a
+    split widget run on SQLite through a driver-free `SplitArrayWidget` double
     (`::test_modelform_split_array_widget_binds_each_element_padded_to_size`,
     `::test_modelform_split_array_widget_value_past_size_is_refused`,
     `::test_disabled_split_widget_field_keeps_its_stored_value_past_size`,
-    `::test_omitted_initial_binds_under_the_split_widget_keys`), and the key and entry
+    `::test_omitted_field_cleans_its_initial_under_a_split_widget`), and the key and entry
     walk on its own in `tests/utils/test_widgets.py` (with a `decompress` that answers
     no list, a `decompress` `ValidationError` kept, its `OverflowError` the value's `invalid`
     refusal only when Django's native `to_current_timezone` also overflows, otherwise a
@@ -3244,10 +3233,16 @@ behavior reachable through `/graphql/`, package tests own internals.
     `::test_an_overflow_inside_a_plain_form_s_is_valid_propagates`);
     **the `get_form_kwargs` / `get_form` hook** — an override injecting `user` and one
     scoping a `ModelChoiceField.queryset` (input shape unchanged); **partial-update
-    reconstruction at the unit tier** — omitted scalar / FK / M2M preserved from the
-    located instance (an omitted FK reads its related row only when the form's key is
-    not the column the relation stores: no query for a pk-keyed field over `Book.shelf`,
-    one for a `code`-keyed one), omitted file preserved via the bound form's `initial`, a
+    disabled omitted fields at the unit tier** — omitted scalar / FK / M2M preserved from
+    the located instance (an omitted FK keyed by the pk over `Book.shelf` cleans its stored
+    pk, one keyed by another column than the stored `to_field` cleans the related row's
+    key, a dangling one is `invalid_choice`), omitted file preserved via the bound form's
+    `initial` and a hook's upload or clear key read, a consumer `initial=`, a hook's
+    widget parts, a hook dropping an omitted key (nothing changes), a widget reading
+    another key, a `Model.clean()` error keyed to an omitted field, a form `clean()`
+    reading an omitted field's stored value, `Meta.error_messages` and a `validate_unique`
+    override on a sent-and-omitted collision, two consecutive updates through one
+    mutation, a consumer field refusing its Python initial (raises), a
     **required extra non-model field omitted → required error** while an optional one
     may be omitted), and `unique_item_per_category` validating on a one-field
     change; the **plain-form `ok` + `errors` payload** and the `perform_mutate(self,
@@ -3423,16 +3418,12 @@ The completion contract.
    update) + a **separate `provided_files`** (uploaded `Upload` values, never in
    `data=`); construction goes through the overridable `get_form_kwargs(info, *, data,
    files, instance=None)` hook — `create` builds `form_class(**get_form_kwargs(…,
-   data=provided_data, files=provided_files))`, `update` reconstructs the **full partial
-   payload** from the located row over the form's full declared field set, overlaid by
-   `provided_data` and in the three shapes a provided field decodes to (an omitted field
-   whose input shape disagrees with its column binds the built form's initial, and an
-   omitted single-value field over a `JSONField` listing no choices, or an omitted
-   `forms.JSONField`, the field's `prepare_value` of it; a `forms.JSONField` sent a value
-   its `prepare_value` of that value), with
-   `files = provided_files`, then `form_class(**get_form_kwargs(…, instance=<located
-   row>))` — so omitted scalar / FK / M2M / file values are preserved (a scalar as
-   stored, not as the form field cleans it) and
+   data=provided_data, files=provided_files))`, `update` builds
+   `form_class(**get_form_kwargs(…, instance=<located row>))` over the same provided
+   data (a `forms.JSONField` sent a value binds its `prepare_value` of that value) and
+   disables every field of the form's full declared field set the input omitted, so
+   Django cleans its initial, the stored value — so omitted scalar / FK / M2M / file
+   values are preserved (a scalar as stored, not as the form field cleans it) and
    `unique_item_per_category` validates on a one-field change. The built form's data is
    re-keyed under the keys each field's widget reads (`form.add_prefix`, and a
    `MultiWidget`'s or `SplitArrayWidget`'s own keys, a split list padded to `size`), a list
