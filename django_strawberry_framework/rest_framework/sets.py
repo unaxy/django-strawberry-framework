@@ -84,7 +84,6 @@ from django_strawberry_framework.write_mixins import (
     require_subclass,
     resolve_backed_model_or_raise,
     resolve_meta_model,
-    resolver_seams,
     validate_select_for_update,
 )
 from django_strawberry_framework.write_mixins import (
@@ -887,17 +886,12 @@ class SerializerMutation(DjangoMutation):
         del info, data, hook_context  # the default injects nothing; overrides may consult.
         return {}
 
-    # The sync / async serializer resolver seams (delegate to the serializer
-    # pipeline: locate -> authorize -> decode -> construct -> validate -> save ->
-    # optimizer re-fetch -> payload, riding the shared write skeleton), via
-    # the shared ``resolver_seams`` factory. The generated seams'
-    # function-local import of ``rest_framework/resolvers.py`` keeps this module free
-    # of a load-time edge to the resolver module (the ``forms/sets.py`` precedent). A
-    # type checker reads the pair from ``DjangoMutation``'s declaration, which is
-    # exactly the signature the generated seams carry.
-    if not TYPE_CHECKING:
-        resolve_sync, resolve_async = resolver_seams(
-            "django_strawberry_framework.rest_framework.resolvers",
-            "resolve_serializer_sync",
-            "resolve_serializer_async",
-        )
+    # ``DjangoMutation.resolve_sync`` / ``resolve_async`` dispatch to the serializer
+    # pipeline (locate -> authorize -> decode -> construct -> validate -> save ->
+    # optimizer re-fetch -> payload, riding the shared write skeleton), imported by name
+    # at resolve time, so this module has no load-time edge to the resolver module.
+    _resolver_module: ClassVar[str] = "django_strawberry_framework.rest_framework.resolvers"
+    _resolver_entries: ClassVar[tuple[str, str]] = (
+        "resolve_serializer_sync",
+        "resolve_serializer_async",
+    )

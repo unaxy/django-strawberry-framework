@@ -8,11 +8,11 @@ spec-036 Decision 3 / START.md). This module owns four concerns:
   nested ``Meta`` (``model`` + ``operation`` + optional ``input_class`` /
   ``partial_input_class`` / ``fields`` / ``exclude`` / ``permission_classes``);
   the metaclass validates it at class creation and registers the declaration.
-- ``DjangoMutationMetaclass`` - collects + validates ``Meta`` at class creation
-  and registers the concrete subclass (the abstract base carries no ``Meta`` and
-  is skipped, the same in-flight-base-class guard the set metaclasses rely on).
-  Built by ``write_mixins.py::make_meta_validating_metaclass`` (the shared
-  write-flavor substrate) so the plain-form flavor shares the lifecycle.
+- ``write_mixins.py::DjangoMutationMetaclass`` - collects + validates ``Meta`` at
+  class creation and registers the concrete subclass through the base's
+  ``_register_declaration`` hook (the abstract base carries no ``Meta`` and is
+  skipped, the same in-flight-base-class guard the set metaclasses rely on); the
+  plain-form flavor shares the lifecycle over its own ledger.
 - the declaration registry (``register_mutation`` / ``clear_mutation_registry`` /
   ``iter_mutations``) the finalizer bind drains. ``register_mutation`` rejects a
   late declaration after ``registry.mark_finalized()`` (spec-036 Edge cases).
@@ -69,12 +69,12 @@ from django_strawberry_framework.utils.typing import peel_strawberry_containers
 from django_strawberry_framework.utils.write_values import relation_takes_global_id
 from django_strawberry_framework.write_mixins import (
     MODEL_BACKED_WRITE_META_KEYS,
+    DjangoMutationMetaclass,
     _ValidatedMutationMeta,
     backing_model_of,
     bind_write_declarations,
     dispatch_resolver_entry,
     make_declaration_registry,
-    make_meta_validating_metaclass,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     require_model_class,
@@ -156,7 +156,8 @@ register_subsystem_clear(clear_mutation_shape_build_cache, owner="mutations.shap
 # SECOND, disjoint list - the dedup / reject / clear logic is single-sourced while
 # the two ledgers stay separate. ``register_mutation`` / ``clear_mutation_registry``
 # / ``iter_mutations`` stay the importable public names ``registry.py`` (the
-# co-clear), the metaclass, ``mutations/fields.py``, and the tests reference.
+# co-clear), ``DjangoMutation._register_declaration``, ``mutations/fields.py``, and the
+# tests reference.
 _mutation_declaration_registry: DeclarationRegistry[type[DjangoMutation]] = (
     make_declaration_registry("DjangoMutation")
 )
@@ -266,25 +267,6 @@ def _expected_input_attr_names(
     return names
 
 
-# Model-flavor metaclass: validate ``Meta`` + register onto the model declaration
-# ledger. Built by ``make_meta_validating_metaclass`` (the Decision-13 twin of
-# ``make_declaration_registry``) so the plain-form flavor instantiates the SAME
-# validate-then-register lifecycle over ``register_form_mutation``. A type checker
-# cannot follow a factory-built metaclass into a ``metaclass=`` keyword, so it sees
-# the class statement below instead; the runtime binding is the factory product.
-if TYPE_CHECKING:
-
-    class DjangoMutationMetaclass(type):
-        """The factory-built model-flavor metaclass, as a type checker sees it."""
-
-else:
-    DjangoMutationMetaclass = make_meta_validating_metaclass(
-        register_mutation,
-        name="DjangoMutationMetaclass",
-        module=__name__,
-    )
-
-
 class DjangoMutation(metaclass=DjangoMutationMetaclass):
     """Consumer-facing write-side base class (spec-036 Decision 3 / Decision 5).
 
@@ -314,6 +296,11 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         Meta: ClassVar[type]
     else:
         _mutation_meta = None
+
+    #: The declaration ledger ``DjangoMutationMetaclass`` registers a concrete subclass in.
+    _register_declaration: ClassVar[Callable[[type[DjangoMutation]], None]] = staticmethod(
+        register_mutation,
+    )
 
     # Bind outputs. The phase-2.5 bind
     # stashes the resolved primary type, the materialized input class (create /
@@ -567,13 +554,21 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
             exclude=meta.exclude,
         ).type_name
 
+    #: The resolver module and its ``(sync, async)`` entry names the ``resolve_sync`` /
+    #: ``resolve_async`` seams dispatch to. The **model default** names
+    #: ``mutations/resolvers.py::resolve_mutation_sync`` / ``resolve_mutation_async``; the
+    #: ``ModelForm`` + serializer flavors set their own pipeline's module and entries.
+    _resolver_module: ClassVar[str] = "django_strawberry_framework.mutations.resolvers"
+    _resolver_entries: ClassVar[tuple[str, str]] = (
+        "resolve_mutation_sync",
+        "resolve_mutation_async",
+    )
+
     # The overridable sync / async resolver-dispatch seams
-    # (``mutations/fields.py::_resolve`` calls them). The **model default** delegates
-    # to ``mutations/resolvers.py::resolve_mutation_sync`` / ``resolve_mutation_async``
-    # (imported by name at resolve time, so the module-load order stays independent of
-    # ``resolvers.py``); the ``ModelForm`` + serializer flavors override this pair with their
-    # own ``resolver_seams(...)`` call. Bare ``Info`` takes Strawberry's ``Any`` TypeVar
-    # defaults, so an override may type ``info`` with its own context and root.
+    # (``mutations/fields.py::_resolve`` calls them). Each imports its entry by name at
+    # resolve time (``write_mixins.py::dispatch_resolver_entry``), so the module-load order
+    # stays independent of the resolver modules. Bare ``Info`` takes Strawberry's ``Any``
+    # TypeVar defaults, so an override may type ``info`` with its own context and root.
     @classmethod
     def resolve_sync(
         cls,
@@ -584,8 +579,8 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     ) -> object:
         """Dispatch the mutation synchronously."""
         return dispatch_resolver_entry(
-            "django_strawberry_framework.mutations.resolvers",
-            "resolve_mutation_sync",
+            cls._resolver_module,
+            cls._resolver_entries[0],
             cls,
             info,
             data=data,
@@ -602,8 +597,8 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     ) -> object:
         """Dispatch the mutation asynchronously."""
         return dispatch_resolver_entry(
-            "django_strawberry_framework.mutations.resolvers",
-            "resolve_mutation_async",
+            cls._resolver_module,
+            cls._resolver_entries[1],
             cls,
             info,
             data=data,

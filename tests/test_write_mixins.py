@@ -6,7 +6,7 @@ primitives (``normalize_meta_field_selection``,
 ``require_subclass`` / ``require_model_class`` / ``require_non_delete_operation``,
 ``_validate_permission_classes``, ``validate_select_for_update``,
 ``model_backed_permission_and_lock``), including their hostile-input reads; the
-declaration-ledger and ``Meta``-validating metaclass factories; the frozen
+declaration-ledger factory and the ``Meta``-validating metaclass; the frozen
 validated snapshot and the sealed ``_mutation_meta`` head; and the shared
 phase-2.5 drain (``bind_write_declarations``).
 
@@ -47,12 +47,12 @@ from django_strawberry_framework.write_mixins import (
     COMMON_WRITE_META_KEYS,
     MODEL_BACKED_WRITE_META_KEYS,
     DeclarationRegistry,
+    DjangoMutationMetaclass,
     _validate_permission_classes,
     _ValidatedMutationMeta,
     backing_model_of,
     bind_write_declarations,
     make_declaration_registry,
-    make_meta_validating_metaclass,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     require_model_class,
@@ -161,34 +161,28 @@ def test_make_declaration_registry_dedupes_and_rejects_post_finalize() -> None:
         reg.register(Probe)
 
 
-def test_make_meta_validating_metaclass_validates_registers_and_skips_abstract() -> None:
-    """The metaclass factory single-sources validate-then-register over a register callback.
+def test_mutation_metaclass_validates_registers_and_skips_abstract() -> None:
+    """The metaclass single-sources validate-then-register over each base's register hook.
 
-    ``make_meta_validating_metaclass`` is the spec-038 Decision 13 twin of
-    ``make_declaration_registry``: a fresh metaclass over a probe register still
-    skips a no-``Meta`` base, validates + registers a concrete subclass, and keeps
-    ledgers disjoint when two metaclasses close over different registers.
+    ``DjangoMutationMetaclass`` is the spec-038 Decision 13 twin of
+    ``make_declaration_registry``: over a probe register hook it still skips a
+    no-``Meta`` base, validates + registers a concrete subclass, and keeps ledgers
+    disjoint when two bases supply different hooks.
     """
     ledger_a: list[type] = []
     ledger_b: list[type] = []
-    MetaA = make_meta_validating_metaclass(ledger_a.append, name="MetaA", module=__name__)
-    MetaB = make_meta_validating_metaclass(ledger_b.append, name="MetaB", module=__name__)
 
-    # The factory pins the produced class's identity to the caller-supplied
-    # name/module rather than leaking the function-local ``MetaValidatingMetaclass``
-    # ``__qualname__``.
-    assert (MetaA.__name__, MetaA.__qualname__, MetaA.__module__) == ("MetaA", "MetaA", __name__)
-    assert (MetaB.__name__, MetaB.__qualname__, MetaB.__module__) == ("MetaB", "MetaB", __name__)
-
-    class BaseA(metaclass=MetaA):
+    class BaseA(metaclass=DjangoMutationMetaclass):
         _mutation_meta = None
+        _register_declaration = staticmethod(ledger_a.append)
 
         @classmethod
         def _validate_meta(cls, _meta: type) -> str:
             return f"a:{cls.__name__}"
 
-    class BaseB(metaclass=MetaB):
+    class BaseB(metaclass=DjangoMutationMetaclass):
         _mutation_meta = None
+        _register_declaration = staticmethod(ledger_b.append)
 
         @classmethod
         def _validate_meta(cls, _meta: type) -> str:
@@ -544,7 +538,7 @@ def test_require_non_delete_operation_reads_a_hostile_hash_operation_as_its_text
 def test_whole_record_swap_and_deletion_on_a_real_mutation_class_are_sealed() -> None:
     """A mutation class's validated ``_mutation_meta`` head refuses reassignment and deletion.
 
-    The metaclass guard (``make_meta_validating_metaclass.__setattr__`` /
+    The metaclass guard (``DjangoMutationMetaclass.__setattr__`` /
     ``__delattr__``) refuses a post-creation rebind or deletion of
     ``_mutation_meta`` through those methods: a ``has_permission`` hook receives
     the mutation class, so an unguarded head would let one request replace the validated record

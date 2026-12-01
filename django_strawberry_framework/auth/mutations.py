@@ -63,7 +63,7 @@ from django_strawberry_framework.mutations.inputs import (
     payload_type_name,
 )
 from django_strawberry_framework.mutations.resolvers import run_write_pipeline_sync
-from django_strawberry_framework.mutations.sets import DjangoMutation, DjangoMutationMetaclass
+from django_strawberry_framework.mutations.sets import DjangoMutation
 from django_strawberry_framework.mutations.sets import (
     register_mutation as record_mutation_declaration,
 )
@@ -93,6 +93,7 @@ from django_strawberry_framework.utils.querysets import run_in_one_sync_boundary
 from django_strawberry_framework.utils.sessions import actor_transition
 from django_strawberry_framework.utils.write_values import unstorable_text_error
 from django_strawberry_framework.write_mixins import (
+    DjangoMutationMetaclass,
     _validate_permission_classes,
     backing_model_of,
     make_declaration_registry,

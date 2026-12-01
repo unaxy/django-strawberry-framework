@@ -165,7 +165,7 @@ import-guarded clear.
   branching into the model-driven base instead of isolating it in a subclass. The base
   is reused **by subclassing**, not by overloading one class with both flavors.
 - **A standalone `SerializerMutation` not subclassing `DjangoMutation`** (its own
-  metaclass + registry + bind, the model-less [`DjangoFormMutation`][glossary-djangoformmutation]
+  registry + bind, the model-less [`DjangoFormMutation`][glossary-djangoformmutation]
   shape). Rejected for the `ModelSerializer`-driven contract: it would re-implement the
   permission / locate / re-fetch / payload the base already provides; the model-less
   sibling shape is the one a plain-`Serializer` flavor would take.
@@ -436,7 +436,7 @@ belongs to the joint cut, not to any one card's spec. `039` and `040` both shipp
   for the `node` / `result` slot, and `DjangoMutation`'s base requires a resolvable model
   ([Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven)).
   A serializer-validated non-model write would take the
-  [`DjangoFormMutation`][glossary-djangoformmutation] shape (its own metaclass +
+  [`DjangoFormMutation`][glossary-djangoformmutation] shape (its own declaration ledger +
   `{ ok, errors }` payload + bind) rather than weakening the `ModelSerializer` contract.
 - **graphene's `Meta.model_operations`.** Not adopted
   ([Decision 10](#decision-10--operations-create--update-no-serializer-delete)). This is

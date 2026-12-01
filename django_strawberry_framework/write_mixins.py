@@ -5,7 +5,7 @@ so the model (``mutations/sets.py``), form (``forms/sets.py``) and serializer
 (``rest_framework/sets.py``) flavors and the auth holders (``auth/mutations.py``)
 import their shared class-creation and bind substrate from one neutral home
 rather than from one flavor's module. Each flavor keeps its own declaration
-ledger, metaclass instance, allowed-key set and bind entry point in its own
+ledger, register hook, allowed-key set and bind entry point in its own
 ``sets.py``; only the mechanics they share live here:
 
 - the ``Meta`` vocabulary and validation primitives each ``_validate_meta``
@@ -16,9 +16,9 @@ ledger, metaclass instance, allowed-key set and bind entry point in its own
   (``_ValidatedMutationMeta``) and its readers (``backing_model_of`` /
   ``own_backing_class`` / ``resolve_meta_model`` /
   ``resolve_backed_model_or_raise``);
-- the declaration-ledger and ``Meta``-validating metaclass factories
-  (``make_declaration_registry`` / ``make_meta_validating_metaclass``);
-- the resolver-seam factory (``resolver_seams`` / ``dispatch_resolver_entry``);
+- the declaration-ledger factory and the ``Meta``-validating metaclass
+  (``make_declaration_registry`` / ``DjangoMutationMetaclass``);
+- the resolver-entry dispatch the ``resolve_*`` seams share (``dispatch_resolver_entry``);
 - the input build / stash helpers and the phase-2.5 drain
   (``build_and_stash_input`` / ``bind_write_declarations``).
 
@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from importlib import import_module
-from typing import TYPE_CHECKING, Generic, TypeVar, cast
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 from django.db import models
 from typing_extensions import override
@@ -79,11 +79,6 @@ if TYPE_CHECKING:
     _PayloadT = TypeVar("_PayloadT")
     # The class ``require_subclass`` gates against.
     _ExpectedT = TypeVar("_ExpectedT")
-    #: One ``resolver_seams`` classmethod: a resolver seam of any signature.
-    _SeamClassmethod: TypeAlias = classmethod[object, ..., object]
-else:
-    # ``classmethod`` has no ``__class_getitem__`` before Python 3.14: the hint stays the class.
-    _SeamClassmethod = classmethod
 
 #: Common Meta keys accepted by every write-flavor Mutation.Meta (fields, exclude, permission_classes).
 COMMON_WRITE_META_KEYS: frozenset[str] = frozenset({"fields", "exclude", "permission_classes"})
@@ -324,53 +319,6 @@ def resolve_backed_model_or_raise(
     return require_model_class(cls.__name__, model, base_label=base_label)
 
 
-def resolver_seams(
-    module_path: str,
-    sync_name: str,
-    async_name: str,
-) -> tuple[_SeamClassmethod, _SeamClassmethod]:
-    """Build the ``(resolve_sync, resolve_async)`` classmethod pair a mutation base exposes.
-
-    Each flavor base overriding ``DjangoMutation``'s seams (``DjangoModelFormMutation`` /
-    ``SerializerMutation``) exposes an identical
-    ``resolve_sync`` / ``resolve_async`` seam: a function-local import of the flavor's
-    resolver module (the cycle guard - the import runs at RESOLVE time, not class /
-    module load) then a delegate to that module's entry with the GraphQL ``data`` /
-    ``id`` kwargs. Single-sites the four bodies as one factory: ``module_path`` is
-    the flavor's resolver module, and ``sync_name`` / ``async_name`` the entries it
-    delegates to.
-
-    Each call produces FRESH classmethod objects, so ``SubclassA.resolve_sync.__func__
-    is BaseA.resolve_sync.__func__`` (inheritance) while ``BaseA.resolve_sync.__func__
-    is not BaseB.resolve_sync.__func__`` (distinct factory calls) - the identities the
-    field factory's routing tests assert. Assign the pair in the class body via
-    ``resolve_sync, resolve_async = resolver_seams(...)`` so both land in the class
-    ``__dict__``.
-    """
-
-    def resolve_sync(
-        cls: type[object],
-        info: Info[object, object],
-        *,
-        data: object,
-        id: object,  # noqa: A002 - the GraphQL argument name
-    ) -> object:
-        """Delegate to the flavor's sync resolver entry (function-local import cycle guard)."""
-        return dispatch_resolver_entry(module_path, sync_name, cls, info, data=data, id=id)
-
-    def resolve_async(
-        cls: type[object],
-        info: Info[object, object],
-        *,
-        data: object,
-        id: object,  # noqa: A002 - the GraphQL argument name
-    ) -> object:
-        """Delegate to the flavor's async resolver entry (function-local import cycle guard)."""
-        return dispatch_resolver_entry(module_path, async_name, cls, info, data=data, id=id)
-
-    return classmethod(resolve_sync), classmethod(resolve_async)
-
-
 def dispatch_resolver_entry(
     module_path: str,
     entry_name: str,
@@ -453,112 +401,97 @@ def make_declaration_registry(label: str) -> DeclarationRegistry[_DeclarationT]:
     return DeclarationRegistry(register=register, clear=clear, iter_=iter_)
 
 
-def make_meta_validating_metaclass(
-    register: Callable[[_DeclarationT], None],
-    *,
-    name: str,
-    module: str,
-) -> type[object]:
-    """Build a metaclass that validates ``Meta`` and registers the concrete subclass.
+class DjangoMutationMetaclass(type):
+    """The metaclass that validates ``Meta`` and registers the concrete subclass.
 
-    The Decision-13 twin of ``make_declaration_registry``: given a ``register``
-    callable bound over a disjoint declaration ledger, return a ``type`` subclass
-    whose ``__new__`` -
+    The Decision-13 twin of ``make_declaration_registry``. ``__new__``:
 
     - builds the class via ``super().__new__``;
+    - refuses a class whose bases carry two ``_register_declaration`` hooks (both families);
     - skips when ``attrs`` has no nested ``Meta`` (the abstract / intermediate
       base guard the set metaclasses rely on);
     - else runs ``new_class._validate_meta(meta)``, stashes ``_mutation_meta``,
-      and calls ``register(new_class)``.
+      and calls ``new_class._register_declaration(new_class)``.
 
-    The produced metaclass also SEALS the class head: once a concrete
-    subclass's validated snapshot is stashed, a later ``cls._mutation_meta = ...``
-    statement (or ``del``) through the metaclass's own ``__setattr__`` /
-    ``__delattr__`` raises ``ConfigurationError``. A
-    ``has_permission`` hook receives the mutation class, so a plain attribute
-    statement inside the hook could otherwise replace the validated record
-    wholesale (an attacker-chosen namespace holding the empty allow-any posture)
-    and authorize every later request - the same persistent cross-request
-    bypass class the frozen snapshot closes. The creation-time write in
-    ``__new__`` is the one honored write; ordinary reassignment or deletion
-    afterwards is refused. Unrelated class attributes (the bind's ``_primary_type`` /
-    ``_input_class`` / ``_payload_type_name`` outputs) are unaffected.
-
-    ``DjangoMutationMetaclass`` and ``DjangoFormMutationMetaclass`` are the two
-    consumers (model ledger vs plain-form ledger). ``SerializerMutation`` /
-    ``DjangoModelFormMutation`` ride the model metaclass via inheritance - no
-    third Meta-validating twin. FilterSet / OrderSet metaclasses collect related
+    Each base supplies ``_register_declaration`` over its own disjoint ledger:
+    ``DjangoMutation`` registers through ``register_mutation`` (``SerializerMutation`` /
+    ``DjangoModelFormMutation`` inherit it) and ``DjangoFormMutation`` through
+    ``register_form_mutation``. FilterSet / OrderSet metaclasses collect related
     declarations and are a different contract.
 
-    ``name`` / ``module`` pin the returned class's identity to its public
-    binding site: without them every produced metaclass would share the
-    function-local ``make_meta_validating_metaclass.<locals>.MetaValidatingMetaclass``
-    ``__qualname__`` (and a ``MetaValidatingMetaclass`` ``__name__``), which
-    breaks module addressability, ``repr``/introspection, and reference-based
-    pickling of the public metaclasses. Each consumer passes its own public
-    symbol name and ``module=__name__`` so ``module + __qualname__`` resolves
-    back to the bound object (the contract ``pickle`` requires for a class).
+    The metaclass also SEALS the class head: once a concrete subclass's validated
+    snapshot is stashed, a later ``cls._mutation_meta = ...`` statement (or ``del``)
+    through the metaclass's own ``__setattr__`` / ``__delattr__`` raises
+    ``ConfigurationError``. A ``has_permission`` hook receives the mutation class, so a
+    plain attribute statement inside the hook could otherwise replace the validated
+    record wholesale (an attacker-chosen namespace holding the empty allow-any posture)
+    and authorize every later request - the same persistent cross-request bypass class
+    the frozen snapshot closes. The creation-time write in ``__new__`` is the one
+    honored write; ordinary reassignment or deletion afterwards is refused. Unrelated
+    class attributes (the bind's ``_primary_type`` / ``_input_class`` /
+    ``_payload_type_name`` outputs) are unaffected.
     """
 
-    class MetaValidatingMetaclass(type):
-        if TYPE_CHECKING:
-            # Every class this metaclass builds declares the ``_validate_meta`` seam and
-            # the ``_mutation_meta`` slot ``__new__`` fills from it.
-            _mutation_meta: object
+    if TYPE_CHECKING:
+        # Every class this metaclass builds declares the ``_validate_meta`` seam and its
+        # ledger's register hook (the ``_mutation_meta`` slot each base declares itself).
+        def _validate_meta(cls, _meta: object, /) -> object: ...
 
-            def _validate_meta(cls, _meta: object, /) -> object: ...
+        def _register_declaration(cls, _declaration: object, /) -> None: ...
 
-        def __new__(
-            cls: type[MetaValidatingMetaclass],
-            name: str,
-            bases: tuple[type[object], ...],
-            attrs: dict[str, object],
-        ) -> MetaValidatingMetaclass:
-            """Build the class; for a concrete subclass, validate ``Meta`` and register it."""
-            new_class = super().__new__(cls, name, bases, attrs)
-            meta = attrs.get("Meta")
-            if meta is None:
-                return new_class
-            new_class._mutation_meta = new_class._validate_meta(meta)
-            # The class just built is the ledger's declaration class; neither checker
-            # can tie this metaclass instance to the element type its ledger records.
-            register(cast("_DeclarationT", new_class))
+    def __new__(
+        cls: type[DjangoMutationMetaclass],
+        name: str,
+        bases: tuple[type[object], ...],
+        attrs: dict[str, object],
+    ) -> DjangoMutationMetaclass:
+        """Build the class; for a concrete subclass, validate ``Meta`` and register it."""
+        new_class = super().__new__(cls, name, bases, attrs)
+        hooks = {
+            vars(base)["_register_declaration"]
+            for base in new_class.__mro__
+            if "_register_declaration" in vars(base)
+        }
+        if len(hooks) > 1:
+            raise ConfigurationError(
+                f"{name} inherits from more than one mutation declaration family; "
+                "a mutation class has one declaration family.",
+            )
+        meta = attrs.get("Meta")
+        if meta is None:
             return new_class
+        # Through the metaclass's own ``__setattr__``, as a plain attribute statement runs.
+        type(new_class).__setattr__(new_class, "_mutation_meta", new_class._validate_meta(meta))
+        new_class._register_declaration(new_class)
+        return new_class
 
-        @override
-        def __setattr__(cls, name: str, value: object) -> None:
-            """Refuse reassigning the validated ``Meta`` snapshot on a mutation class.
+    @override
+    def __setattr__(cls, name: str, value: object) -> None:
+        """Refuse reassigning the validated ``Meta`` snapshot on a mutation class.
 
-            The metaclass stashes ``_mutation_meta`` exactly once at class
-            creation; a post-creation rebind of that head would swap the
-            mutation's per-request authorization source for a hook-chosen record
-            (the persistent bypass class ``_ValidatedMutationMeta``'s seal closes
-            at the slot level). The write at class creation is honored; a later
-            assignment through this ``__setattr__`` raises typed ``ConfigurationError``.
-            """
-            if name == "_mutation_meta" and "_mutation_meta" in vars(cls):
-                raise ConfigurationError(
-                    f"{cls.__name__}._mutation_meta is sealed and cannot be rebound; the "
-                    "validated authorization snapshot is captured once at class creation.",
-                )
-            super().__setattr__(name, value)
+        The metaclass stashes ``_mutation_meta`` exactly once at class
+        creation; a post-creation rebind of that head would swap the
+        mutation's per-request authorization source for a hook-chosen record
+        (the persistent bypass class ``_ValidatedMutationMeta``'s seal closes
+        at the slot level). The write at class creation is honored; a later
+        assignment through this ``__setattr__`` raises typed ``ConfigurationError``.
+        """
+        if name == "_mutation_meta" and "_mutation_meta" in vars(cls):
+            raise ConfigurationError(
+                f"{cls.__name__}._mutation_meta is sealed and cannot be rebound; the "
+                "validated authorization snapshot is captured once at class creation.",
+            )
+        super().__setattr__(name, value)
 
-        @override
-        def __delattr__(cls, name: str) -> None:
-            """Refuse deleting the validated ``Meta`` snapshot off a mutation class."""
-            if name == "_mutation_meta" and "_mutation_meta" in vars(cls):
-                raise ConfigurationError(
-                    f"{cls.__name__}._mutation_meta is sealed and cannot be deleted; the "
-                    "validated authorization snapshot is captured once at class creation.",
-                )
-            super().__delattr__(name)
-
-    # Stores naming the framework's own freshly built metaclass, not reads of a consumer object.
-    built = MetaValidatingMetaclass
-    built.__name__ = name
-    built.__qualname__ = name
-    built.__module__ = module
-    return MetaValidatingMetaclass
+    @override
+    def __delattr__(cls, name: str) -> None:
+        """Refuse deleting the validated ``Meta`` snapshot off a mutation class."""
+        if name == "_mutation_meta" and "_mutation_meta" in vars(cls):
+            raise ConfigurationError(
+                f"{cls.__name__}._mutation_meta is sealed and cannot be deleted; the "
+                "validated authorization snapshot is captured once at class creation.",
+            )
+        super().__delattr__(name)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)

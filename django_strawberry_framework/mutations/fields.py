@@ -90,7 +90,7 @@ def _validate_mutation_target(mutation_cls: object) -> None:
 
     The family is NOT recognized by ``issubclass(DjangoMutation)`` (spec-038
     Decision 5): the plain ``DjangoFormMutation`` is model-less and is NOT a
-    ``DjangoMutation`` subclass. Only the mutation metaclasses register a class in
+    ``DjangoMutation`` subclass. Only ``DjangoMutationMetaclass`` registers a class in
     the two declaration ledgers, so ledger membership is the family test.
 
     It does NOT require ``_input_class`` / ``_payload_type_name`` - those are BIND
@@ -99,7 +99,7 @@ def _validate_mutation_target(mutation_cls: object) -> None:
     runs. A failure raises ``ConfigurationError`` naming ``DjangoMutationField`` so
     the error fires at the assignment line, not at finalize.
 
-    Concreteness is ownership- and lifecycle-sensitive: each mutation metaclass
+    Concreteness is ownership- and lifecycle-sensitive: ``DjangoMutationMetaclass``
     stamps the validated snapshot and registers a class for phase-2.5 binding only
     when that class declares its own ``Meta``. An MRO lookup would let an
     unregistered child inherit its parent's snapshot, while a stale own snapshot

@@ -1994,8 +1994,7 @@ def make_resolver_entries(
     (``sync_body=_run_pipeline_sync``), the form flavor
     (``_run_form_pipeline_sync``), and the serializer flavor
     (``_run_serializer_pipeline_sync``) all take the full pair. Each factory call
-    produces FRESH functions, so per-flavor identity (the field factory's
-    ``resolve_sync.__func__`` comparisons) stays distinct.
+    produces FRESH functions, so each flavor's entry is a distinct function.
     """
 
     def resolve_sync(

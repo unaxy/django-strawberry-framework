@@ -119,7 +119,6 @@
 "django_strawberry_framework/utils/typing.py::return_type_of" = { reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
 "django_strawberry_framework/views.py::AsyncDjangoGraphQLView.as_view" = { reportIncompatibleMethodOverride = 1 }
 "django_strawberry_framework/views.py::AsyncDjangoGraphQLView.run" = { reportAny = 1, reportExplicitAny = 1 }
-"django_strawberry_framework/write_mixins.py::make_meta_validating_metaclass.MetaValidatingMetaclass.__new__" = { cast = 1 }
 "examples/fakeshop/apps/glossary/migrations/0001_initial.py::Migration.operations" = { reportUnknownArgumentType = 1 }
 "examples/fakeshop/apps/kanban/migrations/0001_initial.py::Migration.operations" = { reportUnknownArgumentType = 1 }
 "examples/fakeshop/apps/kanban/migrations/0002_card_glossary_terms.py::Migration.operations" = { reportUnknownArgumentType = 2 }

@@ -12,6 +12,7 @@ A request cannot observe ``CreateItemPayload!`` bind identity or a
 
 from __future__ import annotations
 
+import importlib
 import sys
 
 import pytest
@@ -33,14 +34,16 @@ from django_strawberry_framework import (
     finalize_django_types,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.forms.sets import DjangoFormMutationMetaclass, iter_form_mutations
+from django_strawberry_framework.forms.sets import iter_form_mutations
 from django_strawberry_framework.mutations import resolvers as mutation_resolvers
+from django_strawberry_framework.mutations import sets as mutation_sets
 from django_strawberry_framework.mutations.inputs import INPUTS_MODULE_PATH
-from django_strawberry_framework.mutations.sets import DjangoMutationMetaclass, iter_mutations
+from django_strawberry_framework.mutations.sets import iter_mutations
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.rest_framework import resolvers as serializer_resolvers
 from django_strawberry_framework.rest_framework.inputs import SERIALIZER_INPUTS_MODULE_PATH
 from django_strawberry_framework.utils._narrowing import read_attr, require, require_instance
+from django_strawberry_framework.write_mixins import DjangoMutationMetaclass
 from tests._idioms import (
     AllowAll,
     ModelSerializerBase,
@@ -48,8 +51,17 @@ from tests._idioms import (
     is_object_dict,
     item_category_primaries,
 )
+from tests._info import unread_info
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
+
+
+def _sync_entry(mutation_cls: type[DjangoMutation]) -> object:
+    """Return the resolver entry ``mutation_cls.resolve_sync`` dispatches to."""
+    return read_attr(
+        importlib.import_module(mutation_cls._resolver_module),
+        mutation_cls._resolver_entries[0],
+    )
 
 
 def _operation_mutations() -> tuple[type[DjangoMutation], ...]:
@@ -236,16 +248,6 @@ class _ByNameMutationMetaclass(DjangoMutationMetaclass):
     __hash__ = DjangoMutationMetaclass.__hash__
 
 
-class _ByNameFormMutationMetaclass(DjangoFormMutationMetaclass):
-    """The plain-form twin of ``_ByNameMutationMetaclass``."""
-
-    @override
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, type) and other.__qualname__ == self.__qualname__
-
-    __hash__ = DjangoFormMutationMetaclass.__hash__
-
-
 def _declare_by_name_mutation(flavor: str) -> type[DjangoMutation | DjangoFormMutation]:
     """Declare one fresh class per call, every call under the same qualified name."""
     if flavor == "model":
@@ -261,7 +263,7 @@ def _declare_by_name_mutation(flavor: str) -> type[DjangoMutation | DjangoFormMu
     class ContactForm(forms.Form):
         message = forms.CharField()
 
-    class Submit(DjangoFormMutation, metaclass=_ByNameFormMutationMetaclass):
+    class Submit(DjangoFormMutation, metaclass=_ByNameMutationMetaclass):
         class Meta:
             form_class = ContactForm
             permission_classes = [AllowAll]
@@ -391,8 +393,7 @@ def test_model_flavor_names_mutations_inputs_and_model_arguments() -> None:
     assert _field_arg_map(schema, "deleteItem") == {"id": "ID!"}
     # The model seam default routes to the model resolver pipeline.
 
-    assert CreateItem.resolve_sync.__func__ is DjangoMutation.resolve_sync.__func__
-    assert mutation_resolvers.resolve_mutation_sync is not None
+    assert _sync_entry(CreateItem) is mutation_resolvers.resolve_mutation_sync
 
 
 @pytest.mark.django_db
@@ -440,13 +441,100 @@ def test_django_mutation_field_generalizes_to_serializer_mutation() -> None:
     # The serializer seam routes to the serializer resolver pipeline (NOT the model
     # default), and the resolver module exposes the entry the seam delegates to.
 
-    assert (
-        CreateItemViaSerializer.resolve_sync.__func__ is SerializerMutation.resolve_sync.__func__
-    )
-    assert (
-        CreateItemViaSerializer.resolve_sync.__func__ is not DjangoMutation.resolve_sync.__func__
-    )
-    assert serializer_resolvers.resolve_serializer_sync is not None
+    assert _sync_entry(CreateItemViaSerializer) is serializer_resolvers.resolve_serializer_sync
+
+
+@pytest.mark.parametrize("mode", [0, 1], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("base", "module", "entries"),
+    [
+        pytest.param(
+            DjangoMutation,
+            "django_strawberry_framework.mutations.resolvers",
+            ("resolve_mutation_sync", "resolve_mutation_async"),
+            id="model",
+        ),
+        pytest.param(
+            DjangoModelFormMutation,
+            "django_strawberry_framework.forms.resolvers",
+            ("resolve_form_sync", "resolve_form_async"),
+            id="model-form",
+        ),
+        pytest.param(
+            SerializerMutation,
+            "django_strawberry_framework.rest_framework.resolvers",
+            ("resolve_serializer_sync", "resolve_serializer_async"),
+            id="serializer",
+        ),
+    ],
+)
+def test_seam_override_super_dispatches_the_flavor_entry(
+    monkeypatch: pytest.MonkeyPatch,
+    base: type[DjangoMutation],
+    module: str,
+    entries: tuple[str, str],
+    mode: int,
+) -> None:
+    """A consumer seam override runs, and its ``super()`` reaches its flavor's own entry."""
+    calls: list[object] = []
+
+    def dispatch(
+        module_path: str,
+        entry_name: str,
+        cls: type[object],
+        info: object,
+        /,
+        **kwargs: object,
+    ) -> object:
+        del info
+        calls.append(
+            (
+                module_path,
+                entry_name,
+                cls,
+                kwargs,
+            ),
+        )
+        return "dispatched"
+
+    monkeypatch.setattr(mutation_sets, "dispatch_resolver_entry", dispatch)
+
+    class Consumer(base):
+        @classmethod
+        @override
+        def resolve_sync(
+            cls,
+            info: strawberry.Info,
+            *,
+            data: object,
+            id: object,
+        ) -> object:
+            calls.append("override")
+            return super().resolve_sync(info, data=data, id=id)
+
+        @classmethod
+        @override
+        def resolve_async(
+            cls,
+            info: strawberry.Info,
+            *,
+            data: object,
+            id: object,
+        ) -> object:
+            calls.append("override")
+            return super().resolve_async(info, data=data, id=id)
+
+    seam = (Consumer.resolve_sync, Consumer.resolve_async)[mode]
+    assert seam(unread_info(), data="d", id="i") == "dispatched"
+    assert calls == [
+        "override",
+        (
+            module,
+            entries[mode],
+            Consumer,
+            {"data": "d", "id": "i"},
+        ),
+    ]
 
 
 def test_mutation_field_metadata_passthrough() -> None:

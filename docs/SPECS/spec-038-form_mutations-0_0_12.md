@@ -60,7 +60,7 @@ vocabulary used throughout the spec:
   **only `DjangoModelFormMutation` subclasses [`DjangoMutation`][glossary-djangomutation]**
   (it has a model, so it returns the post-save object in the uniform `node` / `result`
   slot), while the **plain `DjangoFormMutation` is a model-less sibling** — its own
-  metaclass, no `DjangoType` object slot, the pinned `ok` + `errors` payload
+  declaration ledger, no `DjangoType` object slot, the pinned `ok` + `errors` payload
   ([Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling)) —
   accepted by the **generalized mutation-field family**
   ([Decision 5](#decision-5--public-surface-djangoformmutation--djangomodelformmutation-exported-from-the-root)).
@@ -252,7 +252,7 @@ package-internal; Slice 4 is the live consumer surface.
     [`DjangoMutation`][glossary-djangomutation], overriding [`_resolve_model`][spec-036]
     → `Meta.form_class._meta.model`, plus the `_validate_meta` / `build_input` /
     `input_type_name` / `input_module_path` / `resolve_*` seams above) and
-    `DjangoFormMutation` (the model-less sibling — its own metaclass + declaration
+    `DjangoFormMutation` (the model-less sibling — the shared metaclass over its own declaration
     registry + `bind_form_mutations()` wired into [`types/finalizer.py`][types-finalizer],
     [Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling)
     / [Decision 13](#decision-13--finalization-seam-reuse-the-mutation-phase-25-bind-no-deferred_meta_keys-change)).
@@ -948,10 +948,10 @@ overrides the same seams):
 **`DjangoFormMutation` (plain `Form`) is the model-less sibling.** A plain `Form` has
 no model, so it cannot resolve a primary [`DjangoType`][glossary-djangotype] payload
 or inherit [`DjangoMutation`][glossary-djangomutation]'s resolvable-model contract.
-It is a lighter base with its **own** metaclass —
-`DjangoFormMutationMetaclass = make_meta_validating_metaclass(register_form_mutation, …)`,
-the shared metaclass factory [`write_mixins.py`][write-mixins] exposes, bound over
-the plain form's own disjoint declaration ledger — that shares the form pipeline
+It is a lighter base on the shared `DjangoMutationMetaclass`
+[`write_mixins.py`][write-mixins] defines, whose register hook
+`_register_declaration = staticmethod(register_form_mutation)` binds it to the
+plain form's own disjoint declaration ledger — that shares the form pipeline
 (`is_valid()` → `form.errors` → `FieldError` → `perform_mutate`) and the converter,
 but its payload carries **no DjangoType object slot**. Because it is **not** a
 [`DjangoMutation`][glossary-djangomutation] subclass, `register_mutation` /
@@ -2043,9 +2043,9 @@ re-implementation and none of it through another module's privates.
 **How this pipeline fires.** `DjangoMutationField._resolve` calls the overridable
 `resolve_sync` / `resolve_async` classmethods on the
 mutation class ([Decision 5](#decision-5--public-surface-djangoformmutation--djangomodelformmutation-exported-from-the-root)), and the model
-base is what delegates to [`mutations/resolvers.py`][mutations-resolvers]. The
-`ModelForm` flavor's pair comes from the shared factory
-[`write_mixins.py`][write-mixins]`::resolver_seams`; the plain flavor declares its own
+base's pair dispatches to the module and entries its `_resolver_module` /
+`_resolver_entries` class attributes name, [`mutations/resolvers.py`][mutations-resolvers]
+by default. The `ModelForm` flavor sets them to the form entries; the plain flavor declares its own
 pair with the model-less `(info, *, data)` signature — matching the `id`-gate
 [`mutations/fields.py`][mutations-fields] applies on its #"operation != \"form\"" test,
 so a model-less mutation is never given an `id:`
@@ -2277,7 +2277,7 @@ Rationale companion: [Decision 14][rationale-d14].
 | --- | --- | --- |
 | 1 — form-field converter + reverse map + the two form-derived inputs | [`forms/converter.py`][forms-converter] (`convert_form_field` fail-loud dispatch + the four `kind` constants, re-exported from [`utils/inputs.py`][utils-inputs]), [`forms/inputs.py`][forms-inputs] (`<FormClass>Input` + `<FormClass>PartialInput` from `base_fields`, the per-field [`utils/inputs.py`][utils-inputs]`::InputFieldSpec` reverse-map record, a choice field's narrowed column enum, shape identity, narrowing + create / partial required guards, `get_form_fields()` basis), [`forms/__init__.py`][forms-init] | [`tests/forms/test_converter.py`][test-forms] + [`tests/forms/test_inputs.py`][test-forms] — every form-field class, id mapping, `Upload`, the reverse-map + `kind` flag, custom-field raise, `base_fields` discovery, the create + partial input shapes, shape-identity collision/dedupe, `Meta.fields`/`exclude` fail-loud + empty-set + required guards |
 | 2 — the two base classes + `Meta` validation + bind seams | [`forms/sets.py`][forms-sets] (the form bases, their declaration registry via the shared `make_declaration_registry`), [`mutations/sets.py`][mutations-sets] (the overridable `_validate_meta` / `build_input` / `input_type_name` / `input_module_path` / `resolve_sync` / `resolve_async` seams, model-defaulted), [`mutations/inputs.py`][mutations-inputs] (`build_payload_type` emits the model-less `{ ok errors }` plain-form payload from the same builder + materialize ledger, selected by a `resolve_object_type` returning `None`), [`types/finalizer.py`][types-finalizer] (`bind_form_mutations()` in phase 2.5), the three form clear rows announced via `register_subsystem_clear` and drained by [`registry.py`][registry]'s `iter_subsystem_clears()`, [`__init__.py`][init] (two exports) | [`tests/forms/test_sets.py`][test-forms] + [`tests/mutations/test_sets.py`][test-mutations] — `Meta` matrix incl. `delete`-rejected + `form_class`-accepted, both bind paths, no-primary error, model-flavor seam defaults |
-| 3 — form relation decoder + resolver pipeline + field-factory dispatch | [`forms/resolvers.py`][forms-resolvers] (the visibility-on-every-branch form relation decoder, the `kind`-split decode, the partial update's disabling of omitted fields, the sync/async entries over `run_write_pipeline_sync`), [`forms/sets.py`][forms-sets] (the `ModelForm` base's `resolve_*` seams via `resolver_seams` and the plain base's own model-less pair, `get_form_kwargs` / `get_form` construction hooks on both bases, `perform_mutate` / `check_permission` on the plain base, the `guard_required` waiver, `_input_field_specs` stashed at bind for the decode reverse map), [`mutations/fields.py`][mutations-fields] (the own-`_mutation_meta` + declaration-ledger target check, `resolve_sync` / `resolve_async` dispatch with the `operation != "form"` `id` gate, `data:` lazy-ref via `input_type_name` / `input_module_path`) | [`tests/forms/test_resolvers.py`][test-forms] + [`tests/mutations/test_fields.py`][test-mutations] — create/update, decode `data=`/`files=` split, relation visibility on Relay **and** raw-pk single+multi (the hidden Relay multi member live in `test_form_relation_binding_api.py::test_form_relay_m2m_member_the_target_hook_hides_is_refused`), `to_field_name`, `IntegrityError` envelope, `get_form_kwargs`/`get_form` hooks, partial-update preservation + required-extra rule, envelope + `"__all__"`, plain-form `ok`+`errors`, visibility locate, write-auth, sync+async, G2 plan-shape, model-flavor dispatch |
+| 3 — form relation decoder + resolver pipeline + field-factory dispatch | [`forms/resolvers.py`][forms-resolvers] (the visibility-on-every-branch form relation decoder, the `kind`-split decode, the partial update's disabling of omitted fields, the sync/async entries over `run_write_pipeline_sync`), [`forms/sets.py`][forms-sets] (the `ModelForm` base's `_resolver_module` / `_resolver_entries` naming the form entries and the plain base's own model-less pair, `get_form_kwargs` / `get_form` construction hooks on both bases, `perform_mutate` / `check_permission` on the plain base, the `guard_required` waiver, `_input_field_specs` stashed at bind for the decode reverse map), [`mutations/fields.py`][mutations-fields] (the own-`_mutation_meta` + declaration-ledger target check, `resolve_sync` / `resolve_async` dispatch with the `operation != "form"` `id` gate, `data:` lazy-ref via `input_type_name` / `input_module_path`) | [`tests/forms/test_resolvers.py`][test-forms] + [`tests/mutations/test_fields.py`][test-mutations] — create/update, decode `data=`/`files=` split, relation visibility on Relay **and** raw-pk single+multi (the hidden Relay multi member live in `test_form_relation_binding_api.py::test_form_relay_m2m_member_the_target_hook_hides_is_refused`), `to_field_name`, `IntegrityError` envelope, `get_form_kwargs`/`get_form` hooks, partial-update preservation + required-extra rule, envelope + `"__all__"`, plain-form `ok`+`errors`, visibility locate, write-auth, sync+async, G2 plan-shape, model-flavor dispatch |
 | 4 — products live form surface | [`products/forms.py`][products-forms], [`products/schema.py`][products-schema], `Item.attachment` | [`test_products_api.py`][test-products-api] — live create/update via `ModelForm`, `categoryId`-through-form, partial-update preservation, `form.errors` envelope, write-auth, a raw multipart `Upload` test, plain-form success + validation + deny-by-default |
 | 5 — docs | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`GOAL.md`][goal], [`TODAY.md`][today], [`docs/TREE.md`][tree] | — |
 
@@ -3380,7 +3380,7 @@ The completion contract.
    [`forms/sets.py`][forms-sets] ships `DjangoModelFormMutation` (subclasses
    [`DjangoMutation`][glossary-djangomutation], overriding
    [`_resolve_model`][spec-036] → `Meta.form_class._meta.model` plus those seams) and
-   `DjangoFormMutation` (the model-less sibling — its own metaclass + declaration
+   `DjangoFormMutation` (the model-less sibling — the shared metaclass over its own declaration
    registry + `bind_form_mutations()` wired into [`types/finalizer.py`][types-finalizer]'s
    phase-2.5 window, with a `registry.clear()` co-clear). The form-flavor
    `_validate_meta` override enforces the matrix (missing `form_class`; **a

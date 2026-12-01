@@ -48,6 +48,7 @@ from typing_extensions import override
 
 import django_strawberry_framework
 from django_strawberry_framework import (
+    DjangoFormMutation,
     DjangoModelPermission,
     DjangoMutation,
     DjangoMutationField,
@@ -56,9 +57,6 @@ from django_strawberry_framework import (
     finalize_django_types,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.forms.sets import (
-    DjangoFormMutationMetaclass,
-)
 from django_strawberry_framework.mutations import (
     DjangoModelPermission as DjangoModelPermissionFromPackage,
 )
@@ -76,7 +74,6 @@ from django_strawberry_framework.mutations.inputs import (
     mutation_input_shape,
 )
 from django_strawberry_framework.mutations.sets import (
-    DjangoMutationMetaclass,
     _resolve_primary_type,
     _shape_build_cache,
     _validate_input_class,
@@ -91,6 +88,7 @@ from django_strawberry_framework.types.base import (
 )
 from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import RELATION_SINGLE, SCALAR
+from django_strawberry_framework.write_mixins import DjangoMutationMetaclass
 from tests._idioms import (
     UNHASHABLE_AND_NON_STRING_OPERATIONS,
     AllowAll,
@@ -1765,33 +1763,33 @@ def test_mutation_shape_build_cache_clears_via_registry_and_direct_clear() -> No
 
 
 @pytest.mark.parametrize(
-    ("metaclass", "name", "module"),
-    [
-        pytest.param(
-            DjangoMutationMetaclass,
-            "DjangoMutationMetaclass",
-            "django_strawberry_framework.mutations.sets",
-            id="model-mutation",
-        ),
-        pytest.param(
-            DjangoFormMutationMetaclass,
-            "DjangoFormMutationMetaclass",
-            "django_strawberry_framework.forms.sets",
-            id="form-mutation",
-        ),
-    ],
+    "bases",
+    [(DjangoFormMutation, DjangoMutation), (DjangoMutation, DjangoFormMutation)],
+    ids=["form-first", "model-first"],
 )
-def test_public_metaclasses_pin_public_identity_and_pickle(
-    metaclass: type,
-    name: str,
-    module: str,
+def test_class_with_bases_from_both_declaration_families_is_refused(
+    bases: tuple[type[object], ...],
 ) -> None:
-    """Each public metaclass remains module-addressable and pickleable by its own name."""
-    assert metaclass.__name__ == name
-    assert metaclass.__qualname__ == name
-    assert metaclass.__module__ == module
-    assert getattr(importlib.import_module(module), name) is metaclass
-    assert pickle_roundtrip(metaclass) is metaclass
+    """A class over ``DjangoFormMutation`` and ``DjangoMutation`` would hold two ledgers."""
+    with pytest.raises(ConfigurationError) as exc:
+        DjangoMutationMetaclass("Mixed", bases, {"__module__": __name__})
+    assert str(exc.value) == (
+        "Mixed inherits from more than one mutation declaration family; "
+        "a mutation class has one declaration family."
+    )
+
+
+def test_public_metaclass_pins_public_identity_and_pickle() -> None:
+    """The mutation metaclass of both base families is module-addressable and pickleable."""
+    name = "DjangoMutationMetaclass"
+    module = "django_strawberry_framework.write_mixins"
+    assert type(DjangoMutation) is DjangoMutationMetaclass
+    assert type(DjangoFormMutation) is DjangoMutationMetaclass
+    assert DjangoMutationMetaclass.__name__ == name
+    assert DjangoMutationMetaclass.__qualname__ == name
+    assert DjangoMutationMetaclass.__module__ == module
+    assert getattr(importlib.import_module(module), name) is DjangoMutationMetaclass
+    assert pickle_roundtrip(DjangoMutationMetaclass) is DjangoMutationMetaclass
 
 
 @pytest.mark.parametrize("invalid_op", UNHASHABLE_AND_NON_STRING_OPERATIONS)

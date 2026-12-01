@@ -13,8 +13,8 @@ The form-mutation write surface, riding the ``036`` mutation seams
   (``node`` / ``result`` slot) through the SAME phase-2.5 path as the ``036``
   model mutation.
 - ``DjangoFormMutation`` - the model-LESS sibling (a plain ``forms.Form``, no
-  model, no ``DjangoType`` object slot). Its OWN metaclass (via
-  ``make_meta_validating_metaclass``) + declaration registry (via
+  model, no ``DjangoType`` object slot). The shared ``DjangoMutationMetaclass``
+  registering into its OWN declaration registry (via
   ``make_declaration_registry``) + ``bind_form_mutations()``: the bind
   materializes its form-derived input + the pinned ``{ ok errors }`` payload
   (Decision 6 - no object slot).
@@ -67,13 +67,13 @@ from django_strawberry_framework.utils.typing import call_forwarded
 from django_strawberry_framework.write_mixins import (
     COMMON_WRITE_META_KEYS,
     MODEL_BACKED_WRITE_META_KEYS,
+    DjangoMutationMetaclass,
     _validate_permission_classes,
     _ValidatedMutationMeta,
     bind_write_declarations,
     build_and_stash_input,
     dispatch_resolver_entry,
     make_declaration_registry,
-    make_meta_validating_metaclass,
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     own_backing_class,
@@ -82,7 +82,6 @@ from django_strawberry_framework.write_mixins import (
     require_subclass,
     resolve_backed_model_or_raise,
     resolve_meta_model,
-    resolver_seams,
 )
 
 from .inputs import (
@@ -141,7 +140,7 @@ _ABSENT = object()
 # single-sourced via ``make_declaration_registry``, the storage is separate.
 # ``register_form_mutation`` / ``clear_form_mutation_registry`` /
 # ``iter_form_mutations`` are the public names ``registry.py`` (the co-clear),
-# ``DjangoFormMutationMetaclass``, ``bind_form_mutations``, and the tests
+# ``DjangoFormMutation._register_declaration``, ``bind_form_mutations``, and the tests
 # reference.
 _form_mutation_declaration_registry: DeclarationRegistry[type[DjangoFormMutation]] = (
     make_declaration_registry("DjangoFormMutation")
@@ -742,47 +741,19 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
             NON_DELETE_OPERATION_INPUT_KIND[meta.operation],
         )
 
-    # The sync / async ``ModelForm`` resolver seams (delegate to the form
-    # pipeline), via the shared ``resolver_seams`` factory. The
-    # generated seams' function-local import of ``forms/resolvers.py`` keeps
-    # ``forms/sets.py`` free of a load-time edge to the resolver module. A type
-    # checker reads the pair from ``DjangoMutation``'s declaration, which is exactly
-    # the signature the generated seams carry.
-    if not TYPE_CHECKING:
-        resolve_sync, resolve_async = resolver_seams(
-            _FORM_RESOLVERS_MODULE,
-            _FORM_SYNC_ENTRY,
-            _FORM_ASYNC_ENTRY,
-        )
+    # ``DjangoMutation.resolve_sync`` / ``resolve_async`` dispatch to the form pipeline,
+    # imported by name at resolve time, so ``forms/sets.py`` has no load-time edge to
+    # ``forms/resolvers.py``.
+    _resolver_module: ClassVar[str] = _FORM_RESOLVERS_MODULE
+    _resolver_entries: ClassVar[tuple[str, str]] = (_FORM_SYNC_ENTRY, _FORM_ASYNC_ENTRY)
 
 
-# Plain-form metaclass: same validate-then-register lifecycle as
-# ``DjangoMutationMetaclass``, bound over the DISJOINT plain-form ledger
-# (``register_form_mutation``). A separate metaclass instance (not
-# ``DjangoMutationMetaclass``) because ``DjangoFormMutation`` is model-less - it
-# is NOT a ``DjangoMutation`` subclass and does not ride the model declaration
-# registry or ``bind_mutations()``. A type checker cannot follow a factory-built
-# metaclass into a ``metaclass=`` keyword, so it sees the class statement below
-# instead; the runtime binding is the factory product.
-if TYPE_CHECKING:
-
-    class DjangoFormMutationMetaclass(type):
-        """The factory-built plain-form metaclass, as a type checker sees it."""
-
-else:
-    DjangoFormMutationMetaclass = make_meta_validating_metaclass(
-        register_form_mutation,
-        name="DjangoFormMutationMetaclass",
-        module=__name__,
-    )
-
-
-class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoFormMutationMetaclass):
+class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetaclass):
     """A model-LESS plain-``forms.Form`` write mutation (spec-038 Decision 6).
 
     The lighter sibling: no model, no ``DjangoType`` object slot. It shares the
-    form converter + the form pipeline but carries its OWN metaclass +
-    declaration registry + ``bind_form_mutations()`` bind. A concrete subclass
+    form converter + the form pipeline and the ``DjangoMutationMetaclass`` lifecycle
+    but carries its OWN declaration registry + ``bind_form_mutations()`` bind. A concrete subclass
     declares ``Meta.form_class`` (a ``forms.Form`` subclass; a ``ModelForm`` is
     rejected naming ``DjangoModelFormMutation``) + optional ``Meta.fields`` /
     ``Meta.exclude`` / ``Meta.permission_classes``. It rejects ANY
@@ -811,6 +782,11 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoFormMutationMet
         _mutation_meta: ClassVar[_ValidatedMutationMeta]
     else:
         _mutation_meta = None
+
+    #: The plain-form ledger ``DjangoMutationMetaclass`` registers a concrete subclass in.
+    _register_declaration: ClassVar[Callable[[type[DjangoFormMutation]], None]] = staticmethod(
+        register_form_mutation,
+    )
 
     # Bind outputs. ``_primary_type`` is
     # ALWAYS ``None`` (a model-less mutation returns no ``DjangoType``); the bind
