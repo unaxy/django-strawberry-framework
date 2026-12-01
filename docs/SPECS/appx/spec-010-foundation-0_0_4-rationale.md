@@ -36,10 +36,10 @@ stale while looking authoritative.
 
 ## `### TypeRegistry extensions` — registration is one atomic call
 
-`registry.py::TypeRegistry.register_with_definition` registers and attaches the definition as one
-call. A two-call sequence has a window in which a type is reachable by relation resolution with no
-definition behind it, and every reader of `iter_definitions()` / `get_definition()` would have to
-tolerate a half-registered type.
+`registry.py::TypeRegistry.register` takes the definition, which carries the type and its model, so
+registering and attaching the definition are one call. A two-call sequence has a window in which a
+type is reachable by relation resolution with no definition behind it, and every reader of
+`iter_definitions()` / `get_definition()` would have to tolerate a half-registered type.
 
 *Rejected: rolling back after a failed definition attach.* `register` is idempotent for an
 already-stored type, so an unconditional rollback would tear down a valid registration this call

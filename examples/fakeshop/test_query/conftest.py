@@ -65,7 +65,6 @@ def _registry_registration_identity() -> tuple[object, ...]:
         tuple(
             sorted((id(model), id(type_cls)) for model, type_cls in registry._primaries.items()),
         ),
-        tuple(sorted((id(type_cls), id(model)) for type_cls, model in registry._models.items())),
         tuple(
             sorted(
                 (id(model), field_name, id(enum_cls))

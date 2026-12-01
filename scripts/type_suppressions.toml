@@ -255,7 +255,6 @@
 "tests/mutations/test_write_transaction.py::_HygieneWebsocketCommunicator.send_input" = { reportUnknownMemberType = 1 }
 "tests/mutations/test_write_transaction.py::_with_fake_barrier_connection" = { reportArgumentType = 1 }
 "tests/optimizer/test_extension.py::_as_partial_resolve_info" = { reportReturnType = 1 }
-"tests/optimizer/test_extension.py::test_check_schema_skips_unreachable_and_missing_field_map" = { reportArgumentType = 1 }
 "tests/optimizer/test_extension.py::test_extension_rejects_unknown_kwargs_at_construction" = { reportCallIssue = 1 }
 "tests/optimizer/test_extension.py::test_strictness_non_str_lookalikes_raise_typed_valueerror" = { reportArgumentType = 1 }
 "tests/optimizer/test_field_meta.py::_as_field" = { reportReturnType = 1 }

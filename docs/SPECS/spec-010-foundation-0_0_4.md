@@ -131,34 +131,31 @@ Lives at `django_strawberry_framework/registry.py`.
 ```python path=null start=null
 class TypeRegistry:
     def __init__(self) -> None:
-        # The model map is many-valued: several DjangoTypes may register
+        # The registration map: each type's definition, in registration
+        # order. A type's model is its definition's model, so the reverse
+        # lookup reads this map.
+        self._definitions: dict[type, DjangoTypeDefinition] = {}
+        # The model index is many-valued: several DjangoTypes may register
         # against one model. Which of them a relation resolves to is
         # spec-018-meta_primary-0_0_6.md's rule, expressed through the
         # sibling _primaries map that spec owns; the foundation owns only
         # the shape that makes more than one registration representable.
         self._types: dict[type[models.Model], list[type]] = {}
-        self._models: dict[type, type[models.Model]] = {}
         self._enums: dict[tuple[type[models.Model], str], type[Enum]] = {}
-        # The foundation's maps.
-        self._definitions: dict[type, DjangoTypeDefinition] = {}
         self._finalized: bool = False
         # Slots later specs own sit beside these: _primaries (spec-018),
         # _type_teardowns, and the per-build GlobalID setting snapshot
         # (spec-031).
-    # Lookups: register, get, model_for_type, iter_types, register_enum,
-    # get_enum. register/get take the primary-selection keyword and the
-    # multi-type resolution order from spec-018-meta_primary-0_0_6.md;
-    # primary_for, types_for and models_with_multiple_types are that
-    # spec's too.
+    # Lookups: get, model_for_type, iter_types, register_enum, get_enum.
+    # register/get take the primary-selection keyword and the multi-type
+    # resolution order from spec-018-meta_primary-0_0_6.md; primary_for,
+    # types_for and models_with_multiple_types are that spec's too.
     # The foundation's API.
-    def register_definition(self, type_cls: type, definition: DjangoTypeDefinition) -> None: ...
-    def register_with_definition(
+    def register(
         self,
-        model: type[models.Model],
-        type_cls: type,
         definition: DjangoTypeDefinition,
         *,
-        # forwarded to register; spec-018's keyword
+        # spec-018's keyword
         primary: bool = False,
     ) -> None: ...
     def get_definition(self, type_cls: type) -> DjangoTypeDefinition | None: ...
@@ -178,7 +175,7 @@ class TypeRegistry:
     # reference is the PendingRelationAnnotation sentinel on the class,
     # read back through iter_definitions().
 ```
-**Registration is one atomic call.** `DjangoType.__init_subclass__` calls `register_with_definition(...)`, never `register(...)` followed by `register_definition(...)`. The pair must not be separable: a registration whose definition failed to attach leaves a type visible to relation resolution with no metadata behind it, and the failure surfaces later, somewhere else. `register_with_definition` refuses a different definition for an already-stored type before `register` changes anything, so a refused call leaves the registry as it found it — an idempotent re-registration of an already-stored type survives a failed re-register with a different definition intact.
+**Registration is one atomic call.** `DjangoType.__init_subclass__` calls `register(definition, primary=...)`, and the definition carries the type (`origin`) and its model, so a type cannot be registered without its metadata: a registration whose definition failed to attach would leave a type visible to relation resolution with no metadata behind it, and the failure would surface later, somewhere else. `register` refuses a different definition for an already-stored type before it changes anything, so a refused call leaves the registry as it found it — an idempotent re-registration of an already-stored type survives a failed re-register with a different definition intact.
 
 **The post-finalization guard is stated twice, deliberately.** `__init_subclass__` rejects a new `DjangoType` after `finalize_django_types()` has run, and `_check_mutable` rejects the same class of mutation at the registry boundary. The second is not redundant: `__init_subclass__` only sees consumers who arrive through class creation, and any other route into the registry — a late import triggered from a request handler, a subsystem writing directly — would otherwise corrupt a finalized snapshot silently.
 ### Collection phase: `DjangoType.__init_subclass__`
@@ -257,7 +254,7 @@ def __init_subclass__(cls, **kwargs):
     # 9. Register early so later siblings can resolve us. One atomic call:
     #    a registration whose definition failed to attach must not be
     #    observable (see "TypeRegistry extensions").
-    registry.register_with_definition(meta.model, cls, definition, primary=validated.primary)
+    registry.register(definition, primary=validated.primary)
     # 10. Stage annotations on the class, consumer last so the consumer wins
     #     for any field name they explicitly annotated.
     cls.__annotations__ = {**synthesized, **consumer_annotations}
@@ -439,7 +436,7 @@ We take one concept and explicitly reject everything else.
 - **A rerun after a later-phase failure is supported, and is the recommended recovery.** The registry's finalized flag flips only after every type's final phase returns, so a raise inside any phase after phase 1 leaves it False. Each phase loop re-entered on the rerun skips already-decorated types through a per-entry `definition.finalized` guard, giving a fine-grained partial recovery: fix the offending type in place and call `finalize_django_types()` again. `registry.clear()` plus recreating the affected classes from scratch is the escape hatch for the case where the offending type cannot be fixed in place.
 - **Single-threaded setup window.** `finalize_django_types()` must be called once during single-threaded import / app / schema construction, before any request handling begins. The function mutates a process-global registry **and** mutates class objects (annotations, attached fields, `__strawberry_definition__`, `__django_strawberry_definition__`); the registry is intentionally lockless (see `registry.py::TypeRegistry`) and concurrent finalization can produce partial Strawberry definitions. Calling the finalizer from a request thread, async resolver, or any other concurrent context is **not supported**. Future helpers that auto-trigger finalization must be constrained to schema construction time or must acquire a real lock around the finalizer.
 - A `DjangoType` declared **after** `finalize_django_types()` returns raises `ConfigurationError` from `__init_subclass__` with the message "`finalize_django_types()` already ran; cannot register `<TypeName>` after finalization. Call `registry.clear()` first if this is a test." This is the contract that makes test isolation predictable: test modules that declare fresh types opt into `tests/conftest.py::isolate_global_registry` (`registry.clear(); yield; registry.clear()`) through a module-level `pytestmark = pytest.mark.usefixtures("isolate_global_registry")` (as `tests/types/test_base.py` declares), and never see a stale pending relation.
-- **`registry.clear()` resets registry state for fresh type classes; it does not roll back class mutation.** `clear()` resets every map it owns — `_types`, `_models`, `_enums`, `_definitions`, `_finalized`, and the slots later specs added beside them — so the next test's `__init_subclass__` and `finalize_django_types()` calls behave like a fresh process *for newly created classes*. It also runs the teardown callbacks that registered types and loaded subsystems supplied, which undoes the class-level artifacts the framework itself installed and explicitly registered. What it cannot undo is everything nobody registered a teardown for: it cannot remove `__strawberry_definition__` from already-finalized classes, cannot remove relation resolver attributes from mutated classes, and cannot remove `__django_strawberry_definition__` or rewritten `__annotations__`. Tests must not reuse finalized `DjangoType` classes after `clear()`; the isolation fixture pattern naturally avoids this because each test redefines its types inside the test function or fixture.
+- **`registry.clear()` resets registry state for fresh type classes; it does not roll back class mutation.** `clear()` resets every map it owns — `_definitions`, `_types`, `_enums`, `_finalized`, and the slots later specs added beside them — so the next test's `__init_subclass__` and `finalize_django_types()` calls behave like a fresh process *for newly created classes*. It also runs the teardown callbacks that registered types and loaded subsystems supplied, which undoes the class-level artifacts the framework itself installed and explicitly registered. What it cannot undo is everything nobody registered a teardown for: it cannot remove `__strawberry_definition__` from already-finalized classes, cannot remove relation resolver attributes from mutated classes, and cannot remove `__django_strawberry_definition__` or rewritten `__annotations__`. Tests must not reuse finalized `DjangoType` classes after `clear()`; the isolation fixture pattern naturally avoids this because each test redefines its types inside the test function or fixture.
 - **A relation stops being pending when its annotation is rewritten.** Phase 1 replaces each sentinel with `resolved_relation_annotation(...)` once every pending relation has matched a target type, so no class carries the sentinel after a successful phase 1 and a rerun after a later-phase failure finds nothing left to resolve.
 ## Test fixtures and acceptance criteria
 ### Model substrate

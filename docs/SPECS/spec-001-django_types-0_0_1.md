@@ -315,7 +315,7 @@ A process-global registry (`django_strawberry_framework/registry.py::TypeRegistr
 
 Registration is many-to-one, not one-to-one: several `DjangoType`s may register against one model, and `Meta.primary` flags exactly one of them as the relation-resolution target. `TypeRegistry.get(model)` returns the declared primary when there is one, the lone registered type when there is exactly one and no primary flag, and `None` when a model carries several types with no declared primary — an ambiguity `finalize_django_types()` audits. `Meta.primary` and the multi-type contract are owned by `spec-018-meta_primary-0_0_6.md`; this spec owns the lookup the relation half depends on.
 
-Three registration collisions raise [`ConfigurationError`][glossary-configurationerror]: registering one `DjangoType` class against a second model (the reverse collision — the class-to-model map stays one-to-one); declaring a second primary for a model that already has one; and flipping the `primary` flag on an otherwise idempotent re-register, because primary status is a declaration rather than a mutable property.
+Three registration collisions raise [`ConfigurationError`][glossary-configurationerror]: registering a second, different definition for one `DjangoType` class (so a class keeps its one model); declaring a second primary for a model that already has one; and flipping the `primary` flag on an otherwise idempotent re-register, because primary status is a declaration rather than a mutable property.
 
 A re-register is the same class object: the registry finds and removes a model's registered types by identity, so a consumer metaclass `__eq__` never decides whether a second `DjangoType` is new or which type `unregister` drops.
 

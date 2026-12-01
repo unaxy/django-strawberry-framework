@@ -65,6 +65,7 @@ from django_strawberry_framework.extensions.operation_state import (
     operation_is_nested,
 )
 from django_strawberry_framework.registry import register_subsystem_clear, registry
+from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     is_awaitable,
@@ -144,7 +145,6 @@ if TYPE_CHECKING:
     from strawberry.types.nodes import Selection
 
     from django_strawberry_framework.types.base import DjangoType
-    from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.typing import EitherInfo
 
     from ._context import FrozenVariableValue, PlanCacheKey
@@ -1340,9 +1340,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         for _model, type_cls in registry.iter_types():
             if type_cls not in reachable:
                 continue
-            definition = registry.get_definition(type_cls)
-            if definition is None:
-                continue
+            definition = require_instance(registry.get_definition(type_cls), DjangoTypeDefinition)
             field_map = definition.field_map
             hints = definition.optimizer_hints or {}
             for field_name, meta in field_map.items():

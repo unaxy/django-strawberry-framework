@@ -240,9 +240,10 @@ def _force_unregister_after_finalize(type_cls: type[DjangoType]) -> None:
     so the test fixtures can poke that exact state without smuggling
     the surgery into production code.
     """
-    model = registry._models.pop(type_cls, None)
-    if model is None:
+    definition = registry._definitions.pop(type_cls, None)
+    if definition is None:
         return
+    model = definition.model
     types = registry._types.get(model, [])
     if type_cls in types:
         types.remove(type_cls)
@@ -250,7 +251,6 @@ def _force_unregister_after_finalize(type_cls: type[DjangoType]) -> None:
         registry._types.pop(model, None)
     if registry._primaries.get(model) is type_cls:
         registry._primaries.pop(model, None)
-    registry._definitions.pop(type_cls, None)
 
 
 # ---------------------------------------------------------------------------
@@ -2719,26 +2719,22 @@ def test_cache_key_includes_fragment_spread_directive_variable_value() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_check_schema_skips_unreachable_and_missing_field_map(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """check_schema skips orphan types and types without optimizer metadata."""
+def test_check_schema_skips_unreachable_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    """check_schema does not audit a registered type the schema cannot reach.
 
-    class ReachableWithoutFieldMap:
-        pass
+    ``UnreachableType`` selects ``category`` with no registered ``Category`` type, so auditing it
+    would warn.
+    """
 
     class UnreachableType(DjangoType):
         class Meta:
             model = Item
-            fields = ("id", "name")
+            fields = ("id", "name", "category")
 
-    # basedpyright: a class registered with no definition is the input under test (a type
-    # without optimizer metadata); registry.register types the parameter as type[DjangoType]
-    registry.register(Category, ReachableWithoutFieldMap)  # pyright: ignore[reportArgumentType]
     del UnreachableType
 
     def _reachable_types(_schema: object) -> set[type]:
-        return {ReachableWithoutFieldMap}
+        return set()
 
     monkeypatch.setattr(extension_module, "_collect_schema_reachable_types", _reachable_types)
 

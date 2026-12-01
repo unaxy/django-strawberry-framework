@@ -243,10 +243,10 @@ const LIFECYCLE_DATA = {
           errors: ["ConfigurationError — malformed APPLY_UPSTREAM_PATCHES shape"] },
         { title: "Type collection (per DjangoType subclass)",
           detail: "Importing each app's schema module fires __init_subclass__: Meta validated, field_map built, scalar annotations synthesized, each relation annotated with the PendingRelationAnnotation sentinel, definition registered atomically. strawberry.type is NOT called yet.",
-          module: "types/base.py::DjangoType.__init_subclass__ → registry.register_with_definition",
+          module: "types/base.py::DjangoType.__init_subclass__ → registry.register",
           errors: [
             "ConfigurationError — bad Meta (model / fields×exclude / interfaces / overrides / relation_shapes …)",
-            "ConfigurationError — registry collisions (duplicate primary, reverse collision, post-finalize registration)",
+            "ConfigurationError — registry collisions (duplicate primary, a second definition for one type, post-finalize registration)",
           ] },
         { title: "finalize_django_types() — once-only build gate", kind: "phase",
           detail: "No-op if already finalized. Snapshots + validates RELAY_GLOBALID_STRATEGY once, then runs the phases below; registry.mark_finalized() only on full success.",

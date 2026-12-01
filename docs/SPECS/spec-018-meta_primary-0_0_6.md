@@ -35,14 +35,14 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
 - [ ] Slice 1: Registry multi-type storage + primary tracking
   - [ ] `django_strawberry_framework/registry.py::TypeRegistry` stores `_types: dict[type[models.Model], list[type[DjangoType]]]` per [Decision 2](#decision-2--registry-data-model). Append-on-register; insertion order preserved; identity-based duplicate no-op.
   - [ ] `_primaries: dict[type[models.Model], type[DjangoType]]` tracks the explicit primary. Single source of truth for which type is primary for each model.
-  - [ ] `_models: dict[type[DjangoType], type[models.Model]]` stays one-type-to-one-model (the reverse lookup).
-  - [ ] `register(model, type_cls, *, primary: bool = False) -> bool` per [Decision 3](#decision-3--register-signature-and-collision-rules). **Return value:** `True` if state was added (a new entry appended to `_types[model]` and/or `_primaries[model]` set); `False` if the call was an idempotent no-op (the same `type_cls` already in `_types[model]`, found by identity so a consumer metaclass `__eq__` is never consulted).
-    - First registration for `model`: append; if `primary=True`, set `_primaries[model] = type_cls`. Returns `True`.
-    - Subsequent registration for `model` of the *same* `type_cls` (idempotent re-import) **with the same effective `primary` state** (both `False`, or both `True` against the already-stored primary): no-op. Returns `False`.
-    - Subsequent registration for `model` of the *same* `type_cls` with a `primary` flag that disagrees with the stored value — in **either direction** (`False`→`True` *or* `True`→`False`): raise `ConfigurationError("<type> is already registered for <model>; primary flag cannot be flipped on re-register")`.
-    - Subsequent registration for `model` of a *different* `type_cls`: append. If new `primary=True` and `_primaries[model]` already set to a different class: raise `ConfigurationError` (duplicate primary). Otherwise add to list; if `primary=True`, set `_primaries[model] = type_cls`. Returns `True`.
-    - Reverse-collision guard (same `type_cls`, different `model`): raise `ConfigurationError`.
-  - [ ] `register_with_definition(model, type_cls, definition, *, primary: bool = False)` forwards the `primary` keyword. **Refusal before mutation:** a different definition for an already-stored `type_cls` is refused before `register()` runs, so a refused call leaves `_types`, `_models`, `_primaries` and `_definitions` as it found them and nothing is restored.
+  - [ ] `_definitions` maps each registered type to its `DjangoTypeDefinition`, whose `model` is the type's one model (the reverse lookup).
+  - [ ] `register(definition, *, primary: bool = False)` per [Decision 3](#decision-3--register-signature-and-collision-rules); the type is `definition.origin` and the model `definition.model`.
+    - First registration of a type: store the definition, append the type to `_types[model]`; if `primary=True`, set `_primaries[model] = type_cls`.
+    - Re-registration of the *same* definition (idempotent re-import) **with the same effective `primary` state** (both `False`, or both `True` against the already-stored primary): no-op.
+    - Re-registration of the *same* definition with a `primary` flag that disagrees with the stored value — in **either direction** (`False`→`True` *or* `True`→`False`): raise `ConfigurationError("<type> is already registered for <model>; primary flag cannot be flipped on re-register")`.
+    - A *different* definition for an already-registered type: raise `ConfigurationError("<type> already has a registered DjangoTypeDefinition")`.
+    - Registration of a *different* type for `model`: append. If new `primary=True` and `_primaries[model]` already set to a different class: raise `ConfigurationError` (duplicate primary).
+    - **Refusal before mutation:** every refusal runs before anything is stored, so a refused call leaves `_definitions`, `_types` and `_primaries` as it found them and nothing is restored.
   - [ ] `get(model) -> type[DjangoType] | None` per [Decision 4](#decision-4--registryget-semantics):
     - If `_primaries[model]` set: return it.
     - Else if exactly one type registered for `model`: return that single type.
@@ -55,26 +55,23 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] Tests in `tests/test_registry.py`:
     - [ ] `test_register_two_types_same_model_without_primary_allows_both_in_types_for` — verifies multi-storage works; `types_for(Model)` returns both in registration order.
     - [ ] `test_register_second_type_for_same_model_does_not_raise` — verifies a second type for an already-mapped model does not raise in the no-primary case (see [Decision 3](#decision-3--register-signature-and-collision-rules)).
-    - [ ] `test_register_same_type_twice_is_idempotent` — calling `register(Model, T)` twice does not duplicate the entry in `_types[Model]`.
+    - [ ] `test_register_same_type_twice_is_idempotent` — registering the same definition twice does not duplicate the entry in `_types[Model]`.
     - [ ] `test_register_primary_flag_sets_primary_for` — single type with `primary=True` populates `_primaries`.
-    - [ ] `test_register_two_primaries_for_same_model_raises_configuration_error` — second `register(Model, T2, primary=True)` after `register(Model, T1, primary=True)` raises with message containing the attempted class name, the model name, and `"is already the primary type"`.
-    - [ ] `test_register_same_type_re_register_with_flipped_primary_false_raises` (regression) — register `(Model, T, primary=True)`, then call `register(Model, T, primary=False)`. Assert the second call raises `ConfigurationError` containing `"primary flag cannot be flipped"`. Pins the `True → False` direction of the symmetric flip guard.
-    - [ ] `test_register_same_type_re_register_with_flipped_primary_true_raises` — register `(Model, T)` (or `primary=False`), then call `register(Model, T, primary=True)`. Assert `ConfigurationError`. Pins the `False → True` direction.
-    - [ ] `test_register_with_definition_refusal_sets_no_primary` — when `register_with_definition` refuses a conflicting definition for a *new* `primary=True` type, `_primaries` is left at its pre-call state.
-    - [ ] `test_register_with_definition_idempotent_re_register_does_not_corrupt_state` — regression: pre-register `(Item, ItemType, def1)`. Call `register_with_definition(Item, ItemType, def2)` where `def2 is not def1`. Assert: (a) the second call raises the `register_definition` collision `ConfigurationError` (re-register collision); (b) `registry.types_for(Item) == (ItemType,)` (the original registration is intact); (c) `registry.model_for_type(ItemType) is Item`; (d) `registry.get_definition(ItemType) is def1` (the original definition is preserved); (e) if `def1` had registered as primary, `registry.primary_for(Item) is ItemType` post-failure.
-    - [ ] `test_register_returns_true_for_new_state` — `register(Item, ItemType)` returns `True` on first call.
-    - [ ] `test_register_returns_false_for_idempotent_re_register` — second `register(Item, ItemType)` returns `False`; no state was added.
+    - [ ] `test_register_two_primaries_for_same_model_raises_configuration_error` — registering T2's definition with `primary=True` after T1's with `primary=True` raises with message containing the attempted class name, the model name, and `"is already the primary type"`.
+    - [ ] `test_register_same_type_re_register_with_flipped_primary_false_raises` (regression) — register T's definition with `primary=True`, then call `register(definition, primary=False)`. Assert the second call raises `ConfigurationError` containing `"primary flag cannot be flipped"`. Pins the `True → False` direction of the symmetric flip guard.
+    - [ ] `test_register_same_type_re_register_with_flipped_primary_true_raises` — register T's definition (or `primary=False`), then call `register(definition, primary=True)`. Assert `ConfigurationError`. Pins the `False → True` direction.
+    - [ ] `test_register_rejects_different_definition_for_same_type` — a second, different definition for a registered type (another model included) raises the definition collision; the original definition, `model_for_type` and `types_for` are intact.
+    - [ ] `test_register_refused_definition_preserves_primary` — the pre-existing primary survives that refusal.
     - [ ] `test_get_returns_primary_when_multiple_and_primary_declared`.
     - [ ] `test_get_returns_none_when_multiple_and_no_primary` — distinguishes the ambiguous-pending state.
     - [ ] `test_primary_for_returns_none_when_only_implicit_single_type` — `primary_for(Model)` is strictly the `_primaries` lookup; the "single type implicitly the primary" convenience lives only on `get()`, which returns the lone type even without `primary=True` (backward-compat).
     - [ ] `test_types_for_preserves_registration_order`.
     - [ ] `test_iter_types_yields_each_type_once_when_multiple_registered_for_same_model`.
-    - [ ] `test_register_same_class_against_two_models_raises` — the reverse collision raises.
     - [ ] `test_clear_resets_primaries`.
 - [ ] Slice 2: `Meta.primary` recognition in `DjangoType.__init_subclass__`
   - [ ] `"primary"` is in `django_strawberry_framework/types/base.py` `ALLOWED_META_KEYS`.
   - [ ] `_validate_meta` per [Decision 1](#decision-1--metaprimary-shape-and-validation): a declared `Meta.primary` must be a `bool`, else `ConfigurationError("Meta.primary must be a bool")`. Default is `False` when absent.
-  - [ ] `_validate_meta` returns the value on `_ValidatedMeta.primary`, and `DjangoType.__init_subclass__` passes it through `registry.register_with_definition(..., primary=validated.primary)`.
+  - [ ] `_validate_meta` returns the value on `_ValidatedMeta.primary`, and `DjangoType.__init_subclass__` passes it through `registry.register(definition, primary=validated.primary)`.
   - [ ] `django_strawberry_framework/types/definition.py::DjangoTypeDefinition` carries `primary: bool = False`, populated from the same validated value and stored for introspection (the schema audit and optimizer walker route through `registry.primary_for(model)` and the threaded origin type respectively — they do NOT consume `definition.primary`; the single source of truth for "which type is primary for which model" remains `registry._primaries`, accessed via the `primary_for(model)` helper).
   - [ ] Tests in `tests/types/test_base.py`:
     - [ ] `tests/types/test_base.py::test_registry_collision_raises_configuration_error` — two `DjangoType` subclasses on `Category`, both `Meta.primary = True`; the second declaration raises the duplicate-primary error at class creation.
@@ -189,7 +186,7 @@ if not isinstance(primary, bool):
     raise ConfigurationError("Meta.primary must be a bool")
 ```
 
-`"primary"` is in `ALLOWED_META_KEYS` so the unknown-key guard does not reject it. The validated value travels on `_ValidatedMeta.primary` to the `__init_subclass__` call site, which plumbs it through `register_with_definition`.
+`"primary"` is in `ALLOWED_META_KEYS` so the unknown-key guard does not reject it. The validated value travels on `_ValidatedMeta.primary` to the `__init_subclass__` call site, which plumbs it through `register`.
 
 The shape is a plain `bool` rather than a tri-state or an enum; the alternatives and why each lost are in [the rationale companion][spec-018-rationale].
 
@@ -199,43 +196,34 @@ The shape is a plain `bool` rather than a tri-state or an enum; the alternatives
 
 The parallel map `_primaries: dict[type[models.Model], type[DjangoType]]` tracks the declared primary per model. A model is in `_primaries` iff exactly one of its registered types has `Meta.primary = True`. Two-primary collisions raise before `_primaries` is mutated, so the dict's invariant ("one primary per model") is always intact.
 
-`_models: dict[type[DjangoType], type[models.Model]]` maps a `DjangoType` subclass to exactly one model (a class can't have two `Meta.model =` values); the reverse-collision guard rejects the same type registered against two models.
+`_definitions` maps a `DjangoType` subclass to its definition, and through `definition.model` to exactly one model (a class can't have two `Meta.model =` values); a second definition for the same type is refused, so a type is never registered against two models.
 
 The primary lives in its own map rather than being marked inside `_types[model]`; the rejected alternative and the reasons it lost are in [the rationale companion][spec-018-rationale].
 
 ### Decision 3 — `register` signature and collision rules
 
-`register()` returns `bool`: `True` if state was added; `False` if the call was an idempotent no-op. `register_with_definition` refuses a conflicting definition before calling it; see [Decision 3a](#decision-3a--register_with_definition-refusal-order).
+`register()` takes the type's definition, so the type, its model and its metadata are stored in one call; a refused call has changed nothing, and there is no rollback.
 
 ```python
-def register(
-    self,
-    model: type[models.Model],
-    type_cls: type[DjangoType],
-    *,
-    primary: bool = False,
-) -> bool:
+def register(self, definition: DjangoTypeDefinition, *, primary: bool = False) -> None:
     self._check_mutable()
-    # Reverse-collision guard.
-    existing_model = self._models.get(type_cls)
-    if existing_model is not None and existing_model is not model:
-        raise self._already_registered("against", type_cls.__name__, existing_model.__name__)
-
-    existing_types = self._types.setdefault(model, [])
-
-    # Idempotent re-register of the same class: no-op. Identity scan, not ``in``:
-    # ``list.__contains__`` would dispatch a consumer metaclass ``__eq__``.
-    if any(stored is type_cls for stored in existing_types):
-        stored_as_primary = self._primaries.get(model) is type_cls
-        if primary != stored_as_primary:
-            # Re-register with a flag flip in EITHER direction is rejected —
-            # primary status is set at class-declaration time and is immutable.
+    type_cls, model = definition.origin, definition.model
+    stored = self._definitions.get(type_cls)
+    if stored is not None:
+        # A different definition for a registered type is refused.
+        if stored is not definition:
+            raise ConfigurationError(
+                f"{type_cls.__name__} already has a registered DjangoTypeDefinition",
+            )
+        # Re-register with a flag flip in EITHER direction is rejected —
+        # primary status is set at class-declaration time and is immutable.
+        if primary != (self._primaries.get(model) is type_cls):
             raise ConfigurationError(
                 f"{type_cls.__name__} is already registered for {model.__name__}; "
                 "primary flag cannot be flipped on re-register",
             )
-        return False
-
+        # Idempotent re-register of the same definition: no-op.
+        return
     if primary:
         existing_primary = self._primaries.get(model)
         if existing_primary is not None:
@@ -243,46 +231,18 @@ def register(
                 f"Cannot register {type_cls.__name__} as primary for {model.__name__}; "
                 f"{existing_primary.__name__} is already the primary type",
             )
-
-    existing_types.append(type_cls)
-    self._models[type_cls] = model
-    if primary:
         self._primaries[model] = type_cls
-    return True
+    self._definitions[type_cls] = definition
+    self._types.setdefault(model, []).append(type_cls)
 ```
-
-### Decision 3a — `register_with_definition` refusal order
-
-The idempotent `register()` behavior means a re-registration of an already-stored type is a no-op for `register()`, so the one refusal `register_with_definition` adds — a different definition for an already-stored type — runs before `register()` mutates anything. A refused call has changed nothing, and there is no rollback:
-
-```python
-def register_with_definition(
-    self,
-    model: type[models.Model],
-    type_cls: type[DjangoType],
-    definition: DjangoTypeDefinition,
-    *,
-    primary: bool = False,
-) -> None:
-    # The finalized guard first, as register() would raise it; then the
-    # definition collision, before register() mutates _types / _models /
-    # _primaries. An idempotent re-register with the same definition
-    # passes both and register() returns False.
-    self._check_mutable()
-    self._refuse_other_definition(type_cls, definition)
-    self.register(model, type_cls, primary=primary)
-    self._definitions[type_cls] = (type_cls, definition)
-```
-
-`register()` is called even when the type is already registered; the alternative and why it lost are in [the rationale companion][spec-018-rationale].
 
 **Collision messages, grep-stable:**
 
-- Reverse-collision: `"<type_cls> is already registered against <other_model>"`.
+- Different definition for a registered type: `"<type_cls> already has a registered DjangoTypeDefinition"`.
 - Duplicate-primary: `"Cannot register <new_type_cls> as primary for <model>; <existing_primary_type> is already the primary type"`. The model name is load-bearing: one model can carry several `DjangoType`s, so a stack-trace grep that names only the two classes cannot say which model the collision is about.
 - Primary-flag-flip on idempotent re-register: `"<type_cls> is already registered for <model>; primary flag cannot be flipped on re-register"`.
 
-`register` raises no "<model> is already registered as <type>" collision at all: a second type registration for a model is the normal multi-type case. `django_strawberry_framework/registry.py::TypeRegistry._already_registered` is the shared phrasing for the two remaining cross-key collisions — `register`'s reverse-collision and `register_enum`'s `(model, field_name)` collision.
+`register` raises no "<model> is already registered as <type>" collision at all: a second type registration for a model is the normal multi-type case. The one remaining cross-key collision is `register_enum`'s `(model, field_name)` collision: `"<model>.<field_name> is already registered as <enum>"`.
 
 ### Decision 4 — `registry.get` semantics
 
@@ -373,7 +333,7 @@ def models_with_multiple_types(self) -> Iterator[type[models.Model]]:
 | `django_strawberry_framework/optimizer/extension.py::_collect_schema_reachable_types` #"registered = registry.get_definition(" and `django_strawberry_framework/optimizer/extension.py::_resolve_model_from_return_type` #"return registry.get_definition(" (`registry.get_definition(...)` of the schema type's `origin`) | registry lookups that work for primary AND secondary types | Secondary-type resolvers stay planable. The wrapper `_resolve_model_from_return_type` returns the registered `DjangoTypeDefinition`, which carries the origin and its model — see the dedicated checklist item. |
 | `django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension.check_schema` (schema audit) | iterates every reachable registered type via `registry.iter_types()`; dedupes warning collection on a `(source_model, field_name)`-keyed `set` | Reachable secondary types whose relation fields the primary does not expose are still audited. Duplicate warnings from overlapping field maps are collapsed. |
 
-Secondary types are still **discoverable** for any `(type → model)` reverse-lookup path — `_models[AdminItemType] is Item` regardless of primary status. That keeps the optimizer's `model_for_type(resolver_return_type)` working when a consumer's resolver returns an `AdminItemType` directly.
+Secondary types are still **discoverable** for any `(type → model)` reverse-lookup path — `get_definition(AdminItemType).model is Item` regardless of primary status. That keeps the optimizer's `model_for_type(resolver_return_type)` working when a consumer's resolver returns an `AdminItemType` directly.
 
 ### Decision 7 — Test strategy
 
@@ -478,13 +438,13 @@ Six slices.
 
 Files: `django_strawberry_framework/registry.py`, `tests/test_registry.py`.
 
-Registry-internal surface. The registry tests call `registry.register(...)` and `registry.register_with_definition(...)` directly, so they pin the registry contract independently of `Meta.primary` plumbing.
+Registry-internal surface. The registry tests call `registry.register(...)` directly with stand-in definitions, so they pin the registry contract independently of `Meta.primary` plumbing.
 
 ### Slice 2 — `Meta.primary` recognition
 
 Files: `django_strawberry_framework/types/base.py`, `django_strawberry_framework/types/definition.py`, `tests/types/test_base.py`.
 
-`"primary"` in `ALLOWED_META_KEYS`; type validated in `_validate_meta`; threaded from `__init_subclass__` to `register_with_definition`; `primary: bool = False` on `DjangoTypeDefinition`.
+`"primary"` in `ALLOWED_META_KEYS`; type validated in `_validate_meta`; threaded from `__init_subclass__` to `register`; `primary: bool = False` on `DjangoTypeDefinition`.
 
 ### Slice 3 — Cross-type ambiguity audit at finalization
 
@@ -508,8 +468,8 @@ Files: `docs/GLOSSARY.md` and `KANBAN.md` (each re-rendered from the fakeshop da
 
 ## Edge cases and constraints
 
-- **Idempotent re-import.** `register(Model, T)` called twice (e.g., a test rerun without `registry.clear()`, or a module re-import) is a no-op for the first call's primary state. If the second call sets `primary=True` while the first set `primary=False` (or omitted it), raise — primary status is a declaration, not a mutable property.
-- **Same class, different model.** The `_models[T]` reverse-collision guard raises.
+- **Idempotent re-import.** `register(definition)` called twice with the same definition is a no-op for the first call's primary state. If the second call sets `primary=True` while the first set `primary=False` (or omitted it), raise — primary status is a declaration, not a mutable property.
+- **Same class, different model.** A second definition for an already-registered class is refused, so the class keeps its first model.
 - **`Meta.primary` with no [`Meta.model`][glossary-metamodel].** The `Meta.model is required` check fires before `primary` is inspected.
 - **`Meta.primary` on an abstract / intermediate `DjangoType` base** (one without `Meta` or with no `Meta.model`). `__init_subclass__` returns early when `meta is None` (`django_strawberry_framework/types/base.py::DjangoType.__init_subclass__` #"if meta is None"), so `primary` is never read. Intermediate bases that *do* declare a `Meta.model` are registered like any other — if a consumer declares an intermediate base with `Meta.primary = True` and then a concrete subclass with `Meta.primary = True` on the same model, the duplicate-primary error fires.
 - **Two types on the same model with the same [`Meta.name`][glossary-metaname].** Out of scope (not a registry concern — Strawberry catches type-name collisions at schema construction). Mentioned for completeness.
@@ -517,7 +477,7 @@ Files: `docs/GLOSSARY.md` and `KANBAN.md` (each re-rendered from the fakeshop da
 - **Optimizer [plan cache][glossary-plan-cache].** Per [Decision 9](#decision-9--optimizer-origin-type-propagation), the plan cache key includes the resolver's origin Strawberry type **alongside** the model (and the selection-set fingerprint). Multiple types on the same model produce distinct plan-cache entries — that's intentional. The origin is an addition to the key, never a replacement for the model.
 - **[Relay Node integration][glossary-relay-node-integration].** A `DjangoType` with `relay.Node` in [`Meta.interfaces`][glossary-metainterfaces] declares an `id` resolver. Two types on the same model can both be Relay nodes; their global IDs differ by type name (Strawberry's default Relay global-ID encoding). No new error needed.
 - **`finalize_django_types` idempotency.** The `if registry.is_finalized(): return` short-circuit sits at the top of `finalize_django_types()`. The audit runs exactly **once**, on the first successful call, before pending-relation resolution and after only the pure reads it and its sibling audits consume. A second `finalize_django_types()` call after a successful finalize is a no-op (returns immediately via the `is_finalized()` guard) — the audit does **not** re-run. Safe because the registry rejects every post-finalize mutator, so the state the first audit saw is the state any later audit would see.
-- **`registry.clear()` between tests.** Wipes `_types`, `_primaries`, `_models`, `_enums`, `_definitions`, the type teardowns and `_finalized`.
+- **`registry.clear()` between tests.** Wipes `_definitions`, `_types`, `_primaries`, `_enums`, the type teardowns and `_finalized`.
 
 ## Test plan
 
@@ -525,11 +485,11 @@ Per [`AGENTS.md`][agents], public behavior has at least one `schema.execute_sync
 
 Test categories (numbered for traceability against the slice checklist):
 
-1. Registry multi-type storage: append-on-register, idempotent same-class re-register, registration order preserved, reverse-collision still raises.
+1. Registry multi-type storage: append-on-register, idempotent same-class re-register, registration order preserved, a different definition for a registered type raises.
 2. Registry primary tracking: `primary=True` populates `_primaries`; `primary=False` does not; duplicate primary raises; primary-flag-flip on re-register raises.
 3. Registry helper surface: `primary_for`, `types_for`, `models_with_multiple_types` — every branch (single, multiple-with-primary, multiple-without-primary).
-4. `register()` return value: `True` on real append, `False` on idempotent no-op.
-5. `register_with_definition` atomicity: a refused call leaves `_types`, `_models` and `_primaries` as they were, for a new type and for a pre-existing registration re-registered with a different definition (regression).
+4. `register()` idempotency: re-registering the same definition adds nothing.
+5. `register()` atomicity: a refused call leaves `_definitions`, `_types` and `_primaries` as they were, for a pre-existing registration re-registered with a different definition (regression).
 6. `Meta.primary` validation: bool-only; default `False`; `ALLOWED_META_KEYS` membership.
 7. `DjangoTypeDefinition.primary` propagation.
 8. Two-type declaration without primary: both register; `types_for` returns both; finalize raises the audit error.
@@ -564,8 +524,8 @@ Per [Slice 6](#slice-6--docs-and-board): the `Meta.primary` and `DjangoType` ent
 - All six slices land per the [Slice checklist](#slice-checklist).
 - Test suite green, coverage at 100%.
 - `Meta.primary` validated in `_validate_meta`; rejected with `"Meta.primary must be a bool"` for non-bool values.
-- `registry.register` returns `bool` (whether state was added); `registry.register_with_definition` refuses a conflicting definition before calling `register`, so a refused call changes no registry state.
-- `registry.register` and `registry.register_with_definition` accept a keyword-only `primary: bool = False`.
+- `registry.register(definition)` stores the type, its model and its definition in one call and refuses a conflicting definition before it stores anything, so a refused call changes no registry state.
+- `registry.register` accepts a keyword-only `primary: bool = False`.
 - `registry.get(model)` returns the primary if declared, the single registered type otherwise, or `None` for multi-type-pending-primary.
 - `registry.primary_for(model)`, `registry.types_for(model)`, `registry.models_with_multiple_types()` exist and are tested.
 - `DjangoTypeDefinition.primary` populated from `Meta.primary`.

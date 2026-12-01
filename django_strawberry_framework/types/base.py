@@ -761,7 +761,7 @@ class DjangoType:
             globalid_strategy=validated.globalid_strategy,
             relation_shapes=validated.relation_shapes,
         )
-        registry.register_with_definition(model, cls, definition, primary=validated.primary)
+        registry.register(definition, primary=validated.primary)
         cls.__annotations__ = {**synthesized, **consumer_annotations}
         cls.__django_strawberry_definition__ = definition
         install_is_type_of(cls)

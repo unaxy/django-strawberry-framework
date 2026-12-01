@@ -102,14 +102,15 @@ class TypeRegistry:
 
     def __init__(self) -> None:
         """Start with no registered types, primaries, models or enums."""
+        # The registration map: each type's definition, in registration order, keyed by any
+        # object (``model_for_type`` / ``get_definition`` take any probe). ``_types`` and
+        # ``_primaries`` index it by model for the per-request ``get``.
+        self._definitions: dict[object, DjangoTypeDefinition] = {}
         self._types: dict[type[models.Model], list[type[DjangoType]]] = {}
         self._primaries: dict[type[models.Model], type[DjangoType]] = {}
-        # Keyed by any object: ``model_for_type`` / ``get_definition`` take any probe.
-        self._models: dict[object, type[models.Model]] = {}
         # ``model -> {field_name: enum}``: the model half of the key is an
         # identity key; the field name is a Django field's own ``str``.
         self._enums: dict[type[models.Model], dict[str, type[Enum]]] = {}
-        self._definitions: dict[object, tuple[type[DjangoType], DjangoTypeDefinition]] = {}
         self._type_teardowns: dict[type[DjangoType], list[Callable[[], None]]] = {}
         self._finalized: bool = False
         # The validated ``RELAY_GLOBALID_STRATEGY`` snapshot for the current
@@ -135,72 +136,48 @@ class TypeRegistry:
                 "(call registry.clear() before registering new types)",
             )
 
-    @staticmethod
-    def _already_registered(label: str, name: str, existing_name: str) -> ConfigurationError:
-        """Build the canonical "already registered" ``ConfigurationError``.
-
-        Centralizes the phrasing for the two cross-key collision sites -
-        ``register``'s reverse-collision (same ``type_cls`` for a different
-        model) and ``register_enum``'s ``(model, field_name)`` collision -
-        so consumer error matching stays grep-stable. The inline
-        ``ConfigurationError(...)`` raises in ``register``'s primary-flip
-        and duplicate-primary branches and in ``register_definition`` use
-        distinct phrasings test-pinned by substring.
-        """
-        return ConfigurationError(f"{name} is already registered {label} {existing_name}")
-
-    def register(
-        self,
-        model: type[models.Model],
-        type_cls: type[DjangoType],
-        *,
-        primary: bool = False,
-    ) -> bool:
-        """Register ``type_cls`` as a ``DjangoType`` for ``model``.
+    def register(self, definition: DjangoTypeDefinition, *, primary: bool = False) -> None:
+        """Register ``definition.origin`` and its definition for ``definition.model``.
 
         Multiple types may register against the same model; the optional
         ``primary`` keyword flags exactly one of them as the relation-
-        resolution target. ``_models`` is still one-to-one: the same
-        class cannot be registered against two different models.
+        resolution target. ``DjangoType.__init_subclass__`` is the only
+        intended caller; see ``types/base.py``.
 
         Behavior:
 
-        - First registration appends ``type_cls`` to ``_types[model]`` and
-          sets ``_primaries[model] = type_cls`` when ``primary=True``.
-          Returns ``True``.
-        - Idempotent re-register of the same ``type_cls`` (by identity) for
-          the same model is a no-op when the ``primary`` flag matches the
-          stored state; returns ``False``.  A mismatched ``primary`` flag in either direction
-          raises (primary status is a declaration, not a mutable property).
-        - Registering a different ``type_cls`` for the same model appends
-          to ``_types[model]``. If ``primary=True`` and ``_primaries[model]``
-          is already set to a different class, raise ``ConfigurationError``.
-        - Returns ``True`` whenever state was added.
+        - First registration stores ``definition``, appends its type to
+          ``_types[model]`` and sets ``_primaries[model]`` when ``primary=True``.
+        - Re-registering the same definition object is a no-op when the
+          ``primary`` flag matches the stored state; a mismatched flag in
+          either direction raises (primary status is a declaration, not a
+          mutable property).
+        - A different definition for an already-registered type is refused.
+        - A second ``primary=True`` type for one model is refused.
+
+        Every refusal runs before anything is stored, so a refused call leaves
+        the registry as it found it.
 
         Raises:
-            ConfigurationError: reverse-collision (same ``type_cls``,
-                different ``model``); duplicate-primary collision; primary
-                flag flipped on idempotent re-register; the registry is
-                finalized.
+            ConfigurationError: a different definition for a registered type;
+                primary flag flipped on re-register; duplicate-primary
+                collision; the registry is finalized.
 
         """
         self._check_mutable()
-        existing_model = self._models.get(type_cls)
-        if existing_model is not None and existing_model is not model:
-            raise self._already_registered(
-                "against",
-                introspection.name(type_cls),
-                introspection.name(existing_model),
-            )
-        existing_types = self._types.setdefault(model, [])
-        if type_cls in existing_types:
-            stored_as_primary = self._primaries.get(model) is type_cls
-            if primary != stored_as_primary:
+        type_cls, model = definition.origin, definition.model
+        stored = self._definitions.get(type_cls)
+        if stored is not None:
+            if stored is not definition:
+                raise ConfigurationError(
+                    f"{introspection.name(type_cls)} already has a registered DjangoTypeDefinition",
+                )
+            if primary != (self._primaries.get(model) is type_cls):
                 raise ConfigurationError(
                     f"{introspection.name(type_cls)} is already registered for {introspection.name(model)}; "
                     "primary flag cannot be flipped on re-register",
                 )
-            return False
+            return
         if primary:
             existing_primary = self._primaries.get(model)
             if existing_primary is not None:
@@ -209,11 +186,9 @@ class TypeRegistry:
                     f"{introspection.name(model)}; {introspection.name(existing_primary)} is already the "
                     "primary type",
                 )
-        existing_types.append(type_cls)
-        self._models[type_cls] = model
-        if primary:
             self._primaries[model] = type_cls
-        return True
+        self._definitions[type_cls] = definition
+        self._types.setdefault(model, []).append(type_cls)
 
     def register_type_teardown(
         self,
@@ -233,7 +208,7 @@ class TypeRegistry:
         must never delete or overwrite a same-named consumer replacement.
         """
         self._check_mutable()
-        if type_cls not in self._models:
+        if type_cls not in self._definitions:
             raise ConfigurationError(
                 f"Cannot register class teardown for unregistered type {introspection.name(type_cls)}",
             )
@@ -256,9 +231,9 @@ class TypeRegistry:
     def unregister(self, type_cls: type[DjangoType]) -> None:
         """Remove all traces of ``type_cls`` from the registry.
 
-        Public mutator that drops ``type_cls`` from ``_types[model]``,
-        ``_models``, ``_primaries`` (when ``type_cls`` was the primary)
-        and ``_definitions``, so its relations no longer take part in
+        Public mutator that drops ``type_cls`` from ``_definitions``,
+        ``_types[model]`` and ``_primaries`` (when ``type_cls`` was the
+        primary), so its relations no longer take part in
         finalization. No-op when ``type_cls`` is not registered AND the
         registry has not been finalized - the ``_check_mutable()`` guard
         fires before the registration check, so post-finalize calls raise
@@ -282,21 +257,20 @@ class TypeRegistry:
         for re-declaring a primary via a fresh registration cycle.
         """
         self._check_mutable()
-        model = self._models.get(type_cls)
-        if model is None:
+        if type_cls not in self._definitions:
             return
+        model = self._definitions[type_cls].model
         self._run_type_teardowns(type_cls)
-        # ``register`` keeps ``_types[model]`` and ``_models`` in lock-step;
-        # finding ``model`` above guarantees ``type_cls`` is in ``_types[model]``,
+        # ``register`` keeps ``_types[model]`` and ``_definitions`` in lock-step;
+        # finding ``type_cls`` above guarantees ``type_cls`` is in ``_types[model]``,
         # and a model left with no registered type loses its key.
         types = self._types[model]
         types.remove(type_cls)
         if not types:
             _ = self._types.pop(model, None)
-        _ = self._models.pop(type_cls, None)
+        _ = self._definitions.pop(type_cls, None)
         if self._primaries.get(model) is type_cls:
             _ = self._primaries.pop(model, None)
-        _ = self._definitions.pop(type_cls, None)
         # Connection-class cache eviction, skipped when ``connection.py`` is not
         # importable. The cache is keyed by the target type, so a leftover
         # entry is hygiene rather than correctness - but this method promises "all
@@ -342,11 +316,8 @@ class TypeRegistry:
         so the optimizer can pipeline through unwrapped wrapper types
         without an extra guard).
         """
-        # The stored keys are ``DjangoType`` classes but the probe is any object (a
-        # Strawberry definition's ``origin``, which is a ``GraphQLScalarType`` instance
-        # for a scalar), so the map is keyed by ``object``; only a class can be a key, and
-        # a non-class probe (which may not hash) answers ``None`` without a lookup.
-        return self._models.get(type_cls) if is_class(type_cls) else None
+        definition = self.get_definition(type_cls)
+        return None if definition is None else definition.model
 
     def iter_types(self) -> Iterator[tuple[type[models.Model], type[DjangoType]]]:
         """Yield ``(model, type_cls)`` pairs once per registered type.
@@ -384,63 +355,13 @@ class TypeRegistry:
         """
         return (model for model, types in list(self._types.items()) if len(types) > 1)
 
-    def register_definition(
-        self,
-        type_cls: type[DjangoType],
-        definition: DjangoTypeDefinition,
-    ) -> None:
-        """Register the collected definition object for ``type_cls``.
-
-        Asymmetry note: ``type_cls`` is not required to be present in
-        ``_types``/``_models`` first.  The caller (``DjangoType.__init_subclass__``
-        in ``types/base.py``) is responsible for ordering - it calls
-        ``register`` before ``register_definition`` for every concrete
-        ``DjangoType`` subclass.  Definitions for un-modelled wrapper
-        classes are not a supported entry point.
-        """
-        self._check_mutable()
-        self._refuse_other_definition(type_cls, definition)
-        self._definitions[type_cls] = (type_cls, definition)
-
-    def _refuse_other_definition(
-        self,
-        type_cls: type[DjangoType],
-        definition: DjangoTypeDefinition,
-    ) -> None:
-        """Raise when ``type_cls`` already has a definition other than ``definition``."""
-        entry = self._definitions.get(type_cls)
-        if entry is not None and entry[1] is not definition:
-            raise ConfigurationError(
-                f"{introspection.name(type_cls)} already has a registered DjangoTypeDefinition",
-            )
-
-    def register_with_definition(
-        self,
-        model: type[models.Model],
-        type_cls: type[DjangoType],
-        definition: DjangoTypeDefinition,
-        *,
-        primary: bool = False,
-    ) -> None:
-        """Register ``type_cls`` and its definition as one atomic pair.
-
-        A different definition for an already-stored ``type_cls`` is refused
-        before ``register`` mutates anything, so a refused call leaves the
-        registry as it found it: a pre-existing registration (idempotent
-        same-type re-register) survives a re-register-with-different-
-        definition failure intact. ``DjangoType.__init_subclass__`` is
-        the only intended caller; see ``types/base.py``.
-        """
-        self._check_mutable()
-        self._refuse_other_definition(type_cls, definition)
-        _ = self.register(model, type_cls, primary=primary)
-        self._definitions[type_cls] = (type_cls, definition)
-
     def get_definition(self, type_cls: object) -> DjangoTypeDefinition | None:
         """Return the collected definition for ``type_cls``, or ``None``."""
-        # Any object is a valid probe (see ``model_for_type``).
-        entry = self._definitions.get(type_cls) if is_class(type_cls) else None
-        return None if entry is None else entry[1]
+        # The stored keys are ``DjangoType`` classes but the probe is any object (a
+        # Strawberry definition's ``origin``, which is a ``GraphQLScalarType`` instance
+        # for a scalar), so the map is keyed by ``object``; only a class can be a key, and
+        # a non-class probe (which may not hash) answers ``None`` without a lookup.
+        return self._definitions.get(type_cls) if is_class(type_cls) else None
 
     def definition_for_graphql_name(self, name: str) -> DjangoTypeDefinition:
         """Return the unique Relay-Node ``DjangoTypeDefinition`` for a GraphQL type ``name``.
@@ -497,7 +418,7 @@ class TypeRegistry:
 
     def iter_definitions(self) -> Iterator[tuple[type[DjangoType], DjangoTypeDefinition]]:
         """Yield ``(type_cls, definition)`` pairs in registration order."""
-        yield from list(self._definitions.values())
+        yield from [(definition.origin, definition) for definition in self._definitions.values()]
 
     def is_finalized(self) -> bool:
         """Return whether the registry has completed ``finalize_django_types()``."""
@@ -530,10 +451,9 @@ class TypeRegistry:
         by_field = self._enums.setdefault(model, {})
         existing = by_field.get(field_name)
         if existing is not None and existing is not enum_cls:
-            raise self._already_registered(
-                "as",
-                f"{introspection.name(model)}.{field_name}",
-                introspection.name(existing),
+            raise ConfigurationError(
+                f"{introspection.name(model)}.{field_name} is already registered as "
+                f"{introspection.name(existing)}",
             )
         by_field[field_name] = enum_cls
 
@@ -557,7 +477,6 @@ class TypeRegistry:
             self._run_type_teardowns(type_cls)
         self._types.clear()
         self._primaries.clear()
-        self._models.clear()
         self._enums.clear()
         self._definitions.clear()
         self._type_teardowns.clear()

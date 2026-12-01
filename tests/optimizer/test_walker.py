@@ -325,9 +325,7 @@ def _register_type_definition(
 ) -> None:
     """Register a minimal definition for walker-only synthetic type classes."""
     selected_fields = tuple(model._meta.get_fields())
-    registry.register(model, type_cls, primary=primary)
-    registry.register_definition(
-        type_cls,
+    registry.register(
         DjangoTypeDefinition(
             origin=type_cls,
             model=model,
@@ -340,6 +338,7 @@ def _register_type_definition(
             optimizer_hints=optimizer_hints or {},
             has_custom_get_queryset=_has_custom_get_queryset(type_cls),
         ),
+        primary=primary,
     )
 
 
@@ -2415,8 +2414,8 @@ def test_plan_prefetch_obj_hint_dedupes_repeat_lookups() -> None:
     assert plan.prefetch_related == (explicit,)
 
 
-def test_plan_tolerates_registered_type_without_definition() -> None:
-    """Shape guard: a stale registered type without definition metadata has no hints."""
+def test_plan_tolerates_source_type_without_definition() -> None:
+    """Shape guard: a source type without registered definition metadata has no hints."""
 
     @as_django_type
     class ItemType:
@@ -2424,8 +2423,11 @@ def test_plan_tolerates_registered_type_without_definition() -> None:
         def has_custom_get_queryset(cls) -> bool:
             return False
 
-    registry.register(Item, ItemType)
-    plan = plan_optimizations([_sel("category", selections=[_sel("name")])], Item)
+    plan = plan_optimizations(
+        [_sel("category", selections=[_sel("name")])],
+        Item,
+        source_type=ItemType,
+    )
 
     assert plan.select_related == ("category",)
 

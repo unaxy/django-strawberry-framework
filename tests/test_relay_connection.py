@@ -341,7 +341,7 @@ def test_relation_connection_teardown_restores_owned_annotations_in_place() -> N
         origin=CategoryType,
         relation_connections={"items_connection": "items"},
     )
-    registry.register(Category, CategoryType)
+    registry.register(definition)
     _register_relation_connection_teardown(
         CategoryType,
         definition,
@@ -386,7 +386,7 @@ def test_relation_connection_teardown_inverts_a_replaced_annotations_dict() -> N
         origin=CategoryType,
         relation_connections={"items_connection": "items"},
     )
-    registry.register(Category, CategoryType)
+    registry.register(definition)
     _register_relation_connection_teardown(
         CategoryType,
         definition,
@@ -425,7 +425,7 @@ def test_relation_connection_teardown_keeps_a_present_relation_annotation() -> N
         origin=CategoryType,
         relation_connections={"items_connection": "items"},
     )
-    registry.register(Category, CategoryType)
+    registry.register(definition)
     _register_relation_connection_teardown(
         CategoryType,
         definition,
@@ -460,7 +460,7 @@ def test_relation_connection_teardown_refuses_a_non_dict_annotations_entry() -> 
         origin=category_type,
         relation_connections={"items_connection": "items"},
     )
-    registry.register(Category, category_type)
+    registry.register(definition)
     _register_relation_connection_teardown(
         category_type,
         definition,

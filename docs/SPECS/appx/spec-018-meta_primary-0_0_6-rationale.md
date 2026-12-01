@@ -10,16 +10,14 @@ Companion to [`spec-018-meta_primary-0_0_6.md`][spec-018]. The spec states the c
 ## Decision 2 — Registry data model
 
 - **Marking the primary inside `_types[model]`** (a flag on the list entries, or a sentinel position) rejected: `_primaries.get(model)` is an O(1) lookup on `registry.get`'s hot path; "no primary declared" is the absence of a key rather than a sentinel value; and the audit reads `_primaries.get(model) is None` against a multi-type model directly, with no scan.
-- **`unregister` alone removes a type from `_types` / `_models`**, keeping the "no empty list for a model with zero types" invariant: `register_with_definition` refuses before `register` mutates, so no second removal path exists to drift from it.
+- **`unregister` alone removes a type from `_definitions` / `_types`**, keeping the "no empty list for a model with zero types" invariant: `register` refuses before it stores anything, so no second removal path exists to drift from it.
 
 ## Decision 3 — `register` signature and collision rules
 
 - **The flip guard is symmetric.** A guard catching only `primary=False -> primary=True` on re-register would let a type stored as primary be re-registered with `primary=False` silently, contradicting the same contract from the other side. `requested != stored` covers both directions, and each direction has its own test.
 - **The duplicate-primary message names the model.** Once one model can carry several `DjangoType`s, an error naming only the two classes leaves a reader guessing which model the collision is about.
 
-## Decision 3a — `register_with_definition` refusal order
-
-- **Refuse first, then register.** The caller needs `register_with_definition` to either fully succeed or leave the registry untouched. Checking the definition before `register()` mutates gives both with no restore step; a rollback after `register()` would have to undo only what its own call added, since a re-registration of an already-stored type is a no-op for `register()`.
+- **Refuse first, then store.** The caller needs `register` to either fully succeed or leave the registry untouched. Running every refusal before anything is stored gives both with no restore step; a rollback would have to undo only what its own call added, since a re-registration of an already-stored definition is a no-op.
 
 ## Decision 4 — `registry.get` semantics
 
