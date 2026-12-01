@@ -13,7 +13,7 @@ serve a schema of their own, two mounts side by side in one process.
 
 import asyncio
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Annotated
 
@@ -30,6 +30,7 @@ from django_filters import AllValuesFilter, BooleanFilter, CharFilter, Filter
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    assert_graphql_data,
     assert_graphql_success,
     graphql_payload,
     json_at,
@@ -1036,20 +1037,8 @@ def _range_split() -> tuple[_ClashSide, _ClashSide]:
         meta_extra={"filterset_class": BookFilterSet},
     )
     return (
-        _ClashSide(
-            _connection("branches", branches),
-            operation=(
-                "{ branches(filter: {setCode: {exact: {start: 1, end: 2}}}) "
-                "{ edges { node { id } } } }"
-            ),
-        ),
-        _ClashSide(
-            _connection("shelves", shelves),
-            operation=(
-                '{ shelves(filter: {code: {exact: {start: "a", end: "b"}}}) '
-                "{ edges { node { id } } } }"
-            ),
-        ),
+        _ClashSide(_connection("branches", branches)),
+        _ClashSide(_connection("shelves", shelves)),
     )
 
 
@@ -1219,6 +1208,75 @@ def _type_shape(side: str, name: str) -> JSONObject:
     return json_object(data, "__type")
 
 
+@pytest.fixture
+def range_clash_mounts(
+    schema_class: type[strawberry.Schema],
+    private_registry: None,
+) -> Iterator[None]:
+    """Serve both colliding operator bags in separate schemas in the same process."""
+    del private_registry
+    first, second = _range_split()
+    finalize_django_types()
+    with (
+        _PAIR["first"].serving(_clash_schema(first, schema_class)),
+        _PAIR["second"].serving(_clash_schema(second, schema_class)),
+    ):
+        yield
+
+
+def _assert_range_clash_axis(side: str, axis: str) -> None:
+    """The shared bag name resolves to the exact range input on this mount."""
+    shape = _type_shape(side, "BookFilterSetCodeFilterInputType")
+    assert shape == {
+        "inputFields": [
+            {"name": "exact", "type": {"kind": "INPUT_OBJECT", "name": axis, "ofType": None}},
+        ],
+    }, shape
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("range_clash_mounts")
+@pytest.mark.parametrize(
+    "schema_class",
+    [strawberry.Schema, DjangoSchema],
+    ids=["strawberry", "django"],
+)
+def test_split_range_bag_filters_branch_rows_by_its_integer_axis() -> None:
+    """The first schema exposes the Int range and selects only the branch in that span."""
+    branch = models.Branch.objects.create(name="Central", city="Boston")
+    models.Branch.objects.create(name="North", city="Boston")
+    _assert_range_clash_axis("first", "IntRangeInput")
+
+    assert_graphql_data(
+        "query ($key: Int!) { branches(filter: {setCode: {exact: {start: $key, end: $key}}}) "
+        "{ edges { node { name } } } }",
+        {"branches": {"edges": [{"node": {"name": "Central"}}]}},
+        url="/graphql-clash/first/",
+        variables={"key": branch.pk},
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("range_clash_mounts")
+@pytest.mark.parametrize(
+    "schema_class",
+    [strawberry.Schema, DjangoSchema],
+    ids=["strawberry", "django"],
+)
+def test_split_range_bag_filters_shelf_rows_by_its_string_axis() -> None:
+    """The second schema exposes the String range and selects only the shelf in that span."""
+    branch = models.Branch.objects.create(name="Central", city="Boston")
+    models.Shelf.objects.create(branch=branch, code="A-1")
+    models.Shelf.objects.create(branch=branch, code="Z-1")
+    _assert_range_clash_axis("second", "StrRangeInput")
+
+    assert_graphql_data(
+        '{ shelves(filter: {code: {exact: {start: "A", end: "B"}}}) { edges { node { code } } } }',
+        {"shelves": {"edges": [{"node": {"code": "A-1"}}]}},
+        url="/graphql-clash/second/",
+    )
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     ("build", "name"),
@@ -1229,7 +1287,6 @@ def _type_shape(side: str, name: str) -> JSONObject:
             id="set-member-split",
         ),
         pytest.param(_root_and_bag, "BookFilterSetFilterInputType", id="root-and-bag"),
-        pytest.param(_range_split, "BookFilterSetCodeFilterInputType", id="range-split"),
         pytest.param(_filter_and_order_root, "FooInputType", id="filter-and-order-root"),
         pytest.param(_model_and_form_input, "ShelfCodeTopicInput", id="model-and-form-input"),
         pytest.param(
