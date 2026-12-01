@@ -1542,8 +1542,8 @@ def test_exclusion_seam_captures_password_and_preserves_the_provided_marker() ->
     assert "email" in exclude.checks
 
 
-def test_model_decode_step_without_exclusion_returns_a_three_tuple() -> None:
-    """The default no-exclusion call returns the model flavor's three-tuple."""
+def test_model_decode_step_without_exclusion_captures_no_excluded_values() -> None:
+    """A bind with no ``EXCLUDED`` spec decodes with empty ``excluded_values``."""
 
     @strawberry.input
     class ProbeInput:
@@ -1561,38 +1561,7 @@ def test_model_decode_step_without_exclusion_returns_a_three_tuple() -> None:
         model_fields=model_fields,
     )
     assert not isinstance(decoded, StepFailure)
-    assert len(decoded) == 3
-
-
-def test_register_decode_step_refuses_a_bind_without_the_excluded_password() -> None:
-    """A create over the user model whose bind stashes no ``EXCLUDED`` spec raises ``ValueError``.
-
-    Its decode answers the model flavor's three-tuple, which carries no captured password
-    for the register write step to hash.
-    """
-    _declare_user_type()
-
-    class CreateUser(DjangoMutation):
-        class Meta:
-            model = User
-            operation = "create"
-            fields = ("username",)
-            permission_classes = []
-
-    finalize_django_types()
-
-    @strawberry.input
-    class ProbeInput:
-        username: str
-
-    with pytest.raises(ValueError, match="four-tuple; a bind without the EXCLUDED password spec"):
-        _register_decode_step(
-            CreateUser,
-            ProbeInput(username="plain"),
-            info=unread_info(),
-            instance=None,
-            specs=CreateUser._input_field_specs,
-        )
+    assert decoded[3] == {}
 
 
 def _register_rider() -> type[DjangoMutation]:

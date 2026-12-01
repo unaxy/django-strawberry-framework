@@ -72,6 +72,7 @@ from django_strawberry_framework.resource_policy import check_deadline
 from django_strawberry_framework.types.base import DjangoType
 from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
+    is_mutable_mapping,
     is_str,
     iter_of,
     read_attr,
@@ -668,9 +669,7 @@ async def _channels_http_login_establish(
     from channels.auth import login as channels_login  # noqa: PLC0415 - channels is optional
 
     async with sessions.scope_session_lock(request):
-        # ``scope_session_lock`` rejects a scope that is not a ``MutableMapping``
-        # (``sessions.require_mutable_scope``) before the lock is held.
-        scope = sessions.require_mutable_scope(request)
+        scope = require(request.scope, is_mutable_mapping)
         try:
             # basedpyright: channels-stubs types ``login``'s scope as its private ``_ChannelScope``
             # (a WebSocket scope); ``login`` only reads the ``session`` / ``user`` keys and writes
@@ -909,9 +908,7 @@ async def _channels_logout(
 
     async with sessions.scope_session_lock(request):
         ok, payload = _logout_observation(request, payload_cls)
-        # ``scope_session_lock`` rejects a scope that is not a ``MutableMapping``
-        # (``sessions.require_mutable_scope``) before the lock is held.
-        scope = sessions.require_mutable_scope(request)
+        scope = require(request.scope, is_mutable_mapping)
         async with actor_transition(scope, was_authenticated=ok):
             try:
                 # basedpyright: channels-stubs types ``logout``'s scope as its private
@@ -1093,10 +1090,6 @@ def derive_register_fields(user_model: type[AbstractBaseUser]) -> tuple[str, ...
     return deduped
 
 
-# The register decode answers ``(user, m2m_assignments, exclude, excluded_values)``.
-_REGISTER_DECODED_ARITY = 4
-
-
 def _register_decode_step(
     mutation_cls: type[DjangoMutation],
     data: object,
@@ -1131,14 +1124,6 @@ def _register_decode_step(
     )
     if isinstance(decoded, resolvers.StepFailure):
         return decoded
-    # The rider's bind stashed the ``EXCLUDED`` password spec, so the decode answers
-    # the four-tuple carrying the captured values.
-    if len(decoded) != _REGISTER_DECODED_ARITY:
-        raise ValueError(
-            f"{mutation_cls.__name__}: the register decode answers the "
-            "(user, m2m_assignments, exclude, excluded_values) four-tuple; a bind without "
-            "the EXCLUDED password spec cannot register a user.",
-        )
     user, m2m_assignments, exclude, excluded_values = decoded
     # The row is constructed from ``get_user_model()``, which Django admits without
     # requiring an ``AbstractBaseUser`` subclass, and the register bind refuses no
@@ -1208,7 +1193,12 @@ def _register_write_step(
     return resolvers._model_write_step(
         mutation_cls,
         instance,
-        (user, m2m_assignments, exclude),
+        (
+            user,
+            m2m_assignments,
+            exclude,
+            {},
+        ),
         specs=specs,
     )
 

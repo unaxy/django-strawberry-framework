@@ -72,7 +72,7 @@ stops holding. ``optional_instance`` is ``require_instance`` for a slot that may
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from typing import TYPE_CHECKING, TypeGuard, TypeVar, overload
 
 from django.utils.functional import Promise
@@ -110,6 +110,10 @@ if TYPE_CHECKING:
 
     def is_mapping(_value: object, /) -> TypeIs[Mapping[object, object]]:
         """Return whether the value is a ``Mapping`` (registered virtual subclasses included)."""
+        ...
+
+    def is_mutable_mapping(_value: object, /) -> TypeIs[MutableMapping[object, object]]:
+        """Return whether the value is a ``MutableMapping`` (virtual subclasses included)."""
         ...
 
     def is_concrete_field(_value: object, /) -> TypeIs[ConcreteField]:
@@ -253,6 +257,7 @@ else:
     is_list = list.__instancecheck__
     is_tuple = tuple.__instancecheck__
     is_mapping = Mapping.__instancecheck__
+    is_mutable_mapping = MutableMapping.__instancecheck__
     is_iterable = Iterable.__instancecheck__
     is_concrete_field = models.Field.__instancecheck__
     is_queryset = models.QuerySet.__instancecheck__
@@ -309,6 +314,7 @@ __all__ = (
     "is_list_or_tuple",
     "is_lookup",
     "is_mapping",
+    "is_mutable_mapping",
     "is_queryset",
     "is_real_instance",
     "is_real_mapping",

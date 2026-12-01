@@ -492,6 +492,9 @@ class InputFieldSpec:
       tuple of frozen ``InputFieldSpec`` is hashable, so it participates in the
       frozen descriptor identity + the per-shape build cache key like any other
       axis.
+    - ``annotation_repr`` / ``required`` / ``description`` - the serializer-only descriptor
+      axes: the emitted annotation's text, the effective requiredness and the generated SDL
+      description each field's ``SerializerInputShape`` identity and name token read.
     - ``binds_json_text`` - the form-only presentation axis: the form field parses the
       text it reads as JSON (``utils/widgets.py::reads_json_text``: a ``forms.JSONField``)
       while its input hands it a JSON value, not ``String`` text, so the decode binds the
@@ -511,6 +514,7 @@ class InputFieldSpec:
     nested_specs: tuple[InputFieldSpec, ...] | None = None
     annotation_repr: str | None = None
     required: bool | None = None
+    description: str | None = None
     binds_json_text: bool = False
 
 

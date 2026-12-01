@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import MISSING
+from dataclasses import MISSING, replace
 from typing import TYPE_CHECKING, NoReturn
 
 import pytest
@@ -718,11 +718,12 @@ def test_description_difference_yields_distinct_descriptor_names() -> None:
         Ser,
         field_map=_hook_fields(help_text="Help B", max_length=99),
     )
-    assert shape_a.field_specs == shape_b.field_specs
-    assert shape_a.annotations == shape_b.annotations
-    assert shape_a.required_state == shape_b.required_state
+    undescribed_a = [replace(spec, description=None) for spec in shape_a.field_specs]
+    assert undescribed_a == [replace(spec, description=None) for spec in shape_b.field_specs]
     assert shape_a.optional_fields == shape_b.optional_fields
-    assert shape_a.descriptions != shape_b.descriptions
+    assert [spec.description for spec in shape_a.field_specs] != [
+        spec.description for spec in shape_b.field_specs
+    ]
     assert shape_a != shape_b
     assert cre_a.__name__ != cre_b.__name__
     assert field_map(cre_a)["note"].description == "Help A Constraints: max_length=10."
@@ -751,6 +752,8 @@ def test_descriptor_name_distinguishes_relation_target_model() -> None:
             kind=RELATION_SINGLE,
             source=None,
             related_model=target_model,
+            annotation_repr="strawberry.ID",  # identical annotation for both targets
+            required=True,
         )
         # A divergent (non-full) shape, so the descriptor-derived per-field token names it.
         return serializer_input_type_name(
@@ -758,9 +761,6 @@ def test_descriptor_name_distinguishes_relation_target_model() -> None:
             "create",
             is_full_shape=False,
             field_specs=(spec,),
-            annotations=("strawberry.ID",),  # identical annotation for both targets
-            required_state=(True,),
-            descriptions=(None,),
         )
 
     # Same field name + same annotation + same kind, only the target model differs.

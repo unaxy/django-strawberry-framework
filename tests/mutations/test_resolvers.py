@@ -3021,7 +3021,12 @@ def test_assign_m2m_integrity_error_contained_in_envelope() -> None:
         "django_strawberry_framework.mutations.resolvers._assign_m2m",
         side_effect=IntegrityError("constraint failed"),
     ):
-        decoded: _ModelDecoded = (cat, [("fake_m2m", [1, 2])], resolvers.CleanExcludes([], []))
+        decoded: _ModelDecoded = (
+            cat,
+            [("fake_m2m", [1, 2])],
+            resolvers.CleanExcludes([], []),
+            {},
+        )
         with managed_write_transaction("default"), open_write_pipeline(CreateCategoryMutation):
             failure = resolvers._model_write_step(
                 CreateCategoryMutation,

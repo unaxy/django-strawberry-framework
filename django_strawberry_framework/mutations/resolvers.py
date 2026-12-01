@@ -256,10 +256,9 @@ if TYPE_CHECKING:
     # The provided M2M replace-sets the model decode hands its write step, in
     # assignment order: ``(m2m field name, decoded key list)``.
     _M2MAssignments: TypeAlias = list[tuple[str, object]]
-    # The model ``decode_step`` product: ``(target, m2m_assignments, exclude)``, plus the
-    # captured ``excluded_values`` when the bind stashed an ``EXCLUDED`` spec.
-    _ModelDecoded: TypeAlias = tuple[models.Model, _M2MAssignments, "CleanExcludes"]
-    _ModelDecodedWithExcluded: TypeAlias = tuple[
+    # The model ``decode_step`` product: ``(target, m2m_assignments, exclude, excluded_values)``,
+    # the last the values captured for the bind's ``EXCLUDED`` specs (empty when it stashed none).
+    _ModelDecoded: TypeAlias = tuple[
         models.Model,
         _M2MAssignments,
         "CleanExcludes",
@@ -1194,8 +1193,6 @@ def _run_pipeline_sync(
             specs=specs,
             model_fields=_bound_model_fields(mutation_cls),
         ),
-        # The model flavor's bind stashes no ``EXCLUDED`` spec, so its decode
-        # answers the three-tuple ``_model_write_step`` requires.
         write_step=lambda instance, decoded: _model_write_step(
             mutation_cls,
             instance,
@@ -1213,14 +1210,14 @@ def _model_decode_step(
     instance: models.Model | None,
     specs: Sequence[InputFieldSpec],
     model_fields: ModelFieldIndex,
-) -> _ModelDecoded | _ModelDecodedWithExcluded | StepFailure:
+) -> _ModelDecoded | StepFailure:
     """Run the model ``decode_step``: relation-decode + construct / ``setattr``.
 
     Decodes the input via ``_decode_relations`` (the ``036`` contract: type-check
     + visibility on every relation branch, riding ``decode_provided_fields``),
     then either CONSTRUCTS a fresh ``model(**attrs)`` (create, ``instance is
     None``) or sets the provided attrs on the located row (update). Returns
-    ``(constructed_instance, m2m_assignments, exclude)`` for the write step, or a
+    ``(constructed_instance, m2m_assignments, exclude, excluded_values)`` for the write step, or a
     ``StepFailure`` on a decode failure (the skeleton maps it to a
     null-object payload). ``exclude`` is the ``CleanExcludes`` pair for BOTH create
     and update - create excludes unprovided fields so their model defaults are not
@@ -1236,11 +1233,7 @@ def _model_decode_step(
     participates in ``full_clean`` validation (naively popping it pre-walk would
     mark it unprovided and silently drop it from the exclude calculation). Bind
     writes the kind (register's ``build_input`` stashes ``password`` as
-    ``EXCLUDED``); a mutation whose specs include any ``EXCLUDED`` kind returns
-    the extended tuple
-    ``(target, m2m_assignments, exclude, excluded_values)``. The default
-    no-exclusion bind returns the three-tuple
-    ``(target, m2m_assignments, exclude)`` that ``_model_write_step`` consumes.
+    ``EXCLUDED``); ``excluded_values`` is empty for a bind that stashed none.
     """
     scalar_and_fk_attrs, m2m_assignments, excluded_values, decode_error = _decode_relations(
         data,
@@ -1269,15 +1262,13 @@ def _model_decode_step(
         fields=sorted(_column_field_names(model) - provided),
         checks=_unprovided_exclude(model, provided),
     )
-    if any(spec.kind == EXCLUDED for spec in specs):
-        return target, m2m_assignments, exclude, excluded_values
-    return target, m2m_assignments, exclude
+    return target, m2m_assignments, exclude, excluded_values
 
 
 def _model_write_step(
     mutation_cls: type[DjangoMutation],
     instance: models.Model | None,
-    decoded: _ModelDecoded | _ModelDecodedWithExcluded,
+    decoded: _ModelDecoded,
     *,
     specs: Sequence[InputFieldSpec],
 ) -> models.Model | StepFailure:
@@ -1299,11 +1290,10 @@ def _model_write_step(
     row a concurrent transaction deleted is the ``conflict`` envelope, never
     re-INSERTed).
 
-    ``decoded`` is read as ``(target, m2m_assignments, exclude)``. ``_model_decode_step``
-    appends the excluded values when the mutation's specs carry the ``EXCLUDED`` kind
-    (spec-040 Decision 6), but an excluded value is by definition one this generic tail
-    cannot write - only a flavor that knows what the value MEANS can. The register flavor
-    hashes its ``password`` and calls this with a re-packed three-tuple
+    ``decoded`` is read as ``(target, m2m_assignments, exclude)``: an excluded value
+    (spec-040 Decision 6) is by definition one this generic tail cannot write - only a
+    flavor that knows what the value MEANS can. The register flavor hashes its
+    ``password`` and calls this with no excluded values left
     (``auth/mutations.py::_register_write_step``); the model flavor's bind stashes no
     ``EXCLUDED`` spec.
     """

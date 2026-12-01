@@ -959,23 +959,17 @@ class SerializerInputShape:
       ``Input`` / ``PartialInput`` suffix.
     - ``field_specs`` - the ordered tuple of each emitted field's reverse-map
       ``InputFieldSpec`` (input_attr / graphql_name / target_name / kind / source, plus
-      the emitted ``annotation_repr`` and ``required``, which carry a nested child's
-      emitted shape into the parent's key).
+      the emitted ``annotation_repr``, ``required`` and ``description``, which carry a
+      nested child's emitted shape into the parent's key). The description is the
+      generated SDL text (``help_text`` plus validation constraints), so a
+      description-only hook variation never shares a cache entry.
     - ``emitted_annotations`` - the actual post-widening annotations. Native annotation
       equality distinguishes distinct scalars, enums and nested inputs even when their
-      printable names coincide. This axis is excluded from hashing: Strawberry scalar
-      definitions and annotation metadata need not be hashable; equal descriptors still
-      have equal hashes from the remaining axes.
-    - ``annotations`` - the stable printable text of each post-widening annotation,
-      used for deterministic name tokens and diagnostics. Different annotations may
-      have the same text; ``emitted_annotations`` keeps those descriptors distinct so
-      an ambiguous generated name reaches the materialization collision refusal.
-    - ``descriptions`` - the ordered generated SDL descriptions (``help_text`` plus
-      validation constraints), or ``None`` per undescribed field. Descriptions render into
-      the generated type, so description-only hook variations must not share a cache entry.
-    - ``required_state`` - the ordered tuple of each emitted field's effective
-      requiredness (``field.required`` minus ``optional_fields`` for create; all
-      ``False`` for partial), so an ``optional_fields`` difference diverges.
+      printable names coincide (two annotations may share ``annotation_repr``, the
+      text the name tokens hash), so an ambiguous generated name reaches the
+      materialization collision refusal. This axis is excluded from hashing: Strawberry
+      scalar definitions and annotation metadata need not be hashable; equal descriptors
+      still have equal hashes from the remaining axes.
     - ``optional_fields`` - the normalized create ``optional_fields`` set.
 
     ``type_name`` - the generated GraphQL/class name (canonical
@@ -989,10 +983,7 @@ class SerializerInputShape:
     serializer_class: type[DRFBaseSerializer]
     operation_kind: str
     field_specs: tuple[InputFieldSpec, ...]
-    annotations: tuple[str, ...]
     emitted_annotations: tuple[object, ...] = dataclass_field(hash=False)
-    descriptions: tuple[str | None, ...]
-    required_state: tuple[bool, ...]
     optional_fields: frozenset[str]
     type_name: str
 
@@ -1037,28 +1028,22 @@ def describe_serializer_input(name: str) -> str | None:
         f"  name: {name_note}",
         "  fields:",
     ]
-    for spec, annotation, description, required in zip(
-        shape.field_specs,
-        shape.annotations,
-        shape.descriptions,
-        shape.required_state,
-        strict=True,
-    ):
+    for spec in shape.field_specs:
         extra = ""
         if spec.source is not None:
             extra += f", source={spec.source!r}"
         if spec.related_model is not None:
             extra += f", relation_target={spec.related_model.__name__}"
-        if description is not None:
-            extra += f", description={description!r}"
+        if spec.description is not None:
+            extra += f", description={spec.description!r}"
         if spec.nested_specs is not None:
             # name the nested input's own fields so a nested shape is inspectable
             # (the recursive reverse map, one level - deeper levels have their own registry rows).
             nested_names = ", ".join(child.target_name for child in spec.nested_specs)
             extra += f", nested_fields=[{nested_names}]"
         lines.append(
-            f"    - {spec.target_name!r} -> {spec.graphql_name!r}: {annotation} "
-            f"(kind={spec.kind}, required={required}{extra})",
+            f"    - {spec.target_name!r} -> {spec.graphql_name!r}: {spec.annotation_repr} "
+            f"(kind={spec.kind}, required={spec.required}{extra})",
         )
     return "\n".join(lines)
 
@@ -1103,13 +1088,7 @@ def _member_repr(annotation: object) -> str:
     return f"typing.Union[{', '.join(texts)}]"
 
 
-def _shape_token(
-    spec: InputFieldSpec,
-    annotation: str,
-    *,
-    required: bool,
-    description: str | None,
-) -> str:
+def _shape_token(spec: InputFieldSpec) -> str:
     """Encode one emitted field's descriptor state as a collision-resistant name token.
 
     Reuses ``utils/inputs.py::pascalize_token`` for the field-name component so the
@@ -1136,8 +1115,8 @@ def _shape_token(
     """
     base = pascalize_token(spec.target_name)
     parts = [
-        annotation,
-        str(required),
+        str(spec.annotation_repr),
+        str(spec.required),
         spec.kind,
         spec.input_attr,
         spec.graphql_name,
@@ -1150,8 +1129,8 @@ def _shape_token(
     ]
     # The description is appended only when present: an undescribed field contributes
     # nothing to the digest.
-    if description is not None:
-        parts.append(f"description={description}")
+    if spec.description is not None:
+        parts.append(f"description={spec.description}")
     discriminant = "|".join(parts)
     # A STABLE hex digest of the discriminant (``hashlib``, NOT the process-salted
     # builtin ``hash``, so the generated name is deterministic across processes -
@@ -1196,9 +1175,6 @@ def serializer_input_type_name(
     *,
     is_full_shape: bool,
     field_specs: tuple[InputFieldSpec, ...],
-    annotations: tuple[str, ...],
-    required_state: tuple[bool, ...],
-    descriptions: tuple[str | None, ...],
 ) -> str:
     """Return the generated input-class name for a serializer shape (spec-039 Decision 7).
 
@@ -1220,16 +1196,7 @@ def serializer_input_type_name(
     in any of those still produces a distinct name. An undescribed field contributes no new
     discriminant, keeping existing all-undescribed names stable.
     """
-    token = "".join(
-        _shape_token(spec, ann, required=req, description=desc)
-        for spec, ann, req, desc in zip(
-            field_specs,
-            annotations,
-            required_state,
-            descriptions,
-            strict=True,
-        )
-    )
+    token = "".join(_shape_token(spec) for spec in field_specs)
     return generated_input_type_name(
         serializer_class.__name__,
         is_partial=operation_kind == PARTIAL,
@@ -1376,26 +1343,18 @@ def _walk_serializer_fields(
     optional_fields: frozenset[str],
     nested_configs: Mapping[str, NestedSerializerConfig] | None = None,
     nested_path: tuple[type[DRFBaseSerializer], ...] = (),
-) -> tuple[
-    list[InputFieldSpec],
-    list[str],
-    list[str | None],
-    list[bool],
-    list[tuple[str, object, dict[str, object]]],
-]:
+) -> tuple[list[InputFieldSpec], list[tuple[str, object, dict[str, object]]]]:
     """Resolve an effective field dict to the per-field build state.
 
-    Returns ``(field_specs, annotation_reprs, descriptions, required_state, triples)``:
+    Returns ``(field_specs, triples)``:
 
-    - ``field_specs`` - the ordered reverse-map ``InputFieldSpec`` per emitted field;
-    - ``annotation_reprs`` - each field's EMITTED (post-nullable-widening) annotation
-      ``repr`` (so the descriptor identity reflects the generated GraphQL nullability -
-      ``allow_null`` widening included);
-    - ``descriptions`` - each field's generated SDL description (``None`` when none),
-      recorded as a descriptor axis so description-only hook shapes cannot share a class;
-    - ``required_state`` - each field's effective requiredness (create honors
+    - ``field_specs`` - the ordered reverse-map ``InputFieldSpec`` per emitted field,
+      carrying each field's EMITTED (post-nullable-widening) ``annotation_repr`` (so the
+      descriptor identity reflects the generated GraphQL nullability - ``allow_null``
+      widening included) and its effective ``required`` (create honors
       ``field.required`` minus ``optional_fields``; partial forces every field
-      optional; requiredness is orthogonal to nullability);
+      optional; requiredness is orthogonal to nullability) and its generated SDL
+      ``description`` (``None`` when none), so description-only hook shapes cannot share a class;
     - ``triples`` - the ``build_strawberry_input_class`` ``(python_attr, annotation,
       field_kwargs)`` triples (a nullable field widens to ``T | None`` AND carries
       ``strawberry.UNSET`` so it is OMITTABLE - spec-039; each also carries a
@@ -1419,9 +1378,6 @@ def _walk_serializer_fields(
     # extra operation param.
     nested_operation_kind = PARTIAL if is_partial else CREATE
     field_specs: list[InputFieldSpec] = []
-    annotation_reprs: list[str] = []
-    descriptions: list[str | None] = []
-    required_state: list[bool] = []
     triples: list[tuple[str, object, dict[str, object]]] = []
     field_errors: list[str] = []
     for name, field in effective.items():
@@ -1451,7 +1407,6 @@ def _walk_serializer_fields(
             continue
 
         required = False if is_partial else (field.required and name not in optional_fields)
-        required_state.append(required)
 
         # Nullability: the annotation is widened ``T | None`` when the field is
         # ``allow_null`` OR is optional; a nullable field is ALWAYS omittable (default
@@ -1466,7 +1421,6 @@ def _walk_serializer_fields(
         # Descriptions render into the generated type but are not implied by its annotation or
         # requiredness, so keep them as an independent descriptor axis.
         description = serializer_field_description(field)
-        descriptions.append(description)
         if description is not None:
             field_kwargs["description"] = description
         # Record the EMITTED (post-widening) annotation repr - NOT the base annotation.
@@ -1477,11 +1431,17 @@ def _walk_serializer_fields(
         # so their descriptors must compare UNEQUAL - else the second declaration silently
         # reuses the first's cached input class (the per-shape build cache hit), giving one
         # mutation the other's nullability. Folding the widened annotation in is what the
-        # descriptor cache key + ``_shape_token`` need; ``required_state`` records
+        # descriptor cache key + ``_shape_token`` need; ``required`` records
         # requiredness, which is orthogonal (it does not move with ``allow_null`` here).
         annotation_repr = _annotation_repr(annotation)
-        annotation_reprs.append(annotation_repr)
-        field_specs.append(replace(spec, annotation_repr=annotation_repr, required=required))
+        field_specs.append(
+            replace(
+                spec,
+                annotation_repr=annotation_repr,
+                required=required,
+                description=description,
+            ),
+        )
         triples.append((python_attr, annotation, field_kwargs))
 
     # fold the collision messages (over the fields that DID resolve) in with the
@@ -1492,7 +1452,7 @@ def _walk_serializer_fields(
     )
     if all_problems:
         raise _aggregate_field_problems(serializer_class, all_problems)
-    return field_specs, annotation_reprs, descriptions, required_state, triples
+    return field_specs, triples
 
 
 def guard_nested_recursion(
@@ -1662,10 +1622,7 @@ def _default_full_shape_identity(
     *,
     is_partial: bool,
     operation_kind: str | None = None,
-) -> (
-    tuple[tuple[InputFieldSpec, ...], tuple[object, ...], tuple[str | None, ...], tuple[bool, ...]]
-    | None
-):
+) -> tuple[tuple[InputFieldSpec, ...], tuple[object, ...]] | None:
     """Return the per-field identity of the DEFAULT full shape, or ``None``.
 
     The canonical ``<Serializer>Input`` / ``<Serializer>PartialInput`` name is reserved
@@ -1705,24 +1662,17 @@ def _default_full_shape_identity(
         # The probe's failure IS its answer: no constructible default shape.
         return None
     try:
-        field_specs, _annotation_reprs, descriptions, required_state, triples = (
-            _walk_serializer_fields(
-                default_effective,
-                model,
-                provisional_name,
-                serializer_class=serializer_class,
-                is_partial=is_partial,
-                optional_fields=frozenset(),
-            )
+        field_specs, triples = _walk_serializer_fields(
+            default_effective,
+            model,
+            provisional_name,
+            serializer_class=serializer_class,
+            is_partial=is_partial,
+            optional_fields=frozenset(),
         )
     except ConfigurationError:
         return None
-    return (
-        tuple(field_specs),
-        tuple(annotation for _, annotation, _ in triples),
-        tuple(descriptions),
-        tuple(required_state),
-    )
+    return tuple(field_specs), tuple(annotation for _, annotation, _ in triples)
 
 
 def build_serializer_input_class(
@@ -1804,7 +1754,7 @@ def build_serializer_input_class(
     # and AGGREGATES every per-field conversion error + input-attr / GraphQL-name
     # / source collision into ONE ``ConfigurationError`` - the collision guard is
     # part of the walk.
-    field_specs, annotation_reprs, descriptions, required_state, triples = _walk_serializer_fields(
+    field_specs, triples = _walk_serializer_fields(
         effective,
         model,
         provisional_name,
@@ -1825,18 +1775,13 @@ def build_serializer_input_class(
     # descriptor-derived name. (The ``not effective_optional`` / ``fields is None`` /
     # ``exclude is None`` clauses are retained so ANY explicit narrowing or optional
     # override takes a divergent name even when it happens to reproduce the default
-    # identity.) ``descriptions`` is part of the identity so a description-only divergence
-    # diverges too.
+    # identity.) Each spec's ``description`` is part of the identity so a description-only
+    # divergence diverges too.
     # Keep actual annotations alongside the stable name text. Resolving them here would
     # evaluate Strawberry lazy references before materialization; their native equality
     # already retains the scalar / enum / input identity and list / nullable structure.
     emitted_annotations = tuple(annotation for _, annotation, _ in triples)
-    current_identity = (
-        tuple(field_specs),
-        emitted_annotations,
-        tuple(descriptions),
-        tuple(required_state),
-    )
+    current_identity = (tuple(field_specs), emitted_annotations)
     default_identity = _default_full_shape_identity(
         serializer_class,
         model,
@@ -1856,9 +1801,6 @@ def build_serializer_input_class(
         operation_kind,
         is_full_shape=is_full_shape,
         field_specs=tuple(field_specs),
-        annotations=tuple(annotation_reprs),
-        required_state=tuple(required_state),
-        descriptions=tuple(descriptions),
     )
 
     # Rebuild the triples' aliases under the FINAL type name only matters for the
@@ -1880,10 +1822,7 @@ def build_serializer_input_class(
         serializer_class=serializer_class,
         operation_kind=operation_kind,
         field_specs=tuple(field_specs),
-        annotations=tuple(annotation_reprs),
         emitted_annotations=emitted_annotations,
-        descriptions=tuple(descriptions),
-        required_state=tuple(required_state),
         optional_fields=effective_optional,
         type_name=type_name,
     )

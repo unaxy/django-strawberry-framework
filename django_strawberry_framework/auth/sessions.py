@@ -47,7 +47,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import enum
-from collections.abc import AsyncGenerator, MutableMapping
 from typing import TYPE_CHECKING, cast
 
 from django.contrib.sessions.backends.signed_cookies import (
@@ -57,7 +56,11 @@ from django.http import HttpRequest
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils._narrowing import is_real_instance
+from django_strawberry_framework.utils._narrowing import (
+    is_mutable_mapping,
+    is_real_instance,
+    require,
+)
 from django_strawberry_framework.utils.imports import CHANNELS_FLOOR, require_optional_module
 from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter
 from django_strawberry_framework.utils.sessions import (
@@ -67,9 +70,9 @@ from django_strawberry_framework.utils.sessions import (
 )
 
 if TYPE_CHECKING:
-    from django.contrib.sessions.backends.base import SessionBase
+    from collections.abc import AsyncGenerator
 
-    from django_strawberry_framework.utils.permissions import MutableChannelsScope
+    from django.contrib.sessions.backends.base import SessionBase
 
 # The single channels-ABSENT install hint for the auth transport (mirrors
 # ``routers.py::_CHANNELS_INSTALL_HINT`` but keyed to this feature so hint strings
@@ -172,25 +175,6 @@ def require_session(request: object, transport: Transport) -> SessionBase:
     return cast("SessionBase", session)
 
 
-def require_mutable_scope(adapter: ChannelsRequestAdapter) -> MutableChannelsScope:
-    """Return the adapter's scope as a ``MutableMapping``, or raise loudly.
-
-    ``ChannelsRequestAdapter.scope`` is typed as a read-only ``Mapping``, but
-    storing the per-scope lock needs mutation. Real ASGI scopes are ordinary
-    ``dict`` objects, so this rejection is unreachable through a normal
-    communicator; it must fail loudly rather than silently fall back to an
-    unserialized path (which would drop the same-scope mutation guarantee).
-    """
-    scope = adapter.scope
-    if not isinstance(scope, MutableMapping):
-        raise ConfigurationError(
-            "The auth session boundary requires a mutable Channels scope to serialize "
-            f"same-scope session mutations, but got a {introspection.kind(scope)}; real ASGI "
-            "scopes are dictionaries. Do not route auth through an immutable scope.",
-        )
-    return scope
-
-
 @contextlib.asynccontextmanager
 async def scope_session_lock(
     adapter: ChannelsRequestAdapter,
@@ -216,7 +200,7 @@ async def scope_session_lock(
     bridge loop and never crosses loops. Long-lived multiplexed scopes (WebSocket)
     only ever reach the native async body, never the bridge.
     """
-    scope = require_mutable_scope(adapter)
+    scope = require(adapter.scope, is_mutable_mapping)
     lock = scope_singleton(scope, _SCOPE_LOCK_KEY, factory=asyncio.Lock)
     async with lock:
         yield lock

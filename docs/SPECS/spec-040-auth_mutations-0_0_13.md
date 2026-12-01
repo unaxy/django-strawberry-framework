@@ -1130,15 +1130,13 @@ to `Register`** with:
   [`mutation_input_field_specs`][mutations-inputs]`(…, excluded_attrs=…)`, and
   `_decode_relations` routes every `EXCLUDED` spec to its own `excluded_values` dest
   beside the scalar / FK / M2M dests, so the raw value never reaches
-  `model(**scalar_and_fk_attrs)`. `_model_decode_step` then returns the extended
-  four-tuple `(target, m2m_assignments, exclude, excluded_values)` for any mutation
-  whose specs carry that kind and the three-tuple otherwise (the register
-  `decode_step` reduces `excluded_values` to the captured password, and raises
-  `ValueError` on a three-tuple, a bind without the `EXCLUDED` password spec), and the
-  generic `_model_write_step` takes the three-tuple **only**, raising `ValueError` on
-  any other length before it unpacks — so a bind that introduces an `EXCLUDED` spec
-  without pairing it to a flavor write step that knows what the value MEANS raises
-  there instead of silently discarding it. **The seam must preserve the provided-marker**: `_model_decode_step`
+  `model(**scalar_and_fk_attrs)`. `_model_decode_step` then returns the four-tuple
+  `(target, m2m_assignments, exclude, excluded_values)`, `excluded_values` empty for a
+  bind that stashed no `EXCLUDED` spec (the register `decode_step` reduces
+  `excluded_values` to the captured password, `None` when absent, which its write step
+  refuses as null), and the generic `_model_write_step` reads only the first three: an
+  excluded value is one only a flavor write step that knows what the value MEANS can
+  write. **The seam must preserve the provided-marker**: `_model_decode_step`
   computes the create-path `full_clean` exclude from the
   *provided* attrs (`_model_decode_step`'s provided set → `_unprovided_exclude`), so naively
   popping `password` before the walk would mark it
@@ -2218,7 +2216,7 @@ schemas (below).
   non-string entry); the protected-field raise reaching the consumer
   through `register_mutation()` itself at declaration time; the exclusion-seam helper
   test — `password`'s value captured out of the constructed attrs **while its
-  provided-marker is preserved**, and the no-exclusion decode keeping its three-tuple;
+  provided-marker is preserved**, and the no-exclusion decode capturing no excluded values;
   the decode / write defense-in-depth rows (an explicit or absent `password` → the
   null-field leaf, a non-`str` value → the `invalid`-coded leaf);
 - sync / async: the dispatch splits the sync and async bodies (the sync path never

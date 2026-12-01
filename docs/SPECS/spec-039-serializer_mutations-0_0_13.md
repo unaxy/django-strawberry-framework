@@ -319,8 +319,9 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     `optional_fields` override) and `<Serializer>PartialInput` (update; every field
     optional) — under a **`SerializerInputShape` descriptor identity** (NOT the
     name-only `036` / `038` key): the backing serializer, the operation kind, the ordered
-    emitted field specs, the post-widening annotations, the emitted descriptions, the
-    required state, the normalized `optional_fields` set and the type name, so two same-name-set
+    emitted field specs (each carrying its post-widening annotation text, its required
+    state and its emitted description), the post-widening annotations, the normalized
+    `optional_fields` set and the type name, so two same-name-set
     inputs that differ in requiredness (`optional_fields`) or hook-returned field specs
     get **distinct** deterministic names, never silent reuse
     ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth)).
@@ -1678,8 +1679,8 @@ control flow, so it leaves **no uncovered branch** under `fail_under = 100`.
 — see **Renamed fields** above) so [`rest_framework/resolvers.py`][rf-resolvers] builds a
 payload keyed by the **declared serializer field name** (`categoryId` → `category`; a
 renamed `categoryPk` → `category_pk`), which DRF maps to `source` internally. The spec
-carries nine axes — `input_attr` / `graphql_name` / `target_name` / `kind` / `source` /
-`related_model` / `nested_specs` / `annotation_repr` / `required` — and `kind` has six
+carries ten axes — `input_attr` / `graphql_name` / `target_name` / `kind` / `source` /
+`related_model` / `nested_specs` / `annotation_repr` / `required` / `description` — and `kind` has six
 members: `scalar`, `relation_single`, `relation_multi`, `file`, plus `nested_single` /
 `nested_multi` for an opted-in nested serializer. `nested_specs` is what lets
 the resolver's reverse map recurse, so nested error paths and nested decode key by SDL
@@ -1696,10 +1697,10 @@ field classes, `source`, child type, `choices`, relation kind, or requiredness. 
 name-only identity, the first declaration would win the shape cache and silently hand a
 later mutation the wrong nullability, annotation, or reverse map. So the serializer
 identity is a **`SerializerInputShape` descriptor** carrying the backing serializer
-class, the operation kind, the ordered emitted field specs, the emitted **annotations**,
-the emitted **descriptions**, the required state, the normalized `optional_fields` set,
-and the type name. Two axes are easy to under-state and both are load-bearing:
-`descriptions` is **independent** (DRF field metadata is threaded into the SDL, so a
+class, the operation kind, the ordered emitted field specs (each with its annotation text,
+its required state and its emitted **description**), the emitted **annotations**, the
+normalized `optional_fields` set, and the type name. Two axes are easy to under-state and
+both are load-bearing: the description is **independent** (DRF field metadata is threaded into the SDL, so a
 description-only hook divergence must not share a generated class), and the annotation
 axis is the **post-nullable-widening** repr taken after the optional-field widening — which
 is exactly what makes a `required=True, allow_null=False` and a
@@ -2745,7 +2746,7 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
 | Slice | Files | Tests |
 | --- | --- | --- |
 | **0 — dependency gate** | [`pyproject.toml`][pyproject] (`djangorestframework>=3.17.0` in `[dependency-groups].dev`, NOT `[project].dependencies`) + `uv.lock` | precondition: the pinned DRF floor imports + runs warning-free across the [`django.yml`][django-workflow] matrix under `-W error` |
-| 1 — serializer-field converter + reverse map + the two serializer-derived inputs | [`rest_framework/serializer_converter.py`][rf-converter] (`convert_serializer_field` fail-loud MRO dispatch, the nine-axis `utils/inputs.py::InputFieldSpec` reverse map, renamed-field `source` resolution + id-like-suffix rule), [`rest_framework/inputs.py`][rf-inputs] (`<Serializer>Input` + `<Serializer>PartialInput` from the `get_serializer_for_schema()` field set, `SerializerInputShape` descriptor identity, `guard_create_required_serializer_fields`, `read_only` / `optional_fields` handling, narrowing fail-loud), [`rest_framework/__init__.py`][rf-init] (DRF soft-import guard), and the shared homes ([DRY obligations](#cross-flavor-reuse-and-dry-obligations)) `utils/converters.py` + [`utils/inputs.py`][utils-inputs] (`InputFieldSpec` / `make_input_namespace` / `make_shape_build_cache`) | [`tests/rest_framework/test_converter.py`][test-rest-framework] + [`tests/rest_framework/test_inputs.py`][test-rest-framework] — every serializer-field class, id mapping, `Upload`, the reverse-map + `kind` flag, renamed-`source` + id-like-suffix + dotted-`source` raise, custom-field raise, schema-hook (kwargs-serializer reject + override), `read_only` dropped, `optional_fields` (+ `"__all__"` reject), descriptor identity (optional_fields / hook-vary → distinct names), create-required guard (explicit-injection subtraction, per-declaration), collision/dedupe, `Meta.fields`/`exclude` fail-loud + empty-set |
+| 1 — serializer-field converter + reverse map + the two serializer-derived inputs | [`rest_framework/serializer_converter.py`][rf-converter] (`convert_serializer_field` fail-loud MRO dispatch, the ten-axis `utils/inputs.py::InputFieldSpec` reverse map, renamed-field `source` resolution + id-like-suffix rule), [`rest_framework/inputs.py`][rf-inputs] (`<Serializer>Input` + `<Serializer>PartialInput` from the `get_serializer_for_schema()` field set, `SerializerInputShape` descriptor identity, `guard_create_required_serializer_fields`, `read_only` / `optional_fields` handling, narrowing fail-loud), [`rest_framework/__init__.py`][rf-init] (DRF soft-import guard), and the shared homes ([DRY obligations](#cross-flavor-reuse-and-dry-obligations)) `utils/converters.py` + [`utils/inputs.py`][utils-inputs] (`InputFieldSpec` / `make_input_namespace` / `make_shape_build_cache`) | [`tests/rest_framework/test_converter.py`][test-rest-framework] + [`tests/rest_framework/test_inputs.py`][test-rest-framework] — every serializer-field class, id mapping, `Upload`, the reverse-map + `kind` flag, renamed-`source` + id-like-suffix + dotted-`source` raise, custom-field raise, schema-hook (kwargs-serializer reject + override), `read_only` dropped, `optional_fields` (+ `"__all__"` reject), descriptor identity (optional_fields / hook-vary → distinct names), create-required guard (explicit-injection subtraction, per-declaration), collision/dedupe, `Meta.fields`/`exclude` fail-loud + empty-set |
 | 2 — the base class + `Meta` validation + the bind + the export guard | [`rest_framework/sets.py`][rf-sets] (`SerializerMutation` subclassing `DjangoMutation`, the `_validate_meta` / `_resolve_model` / `build_input` / `input_type_name` / `input_module_path` / `resolve_*` overrides, the consumer hooks), [`rest_framework/inputs.py`][rf-inputs] (`clear_serializer_input_namespace()` registered through `register_subsystem_clear`), [`__init__.py`][init] (guarded `SerializerMutation` export via root `__getattr__`), and the shared homes in [`write_mixins.py`][write-mixins] / `mutations/operations.py` / [`utils/inputs.py`][utils-inputs] (`NON_DELETE_WRITE_OPERATIONS` / `build_and_stash_input` / `reject_unknown_meta_keys`) | [`tests/rest_framework/test_sets.py`][test-rest-framework] — `Meta` matrix incl. `delete`-rejected + plain-`Serializer`-rejected + no-model + `permission_classes` kept, bind, retry-idempotence, no-primary error, model-flavor seam defaults; [`tests/rest_framework/test_soft_dependency.py`][test-rest-framework] — the DRF-absent guard |
 | 3 — resolver pipeline **+ products live surface** | [`rest_framework/resolvers.py`][rf-resolvers] (visibility-on-every-branch relation decoder, `partial=True` update, value-preserving save, sync/async pipeline over `run_write_pipeline_sync`), [`rest_framework/hook_context.py`][rf-hook-context], [`examples/fakeshop/apps/products/serializers.py`][products-serializers] (`ItemSerializer` + `RenamedRelationItemSerializer`), [`products/schema.py`][products-schema] (serializer mutations), and the shared homes [`mutations/resolvers.py`][mutations-resolvers] (`run_write_pipeline_sync`) + [`utils/querysets.py`][utils-querysets] (`visible_related_object`) | **Primary: [`test_products_api.py`][test-products-api]** (live `/graphql/` — create/update, field + `"__all__"` envelopes, `categoryId` reverse-map write, partial-update + unique-together, hidden update row, write-auth, hidden-relation `FieldError`, authorize-before-decode, multipart `Upload`, request-context, G2 query shape). **Internals-only: [`tests/rest_framework/test_resolvers.py`][test-rest-framework]** (recursive-flattener shapes, raw-pk/non-Relay + many-relation decode, call-once save, write-time `IntegrityError` + save-time `ValidationError`, sync/async + `SyncMisuseError`, hermetic kwargs seams) + [`tests/mutations/test_fields.py`][test-mutations] |
 | 4 — docs | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`GOAL.md`][goal], [`TODAY.md`][today], [`docs/TREE.md`][tree] | — |
@@ -3195,7 +3196,7 @@ same transport, different app.
   - `test_converter.py` — each supported serializer-field class → annotation +
     required-ness; `PrimaryKeyRelatedField` / `ManyRelatedField` id mapping
     (Relay-`GlobalID` vs raw pk); `FileField` → [`Upload`][glossary-upload-scalar]; the
-    nine-axis `utils/inputs.py::InputFieldSpec` reverse map; **renamed fields**
+    ten-axis `utils/inputs.py::InputFieldSpec` reverse map; **renamed fields**
     — a `source="category"` FK and a `source="name"` scalar derive the GraphQL name from
     the declared field name, resolve the backing column via `source`, and preserve the
     declared name in the reverse map; a **dotted `source`** / `source="*"` on a
@@ -3727,9 +3728,10 @@ constraint summary (`min_length` / `max_length` / `min_value` / `max_value`, plu
 is read off its choice child through `serializer_choice_source`, so it is described like a
 `MultipleChoiceField`'s). `_walk_serializer_fields`
 threads it into each triple's `description=` (which `build_strawberry_input_class`
-supports). This is documentation / introspection only — DRF still owns runtime validation,
+supports) and onto the field's spec (`InputFieldSpec.description`). This is documentation / introspection only — DRF still owns runtime validation,
 and the field's TYPE is unchanged. The description is a deterministic function of the field,
-so identical descriptors share identical descriptions (no identity axis added).
+so identical descriptors share identical descriptions, and a description-only divergence
+is a distinct descriptor through the spec.
 Graphene-django threads only `help_text`; this surfaces the DRF validation summary too.
 Earned live by `createShelfViaMetadataSerializer`'s `label` field.
 

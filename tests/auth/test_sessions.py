@@ -305,7 +305,7 @@ async def test_scope_lock_serializes_two_operations_on_one_scope() -> None:
 async def test_scope_lock_rejects_an_immutable_scope_loudly() -> None:
     """A read-only mapping scope is a loud error, never a silent unserialized path."""
     adapter = _adapter(MappingProxyType({"type": "websocket"}))
-    with pytest.raises(ConfigurationError, match="mutable Channels scope"):
+    with pytest.raises(TypeError, match="got mappingproxy"):
         async with scope_session_lock(adapter):
             pass  # the __aenter__ raise never reaches the body
 
