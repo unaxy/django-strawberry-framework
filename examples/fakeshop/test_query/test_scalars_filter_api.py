@@ -403,20 +403,23 @@ def test_the_shipped_schema_publishes_one_range_input_per_axis_type() -> None:
     Strawberry names a specialisation from the Python type of its axis (``str`` spells
     ``StrRangeInput``), each with an optional ``start`` and ``end`` of that scalar.
     """
-    query = " ".join(
-        f'{name}: __type(name: "{name}") {{ inputFields {{ name type {{ name }} }} }}'
-        for name in _RANGE_SPECIALISATIONS
+    data = _assert_graphql_success(
+        "{ __schema { types { name inputFields { name type { name } } } } }",
     )
-
-    assert _assert_graphql_success(f"query {{ {query} }}") == {
-        name: {
-            "inputFields": [
-                {"name": "start", "type": {"name": scalar}},
-                {"name": "end", "type": {"name": scalar}},
-            ],
-        }
-        for name, scalar in _RANGE_SPECIALISATIONS.items()
+    published_ranges = {
+        json_str(graphql_type, "name"): fields
+        for graphql_type in json_list(data, "__schema", "types")
+        if (fields := json_at(graphql_type, "inputFields")) is not None
+        and {json_str(field, "name") for field in json_list(fields)} >= {"start", "end"}
     }
+
+    assert published_ranges == {
+        name: [
+            {"name": "start", "type": {"name": scalar}},
+            {"name": "end", "type": {"name": scalar}},
+        ]
+        for name, scalar in _RANGE_SPECIALISATIONS.items()
+    }, published_ranges
 
 
 @pytest.mark.django_db
