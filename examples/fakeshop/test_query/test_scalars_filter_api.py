@@ -12,8 +12,8 @@ visibility through a relation traversal. The self-referential ``parent`` /
 ``children`` relation keys filter by raw ``Int`` specimen pks (the target type is
 not a Relay node): one pk or a list for the forward key, a list for the reverse
 one, with the README membership rules on every list. ``price_span`` is a declared
-``RangeFilter`` on both specimen filtersets: its nested input type is scoped
-per owning filterset and the ``range`` lookup applies over the wire; a lone
+``RangeFilter`` on both specimen filtersets. Each operator bag uses the shared
+``DecimalRangeInput`` and applies the ``range`` lookup over the wire. A lone
 ``start`` / ``end`` applies as ``gte`` / ``lte`` and a range with no bound filters nothing;
 each bound is cleaned as ``price: { gte }`` cleans its value, so a bound the column cannot
 hold is ``FILTER_INVALID``. ``price_among`` is a declared ``ListFilter`` (``in``) on the
