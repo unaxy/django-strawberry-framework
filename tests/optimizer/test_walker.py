@@ -1738,7 +1738,6 @@ def test_connection_child_seam_still_admits_a_sliced_hook_result() -> None:
     info = raw_info_of(make_info())
     admitted = _build_connection_child_queryset(
         field,
-        SlicedItemType,
         info,
         target_definition=SlicedItemType.__django_strawberry_definition__,
     )
@@ -1747,7 +1746,6 @@ def test_connection_child_seam_still_admits_a_sliced_hook_result() -> None:
     with pytest.raises(ConfigurationError) as excinfo:
         _build_child_queryset(
             field,
-            SlicedItemType,
             info,
             target_definition=SlicedItemType.__django_strawberry_definition__,
         )
@@ -1791,12 +1789,12 @@ def test_child_builder_spends_the_passed_definition_not_a_class_reread() -> None
     # basedpyright: a definition carrying only the two slots the child builder reads is the
     # input under test; the builder types the parameter as DjangoTypeDefinition
     resolved: DjangoTypeDefinition = SimpleNamespace(  # pyright: ignore[reportAssignmentType]
+        origin=diverged,
         model=Item,
         has_custom_get_queryset=True,
     )
     admitted = _build_connection_child_queryset(
         field,
-        diverged,
         info,
         target_definition=resolved,
     )
@@ -1805,7 +1803,6 @@ def test_child_builder_spends_the_passed_definition_not_a_class_reread() -> None
     with pytest.raises(ConfigurationError) as excinfo:
         _build_child_queryset(
             field,
-            diverged,
             info,
             target_definition=resolved,
         )
@@ -1836,34 +1833,10 @@ def test_child_hook_without_resolve_info_fails_loudly() -> None:
     with pytest.raises(OptimizerError, match=r"^HookedItemType\.get_queryset runs under an"):
         _build_child_queryset(
             field,
-            HookedItemType,
             None,
             target_definition=HookedItemType.__django_strawberry_definition__,
         )
     assert calls == []
-
-
-def test_build_child_queryset_refuses_a_custom_verdict_without_a_target_type() -> None:
-    """A custom ``get_queryset`` verdict with no target type names the defect, not a hook."""
-
-    class HookedItemType(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name")
-
-        @override
-        @classmethod
-        def get_queryset(cls, queryset: QuerySet[Item], info: strawberry.Info) -> QuerySet[Item]:
-            return queryset
-
-    field = FieldMeta.from_django_field(Category._meta.get_field("items"))
-    with pytest.raises(TypeError, match="custom get_queryset verdict reached a relation with no"):
-        _build_child_queryset(
-            field,
-            None,
-            None,
-            target_definition=HookedItemType.__django_strawberry_definition__,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -2574,7 +2547,6 @@ def test_apply_hint_prefetch_obj_misconfigured_lookup_leaves_plan_clean() -> Non
             django_field=django_field,
             django_name="category",
             type_cls=ItemType,
-            target_type=None,
             target_definition=None,
             plan=plan,
             prefix="",
@@ -5853,7 +5825,6 @@ def test_single_valued_child_hook_reads_every_target_row_in_the_default_manager_
     with default_manager_shape(Shelf, shape, "code") as queryset_class:
         child = _build_child_queryset(
             field,
-            ShapedShelfType,
             raw_info_of(make_info()),
             target_definition=ShapedShelfType.__django_strawberry_definition__,
         )
@@ -5897,6 +5868,6 @@ def test_many_side_child_reads_the_default_manager_rows(
     owner = Branch if parent_rows == "branch" else Book
     child_field = FieldMeta.from_django_field(owner._meta.get_field(relation))
     with default_manager_shape(model, "hand_written", field):
-        child = _build_child_queryset(child_field, None, None)
+        child = _build_child_queryset(child_field, None)
 
         assert sorted(child.values_list(field, flat=True)) == ["aa-ok"]

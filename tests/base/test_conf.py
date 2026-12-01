@@ -34,14 +34,12 @@ from django_strawberry_framework.conf import (
     hide_flat_filters_setting,
     max_flat_filters_setting,
     max_request_body_bytes_setting,
-    nested_connection_strategy_setting,
     relay_globalid_strategy_setting,
     resource_policy_setting,
-    testing_endpoint_setting,
     upstream_patches_enabled,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.testing import TestClient
 from tests._idioms import ClaimsClassBase, ClassReadRaises
 
 _PATCH_DEPENDENCIES = sorted(conf.UPSTREAM_PATCH_DEPENDENCIES)
@@ -265,32 +263,10 @@ def test_upstream_patches_enabled_rejects_unknown_dependency_argument() -> None:
         upstream_patches_enabled("unknown_dependency")
 
 
-# ---------------------------------------------------------------------------
-# testing_endpoint_setting pytest-collection guard
-# ---------------------------------------------------------------------------
-
-
-def test_testing_endpoint_setting_carries_pytest_collection_guard() -> None:
-    """The reader's ``test*``-matching name must never be collected as a test.
-
-    Self-proving: this module imports ``testing_endpoint_setting`` UNALIASED,
-    so if the ``__test__ = False`` guard is ever dropped, pytest collects the
-    function, its ``str`` return trips ``PytestReturnNotNoneWarning``, and
-    the suite fails under ``filterwarnings = error`` at this very import.
-    """
-    assert read_attr(testing_endpoint_setting, "__test__") is False
-
-
 @pytest.mark.parametrize(
     ("key", "reader", "value"),
     [
-        pytest.param(
-            "NESTED_CONNECTION_STRATEGY",
-            nested_connection_strategy_setting,
-            5,
-            id="nested-strategy",
-        ),
-        pytest.param("TESTING_ENDPOINT", testing_endpoint_setting, None, id="testing-endpoint"),
+        pytest.param("TESTING_ENDPOINT", lambda: TestClient().path, None, id="testing-endpoint"),
         pytest.param("HIDE_FLAT_FILTERS", hide_flat_filters_setting, 1, id="flat-filters"),
         pytest.param(
             "RELAY_GLOBALID_STRATEGY",
@@ -334,9 +310,7 @@ def test_delattr_restores_every_reader_default(settings: pytest_django.Settings)
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {
         "FILTER_KEY": "x",
         "APPLY_UPSTREAM_PATCHES": False,
-        "NESTED_CONNECTION_STRATEGY": "eager",
         "SINGLE_PARENT_FAST_PATH": False,
-        "TESTING_ENDPOINT": "/custom/",
         "HIDE_FLAT_FILTERS": True,
         "RELAY_GLOBALID_STRATEGY": "type",
         "MAX_REQUEST_BODY_BYTES": 4096,
@@ -346,9 +320,7 @@ def test_delattr_restores_every_reader_default(settings: pytest_django.Settings)
     }
     assert conf.settings.FILTER_KEY == "x"
     assert upstream_patches_enabled("strawberry") is False
-    assert nested_connection_strategy_setting() == "eager"
     assert conf.settings.SINGLE_PARENT_FAST_PATH is False
-    assert testing_endpoint_setting() == "/custom/"
     assert hide_flat_filters_setting() is True
     assert relay_globalid_strategy_setting() == "type"
     assert max_request_body_bytes_setting() == 4096
@@ -362,8 +334,6 @@ def test_delattr_restores_every_reader_default(settings: pytest_django.Settings)
     with pytest.raises(AttributeError, match="Invalid setting: `FILTER_KEY`"):
         _ = conf.settings.FILTER_KEY
     assert upstream_patches_enabled("strawberry") is True
-    assert nested_connection_strategy_setting() == "windowed"
-    assert testing_endpoint_setting() == "/graphql/"
     assert hide_flat_filters_setting() is False
     assert relay_globalid_strategy_setting() is None
     assert max_request_body_bytes_setting() == 1_048_576
@@ -380,20 +350,6 @@ def test_delattr_restores_every_reader_default(settings: pytest_django.Settings)
         "value",
     ),
     [
-        pytest.param(
-            "NESTED_CONNECTION_STRATEGY",
-            nested_connection_strategy_setting,
-            "windowed",
-            "in_memory",
-            id="nested-strategy",
-        ),
-        pytest.param(
-            "TESTING_ENDPOINT",
-            testing_endpoint_setting,
-            "/graphql/",
-            "/api/graphql/",
-            id="testing-endpoint",
-        ),
         pytest.param(
             "HIDE_FLAT_FILTERS",
             hide_flat_filters_setting,

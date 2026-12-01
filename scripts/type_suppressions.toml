@@ -12,7 +12,6 @@
 "django_strawberry_framework/auth/mutations.py::_register_decode_step" = { cast = 1 }
 "django_strawberry_framework/auth/mutations.py::bind_auth_mutations" = { cast = 1 }
 "django_strawberry_framework/auth/sessions.py::require_session" = { cast = 1 }
-"django_strawberry_framework/conf.py::testing_endpoint_setting" = { reportFunctionMemberAccess = 1 }
 "django_strawberry_framework/connection.py::DjangoConnection" = { reportInvalidTypeArguments = 1 }
 "django_strawberry_framework/connection.py::DjangoConnectionField" = { cast = 1 }
 "django_strawberry_framework/connection.py::_ConnectionT" = { reportExplicitAny = 1 }

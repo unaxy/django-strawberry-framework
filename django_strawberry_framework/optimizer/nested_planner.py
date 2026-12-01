@@ -205,38 +205,25 @@ def _resolve_relation_target(
     definition: DjangoTypeDefinition | None,
     django_name: str,
     django_field: FieldMeta,
-) -> tuple[type[DjangoType] | None, DjangoTypeDefinition | None]:
-    """Return one relation target as ``(origin, definition)``.
+) -> DjangoTypeDefinition | None:
+    """Return one relation target's ``DjangoTypeDefinition``; ``None`` when none is registered.
 
     The owner definition's ``related_target_for`` already resolved the child
-    ``DjangoTypeDefinition``; both halves of that one answer are returned
-    together so every later decision about the target - the ``get_queryset``
-    downgrade, the child visibility model, the declared cursor vocabulary -
-    spends this resolution instead of asking the target class again at request
-    time. Collapsing the pair to its ``origin`` here is what forced those
-    re-reads, and a target whose metadata changes between them is exactly the
-    threat the one-definition rule exists for.
-
-    The unresolved-relation fallback stays registry-only and answers in the
-    same shape: the registry's type for the related model plus the registry's
-    definition for that type (``registry.get_definition``, the same canonical
-    lookup ``_has_custom_id_resolver`` uses). A model with no registered type
-    yields ``(None, None)``; a type the registry holds without a definition
-    yields its origin and ``None``, and each consumer degrades on its own
-    documented contract rather than reaching for a class attribute.
+    definition, and its ``origin`` is the target class, so every later decision
+    about the target - the ``get_queryset`` downgrade, the child visibility
+    model, the declared cursor vocabulary - spends this one resolution instead
+    of asking the target class again at request time; a target whose metadata
+    changes between two such reads is exactly the threat the one-definition
+    rule exists for. The unresolved-relation fallback stays registry-only: the
+    registry's definition for the related model's registered type.
     """
     if definition is not None:
         resolved = definition.related_target_for(django_name)
         if resolved is not None:
-            target_definition, _model_field = resolved
-            return target_definition.origin, target_definition
+            return resolved[0]
     related_model = django_field.related_model
-    if related_model is None:
-        return None, None
-    origin = registry.get(related_model)
-    if origin is None:
-        return None, None
-    return origin, registry.get_definition(origin)
+    origin = None if related_model is None else registry.get(related_model)
+    return None if origin is None else registry.get_definition(origin)
 
 
 def _resolver_identities_for(
@@ -1077,9 +1064,9 @@ def plan_connection_relation(
     parent-row link columns, accessors for the window's ``Prefetch`` lookup.
 
     Every decision about the relation TARGET spends one resolution.
-    ``_resolve_relation_target`` answers with the child definition beside its
-    origin, and that object - never a fresh read of the target class - decides
-    the ``get_queryset`` downgrade, supplies the model the child's visibility
+    ``_resolve_relation_target`` answers with the child definition, and that
+    object - never a fresh read of the target class - decides the
+    ``get_queryset`` downgrade, supplies the model the child's visibility
     seal validates against, and fixes the declared cursor vocabulary each
     window's effective-order vocabulary derives from. A synthesized relation
     connection's resolver already takes its definition from the registry at
@@ -1126,11 +1113,7 @@ def plan_connection_relation(
     # after the relation-level identities / related_model gates below.
     divergent = _aliased_arguments_diverge(sel)
 
-    target_type, target_definition = _resolve_relation_target(
-        definition,
-        relation_field_name,
-        django_field,
-    )
+    target_definition = _resolve_relation_target(definition, relation_field_name, django_field)
     has_custom_get_queryset = _target_has_custom_get_queryset(target_definition)
 
     runtime_paths, resolver_identities = _resolver_identities_for(
@@ -1256,12 +1239,7 @@ def plan_connection_relation(
     # shapes no fetch strategy can window. Build that base exactly once,
     # classify it unconditionally, and feed the same value into child-plan
     # application on the success path.
-    base_queryset = build_child_queryset(
-        django_field,
-        target_type,
-        info,
-        target_definition=target_definition,
-    )
+    base_queryset = build_child_queryset(django_field, info, target_definition=target_definition)
     if unwindowable_child_queryset_reason(base_queryset) is not None:
         if keyset_context is not None:
             _ = settle(argument_pass)

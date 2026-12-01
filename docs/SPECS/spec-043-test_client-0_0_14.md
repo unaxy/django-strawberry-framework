@@ -138,12 +138,9 @@ Each top-level item maps to one commit / PR.
         [`pyproject.toml`][pyproject] declares (floor-run policy:
         [`docs/builder/BUILD.md`][build] `## Floor verification`).
   - [ ] [`django_strawberry_framework/conf.py`][conf] — the
-        `TESTING_ENDPOINT_KEY = "TESTING_ENDPOINT"` constant and the
-        `django_strawberry_framework/conf.py::testing_endpoint_setting`
-        accessor defaulting to `"/graphql/"`, following the
-        `django_strawberry_framework/conf.py::nested_connection_strategy_setting`
-        precedent (key constant + thin accessor), with its own
-        `__test__ = False` collection guard (Decision 7).
+        `TESTING_ENDPOINT_KEY = "TESTING_ENDPOINT"` constant, which the
+        client reads as `getattr(settings, TESTING_ENDPOINT_KEY, "/graphql/")`
+        (Decision 7).
   - [ ] `django_strawberry_framework/testing/client.py` — the package
         `Response` dataclass (subclassing `strawberry.test.client.Response`,
         adding the raw `response`); the private
@@ -272,10 +269,10 @@ The repo facts the design rests on:
   against a slash-mounted endpoint a body-bearing POST never cleanly reaches
   the view under `APPEND_SLASH`: `RuntimeError` in `DEBUG`, a body-dropping 301
   otherwise).
-- **[`conf.py`][conf]'s accessor shape.** Settings keys are module constants
-  with thin accessor functions
-  (`django_strawberry_framework/conf.py::nested_connection_strategy_setting`,
-  `django_strawberry_framework/conf.py::upstream_patches_enabled`); the reader
+- **[`conf.py`][conf]'s accessor shape.** Settings keys are module constants,
+  read at their caller as `getattr(settings, KEY, default)`
+  (`django_strawberry_framework/optimizer/nested_fetch.py::resolve_strategy`) or
+  through an accessor (`django_strawberry_framework/conf.py::upstream_patches_enabled`); the reader
   fails loud on a malformed non-mapping settings dict via
   `django_strawberry_framework/conf.py::Settings.user_settings`, and every
   read takes the dict from `django.conf.settings` afresh, so `override_settings`
@@ -612,7 +609,7 @@ Consumer-visible behavior:
 - **A malformed `DJANGO_STRAWBERRY_FRAMEWORK` settings value** (non-mapping) —
   [`ConfigurationError`][glossary-configurationerror] from
   `django_strawberry_framework/conf.py::Settings.user_settings`; the
-  endpoint accessor adds no validation of its own. A wrong endpoint value of
+  endpoint read adds no validation of its own. A wrong endpoint value of
   **any** type behaves alike — Django's test client coerces the path with
   `str()`, so a `None` posts to `/None` — surfacing as whatever the URLconf
   serves at that path, ordinarily a 404 (the previous bullet).
@@ -634,8 +631,8 @@ Alternatives rejected: [rationale][rationale-d1].
 
 **In scope:** `testing/client.py` (the `TestClient` / `AsyncTestClient` /
 `Response` / `GraphQLTestMixin` / `GraphQLTestCase` /
-`GraphQLTransactionTestCase` surface), the `TESTING_ENDPOINT` settings key +
-[`conf.py`][conf] accessor, the `testing` root re-exports,
+`GraphQLTransactionTestCase` surface), the `TESTING_ENDPOINT` settings key in
+[`conf.py`][conf], the `testing` root re-exports,
 `tests/testing/test_client.py`, and the live tier's move onto the client.
 
 **Out of scope:**
@@ -836,20 +833,13 @@ Alternatives rejected: [rationale][rationale-d6].
 ### Decision 7 — Endpoint resolution: the settings key is `TESTING_ENDPOINT`, default `"/graphql/"` — resolving the card's `GRAPHQL_TESTING_ENDPOINT` working name
 
 The project-wide endpoint knob is
-`DJANGO_STRAWBERRY_FRAMEWORK["TESTING_ENDPOINT"]`, read through
-`django_strawberry_framework/conf.py::testing_endpoint_setting` (key constant
-`TESTING_ENDPOINT_KEY`, default `"/graphql/"`) — the shape of
-`django_strawberry_framework/conf.py::nested_connection_strategy_setting`. The
+`DJANGO_STRAWBERRY_FRAMEWORK["TESTING_ENDPOINT"]`, read at client construction
+as `getattr(settings, TESTING_ENDPOINT_KEY, "/graphql/")` — the way
+`django_strawberry_framework/optimizer/nested_fetch.py::resolve_strategy` reads
+`NESTED_CONNECTION_STRATEGY`. The
 name carries no `GRAPHQL_` prefix: inside a settings dict named
 `DJANGO_STRAWBERRY_FRAMEWORK` the prefix is redundant, and the unprefixed name
 is byte-identical to graphene's own `TESTING_ENDPOINT` key.
-
-The accessor carries the same pytest collection guard the client classes do:
-[`conf.py`][conf] `#"testing_endpoint_setting.__test__ = False"`. Its name
-matches pytest's default `test*` **function** pattern, so a test module
-importing it unaliased gets it collected, and it returns a `str`, which fails
-the run via `PytestReturnNotNoneWarning` under the repo's
-`filterwarnings = error` posture.
 
 Resolution precedence, highest first, uniform across the family:
 
@@ -861,8 +851,7 @@ Resolution precedence, highest first, uniform across the family:
    (default) falls through.
 3. **Per-class (mixin family):** the `GRAPHQL_URL` class attribute (graphene's
    name), default `None` → falls through.
-4. **Project-wide:** `testing_endpoint_setting()` →
-   `DJANGO_STRAWBERRY_FRAMEWORK["TESTING_ENDPOINT"]`.
+4. **Project-wide:** `DJANGO_STRAWBERRY_FRAMEWORK["TESTING_ENDPOINT"]`.
 5. **Default:** `"/graphql/"` — fakeshop's real path, Strawberry core's own
    base default, trailing slash per Django convention.
 
@@ -875,7 +864,7 @@ and concurrent or async calls cannot race on shared state. The mixin builds a
 fresh delegate `TestClient(self.GRAPHQL_URL, client=self.client)` per
 `query()` call, so rungs 3–5 resolve per call and a settings override observed
 mid-class applies; [`conf.py`][conf] reads the dict afresh on every access, so the
-accessor follows `override_settings`.
+endpoint read follows `override_settings`.
 
 No validation beyond [`conf.py`][conf]'s malformed-dict guard. The value is
 handed to Django's test client unchanged, which coerces the path with `str()`
@@ -1072,7 +1061,7 @@ The file-level delta map (no slice bumps the version, Decision 12):
 
 | File | Change | Slice |
 | --- | --- | --- |
-| [`django_strawberry_framework/conf.py`][conf] | `TESTING_ENDPOINT_KEY` constant + `testing_endpoint_setting()` accessor (default `"/graphql/"`, `__test__ = False`) (Decision 7) | 1 |
+| [`django_strawberry_framework/conf.py`][conf] | `TESTING_ENDPOINT_KEY` constant (default `"/graphql/"`, applied where the client reads it) (Decision 7) | 1 |
 | `django_strawberry_framework/testing/client.py` | `Response` (typed + raw response); `_GraphQLTestClientBase` (endpoint resolution, `client` property, `request(..., *, url=None)`, owned `_build_body` + path-keyed map, `_finish_response`); sibling `TestClient` / `AsyncTestClient` (own `__init__`, `query()`, `login()`); `GraphQLTestMixin` + `GraphQLTestCase` + `GraphQLTransactionTestCase` (Decisions 3–10) | 1 |
 | [`django_strawberry_framework/testing/__init__.py`][testing-init] | Re-export the six public names in `__all__` (Decision 4) | 1 |
 | `tests/testing/test_client.py` | The DB-free package-tier scenarios per the [Test plan](#test-plan) | 1 |
@@ -1091,9 +1080,9 @@ Reuse is named per item, and deliberate *non*-reuse carries its reason.
   the `Response` base, the abstract `request()`) — never re-implemented
   (Decision 5). The sync **and** async `query()` orchestration and the
   body/file-map build are the **owned** exceptions (D-N4).
-- [ ] **D2** — the settings accessor follows the [`conf.py`][conf] key-constant
-  + thin-accessor precedent
-  (`django_strawberry_framework/conf.py::nested_connection_strategy_setting`)
+- [ ] **D2** — the settings key follows the [`conf.py`][conf] key-constant
+  precedent, read at its one caller
+  (`django_strawberry_framework/optimizer/nested_fetch.py::resolve_strategy`)
   (Decision 7).
 - [ ] **D3** — one body-builder, one decoder, one response tail: the two
   clients share them through `_GraphQLTestClientBase`, and the mixin delegates
@@ -1130,9 +1119,6 @@ Reuse is named per item, and deliberate *non*-reuse carries its reason.
   `AsyncTestClient` inherit it; the [Test plan](#test-plan) pins it (scenario
   13). The mixin family needs no guard (`GraphQL*` names do not match pytest's
   collection patterns).
-- **`__test__ = False` on the settings accessor too** — the same hazard at
-  function level ([`conf.py`][conf]
-  `#"testing_endpoint_setting.__test__ = False"`, Decision 7).
 - **CSRF.** `django.test.Client(enforce_csrf_checks=False)` is Django's
   default, so the helper posts without a token. A consumer testing CSRF
   enforcement passes `TestClient(client=Client(enforce_csrf_checks=True))` —

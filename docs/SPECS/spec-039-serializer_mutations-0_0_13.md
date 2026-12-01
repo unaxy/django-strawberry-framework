@@ -2659,7 +2659,7 @@ held by the identity ratchet where a symbol is shared:
   [Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven)
   enumerates. ([Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) / Slice 2.)
 - **Constructor-hook ownership stays narrow.** The `get_serializer_kwargs` default body
-  parallels `forms/sets.py::_default_get_form_kwargs`, but the serializer hook does not
+  parallels `forms/sets.py::_FormConstructionHooks.get_form_kwargs`, but the serializer hook does not
   participate in required-field guard decisions. The serializer flavor has **only** the
   finer `get_serializer_kwargs` hook — **no** coarse `get_serializer` constructor hook
   (unlike the form flavor's `get_form`): its framework-owned invariants (`partial` and

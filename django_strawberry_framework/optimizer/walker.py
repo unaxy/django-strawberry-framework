@@ -244,7 +244,6 @@ _WALKER_ASYNC_RECOURSE = (
 
 def _build_child_queryset(
     field: FieldMeta,
-    target_type: type[DjangoType] | None,
     info: GraphQLResolveInfo[object] | None,
     *,
     target_definition: DjangoTypeDefinition | None = None,
@@ -261,17 +260,14 @@ def _build_child_queryset(
     connection path has a gate that classifies a sliced child.
 
     Whether the target's hook runs is answered from the captured child
-    definition (``_target_has_custom_get_queryset``), the same verdict every
-    caller reads for the relation.
+    definition (``nested_planner.py::_target_has_custom_get_queryset``), the same
+    verdict every caller reads for the relation.
 
     ``target_definition`` is that same definition, spent here for its model:
     both seals of this visibility call validate against the model the
     relation was resolved through. The read lives here - the builder is its
     only consumer - rather than once per caller, so the two child paths
-    cannot name two validation subjects. Without a definition the runner
-    reads the target class for a model of its own, which is a second
-    request-time definition read on the one path that decides which rows a
-    prefetch may see.
+    cannot name two validation subjects.
 
     The custom ``get_queryset`` visibility hook receives the Strawberry ``Info``
     of the resolver whose plan is walked (``_hook_info``), never the walk's raw
@@ -284,7 +280,7 @@ def _build_child_queryset(
     connection field's documented "nested async ``get_queryset`` ->
     ``relation_shapes = list``" recourse. The base queryset is the one Django
     reads the relation through, keyed on ``field.related_model`` (NOT
-    ``initial_queryset(target_type)``), so a planned child reads the rows the
+    ``initial_queryset`` of the target type), so a planned child reads the rows the
     unplanned path reads: a many-side relation (reverse FK, many-to-many, generic
     relation) reads through a related manager, which subclasses the target's
     default manager class, so its child seeds from that manager
@@ -312,7 +308,7 @@ def _build_child_queryset(
         queryset = (
             base_queryset(related_model) if field.is_many_side else related_queryset(related_model)
         )
-    if _target_has_custom_get_queryset(target_definition):
+    if target_definition is not None and target_definition.has_custom_get_queryset:
         # The slice axis is the one axis the two child policies differ on, and it
         # differs because the paths do.
         #
@@ -343,15 +339,12 @@ def _build_child_queryset(
         # scheduling the parent and its related rows on two connections; an unrouted
         # child inherits the parent's connection at fetch time, so a routed parent
         # still carries its children.
-        # A custom verdict comes only from a resolved target type.
-        if target_type is None:
-            raise TypeError("a custom get_queryset verdict reached a relation with no target type")
         queryset = apply_type_visibility_sync(
-            target_type,
+            target_definition.origin,
             queryset,
-            _hook_info(info, target_type),
+            _hook_info(info, target_definition.origin),
             async_recourse=_WALKER_ASYNC_RECOURSE,
-            model=target_definition.model if target_definition is not None else None,
+            model=target_definition.model,
             policy=policy,
         )
     return queryset
@@ -538,11 +531,7 @@ def _walk_selections(
             type_cls,
             runtime_prefixes,
         )
-        target_type, target_definition = _resolve_relation_target(
-            definition,
-            django_name,
-            django_field,
-        )
+        target_definition = _resolve_relation_target(definition, django_name, django_field)
 
         hint = hints_map.get(django_name)
         if hint is not None and _apply_hint(
@@ -550,7 +539,6 @@ def _walk_selections(
             django_field=django_field,
             django_name=django_name,
             type_cls=type_cls,
-            target_type=target_type,
             target_definition=target_definition,
             plan=plan,
             prefix=prefix,
@@ -569,7 +557,6 @@ def _walk_selections(
             _plan_prefetch_relation(
                 sel,
                 django_field,
-                target_type,
                 target_definition,
                 plan,
                 prefix,
@@ -582,7 +569,6 @@ def _walk_selections(
             _plan_select_relation(
                 sel,
                 django_field,
-                target_type,
                 target_definition,
                 plan,
                 prefix,
@@ -597,7 +583,6 @@ def _walk_selections(
 def _plan_select_relation(
     sel: FieldSelection,
     django_field: FieldMeta,
-    target_type: type[DjangoType] | None,
     target_definition: DjangoTypeDefinition | None,
     plan: OptimizationPlan,
     prefix: str,
@@ -632,7 +617,7 @@ def _plan_select_relation(
         django_field.fk_id_elision_eligible
         and not _target_has_custom_get_queryset(target_definition)
         and not _has_custom_id_resolver(
-            target_type,
+            target_definition,
             target_pk_name,
             pk_is_relation=django_field.related_model is not None
             and django_field.related_model._meta.pk.is_relation,
@@ -672,7 +657,6 @@ def _plan_select_relation(
 def _plan_prefetch_relation(
     sel: FieldSelection,
     django_field: FieldMeta,
-    target_type: type[DjangoType] | None,
     target_definition: DjangoTypeDefinition | None,
     plan: OptimizationPlan,
     prefix: str,
@@ -726,7 +710,6 @@ def _plan_prefetch_relation(
         runtime_paths,
         base_queryset=_build_child_queryset(
             django_field,
-            target_type,
             info,
             target_definition=target_definition,
         ),
@@ -742,7 +725,6 @@ def _plan_prefetch_relation(
             plan,
             lookup_path,
             django_field,
-            target_type,
             target_definition,
             resolver_identities,
         )
@@ -753,7 +735,6 @@ def _record_prefetch_seal(
     plan: OptimizationPlan,
     lookup_path: str,
     django_field: FieldMeta,
-    target_type: type[DjangoType] | None,
     target_definition: DjangoTypeDefinition | None,
     resolver_identities: tuple[str, ...],
 ) -> None:
@@ -773,7 +754,6 @@ def _record_prefetch_seal(
     ) -> QuerySet[models.Model]:
         return _build_child_queryset(
             django_field,
-            target_type,
             info,
             target_definition=target_definition,
             seed=seed,
@@ -858,7 +838,6 @@ def _apply_hint(
     django_field: FieldMeta,
     django_name: str,
     type_cls: type[DjangoType] | None,
-    target_type: type[DjangoType] | None,
     target_definition: DjangoTypeDefinition | None,
     plan: OptimizationPlan,
     prefix: str,
@@ -925,7 +904,6 @@ def _apply_hint(
                 django_field=django_field,
                 django_name=django_name,
                 type_name=introspection.name(type_cls),
-                target_type=target_type,
                 target_definition=target_definition,
                 info=info,
             ),
@@ -963,7 +941,6 @@ def _apply_hint(
                 plan,
                 hinted_lookup,
                 django_field,
-                target_type,
                 target_definition,
                 resolver_identities,
             )
@@ -984,7 +961,6 @@ def _scoped_hint_prefetch(
     django_field: FieldMeta,
     django_name: str,
     type_name: str,
-    target_type: type[DjangoType] | None,
     target_definition: DjangoTypeDefinition | None,
     info: GraphQLResolveInfo[object] | None,
 ) -> _PrefetchAny:
@@ -1010,7 +986,6 @@ def _scoped_hint_prefetch(
     if _target_has_custom_get_queryset(target_definition):
         scoped = _build_child_queryset(
             django_field,
-            target_type,
             info,
             target_definition=target_definition,
             seed=prefetch.queryset,
@@ -1137,21 +1112,20 @@ def _selected_scalar_names(
 
 
 def _has_custom_id_resolver(
-    target_type: type[DjangoType] | None,
+    target_definition: DjangoTypeDefinition | None,
     target_pk_name: str | None,
     *,
     pk_is_relation: bool = False,
 ) -> bool:
     """Return ``True`` when target type customizes the selected id field.
 
-    Routes through the registered definition's memoized check (``False`` without one).
+    Reads the captured target definition's memoized check (``False`` without one).
     ``pk_is_relation`` says the target key is a relation, whose own name holds
     the relation resolver the framework installs rather than an id resolver.
     """
-    if target_type is None or target_pk_name is None:
+    if target_definition is None or target_pk_name is None:
         return False
-    definition = registry.get_definition(target_type)
-    return definition is not None and definition.has_custom_id_resolver_for(
+    return target_definition.has_custom_id_resolver_for(
         target_pk_name,
         pk_is_relation=pk_is_relation,
     )

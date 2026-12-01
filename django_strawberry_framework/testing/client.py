@@ -41,7 +41,7 @@ from strawberry.test import BaseGraphQLTestClient
 from strawberry.test.client import Response as _EngineResponse
 from typing_extensions import override
 
-from django_strawberry_framework.conf import testing_endpoint_setting
+from django_strawberry_framework.conf import TESTING_ENDPOINT_KEY, settings
 from django_strawberry_framework.utils.typing import object_result
 
 if TYPE_CHECKING:
@@ -141,7 +141,9 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
     _client: _ClientT
 
     def __init__(self, path: str | None, client: _ClientT) -> None:
-        resolved = path if path is not None else testing_endpoint_setting()
+        resolved = (
+            path if path is not None else getattr(settings, TESTING_ENDPOINT_KEY, "/graphql/")
+        )
         self.path: str = resolved
         # Forward the resolved endpoint as the base's ``url`` too, so the
         # inherited attribute never reads the base default while ``path``

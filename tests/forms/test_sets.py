@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, ClassVar, NoReturn
+from typing import ClassVar, NoReturn
 
 import pytest
 import strawberry
@@ -73,8 +73,8 @@ from django_strawberry_framework.forms.inputs import (
 )
 from django_strawberry_framework.forms.sets import (
     _cached_build_form_input,
-    _default_get_form,
     _form_shape_build_cache,
+    _FormConstructionHooks,
     clear_form_shape_build_cache,
     iter_form_mutations,
     register_form_mutation,
@@ -97,10 +97,6 @@ from tests._idioms import (
     module_binding,
 )
 from tests._info import unread_info
-
-if TYPE_CHECKING:
-    from strawberry.types import Info
-
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
@@ -963,7 +959,7 @@ def test_default_get_form_fields_uses_frozen_form_class_snapshot() -> None:
     assert isinstance(bound, FormA)
 
 
-class _FormlessHooks:
+class _FormlessHooks(_FormConstructionHooks):
     """Form construction hooks over a snapshot that carries no form class."""
 
     _mutation_meta: ClassVar[_ValidatedMutationMeta] = _ValidatedMutationMeta(
@@ -975,27 +971,6 @@ class _FormlessHooks:
         exclude=None,
         permission_classes=(),
     )
-
-    def get_form_kwargs(
-        self,
-        info: Info[object, object],
-        *,
-        data: dict[str, object],
-        files: dict[str, object],
-        instance: models.Model | None = None,
-    ) -> dict[str, object]:
-        del info, instance
-        return {"data": data, "files": files}
-
-    def get_form(
-        self,
-        info: Info[object, object],
-        *,
-        data: dict[str, object],
-        files: dict[str, object],
-        instance: models.Model | None = None,
-    ) -> forms.BaseForm:
-        return _default_get_form(self, info, data=data, files=files, instance=instance)
 
 
 def test_default_get_form_refuses_a_snapshot_with_no_form_class() -> None:

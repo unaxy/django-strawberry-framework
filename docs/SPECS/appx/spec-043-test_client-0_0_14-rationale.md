@@ -178,7 +178,7 @@ Spec: [Decision 7][d7].
   `request(..., *, url=None)` transport hook.
 - **A `self.path`-mutation shim for the per-call override.** It would persist the override past
   its call and let concurrent or async calls race on shared state.
-- **Reject a non-`str` endpoint at the accessor.** `TESTING_ENDPOINT = reverse_lazy(...)` is a lazy
+- **Reject a non-`str` endpoint at the read.** `TESTING_ENDPOINT = reverse_lazy(...)` is a lazy
   proxy, not a `str`, and works because `django.test.RequestFactory.generic` coerces the path
   (`urlsplit(str(path))`); a `str` gate would break it, and admitting the proxy would import a
   Django-internal type into [`conf.py`][conf] and make this key the module's first shape gate

@@ -1135,7 +1135,7 @@ def test_coerce_field_value_or_none_refuses_an_offset_postgresql_refuses() -> No
     """A datetime key whose UTC offset PostgreSQL's server refuses names no row there.
 
     The adapter passes the aware value through and the server refuses ``+16:00``
-    (``utils/errors.py::unbindable_temporal``): the raw ``to_python`` value raises
+    (``utils/errors.py::refuses_utc_offset``): the raw ``to_python`` value raises
     ``DataError`` in the ``pk__in`` query, the coerced one is ``None``.
     """
     raw = "2020-01-01T00:00:00+16:00"
@@ -1191,7 +1191,7 @@ def test_coerce_field_value_or_none_holds_a_utc_offset_to_what_postgresql_binds(
     """On an alias reading as PostgreSQL a value whose UTC offset its server refuses is ``None``.
 
     The alias binds as text (psycopg 3's ``ClientCursor``) and its adapters pass the aware
-    value through, so the offset rule (``utils/errors.py::unbindable_temporal``) answers:
+    value through, so the offset rule (``utils/errors.py::refuses_utc_offset``) answers:
     an offset of 16:00 or more names no row, one inside it is the coerced value.
     """
     driver, cursor_factory, _ = BINDING_MODES["psycopg3-client"]

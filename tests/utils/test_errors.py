@@ -94,7 +94,6 @@ from django_strawberry_framework.utils.errors import (
     refuses_utc_offset,
     rekey_error_segment,
     save_time_error_key_map,
-    unbindable_temporal,
     unstorable_decimal,
     unstorable_temporal,
     unstorable_value,
@@ -1317,33 +1316,6 @@ def _leaf_value(
 
 
 @pytest.mark.parametrize("mode", list(BINDING_MODES))
-@pytest.mark.parametrize("leaf", list(_OFFSET_LEAVES))
-@pytest.mark.parametrize("offset", list(_POSTGRESQL_OFFSETS))
-def test_unbindable_temporal_holds_a_utc_offset_to_postgresql_binding_mode(
-    mode: str,
-    leaf: str,
-    offset: str,
-) -> None:
-    """A PostgreSQL connection refuses exactly the UTC offsets its binding mode sends it.
-
-    Bound as text (psycopg 2, psycopg 3's ``ClientCursor``) an aware datetime or time is
-    refused for an offset of 16:00 or more either way, or one with a fraction of a
-    second; bound on the server (any other psycopg 3 cursor) a datetime travels as a UTC
-    instant, so no offset refuses it, while a time keeps its whole-second offset, refused
-    from 16:00. A stand-in alias carries each mode, so
-    the rule holds on every test tier; the real server's answers are pinned by
-    ``test_unbindable_temporal_answers_what_postgresql_refuses``.
-    """
-    driver, cursor_factory, client_side = BINDING_MODES[mode]
-    column, is_time = _OFFSET_LEAVES[leaf]
-    zone, refused_as_text, refused_time_on_server = _POSTGRESQL_OFFSETS[offset]
-    value = _leaf_value(zone, is_time=is_time)
-    refused = refused_as_text if client_side else is_time and refused_time_on_server
-    with postgresql_stand_in(driver, cursor_factory) as alias:
-        assert unbindable_temporal(column, value, lambda: alias) is refused
-
-
-@pytest.mark.parametrize("mode", list(BINDING_MODES))
 @pytest.mark.parametrize("is_time", [False, True], ids=["datetime", "time"])
 @pytest.mark.parametrize("offset", list(_POSTGRESQL_OFFSETS))
 def test_refuses_utc_offset_reads_each_aware_datetime_or_time_a_query_binds(
@@ -1356,8 +1328,8 @@ def test_refuses_utc_offset_reads_each_aware_datetime_or_time_a_query_binds(
 
     The values are a compiled predicate's parameters, beside which a text, a number, a
     date and a ``None`` bind as they are. A datetime or time is refused for the offset
-    its connection's binding mode sends the server, as ``unbindable_temporal`` refuses
-    one bound into a column.
+    its connection's binding mode sends the server, as
+    ``utils/querysets.py::coerce_field_value_or_none`` refuses one bound into a column.
     """
     driver, cursor_factory, client_side = BINDING_MODES[mode]
     zone, refused_as_text, refused_time_on_server = _POSTGRESQL_OFFSETS[offset]
@@ -2216,7 +2188,7 @@ def _postgresql_refuses(alias: str, column: str, value: object) -> bool:
 @pytest.mark.parametrize("server_side_binding", [False, True], ids=["client-side", "server-side"])
 @pytest.mark.parametrize("leaf", [*_OFFSET_LEAVES, "time-transform"])
 @pytest.mark.parametrize("offset", list(_POSTGRESQL_OFFSETS))
-def test_unbindable_temporal_answers_what_postgresql_refuses(
+def test_utc_offset_rule_answers_what_postgresql_refuses(
     *,
     server_side_binding: bool,
     leaf: str,
@@ -2226,9 +2198,8 @@ def test_unbindable_temporal_answers_what_postgresql_refuses(
 
     Each value is filtered on (``exact``, ``in``, a datetime's ``time`` transform) and
     written over a second alias on the test database, connecting with psycopg 3's
-    ``server_side_binding`` off and on; ``unbindable_temporal`` and ``unstorable_temporal``
-    answer what the server does, and so does ``refuses_utc_offset`` over the time a
-    datetime's ``time`` transform binds.
+    ``server_side_binding`` off and on; ``refuses_utc_offset`` and ``unstorable_temporal``
+    answer what the server does.
     """
     column, is_time = _OFFSET_LEAVES.get(leaf, (None, True))
     zone, _, _ = _POSTGRESQL_OFFSETS[offset]
@@ -2239,11 +2210,9 @@ def test_unbindable_temporal_answers_what_postgresql_refuses(
             # A naive datetime under ``USE_TZ`` is made aware in the current time zone.
             warnings.filterwarnings("ignore", "DateTimeField .* received a naive", RuntimeWarning)
             refused = _postgresql_refuses(alias, target, value)
-        if column is None:
-            assert refuses_utc_offset(connections[alias], [value]) is refused
-            return
-        assert unbindable_temporal(column, value, lambda: alias) is refused
-        assert unstorable_temporal(column, value, lambda: alias) is refused
+        assert refuses_utc_offset(connections[alias], [value]) is refused
+        if column is not None:
+            assert unstorable_temporal(column, value, lambda: alias) is refused
 
 
 @pytest.mark.parametrize(

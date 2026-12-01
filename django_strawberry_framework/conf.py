@@ -334,48 +334,6 @@ def django_setting(name: str) -> object:
     return read_attr(django_settings, name)
 
 
-def nested_connection_strategy_setting() -> object:
-    """Return the configured default nested-connection fetch strategy name.
-
-    Reads ``DJANGO_STRAWBERRY_FRAMEWORK["NESTED_CONNECTION_STRATEGY"]``,
-    defaulting to ``"windowed"`` when the key (or the whole settings dict)
-    is absent. Consumed by ``optimizer/nested_fetch.py::resolve_strategy``
-    at ``DjangoOptimizerExtension`` construction; validation (unknown-name
-    ``ConfigurationError``) happens there, where the strategy registry
-    lives.
-    """
-    return getattr(settings, NESTED_CONNECTION_STRATEGY_KEY, "windowed")
-
-
-def testing_endpoint_setting() -> str:
-    """The configured project-wide GraphQL endpoint for the test-client family.
-
-    Reads ``DJANGO_STRAWBERRY_FRAMEWORK["TESTING_ENDPOINT"]``, defaulting to
-    ``"/graphql/"`` when the key (or the whole settings dict) is absent.
-    Consumed by ``testing/client.py`` at ``TestClient`` construction and per
-    ``GraphQLTestMixin.query()`` call, as the lowest rungs of the endpoint
-    precedence ladder (per-call ``url=`` > constructor ``path=`` > class-attr
-    ``GRAPHQL_URL`` > this setting > default). No validation beyond the shared
-    malformed-dict guard: the value is handed to ``django.test.Client.post``
-    unchanged, which coerces it with ``str()`` (so a ``reverse_lazy()``
-    endpoint works and a ``None`` posts to ``/None``), and a wrong value
-    surfaces at request time as whatever the URLconf serves at that path -
-    ordinarily a 404 - through Django's non-JSON ``ValueError`` naming the
-    response's ``Content-Type``.
-    """
-    return getattr(settings, TESTING_ENDPOINT_KEY, "/graphql/")
-
-
-# Pytest collection guard: the reader's name matches pytest's default
-# ``test*`` function pattern, so a test module importing it UNALIASED gets it
-# collected as a test; it returns a ``str``, which fails the run via
-# ``PytestReturnNotNoneWarning`` under a ``filterwarnings = error`` posture.
-# Same hazard class (and same idiom) as ``testing/client.py::TestClient``'s
-# class-level guard.
-# basedpyright: ``FunctionType`` declares no ``__test__``, though a function takes any attribute
-testing_endpoint_setting.__test__ = False  # pyright: ignore[reportFunctionMemberAccess]
-
-
 def hide_flat_filters_setting() -> object:
     """Whether generated filter inputs hide a ``RelatedFilter`` expansion's flat copies.
 

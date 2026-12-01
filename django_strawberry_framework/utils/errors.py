@@ -34,14 +34,12 @@ write flavors):
 - ``UNBOUNDED_YEAR_IN_ZONE_MESSAGE`` - the message a ``unique_for_date`` /
   ``unique_for_year`` date check answers when the current time zone cannot bound the
   datetime's year (``utils/query_bind.py::date_checks_guarded``);
-- ``unbindable_temporal`` - whether PostgreSQL refuses a datetime or time bound into a
-  ``DateTimeField`` / ``TimeField`` column for its UTC offset (``refuses_utc_offset``),
-  past the adapter Django's own ``Field.get_db_prep_value`` asks; the identity decode's
-  last temporal check (``utils/querysets.py::coerce_field_value_or_none``);
 - ``refuses_utc_offset`` - the one rule no Django call answers: an aware datetime
   or time whose UTC offset PostgreSQL refuses in the connection's binding mode (a
   list parameter's elements by the text rule, as psycopg binds them), read over what
-  each lookup of a filter's predicate binds for its right-hand side or a write's values;
+  each lookup of a filter's predicate binds for its right-hand side, a write's values,
+  or a ``DateTimeField`` / ``TimeField`` identity value
+  (``utils/querysets.py::coerce_field_value_or_none``);
 - ``refuses_numeric_format`` - PostgreSQL ``numeric``'s format: a decimal whose spelling
   needs more digits before or after the point than ``numeric`` stores, read over what
   each lookup of a filter's predicate binds for its right-hand side, by the identity decode
@@ -177,7 +175,6 @@ __all__ = [
     "rekey_error_segment",
     "relation_field_error",
     "save_time_error_key_map",
-    "unbindable_temporal",
     "unstorable_decimal",
     "unstorable_temporal",
     "unstorable_text",
@@ -726,7 +723,7 @@ def _unstorable_leaf(path: str, text: str) -> UnstorableText | None:
     return None
 
 
-#: The message a value the database cannot bind answers (``unbindable_temporal``,
+#: The message a value the database cannot bind answers (``refuses_utc_offset``,
 #: ``refuses_numeric_format``).
 UNBINDABLE_TEMPORAL_MESSAGE = "Enter a value the database can represent."
 
@@ -743,30 +740,6 @@ UNREPRESENTABLE_IN_ZONE_MESSAGE = "Enter a value the current time zone can repre
 UNBOUNDED_YEAR_IN_ZONE_MESSAGE = (
     "Enter a date whose whole year the current time zone can represent."
 )
-
-
-def unbindable_temporal(column: object, value: object, using: Callable[[], str]) -> bool:
-    """Return whether the database ``using()`` names refuses to bind ``value`` into ``column``.
-
-    ``column`` is the model field an identity decode binds ``value`` against; ``value`` is
-    a ``datetime`` for a ``DateTimeField`` or a ``time`` for a ``TimeField``. What the
-    backend's adapter refuses (``adapt_datetimefield_value`` / ``adapt_timefield_value``:
-    on SQLite, MySQL and Oracle an aware value whose projection onto the connection's time
-    zone leaves years 1..9999, any aware datetime when ``USE_TZ`` is false, an aware time)
-    is not asked here: the caller has already prepared the value through Django's own
-    ``Field.get_db_prep_value``, which calls that adapter and raises its ``OverflowError``
-    / ``ValueError``. What remains is the refusal no Django call makes: on PostgreSQL,
-    whose adapters pass both through, an aware one whose UTC offset the server refuses
-    (``refuses_utc_offset``).
-
-    A ``None`` binds. Any other column answers ``False`` without calling ``using`` or
-    touching ``django.db.connections``. A filter's value is not read here: the filter
-    form validation asks Django to build and compile the filter's own predicate
-    (``filters/sets.py::_unbindable_value_errors``).
-    """
-    if not isinstance(column, models.DateTimeField | models.TimeField):
-        return False
-    return refuses_utc_offset(connections[using()], [value])
 
 
 def refuses_utc_offset(

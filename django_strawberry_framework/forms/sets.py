@@ -105,7 +105,6 @@ from .inputs import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
-    from typing import Protocol
 
     from django.db import models
     from strawberry.types import Info
@@ -344,74 +343,6 @@ def _normalized_form_field_selection(
     return fields, exclude
 
 
-def _default_get_form_kwargs(
-    _self: object,
-    info: Info[object, object],
-    *,
-    data: dict[str, object],
-    files: dict[str, object],
-    instance: models.Model | None = None,
-) -> dict[str, object]:
-    """Build the form kwargs: the default ``get_form_kwargs`` for both bases (spec-038 Decision 8).
-
-    Returns ``{"data": data, "files": files}`` plus ``"instance": instance`` when
-    ``instance`` is non-``None`` (the ``ModelForm`` update path binds the located
-    row; create / plain pass ``None`` so no ``instance=`` kwarg is sent). A consumer
-    overrides this to inject extra constructor kwargs (a kwarg-requiring form's
-    ``user=``), which waives the create-required guard. Single-sourced as a
-    module-level function both bases reference so the default body never drifts.
-    """
-    del info  # the default ignores ``info``; an override may consult it.
-    kwargs: dict[str, object] = {"data": data, "files": files}
-    if instance is not None:
-        kwargs["instance"] = instance
-    return kwargs
-
-
-def _default_get_form(
-    self: _FormConstructionHooks,
-    info: Info[object, object],
-    *,
-    data: dict[str, object],
-    files: dict[str, object],
-    instance: models.Model | None = None,
-) -> forms.BaseForm:
-    """Build the form: the default ``get_form`` for both bases (spec-038 Decision 8).
-
-    The coarser construction hook: ``form_class(**self.get_form_kwargs(...))``. A
-    consumer overrides this when it needs full control of instantiation (a form
-    requiring positional args); the finer ``get_form_kwargs`` override suffices for
-    the common "inject a kwarg" case. Single-sourced so the construction path is
-    identical for both flavors. ``data`` / ``files`` are keyed by field name; once the form
-    is built, each bound mapping holding bare field names and none of the keys the form
-    reads them under (``form.add_prefix`` under a prefix, a class-level ``prefix`` or a
-    ``prefix=`` an override passes, and the keys a multi-key widget reads) is re-keyed
-    under them, while one an override keyed itself is left as bound
-    (``forms/resolvers.py::_bind_under_form_keys``).
-    Whatever builds it, a ``ModelForm`` flavor's form must hold a row of the mutation's
-    model (or a subclass) as its ``instance``, or the request is a ``ConfigurationError``
-    before ``is_valid()``, nothing written (``forms/resolvers.py::_require_backing_row``):
-    the save writes the instance's table, so a form over another model would write that
-    table. The form's model-choice fields must
-    look a relation key up as the class-level fields ``get_form_fields`` returns do: the
-    same model (or a subclass) and the same key column, or the request is a
-    ``ConfigurationError`` before ``is_valid()``
-    (``forms/resolvers.py::_assert_bound_choice_agreement``). Under this default, a form
-    that binds its class-level fields as declared (no ``__init__`` or ``order_fields``
-    override) is checked at schema build instead: a class-level field over a model its
-    relation column never names is a ``ConfigurationError`` there
-    (``forms/inputs.py::require_class_choice_models``).
-    """
-    # Both flavors' ``_validate_meta`` store a ``require_subclass``-checked form class. It is
-    # called with the hook's kwargs mapping, which no static signature can check.
-    form_class = require(type(self)._mutation_meta.form_class, _is_form_class)
-    return call_forwarded(
-        form_class,
-        (),
-        self.get_form_kwargs(info, data=data, files=files, instance=instance),
-    )
-
-
 def _build_and_stash_form_input(
     cls: type[DjangoModelFormMutation | DjangoFormMutation],
     meta: _ValidatedMutationMeta,
@@ -500,45 +431,85 @@ def _form_input_type_name_for(
     return form_input_type_name(form_class, operation_kind, effective, full_field_names=full)
 
 
-# The form construction hooks as a type checker
-# reads them. Each class installs the shared defaults at run time - ``get_form_kwargs`` /
-# ``get_form`` are ``_default_get_form_kwargs`` / ``_default_get_form``, which
-# the build's waiver check compares by identity - and a checker would read those
-# assignments as plain attributes, so it reads these typing-only bases instead: a consumer's
-# override is checked against a method signature, and each body states what the default
-# does. At run time the bases are ``object`` / ``DjangoMutation``, so neither form base's
-# bases or MRO change.
+class _FormConstructionHooks:
+    """The form construction hooks both form bases inherit (spec-038 Decision 8).
+
+    The build's waiver check (``_build_and_stash_form_input``) compares a mutation's
+    hooks with its base's by identity, so overriding either one is detected.
+    """
+
+    _mutation_meta: ClassVar[_ValidatedMutationMeta]
+
+    def get_form_kwargs(
+        self,
+        info: Info[object, object],
+        *,
+        data: dict[str, object],
+        files: dict[str, object],
+        instance: models.Model | None = None,
+        # basedpyright: splatted into the consumer form's constructor, whose stub types each kwarg
+    ) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]
+        """Return the form constructor kwargs (spec-038 Decision 8).
+
+        Returns ``{"data": data, "files": files}`` plus ``"instance": instance`` when
+        ``instance`` is non-``None`` (the ``ModelForm`` update path binds the located
+        row; create / plain pass ``None`` so no ``instance=`` kwarg is sent). A consumer
+        overrides this to inject extra constructor kwargs (a kwarg-requiring form's
+        ``user=``), which waives the create-required guard.
+        """
+        del info  # the default ignores ``info``; an override may consult it.
+        kwargs: dict[str, object] = {"data": data, "files": files}
+        if instance is not None:
+            kwargs["instance"] = instance
+        return kwargs
+
+    def get_form(
+        self,
+        info: Info[object, object],
+        *,
+        data: dict[str, object],
+        files: dict[str, object],
+        instance: models.Model | None = None,
+    ) -> forms.BaseForm:
+        """Build the form: the default ``get_form`` for both bases (spec-038 Decision 8).
+
+        The coarser construction hook: ``form_class(**self.get_form_kwargs(...))``. A
+        consumer overrides this when it needs full control of instantiation (a form
+        requiring positional args); the finer ``get_form_kwargs`` override suffices for
+        the common "inject a kwarg" case. Single-sourced so the construction path is
+        identical for both flavors. ``data`` / ``files`` are keyed by field name; once the form
+        is built, each bound mapping holding bare field names and none of the keys the form
+        reads them under (``form.add_prefix`` under a prefix, a class-level ``prefix`` or a
+        ``prefix=`` an override passes, and the keys a multi-key widget reads) is re-keyed
+        under them, while one an override keyed itself is left as bound
+        (``forms/resolvers.py::_bind_under_form_keys``).
+        Whatever builds it, a ``ModelForm`` flavor's form must hold a row of the mutation's
+        model (or a subclass) as its ``instance``, or the request is a ``ConfigurationError``
+        before ``is_valid()``, nothing written (``forms/resolvers.py::_require_backing_row``):
+        the save writes the instance's table, so a form over another model would write that
+        table. The form's model-choice fields must
+        look a relation key up as the class-level fields ``get_form_fields`` returns do: the
+        same model (or a subclass) and the same key column, or the request is a
+        ``ConfigurationError`` before ``is_valid()``
+        (``forms/resolvers.py::_assert_bound_choice_agreement``). Under this default, a form
+        that binds its class-level fields as declared (no ``__init__`` or ``order_fields``
+        override) is checked at schema build instead: a class-level field over a model its
+        relation column never names is a ``ConfigurationError`` there
+        (``forms/inputs.py::require_class_choice_models``).
+        """
+        # Both flavors' ``_validate_meta`` store a ``require_subclass``-checked form class. It is
+        # called with the hook's kwargs mapping, which no static signature can check.
+        form_class = require(type(self)._mutation_meta.form_class, _is_form_class)
+        return call_forwarded(
+            form_class,
+            (),
+            self.get_form_kwargs(info, data=data, files=files, instance=instance),
+        )
+
+
 if TYPE_CHECKING:
 
-    class _FormConstructionHooks(Protocol):
-        """The construction hooks both form bases expose (spec-038 Decision 8)."""
-
-        _mutation_meta: ClassVar[_ValidatedMutationMeta]
-
-        def get_form_kwargs(
-            self,
-            info: Info[object, object],
-            *,
-            data: dict[str, object],
-            files: dict[str, object],
-            instance: models.Model | None = None,
-            # basedpyright: splatted into the consumer form's constructor, whose stub types each kwarg
-        ) -> dict[str, Any]:  # pyright: ignore[reportExplicitAny]
-            """Return the form constructor kwargs (``data`` / ``files``, plus ``instance``)."""
-            return _default_get_form_kwargs(self, info, data=data, files=files, instance=instance)
-
-        def get_form(
-            self,
-            info: Info[object, object],
-            *,
-            data: dict[str, object],
-            files: dict[str, object],
-            instance: models.Model | None = None,
-        ) -> forms.BaseForm:
-            """Construct the bound form (``form_class(**get_form_kwargs(...))``)."""
-            return _default_get_form(self, info, data=data, files=files, instance=instance)
-
-    class _ModelFormConstructionHooks(_FormConstructionHooks, Protocol):
+    class _ModelFormConstructionHooks(_FormConstructionHooks):
         """The ``ModelForm`` flavor's hooks: its ``get_form`` builds a ``ModelForm``.
 
         The resolver saves the form and reads its ``instance``. ``ModelForm``'s model
@@ -561,15 +532,11 @@ if TYPE_CHECKING:
             return cast(
                 # basedpyright: invariant model parameter, as on the return annotation above
                 "forms.ModelForm[Any]",  # pyright: ignore[reportExplicitAny]
-                _default_get_form(self, info, data=data, files=files, instance=instance),
+                super().get_form(info, data=data, files=files, instance=instance),
             )
 
-    class _ModelFormMutationBase(DjangoMutation, _ModelFormConstructionHooks):
-        """``DjangoMutation`` with the ``ModelForm`` construction hooks."""
-
 else:
-    _ModelFormMutationBase = DjangoMutation
-    _FormConstructionHooks = object
+    _ModelFormConstructionHooks = _FormConstructionHooks
 
 #: The form flavors' resolver module and its two entries, which both bases'
 #: ``resolve_sync`` / ``resolve_async`` seams dispatch to.
@@ -578,7 +545,7 @@ _FORM_SYNC_ENTRY = "resolve_form_sync"
 _FORM_ASYNC_ENTRY = "resolve_form_async"
 
 
-class DjangoModelFormMutation(_ModelFormMutationBase):
+class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
     """A ``ModelForm``-backed write mutation (spec-038 Decision 6).
 
     Rides the ``DjangoMutation`` base: the SAME metaclass validates its ``Meta``
@@ -758,12 +725,6 @@ class DjangoModelFormMutation(_ModelFormMutationBase):
             operation_kind=NON_DELETE_OPERATION_INPUT_KIND[meta.operation],
             base=DjangoModelFormMutation,
         )
-
-    # The shared construction defaults the build's waiver check compares by identity; a
-    # type checker reads the hooks from ``_ModelFormConstructionHooks``.
-    if not TYPE_CHECKING:
-        get_form_kwargs = _default_get_form_kwargs
-        get_form = _default_get_form
 
     @classmethod
     @override
@@ -1031,12 +992,6 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoFormMutationMet
             operation_kind=FORM,
             base=DjangoFormMutation,
         )
-
-    # The shared construction defaults the build's waiver check compares by identity; a
-    # type checker reads the hooks from ``_FormConstructionHooks``.
-    if not TYPE_CHECKING:
-        get_form_kwargs = _default_get_form_kwargs
-        get_form = _default_get_form
 
     def perform_mutate(self, form: forms.BaseForm, info: Info[object, object]) -> None:
         """Run the plain-form write hook (spec-038 Decision 6 / Decision 8).

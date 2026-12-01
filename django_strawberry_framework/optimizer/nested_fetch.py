@@ -83,7 +83,7 @@ from django.db.models import Prefetch, QuerySet
 from django.db.models.query import ModelIterable
 from typing_extensions import override
 
-from django_strawberry_framework.conf import nested_connection_strategy_setting
+from django_strawberry_framework.conf import NESTED_CONNECTION_STRATEGY_KEY, settings
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
@@ -449,7 +449,7 @@ def resolve_strategy(value: object) -> NestedConnectionStrategy:
     rejection message renders the value's ``repr``.
     """
     if value is None:
-        value = nested_connection_strategy_setting()
+        value = getattr(settings, NESTED_CONNECTION_STRATEGY_KEY, "windowed")
     if is_str(value):
         registry = _builtin_strategies()
         strategy = AUTO_STRATEGY if value == "auto" else registry.get(value)

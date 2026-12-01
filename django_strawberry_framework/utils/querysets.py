@@ -124,7 +124,7 @@ from .errors import (
     binds_integer,
     datetime_django_binds,
     refuses_numeric_format,
-    unbindable_temporal,
+    refuses_utc_offset,
 )
 from .lazy import unwrap_lazy_object
 from .relations import (
@@ -1050,7 +1050,12 @@ def coerce_field_value_or_none(field: ModelField | None, value: object, *, alias
     column = stored_value_link(field)[0]
     if truncates_to_integer(column, value):
         return None
-    if unbindable_temporal(column, coerced, lambda: alias):
+    # The adapter refusals ran in ``get_db_prep_value`` above; PostgreSQL's passes an aware
+    # datetime or time through, and its server may refuse the UTC offset.
+    if isinstance(column, models.DateTimeField | models.TimeField) and refuses_utc_offset(
+        connection,
+        [coerced],
+    ):
         return None
     if (
         isinstance(bound, int)

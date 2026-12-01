@@ -618,7 +618,7 @@ cold cache generates the class from the caller's definition, and a warm hit retu
 
 The optimizer plans the same field from the same one answer.
 `django_strawberry_framework/optimizer/nested_planner.py::_resolve_relation_target` returns the child
-definition beside its origin rather than collapsing the pair, and the nested planner spends
+definition, whose `origin` is the target class, rather than collapsing it to the class, and the nested planner spends
 that object on every decision it makes about the target: whether the visibility hook runs over
 the child queryset (`django_strawberry_framework/optimizer/nested_planner.py::_target_has_custom_get_queryset`),
 which model that queryset's seals validate against (the same `model=` seam, threaded through
