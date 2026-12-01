@@ -163,18 +163,6 @@ def _channels_scope(request: object) -> Mapping[object, object] | None:
     return None
 
 
-def _context_request(context: object) -> object:
-    """Read the ``request`` slot off a Strawberry context.
-
-    The Mapping-vs-attribute fork, once. A Strawberry context is either a
-    mapping (the classic ``{"request": ...}`` dict) or an object carrying a
-    ``request`` attribute.
-    """
-    if is_mapping(context):
-        return context.get("request")
-    return getattr(context, "request", None)
-
-
 def _is_request(value: object) -> bool:
     """Whether ``value`` is a Django ``HttpRequest`` or a ``ChannelsRequestAdapter``.
 
@@ -197,7 +185,7 @@ def _request_from_context(context: object) -> object:
     """
     if isinstance(context, ChannelsRequestAdapter):
         return context
-    request = _context_request(context)
+    request = context.get("request") if is_mapping(context) else getattr(context, "request", None)
     if _is_request(request):
         return request
     for carrier in (context, request):
@@ -622,8 +610,56 @@ def walk_declared_relation_path(
         if resolved is None:
             return tuple(hops), segments[index:]
         current_cls = resolved
-    if undeclared:
-        index = _walk_undeclared_hops(current_cls, segments, index, hops, aliases)
+    # Past the declared hops, the hops are ``utils/relations.py::leading_relation_hops``'s
+    # over the rest of the path, so each reaches the model Django's join reaches. A ``pk``
+    # segment names the primary key, a relation on a model keyed by one (a one-to-one
+    # primary key, a multi-table-inheritance child), recorded under that field's name. A
+    # set with no ``Meta.model`` has no relation to walk.
+    model = _set_model(current_cls) if undeclared else None
+    if model is not None:
+        root = set_bound_type(current_cls)
+        owner: type[object] | None = current_cls
+        if index == 0 and segments and segments[0] in aliases:
+            # The alias is one hop over the relations it joins. Django joins an alias only
+            # over a path of relations (``Query.add_filtered_relation`` resolves its
+            # ``relation_name``), so every one classifies; one that does not is refused
+            # rather than walked unscoped.
+            alias = segments[0]
+            relations, spelled = _alias_spelling(alias, aliases)
+            relation = LOOKUP_SEP.join(relations)
+            crossed = leading_relation_hops(model, relation)
+            if len(crossed) != len(relations):
+                raise ConfigurationError(
+                    f"FilteredRelation alias {alias!r} joins {relation!r}, which is not a path of "
+                    f"relations of {model.__qualname__} a filter can scope.",
+                )
+            via = tuple(
+                UndeclaredHop(
+                    None,
+                    path,
+                    hop.target_model,
+                    relation_target_type(hop.target_model, root=root),
+                )
+                for path, hop in zip(spelled[:-1], crossed[:-1], strict=True)
+            )
+            target = crossed[-1].target_model
+            hops.append(
+                UndeclaredHop(
+                    current_cls,
+                    relation,
+                    target,
+                    relation_target_type(target, root=root),
+                    alias=alias,
+                    via=via,
+                ),
+            )
+            owner, model, index = None, target, 1
+        for hop in leading_relation_hops(model, LOOKUP_SEP.join(segments[index:])):
+            name = model._meta.pk.name if hop.segment == "pk" else hop.segment
+            target_type = relation_target_type(hop.target_model, root=root)
+            hops.append(UndeclaredHop(owner, name, hop.target_model, target_type))
+            owner, model = None, hop.target_model
+            index += 1
     return tuple(hops), segments[index:]
 
 
@@ -686,43 +722,6 @@ def set_bound_type(set_cls: object) -> type[DjangoType] | None:
     return None if definition is None else definition.origin
 
 
-def _walk_undeclared_hops(
-    set_cls: type[object],
-    segments: tuple[str, ...],
-    index: int,
-    hops: list[RelationHop],
-    aliases: Mapping[str, str],
-) -> int:
-    """Append an undeclared hop for each relation segment from ``index`` on; return where it stopped.
-
-    The hops are ``utils/relations.py::leading_relation_hops``'s over the rest of
-    the path from ``set_cls``'s model, so each reaches the model Django's join
-    reaches, and answers for ``utils/querysets.py::relation_target_type``'s type
-    with ``root`` the type ``set_cls`` is bound to: a hop re-entering that type's
-    table (the same ``_meta.concrete_model``) answers for it. A ``pk`` segment
-    names the primary key, a relation on a model keyed by one (a one-to-one
-    primary key, a multi-table-inheritance child), and is recorded under that
-    field's name.
-    """
-    model = _set_model(set_cls)
-    if model is None:
-        # A set with no ``Meta.model`` has no relation to walk.
-        return index
-    root = set_bound_type(set_cls)
-    owner: type[object] | None = set_cls
-    if index == 0 and segments and segments[0] in aliases:
-        alias_hop = _alias_hop(set_cls, model, segments[0], aliases, root)
-        hops.append(alias_hop)
-        owner, model, index = None, alias_hop.model, 1
-    for hop in leading_relation_hops(model, LOOKUP_SEP.join(segments[index:])):
-        name = model._meta.pk.name if hop.segment == "pk" else hop.segment
-        target_type = relation_target_type(hop.target_model, root=root)
-        hops.append(UndeclaredHop(owner, name, hop.target_model, target_type))
-        owner, model = None, hop.target_model
-        index += 1
-    return index
-
-
 def _alias_spelling(alias: str, aliases: Mapping[str, str]) -> tuple[list[str], list[str]]:
     """Return the model relations ``alias`` joins and the path to each as a query holding it spells it.
 
@@ -752,47 +751,6 @@ def alias_relation_path(alias: str, aliases: Mapping[str, str]) -> str:
     ``vshelf`` joins ``shelf``, is ``shelf__branch``.
     """
     return LOOKUP_SEP.join(_alias_spelling(alias, aliases)[0])
-
-
-def _alias_hop(
-    set_cls: type[object],
-    model: type[models.Model],
-    alias: str,
-    aliases: Mapping[str, str],
-    root: type[DjangoType] | None,
-) -> UndeclaredHop:
-    """Return the undeclared hop over ``alias``, reading the relations it joins from ``model``.
-
-    Django joins an alias only over a path of relations (``Query.add_filtered_relation``
-    resolves its ``relation_name``), so every one classifies; one that does not is refused
-    rather than walked unscoped.
-    """
-    relations, spelled = _alias_spelling(alias, aliases)
-    relation = LOOKUP_SEP.join(relations)
-    crossed = leading_relation_hops(model, relation)
-    if len(crossed) != len(relations):
-        raise ConfigurationError(
-            f"FilteredRelation alias {alias!r} joins {relation!r}, which is not a path of "
-            f"relations of {model.__qualname__} a filter can scope.",
-        )
-    via = tuple(
-        UndeclaredHop(
-            None,
-            path,
-            hop.target_model,
-            relation_target_type(hop.target_model, root=root),
-        )
-        for path, hop in zip(spelled[:-1], crossed[:-1], strict=True)
-    )
-    target = crossed[-1].target_model
-    return UndeclaredHop(
-        set_cls,
-        relation,
-        target,
-        relation_target_type(target, root=root),
-        alias=alias,
-        via=via,
-    )
 
 
 def relation_path_gates(

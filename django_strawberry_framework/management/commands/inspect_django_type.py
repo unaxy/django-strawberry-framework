@@ -323,9 +323,8 @@ class Command(BaseCommand):
         """Build the row for a pk whose ``id`` the ``relay.Node`` interface publishes."""
         return f"{scalar_namer(GlobalID)}!", "no", _RELAY_PK_CONVERTER
 
-    @classmethod
+    @staticmethod
     def _relation_row(
-        cls,
         definition: "DjangoTypeDefinition",
         field: "ModelField",
         field_meta: "FieldMeta",
@@ -342,16 +341,22 @@ class Command(BaseCommand):
         ``origin.__annotations__`` yet the field still reaches this method. That
         case is detected via ``definition.relation_connections`` (the synthesizer's
         own ``<rel>_connection -> <rel>`` record) and rendered from the synthesized
-        connection sibling instead - never indexing the deleted annotation.
+        connection sibling instead - never indexing the deleted annotation: its type read
+        from the finalized Strawberry field metadata (the source ``_consumer_authored_row``
+        reads), non-null (``<Target>Connection!``), and a converter column naming the
+        connection-only shape, so the operator sees the list form was dropped.
         """
-        generated = cls._suppressed_connection_name(definition, field)
-        if generated is not None:
-            return cls._connection_only_relation_row(
-                definition,
-                field_meta,
-                generated,
-                scalar_namer,
-            )
+        if field.name not in definition.origin.__annotations__:
+            connections = definition.relation_connections or {}
+            generated = next((gen for gen, rel in connections.items() if rel == field.name), None)
+            if generated is not None:
+                # The synthesizer attached the sibling it recorded, so a name with no
+                # published field raises ``TypeError``.
+                field_type = require(_strawberry_field_type(definition, generated), _is_published)
+                graphql_type = _render_strawberry_type(field_type, scalar_namer)
+                kind = field_meta.relation_kind
+                converter = f"relation: {_RELATION_KIND_LABELS.get(kind, kind)} (connection-only)"
+                return graphql_type, _consumer_nullable(field_type), converter
         annotation: object = definition.origin.__annotations__[field.name]
         graphql_type = _render_annotation(annotation, scalar_namer)
         kind = field_meta.relation_kind
@@ -363,53 +368,6 @@ class Command(BaseCommand):
         converter = f"relation: {label}"
         nullable = "no (list)" if field_meta.is_many_side else _yes_no(value=field_meta.nullable)
         return graphql_type, nullable, converter
-
-    @staticmethod
-    def _suppressed_connection_name(
-        definition: "DjangoTypeDefinition",
-        field: "ModelField",
-    ) -> str | None:
-        """Return the synthesized ``<rel>_connection`` name when ``field``'s list form was dropped.
-
-        A ``relation_shapes = {<rel>: "connection"}`` field has its generated
-        ``list[T]`` annotation popped by the Phase-2.5 synthesizer
-        (``_suppress_relation_list_form``), so ``field.name`` is absent from
-        ``origin.__annotations__`` even though the Django field stays in
-        ``selected_fields``. ``definition.relation_connections`` maps the
-        synthesized sibling's Python name to the underlying relation field name,
-        so an inverted lookup names the sibling whose type the row renders.
-        Returns ``None`` for the ``"both"`` / ``"list"`` shapes (annotation
-        present) and for any relation with no synthesized connection.
-        """
-        if field.name in definition.origin.__annotations__:
-            return None
-        connections = definition.relation_connections or {}
-        return next((gen for gen, rel in connections.items() if rel == field.name), None)
-
-    @staticmethod
-    def _connection_only_relation_row(
-        definition: "DjangoTypeDefinition",
-        field_meta: "FieldMeta",
-        generated: str,
-        scalar_namer: _ScalarNamer,
-    ) -> tuple[str, str, str]:
-        """Render a ``"connection"``-shaped relation from its synthesized sibling.
-
-        The list annotation was suppressed, so the resolved GraphQL type is read
-        from the finalized Strawberry field metadata for the synthesized
-        ``<rel>_connection`` sibling (the authoritative post-finalize record, the
-        same source ``_consumer_authored_row`` reads) rather than the deleted
-        ``origin.__annotations__`` entry. The connection field is non-null
-        (``<Target>Connection!``); the converter column names both the relation
-        cardinality and the connection-only shape so the operator sees that the
-        list form was deliberately dropped. The synthesizer attached the sibling
-        it recorded, so a name with no published field raises ``TypeError``.
-        """
-        field_type = require(_strawberry_field_type(definition, generated), _is_published)
-        graphql_type = _render_strawberry_type(field_type, scalar_namer)
-        kind = field_meta.relation_kind
-        converter = f"relation: {_RELATION_KIND_LABELS.get(kind, kind)} (connection-only)"
-        return graphql_type, _consumer_nullable(field_type), converter
 
     @staticmethod
     def _scalar_row(

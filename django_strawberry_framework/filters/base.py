@@ -998,30 +998,6 @@ def _model_lookup_operand(
     return _LookupOperand(column, _names_null_test(lookup_expr)) if operand is None else operand
 
 
-def _filterset_lookup_lhs_path(
-    filterset: type[BaseFilterSet] | BaseFilterSet | None,
-    field_name: str,
-    lookup_expr: str,
-) -> str | None:
-    """Return the path ``field_name`` and ``lookup_expr`` compare on ``filterset``'s model.
-
-    ``_lookup_lhs_path`` over a fresh ``Query`` of the model, which holds no annotation:
-    the names Django walks as a path, then each transform its query applies ahead of the
-    lookup, a bare trailing transform (``lookup_expr="date"``, an implicit ``exact``)
-    included. ``None`` for a filterset with no model, a path only the queryset a filter
-    runs on resolves (an annotation, a ``FilteredRelation`` alias: Django's
-    ``FieldError``), or a ``lookup_expr`` no walk from where the path ends accepts
-    (``LookupValidationError``: ``bogus``, which a set publishes only on a filter whose
-    ``filter`` is consumer code, ``refuse_unresolvable_lookup``, or a ``range`` past a
-    ``pk`` that is a relation, which Django registers no ``range`` lookup on;
-    ``RangeFilter.filter`` walks the column the key stores instead).
-    """
-    model = _set_model(filterset)
-    if model is None:
-        return None
-    return _query_lookup_lhs_path(Query(model), field_name, lookup_expr)
-
-
 def _query_lookup_lhs_path(query: Query, field_name: str, lookup_expr: str) -> str | None:
     """Return ``_lookup_lhs_path`` for ``field_name`` and ``lookup_expr`` over ``query``.
 
@@ -1035,15 +1011,23 @@ def _query_lookup_lhs_path(query: Query, field_name: str, lookup_expr: str) -> s
 
 
 def _bound_lookup_lhs_path(filter_instance: Filter, field_name: str) -> str | None:
-    """Return ``_filterset_lookup_lhs_path`` for a per-request filter, read over its queryset too.
+    """Return the path ``field_name`` and the filter's lookup compare, read over its queryset too.
 
-    The model's answer; for a path only the queryset its ``FilterSet`` was handed resolves
-    (``_model_unresolved_query``), the answer over that queryset's query. ``None`` where
-    neither resolves it.
+    ``_lookup_lhs_path`` over a fresh ``Query`` of the parent set's model, which holds no
+    annotation: the names Django walks as a path, then each transform its query applies
+    ahead of the lookup, a bare trailing transform (``lookup_expr="date"``, an implicit
+    ``exact``) included. For a path only the queryset its ``FilterSet`` was handed resolves
+    (``_model_unresolved_query``: an annotation, a ``FilteredRelation`` alias), the answer
+    over that queryset's query. ``None`` where neither resolves it, or for a ``lookup_expr``
+    no walk from where the path ends accepts (``bogus``, which a set publishes only on a
+    filter whose ``filter`` is consumer code, ``refuse_unresolvable_lookup``, or a ``range``
+    past a ``pk`` that is a relation, which Django registers no ``range`` lookup on;
+    ``RangeFilter.filter`` walks the column the key stores instead).
     """
     parent: BaseFilterSet | None = getattr(filter_instance, "parent", None)
     lookup_expr = _bound_lookup_expr(filter_instance)
-    path = _filterset_lookup_lhs_path(parent, field_name, lookup_expr)
+    model = _set_model(parent)
+    path = None if model is None else _query_lookup_lhs_path(Query(model), field_name, lookup_expr)
     query = _model_unresolved_query(
         filter_instance,
         _filterset_lookup_operand(parent, filter_instance),
@@ -1581,15 +1565,24 @@ class _ElementCleanedFilter(_ColumnCleanedFilter):
 
         A decimal past the column's integer range is held to the integer one past the same
         end (``_held_column_value``). An ``in`` over an integer column, or a relation
-        compared on one (``_integer_in_column``), keeps only the elements inside the
+        compared on one (``_compared_value_column``), keeps only the elements inside the
         column's integer range on the queryset's database and not fractional
         (``_identifying_members``); a list with none left matches nothing, or every row
         under ``exclude`` (``_match_none_queryset``). Every other value goes to
         django-filter's own ``Filter.filter``.
         """
         value = _held_column_value(self, qs, value)
-        column = _integer_in_column(self, qs.query)
-        if column is not None and is_list_or_tuple(value):
+        # A queryset-only ``F`` or ``Count`` alias names an ordinary integer output and keeps
+        # this rule; a true integer ``Transform`` names no stored column, so its whole member
+        # list reaches the form's bind ask.
+        column = None
+        if _bound_lookup_expr(self) == "in" and _integer_transform_output(self, qs.query) is None:
+            model_field = _bound_model_field(self)
+            if model_field is None:
+                model_field = _query_path_field(qs.query, _bound_field_name(self))
+            if model_field is not None:
+                column = _compared_value_column(self, model_field)
+        if isinstance(column, models.IntegerField) and is_list_or_tuple(value):
             kept = _identifying_members(column, list(value), qs.db)
             if not kept:
                 return _match_none_queryset(self, qs)
@@ -1637,11 +1630,11 @@ class ArrayFilter(_ElementCleanedFilter):
     the value is the one that queryset compares, and over one only the queryset the package
     ``FilterSet``'s own ``filter_queryset`` passes on resolves, the one that queryset
     compares (``filters/sets.py::FilterSet._clean_late_comparisons``). An ``in`` over an
-    integer column, or a
-    relation compared on one, drops each element that names no row as ``ListFilter``'s does
-    (``_integer_in_column``). An element of an integer column, a transform's integer output
-    or an integer ``ArrayField``'s elements cleaned to a decimal past that column's range on
-    the queryset's database is applied as the integer one past the same end
+    integer column, or a relation compared on one, drops each element that names no row as
+    ``ListFilter``'s does (``_ElementCleanedFilter._filter_elements``). An element of an
+    integer column, a transform's integer output or an integer ``ArrayField``'s elements
+    cleaned to a decimal past that column's range on the queryset's database is applied as
+    the integer one past the same end
     (``_held_column_value``), whose verdict is the decimal's and whose conversion is
     immediate. An element over a duration column the queryset's database cannot bind (on
     SQLite and MySQL, one whose microsecond count lies past 64 bits) is refused by the bind
@@ -2013,29 +2006,6 @@ class RangeFilter(_ColumnCleanedFilter):
         return _apply_lookups(self, qs, {f"{bound_path}__range": (start, end)})
 
 
-def _integer_in_column(filter_instance: Filter, query: Query) -> ModelField | None:
-    """Return the integer column a per-request filter's ``in`` compares its members on, else ``None``.
-
-    The column the path names, a relation's the target column it compares on, its
-    ``to_field``, else the primary key (``_compared_value_column``), so
-    ``field_name="tag"`` keeps the members ``<relation>__<that column>`` keeps
-    (``_identifying_members``). A queryset-only ``F`` or ``Count`` alias names
-    an ordinary integer output and keeps this rule. A true integer ``Transform``
-    in the actual query does not name a stored integer column: its complete
-    member list must reach the form's bind ask. ``None`` for any other lookup,
-    a non-integer column, or a path naming no field.
-    """
-    if _bound_lookup_expr(filter_instance) != "in":
-        return None
-    if _integer_transform_output(filter_instance, query) is not None:
-        return None
-    model_field = _bound_model_field(filter_instance)
-    if model_field is None:
-        model_field = _query_path_field(query, _bound_field_name(filter_instance))
-    column = None if model_field is None else _compared_value_column(filter_instance, model_field)
-    return column if isinstance(column, models.IntegerField) else None
-
-
 def _django_prepares(lookup: type[models.lookups.Lookup] | None) -> bool:
     """Whether ``lookup`` is one of Django's own and prepares its value through its field.
 
@@ -2396,22 +2366,6 @@ class _OffPkIdSlot(NamedTuple):
     field: ModelField | None
 
 
-def _off_pk_id_slot(definition: DjangoTypeDefinition) -> _OffPkIdSlot | None:
-    """Return the id slot of a Relay ``definition`` whose GlobalID is not its primary key.
-
-    ``None`` for a type whose id is its primary key (a type that is not a Relay
-    node, one with no ``NodeID`` annotation, one whose ``NodeID`` names the key),
-    the one predicate FK-id elision reads (``types/definition.py::_resolves_id_off_pk``),
-    so every such filter keeps comparing the key.
-    """
-    origin = definition.origin
-    if not implements_relay_node(origin):
-        return None
-    if not _resolves_id_off_pk(origin, definition.model._meta.pk.name):
-        return None
-    return _OffPkIdSlot(origin, *_node_id_slot(origin))
-
-
 def _globalid_target(
     filter_instance: Filter,
     *,
@@ -2470,7 +2424,7 @@ def _globalid_target(
        #"the relation target (`owner_definition.related_target_for(field_name)`)").
 
     Returns the ``_GlobalIDTarget`` (definition, row path from the walk, and the
-    off-pk id slot ``_off_pk_id_slot`` reads), resolved once per ``filter()``
+    off-pk id slot when its GlobalID is not its primary key), resolved once per ``filter()``
     call and threaded through every element of a list. Returns ``None`` when
     nothing resolves a definition (no ``parent`` or no model, an unbound set
     before the registry is stable), for an unbound set's own key (never a leaf
@@ -2546,7 +2500,17 @@ def _globalid_target(
     definition, row_path = resolved
     if relation_only and not row_path:
         return None
-    return _GlobalIDTarget(definition, row_path, _off_pk_id_slot(definition), foreign_rows)
+    # The id slot of a Relay type whose GlobalID is not its primary key, the one predicate
+    # FK-id elision reads (``types/definition.py::_resolves_id_off_pk``); every other type's
+    # filter keeps comparing the key.
+    origin = definition.origin
+    slot = (
+        _OffPkIdSlot(origin, *_node_id_slot(origin))
+        if implements_relay_node(origin)
+        and _resolves_id_off_pk(origin, definition.model._meta.pk.name)
+        else None
+    )
+    return _GlobalIDTarget(definition, row_path, slot, foreign_rows)
 
 
 def _rows_definition(parent: object) -> DjangoTypeDefinition | None:
@@ -3526,7 +3490,7 @@ def _compared_value_column(filter_instance: Filter, field: ModelField) -> ModelF
     """Return the column one value ``filter_instance`` compares on ``field`` is a value of.
 
     A column answers itself. A relation whose lookup Django applies to the relation
-    itself (``_filterset_lookup_lhs_path`` reads back the filter's own ``field_name``)
+    itself (``_bound_lookup_lhs_path`` reads back the filter's own ``field_name``)
     answers the one column a value compared on it meets (``_compared_columns``), the
     target field Django's related lookups prepare the value through (``RelatedIn`` /
     ``RelatedLookupMixin``: the relation's ``path_infos[-1].target_fields[-1]``, its
@@ -3659,7 +3623,7 @@ class RelationPkMultipleFilter(Filter):
         to at least one of these rows", which a single ``__in`` over one join expresses
         for both (and for its ``exclude`` complement). The non-pk ``to_field`` marker
         qualifies the path with ``__pk`` exactly as on ``RelationPkFilter``. Everything the
-        filter's path applies ahead of its lookup stays (``_membership_path``): a relation
+        filter's path applies ahead of its lookup stays (``_lookup_lhs_path``): a relation
         the ``lookup_expr`` continues across, and every transform
         (``<column>__<transform>__in`` for a transform whose output is a relation, a bare
         trailing ``<transform>`` too), so the members are compared with the value the
@@ -3675,29 +3639,13 @@ class RelationPkMultipleFilter(Filter):
         ]
         if not kept:
             return _match_none_queryset(self, qs)
-        path = _membership_path(self, qs.query)
+        path = _lookup_lhs_path(
+            qs.query,
+            LOOKUP_SEP.join(
+                (_marked_pk_field_name(self) or _bound_field_name(self), _bound_lookup_expr(self)),
+            ),
+        )
         return _apply_lookups(self, qs, {f"{path}{LOOKUP_SEP}in": kept})
-
-
-def _membership_path(filter_instance: Filter, query: Query) -> str:
-    """Return the path a filter's predicate applies its lookup to, over the queryset's ``query``.
-
-    The filter's path (its ``field_name``, or the non-pk ``to_field`` marker's ``__pk`` path,
-    then its ``lookup_expr``) less its final lookup, split as ``Query.build_filter`` splits
-    it (``utils/querysets.py::split_lookup``): every name Django walks as a path stays, a
-    relation the ``lookup_expr`` continues across included, then each transform
-    ``Query.build_lookup`` applies to where that walk ends
-    (``utils/relations.py::lookup_transform_parts``), a final part that is no lookup there
-    being a trailing transform with an implicit ``exact``. A path Django refuses raises its
-    ``FieldError``.
-    """
-    path = LOOKUP_SEP.join(
-        (
-            _marked_pk_field_name(filter_instance) or _bound_field_name(filter_instance),
-            _bound_lookup_expr(filter_instance),
-        ),
-    )
-    return _lookup_lhs_path(query, path)
 
 
 def _lookup_lhs_path(query: Query, lookup: str) -> str:
@@ -3945,32 +3893,6 @@ _PG_HAS_KEYS_CLS = import_attr_if_importable("django.contrib.postgres.lookups", 
 _PG_RANGE_FIELD_CLS = import_attr_if_importable("django.contrib.postgres.fields", "RangeField")
 
 
-def _takes_list(lookup: type[models.lookups.Lookup], field: ModelField) -> bool:
-    """Whether Django's own ``lookup`` applies a list over ``field`` as the list it is.
-
-    Asked of Django first: a lookup whose ``get_db_prep_lookup_value_is_iterable`` is true
-    (``FieldGetDbPrepValueIterableMixin``: ``in``, ``range``, a transform's or a relation's,
-    read off the class's MRO, ``utils/introspection.py::mro_attr``) prepares each member as a
-    value of the field. No Django seam marks the rest, so they are named: ``has_keys`` /
-    ``has_any_keys`` (``JSONField``'s ``HasKeys``, ``HStoreField``'s) read each member as a
-    key, and a lookup Django prepares through the field (``_django_prepares``: ``exact``,
-    ``contains``, a comparison) takes the list as one value where a list is one, a
-    ``JSONField``'s (a JSON array), a ``RangeField``'s (two bounds) or a
-    ``CompositePrimaryKey``'s (one member per column: ``TupleExact``, ``TupleGreaterThan``).
-    Everywhere else a list is no value of the field.
-    """
-    if introspection.mro_attr(lookup, "get_db_prep_lookup_value_is_iterable") is True:
-        return True
-    if issubclass(lookup, JSONHasKeys) or (
-        is_class(_PG_HAS_KEYS_CLS) and issubclass(lookup, _PG_HAS_KEYS_CLS)
-    ):
-        return True
-    return _django_prepares(lookup) and (
-        isinstance(field, (models.JSONField, models.CompositePrimaryKey))
-        or (is_class(_PG_RANGE_FIELD_CLS) and isinstance(field, _PG_RANGE_FIELD_CLS))
-    )
-
-
 def refuse_listless_lookup(
     filterset_cls: type[BaseFilterSet],
     filter_name: str,
@@ -3979,7 +3901,7 @@ def refuse_listless_lookup(
     """Refuse a ``ListFilter`` / ``ArrayFilter`` whose lookup applies one value, never a list.
 
     Both publish a list and hand the whole list to their lookup, so the lookup must take
-    one (``_takes_list``), as ``in`` and ``range`` do; one comparing a single value
+    one, as ``in`` and ``range`` do; one comparing a single value
     (django-filter's default ``exact``, ``gte``, ``icontains``, ``isnull``, a transform
     ending in one: ``year``, an ``ArrayField``'s ``len`` or index) would stringify the list,
     fail to prepare it, or match nothing. The lookup is the one Django's query resolves
@@ -4011,7 +3933,22 @@ def refuse_listless_lookup(
         or not introspection.defined_in(lookup, ("django",))
         or not introspection.defined_in(type(field), ("django",))
         or array_element_field(field) is not None
-        or _takes_list(lookup, field)
+        # Django's own mark first: ``FieldGetDbPrepValueIterableMixin`` (``in``, ``range``, a
+        # transform's or a relation's) prepares each member as a value of the field. No seam
+        # marks the rest, so they are named: ``has_keys`` / ``has_any_keys`` read each member
+        # as a key, and a lookup Django prepares through the field takes the list as one value
+        # where a list is one (a JSON array, a range's two bounds, one member per column of a
+        # ``CompositePrimaryKey``: ``TupleExact``, ``TupleGreaterThan``).
+        or introspection.mro_attr(lookup, "get_db_prep_lookup_value_is_iterable") is True
+        or issubclass(lookup, JSONHasKeys)
+        or (is_class(_PG_HAS_KEYS_CLS) and issubclass(lookup, _PG_HAS_KEYS_CLS))
+        or (
+            _django_prepares(lookup)
+            and (
+                isinstance(field, (models.JSONField, models.CompositePrimaryKey))
+                or (is_class(_PG_RANGE_FIELD_CLS) and isinstance(field, _PG_RANGE_FIELD_CLS))
+            )
+        )
     ):
         return
     field_name = _declared_field_name(filter_instance)

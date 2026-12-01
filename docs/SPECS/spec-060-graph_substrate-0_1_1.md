@@ -753,7 +753,7 @@ each pinned because the naive alternative is silently wrong:
   branch path is classified into its `GraphPathPlan` (Slice 2). The hop's
   type is `utils/querysets.py::relation_target_type(<hop model>, root=<owner>)`,
   the filter walk's own resolution
-  (`utils/permissions.py::_walk_undeclared_hops`), so a re-entered table
+  (`utils/permissions.py::walk_declared_relation_path`), so a re-entered table
   answers with the exact owner (Decision 6); it scopes only when
   `utils/querysets.py::relation_visibility_type` names it. A hop whose
   type declares its own `get_queryset` reads that hook's rows: the
@@ -905,7 +905,7 @@ type, outside any target hook, and a plan path re-entering `Loan`
 (`book__loans`) reads the secondary type's hook on the re-entered hop. The
 filter side applies the same rule to its own surface (an undeclared hop
 re-entering a set's table reads the type the set is bound to,
-`utils/permissions.py::_walk_undeclared_hops`), and the planned search arms
+`utils/permissions.py::walk_declared_relation_path`), and the planned search arms
 inherit it ([search spec][spec-062]); those are parity, not this plan's
 proof. The identity carrier is the **`DjangoTypeDefinition`** (matching the
 [search spec][spec-062]'s rule — never a bare `(type_name, model)` pair);
