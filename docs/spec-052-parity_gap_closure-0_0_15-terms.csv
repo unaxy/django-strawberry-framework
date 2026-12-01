@@ -22,7 +22,7 @@ Choice enum generation,choice-enum-generation,convert_choices_to_enum; the choic
 Meta.choice_enum_names,metachoice_enum_names,naming override; card 067 owns naming on the far side
 DjangoFileType,djangofiletype,file wrapper whose generated resolver gains a description; refused as a GeneratedField output
 DjangoImageType,djangoimagetype,image wrapper; same as DjangoFileType
-Relation handling,relation-handling,forward relation fields get the column help_text via _attach_relation_resolvers (description skip set consumer_authored_fields)
+Relation handling,relation-handling,forward relation fields get the column help_text via _attach_generated_resolvers (description skip set consumer_authored_fields)
 DjangoConnectionField,djangoconnectionfield,the synthesized connection sibling takes the same help_text
 Input type generation,input-type-generation,the write inputs whose mutation class the through guard refuses and whose fields gain help_text descriptions
 DjangoMutation,djangomutation,model flavor; guard in DjangoMutation._validate_meta over the selected list

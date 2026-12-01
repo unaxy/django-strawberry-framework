@@ -1361,7 +1361,7 @@ schema = DjangoSchema(query=Query, visibility=[StaffBypass], restrictions=[Activ
 
 ### `cascade_permission_prefetch_enforcement`
 
-**Realistic**: 7/10 — Registry, walker hooks, and `_attach_relation_resolvers` skip-sets give the integration points; downgrade machinery is owned.
+**Realistic**: 7/10 — Registry, walker hooks, and `_attach_generated_resolvers` skip-sets give the integration points; downgrade machinery is owned.
 
 **Impact**: 9/10 — Visibility that holds across joins at planning time — the slice neither upstream can ship without rebuilding.
 
@@ -1374,7 +1374,7 @@ schema = DjangoSchema(query=Query, visibility=[StaffBypass], restrictions=[Activ
 **Spec**:
 - Every `Prefetch(queryset=...)` the optimizer builds for a relation whose target type declares row permissions gets the target's visibility filter applied — the same seam as `soft_delete_cooperation`.
 - `select_related` joins that would cross a permission boundary downgrade to a filtered `Prefetch` (the optimizer already owns the downgrade machinery); the plan records the downgrade reason for explain output.
-- Integration points: the walker (boundary detection), `_attach_relation_resolvers` skip-set semantics (denied relations), and the `get_queryset` visibility hook (filter composition).
+- Integration points: the walker (boundary detection), `_attach_generated_resolvers` skip-set semantics (denied relations), and the `get_queryset` visibility hook (filter composition).
 - Relay surfaces inherit it: `resolve_node`, root `node(id:)` / `nodes(ids:)`, and connection lookups all pass through the same visibility combinator (per the parking lot's Relay-aware-permissions note).
 - The behavioral baseline already shipped in-package (`DONE-034-0.0.10`): `permissions.py::apply_cascade_permissions` / `aapply_cascade_permissions` narrow forward FK / OneToOne edges through each target type's `get_queryset` as `__in`-subquery composition — but as a **callable** consumers invoke from their own `get_queryset`, acting on the root queryset's forward edges only. This card is the step past it: declarative (`Meta.permissions`), enforced inside every optimizer-built `Prefetch` (the reverse/many side the callable can't reach), and with the `select_related` boundary downgrade.
 

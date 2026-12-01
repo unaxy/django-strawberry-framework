@@ -398,7 +398,7 @@ def test_assigned_relation_field_resolver_kwarg_override_keeps_consumer_resolver
     items_field = _strawberry_field(CategoryType, "items")
     # The pin for the consumer-assigned relation skip that
     # ``types/finalizer.py::finalize_django_types`` hands to
-    # ``types/resolvers.py::_attach_relation_resolvers``: identity with the
+    # ``types/resolvers.py::_attach_generated_resolvers``: identity with the
     # consumer's own function, which flips to the generated relation resolver
     # the moment that skip stops holding. The SDL below is byte-identical
     # either way, so it corroborates the shape and never pins it.

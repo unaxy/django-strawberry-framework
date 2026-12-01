@@ -5,7 +5,7 @@ This subpackage re-exports the consumer-facing ``DjangoType`` class so
 import path for the consumer-facing ``DjangoType``; the folder layout (seven
 sibling modules) is an internal implementation detail. Internal helpers
 (``convert_scalar``, ``convert_choices_to_enum``, ``_make_relation_resolver``,
-``_attach_relation_resolvers``) stay reachable via their dotted submodule
+``_attach_generated_resolvers``) stay reachable via their dotted submodule
 paths but are not exposed here.
 
 The three re-exports (``DjangoType``, ``SyncMisuseError``, and

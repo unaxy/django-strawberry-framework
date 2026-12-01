@@ -14,8 +14,8 @@ decoration touches a consumer-facing class:
   object is mutated, so a finalize() that detects a config error leaves
   every collected class intact for a re-call. The primary-ambiguity audit
   via ``_audit_primary_ambiguity`` runs at the top of Phase 1.
-- Phase 2: ``_attach_relation_resolvers`` installs the framework's auto
-  relation resolvers across every not-yet-finalized type.
+- Phase 2: ``_attach_generated_resolvers`` installs the framework's auto
+  relation and file-column resolvers across every not-yet-finalized type.
 - Phase 2.5: ``apply_interfaces`` injects ``Meta.interfaces`` entries into
   ``cls.__bases__``; types that resolve to ``relay.Node`` (either via
   ``Meta.interfaces`` or direct inheritance) are gated against composite
@@ -97,7 +97,7 @@ from .relay import (
     install_globalid_typename_resolver,
     install_relay_node_resolvers,
 )
-from .resolvers import _attach_file_resolvers, _attach_relation_resolvers
+from .resolvers import _attach_generated_resolvers
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -791,26 +791,12 @@ def finalize_django_types() -> None:
     # live bug. If a future Strawberry interface introduces such a default,
     # swap the loop ordering and pin the consumer-interface-wins behavior in
     # tests.
+    # File/image columns get their generated parent resolver in the SAME call
+    # (the only place resolvers attach before Phase 3 ``strawberry.type(...)``
+    # freezes the class); they are scalar object wrappers and do not interact
+    # with relay.Node defaults.
     for type_cls, definition in _unfinalized_definitions():
-        _attach_relation_resolvers(
-            type_cls,
-            definition.selected_fields,
-            skip_field_names=definition.consumer_assigned_relation_fields,
-        )
-        # File/image columns get a generated parent resolver in the SAME
-        # Phase-2 window (the only place resolvers attach before Phase 3
-        # ``strawberry.type(...)`` freezes the class). The skip set is the full
-        # ``consumer_authored_fields`` union -- BROADER than the relation pass's
-        # ``consumer_assigned_relation_fields`` -- so an annotation-only
-        # ``attachment: str`` override (already honored by ``_build_annotations``)
-        # also gets no generated file resolver (spec-037 Decision 3). The interface
-        # injection below is unaffected by it: file columns are scalar object
-        # wrappers and do not interact with relay.Node defaults.
-        _attach_file_resolvers(
-            type_cls,
-            definition.selected_fields,
-            skip_field_names=definition.consumer_authored_fields,
-        )
+        _attach_generated_resolvers(type_cls, definition)
 
     for type_cls, definition in _unfinalized_definitions():
         # ``apply_interfaces`` is the only step that depends on a non-empty

@@ -1752,7 +1752,7 @@ def _select_fields(
 
     Called once from ``DjangoType.__init_subclass__`` and the resulting
     list is reused by ``_build_annotations`` (in this module) and
-    ``_attach_relation_resolvers`` (in ``types.resolvers``) so the field
+    ``_attach_generated_resolvers`` (in ``types.resolvers``) so the field
     walk does not happen twice. Iteration order follows
     Django's ``_meta.get_fields()`` so the generated GraphQL type's field
     order matches Django's declared order, with reverse-side relations

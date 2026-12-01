@@ -47,10 +47,9 @@ Bears on [Shipped slices][spec-002-shipped], O1.
 
 A consumer who assigns a resolver to a relation field has stated the field's behavior, so the
 generated resolver must not replace it. The skip set is
-`DjangoTypeDefinition.consumer_assigned_relation_fields`, passed to
-`django_strawberry_framework/types/resolvers.py::_attach_relation_resolvers`; the file/image twin
-`_attach_file_resolvers` takes the broader `consumer_authored_fields`, so an annotation-only override
-also wins there.
+`DjangoTypeDefinition.consumer_assigned_relation_fields`, read by
+`django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers`; its file/image branch
+takes the broader `consumer_authored_fields`, so an annotation-only override also wins there.
 
 - **A per-field `only()` opt-out in this spec.** Not this spec's contract: `Meta.optimizer_hints` with
   `OptimizerHint` ([`spec-004`][spec-004] B4) covers it, with positive overrides as well as opt-out, and

@@ -38,6 +38,9 @@ legitimate shapes, and coercion is unconditionally correct. Do not
 unify the two.
 """
 
+from functools import partial
+from typing import TYPE_CHECKING
+
 from django.conf import settings as django_settings
 
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -48,6 +51,9 @@ from django_strawberry_framework.utils._narrowing import (
     is_str,
     read_attr,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 DJANGO_SETTINGS_KEY = "DJANGO_STRAWBERRY_FRAMEWORK"
 
@@ -334,78 +340,43 @@ def django_setting(name: str) -> object:
     return read_attr(django_settings, name)
 
 
-def hide_flat_filters_setting() -> object:
-    """Whether generated filter inputs hide a ``RelatedFilter`` expansion's flat copies.
-
-    Reads ``DJANGO_STRAWBERRY_FRAMEWORK["HIDE_FLAT_FILTERS"]``, defaulting to
-    ``False`` when the key (or the whole settings dict) is absent.
-    ``filters/inputs.py::_build_input_fields`` and ``filters/inputs.py::_served_reach``
-    each coerce its truthiness once per walk. A hidden copy stays reachable
-    through its nested ``RelatedFilter`` branch.
-    """
-    return getattr(settings, HIDE_FLAT_FILTERS_KEY, False)
-
-
-def max_flat_filters_setting() -> object:
-    """Return the most flat filters one filter set's ``RelatedFilter`` expansion may publish.
-
-    Reads ``DJANGO_STRAWBERRY_FRAMEWORK["MAX_FLAT_FILTERS"]``, defaulting to
-    ``10_000`` when the key (or the whole settings dict) is absent. Read once
-    per expansion build by ``filters/sets.py::_flat_filter_limit``, which also
-    validates it - ``conf.py`` stays a thin reader that does not validate domain
-    values.
-    """
-    return getattr(settings, MAX_FLAT_FILTERS_KEY, 10_000)
+# The defaults of the keys read through the zero-argument readers below; an
+# absent key (or an absent settings dict) answers its default. The readers
+# validate nothing: each value is returned verbatim, wrong type included, to
+# its one owner, which validates it (``filters/inputs.py`` coerces
+# ``HIDE_FLAT_FILTERS``'s truthiness, ``filters/sets.py::_flat_filter_limit``,
+# ``types/relay.py::_validated_globalid_setting``,
+# ``views.py::_resolved_max_request_body_bytes``,
+# ``resource_policy.py::resolve_resource_policy`` and
+# ``error_policy.py::resolve_error_policy``). A configured ``None`` is a value
+# too: it disables the request-body cap (spec-046 Decision 7).
+_READER_DEFAULTS: dict[str, object] = {
+    HIDE_FLAT_FILTERS_KEY: False,
+    MAX_FLAT_FILTERS_KEY: 10_000,
+    RELAY_GLOBALID_STRATEGY_KEY: None,
+    MAX_REQUEST_BODY_BYTES_KEY: 1_048_576,
+    RESOURCE_POLICY_KEY: None,
+    ERROR_POLICY_KEY: None,
+}
 
 
-def relay_globalid_strategy_setting() -> object:
-    """Return the configured schema-wide GlobalID type-name-slot strategy (or ``None``).
-
-    Reads ``DJANGO_STRAWBERRY_FRAMEWORK["RELAY_GLOBALID_STRATEGY"]``,
-    defaulting to ``None`` ("no schema-wide override") when the key (or the
-    whole settings dict) is absent. Consumed by
-    ``types/relay.py::_validated_globalid_setting`` (the finalizer's
-    once-per-finalization setting snapshot), where the value is validated
-    through the shared ``_validate_globalid_strategy`` rule - ``conf.py`` stays
-    a thin reader that does not validate domain values.
-    """
-    return getattr(settings, RELAY_GLOBALID_STRATEGY_KEY, None)
+def _package_setting(key: str) -> object:
+    """Return ``DJANGO_STRAWBERRY_FRAMEWORK[key]``, read at call time, or its default."""
+    return getattr(settings, key, _READER_DEFAULTS[key])
 
 
-def max_request_body_bytes_setting() -> object:
-    """Return the configured cumulative GraphQL request-body ceiling, in bytes.
-
-    Reads ``DJANGO_STRAWBERRY_FRAMEWORK["MAX_REQUEST_BODY_BYTES"]``, defaulting
-    to ``1_048_576`` (1 MiB) when the key (or the whole settings dict) is
-    absent. ``None`` is a meaningful configured value here - it disables the
-    package cap (spec-046 Decision 7). Consumed by
-    ``views.py::_resolved_max_request_body_bytes``, the lower two rungs of the
-    ``max_request_body_bytes=`` view kwarg > this setting > default precedence
-    ladder, which is also where the value is validated - ``conf.py`` stays a
-    thin reader that does not validate domain values.
-    """
-    return getattr(settings, MAX_REQUEST_BODY_BYTES_KEY, 1_048_576)
-
-
-def resource_policy_setting() -> object:
-    """Return the configured resource-policy overrides, or ``None`` when unset.
-
-    Reads ``DJANGO_STRAWBERRY_FRAMEWORK["RESOURCE_POLICY"]``. ``conf.py`` stays a
-    thin reader: the value's shape and every bound's domain are validated by
-    ``resource_policy.py::resolve_resource_policy`` /
-    ``ResourcePolicy.__post_init__``, so an invalid deployment fails at schema
-    construction with a message naming the offending bound.
-    """
-    return getattr(settings, RESOURCE_POLICY_KEY, None)
-
-
-def error_policy_setting() -> object:
-    """Return the configured production error-policy overrides, or ``None`` when unset.
-
-    Reads ``DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]``. ``conf.py`` stays a
-    thin reader: the value's shape and every option's domain are validated by
-    ``error_policy.py::resolve_error_policy`` / ``ErrorPolicy.__post_init__``,
-    so an invalid deployment fails at schema construction with a message naming
-    the offending option.
-    """
-    return getattr(settings, ERROR_POLICY_KEY, None)
+hide_flat_filters_setting: "Callable[[], object]" = partial(
+    _package_setting,
+    HIDE_FLAT_FILTERS_KEY,
+)
+max_flat_filters_setting: "Callable[[], object]" = partial(_package_setting, MAX_FLAT_FILTERS_KEY)
+relay_globalid_strategy_setting: "Callable[[], object]" = partial(
+    _package_setting,
+    RELAY_GLOBALID_STRATEGY_KEY,
+)
+max_request_body_bytes_setting: "Callable[[], object]" = partial(
+    _package_setting,
+    MAX_REQUEST_BODY_BYTES_KEY,
+)
+resource_policy_setting: "Callable[[], object]" = partial(_package_setting, RESOURCE_POLICY_KEY)
+error_policy_setting: "Callable[[], object]" = partial(_package_setting, ERROR_POLICY_KEY)

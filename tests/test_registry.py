@@ -608,7 +608,7 @@ def test_finalize_skips_definitions_marked_finalized_when_registry_is_unfinalize
     def counting_type(type_cls: type[object], **kwargs: object) -> None:
         type_calls.append((type_cls, kwargs))
 
-    monkeypatch.setattr(finalizer_module, "_attach_relation_resolvers", counting_attach)
+    monkeypatch.setattr(finalizer_module, "_attach_generated_resolvers", counting_attach)
     monkeypatch.setattr(strawberry, "type", counting_type)
 
     class CategoryType(DjangoType):

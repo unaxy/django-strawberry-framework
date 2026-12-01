@@ -107,7 +107,7 @@ Spec text: [Decision 6][spec-027-d6].
 
 ### Alternatives considered (and rejected)
 
-- **Run filter binding in phase 2 alongside `_attach_relation_resolvers`.** Rejected: Relay-aware filters depend on the Relay-Node setup, which phase 2 runs before.
+- **Run filter binding in phase 2 alongside `_attach_generated_resolvers`.** Rejected: Relay-aware filters depend on the Relay-Node setup, which phase 2 runs before.
 - **Run filter binding in a new phase 2.75.** Rejected: invents an extra phase number for one capability; the existing 2.5 is the right grain.
 - **Run filter binding at `DjangoType.__init_subclass__` instead of at finalization.** Rejected: `RelatedFilter("CelestialBodyFilter")` cannot be resolved at class-creation time because the target filterset's module may not be imported yet — the same definition-order-independence constraint the package solves for model relations.
 - **Inject a `filter:` argument into existing root resolvers' Strawberry field metadata after finalize.** Rejected: Strawberry collects field arguments at `@strawberry.type` decoration time; injection-after-collection would require monkey-patching Strawberry internals or invalidating already-decorated `Query` types. The shipped shape annotates the resolver with the [Decision 11](#decision-11--filter_input_typefilterset-consumer-helper) helper at module-load time, so Strawberry collects the lazy reference naturally.

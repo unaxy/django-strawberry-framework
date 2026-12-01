@@ -495,7 +495,7 @@ def test_has_custom_id_resolver_for_skips_the_relation_resolver_of_a_relation_pk
     """A listed one-to-one primary key's framework relation resolver is no id resolver.
 
     Listing ``patron`` installs the relation resolver under that name
-    (``types/resolvers.py::_attach_relation_resolvers``); it builds the
+    (``types/resolvers.py::_attach_generated_resolvers``); it builds the
     ``patron`` field, never the GlobalID, so a relation key does not count it.
     The same attribute still counts under a scalar key's reading, and the memo
     keeps the two answers apart.

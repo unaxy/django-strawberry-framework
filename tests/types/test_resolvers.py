@@ -16,6 +16,7 @@ Ancestor-prefetch MTI payloads and SQL costs live in
 identities and private cache/plan observations remain here.
 """
 
+import dataclasses
 import datetime
 import inspect
 import uuid
@@ -68,8 +69,7 @@ from django_strawberry_framework.optimizer.plans import resolver_key, runtime_pa
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.resolvers import (
     _FK_ELISION_UNSAFE,
-    _attach_file_resolvers,
-    _attach_relation_resolvers,
+    _attach_generated_resolvers,
     _build_fk_id_stub,
     _check_n1,
     _make_relation_resolver,
@@ -1630,23 +1630,23 @@ def test_resolver_helpers_edge_cases() -> None:
             strictness="raise",
         )
 
-    # Lines 639 and 697: skip_field_names
+    # Each branch keeps its own skip set: a skipped relation and a skipped column get no resolver.
     DummyTarget = _parent_type(Category, "DummyTarget")
 
+    definition = registry.get_definition(DummyTarget)
+    assert definition is not None
     fake_rel = SimpleNamespace(name="skipped_rel", is_relation=True)
-    _attach_relation_resolvers(
+    fake_file = SimpleNamespace(name="skipped_file", is_relation=False)
+    _attach_generated_resolvers(
         DummyTarget,
-        (_as_field(fake_rel),),
-        skip_field_names=frozenset({"skipped_rel"}),
+        dataclasses.replace(
+            definition,
+            selected_fields=(_as_field(fake_rel), _as_field(fake_file)),
+            consumer_assigned_relation_fields=frozenset({"skipped_rel"}),
+            consumer_authored_fields=frozenset({"skipped_file"}),
+        ),
     )
     assert not hasattr(DummyTarget, "skipped_rel")
-
-    fake_file = SimpleNamespace(name="skipped_file", is_relation=False)
-    _attach_file_resolvers(
-        DummyTarget,
-        (_as_field(fake_file),),
-        skip_field_names=frozenset({"skipped_file"}),
-    )
     assert not hasattr(DummyTarget, "skipped_file")
 
 

@@ -26,7 +26,7 @@ Generated relation resolvers are required independently of the optimizer: they m
 
 ## Shipped slices
 ### O1 — Custom relation resolvers
-One generated resolver is attached per relation field during type finalization: `django_strawberry_framework/types/finalizer.py::finalize_django_types` calls `django_strawberry_framework/types/resolvers.py::_attach_relation_resolvers` in its Phase 2 window, before Strawberry freezes the class. A relation the consumer assigned its own resolver to is skipped, so a consumer-declared resolver always wins over the generated one; the skip set is `DjangoTypeDefinition.consumer_assigned_relation_fields`.
+One generated resolver is attached per relation field during type finalization: `django_strawberry_framework/types/finalizer.py::finalize_django_types` calls `django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers` in its Phase 2 window, before Strawberry freezes the class. A relation the consumer assigned its own resolver to is skipped, so a consumer-declared resolver always wins over the generated one; the skip set is `DjangoTypeDefinition.consumer_assigned_relation_fields`.
 
 Forward FK / OneToOne resolvers return the related attribute, except where B2 FK-id elision substitutes a stub carrying only the target's identifier. Reverse FK / M2M resolvers return a materialized list so Strawberry receives an iterable, row-bounded by the request resource policy (`docs/SPECS/spec-047-resource_policy-0_0_14.md`). Reverse OneToOne resolvers collapse missing related rows to `None`.
 

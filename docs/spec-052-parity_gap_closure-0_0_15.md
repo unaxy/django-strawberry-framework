@@ -365,10 +365,10 @@ on the shared seams by then ([Risks](#risks-and-open-questions)).
         `django_strawberry_framework/types/base.py::_is_suppressed_relay_pk`
         drops); relations and file/image columns through a `description=`
         parameter on
-        `django_strawberry_framework/types/resolvers.py::_attach_relation_resolvers`
-        (whose description skip set is `consumer_authored_fields`, while its
-        resolver skip set stays `consumer_assigned_relation_fields`) and
-        `django_strawberry_framework/types/resolvers.py::_attach_file_resolvers`.
+        `django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers`
+        (whose relation branch takes `consumer_authored_fields` as its description
+        skip set, while its resolver skip set stays
+        `consumer_assigned_relation_fields`).
         Phase 2.5: the synthesized `<field>Connection` sibling in
         `django_strawberry_framework/types/finalizer.py::_synthesize_relation_connections`
         takes the same column's text
@@ -1184,10 +1184,9 @@ after Phase 3:
   drops in favor of the `id` the [Relay Node integration][glossary-relay-node-integration]
   supplies (assigning a field object there would re-publish the suppressed
   column). For a forward relation and a file/image column the existing
-  attachers `django_strawberry_framework/types/resolvers.py::_attach_relation_resolvers`
-  and `django_strawberry_framework/types/resolvers.py::_attach_file_resolvers`
-  grow a per-field `description=` they pass into the `strawberry.field(...)`
-  they already construct. The relation attacher keeps
+  attacher `django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers`
+  grows a per-field `description=` it passes into the `strawberry.field(...)`
+  it already constructs. Its relation branch keeps
   `consumer_assigned_relation_fields` as its *resolver* skip set (an
   annotation-only relation override still gets the package resolver) and
   uses `consumer_authored_fields` as its *description* skip set, so the

@@ -171,10 +171,10 @@ Each top-level item maps to one commit / PR. **Four slices: read output objects
     default-nullable object shape (`<object> | None` independent of `blank` / `null`)
     is applied inside `convert_field_output`'s file branch.
   - [ ] [`types/resolvers.py`][types-resolvers] / [`types/finalizer.py`][types-finalizer]:
-    `django_strawberry_framework/types/resolvers.py::_attach_file_resolvers` attaches
+    `django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers` attaches
     `django_strawberry_framework/types/resolvers.py::_make_file_resolver` to every
-    selected non-relation column that resolves through `FIELD_OUTPUT_TYPE_MAP`; the
-    finalizer calls it in the same Phase-2 loop as `_attach_relation_resolvers` (the
+    selected non-relation column that resolves through `FIELD_OUTPUT_TYPE_MAP`, in the
+    same walk that attaches the relation resolvers; the finalizer calls it in Phase 2 (the
     only place resolvers attach before `strawberry.type(...)` freezes the class). The
     parent resolver returns `None` for an empty / falsy `FieldFile` and otherwise the
     bound `FieldFile` (**object nullability only**); the per-subfield exception guard
@@ -290,7 +290,7 @@ card does not copy.
   `SCALAR_MAP` keeps `FileField: str` / `ImageField: str` for the shared
   scalar/filter-input lookup. [`types/base.py`][types-base] `_build_annotations` calls
   `convert_field_output`; [`types/resolvers.py`][types-resolvers] carries
-  `_make_file_resolver` / `_attach_file_resolvers`, called from
+  `_make_file_resolver` / `_attach_generated_resolvers`, called from
   [`types/finalizer.py`][types-finalizer]'s Phase-2 loop.
 - **Write side** ([`mutations/inputs.py`][mutations-inputs]):
   `model_column_write_kind` returns `FILE` for a `FileField` / `ImageField` and
@@ -649,10 +649,10 @@ returns a falsy `FieldFile` / `ImageFieldFile` even when no file is attached, an
 reading `url` / `path` / `size` on it raises. So a generated **file-column read
 resolver** is attached at `DjangoType` finalization in the **same phase as the
 relation resolvers**: [`types/finalizer.py`][types-finalizer] calls
-`_attach_file_resolvers` ([`types/resolvers.py`][types-resolvers]) inside the Phase-2
-loop that runs `_attach_relation_resolvers` (the only place resolvers attach before
-`strawberry.type(...)` freezes the class), immediately after the relation pass and
-before interface injection. The parent resolver does object nullability only —
+`_attach_generated_resolvers` ([`types/resolvers.py`][types-resolvers]) in Phase 2, whose one
+walk over the selected fields attaches the relation and the file-column resolvers (the only
+place resolvers attach before `strawberry.type(...)` freezes the class), before interface
+injection. The parent resolver does object nullability only —
 `value if value else None` — and Strawberry resolves the subfields off the returned
 `FieldFile` through the output type's own **resolver-backed** fields (the per-subfield
 guard, [Decision 4](#decision-4--read-side-resolution-empty-file-as-null-and-storage-safe-subfield-nullability)).
@@ -865,7 +865,7 @@ Rationale companion: [Decision 10][rationale-d10].
 
 | Slice | Files | Tests |
 | --- | --- | --- |
-| 1 — read output objects + `FIELD_OUTPUT_TYPE_MAP` + file-column resolver | [`types/converters.py`][types-converters] (resolver-backed `DjangoFileType` / `DjangoImageType`, `_safe_file_attr`, `FIELD_OUTPUT_TYPE_MAP`, `_field_output_type_for`, `convert_field_output`; `SCALAR_MAP` file rows stay `str`), [`types/base.py`][types-base] (`_build_annotations` calls `convert_field_output`), [`types/resolvers.py`][types-resolvers] (`_make_file_resolver`, `_attach_file_resolvers`), [`types/finalizer.py`][types-finalizer] (Phase-2 call passing `consumer_authored_fields`), [`pyproject.toml`][pyproject] (`pillow` in the `dev` dependency group) | [`tests/types/test_converters.py`][test-types], [`tests/types/test_base.py`][test-types] |
+| 1 — read output objects + `FIELD_OUTPUT_TYPE_MAP` + file-column resolver | [`types/converters.py`][types-converters] (resolver-backed `DjangoFileType` / `DjangoImageType`, `_safe_file_attr`, `FIELD_OUTPUT_TYPE_MAP`, `_field_output_type_for`, `convert_field_output`; `SCALAR_MAP` file rows stay `str`), [`types/base.py`][types-base] (`_build_annotations` calls `convert_field_output`), [`types/resolvers.py`][types-resolvers] (`_make_file_resolver`, `_attach_generated_resolvers`), [`types/finalizer.py`][types-finalizer] (Phase-2 call passing the definition, whose `consumer_authored_fields` the file branch skips), [`pyproject.toml`][pyproject] (`pillow` in the `dev` dependency group) | [`tests/types/test_converters.py`][test-types], [`tests/types/test_base.py`][test-types] |
 | 2 — `Upload` re-export + mutation input | [`scalars.py`][scalars] (re-export), [`mutations/inputs.py`][mutations-inputs] (`FILE` kind → `Upload`), [`mutations/resolvers.py`][mutations-resolvers] (`FILE` → scalar handler) | [`tests/test_scalars.py`][test-scalars], [`tests/mutations/test_inputs.py`][test-mutations] |
 | 3 — public exports + coverage | [`__init__.py`][init] (three exports + `__all__`), the `scalars` app's `MediaSpecimen` + its types and mutations | [`tests/base/test_init.py`][test-base-init], [`test_uploads_api.py`][test-uploads-api] |
 | 4 — docs + `0.0.11` release + card wrap | [`docs/GLOSSARY.md`][glossary], [`docs/README.md`][docs-readme], [`README.md`][readme], [`GOAL.md`][goal], [`TODAY.md`][today], [`KANBAN.md`][kanban] | — |

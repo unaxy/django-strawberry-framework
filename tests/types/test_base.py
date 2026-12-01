@@ -2135,7 +2135,7 @@ def test_consumer_annotation_override_on_file_column_keeps_str_and_no_resolver()
 
     The annotation-only override lands in ``consumer_authored_fields``, so
     ``_build_annotations`` leaves the ``str`` annotation alone (no
-    ``DjangoFileType``) AND ``_attach_file_resolvers`` -- keyed on the broader
+    ``DjangoFileType``) AND ``_attach_generated_resolvers`` -- keyed on the broader
     ``consumer_authored_fields`` union -- attaches no generated parent resolver
     for the column (spec-037 Decision 3). A generated file column would leave a
     ``resolve_attachment`` function in ``__dict__`` (see the no-override case);

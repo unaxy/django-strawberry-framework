@@ -96,7 +96,7 @@ and these functions:
 - `django_strawberry_framework/types/base.py::_build_annotations`
 - `django_strawberry_framework/types/converters.py::resolved_relation_annotation`
 - `django_strawberry_framework/types/resolvers.py::_make_relation_resolver`
-- `django_strawberry_framework/types/resolvers.py::_attach_relation_resolvers`
+- `django_strawberry_framework/types/resolvers.py::_attach_generated_resolvers`
 - `django_strawberry_framework/types/relations.py::PendingRelationAnnotation`
 - `django_strawberry_framework/types/finalizer.py::finalize_django_types`
 - [`DjangoOptimizerExtension`][glossary-djangooptimizerextension]: `django_strawberry_framework/optimizer/extension.py`
@@ -618,7 +618,7 @@ The registry is deliberately lockless and finalization is a process-global mutat
 Generated relation fields are produced by the finalizer, and their responsibilities are distributed across four named seams rather than gathered into one field object:
 
 - **annotation** — `types/converters.py::resolved_relation_annotation` produces the concrete annotation once the target type is resolved, in the cardinality-correct spelling (`target`, `list[target]`, `target | None`)
-- **resolution** — `types/resolvers.py::_make_relation_resolver` generates one resolver per relation, and `types/resolvers.py::_attach_relation_resolvers` installs them at finalizer Phase 2, before `strawberry.type` runs at Phase 3
+- **resolution** — `types/resolvers.py::_make_relation_resolver` generates one resolver per relation, and `types/resolvers.py::_attach_generated_resolvers` installs them at finalizer Phase 2, before `strawberry.type` runs at Phase 3
 - **visibility** — `utils/querysets.py::apply_type_visibility_sync` composes the target type's row-level `get_queryset` onto the relation queryset. It runs on the connection pipeline, on `list_field.py::DjangoListField`, and on the optimizer's prefetch child (`optimizer/walker.py::_build_child_queryset`); for a relation the optimizer did not plan (no optimizer, an unplanned path, a consumer's own prefetch), the generated resolver applies a custom target hook itself (`types/resolvers.py::_custom_visibility_type`)
 - **arguments** — `connection.py::DjangoConnectionField` synthesizes a resolver `__signature__` carrying the sidecar arguments, which is how `filter:` and `orderBy:` appear on a field nobody hand-wrote a signature for
 

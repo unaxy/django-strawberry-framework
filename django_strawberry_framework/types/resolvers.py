@@ -13,11 +13,11 @@ resolver (``getattr`` returns the related instance), but they get the
 same treatment for consistency and to centralize the prefetch-cache
 contract used by the optimizer.
 
-Layered as a sibling of ``types.base`` so the ``DjangoType.__init_subclass__``
-pipeline can import ``_attach_relation_resolvers`` without a circular
-back-reference (``resolvers.py`` imports nothing from ``base.py``; the
-caller pre-computes the field list with
-``base._select_fields(model, fields_spec, exclude_spec)`` and passes it in).
+Layered as a sibling of ``types.base`` so the finalizer can import
+``_attach_generated_resolvers`` without a circular back-reference
+(``resolvers.py`` imports nothing from ``base.py`` at runtime; the attacher
+walks the definition's ``selected_fields``, which
+``base._select_fields(model, fields_spec, exclude_spec)`` pre-computed).
 """
 
 from enum import Enum
@@ -734,29 +734,6 @@ def _make_relation_resolver(
     return forward_resolver
 
 
-def _attach_relation_resolvers(
-    cls: "type[DjangoType]",
-    fields: "tuple[ModelField, ...]",
-    *,
-    skip_field_names: frozenset[str],
-) -> None:
-    """Attach a resolver per relation in the pre-selected ``fields`` list.
-
-    ``finalize_django_types()`` passes ``DjangoTypeDefinition.selected_fields``
-    here after pending relation annotations are resolved. ``skip_field_names``
-    contains consumer-assigned relation fields such as
-    ``strawberry.field(resolver=...)`` / ``@strawberry.field`` overrides, which
-    must not be clobbered by generated resolvers.
-    """
-    for field in fields:
-        if not field.is_relation:
-            continue
-        if field.name in skip_field_names:
-            continue
-        resolver = _make_relation_resolver(field, parent_type=cls)
-        setattr(cls, field.name, strawberry.field(resolver=resolver))
-
-
 def _make_file_resolver(field: "ModelField") -> "Callable[[object], object]":
     """Generate the parent resolver for a ``FileField`` / ``ImageField`` column.
 
@@ -783,33 +760,26 @@ def _make_file_resolver(field: "ModelField") -> "Callable[[object], object]":
     return file_resolver
 
 
-def _attach_file_resolvers(
-    cls: "type[DjangoType]",
-    fields: "tuple[ModelField, ...]",
-    *,
-    skip_field_names: frozenset[str],
-) -> None:
-    """Attach a parent resolver per file/image column in the pre-selected ``fields``.
+def _attach_generated_resolvers(cls: "type[DjangoType]", definition: DjangoTypeDefinition) -> None:
+    """Attach the generated resolver of every selected relation and file / image column.
 
-    The structural twin of ``_attach_relation_resolvers``, called from the same
-    ``finalize_django_types()`` Phase-2 window: iterate the definition's
-    ``selected_fields``, skip relations and skipped names, and attach a
-    generated parent resolver to any column resolving via
-    ``FIELD_OUTPUT_TYPE_MAP``.
-
-    ``skip_field_names`` is ``DjangoTypeDefinition.consumer_authored_fields`` --
-    deliberately BROADER than the relation pass's
-    ``consumer_assigned_relation_fields`` (assigned overrides only). A consumer
-    annotation-only override such as ``attachment: str`` keeps its ``str``
-    shape (already honored by ``_build_annotations``) and must also receive NO
-    generated file resolver here; skipping only assigned ``strawberry.field``
-    overrides would silently clobber an annotation opt-out (spec-037 Decision 3).
+    ``finalize_django_types()`` calls this in Phase 2, after pending relation
+    annotations are resolved. A relation skips
+    ``consumer_assigned_relation_fields``, so a ``strawberry.field(resolver=...)`` /
+    ``@strawberry.field`` override is never clobbered. A column skips the BROADER
+    ``consumer_authored_fields``: an annotation-only override such as
+    ``attachment: str`` keeps its ``str`` shape (already honored by
+    ``_build_annotations``) and gets no generated file resolver either (spec-037
+    Decision 3). Only a column resolving through ``FIELD_OUTPUT_TYPE_MAP`` gets the
+    file parent resolver.
     """
-    for field in fields:
+    for field in definition.selected_fields:
         if field.is_relation:
-            continue
-        if field.name in skip_field_names:
-            continue
-        if _field_output_type_for(field) is None:
-            continue
-        setattr(cls, field.name, strawberry.field(resolver=_make_file_resolver(field)))
+            if field.name not in definition.consumer_assigned_relation_fields:
+                resolver = _make_relation_resolver(field, parent_type=cls)
+                setattr(cls, field.name, strawberry.field(resolver=resolver))
+        elif (
+            field.name not in definition.consumer_authored_fields
+            and _field_output_type_for(field) is not None
+        ):
+            setattr(cls, field.name, strawberry.field(resolver=_make_file_resolver(field)))
