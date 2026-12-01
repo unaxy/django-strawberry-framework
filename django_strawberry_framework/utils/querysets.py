@@ -113,7 +113,6 @@ from ._narrowing import (
     require,
 )
 from ._queryset_private import (
-    clear_queryset_known_related_objects,
     queryset_db,
     queryset_hints,
     queryset_prefetch_lookups,
@@ -2106,7 +2105,8 @@ def _seal_or_defect(
     # A related manager's parent instance would be cached on every row before any
     # ``Prefetch`` the hook added runs, and Django skips a ``Prefetch`` on a relation it
     # finds cached, so the clone starts with none: the rows load as an unplanned read does.
-    clear_queryset_known_related_objects(queryset)
+    # django-stubs does not declare the slot, so it is written in the instance namespace.
+    instance_state(queryset)["_known_related_objects"] = {}
     query = queryset.query
     if policy.reject_sliced and query.is_sliced:
         return None, ("sliced", f"rows {query.low_mark}:{query.high_mark}")

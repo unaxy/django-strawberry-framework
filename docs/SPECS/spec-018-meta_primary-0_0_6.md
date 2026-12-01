@@ -36,13 +36,13 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] `django_strawberry_framework/registry.py::TypeRegistry` stores `_types: dict[type[models.Model], list[type[DjangoType]]]` per [Decision 2](#decision-2--registry-data-model). Append-on-register; insertion order preserved; identity-based duplicate no-op.
   - [ ] `_primaries: dict[type[models.Model], type[DjangoType]]` tracks the explicit primary. Single source of truth for which type is primary for each model.
   - [ ] `_models: dict[type[DjangoType], type[models.Model]]` stays one-type-to-one-model (the reverse lookup).
-  - [ ] `register(model, type_cls, *, primary: bool = False) -> bool` per [Decision 3](#decision-3--register-signature-and-collision-rules). **Return value:** `True` if state was added (a new entry appended to `_types[model]` and/or `_primaries[model]` set); `False` if the call was an idempotent no-op (the same `type_cls` already in `_types[model]`, found by identity so a consumer metaclass `__eq__` is never consulted). Drives the snapshot-rollback path in `register_with_definition`.
+  - [ ] `register(model, type_cls, *, primary: bool = False) -> bool` per [Decision 3](#decision-3--register-signature-and-collision-rules). **Return value:** `True` if state was added (a new entry appended to `_types[model]` and/or `_primaries[model]` set); `False` if the call was an idempotent no-op (the same `type_cls` already in `_types[model]`, found by identity so a consumer metaclass `__eq__` is never consulted).
     - First registration for `model`: append; if `primary=True`, set `_primaries[model] = type_cls`. Returns `True`.
     - Subsequent registration for `model` of the *same* `type_cls` (idempotent re-import) **with the same effective `primary` state** (both `False`, or both `True` against the already-stored primary): no-op. Returns `False`.
     - Subsequent registration for `model` of the *same* `type_cls` with a `primary` flag that disagrees with the stored value — in **either direction** (`False`→`True` *or* `True`→`False`): raise `ConfigurationError("<type> is already registered for <model>; primary flag cannot be flipped on re-register")`.
     - Subsequent registration for `model` of a *different* `type_cls`: append. If new `primary=True` and `_primaries[model]` already set to a different class: raise `ConfigurationError` (duplicate primary). Otherwise add to list; if `primary=True`, set `_primaries[model] = type_cls`. Returns `True`.
     - Reverse-collision guard (same `type_cls`, different `model`): raise `ConfigurationError`.
-  - [ ] `register_with_definition(model, type_cls, definition, *, primary: bool = False)` forwards the `primary` keyword. **Rollback:** snapshot `pre_primary = self._primaries.get(model)` before calling `register()`; capture `appended = self.register(model, type_cls, primary=primary)`. If `register_definition` then raises, roll back only what this call added: if `appended` is `True`, `_detach_type_from_model` removes `type_cls` from `_types[model]` by identity, so a consumer metaclass `__eq__` never picks a sibling instead (popping the model key when the list empties) and pops `_models[type_cls]`, and the rollback restores `_primaries[model]` to `pre_primary` (popping the key when `pre_primary is None`). If `appended` is `False`, perform no rollback — the existing state was not touched by this call.
+  - [ ] `register_with_definition(model, type_cls, definition, *, primary: bool = False)` forwards the `primary` keyword. **Refusal before mutation:** a different definition for an already-stored `type_cls` is refused before `register()` runs, so a refused call leaves `_types`, `_models`, `_primaries` and `_definitions` as it found them and nothing is restored.
   - [ ] `get(model) -> type[DjangoType] | None` per [Decision 4](#decision-4--registryget-semantics):
     - If `_primaries[model]` set: return it.
     - Else if exactly one type registered for `model`: return that single type.
@@ -60,8 +60,8 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
     - [ ] `test_register_two_primaries_for_same_model_raises_configuration_error` — second `register(Model, T2, primary=True)` after `register(Model, T1, primary=True)` raises with message containing the attempted class name, the model name, and `"is already the primary type"`.
     - [ ] `test_register_same_type_re_register_with_flipped_primary_false_raises` (regression) — register `(Model, T, primary=True)`, then call `register(Model, T, primary=False)`. Assert the second call raises `ConfigurationError` containing `"primary flag cannot be flipped"`. Pins the `True → False` direction of the symmetric flip guard.
     - [ ] `test_register_same_type_re_register_with_flipped_primary_true_raises` — register `(Model, T)` (or `primary=False`), then call `register(Model, T, primary=True)`. Assert `ConfigurationError`. Pins the `False → True` direction.
-    - [ ] `test_register_with_definition_rollback_clears_primary` — when `register_definition` raises mid-`register_with_definition` for a *new* type, the `_primaries` entry is also rolled back to its pre-call state (snapshot-restore, not unconditional pop).
-    - [ ] `test_register_with_definition_idempotent_re_register_does_not_corrupt_state` — regression: pre-register `(Item, ItemType, def1)`. Call `register_with_definition(Item, ItemType, def2)` where `def2 is not def1`. Assert: (a) the second call raises `ConfigurationError` from `register_definition` (re-register collision); (b) `registry.types_for(Item) == (ItemType,)` (the original registration is intact); (c) `registry.model_for_type(ItemType) is Item`; (d) `registry.get_definition(ItemType) is def1` (the original definition is preserved); (e) if `def1` had registered as primary, `registry.primary_for(Item) is ItemType` post-failure.
+    - [ ] `test_register_with_definition_refusal_sets_no_primary` — when `register_with_definition` refuses a conflicting definition for a *new* `primary=True` type, `_primaries` is left at its pre-call state.
+    - [ ] `test_register_with_definition_idempotent_re_register_does_not_corrupt_state` — regression: pre-register `(Item, ItemType, def1)`. Call `register_with_definition(Item, ItemType, def2)` where `def2 is not def1`. Assert: (a) the second call raises the `register_definition` collision `ConfigurationError` (re-register collision); (b) `registry.types_for(Item) == (ItemType,)` (the original registration is intact); (c) `registry.model_for_type(ItemType) is Item`; (d) `registry.get_definition(ItemType) is def1` (the original definition is preserved); (e) if `def1` had registered as primary, `registry.primary_for(Item) is ItemType` post-failure.
     - [ ] `test_register_returns_true_for_new_state` — `register(Item, ItemType)` returns `True` on first call.
     - [ ] `test_register_returns_false_for_idempotent_re_register` — second `register(Item, ItemType)` returns `False`; no state was added.
     - [ ] `test_get_returns_primary_when_multiple_and_primary_declared`.
@@ -97,8 +97,8 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
     - [ ] `test_finalize_ambiguity_error_fires_before_unresolved_target_error` — set up both conditions; assert the ambiguity error is the one raised.
     - [ ] `test_audit_runs_once_per_build` (regression) — monkey-patch `registry.models_with_multiple_types` to a spy (counting wrapper). Call `finalize_django_types()` once (success path; no offenders). Call `finalize_django_types()` a second time. Assert the spy was invoked exactly once. Pins that the audit sits *below* the `is_finalized()` guard. Without the post-guard placement, the spy would be invoked twice and the test would catch the regression even though no `ConfigurationError` is raised.
 - [ ] Slice 4: Consumer-site updates (relation conversion + optimizer)
-  - [ ] **`django_strawberry_framework/types/base.py::_build_annotations`** relation resolution: **always-defer for auto-synthesized relations**. Every relation field whose annotation the package generates is recorded as `PendingRelationAnnotation` and added to the registry's pending list during `__init_subclass__`. The `if field.name in consumer_authored_fields: continue` short-circuit early in the per-field loop body of `_build_annotations` (relations branch and scalars branch) holds — consumer-authored relation fields (annotation overrides like `category: CategoryType` and assigned `strawberry.field` resolvers) continue to skip synthesis entirely, so a consumer-owned `StrawberryField` is never overwritten with a `PendingRelationAnnotation`. An eager bind at `__init_subclass__` would be unsafe under multi-type semantics — a secondary registered before the relation source would freeze the relation against the secondary even when the primary registered later. Always-defer removes that import-order trap and centralizes auto-synthesized relation resolution in `finalize_django_types()`; until finalize, an auto-synthesized relation annotation is `PendingRelationAnnotation`.
-  - [ ] **`django_strawberry_framework/types/finalizer.py::finalize_django_types` #"target_type = registry.get(pending.related_model)"** pending-relation resolution. Per Slice 3, the ambiguity audit runs first; by the time this line executes, `get()` returns the primary (or the single registered type) or `None` for "no type registered at all" (the "unresolved target" case). The behavior follows from Slice 1's `get()` and Slice 3's audit.
+  - [ ] **`django_strawberry_framework/types/base.py::_build_annotations`** relation resolution: **always-defer for auto-synthesized relations**. Every relation field whose annotation the package generates is annotated `PendingRelationAnnotation` during `__init_subclass__` and keeps that sentinel until `finalize_django_types()` rewrites it. The `if field.name in consumer_authored_fields: continue` short-circuit early in the per-field loop body of `_build_annotations` (relations branch and scalars branch) holds — consumer-authored relation fields (annotation overrides like `category: CategoryType` and assigned `strawberry.field` resolvers) continue to skip synthesis entirely, so a consumer-owned `StrawberryField` is never overwritten with a `PendingRelationAnnotation`. An eager bind at `__init_subclass__` would be unsafe under multi-type semantics — a secondary registered before the relation source would freeze the relation against the secondary even when the primary registered later. Always-defer removes that import-order trap and centralizes auto-synthesized relation resolution in `finalize_django_types()`; until finalize, an auto-synthesized relation annotation is `PendingRelationAnnotation`.
+  - [ ] **`django_strawberry_framework/types/finalizer.py::finalize_django_types` #"target_type = registry.get(related_model)"** pending-relation resolution. Per Slice 3, the ambiguity audit runs first; by the time this line executes, `get()` returns the primary (or the single registered type) or `None` for "no type registered at all" (the "unresolved target" case). The behavior follows from Slice 1's `get()` and Slice 3's audit.
   - [ ] **`django_strawberry_framework/types/converters.py::resolved_relation_annotation`** (the relation-annotation builder). It takes the already-resolved `target_type` as a parameter and performs no registry lookup of its own, so multi-type semantics reach it only through whatever its caller resolved — which, post-audit, is the primary (or the lone registered type). Primary selection is the caller's job, not this helper's.
   - [ ] **`django_strawberry_framework/optimizer/walker.py::_resolve_field_map`** takes a keyword-only `source_type: type[DjangoType] | None = None`. When `source_type` is provided (the root call from `plan_optimizations`), it is the `type_cls` directly — `registry.get(model)` is **not** called. When `source_type` is `None` (recursive nested calls), the lookup is `registry.get(model)`; that path resolves nested relation targets to the primary, which is the spec's intended contract for nested relations.
   - [ ] **`django_strawberry_framework/optimizer/walker.py::_resolve_field_map` call-site split.** `optimizer/walker.py` has two callers: `django_strawberry_framework/optimizer/walker.py::_walk_selections` (the root path from `plan_optimizations`) and `django_strawberry_framework/optimizer/walker.py::_selected_scalar_names` (called only from `django_strawberry_framework/optimizer/walker.py::_plan_select_relation` for nested [FK-id elision][glossary-fk-id-elision]; its model argument is `django_field.related_model`, never the resolver's root return type). Only `_walk_selections` is threaded with `source_type`. `_selected_scalar_names` calls `_resolve_field_map(model)` with no `source_type`, which routes through `registry.get(model)` and correctly returns the primary for the nested target. `_selected_scalar_names` carries no `source_type` plumbing: a pure nested FK-id-elision path must keep `source_type=None`, or a nested step would plan against a root resolver's return type.
@@ -140,7 +140,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
     - `Added`: `Meta.primary` boolean flag. Multiple `DjangoType` subclasses per Django model. Registry surface: `primary_for`, `types_for`, `models_with_multiple_types`.
     - `Changed`: `registry.register` returns `bool` (whether state was added). `registry.register` and `registry.register_with_definition` take a keyword-only `primary: bool = False`. `registry.get(model)` returns the primary if declared; the single type if only one is registered; `None` if multiple types are registered with no primary.
     - `Changed`: `registry.iter_types()` yields once per registered type — a model with multiple types appears multiple times. Consumers iterating to drive a per-model action dedupe by model, or use `models_with_multiple_types()` + `types_for(model)` for an explicit grouping.
-    - `Changed`: `_build_annotations` (`types/base.py`) always defers **auto-synthesized** relation annotations to `PendingRelationAnnotation` + the registry's pending list. Consumer-authored relation fields (annotation overrides and assigned `strawberry.field`) skip synthesis entirely.
+    - `Changed`: `_build_annotations` (`types/base.py`) always defers **auto-synthesized** relation annotations to the `PendingRelationAnnotation` sentinel, which finalization rewrites. Consumer-authored relation fields (annotation overrides and assigned `strawberry.field`) skip synthesis entirely.
     - `Changed`: the optimizer plan cache key includes the resolver's origin Strawberry type alongside the model. Primary-return and secondary-return resolvers on the same model produce distinct cache entries.
 
 ## Problem statement
@@ -159,7 +159,7 @@ Multiple types per model are allowed when ambiguity is resolved by `Meta.primary
   - Multiple types, exactly one `primary`: allowed.
   - Multiple types, multiple primaries: error at registration time.
   - Multiple types, no primary: error at finalization (`finalize_django_types`).
-- **Auto-synthesized relation binding centralized at finalization.** `_build_annotations` always defers every **auto-synthesized** relation field to `PendingRelationAnnotation` + the registry's pending list; `finalize_django_types()` resolves to the primary (or the single registered type). Consumer-authored relation fields (annotation overrides, assigned `strawberry.field`) are unaffected — the `if field.name in consumer_authored_fields: continue` short-circuit skips them. Eliminates the import-order trap where a secondary type registered before the relation source would freeze the auto-synthesized relation against the wrong type, which is what extends the package's [definition-order independence][glossary-definition-order-independence] guarantee to multi-type models.
+- **Auto-synthesized relation binding centralized at finalization.** `_build_annotations` always defers every **auto-synthesized** relation field to the `PendingRelationAnnotation` sentinel; `finalize_django_types()` resolves to the primary (or the single registered type). Consumer-authored relation fields (annotation overrides, assigned `strawberry.field`) are unaffected — the `if field.name in consumer_authored_fields: continue` short-circuit skips them. Eliminates the import-order trap where a secondary type registered before the relation source would freeze the auto-synthesized relation against the wrong type, which is what extends the package's [definition-order independence][glossary-definition-order-independence] guarantee to multi-type models.
 - **Optimizer root planning uses the resolver's actual return type.** A root resolver returning `AdminItemType` plans against `AdminItemType.field_map` / `optimizer_hints`, not the primary's. Nested relation steps continue to route through the primary via `registry.get(related_model)`.
 - Schema audit iterates every reachable registered type and dedupes warning collection — secondary types whose relation fields the primary does not expose are still audited.
 - Registry surface: `primary_for(model)`, `types_for(model)`, and `models_with_multiple_types()`. The internal `_types: dict[Model, list[Type]]` shape is private; consumers go through the helpers.
@@ -205,7 +205,7 @@ The primary lives in its own map rather than being marked inside `_types[model]`
 
 ### Decision 3 — `register` signature and collision rules
 
-`register()` returns `bool`: `True` if state was added; `False` if the call was an idempotent no-op. The return value drives the snapshot-restore rollback in `register_with_definition`; see [Decision 3a](#decision-3a--register_with_definition-rollback-shape).
+`register()` returns `bool`: `True` if state was added; `False` if the call was an idempotent no-op. `register_with_definition` refuses a conflicting definition before calling it; see [Decision 3a](#decision-3a--register_with_definition-refusal-order).
 
 ```python
 def register(
@@ -251,9 +251,9 @@ def register(
     return True
 ```
 
-### Decision 3a — `register_with_definition` rollback shape
+### Decision 3a — `register_with_definition` refusal order
 
-The idempotent `register()` behavior means a re-registration of an already-stored type is a no-op for `register()`. A naive rollback that unconditionally pops from `_types[model]` / `_models` / `_primaries` would corrupt the pre-existing state. The fix is a snapshot-and-conditional-restore around the inner `register_definition` call:
+The idempotent `register()` behavior means a re-registration of an already-stored type is a no-op for `register()`, so the one refusal `register_with_definition` adds — a different definition for an already-stored type — runs before `register()` mutates anything. A refused call has changed nothing, and there is no rollback:
 
 ```python
 def register_with_definition(
@@ -264,33 +264,14 @@ def register_with_definition(
     *,
     primary: bool = False,
 ) -> None:
-    # Snapshot pre-state for conditional rollback.  Only state added by THIS
-    # call is rolled back if register_definition raises — pre-existing
-    # registrations (idempotent re-registers of the same type) must survive.
-    pre_primary = self._primaries.get(model)
-    appended = self.register(model, type_cls, primary=primary)
-    try:
-        self.register_definition(type_cls, definition)
-    except Exception:
-        if appended:
-            # Remove only the entry this call appended. The detach is the
-            # exact inverse of register's own two mutations and is shared
-            # with the public `unregister` so the two cannot drift on how
-            # the "no empty list for a model with zero types" invariant is
-            # maintained; _primaries is deliberately NOT its business,
-            # because the two callers disagree on it (unregister purges the
-            # slot; this rollback restores whatever predated its own call).
-            self._detach_type_from_model(model, type_cls)
-            # Restore _primaries to the pre-call snapshot. When pre_primary
-            # is None, pop the key entirely so primary_for(model) is None.
-            if pre_primary is None:
-                self._primaries.pop(model, None)
-            else:
-                self._primaries[model] = pre_primary
-        # If `appended` is False, this call did not mutate _types / _models /
-        # _primaries; the pre-existing state is intact and there is nothing
-        # to roll back.
-        raise
+    # The finalized guard first, as register() would raise it; then the
+    # definition collision, before register() mutates _types / _models /
+    # _primaries. An idempotent re-register with the same definition
+    # passes both and register() returns False.
+    self._check_mutable()
+    self._refuse_other_definition(type_cls, definition)
+    self.register(model, type_cls, primary=primary)
+    self._definitions[type_cls] = (type_cls, definition)
 ```
 
 `register()` is called even when the type is already registered; the alternative and why it lost are in [the rationale companion][spec-018-rationale].
@@ -322,7 +303,7 @@ Three call states:
 2. **Single registered type, no primary flag** → return that type. `Meta.primary` is optional for single-type declarations.
 3. **Multiple registered types, no primary declared** → return `None`. The caller treats this the same as "no type registered for this model" — pending relations defer, the finalizer audits and raises.
 
-**Why `None` instead of "raise here":** `registry.get` is called from multiple contexts. `__init_subclass__`-time relation binding wants the deferral path (the second type hasn't been declared yet at that point in import order). Finalize-time relation resolution wants a deterministic answer (or a clear error pointing at the ambiguity). Returning `None` lets both paths fall through to their own handling — pending list during `__init_subclass__`; the audit + unresolved-target error during finalize. The audit-first ordering (Decision 5) ensures the ambiguity error fires before the unresolved-target error.
+**Why `None` instead of "raise here":** `registry.get` is called from multiple contexts. `__init_subclass__`-time relation binding wants the deferral path (the second type hasn't been declared yet at that point in import order). Finalize-time relation resolution wants a deterministic answer (or a clear error pointing at the ambiguity). Returning `None` lets both paths fall through to their own handling — the `PendingRelationAnnotation` sentinel during `__init_subclass__`; the audit + unresolved-target error during finalize. The audit-first ordering (Decision 5) ensures the ambiguity error fires before the unresolved-target error.
 
 Helpers (public on `TypeRegistry`):
 
@@ -382,8 +363,8 @@ def models_with_multiple_types(self) -> Iterator[type[models.Model]]:
 
 | Call site | Behavior | Net effect |
 |---|---|---|
-| `django_strawberry_framework/types/base.py::_build_annotations` (`__init_subclass__`-time, **auto-synthesized branch only**) | **Always defer** — every auto-synthesized relation field becomes a `PendingRelationAnnotation` and is appended to the registry's pending list; nothing binds eagerly. The `if field.name in consumer_authored_fields: continue` short-circuit in the per-field loop body (relations branch and scalars branch) skips consumer-authored fields entirely. | Auto-synthesized relation binding is centralized at `finalize_django_types()`, so a secondary type registered first cannot freeze the relation against the wrong type. Consumer annotation overrides and assigned `strawberry.field` resolvers stay untouched. |
-| `django_strawberry_framework/types/finalizer.py::finalize_django_types` #"target_type = registry.get(pending.related_model)" (post-audit) | the audit (Slice 3) runs first, so `get(...)` returns the primary or the single registered type, or `None` for "no type registered" | Relation binds to the primary at finalize; "no type at all" raises the unresolved-target error. |
+| `django_strawberry_framework/types/base.py::_build_annotations` (`__init_subclass__`-time, **auto-synthesized branch only**) | **Always defer** — every auto-synthesized relation field keeps the `PendingRelationAnnotation` sentinel until finalization rewrites it; nothing binds eagerly. The `if field.name in consumer_authored_fields: continue` short-circuit in the per-field loop body (relations branch and scalars branch) skips consumer-authored fields entirely. | Auto-synthesized relation binding is centralized at `finalize_django_types()`, so a secondary type registered first cannot freeze the relation against the wrong type. Consumer annotation overrides and assigned `strawberry.field` resolvers stay untouched. |
+| `django_strawberry_framework/types/finalizer.py::finalize_django_types` #"target_type = registry.get(related_model)" (post-audit) | the audit (Slice 3) runs first, so `get(...)` returns the primary or the single registered type, or `None` for "no type registered" | Relation binds to the primary at finalize; "no type at all" raises the unresolved-target error. |
 | `django_strawberry_framework/types/converters.py::resolved_relation_annotation` | takes the already-resolved `target_type` as a parameter; performs no registry lookup | The helper only shapes the annotation (`list[T]` / `T | None` / `T`). Which type it shapes is the caller's resolution, which post-audit is the primary. |
 | `django_strawberry_framework/optimizer/walker.py::_resolve_field_map` (root, query-time) | **uses the resolver's actual return type** (threaded as `source_type=` from `plan_optimizations`) instead of `registry.get(model)`; nested recursive calls pass no `source_type` and use `registry.get(...)`. See [Decision 9](#decision-9--optimizer-origin-type-propagation). | Root planning uses the resolver's actual return type's `field_map` / `optimizer_hints` (matters when a secondary type exposes fields/hints absent from the primary). Nested relation steps use the primary. |
 | `django_strawberry_framework/optimizer/nested_planner.py::_resolve_relation_target` (the nested relation-target lookup reached from `_walk_selections`) | `DjangoTypeDefinition.related_target_for` where the definition is finalized, else the `registry.get(related_model)` fallback | Nested relation steps resolve to the primary on both legs, because `related_target_for` resolves through `registry.get(target_model)` itself. |
@@ -515,7 +496,7 @@ The audit runs inside `finalize_django_types` **after the `is_finalized()` short
 
 Files: `django_strawberry_framework/types/base.py` (always-defer relation binding), `django_strawberry_framework/optimizer/walker.py` (`source_type` parameter on `_resolve_field_map`), `django_strawberry_framework/optimizer/extension.py` (thread the origin through `plan_optimizations`, expand the plan-cache key, dedupe schema-audit warnings), `tests/types/test_converters.py`, `tests/optimizer/test_walker.py`, `tests/optimizer/test_extension.py`.
 
-`django_strawberry_framework/types/finalizer.py::finalize_django_types` #"target_type = registry.get(pending.related_model)" and `django_strawberry_framework/optimizer/nested_planner.py::_resolve_relation_target` route through `registry.get(...)`, which returns the primary post-finalize for nested relation targets, and `django_strawberry_framework/types/converters.py::resolved_relation_annotation` consults no registry at all. The slice holds three behaviors: (1) `_build_annotations` always-defer, (2) optimizer root planning uses the resolver's actual return type via `source_type` threading plus the origin slot in the plan-cache key, (3) the schema audit dedupes warning collection while keeping full reachable-type iteration.
+`django_strawberry_framework/types/finalizer.py::finalize_django_types` #"target_type = registry.get(related_model)" and `django_strawberry_framework/optimizer/nested_planner.py::_resolve_relation_target` route through `registry.get(...)`, which returns the primary post-finalize for nested relation targets, and `django_strawberry_framework/types/converters.py::resolved_relation_annotation` consults no registry at all. The slice holds three behaviors: (1) `_build_annotations` always-defer, (2) optimizer root planning uses the resolver's actual return type via `source_type` threading plus the origin slot in the plan-cache key, (3) the schema audit dedupes warning collection while keeping full reachable-type iteration.
 
 ### Slice 5 — Version at `0.0.6`
 
@@ -536,7 +517,7 @@ Files: `docs/GLOSSARY.md` and `KANBAN.md` (each re-rendered from the fakeshop da
 - **Optimizer [plan cache][glossary-plan-cache].** Per [Decision 9](#decision-9--optimizer-origin-type-propagation), the plan cache key includes the resolver's origin Strawberry type **alongside** the model (and the selection-set fingerprint). Multiple types on the same model produce distinct plan-cache entries — that's intentional. The origin is an addition to the key, never a replacement for the model.
 - **[Relay Node integration][glossary-relay-node-integration].** A `DjangoType` with `relay.Node` in [`Meta.interfaces`][glossary-metainterfaces] declares an `id` resolver. Two types on the same model can both be Relay nodes; their global IDs differ by type name (Strawberry's default Relay global-ID encoding). No new error needed.
 - **`finalize_django_types` idempotency.** The `if registry.is_finalized(): return` short-circuit sits at the top of `finalize_django_types()`. The audit runs exactly **once**, on the first successful call, before pending-relation resolution and after only the pure reads it and its sibling audits consume. A second `finalize_django_types()` call after a successful finalize is a no-op (returns immediately via the `is_finalized()` guard) — the audit does **not** re-run. Safe because the registry rejects every post-finalize mutator, so the state the first audit saw is the state any later audit would see.
-- **`registry.clear()` between tests.** Wipes `_types`, `_primaries`, `_models`, `_enums`, `_definitions`, `_pending`, the type teardowns and `_finalized`.
+- **`registry.clear()` between tests.** Wipes `_types`, `_primaries`, `_models`, `_enums`, `_definitions`, the type teardowns and `_finalized`.
 
 ## Test plan
 
@@ -548,7 +529,7 @@ Test categories (numbered for traceability against the slice checklist):
 2. Registry primary tracking: `primary=True` populates `_primaries`; `primary=False` does not; duplicate primary raises; primary-flag-flip on re-register raises.
 3. Registry helper surface: `primary_for`, `types_for`, `models_with_multiple_types` — every branch (single, multiple-with-primary, multiple-without-primary).
 4. `register()` return value: `True` on real append, `False` on idempotent no-op.
-5. `register_with_definition` atomicity: rollback path also clears `_primaries` *only when this call appended state*; pre-existing registrations survive a re-register-with-different-definition failure (regression).
+5. `register_with_definition` atomicity: a refused call leaves `_types`, `_models` and `_primaries` as they were, for a new type and for a pre-existing registration re-registered with a different definition (regression).
 6. `Meta.primary` validation: bool-only; default `False`; `ALLOWED_META_KEYS` membership.
 7. `DjangoTypeDefinition.primary` propagation.
 8. Two-type declaration without primary: both register; `types_for` returns both; finalize raises the audit error.
@@ -583,14 +564,14 @@ Per [Slice 6](#slice-6--docs-and-board): the `Meta.primary` and `DjangoType` ent
 - All six slices land per the [Slice checklist](#slice-checklist).
 - Test suite green, coverage at 100%.
 - `Meta.primary` validated in `_validate_meta`; rejected with `"Meta.primary must be a bool"` for non-bool values.
-- `registry.register` returns `bool` (whether state was added); `registry.register_with_definition` snapshots `_primaries[model]` before calling `register` and rolls back only state added by the current call.
+- `registry.register` returns `bool` (whether state was added); `registry.register_with_definition` refuses a conflicting definition before calling `register`, so a refused call changes no registry state.
 - `registry.register` and `registry.register_with_definition` accept a keyword-only `primary: bool = False`.
 - `registry.get(model)` returns the primary if declared, the single registered type otherwise, or `None` for multi-type-pending-primary.
 - `registry.primary_for(model)`, `registry.types_for(model)`, `registry.models_with_multiple_types()` exist and are tested.
 - `DjangoTypeDefinition.primary` populated from `Meta.primary`.
 - `_audit_primary_ambiguity` runs inside `finalize_django_types` after the `is_finalized()` short-circuit and before pending-relation resolution, over a multi-type-model tuple the caller materialized once for the build; it raises a `ConfigurationError` listing the model and every registered class plus the actionable fix sentence. The audit executes exactly once per build (subsequent finalize calls hit the `is_finalized()` guard).
 - Duplicate-primary collisions raise at registration time with message `"Cannot register <new> as primary for <model>; <existing> is already the primary type"`.
-- `types/base.py` `_build_annotations` always defers **auto-synthesized** relation fields to `PendingRelationAnnotation` + the registry's pending list; no eager-bind branch. The `if field.name in consumer_authored_fields: continue` short-circuit leaves annotation overrides and assigned `strawberry.field` resolvers unaffected.
+- `types/base.py` `_build_annotations` always defers **auto-synthesized** relation fields to the `PendingRelationAnnotation` sentinel, which finalization rewrites; no eager-bind branch. The `if field.name in consumer_authored_fields: continue` short-circuit leaves annotation overrides and assigned `strawberry.field` resolvers unaffected.
 - `optimizer/walker.py` `_resolve_field_map` accepts a keyword-only `source_type`; the root call from `plan_optimizations` passes the resolver's origin Strawberry type; nested calls leave `source_type=None` and resolve the target through `django_strawberry_framework/optimizer/nested_planner.py::_resolve_relation_target`, which lands on the primary.
 - Plan cache key includes the resolver's origin Strawberry type.
 - `optimizer/extension.py` schema audit iterates every reachable registered type via `registry.iter_types()` and dedupes warning collection; secondary types whose relation fields the primary does not expose are still audited.

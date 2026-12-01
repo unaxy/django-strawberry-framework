@@ -410,7 +410,7 @@ def test_relay_node_strips_django_id_annotation() -> None:
             model = Category
             fields = ("id", "name")
 
-    synthesized, _ = _build_annotations(
+    synthesized = _build_annotations(
         _Host,
         fields,
         source_model=Category,
@@ -453,7 +453,7 @@ def test_extended_node_interface_subclass_suppresses_id_annotation() -> None:
             model = Category
             fields = ("id", "name")
 
-    synthesized, _ = _build_annotations(
+    synthesized = _build_annotations(
         _Host,
         fields,
         source_model=Category,
@@ -478,7 +478,7 @@ def test_non_relay_type_keeps_id_int() -> None:
             model = Category
             fields = ("id", "name")
 
-    synthesized, _ = _build_annotations(
+    synthesized = _build_annotations(
         _Host,
         fields,
         source_model=Category,
@@ -1583,7 +1583,7 @@ def test_direct_relay_node_inheritance_suppresses_id_annotation() -> None:
             model = Category
             fields = ("id", "name")
 
-    synthesized, _ = _build_annotations(
+    synthesized = _build_annotations(
         _Host,
         fields,
         source_model=Category,

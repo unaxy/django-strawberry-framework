@@ -1,11 +1,11 @@
-"""Registry for ``DjangoType`` metadata, pending relations, choice enums, and subsystem lifecycles.
+"""Registry for ``DjangoType`` metadata, choice enums, and subsystem lifecycles.
 
 Maps Django models to their generated ``DjangoType`` and ``(model,
 field_name)`` to generated ``Enum`` classes. Used by:
 
-- ``types/converters.py::resolved_relation_annotation`` for relation
-  resolution once target types are registered (called from the per-entry
-  finalize loop via ``iter_pending_relations`` / ``discard_pending``).
+- ``types/finalizer.py::finalize_django_types`` for relation resolution
+  once target types are registered (``get`` for each relation still
+  annotated with the pending sentinel, read through ``iter_definitions``).
 - ``types/converters.py::convert_choices_to_enum`` for enum reuse across
   multiple ``DjangoType`` subclasses reading the same choice column.
 
@@ -25,13 +25,12 @@ from .utils._narrowing import is_class, is_dict, require
 from .utils.imports import import_attr_if_importable
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterator
 
     from django.db import models
 
     from .types.base import DjangoType
     from .types.definition import DjangoTypeDefinition, GlobalIDStrategy
-    from .types.relations import PendingRelation
 
 
 _subsystem_clears: dict[str, tuple[Callable[[], None], bool]] = {}
@@ -111,7 +110,6 @@ class TypeRegistry:
         # identity key; the field name is a Django field's own ``str``.
         self._enums: dict[type[models.Model], dict[str, type[Enum]]] = {}
         self._definitions: dict[object, tuple[type[DjangoType], DjangoTypeDefinition]] = {}
-        self._pending: list[PendingRelation] = []
         self._type_teardowns: dict[type[DjangoType], list[Callable[[], None]]] = {}
         self._finalized: bool = False
         # The validated ``RELAY_GLOBALID_STRATEGY`` snapshot for the current
@@ -136,36 +134,6 @@ class TypeRegistry:
                 "TypeRegistry is finalized; mutators are import-time only "
                 "(call registry.clear() before registering new types)",
             )
-
-    def _detach_type_from_model(
-        self,
-        model: type[models.Model],
-        type_cls: type[DjangoType],
-    ) -> None:
-        """Remove ``type_cls`` from ``_types[model]`` and ``_models`` in lock-step.
-
-        The exact inverse of the two mutations ``register`` performs when it
-        appends ``type_cls`` (``existing_types.append(type_cls)`` /
-        ``self._models[type_cls] = model``), including the invariant that
-        ``_types`` never keeps an empty list around for a model with zero
-        registered types. Shared by ``unregister`` (full removal of a live
-        registration) and ``register_with_definition``'s rollback (undo of
-        THIS call's own ``register`` when the paired ``register_definition``
-        then raises) so the two sites cannot drift apart on how that
-        invariant is maintained. Callers own everything this helper does not
-        undo - ``_primaries``, ``_definitions``, pending
-        relations, type teardowns - because ``unregister`` and the rollback
-        deliberately disagree on those (``unregister`` purges the primary slot
-        unconditionally; the rollback restores whatever primary predated its
-        own call).
-        """
-        types = self._types[model]
-        # Both callers hold ``type_cls`` in ``_types[model]`` (the lock-step
-        # invariant above), so the removal always finds it.
-        types.remove(type_cls)
-        if not types:
-            _ = self._types.pop(model, None)
-        _ = self._models.pop(type_cls, None)
 
     @staticmethod
     def _already_registered(label: str, name: str, existing_name: str) -> ConfigurationError:
@@ -207,9 +175,7 @@ class TypeRegistry:
         - Registering a different ``type_cls`` for the same model appends
           to ``_types[model]``. If ``primary=True`` and ``_primaries[model]``
           is already set to a different class, raise ``ConfigurationError``.
-        - Returns ``True`` whenever state was added; the return value
-          drives the snapshot-conditional rollback in
-          ``register_with_definition``.
+        - Returns ``True`` whenever state was added.
 
         Raises:
             ConfigurationError: reverse-collision (same ``type_cls``,
@@ -291,9 +257,9 @@ class TypeRegistry:
         """Remove all traces of ``type_cls`` from the registry.
 
         Public mutator that drops ``type_cls`` from ``_types[model]``,
-        ``_models``, ``_primaries`` (when ``type_cls`` was the primary),
-        ``_definitions``, and any pending relation whose ``source_type``
-        is ``type_cls``. No-op when ``type_cls`` is not registered AND the
+        ``_models``, ``_primaries`` (when ``type_cls`` was the primary)
+        and ``_definitions``, so its relations no longer take part in
+        finalization. No-op when ``type_cls`` is not registered AND the
         registry has not been finalized - the ``_check_mutable()`` guard
         fires before the registration check, so post-finalize calls raise
         ``ConfigurationError`` even for unknown types. Test teardown that
@@ -321,14 +287,16 @@ class TypeRegistry:
             return
         self._run_type_teardowns(type_cls)
         # ``register`` keeps ``_types[model]`` and ``_models`` in lock-step;
-        # finding ``model`` above guarantees ``type_cls`` is in ``_types[model]``.
-        self._detach_type_from_model(model, type_cls)
+        # finding ``model`` above guarantees ``type_cls`` is in ``_types[model]``,
+        # and a model left with no registered type loses its key.
+        types = self._types[model]
+        types.remove(type_cls)
+        if not types:
+            _ = self._types.pop(model, None)
+        _ = self._models.pop(type_cls, None)
         if self._primaries.get(model) is type_cls:
             _ = self._primaries.pop(model, None)
         _ = self._definitions.pop(type_cls, None)
-        self._pending = [
-            pending for pending in self._pending if pending.source_type is not type_cls
-        ]
         # Connection-class cache eviction, skipped when ``connection.py`` is not
         # importable. The cache is keyed by the target type, so a leftover
         # entry is hygiene rather than correctness - but this method promises "all
@@ -431,13 +399,20 @@ class TypeRegistry:
         classes are not a supported entry point.
         """
         self._check_mutable()
+        self._refuse_other_definition(type_cls, definition)
+        self._definitions[type_cls] = (type_cls, definition)
+
+    def _refuse_other_definition(
+        self,
+        type_cls: type[DjangoType],
+        definition: DjangoTypeDefinition,
+    ) -> None:
+        """Raise when ``type_cls`` already has a definition other than ``definition``."""
         entry = self._definitions.get(type_cls)
-        existing = None if entry is None else entry[1]
-        if existing is not None and existing is not definition:
+        if entry is not None and entry[1] is not definition:
             raise ConfigurationError(
                 f"{introspection.name(type_cls)} already has a registered DjangoTypeDefinition",
             )
-        self._definitions[type_cls] = (type_cls, definition)
 
     def register_with_definition(
         self,
@@ -449,27 +424,17 @@ class TypeRegistry:
     ) -> None:
         """Register ``type_cls`` and its definition as one atomic pair.
 
-        Snapshots ``_primaries[model]`` before calling ``register`` and
-        captures whether that call appended state.  If
-        ``register_definition`` then raises, only state added by THIS
-        call is rolled back - a pre-existing registration (idempotent
+        A different definition for an already-stored ``type_cls`` is refused
+        before ``register`` mutates anything, so a refused call leaves the
+        registry as it found it: a pre-existing registration (idempotent
         same-type re-register) survives a re-register-with-different-
         definition failure intact. ``DjangoType.__init_subclass__`` is
         the only intended caller; see ``types/base.py``.
         """
-        pre_primary = self._primaries.get(model)
-        appended = self.register(model, type_cls, primary=primary)
-        try:
-            self.register_definition(type_cls, definition)
-        except Exception:
-            # Inverse of register's mutations above; mirror any new register side-effect here on rollback.
-            if appended:
-                self._detach_type_from_model(model, type_cls)
-                if pre_primary is None:
-                    _ = self._primaries.pop(model, None)
-                else:
-                    self._primaries[model] = pre_primary
-            raise
+        self._check_mutable()
+        self._refuse_other_definition(type_cls, definition)
+        _ = self.register(model, type_cls, primary=primary)
+        self._definitions[type_cls] = (type_cls, definition)
 
     def get_definition(self, type_cls: object) -> DjangoTypeDefinition | None:
         """Return the collected definition for ``type_cls``, or ``None``."""
@@ -534,37 +499,6 @@ class TypeRegistry:
         """Yield ``(type_cls, definition)`` pairs in registration order."""
         yield from list(self._definitions.values())
 
-    def add_pending_relation(self, pending: PendingRelation) -> None:
-        """Record a relation whose target type must be resolved during finalization."""
-        self._check_mutable()
-        self._pending.append(pending)
-
-    def iter_pending_relations(self) -> Iterator[PendingRelation]:
-        """Yield pending relation records in collection order.
-
-        ``discard_pending`` may be called between yields by the finalizer;
-        callers that materialize the iterator and then trigger discards
-        will observe a stale view because ``discard_pending`` rebinds
-        ``self._pending`` to a fresh list, leaving any in-flight
-        ``yield from`` iterating the original list object. Typical
-        consumers (the finalizer itself) drain into a list before
-        mutating.
-        """
-        yield from self._pending
-
-    def discard_pending(self, resolved: Iterable[PendingRelation]) -> None:
-        """Drop pending records that have been resolved successfully.
-
-        Identity-matched (``id()``): the finalizer hands back the very
-        ``PendingRelation`` instances it received from
-        ``iter_pending_relations``, and matching by ``id()`` keeps this
-        module independent of ``PendingRelation``'s equality and
-        hashability.
-        """
-        self._check_mutable()
-        resolved_ids = {id(record) for record in resolved}
-        self._pending = [pending for pending in self._pending if id(pending) not in resolved_ids]
-
     def is_finalized(self) -> bool:
         """Return whether the registry has completed ``finalize_django_types()``."""
         return self._finalized
@@ -626,7 +560,6 @@ class TypeRegistry:
         self._models.clear()
         self._enums.clear()
         self._definitions.clear()
-        self._pending.clear()
         self._type_teardowns.clear()
         self._finalized = False
         self._globalid_setting_snapshot = GLOBALID_SETTING_UNSET

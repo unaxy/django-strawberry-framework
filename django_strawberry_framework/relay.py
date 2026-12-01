@@ -108,7 +108,7 @@ from .utils._narrowing import (
     read_attr,
     require,
 )
-from .utils._queryset_private import model_row_peers, set_model_row_peers
+from .utils._queryset_private import model_row_peers
 from .utils.directives import validated_field_directives
 from .utils.errors import GLOBALID_INVALID_ERROR_CODE, coded_error_extensions
 from .utils.execution_mode import async_execution
@@ -753,7 +753,7 @@ def _stamp_nodes(resolved_type: type[_RelayDjangoType], rows: Iterable[object]) 
     for _, copies in peer_groups.values():
         shared = [weakref.ref(peer) for peer in copies]
         for peer in copies:
-            set_model_row_peers(peer, shared)
+            peer._state.peers = shared
     return stamped
 
 

@@ -58,8 +58,8 @@ Spec: [Relation field conversion][spec-001-relations] and [Registry][spec-001-re
 
 Three ways to make definition order irrelevant were weighed: `Annotated["T", strawberry.lazy(...)]`
 for cross-module references, string annotations rewritten once every sibling registers, and
-registry-tracked pending relations resolved by a pass over every collected type. The package takes
-the third: subclass creation records a `PendingRelation`, and `finalize_django_types()` resolves
+pending relations resolved by a pass over every collected type. The package takes the third:
+subclass creation annotates each relation with the `PendingRelationAnnotation` sentinel, and `finalize_django_types()` resolves
 every target after all types exist, so the consumer writes no annotation at all. A consumer who does
 write a string or stringified annotation keeps it, because a consumer-authored field skips deferral.
 

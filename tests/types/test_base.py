@@ -2996,11 +2996,11 @@ class PEP563UnselectedDottedAutoType(DjangoType):
 
 
 def test_pep563_auto_relation_annotation_registers_pending_relation() -> None:
-    """`items: auto` under PEP 563 still defers through a PendingRelation.
+    """`items: auto` under PEP 563 still defers through the pending-relation sentinel.
 
-    The misclassification this guards against would register ZERO pending records -
-    the relation treated as consumer-authored and its target never resolved
-    by the finalizer.
+    The misclassification this guards against would leave the consumer's string
+    annotation in place - the relation treated as consumer-authored and its target
+    never resolved by the finalizer.
     """
 
     class ProbePEP563ItemType(DjangoType):
@@ -3030,12 +3030,7 @@ class PEP563RelationAutoType(DjangoType):
         "test_base_pep563_relation_auto",
     )
     pep563_type = namespace["PEP563RelationAutoType"]
-    pending_for_type = [
-        pending
-        for pending in registry.iter_pending_relations()
-        if pending.source_type is pep563_type
-    ]
-    assert [pending.field_name for pending in pending_for_type] == ["items"]
+    assert pep563_type.__annotations__["items"] is PendingRelationAnnotation
     finalize_django_types()
     assert get_object_definition(pep563_type) is not None
 

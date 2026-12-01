@@ -11,7 +11,7 @@ Where it borrows directly from the broader specs, the reference is explicit.
 ## What ships
 The foundation slice ships six things:
 1. A package-owned **type-definition object** (`DjangoTypeDefinition`), the canonical source of truth for everything the type, the optimizer, and later subsystems read.
-2. A **pending-relation registry**, so relations whose target is not yet declared do not break class creation.
+2. **Deferred relation annotations** (the `PendingRelationAnnotation` sentinel), so relations whose target is not yet declared do not break class creation.
 3. A **finalization lifecycle** (`finalize_django_types()`) that resolves pending relations, attaches relation resolvers, and runs `strawberry.type(cls, ...)` once the registry is complete.
 4. **Cyclic relation tests** for FK, reverse FK, OneToOne, reverse OneToOne, and M2M cardinalities.
 5. **Fail-loud unresolved-target errors** that name the source model, source field, and target model.
@@ -23,7 +23,7 @@ The foundation slice ships six things:
 - Filters, orders, aggregates, fieldsets, permissions, sentinel redaction. spec-009 layers 6–11.
 - Strawberry-Django's decorator API surface and `DjangoModelType` generic relation fallback.
 - The rule for choosing among several [`DjangoType`][glossary-djangotype]s registered against one model. The registry's type map is many-valued so that layer sits on top of the foundation without reshaping it (see "TypeRegistry extensions"), but the [`Meta.primary`][glossary-metaprimary] declaration, the ambiguity audit that enforces it, and the resolution order `registry.get()` applies are `spec-018-meta_primary-0_0_6.md`'s contract, not this one's.
-- The *scalar* half of the consumer-override contract. This spec pins the relation half (see "Manual annotation contract for relation fields" below): a consumer-supplied annotation on a relation field suppresses both placeholder synthesis and pending-relation recording, and a consumer-assigned Strawberry field additionally suppresses generated resolver attachment. Both halves feed one union, `DjangoTypeDefinition.consumer_authored_fields`, which is the single short-circuit the collection phase reads; what a scalar override means, and what the `auto` declare-but-infer marker means beside it, belong to `spec-019-consumer_overrides_scalar-0_0_6.md` and to the `auto`-typed-annotation surface catalogued in `docs/GLOSSARY.md`. No validation checks that a consumer annotation matches the Django relation cardinality.
+- The *scalar* half of the consumer-override contract. This spec pins the relation half (see "Manual annotation contract for relation fields" below): a consumer-supplied annotation on a relation field suppresses placeholder synthesis, so the field is never pending, and a consumer-assigned Strawberry field additionally suppresses generated resolver attachment. Both halves feed one union, `DjangoTypeDefinition.consumer_authored_fields`, which is the single short-circuit the collection phase reads; what a scalar override means, and what the `auto` declare-but-infer marker means beside it, belong to `spec-019-consumer_overrides_scalar-0_0_6.md` and to the `auto`-typed-annotation surface catalogued in `docs/GLOSSARY.md`. No validation checks that a consumer annotation matches the Django relation cardinality.
 
 ## Invariants this slice must protect
 The following are the invariants every reviewer should test the design against. Any change that violates one of them is a rejected change.
@@ -45,7 +45,7 @@ The following are the invariants every reviewer should test the design against. 
 - Same-module string forward references (`items: list["ItemType"]`) resolve without `strawberry.lazy(...)`. `Annotated[..., strawberry.lazy("module.path")]` is a documented optional override path for users who want a non-primary target type or who want to defer a relation across modules; it requires a real importable module path. It is not the default and not required for normal `Meta.fields = "__all__"`.
 ### Manual annotation contract for relation fields
 For relation fields, the foundation slice pins this contract:
-- **Annotation override**: if the consumer has supplied an annotation on the same Python name as a Django relation field (`items: list["ItemType"]`, `items: list[Annotated["ItemType", strawberry.lazy("module.path")]]`, etc.), the collection phase **skips both** placeholder synthesis and pending-relation recording for that field. The user's annotation is left untouched and flows through Strawberry's normal annotation handling at finalization time.
+- **Annotation override**: if the consumer has supplied an annotation on the same Python name as a Django relation field (`items: list["ItemType"]`, `items: list[Annotated["ItemType", strawberry.lazy("module.path")]]`, etc.), the collection phase **skips** placeholder synthesis for that field, so it is never pending. The user's annotation is left untouched and flows through Strawberry's normal annotation handling at finalization time.
 - **`strawberry.lazy` marker placement is load-bearing**: the marker must annotate the **target type itself**, inside the collection parameter — `list[Annotated["ItemType", strawberry.lazy("module.path")]]` for a to-many relation, `Annotated["ItemType", strawberry.lazy("module.path")] | None` for a nullable FK. Wrapping the collection instead (`Annotated[list["ItemType"], strawberry.lazy("module.path")]`) does not defer anything: Strawberry converts a lazy reference into a `LazyType` only when the annotated type is itself a `ForwardRef`, so in that position the marker is discarded and `"ItemType"` degrades to a plain string forward reference resolved against the declaring module's namespace. It therefore fails with `UnresolvedFieldTypeError` at `strawberry.Schema(...)` construction in exactly the cross-module case the escape hatch exists for, and appears to work only when the target was importable at module scope anyway.
 - **Field / resolver override**: if the consumer assigns a Strawberry field or resolver to the same Python name (`items: list["ItemType"] = strawberry.field(resolver=custom_items)`, `@strawberry.field def items(...) -> list["ItemType"]`), the collection phase records the field name on `DjangoTypeDefinition.consumer_assigned_relation_fields` and the **finalizer's resolver-attachment phase skips that field**. `_attach_relation_resolvers` consults this set and `setattr(cls, field.name, ...)` only for relation fields the consumer did not assign. The consumer-assigned field/resolver wins; the finalizer never clobbers it.
 - **Detection rule**: a relation field is treated as consumer-authored if either (a) `field.name` appears in the consumer's pre-collection `__annotations__`, or (b) `field.name` is present in `cls.__dict__` **and the value is a `StrawberryField`**. Any other class-attribute shadow of a selected Django field name is a `ConfigurationError` at class creation, naming the field and pointing at the two supported override forms — an annotation for a type override, `strawberry.field(resolver=...)` / `@strawberry.field` for a resolver override. The detection is positive rather than exclusionary on purpose: an "anything that is not Django's own descriptor" test admits every accidental shadow as a silent override and defers the failure to schema build, where it no longer names the field that caused it. The two sets are unioned into `consumer_authored_fields`, while `consumer_annotated_relation_fields` and `consumer_assigned_relation_fields` preserve the split for finalization.
@@ -90,8 +90,8 @@ class DjangoTypeDefinition:
     # Names of fields whose annotation OR Strawberry-field assignment was
     # supplied by the consumer (see "Manual annotation contract for
     # relation fields"). The union and all four split views are stored:
-    # annotation-only overrides suppress placeholder synthesis and
-    # pending-relation rewrites, while assigned Strawberry fields/resolvers
+    # annotation-only overrides suppress placeholder synthesis (so the
+    # finalizer never rewrites them), while assigned Strawberry fields/resolvers
     # also suppress generated resolver attachment. The union is the single
     # short-circuit `_build_annotations` reads on both its relation and its
     # scalar branch.
@@ -123,19 +123,8 @@ The dataclass is an **extension point**, and later subsystems have taken it up. 
 `aggregate_class` and `search_fields` are **not** slots. They stay in `DEFERRED_META_KEYS` — `_validate_meta` rejects them — and the dataclass carries nothing for them, because a reserved slot only earns its place when the shape it will hold is already known.
 The instance is stored on the class as `cls.__django_strawberry_definition__` (mirrors strawberry-graphql-django's `__strawberry_django_definition__` at `strawberry_django/type.py:410`, kept namespace-distinct to avoid collisions).
 Borrowed shape: `StrawberryDjangoDefinition` at `strawberry_django/type.py:425`. Its `is_input` / `is_partial` / `is_filter` slots are not borrowed — those are mutation/input concerns outside the foundation.
-### `PendingRelation`
-Lives at `django_strawberry_framework/types/relations.py`. Frozen so the registry can stash and iterate without aliasing bugs, and compared by identity (`eq=False`) so `discard_pending()` removes exactly the records finalization hands back.
-```python path=null start=null
-@dataclass(frozen=True, eq=False)
-class PendingRelation:
-    # the DjangoType subclass that owns the field
-    source_type: type
-    source_model: type[models.Model]
-    # the raw Django field.name; keys DjangoTypeDefinition.field_map
-    field_name: str
-    related_model: type[models.Model]
-```
-The record carries no cardinality or nullability: finalization reads both from the owning definition's `field_map[field_name]`. The same module holds `PendingRelationAnnotation`, the sentinel annotation collection writes in place of every deferred relation; its metaclass repr names the missing `finalize_django_types()` call if Strawberry meets it.
+### `PendingRelationAnnotation`
+Lives at `django_strawberry_framework/types/relations.py`. Collection writes this sentinel as the annotation of every auto-synthesized relation field, and the sentinel is the whole pending record: finalization treats a selected field of an unfinalized definition whose annotation is still the sentinel as pending, and reads its target model, cardinality and nullability from the owning definition's `field_map[field_name]`. No separate record or registry list exists, so a relation a finalize call resolved stops being pending the moment its annotation is rewritten, and an unregistered type's relations leave with its definition. The sentinel's metaclass repr names the missing `finalize_django_types()` call if Strawberry meets it.
 This is the package's equivalent of Graphene-Django's `Dynamic` (`graphene/types/dynamic.py:7`) — the same idea (record now, resolve later) without the Graphene runtime, the `Dynamic` mounted-type machinery, or the silent-skip behavior at `graphene/types/schema.py:308-310`.
 ### `TypeRegistry` extensions
 Lives at `django_strawberry_framework/registry.py`.
@@ -152,7 +141,6 @@ class TypeRegistry:
         self._enums: dict[tuple[type[models.Model], str], type[Enum]] = {}
         # The foundation's maps.
         self._definitions: dict[type, DjangoTypeDefinition] = {}
-        self._pending: list[PendingRelation] = []
         self._finalized: bool = False
         # Slots later specs own sit beside these: _primaries (spec-018),
         # _type_teardowns, and the per-build GlobalID setting snapshot
@@ -175,9 +163,6 @@ class TypeRegistry:
     ) -> None: ...
     def get_definition(self, type_cls: type) -> DjangoTypeDefinition | None: ...
     def iter_definitions(self) -> Iterator[tuple[type, DjangoTypeDefinition]]: ...
-    def add_pending_relation(self, pending: PendingRelation) -> None: ...
-    def iter_pending_relations(self) -> Iterator[PendingRelation]: ...
-    def discard_pending(self, resolved: Iterable[PendingRelation]) -> None: ...
     def is_finalized(self) -> bool: ...
     def mark_finalized(self) -> None: ...
     # Post-finalization mutation guard, at the registry boundary. Every
@@ -189,10 +174,11 @@ class TypeRegistry:
     # every subsystem teardown, so class-level artifacts framework
     # subsystems installed are undone along with the maps.
     def clear(self) -> None: ...
-    # No lazy-reference method: forward references go through the
-    # pending-relation API above.
+    # No lazy-reference method and no pending-relation list: a forward
+    # reference is the PendingRelationAnnotation sentinel on the class,
+    # read back through iter_definitions().
 ```
-**Registration is one atomic call.** `DjangoType.__init_subclass__` calls `register_with_definition(...)`, never `register(...)` followed by `register_definition(...)`. The pair must not be separable: a registration whose definition failed to attach leaves a type visible to relation resolution with no metadata behind it, and the failure surfaces later, somewhere else. `register_with_definition` snapshots the pre-call primary and whether `register` added state, and if `register_definition` raises it rolls back **only what its own call added** — an idempotent re-registration of an already-stored type survives a failed re-register with a different definition intact.
+**Registration is one atomic call.** `DjangoType.__init_subclass__` calls `register_with_definition(...)`, never `register(...)` followed by `register_definition(...)`. The pair must not be separable: a registration whose definition failed to attach leaves a type visible to relation resolution with no metadata behind it, and the failure surfaces later, somewhere else. `register_with_definition` refuses a different definition for an already-stored type before `register` changes anything, so a refused call leaves the registry as it found it — an idempotent re-registration of an already-stored type survives a failed re-register with a different definition intact.
 
 **The post-finalization guard is stated twice, deliberately.** `__init_subclass__` rejects a new `DjangoType` after `finalize_django_types()` has run, and `_check_mutable` rejects the same class of mutation at the registry boundary. The second is not redundant: `__init_subclass__` only sees consumers who arrive through class creation, and any other route into the registry — a late import triggered from a request handler, a subsystem writing directly — would otherwise corrupt a finalized snapshot silently.
 ### Collection phase: `DjangoType.__init_subclass__`
@@ -245,10 +231,10 @@ def __init_subclass__(cls, **kwargs):
     consumer_authored_fields = frozenset({...})  # union of the four
     # 7. Build annotations. Scalars convert immediately. Every
     #    auto-synthesized relation defers UNCONDITIONALLY — the target's
-    #    registration state at this moment is not consulted — recording a
-    #    PendingRelation and writing PendingRelationAnnotation in its place.
+    #    registration state at this moment is not consulted — writing
+    #    PendingRelationAnnotation in its place.
     #    A consumer-authored name is left alone on either branch.
-    synthesized, pending = _build_annotations(
+    synthesized = _build_annotations(
         cls,
         fields,
         source_model=meta.model,
@@ -272,8 +258,6 @@ def __init_subclass__(cls, **kwargs):
     #    a registration whose definition failed to attach must not be
     #    observable (see "TypeRegistry extensions").
     registry.register_with_definition(meta.model, cls, definition, primary=validated.primary)
-    for p in pending:
-        registry.add_pending_relation(p)
     # 10. Stage annotations on the class, consumer last so the consumer wins
     #     for any field name they explicitly annotated.
     cls.__annotations__ = {**synthesized, **consumer_annotations}
@@ -331,35 +315,41 @@ def finalize_django_types() -> None:
     if registry.is_finalized():
         return  # idempotent
     # (GlobalID setting snapshot and the primary-ambiguity audit run here.)
-    # Phase 1 (resolve pending relations). First collect every resolvable
-    # and unresolved pending record without mutating classes.
-    unresolved: list[PendingRelation] = []
-    resolved: list[tuple[PendingRelation, type, FieldMeta]] = []
-    for p in registry.iter_pending_relations():
-        owning_def = registry.get_definition(p.source_type)
-        target_type = registry.get(p.related_model)
-        if target_type is None:
-            unresolved.append(p)
+    # Phase 1 (resolve pending relations). A pending relation is a selected
+    # field of an unfinalized definition whose annotation is still the
+    # PendingRelationAnnotation sentinel. First collect every resolvable
+    # and unresolved one without mutating classes.
+    unresolved: list[tuple[type[models.Model], str, type[models.Model]]] = []
+    resolved: list[tuple[type, str, object]] = []
+    for type_cls, definition in registry.iter_definitions():
+        if definition.finalized:
             continue
-        # The precomputed projection, not a re-derivation: cardinality and
-        # nullability come from the owning definition's field_map so the
-        # annotation the finalizer writes cannot disagree with the metadata
-        # the optimizer plans against.
-        resolved.append((p, target_type, owning_def.field_map[p.field_name]))
+        # The precomputed projection, not a re-derivation: target model,
+        # cardinality and nullability come from the owning definition's
+        # field_map so the annotation the finalizer writes cannot disagree
+        # with the metadata the optimizer plans against.
+        for name, field_meta in definition.field_map.items():
+            related_model = field_meta.related_model
+            if related_model is None or (
+                type_cls.__annotations__.get(name) is not PendingRelationAnnotation
+            ):
+                continue
+            target_type = registry.get(related_model)
+            if target_type is None:
+                unresolved.append((definition.model, name, related_model))
+            else:
+                # resolved_relation_annotation is pure: computing the
+                # annotation during the scan mutates no class.
+                annotation = resolved_relation_annotation(field_meta, target_type)
+                resolved.append((type_cls, name, annotation))
     # Phase 1 fail-loud: no class mutation runs and no type is marked
     # finalized if there are unresolved targets.
     if unresolved:
         raise ConfigurationError(_format_unresolved_targets_error(unresolved))
-    resolved_pending: list[PendingRelation] = []
-    for p, target_type, field_meta in resolved:
-        p.source_type.__annotations__[p.field_name] = resolved_relation_annotation(
-            field_meta,
-            target_type,
-        )
-        resolved_pending.append(p)
-    # Every pending relation resolved. Drop them so post-finalization
-    # diagnostics see an empty pending set.
-    registry.discard_pending(resolved_pending)
+    # Rewriting the sentinel is what ends a relation's pending state, so a
+    # rerun after a later-phase failure never resolves it twice.
+    for type_cls, name, annotation in resolved:
+        type_cls.__annotations__[name] = annotation
     # Phase 2 (attach generated resolvers). Uses definition.selected_fields
     # — the real Django field objects — not field_map (FieldMeta), because
     # _make_relation_resolver needs `attname`, `related_model.DoesNotExist`,
@@ -397,12 +387,13 @@ def finalize_django_types() -> None:
 ### Unresolved-target error format
 The error is the load-bearing fail-loud signal. It must name the source model, source field, and target model, exactly as required by `spec-008-definition_order_independence-0_0_4.md` #"### The shape that shipped" and `spec-009-rich_schema_architecture-0_0_4.md` #"### Decision 6: fail loudly". Those citations are the **source of the requirement** and nothing more: the design constraint that all three be named is spec-008's, and this spec owns the canonical wording, the message format, and the substring-test contract that pin it. The split is deliberate and is stated in both documents.
 ```python path=null start=null
-def _format_unresolved_targets_error(unresolved: list[PendingRelation]) -> str:
+def _format_unresolved_targets_error(
+    unresolved: list[tuple[type[models.Model], str, type[models.Model]]],
+) -> str:
     lines = [
-        f"  - {pending.source_model.__name__}."
-        f"{introspection.text(pending.field_name)} -> "
-        f"{pending.related_model.__name__} (no registered DjangoType)"
-        for pending in unresolved
+        f"  - {source_model.__name__}.{introspection.text(field_name)} -> "
+        f"{related_model.__name__} (no registered DjangoType)"
+        for source_model, field_name, related_model in unresolved
     ]
     body = "\n".join(lines)
     return (
@@ -419,7 +410,7 @@ We borrow concepts and shapes, not the decorator API or the generic-fallback def
 - **Definition-object pattern**: mirror `StrawberryDjangoDefinition` at `strawberry_django/type.py:425` as our `DjangoTypeDefinition`. Same idea (one canonical metadata object stashed on the class), but stored under our own attribute name.
 - **Lifecycle split**: take the *shape* of `_process_type` at `strawberry_django/type.py:73` — collect, inject auto annotations, finalize via `strawberry.type(cls, **kwargs)` (`type.py:246`), post-process `type_def.fields` (`type.py:252`). Invert the timing: we collect at class creation but only finalize when `finalize_django_types()` runs.
 - **Annotation namespace preservation**: `get_strawberry_annotations` at `strawberry_django/utils/typing.py:105` is *not borrowed*. Collection records consumer provenance directly on the definition (the `consumer_*_fields` sets), so re-walking the annotation namespace would be a second provenance system.
-- **Reverse-relation lookup quirks**: `get_model_field` at `strawberry_django/fields/types.py:584` and `resolve_model_field_name` at `:569` know that reverse relations cannot be reached via `model._meta.get_field(name)` directly. We borrow this *concept* in `_select_fields`, which iterates `_meta.get_fields()` in field order, so reverse relations are selected like any other field and `PendingRelation.field_name` is the iterated `field.name`.
+- **Reverse-relation lookup quirks**: `get_model_field` at `strawberry_django/fields/types.py:584` and `resolve_model_field_name` at `:569` know that reverse relations cannot be reached via `model._meta.get_field(name)` directly. We borrow this *concept* in `_select_fields`, which iterates `_meta.get_fields()` in field order, so reverse relations are selected like any other field and the pending relation's `field_map` key is the iterated `field.name`.
 - **`is_optional`**: `strawberry_django/fields/types.py:607` centralizes nullability rules. Our `resolved_relation_annotation` reads `FieldMeta.nullable`, whose cardinality-gated rule handles forward-FK `field.null` and reverse OneToOne specially. We keep our smaller version inline; we do not import the strawberry-django function.
 - **Generic `DjangoModelType` fallback** at `strawberry_django/fields/types.py:73` is *deliberately not borrowed* as the default. Concrete relations are the load-bearing invariant.
 - **Custom `StrawberryDjangoFieldBase` / `StrawberryDjangoField`** at `strawberry_django/fields/base.py:50` and `strawberry_django/fields/field.py:97` is *deliberately not borrowed*. `_make_relation_resolver` plus `strawberry.field(resolver=...)` carries every relation field.
@@ -427,15 +418,15 @@ We borrow concepts and shapes, not the decorator API or the generic-fallback def
 
 ## What we take from graphene-django
 We take one concept and explicitly reject everything else.
-- **Take**: deferred relation resolution. Graphene-Django records relations during type construction (`graphene_django/converter.py:274/342/381`) and resolves them at schema build time (`graphene/types/schema.py:308-310`). Our `PendingRelation` is the package-owned, Strawberry-native equivalent.
+- **Take**: deferred relation resolution. Graphene-Django records relations during type construction (`graphene_django/converter.py:274/342/381`) and resolves them at schema build time (`graphene/types/schema.py:308-310`). Our `PendingRelationAnnotation` sentinel, read back at finalization, is the package-owned, Strawberry-native equivalent.
 - **Reject**: `Dynamic` (`graphene/types/dynamic.py:7`) as a runtime substrate — we do not depend on Graphene.
 - **Reject**: silent skip on unresolved targets (`if not field: continue` at `graphene/types/schema.py:309`) — we fail loud.
 - **Reject**: Graphene's connection / mounted-type / `MountedType` lifecycle.
 
 ## Where the contract lives
 - `django_strawberry_framework/types/converters.py::resolved_relation_annotation` returns the concrete annotation for a relation whose target is registered. It takes the owning definition's `FieldMeta` and the resolved target type. Class creation never raises [`ConfigurationError`][glossary-configurationerror] for a missing target; the unresolved-target message is `django_strawberry_framework/types/finalizer.py::_format_unresolved_targets_error`, raised at finalization.
-- `django_strawberry_framework/types/base.py::_build_annotations` is a per-field dispatch: non-relation fields convert through `convert_field_output` (which delegates to `convert_scalar`), and every auto-synthesized relation appends a `PendingRelation` to the returned list.
-- `django_strawberry_framework/registry.py::TypeRegistry.add_pending_relation`, `iter_pending_relations` and `discard_pending` are the registry's only forward-reference mechanism; the registry carries no lazy-reference placeholder.
+- `django_strawberry_framework/types/base.py::_build_annotations` is a per-field dispatch: non-relation fields convert through `convert_field_output` (which delegates to `convert_scalar`), and every auto-synthesized relation gets the `PendingRelationAnnotation` sentinel as its annotation.
+- The `PendingRelationAnnotation` sentinel on the class is the only forward-reference mechanism; the registry carries no lazy-reference placeholder and no pending-relation list.
 - `DjangoTypeDefinition.field_map` and `.optimizer_hints` are the **only** store for field metadata and hints: no class attribute carries either. The walker resolves both through the registered definition per planning entry (`optimizer/walker.py::_resolve_field_map`, then `::_walk_selections` for the hints), and the [schema audit][glossary-schema-audit] reads `registry.get_definition(type_cls).field_map` directly. Resolving per entry rather than off the class is what lets a nested branch plan against the metadata of the type it is descending into rather than the root's.
 - `_is_default_get_queryset` is the one class attribute beside the definition. The definition carries the signal as `DjangoTypeDefinition.has_custom_get_queryset`, populated by `django_strawberry_framework/utils/introspection.py::overrides` (`cls`'s `get_queryset`, read through its real MRO, is not `DjangoType`'s own stored function), **not** by `"get_queryset" in cls.__dict__` alone: reading through the MRO is what lets an abstract base that overrides `get_queryset` (a tenant-scoped mixin, say) count for its concrete subclasses. The class attribute is a `ClassVar` stamped at collection step 1 — **before** the `Meta` opt-out — because that opt-out is exactly the case the definition cannot serve: an abstract base without `Meta` returns before any `DjangoTypeDefinition` is built. `DjangoType.has_custom_get_queryset()` returns the class's own negated sentinel, never an inherited definition's copy, so a `Meta`-less subclass that overrides `get_queryset` under a concrete parent answers for its own hook.
 - `django_strawberry_framework/types/resolvers.py::_attach_relation_resolvers` is called from `finalize_django_types()` with `definition.selected_fields`, because resolver attachment no longer has `_select_fields`'s return value at hand; the definition is the only source of truth at that point. `FieldMeta` is **not** sufficient for resolver bodies because they need `attname`, `related_model.DoesNotExist`, and cardinality flags.
@@ -447,9 +438,9 @@ We take one concept and explicitly reject everything else.
 - **Failure-atomicity is bounded to phase 1, and is a claim about class objects.** A phase 1 failure (unresolved targets, or the ambiguity audit) leaves `registry.is_finalized() == False`, no `definition.finalized` flipped to True, and no class mutation — the consumer can register the missing target and call `finalize_django_types()` again for a clean retry. The one thing that is *not* untouched is the registry's own per-build settings snapshot, taken before phase 1; it is reset by `registry.clear()` and re-validated on every call, so the retry path stays clean, but a reader who needs "nothing at all has happened yet" should read this bullet rather than assume it. **The later phases are not failure-atomic**: `_attach_relation_resolvers` and `strawberry.type(...)` mutate class objects in-place, so a Strawberry-side failure (forward-ref error, duplicate field, bad consumer annotation, etc.) leaves the process partially mutated, with some classes carrying attached resolvers or `__strawberry_definition__` and others not.
 - **A rerun after a later-phase failure is supported, and is the recommended recovery.** The registry's finalized flag flips only after every type's final phase returns, so a raise inside any phase after phase 1 leaves it False. Each phase loop re-entered on the rerun skips already-decorated types through a per-entry `definition.finalized` guard, giving a fine-grained partial recovery: fix the offending type in place and call `finalize_django_types()` again. `registry.clear()` plus recreating the affected classes from scratch is the escape hatch for the case where the offending type cannot be fixed in place.
 - **Single-threaded setup window.** `finalize_django_types()` must be called once during single-threaded import / app / schema construction, before any request handling begins. The function mutates a process-global registry **and** mutates class objects (annotations, attached fields, `__strawberry_definition__`, `__django_strawberry_definition__`); the registry is intentionally lockless (see `registry.py::TypeRegistry`) and concurrent finalization can produce partial Strawberry definitions. Calling the finalizer from a request thread, async resolver, or any other concurrent context is **not supported**. Future helpers that auto-trigger finalization must be constrained to schema construction time or must acquire a real lock around the finalizer.
-- A `DjangoType` declared **after** `finalize_django_types()` returns raises `ConfigurationError` from `__init_subclass__` with the message "`finalize_django_types()` already ran; cannot register `<TypeName>` after finalization. Call `registry.clear()` first if this is a test." This is the contract that makes test isolation predictable: test modules that declare fresh types opt into `tests/conftest.py::isolate_global_registry` (`registry.clear(); yield; registry.clear()`) through a module-level `pytestmark = pytest.mark.usefixtures("isolate_global_registry")` (as `tests/types/test_base.py` declares), and never see a stale pending-relation set.
-- **`registry.clear()` resets registry state for fresh type classes; it does not roll back class mutation.** `clear()` resets every map it owns — `_types`, `_models`, `_enums`, `_definitions`, `_pending`, `_finalized`, and the slots later specs added beside them — so the next test's `__init_subclass__` and `finalize_django_types()` calls behave like a fresh process *for newly created classes*. It also runs the teardown callbacks that registered types and loaded subsystems supplied, which undoes the class-level artifacts the framework itself installed and explicitly registered. What it cannot undo is everything nobody registered a teardown for: it cannot remove `__strawberry_definition__` from already-finalized classes, cannot remove relation resolver attributes from mutated classes, and cannot remove `__django_strawberry_definition__` or rewritten `__annotations__`. Tests must not reuse finalized `DjangoType` classes after `clear()`; the isolation fixture pattern naturally avoids this because each test redefines its types inside the test function or fixture.
-- **Pending records are dropped after a successful resolution.** The finalizer calls `registry.discard_pending(resolved_pending)` once phase 1 has matched every pending entry to a target type. Post-finalization, `registry.iter_pending_relations()` returns an empty iterator. This keeps schema-audit and diagnostic code from seeing records that are no longer pending.
+- A `DjangoType` declared **after** `finalize_django_types()` returns raises `ConfigurationError` from `__init_subclass__` with the message "`finalize_django_types()` already ran; cannot register `<TypeName>` after finalization. Call `registry.clear()` first if this is a test." This is the contract that makes test isolation predictable: test modules that declare fresh types opt into `tests/conftest.py::isolate_global_registry` (`registry.clear(); yield; registry.clear()`) through a module-level `pytestmark = pytest.mark.usefixtures("isolate_global_registry")` (as `tests/types/test_base.py` declares), and never see a stale pending relation.
+- **`registry.clear()` resets registry state for fresh type classes; it does not roll back class mutation.** `clear()` resets every map it owns — `_types`, `_models`, `_enums`, `_definitions`, `_finalized`, and the slots later specs added beside them — so the next test's `__init_subclass__` and `finalize_django_types()` calls behave like a fresh process *for newly created classes*. It also runs the teardown callbacks that registered types and loaded subsystems supplied, which undoes the class-level artifacts the framework itself installed and explicitly registered. What it cannot undo is everything nobody registered a teardown for: it cannot remove `__strawberry_definition__` from already-finalized classes, cannot remove relation resolver attributes from mutated classes, and cannot remove `__django_strawberry_definition__` or rewritten `__annotations__`. Tests must not reuse finalized `DjangoType` classes after `clear()`; the isolation fixture pattern naturally avoids this because each test redefines its types inside the test function or fixture.
+- **A relation stops being pending when its annotation is rewritten.** Phase 1 replaces each sentinel with `resolved_relation_annotation(...)` once every pending relation has matched a target type, so no class carries the sentinel after a successful phase 1 and a rerun after a later-phase failure finds nothing left to resolve.
 ## Test fixtures and acceptance criteria
 ### Model substrate
 Cardinality coverage comes from the real `library` example app, not a test-only fixture app. `examples/fakeshop/apps/library/models.py` provides, among others, `Branch`, `Shelf`, `Genre`, `Book`, `Patron`, `MembershipCard`, and `Loan`; together they cover forward FK, reverse FK, forward OneToOne, reverse OneToOne, forward M2M, reverse M2M, a choice field, and a nullable scalar field. The `products` app's `Category` / `Item` / `Entry` / `Property` graph supplies the multi-cycle case.
@@ -491,7 +482,7 @@ Under `tests/optimizer/test_definition_order.py`:
 - Calling `finalize_django_types()` twice mutates state once.
 - A new `DjangoType` registered after finalization raises with the documented message.
 - `registry.clear()` resets the package to a fresh state for newly created classes.
-- Phase 1 failure atomicity, later-phase partial-mutation limits, pending-set cleanup, and class-mutation residue are all covered as explicit contracts.
+- Phase 1 failure atomicity, later-phase partial-mutation limits, sentinel rewrite on resolution, and class-mutation residue are all covered as explicit contracts.
 ## Public API
 The layer adds one public symbol:
 - [`finalize_django_types`][glossary-finalize-django-types]`: Callable[[], None]` — re-exported from both `django_strawberry_framework` (top-level, in `__all__`) and `django_strawberry_framework.types` (subpackage), so consumers can import it the same way they import `DjangoType`.

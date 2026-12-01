@@ -25,9 +25,9 @@ one type with nothing to reconcile them, so the registry is the only lifetime fi
 - **Every reader site is named by `path::QualifiedName`.** An audit that finds a re-derivation inside
   a cited function can then tell drift from design: the spec lists the readers, so anything else
   is drift.
-- **`_build_annotations` is not a reader.** The pending record carries only the raw field name that
-  keys `field_map`; finalization reads cardinality and nullability from the map, so the record cannot
-  hold a stale copy.
+- **`_build_annotations` is not a reader.** A pending relation is only its sentinel annotation under
+  the raw field name that keys `field_map`; finalization reads cardinality and nullability from the
+  map, so nothing can hold a stale copy.
 - **Unregistered-model planning stamps `FieldMeta` too.** The walker's fallback builds the map
   through `FieldMeta.from_django_field`, so every walker consumer reads one shape whether or not the
   model has a registered type.

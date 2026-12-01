@@ -2,7 +2,7 @@
 
 Package-side TypeRegistry / finalize lifecycle. A live ``/graphql/`` request
 cannot observe map identity, ``clear`` / ``unregister`` teardown order, pending
-identity, phase-1 / phase-3 atomicity, or a ``ConfigurationError`` raised
+sentinels, phase-1 / phase-3 atomicity, or a ``ConfigurationError`` raised
 before any schema exists. Rungs 1-3 would only wrap those internals in a
 GraphQL type, which is not a consumer contract.
 
@@ -52,7 +52,7 @@ from django_strawberry_framework.registry import (
 )
 from django_strawberry_framework.types import finalizer as finalizer_module
 from django_strawberry_framework.types.definition import DjangoTypeDefinition
-from django_strawberry_framework.types.relations import PendingRelation, PendingRelationAnnotation
+from django_strawberry_framework.types.relations import PendingRelationAnnotation
 from tests._idioms import as_django_type, definition_raises
 from tests._soft_dependency import blocked_modules
 
@@ -336,7 +336,7 @@ def test_clear_drops_all_state(
     fresh_registry: TypeRegistry,
     category_type: type[DjangoType],
 ) -> None:
-    """``clear()`` empties type, model, enum, definition, and pending stores in one call.
+    """``clear()`` empties type, model, enum, and definition stores in one call.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
@@ -346,20 +346,12 @@ def test_clear_drops_all_state(
         ACTIVE = "active"
 
     definition = _as_definition(object())
-    pending = PendingRelation(
-        source_type=category_type,
-        source_model=Category,
-        field_name="items",
-        related_model=Item,
-    )
     fresh_registry.register(Category, category_type)
     fresh_registry.register_enum(Category, "status", Status)
     fresh_registry.register_definition(category_type, definition)
-    fresh_registry.add_pending_relation(pending)
     assert fresh_registry.get(Category) is category_type
     assert fresh_registry.get_enum(Category, "status") is Status
     assert fresh_registry.get_definition(category_type) is definition
-    assert list(fresh_registry.iter_pending_relations()) == [pending]
 
     fresh_registry.clear()
 
@@ -367,7 +359,6 @@ def test_clear_drops_all_state(
     assert fresh_registry.model_for_type(category_type) is None
     assert fresh_registry.get_enum(Category, "status") is None
     assert fresh_registry.get_definition(category_type) is None
-    assert list(fresh_registry.iter_pending_relations()) == []
 
 
 def test_clear_runs_owner_registered_subsystem_callback(fresh_registry: TypeRegistry) -> None:
@@ -584,7 +575,7 @@ def _recording_first_argument(fn: Callable[_P, _R], calls: list[object]) -> Call
 def test_finalize_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     """Calling finalize twice mutates type classes only once.
 
-    Registry lifecycle: finalize-time class mutation, pending records, and phase failure atomicity.
+    Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
@@ -607,7 +598,7 @@ def test_finalize_skips_definitions_marked_finalized_when_registry_is_unfinalize
 ) -> None:
     """Definition-level finalized flags prevent duplicate resolver and Strawberry mutation.
 
-    Registry lifecycle: finalize-time class mutation, pending records, and phase failure atomicity.
+    Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
@@ -642,7 +633,7 @@ def test_finalize_skips_definitions_marked_finalized_when_registry_is_unfinalize
 def test_registering_concrete_type_after_finalization_raises() -> None:
     """A finalized registry rejects new concrete DjangoType classes.
 
-    Registry lifecycle: finalize-time class mutation, pending records, and phase failure atomicity.
+    Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
@@ -668,7 +659,7 @@ def test_registering_concrete_type_after_finalization_raises() -> None:
 def test_registry_clear_allows_fresh_type_classes_to_finalize_again() -> None:
     """clear() resets registry state for newly declared type classes.
 
-    Registry lifecycle: finalize-time class mutation, pending records, and phase failure atomicity.
+    Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
@@ -747,7 +738,7 @@ def test_registry_clear_allows_fresh_relay_declared_type_to_finalize() -> None:
 def test_phase_1_failure_is_atomic_and_retryable_after_missing_target_registers() -> None:
     """Unresolved targets fail before class mutation and can retry after the target appears.
 
-    Registry lifecycle: finalize-time class mutation, pending records, and phase failure atomicity.
+    Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
@@ -765,7 +756,7 @@ def test_phase_1_failure_is_atomic_and_retryable_after_missing_target_registers(
     assert definition is not None
     assert definition.finalized is False
     assert not hasattr(ItemType, "__strawberry_definition__")
-    assert list(registry.iter_pending_relations())
+    assert ItemType.__annotations__["category"] is PendingRelationAnnotation
 
     class CategoryType(DjangoType):
         class Meta:
@@ -776,7 +767,6 @@ def test_phase_1_failure_is_atomic_and_retryable_after_missing_target_registers(
 
     assert registry.is_finalized() is True
     assert ItemType.__annotations__["category"] is CategoryType
-    assert list(registry.iter_pending_relations()) == []
 
 
 def test_phase_1_failure_does_not_rewrite_any_pending_annotations_when_one_target_is_missing() -> (
@@ -784,7 +774,7 @@ def test_phase_1_failure_does_not_rewrite_any_pending_annotations_when_one_targe
 ):
     """A mixed pending set stays untouched until every relation target resolves.
 
-    Registry lifecycle: finalize-time class mutation, pending records, and phase failure atomicity.
+    Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
@@ -810,7 +800,6 @@ def test_phase_1_failure_does_not_rewrite_any_pending_annotations_when_one_targe
     with pytest.raises(ConfigurationError, match=r"Category\.properties -> Property"):
         finalize_django_types()
 
-    pending_names = [pending.field_name for pending in registry.iter_pending_relations()]
     category_definition = registry.get_definition(CategoryType)
     item_definition = registry.get_definition(ItemType)
     assert registry.is_finalized() is False
@@ -820,7 +809,6 @@ def test_phase_1_failure_does_not_rewrite_any_pending_annotations_when_one_targe
     assert item_definition.finalized is False
     assert not hasattr(CategoryType, "__strawberry_definition__")
     assert not hasattr(ItemType, "__strawberry_definition__")
-    assert pending_names == ["items", "properties"]
     assert CategoryType.__annotations__["items"] is PendingRelationAnnotation
     assert CategoryType.__annotations__["properties"] is PendingRelationAnnotation
 
@@ -834,7 +822,40 @@ def test_phase_1_failure_does_not_rewrite_any_pending_annotations_when_one_targe
     assert registry.is_finalized() is True
     assert CategoryType.__annotations__["items"] == list[ItemType]
     assert CategoryType.__annotations__["properties"] == list[PropertyType]
-    assert list(registry.iter_pending_relations()) == []
+
+
+def test_unresolved_relations_of_one_type_are_reported_in_model_field_order() -> None:
+    """The unresolved-target error lists one type's relations in model-field order.
+
+    ``Meta.fields`` names ``properties`` before ``items``; the selection walks the model's
+    fields, where ``items`` comes first, and the error lines follow that order.
+
+    Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
+    A live request never sees a half-finalized registry. Live sibling for a successful compose:
+    ``examples/fakeshop/test_query/test_schema_composition_api.py``.
+    """
+
+    class CategoryType(DjangoType):
+        class Meta:
+            model = Category
+            fields = (
+                "id",
+                "name",
+                "properties",
+                "items",
+            )
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        finalize_django_types()
+
+    assert str(exc_info.value) == (
+        "Cannot finalize Django types: the following relation targets are unresolved.\n"
+        "  - Category.items -> Item (no registered DjangoType)\n"
+        "  - Category.properties -> Property (no registered DjangoType)\n\n"
+        "Declare a DjangoType for each unresolved target model, or exclude these "
+        "relation fields via Meta.exclude / Meta.fields."
+    )
+    assert CategoryType.__annotations__["items"] is PendingRelationAnnotation
 
 
 def test_phase_3_failure_leaves_registry_unfinalized_and_requires_fresh_classes(
@@ -842,7 +863,7 @@ def test_phase_3_failure_leaves_registry_unfinalized_and_requires_fresh_classes(
 ) -> None:
     """A Strawberry-side failure is recovered by clear() plus fresh class recreation.
 
-    Registry lifecycle: finalize-time class mutation, pending records, and phase failure atomicity.
+    Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
@@ -883,68 +904,6 @@ def test_phase_3_failure_leaves_registry_unfinalized_and_requires_fresh_classes(
     assert registry.is_finalized() is True
 
 
-def test_pending_set_is_cleaned_after_success_and_retained_after_phase_1_failure() -> None:
-    """Pending records remain after unresolved failure but disappear after success.
-
-    Registry lifecycle: finalize-time class mutation, pending records, and phase failure atomicity.
-    A live request never sees a half-finalized registry. Live sibling for a successful compose:
-    ``examples/fakeshop/test_query/test_schema_composition_api.py``.
-    """
-
-    class ItemType(DjangoType):
-        class Meta:
-            model = Item
-            fields = ("id", "name", "category")
-
-    with pytest.raises(ConfigurationError):
-        finalize_django_types()
-
-    assert [pending.field_name for pending in registry.iter_pending_relations()] == ["category"]
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
-
-    finalize_django_types()
-
-    assert ItemType.__annotations__["category"] is CategoryType
-    assert list(registry.iter_pending_relations()) == []
-
-
-def test_discard_pending_uses_identity_match_with_real_pending_relation(
-    fresh_registry: TypeRegistry,
-) -> None:
-    """``discard_pending`` removes the exact records handed back by the caller.
-
-    Builds two records from the same values and asserts that discarding one leaves the other in
-    place.
-
-    Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
-    live sibling.
-    """
-    source_type = as_django_type(type("SharedSource", (), {}))
-    build_record = functools.partial(
-        PendingRelation,
-        source_type=source_type,
-        source_model=Category,
-        field_name="items",
-        related_model=Item,
-    )
-    record_a = build_record()
-    record_b = build_record()
-    # Sanity-check: distinct objects built from the same values, and unequal,
-    # since records compare by identity.
-    assert record_a is not record_b
-    assert record_a != record_b
-    fresh_registry.add_pending_relation(record_a)
-    fresh_registry.add_pending_relation(record_b)
-    fresh_registry.discard_pending([record_a])
-    remaining = list(fresh_registry.iter_pending_relations())
-    assert len(remaining) == 1
-    assert remaining[0] is record_b
-
-
 def test_mutators_reject_calls_after_mark_finalized(
     fresh_registry: TypeRegistry,
     category_type: type[DjangoType],
@@ -963,21 +922,11 @@ def test_mutators_reject_calls_after_mark_finalized(
         ACTIVE = "active"
 
     fresh_registry.mark_finalized()
-    pending = PendingRelation(
-        source_type=category_type,
-        source_model=Category,
-        field_name="items",
-        related_model=Item,
-    )
 
     with pytest.raises(ConfigurationError, match="finalized"):
         fresh_registry.register(Category, category_type)
     with pytest.raises(ConfigurationError, match="finalized"):
         fresh_registry.register_definition(category_type, _as_definition(object()))
-    with pytest.raises(ConfigurationError, match="finalized"):
-        fresh_registry.add_pending_relation(pending)
-    with pytest.raises(ConfigurationError, match="finalized"):
-        fresh_registry.discard_pending([pending])
     with pytest.raises(ConfigurationError, match="finalized"):
         fresh_registry.register_enum(Category, "status", Status)
     with pytest.raises(ConfigurationError, match="finalized"):
@@ -989,7 +938,7 @@ def test_mutators_reject_calls_after_mark_finalized(
 def test_clear_does_not_remove_mutation_from_already_finalized_classes() -> None:
     """clear() resets the registry, not already-mutated class objects.
 
-    Registry lifecycle: finalize-time class mutation, pending records, and phase failure atomicity.
+    Registry lifecycle: finalize-time class mutation, pending sentinels, and phase failure atomicity.
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
@@ -1008,14 +957,14 @@ def test_clear_does_not_remove_mutation_from_already_finalized_classes() -> None
     assert CategoryType.__django_strawberry_definition__ is definition
 
 
-def test_register_with_definition_rolls_back_register_on_definition_failure(
+def test_register_with_definition_refuses_a_conflicting_definition_before_registering(
     fresh_registry: TypeRegistry,
     category_type: type[DjangoType],
 ) -> None:
     """``register_with_definition`` is atomic across the pair.
 
-    If ``register_definition`` raises after ``register`` succeeded, the model->type mapping must
-    not persist. Otherwise a subsequent attempt to register the type would surface "already
+    A conflicting definition is refused before ``register`` runs, so no model->type mapping
+    persists. Otherwise a subsequent attempt to register the type would surface "already
     registered" instead of the real underlying failure.
 
     Registry lifecycle: isolated ``TypeRegistry`` maps. A live request cannot show map identity. No
@@ -1029,10 +978,10 @@ def test_register_with_definition_rolls_back_register_on_definition_failure(
 
     assert fresh_registry.get(Category) is None
     assert fresh_registry.model_for_type(category_type) is None
-    # The pre-existing definition pin survives the rollback.
+    # The pre-existing definition pin survives the refusal.
     assert fresh_registry.get_definition(category_type) is sentinel
 
-    # Re-registration after the rollback now sees a clean slate for the model.
+    # Re-registration after the refusal sees a clean slate for the model.
     fresh_registry.register_with_definition(Category, category_type, sentinel)
     assert fresh_registry.get(Category) is category_type
 
@@ -1051,7 +1000,7 @@ def test_register_two_types_same_model_without_primary_allows_both_in_types_for(
     """Two types for one model without ``primary`` co-exist; both appear in ``types_for``.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1068,7 +1017,7 @@ def test_register_second_type_for_same_model_does_not_raise(fresh_registry: Type
     """A second type for an existing model registers without raising.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1104,7 +1053,7 @@ def test_register_primary_flag_sets_primary_for(
     """``primary=True`` populates ``_primaries`` and ``primary_for`` reads it back.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1125,7 +1074,7 @@ def test_register_two_primaries_for_same_model_raises_configuration_error(
     incumbent primary (``ItemType``) - the grep-from-a-stack-trace triage path needs each one.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1149,7 +1098,7 @@ def test_register_same_type_re_register_with_flipped_primary_false_raises(
     """Flip of stored ``primary=True`` to ``primary=False`` raises.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1165,7 +1114,7 @@ def test_register_same_type_re_register_with_flipped_primary_true_raises(
     """Flip of stored ``primary=False`` to ``primary=True`` raises (symmetric guard).
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1174,19 +1123,18 @@ def test_register_same_type_re_register_with_flipped_primary_true_raises(
         fresh_registry.register(Item, item_type, primary=True)
 
 
-def test_register_with_definition_rollback_clears_primary(
+def test_register_with_definition_refusal_sets_no_primary(
     fresh_registry: TypeRegistry,
     item_type: type[DjangoType],
 ) -> None:
-    """``register_with_definition`` rolls back ``_primaries`` for state it added.
+    """A refused ``register_with_definition`` leaves ``_primaries`` unset for a new primary type.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
-    # Pre-poison ``register_definition`` for ItemType so the second
-    # ``register_with_definition`` call raises after ``register`` succeeded.
+    # Pre-poison the definition slot for ItemType so ``register_with_definition`` refuses.
     sentinel = _as_definition(object())
     fresh_registry.register_definition(item_type, sentinel)
 
@@ -1205,19 +1153,17 @@ def test_register_with_definition_rollback_clears_primary(
     assert fresh_registry.get_definition(item_type) is sentinel
 
 
-def test_register_with_definition_rollback_restores_pre_existing_primary(
+def test_register_with_definition_refusal_keeps_pre_existing_primary(
     fresh_registry: TypeRegistry,
     item_type: type[DjangoType],
 ) -> None:
-    """Rollback restores ``_primaries[model]`` to the pre-existing primary.
+    """A refused ``register_with_definition`` keeps ``_primaries[model]`` at the pre-existing primary.
 
-    Pins the ``else: self._primaries[model] = pre_primary`` branch of the rollback in
-    ``register_with_definition``: when a model already has a primary set and a NEW non-primary
-    type's ``register()`` succeeds, then ``register_definition`` raises, the rollback must restore
-    the pre-existing primary rather than popping it.
+    When a model already has a primary set and a NEW non-primary type arrives with a conflicting
+    definition, the refusal leaves the model's types and its primary as they were.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1232,18 +1178,17 @@ def test_register_with_definition_rollback_restores_pre_existing_primary(
     )
     assert fresh_registry.primary_for(Item) is item_type
 
-    # Pre-poison the definition for AdminItemType so register_definition raises
-    # AFTER register() succeeds (appended=True for the new non-primary type).
+    # Pre-poison the definition for AdminItemType so register_with_definition refuses it.
     sentinel = _as_definition(object())
     fresh_registry.register_definition(AdminItemType, sentinel)
 
     with pytest.raises(ConfigurationError, match="already has a registered DjangoTypeDefinition"):
         fresh_registry.register_with_definition(Item, AdminItemType, _as_definition(object()))
 
-    # AdminItemType was rolled back from ``_types`` and ``_models``.
+    # AdminItemType never reached ``_types`` or ``_models``.
     assert fresh_registry.types_for(Item) == (item_type,)
     assert fresh_registry.model_for_type(AdminItemType) is None
-    # ``_primaries[Item]`` is still ``ItemType`` - the else-branch restore ran.
+    # ``_primaries[Item]`` is still ``ItemType``.
     assert fresh_registry.primary_for(Item) is item_type
 
 
@@ -1254,7 +1199,7 @@ def test_register_with_definition_idempotent_re_register_does_not_corrupt_state(
     """A re-register-with-different-definition failure leaves pre-existing state intact.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1280,7 +1225,7 @@ def test_register_with_definition_idempotent_re_register_preserves_primary(
     """Primary-preservation corollary: the pre-existing primary survives a re-register failure.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1328,7 +1273,7 @@ def test_get_returns_primary_when_multiple_and_primary_declared(
     """``get(Model)`` returns the explicit primary when multiple types are registered.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1346,7 +1291,7 @@ def test_get_returns_none_when_multiple_and_no_primary(
     """``get(Model)`` returns ``None`` when multi-type and no primary declared.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1366,7 +1311,7 @@ def test_primary_for_returns_none_when_only_implicit_single_type(
     """``primary_for`` is strictly ``_primaries``; the single-type convenience lives on ``get``.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1379,7 +1324,7 @@ def test_types_for_preserves_registration_order(fresh_registry: TypeRegistry) ->
     """``types_for`` returns registrations in the order they happened.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1399,7 +1344,7 @@ def test_iter_types_yields_each_type_once_when_multiple_registered_for_same_mode
     """``iter_types`` yields one pair per registered type; multi-type models appear repeatedly.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1431,7 +1376,7 @@ def test_models_with_multiple_types_yields_only_models_with_two_or_more(
     """``models_with_multiple_types`` reports only models with ``>= 2`` registered types.
 
     Registry lifecycle: primary / multi-type maps. A live request cannot show ``types_for`` order
-    or rollback. Live sibling for shipped multi-type with a primary:
+    or atomicity. Live sibling for shipped multi-type with a primary:
     ``test_library_api.py::test_public_patron_exclude_deny_list_shapes_type_and_resolves``.
     Ambiguity at finalize cannot ship.
     """
@@ -1560,7 +1505,7 @@ def test_audit_runs_once_per_build(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 # The ``unregister`` public helper. Tests below exercise removal of one
 # type's traces (types list, model index, primary slot, definition map,
-# sourced pending relations, connection-cache entry), sibling preservation,
+# its relations' part in finalization, connection-cache entry), sibling preservation,
 # the primary-loss-then-audit contract, the unknown-type no-op, and the
 # post-finalize refusal. The extension module's ``check_schema`` fixtures
 # keep their own private-map surgery (``_force_unregister_after_finalize``)
@@ -1648,37 +1593,38 @@ def test_unregister_tolerates_unimportable_connection_submodule(
         assert fresh_registry.model_for_type(item_type) is None
 
 
-def test_unregister_removes_pending_relations_sourced_from_type(
-    fresh_registry: TypeRegistry,
-    category_type: type[DjangoType],
-    item_type: type[DjangoType],
-) -> None:
-    """``unregister`` discards pending relations whose ``source_type`` matches.
+def test_unregister_drops_the_types_pending_relations_from_finalization() -> None:
+    """An unregistered type's pending relations no longer take part in finalization.
+
+    ``ItemType.category`` targets ``Category``, which no type covers; once ``ItemType`` is
+    unregistered, finalization raises no unresolved-target error for it, while
+    ``CategoryType.properties`` still resolves.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-    fresh_registry.register(Category, category_type)
-    fresh_registry.register(Item, item_type)
-    pending_keep = PendingRelation(
-        source_type=category_type,
-        source_model=Category,
-        field_name="items",
-        related_model=Item,
-    )
-    pending_drop = PendingRelation(
-        source_type=item_type,
-        source_model=Item,
-        field_name="category",
-        related_model=Category,
-    )
-    fresh_registry.add_pending_relation(pending_keep)
-    fresh_registry.add_pending_relation(pending_drop)
 
-    fresh_registry.unregister(item_type)
+    class ItemType(DjangoType):
+        class Meta:
+            model = Item
+            fields = ("id", "name", "category")
 
-    remaining = list(fresh_registry.iter_pending_relations())
-    assert remaining == [pending_keep]
+    registry.unregister(ItemType)
+
+    class PropertyType(DjangoType):
+        class Meta:
+            model = Property
+            fields = ("id", "name", "category")
+
+    class CategoryType(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("id", "name", "properties")
+
+    finalize_django_types()
+
+    assert ItemType.__annotations__["category"] is PendingRelationAnnotation
+    assert CategoryType.__annotations__["properties"] == list[PropertyType]
 
 
 def test_unregister_keeps_siblings_intact_in_multi_type_case(fresh_registry: TypeRegistry) -> None:

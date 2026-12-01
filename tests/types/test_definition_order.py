@@ -393,15 +393,6 @@ def test_assigned_relation_field_resolver_kwarg_override_keeps_consumer_resolver
     # would leave ``PendingRelationAnnotation`` or a synthesized class here.
     assert CategoryType.__annotations__["items"] == list[ItemType]
 
-    # No pending relation was recorded. Read before finalization, which
-    # discards resolved records - afterwards "never recorded" and "recorded
-    # and resolved" are indistinguishable.
-    assert [
-        pending
-        for pending in registry.iter_pending_relations()
-        if pending.source_type is CategoryType
-    ] == []
-
     finalize_django_types()
 
     items_field = _strawberry_field(CategoryType, "items")
@@ -427,8 +418,8 @@ def test_cross_module_lazy_relation_override_types_the_field_as_the_referenced_c
     """A hand-written ``Annotated[..., strawberry.lazy(...)]`` relation override wins.
 
     The second shape of spec-010's manual annotation contract: the consumer's
-    annotation reaches the class unrewritten, no pending relation is recorded
-    for the field, the generated many-side resolver is still attached, and a
+    annotation reaches the class unrewritten, the field never carries the
+    pending sentinel, the generated many-side resolver is still attached, and a
     real schema builds with the field typed as the class the lazy reference
     names - resolved through the module path, never through this module's
     namespace.
@@ -468,15 +459,6 @@ def test_cross_module_lazy_relation_override_types_the_field_as_the_referenced_c
     lazy_reference = _lazy_reference(CategoryType, "items")
     assert isinstance(lazy_reference, StrawberryLazyReference)
     assert lazy_reference.module == _LAZY_TARGET_MODULE
-
-    # No pending relation was recorded. Read before finalization, which
-    # discards resolved records - afterwards "never recorded" and "recorded
-    # and resolved" are indistinguishable.
-    assert [
-        pending
-        for pending in registry.iter_pending_relations()
-        if pending.source_type is CategoryType
-    ] == []
 
     finalize_django_types()
 
@@ -538,12 +520,6 @@ def test_cross_module_lazy_relation_override_wins_over_the_registered_primary_ty
     lazy_reference = _lazy_reference(CategoryType, "items")
     assert isinstance(lazy_reference, StrawberryLazyReference)
     assert lazy_reference.module == _LAZY_TARGET_MODULE
-
-    assert [
-        pending
-        for pending in registry.iter_pending_relations()
-        if pending.source_type is CategoryType
-    ] == []
 
     finalize_django_types()
 
@@ -1054,7 +1030,7 @@ def test_annotation_only_scalar_override_does_not_emit_synthesized_annotation() 
             fields = ("id", "name", "description")
 
     definition = CategoryType.__django_strawberry_definition__
-    synthesized, _pending = _build_annotations(
+    synthesized = _build_annotations(
         CategoryType,
         definition.selected_fields,
         source_model=Category,
@@ -1113,7 +1089,7 @@ def test_auto_annotation_emits_synthesized_annotation() -> None:
             fields = ("id", "name", "description")
 
     definition = CategoryType.__django_strawberry_definition__
-    synthesized, _pending = _build_annotations(
+    synthesized = _build_annotations(
         CategoryType,
         definition.selected_fields,
         source_model=Category,

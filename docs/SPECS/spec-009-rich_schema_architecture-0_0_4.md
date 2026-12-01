@@ -97,7 +97,7 @@ and these functions:
 - `django_strawberry_framework/types/converters.py::resolved_relation_annotation`
 - `django_strawberry_framework/types/resolvers.py::_make_relation_resolver`
 - `django_strawberry_framework/types/resolvers.py::_attach_relation_resolvers`
-- `django_strawberry_framework/registry.py::TypeRegistry.add_pending_relation`
+- `django_strawberry_framework/types/relations.py::PendingRelationAnnotation`
 - `django_strawberry_framework/types/finalizer.py::finalize_django_types`
 - [`DjangoOptimizerExtension`][glossary-djangooptimizerextension]: `django_strawberry_framework/optimizer/extension.py`
 - `django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension.check_schema`
@@ -106,7 +106,7 @@ and these functions:
 
 Type creation is two-phase:
 
-1. `DjangoType.__init_subclass__` validates `Meta`, chooses Django fields (`_select_fields`), synthesizes annotations (`_build_annotations`), registers the type with its definition, and records every relation it synthesizes as a pending relation through `TypeRegistry.add_pending_relation`.
+1. `DjangoType.__init_subclass__` validates `Meta`, chooses Django fields (`_select_fields`), synthesizes annotations (`_build_annotations`), registers the type with its definition, and leaves every relation it synthesizes pending under the `PendingRelationAnnotation` sentinel annotation.
 2. `finalize_django_types()` classifies every pending relation, raising `ConfigurationError` for any target with no registered `DjangoType` before mutating a class, rewrites each resolved relation's annotation through `resolved_relation_annotation`, attaches relation resolvers, and calls `strawberry.type(cls)` once per type.
 
 Type conversion and Strawberry finalization therefore happen at different moments, which is what lets a bidirectional model graph declare both sides of a relation in any order.
@@ -288,7 +288,7 @@ Do not take:
 - Graphene's global dynamic field model
 - runtime coupling to an unmaintained stack
 
-For this package, the equivalent is not `Dynamic`. The equivalent is a package-owned pending relation registry plus a Strawberry-native finalization pass.
+For this package, the equivalent is not `Dynamic`. The equivalent is a package-owned pending-relation sentinel annotation plus a Strawberry-native finalization pass.
 
 ## Strawberry-Django: functions and patterns to borrow
 `strawberry-graphql-django` is the modern Strawberry-native reference. It does not have the same product goal as this package, but it has many implementation techniques we should borrow.
@@ -423,7 +423,7 @@ Strawberry-Django's default relation fallback maps:
 That is useful for Strawberry-Django's goals, but it is too weak for this package. This package resolves every exposed relation field to a concrete registered [`DjangoType`][glossary-djangotype]:
 
 1. scalar fields use a local `resolve_model_field_type`-style map
-2. every auto-synthesized relation field records a pending relation at collection
+2. every auto-synthesized relation field is left pending under a sentinel annotation at collection
 3. finalization asks the package registry for the concrete target type
 4. a target still missing at finalization raises [`ConfigurationError`][glossary-configurationerror]
 5. no generic model placeholder ever substitutes for a concrete target type
@@ -570,7 +570,7 @@ Class-creation responsibilities:
 4. build `DjangoTypeDefinition`
 5. register model -> class early
 6. record field metadata
-7. record pending relation metadata
+7. annotate each relation with the pending sentinel
 8. mark the class as unfinalized
 
 `strawberry.type(cls)` is not called until finalization.
@@ -579,22 +579,11 @@ The registry distinguishes:
 
 - registered but unfinalized types
 - finalized types
-- pending relation fields
+- pending relation fields (each unfinalized type's sentinel annotations)
 - unresolved target errors
 
-### Layer 2: Pending relation registry
-The pending relation record (`types/relations.py::PendingRelation`):
-
-```python
-@dataclass
-class PendingRelation:
-    source_type: type[DjangoType]
-    source_model: type[models.Model]
-    field_name: str
-    related_model: type[models.Model]
-```
-
-The record carries no cardinality or nullability: `field_name` is the raw Django field name that keys `DjangoTypeDefinition.field_map`, and finalization reads both from that map.
+### Layer 2: Pending relations
+A pending relation is a selected relation field whose annotation is still the sentinel `types/relations.py::PendingRelationAnnotation`; no separate record or registry list exists. The field's name keys `DjangoTypeDefinition.field_map`, and finalization reads the target model, cardinality and nullability from that map.
 
 During collection:
 
@@ -852,11 +841,11 @@ The layers live in **packages** where a subsystem spans more than one module (`f
 
 - `django_strawberry_framework/types/base.py` — collection only (Layer 1)
 - `django_strawberry_framework/types/definition.py` — `DjangoTypeDefinition`
-- `django_strawberry_framework/types/relations.py` — the pending relation record and its sentinel annotation (Layer 2)
+- `django_strawberry_framework/types/relations.py` — the pending-relation sentinel annotation (Layer 2)
 - `django_strawberry_framework/types/finalizer.py` — `finalize_django_types()`
 - `django_strawberry_framework/types/converters.py` — scalar conversion and relation annotation helpers
 - `django_strawberry_framework/types/resolvers.py` — generation and attachment of the relation resolvers (Layer 4)
-- `django_strawberry_framework/registry.py` — type definitions, finalization state, pending relations
+- `django_strawberry_framework/registry.py` — type definitions, finalization state
 - `django_strawberry_framework/schema.py` — `DjangoSchema`
 - `django_strawberry_framework/relay.py` — `DjangoNodeField`, `DjangoNodesField`
 - `django_strawberry_framework/connection.py` — `DjangoConnection`, `DjangoConnectionField` (Layer 5)
@@ -875,14 +864,14 @@ The phases below are the order in which the layers depend on one another. Each p
 The foundation slice, [`spec-010-foundation-0_0_4.md`][spec-010]:
 
 - `DjangoTypeDefinition`
-- the pending relation registry
+- the pending-relation sentinel annotation
 - `finalize_django_types()`, the only public symbol the layer adds
 - cardinality coverage through the `library` example app, cyclic acceptance tests, end-to-end schema tests, and idempotency / failure-atomicity tests
 
 `DjangoSchema`, `DjangoConnectionField`, [`DjangoNodeField`][glossary-djangonodefield] and every Layer 6+ subsystem sit on top of it and do not change it.
 
 ### Phase 2: [Definition-order independence][glossary-definition-order-independence]
-Relation conversion records a pending relation for every auto-synthesized relation; no target is looked up at class creation.
+Relation conversion leaves every auto-synthesized relation pending under the sentinel annotation; no target is looked up at class creation.
 
 Acceptance tests:
 

@@ -391,7 +391,6 @@
 "tests/types/test_definition_relations.py::test_custom_id_detection_normalizes_the_resolve_id_attr_result_under_its_guard._Node.resolve_id_attr" = { cast = 1 }
 "tests/types/test_definition_relations.py::test_custom_id_detection_propagates_and_flags_consumer_relay_resolver._NonStringNode.resolve_id_attr" = { reportIncompatibleMethodOverride = 1 }
 "tests/types/test_finalizer.py::test_finalize_rerun_after_phase3_raise_keeps_finalized_sets_wired" = { reportAttributeAccessIssue = 1 }
-"tests/types/test_relations.py::test_pending_relation_is_frozen_dataclass" = { reportAttributeAccessIssue = 1 }
 "tests/types/test_relay_interfaces.py::_as_definition" = { reportReturnType = 1 }
 "tests/types/test_relay_interfaces.py::_build_seeded_category_node_with_async_get_queryset.CategoryNode.get_queryset" = { reportIncompatibleMethodOverride = 1 }
 "tests/types/test_relay_interfaces.py::_plant_resolve_typename" = { reportAttributeAccessIssue = 1 }

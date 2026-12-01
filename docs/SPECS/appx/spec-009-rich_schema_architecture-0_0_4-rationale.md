@@ -165,11 +165,11 @@ connection's primary-key tiebreaker; `DISTINCT ON`'s leftmost-expression constra
 cursor ordering. Keeping the directives as an opt-in lost: two orderings producing the same rows by
 different SQL are two contracts, one of them broken under pagination.
 
-## `### Layer 2: Pending relation registry`
+## `### Layer 2: Pending relations`
 
-`types/relations.py::PendingRelation` carries no relation kind and no nullability. Finalization reads
-both from the owning definition's `field_map`, so the annotation the finalizer writes cannot disagree
-with the metadata the optimizer plans against.
+The `types/relations.py::PendingRelationAnnotation` sentinel carries no relation kind and no
+nullability. Finalization reads both from the owning definition's `field_map`, so the annotation the
+finalizer writes cannot disagree with the metadata the optimizer plans against.
 
 ## `## Module layout` and `## Build order`
 

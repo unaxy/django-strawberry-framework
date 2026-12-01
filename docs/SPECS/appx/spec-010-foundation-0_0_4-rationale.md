@@ -41,10 +41,10 @@ call. A two-call sequence has a window in which a type is reachable by relation 
 definition behind it, and every reader of `iter_definitions()` / `get_definition()` would have to
 tolerate a half-registered type.
 
-*Rejected: unconditional rollback of every map on failure.* `register` is idempotent for an
-already-stored type, so a failed re-register with a different definition would tear down a valid
-registration this call never created. Rolling back only what the call added keeps "fully succeeds or
-leaves the registry untouched" true in both the fresh and the idempotent case.
+*Rejected: rolling back after a failed definition attach.* `register` is idempotent for an
+already-stored type, so an unconditional rollback would tear down a valid registration this call
+never created. Refusing the conflicting definition before `register` mutates anything keeps "fully
+succeeds or leaves the registry untouched" true in both the fresh and the idempotent case.
 
 ## `### TypeRegistry extensions` and `## Idempotency and lifecycle contract` — the second guard and the reset
 

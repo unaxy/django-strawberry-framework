@@ -2892,7 +2892,7 @@ def test_check_schema_no_warnings_when_all_covered() -> None:
 
 def test_check_schema_skip_hint_suppresses_warning() -> None:
     """Relations with OptimizerHint.SKIP are not flagged."""
-    # Register CategoryType so the ItemType.category PendingRelation resolves at finalize time.
+    # Register CategoryType so the pending ItemType.category relation resolves at finalize time.
     CategoryType = _category_type()
 
     class ItemType(DjangoType):

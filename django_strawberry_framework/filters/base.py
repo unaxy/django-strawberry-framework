@@ -110,12 +110,8 @@ from django_strawberry_framework.types.relay import (
     node_definition_for_published_name,
     published_node_type_name,
 )
-from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils._array_field import (
-    array_element_field,
-    array_leaf_field,
-    is_array_in_lookup,
-)
+from django_strawberry_framework.utils import _array_field, introspection
+from django_strawberry_framework.utils._array_field import array_element_field, array_leaf_field
 from django_strawberry_framework.utils._narrowing import (
     class_namespace,
     dict_of,
@@ -1450,7 +1446,15 @@ class _ElementField(Field):
         self.depth = depth
         shipped = _runs_shipped_filter(filter_instance)
         lookup = operand.lookup
-        self.members_are_arrays = shipped and is_array_in_lookup(lookup)
+        # Django's ``ArrayInLookup`` (``None`` without a PostgreSQL driver): each member is a
+        # whole array value of the column, which its ``get_prep_lookup`` converts to a tuple.
+        in_lookup = _array_field.ARRAY_IN_LOOKUP_CLS
+        self.members_are_arrays = (
+            shipped
+            and lookup is not None
+            and is_class(in_lookup)
+            and issubclass(lookup, in_lookup)
+        )
         self.bounds = shipped and lookup is not None and issubclass(lookup, models.lookups.Range)
 
     @override

@@ -79,7 +79,6 @@ def _registry_registration_identity() -> tuple[object, ...]:
                 for type_cls, definition in registry.iter_definitions()
             ),
         ),
-        tuple(id(pending) for pending in registry._pending),
         tuple(id(sys.modules.get(module_name)) for module_name in _PROJECT_APP_SCHEMA_MODULES),
     )
 

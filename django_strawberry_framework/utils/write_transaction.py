@@ -96,10 +96,11 @@ from django_strawberry_framework.utils.errors import FIELD_ERROR_CODE_CONFLICT, 
 from . import introspection
 from ._narrowing import (
     call_method,
+    instance_state,
     is_str,
     list_of,
 )
-from ._queryset_private import queryset_db, queryset_fetch_mode
+from ._queryset_private import is_django_fetch_mode, queryset_db
 from .typing import object_result
 
 if TYPE_CHECKING:
@@ -813,8 +814,9 @@ def base_visible_queryset(
     row does. Below 6.1 there is none to carry.
     """
     located = model._base_manager.using(alias).filter(pk__in=visible_queryset.values("pk"))
-    fetch_mode = queryset_fetch_mode(visible_queryset)
-    if fetch_mode is not None:
+    # Read from the instance namespace (no slot below 6.1), so the read dispatches nothing.
+    fetch_mode = instance_state(visible_queryset).get("_fetch_mode")
+    if is_django_fetch_mode(fetch_mode):
         located = located.fetch_mode(fetch_mode)
     return located
 

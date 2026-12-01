@@ -5,9 +5,10 @@
 since the last ``registry.clear()`` and is the only place ``strawberry.type``
 decoration touches a consumer-facing class:
 
-- Phase 1 (failure-atomic): walk ``registry.iter_pending_relations()`` and
-  classify each pending record as ``unresolved`` (no DjangoType registered
-  for the target model) or ``resolved`` (target registered; rewrite the
+- Phase 1 (failure-atomic): walk every unfinalized definition's
+  ``field_map`` for relations still annotated ``PendingRelationAnnotation``
+  and classify each as ``unresolved`` (no DjangoType registered for the
+  target model) or ``resolved`` (target registered; rewrite the
   synthesized annotation via ``resolved_relation_annotation``).
   Any unresolved targets raise ``ConfigurationError`` BEFORE any class
   object is mutated, so a finalize() that detects a config error leaves
@@ -86,6 +87,7 @@ from django_strawberry_framework.utils.typing import object_result
 from .base import DEFAULT_RELATION_SHAPE
 from .converters import resolved_relation_annotation
 from .definition import DjangoTypeDefinition
+from .relations import PendingRelationAnnotation
 from .relay import (
     MODEL_LABEL_STRATEGIES,
     _check_composite_pk_for_relay_node,
@@ -103,20 +105,22 @@ if TYPE_CHECKING:
     from django.db import models
 
     from django_strawberry_framework.filters.sets import FilterSet
-    from django_strawberry_framework.optimizer.field_meta import FieldMeta
     from django_strawberry_framework.orders.sets import OrderSet
     from django_strawberry_framework.utils.inputs import GeneratedInputArgumentsFactory
 
     from .base import DjangoType
-    from .relations import PendingRelation
 
 # The sidecar family one phase-2.5 binding pass runs over: every hook in one
 # ``_SidecarBindingSpec`` takes the same family's set classes.
 _SetT = TypeVar("_SetT", bound="type[FilterSet | OrderSet]")
 
 
-def _format_unresolved_targets_error(unresolved: list[PendingRelation]) -> str:
+def _format_unresolved_targets_error(
+    unresolved: list[tuple[type[models.Model], str, type[models.Model]]],
+) -> str:
     """Return the canonical unresolved relation target error message.
+
+    Each entry is ``(source_model, field_name, related_model)``.
 
     Sibling convention: ``_audit_primary_ambiguity`` below owns the canonical
     primary-ambiguity error string; ``types/base.py::_refuse_unknown_fields``
@@ -125,10 +129,9 @@ def _format_unresolved_targets_error(unresolved: list[PendingRelation]) -> str:
     are renamed or supplemented, update the formatters together.
     """
     lines = [
-        f"  - {pending.source_model.__name__}."
-        f"{introspection.text(pending.field_name)} -> "
-        f"{pending.related_model.__name__} (no registered DjangoType)"
-        for pending in unresolved
+        f"  - {source_model.__name__}.{introspection.text(field_name)} -> "
+        f"{related_model.__name__} (no registered DjangoType)"
+        for source_model, field_name, related_model in unresolved
     ]
     body = "\n".join(lines)
     return (
@@ -157,8 +160,8 @@ def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) 
     Runs exactly once per build, inside ``finalize_django_types()`` after the
     ``registry.is_finalized()`` short-circuit and before pending-relation
     resolution. The pre-resolution placement is what makes Phase 1
-    failure-atomic - an ambiguity raise leaves every collected class intact
-    and the pending-relation list preserved for a re-call. The underlying
+    failure-atomic - an ambiguity raise leaves every collected class intact,
+    its pending sentinels included, for a re-call. The underlying
     ``registry.models_with_multiple_types()`` generator is materialized once
     per build in ``finalize_django_types`` and passed to both audits.
     """
@@ -697,8 +700,8 @@ def finalize_django_types() -> None:
     Phase 1 is failure-atomic: the primary-ambiguity audit and the
     unresolved-target detection both complete before any class object is
     mutated. If ``_audit_primary_ambiguity`` or the unresolved-target check
-    raises ``ConfigurationError``, every collected class is left intact and
-    the pending-relation list is preserved for a re-call.
+    raises ``ConfigurationError``, every collected class is left intact, its
+    pending sentinels included, for a re-call.
 
     Phase 2 attaches the framework's auto relation resolvers; Phase 2.5
     applies declared interfaces to ``cls.__bases__``, gates Relay-node
@@ -757,27 +760,29 @@ def finalize_django_types() -> None:
 
     _audit_primary_ambiguity(multi_type_models)
 
-    unresolved: list[PendingRelation] = []
-    resolved: list[tuple[PendingRelation, type[DjangoType], FieldMeta]] = []
-    for pending in registry.iter_pending_relations():
-        target_type = registry.get(pending.related_model)
-        if target_type is None:
-            unresolved.append(pending)
-            continue
-        # Pending records are added after register_with_definition in
-        # DjangoType.__init_subclass__, from the same fields the field map holds.
-        definition = _definition_or_raise(pending.source_type)
-        resolved.append((pending, target_type, definition.field_map[pending.field_name]))
+    # A relation is pending while its annotation is the sentinel ``_build_annotations``
+    # installed; the rewrite below ends that, so a rerun never resolves it twice.
+    unresolved: list[tuple[type[models.Model], str, type[models.Model]]] = []
+    resolved: list[tuple[type[DjangoType], str, object]] = []
+    for type_cls, definition in _unfinalized_definitions():
+        for name, field_meta in definition.field_map.items():
+            related_model = field_meta.related_model
+            if related_model is None or (
+                type_cls.__annotations__.get(name) is not PendingRelationAnnotation
+            ):
+                continue
+            target_type = registry.get(related_model)
+            if target_type is None:
+                unresolved.append((definition.model, name, related_model))
+            else:
+                annotation = resolved_relation_annotation(field_meta, target_type)
+                resolved.append((type_cls, name, annotation))
 
     if unresolved:
         raise ConfigurationError(_format_unresolved_targets_error(unresolved))
 
-    for pending, target_type, field_meta in resolved:
-        pending.source_type.__annotations__[pending.field_name] = resolved_relation_annotation(
-            field_meta,
-            target_type,
-        )
-    registry.discard_pending([pending for pending, _, _ in resolved])
+    for type_cls, name, annotation in resolved:
+        type_cls.__annotations__[name] = annotation
 
     # Phase 2 runs BEFORE Phase 2.5; interface base injection cannot
     # supersede framework resolvers attached here. No Strawberry interface

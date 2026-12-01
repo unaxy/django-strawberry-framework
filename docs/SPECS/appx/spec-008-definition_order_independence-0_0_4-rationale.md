@@ -20,8 +20,8 @@ builds, after every module has registered.
   Strawberry does not have; the registry must tolerate incomplete graphs.
 - **What the package took.** The pattern, not the substrate: a sentinel annotation
   (`django_strawberry_framework/types/relations.py::PendingRelationAnnotation`) that the finalizer
-  rewrites in place, the later error point, and a registry that tolerates pending records until
-  finalization. The silent skip is refused outright.
+  rewrites in place, the later error point, and a registry that tolerates types whose relations
+  stay pending until finalization. The silent skip is refused outright.
 
 ## Prior art: Strawberry-Django
 
@@ -71,10 +71,10 @@ Spec: [Option 1][spec-008-option1], [Option 2][spec-008-option2], [Option 3][spe
   from a rich relation type to a generic placeholder is the failure the invariants refuse, so the
   fallback does not exist even as an emergency hatch; unresolved exposed relations raise instead.
 - **Option 4, deferred resolution, wins.** Its stated costs are the shipped structure: a
-  pending-relation registry (`django_strawberry_framework/types/relations.py::PendingRelation` and
-  `django_strawberry_framework/registry.py::TypeRegistry.add_pending_relation`), errors at
-  finalization, type definitions rewritten in place by the finalizer, and placeholder annotations
-  until targets resolve.
+  pending-relation sentinel annotation
+  (`django_strawberry_framework/types/relations.py::PendingRelationAnnotation`) that the finalizer
+  reads back from every unfinalized type, errors at finalization, and type definitions rewritten in
+  place by the finalizer once targets resolve.
 
 ## The finalization trigger
 
@@ -100,8 +100,8 @@ Spec: [The decision][spec-008-decision] and [Features that depend on this decisi
 
 - **Registry.** Several types may share a model; [`spec-018`][spec-018]'s `Meta.primary` names the
   one automatic relations bind to, ambiguity is a configuration error raised at finalization (a
-  registration-time raise would depend on import order), and pending records live beside finalized
-  ones on the same registry.
+  registration-time raise would depend on import order), and types with pending relations live beside
+  finalized ones on the same registry.
 - **User annotations.** A consumer-authored relation annotation overrides synthesis and may target a
   non-primary type. Validating that a manual annotation matches the Django relation's cardinality is
   a published deferral in the glossary, not a silent gap.

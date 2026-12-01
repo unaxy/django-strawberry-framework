@@ -10,17 +10,16 @@ Companion to [`spec-018-meta_primary-0_0_6.md`][spec-018]. The spec states the c
 ## Decision 2 — Registry data model
 
 - **Marking the primary inside `_types[model]`** (a flag on the list entries, or a sentinel position) rejected: `_primaries.get(model)` is an O(1) lookup on `registry.get`'s hot path; "no primary declared" is the absence of a key rather than a sentinel value; and the audit reads `_primaries.get(model) is None` against a multi-type model directly, with no scan.
-- **`_detach_type_from_model` owns the `_types` / `_models` lock-step removal**, shared by the rollback (Decision 3a) and the public `unregister`, so the two cannot drift on the "no empty list for a model with zero types" invariant. `_primaries` is deliberately outside it because the two callers disagree: `unregister` purges the primary slot, the rollback restores whatever primary predated its own call.
+- **`unregister` alone removes a type from `_types` / `_models`**, keeping the "no empty list for a model with zero types" invariant: `register_with_definition` refuses before `register` mutates, so no second removal path exists to drift from it.
 
 ## Decision 3 — `register` signature and collision rules
 
 - **The flip guard is symmetric.** A guard catching only `primary=False -> primary=True` on re-register would let a type stored as primary be re-registered with `primary=False` silently, contradicting the same contract from the other side. `requested != stored` covers both directions, and each direction has its own test.
 - **The duplicate-primary message names the model.** Once one model can carry several `DjangoType`s, an error naming only the two classes leaves a reader guessing which model the collision is about.
 
-## Decision 3a — `register_with_definition` rollback shape
+## Decision 3a — `register_with_definition` refusal order
 
-- **Skipping `register()` when the type is already registered rejected.** `register_definition` may still raise (a *different* definition for the same type), and the caller needs `register_with_definition` to either fully succeed or leave the registry untouched; snapshot-and-conditional-restore satisfies both the idempotent and the rollback paths.
-- **An unconditional pop on failure rejected.** A re-registration of an already-stored type is a no-op for `register()`, so an unconditional rollback would tear down pre-existing state the failing call never created.
+- **Refuse first, then register.** The caller needs `register_with_definition` to either fully succeed or leave the registry untouched. Checking the definition before `register()` mutates gives both with no restore step; a rollback after `register()` would have to undo only what its own call added, since a re-registration of an already-stored type is a no-op for `register()`.
 
 ## Decision 4 — `registry.get` semantics
 

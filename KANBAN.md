@@ -3769,7 +3769,7 @@ planned; three independent slices that ship in any order. Card body counts as co
 #### Scope
 
 - `DjangoTypeDefinition` dataclass with forward-reserved slots for every Layer 3 subsystem.
-- `PendingRelation` and pending-relation registry API (`add_pending_relation`, `iter_pending_relations`, `discard_pending`, `is_finalized`, `mark_finalized`, extended `clear`).
+- Pending relations tracked by the relation annotation itself (the `PendingRelationAnnotation` sentinel), and the registry finalization API (`is_finalized`, `mark_finalized`, extended `clear`).
 - `finalize_django_types()` three-phase finalizer (resolve pending → attach resolvers → `strawberry.type(cls)`), with phase-1 failure-atomicity and named-source-model error format.
 - Manual relation override contract: split `consumer_annotated_relation_fields` and `consumer_assigned_relation_fields` so annotation-only overrides keep the generated resolver while assigned-field / decorator overrides suppress it. Class-attribute shadowing of relation fields raises [`ConfigurationError`](docs/GLOSSARY.md#configurationerror).
 - `PendingRelationAnnotation` sentinel with metaclass `__repr__` that surfaces a useful `TypeError` body if `strawberry.Schema(...)` is constructed before finalization.

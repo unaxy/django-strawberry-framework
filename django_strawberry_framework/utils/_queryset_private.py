@@ -1,24 +1,23 @@
 """Typed reads and writes of the ``QuerySet`` and row state Django keeps in private attributes.
 
 The visibility seal, the optimizer and the write pipeline read and write a
-queryset's routing (``_db``, ``_hints``), its pending prefetches, the related
-objects it installs on its rows and its fetch mode. Django keeps all of
+queryset's routing (``_db``, ``_hints``) and its pending prefetches. Django keeps
 these as private ``QuerySet`` attributes that django-stubs does not declare, so
 every direct access is an unknown attribute to the type checker. Each one is spelled here
 once, under the type Django stores, and every caller goes through these
-functions instead of the attribute.
+functions instead of the attribute. A slot read or written through the instance
+``__dict__`` (``instance_state``) needs no attribute access, so a single-caller one is
+spelled at that caller.
 
-These are attribute reads and writes on a value already known to be a
-``QuerySet``. The related objects are cleared, and the fetch mode is read, through
-the instance ``__dict__``; only Django's own fetch modes are admitted
-(``is_django_fetch_mode``), so the write pipeline's base-manager read carries only a
-mode Django defines.
+Only Django's own fetch modes are admitted (``is_django_fetch_mode``), so the write
+pipeline's base-manager read carries only a mode Django defines.
 
-The model-row state Django's queryset iterators set lives here too: the
+The model-row state Django's queryset iterators set is read here too: the
 ``_state.peers`` list of weak references an iteration under a peer-tracking
 fetch mode shares across the rows it yields. A row may come from a consumer
 ``resolve_nodes`` override, so the read goes through the instance ``__dict__``
-and dispatches nothing.
+and dispatches nothing; django-stubs declares ``ModelState.peers``, so the write
+is a plain assignment at its caller.
 """
 
 from __future__ import annotations
@@ -29,7 +28,6 @@ from ._narrowing import instance_state, is_class
 from .imports import import_attr_if_importable
 
 if TYPE_CHECKING:
-    import weakref
     from typing import TypeAlias
 
     from django.db import models
@@ -72,17 +70,6 @@ def queryset_prefetch_lookups(
     return queryset._prefetch_related_lookups  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
 
 
-def clear_queryset_known_related_objects(queryset: models.QuerySet[models.Model, object]) -> None:
-    """Drop the related objects ``queryset`` would install on its rows instead of loading them.
-
-    A related manager's queryset carries its parent instance there (``_known_related_objects``),
-    so each row's forward relation to the parent is cached before any ``prefetch_related``
-    runs, and Django then skips a ``Prefetch`` on that relation. Django declares the slot on
-    every ``QuerySet`` and django-stubs does not, so it is written in the instance namespace.
-    """
-    instance_state(queryset)["_known_related_objects"] = {}
-
-
 def _django_fetch_mode_classes() -> frozenset[type[object]]:
     """Return Django's own fetch-mode classes, empty on a release without fetch modes.
 
@@ -112,16 +99,6 @@ def is_django_fetch_mode(value: object) -> TypeGuard[FetchMode]:
     return type(value) in _DJANGO_FETCH_MODE_CLASSES
 
 
-def queryset_fetch_mode(queryset: models.QuerySet[models.Model, object]) -> FetchMode | None:
-    """Return ``queryset``'s fetch mode when it is one of Django's own, else ``None``.
-
-    ``None`` below Django 6.1, where no queryset carries one. The slot is read from the
-    instance namespace (``vars``), so the read dispatches nothing.
-    """
-    fetch_mode = instance_state(queryset).get("_fetch_mode")
-    return fetch_mode if is_django_fetch_mode(fetch_mode) else None
-
-
 def model_row_peers(row: models.Model) -> object | None:
     """Return the peers list ``row``'s queryset iteration shares across its rows, or ``None``.
 
@@ -130,14 +107,6 @@ def model_row_peers(row: models.Model) -> object | None:
     (``ModelState.__getstate__`` drops the weak references).
     """
     return instance_state(instance_state(row)["_state"]).get("peers")
-
-
-def set_model_row_peers(
-    row: models.Model,
-    peers: list[weakref.ReferenceType[models.Model]],
-) -> None:
-    """Set the rows ``row`` batches its deferred and relation loads with under a peer-tracking mode."""
-    row._state.peers = peers
 
 
 def super_clone_queryset(owner: type[_QuerySetT], queryset: _QuerySetT) -> _QuerySetT:

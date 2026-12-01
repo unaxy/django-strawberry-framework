@@ -32,8 +32,8 @@ triggers the collection pipeline, which:
    shapes, ``fields``/``exclude`` exclusivity, deferred-key rejection,
    relation-only optimizer hints, and interfaces).
 3. Selects Django fields and builds a ``DjangoTypeDefinition``.
-4. Synthesizes scalar annotations and records unresolved relations as
-   pending records.
+4. Synthesizes scalar annotations and annotates every auto-synthesized
+   relation with the ``PendingRelationAnnotation`` sentinel.
 5. Registers the model/type pair for a later ``finalize_django_types()``
    pass.
 """
@@ -91,7 +91,7 @@ from django_strawberry_framework.utils.typing import is_async_callable, object_r
 
 from .converters import _field_output_type_for, convert_field_output
 from .definition import DjangoTypeDefinition, _check_graphql_name, surface_type_name
-from .relations import PendingRelation, PendingRelationAnnotation
+from .relations import PendingRelationAnnotation
 from .relay import install_is_type_of
 
 if TYPE_CHECKING:
@@ -727,7 +727,7 @@ class DjangoType:
                     "field via relay.NodeID[<pk_type>] if you need a different id "
                     "shape, or remove relay.Node from Meta.interfaces.",
                 )
-        synthesized, pending = _build_annotations(
+        synthesized = _build_annotations(
             cls,
             fields,
             source_model=model,
@@ -762,8 +762,6 @@ class DjangoType:
             relation_shapes=validated.relation_shapes,
         )
         registry.register_with_definition(model, cls, definition, primary=validated.primary)
-        for pending_relation in pending:
-            registry.add_pending_relation(pending_relation)
         cls.__annotations__ = {**synthesized, **consumer_annotations}
         cls.__django_strawberry_definition__ = definition
         install_is_type_of(cls)
@@ -1863,7 +1861,7 @@ def _build_annotations(
     nullable_overrides: frozenset[str] = _NO_FIELD_NAMES,
     required_overrides: frozenset[str] = _NO_FIELD_NAMES,
     filesystem_path_fields: frozenset[str] = _NO_FIELD_NAMES,
-) -> tuple[dict[str, object], list[PendingRelation]]:
+) -> dict[str, object]:
     """Build the annotation dict the Strawberry type decorator consumes.
 
     Field-by-field dispatch: non-relation entries in ``fields`` are
@@ -1871,9 +1869,9 @@ def _build_annotations(
     which sends a ``FileField`` / ``ImageField`` to the structured
     ``DjangoFileType`` / ``DjangoImageType`` object and delegates every
     other column unchanged to ``convert_scalar``). Auto-synthesized relation
-    entries always record a ``PendingRelation`` and set the annotation to
-    ``PendingRelationAnnotation``; ``finalize_django_types()`` resolves
-    them through ``registry.get(...)`` after every type has registered
+    entries always get the annotation ``PendingRelationAnnotation``;
+    ``finalize_django_types()`` resolves each field still carrying it
+    through ``registry.get(...)`` after every type has registered
     so multi-type / primary semantics apply uniformly. Consumer-authored
     fields short-circuit out of the synthesis loop on both branches: a
     name in ``consumer_authored_fields`` skips relation deferral at the
@@ -1932,7 +1930,7 @@ def _build_annotations(
             non-consumer-authored file/image columns upstream.
 
     Returns:
-        A tuple of ``(annotations, pending_relations)``.
+        The synthesized annotation dict.
 
     Raises:
         ConfigurationError: an unsupported scalar field type is encountered
@@ -1943,7 +1941,6 @@ def _build_annotations(
 
     """
     annotations: dict[str, object] = {}
-    pending: list[PendingRelation] = []
     type_name = surface_type_name(cls, meta_name)
     for field in fields:
         # Every ``ForeignObjectRel`` is a relation, so the ``else`` branch is a column.
@@ -1969,14 +1966,6 @@ def _build_annotations(
             # Deferred, never bound here: binding at ``__init_subclass__`` would freeze the
             # relation against whichever type is registered at that moment, which mis-binds
             # when a secondary registers before the primary (spec-018 Decision 6).
-            pending.append(
-                PendingRelation(
-                    source_type=cls,
-                    source_model=source_model,
-                    field_name=field.name,
-                    related_model=related_model,
-                ),
-            )
             annotations[field.name] = PendingRelationAnnotation
         else:
             if field.name in consumer_authored_fields:
@@ -2008,4 +1997,4 @@ def _build_annotations(
                 force_nullable=force_nullable,
                 expose_filesystem_path=field.name in filesystem_path_fields,
             )
-    return annotations, pending
+    return annotations

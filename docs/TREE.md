@@ -209,7 +209,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── list_field.py                 # ``DjangoListField`` - non-Relay ``list[T]`` field for root Query fields.
 ├── permissions.py                # Call-time cascade visibility: ``apply_cascade_permissions`` (sync + async).
 ├── py.typed
-├── registry.py                   # Registry for ``DjangoType`` metadata, pending relations, choice enums, and subsystem lifecycles.
+├── registry.py                   # Registry for ``DjangoType`` metadata, choice enums, and subsystem lifecycles.
 ├── relay.py                      # Root Relay refetch fields - ``DjangoNodeField`` / ``DjangoNodesField``.
 ├── resource_policy.py            # ``ResourcePolicy`` - the one immutable execution resource budget for a request.
 ├── routers.py                    # Channels ASGI router: Django owns HTTP, the package composes WebSocket.
@@ -292,7 +292,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   ├── converters.py             # Django model-field -> Strawberry type conversion, choice enums, and file / image output types.
 │   ├── definition.py             # ``DjangoTypeDefinition`` - canonical metadata for collected ``DjangoType`` classes.
 │   ├── finalizer.py              # ``finalize_django_types()`` - the once-only finalization gate for collected ``DjangoType`` classes.
-│   ├── relations.py              # Pending relation records for definition-order-independent ``DjangoType`` finalization.
+│   ├── relations.py              # The pending-relation sentinel for definition-order-independent ``DjangoType`` finalization.
 │   ├── relay.py                  # Internal Relay helpers - interface injection, node resolver defaults, and GlobalID strategies.
 │   └── resolvers.py              # Generated relation and file-field resolvers for finalized ``DjangoType`` classes.
 └── utils/    # Cross-cutting infrastructure shared across django-strawberry-framework subsystems.
@@ -347,7 +347,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── keyset.py                     # Keyset (value-encoded) stable cursors - the ``Meta.cursor_field`` opt-in.
 ├── list_field.py                 # ``DjangoListField`` - non-Relay ``list[T]`` field for root Query fields.
 ├── py.typed
-├── registry.py                   # Registry for ``DjangoType`` metadata, pending relations, choice enums, and subsystem lifecycles.
+├── registry.py                   # Registry for ``DjangoType`` metadata, choice enums, and subsystem lifecycles.
 ├── relay.py                      # Root Relay refetch fields - ``DjangoNodeField`` / ``DjangoNodesField``.
 ├── resource_policy.py            # ``ResourcePolicy`` - the one immutable execution resource budget for a request.
 ├── routers.py                    # Channels ASGI router: Django owns HTTP, the package composes WebSocket.
@@ -435,7 +435,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   ├── converters.py             # Django model-field -> Strawberry type conversion, choice enums, and file / image output types.
 │   ├── definition.py             # ``DjangoTypeDefinition`` - canonical metadata for collected ``DjangoType`` classes.
 │   ├── finalizer.py              # ``finalize_django_types()`` - the once-only finalization gate for collected ``DjangoType`` classes.
-│   ├── relations.py              # Pending relation records for definition-order-independent ``DjangoType`` finalization.
+│   ├── relations.py              # The pending-relation sentinel for definition-order-independent ``DjangoType`` finalization.
 │   ├── relay.py                  # Internal Relay helpers - interface injection, node resolver defaults, and GlobalID strategies.
 │   └── resolvers.py              # Generated relation and file-field resolvers for finalized ``DjangoType`` classes.
 └── utils/    # Cross-cutting infrastructure shared across django-strawberry-framework subsystems.
@@ -664,7 +664,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_definition_relations.py  # DjangoTypeDefinition tests for related-target lookup, GraphQL naming, and Relay ID detection.
 │   ├── test_finalizer.py         # Finalizer malformed-state boundaries.
 │   ├── test_generic_foreign_key.py  # DjangoType tests for GenericForeignKey rejection and GenericRelation support.
-│   ├── test_relations.py         # PendingRelation tests for identity semantics, frozen fields and the sentinel annotation repr.
+│   ├── test_relations.py         # PendingRelationAnnotation tests for the sentinel annotation repr.
 │   ├── test_relay_interfaces.py  # DjangoType Relay interface tests for Node wiring and resolver contracts.
 │   ├── test_resolvers.py         # Relation resolver tests for FK-id elision, N+1 strictness, and multi-database routing.
 │   └── fixtures/    # Fixture modules for cross-module DjangoType resolution tests.
@@ -1067,7 +1067,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_definition_relations.py  # DjangoTypeDefinition tests for related-target lookup, GraphQL naming, and Relay ID detection.
 │   ├── test_finalizer.py         # Finalizer malformed-state boundaries.
 │   ├── test_generic_foreign_key.py  # DjangoType tests for GenericForeignKey rejection and GenericRelation support.
-│   ├── test_relations.py         # PendingRelation tests for identity semantics, frozen fields and the sentinel annotation repr.
+│   ├── test_relations.py         # PendingRelationAnnotation tests for the sentinel annotation repr.
 │   ├── test_relay_interfaces.py  # DjangoType Relay interface tests for Node wiring and resolver contracts.
 │   ├── test_resolvers.py         # Relation resolver tests for FK-id elision, N+1 strictness, and multi-database routing.
 │   └── fixtures/    # Fixture modules for cross-module DjangoType resolution tests.
