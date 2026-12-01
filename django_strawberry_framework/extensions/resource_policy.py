@@ -156,7 +156,6 @@ from django_strawberry_framework.utils.typing import (
     graphql_type_of,
     is_graphql_list,
     published_python_name,
-    strawberry_schema_from_schema,
     unwrap_non_null,
     wrapped_resolver,
 )
@@ -867,7 +866,8 @@ def _bound_scalar(graphql_schema: GraphQLSchema, python_type: object) -> GraphQL
     whose ``DEFINITION_BACKREF`` is that definition. ``None`` for a schema that
     is not Strawberry's, or one that does not publish the type.
     """
-    strawberry_schema = strawberry_schema_from_schema(graphql_schema)
+    # Strawberry's ``Schema.__init__`` files itself on the graphql-core schema it builds.
+    strawberry_schema = read_attr(graphql_schema, "_strawberry_schema", graphql_schema)
     registry: object = read_attr(
         read_attr(strawberry_schema, "schema_converter", None),
         "scalar_registry",

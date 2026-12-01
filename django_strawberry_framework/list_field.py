@@ -10,14 +10,13 @@ import functools
 import inspect
 from dataclasses import dataclass
 from types import GenericAlias
-from typing import TYPE_CHECKING, Literal, TypeVar, cast, get_args
+from typing import TYPE_CHECKING, ClassVar, Literal, TypeVar, cast, get_args
 
 import strawberry
 from graphql import GraphQLError
 from strawberry.types import Info
-from typing_extensions import override
 
-from .exceptions import ConfigurationError, DjangoStrawberryFrameworkError
+from .exceptions import ConfigurationError, DjangoStrawberryFrameworkError, _PickledByArguments
 from .optimizer.plans import has_random_term
 from .registry import registry
 from .resource_policy import (
@@ -170,7 +169,7 @@ def _validate_relay_djangotype_target(
 
 # basedpyright: ``GraphQLError.__init__`` calls ``super().__init__(message)``, which reaches
 # ``BaseException.__init__`` through the package base (it defines no ``__init__``)
-class ListArgumentError(GraphQLError, DjangoStrawberryFrameworkError):  # pyright: ignore[reportUnsafeMultipleInheritance]
+class ListArgumentError(_PickledByArguments, GraphQLError, DjangoStrawberryFrameworkError):  # pyright: ignore[reportUnsafeMultipleInheritance]
     """An argument to ``DjangoListField`` was invalid or violated policy bounds.
 
     Dual-inherits ``GraphQLError`` (so Strawberry/GraphQL transport serializes it
@@ -182,6 +181,15 @@ class ListArgumentError(GraphQLError, DjangoStrawberryFrameworkError):  # pyrigh
     admitted. A wire ``Int`` is a 32-bit value, and any int parsed from request text is
     within ``sys.get_int_max_str_digits()``, so its ``repr`` never raises.
     """
+
+    _pickle_arguments: ClassVar[tuple[str, ...]] = (
+        "field",
+        "argument",
+        "reason",
+        "value",
+        "ceiling",
+        "order_argument",
+    )
 
     def __init__(
         self,
@@ -241,22 +249,6 @@ class ListArgumentError(GraphQLError, DjangoStrawberryFrameworkError):  # pyrigh
             detail["ceiling"] = ceiling
 
         super().__init__(msg, extensions=coded_error_extensions("LIST_ARGUMENT_INVALID", **detail))
-
-    @override
-    def __reduce__(self) -> tuple[object, ...]:
-        """Preserve constructor arguments and instance state across pickle roundtrips."""
-        return (
-            type(self),
-            (
-                self.field,
-                self.argument,
-                self.reason,
-                self.value,
-                self.ceiling,
-                self.order_argument,
-            ),
-            vars(self),  # the exception's own pickle state, read by its own __reduce__
-        )
 
 
 # ``slots=True`` is deliberately absent: combined with ``frozen=True`` the

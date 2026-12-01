@@ -9,6 +9,8 @@ whose modules import this one.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from typing_extensions import override
 
 __all__ = (
@@ -32,6 +34,26 @@ class DjangoStrawberryFrameworkError(Exception):
     one of these with its own object as the message gets that object's own
     ``__str__`` / ``__repr__``, exactly as with any other exception.
     """
+
+
+class _PickledByArguments:
+    """Mixin: pickle an exception as its class called with the attributes ``_pickle_arguments`` names.
+
+    The constructor arguments come back in ``_pickle_arguments`` order and the
+    instance ``__dict__`` is restored as the pickle state, so a roundtrip keeps
+    every attribute an ``__init__`` derived or a raise site set afterwards.
+    """
+
+    _pickle_arguments: ClassVar[tuple[str, ...]]
+
+    @override
+    def __reduce__(self) -> tuple[object, ...]:
+        """Preserve constructor arguments and instance state across pickle roundtrips."""
+        return (
+            type(self),
+            tuple(getattr(self, name) for name in self._pickle_arguments),
+            vars(self),
+        )
 
 
 class ConfigurationError(DjangoStrawberryFrameworkError):
@@ -86,7 +108,7 @@ def _terminal_label(terminal: object) -> str:
     return introspection.kind(terminal)
 
 
-class PathResolutionError(ConfigurationError):
+class PathResolutionError(_PickledByArguments, ConfigurationError):
     """Raised when a model-field path cannot be strictly classified.
 
     Subclasses ``ConfigurationError`` (not ``OptimizerError``): a path that
@@ -119,6 +141,8 @@ class PathResolutionError(ConfigurationError):
     the offending segment so the failure is actionable.
     """
 
+    _pickle_arguments: ClassVar[tuple[str, ...]] = ("model", "field_path", "segment")
+
     def __init__(
         self,
         model: object,
@@ -134,17 +158,8 @@ class PathResolutionError(ConfigurationError):
         self.field_path: str = field_path
         self.segment: str = segment
 
-    @override
-    def __reduce__(self) -> tuple[object, ...]:
-        """Preserve constructor arguments and instance state across pickle roundtrips."""
-        return (
-            type(self),
-            (self.model, self.field_path, self.segment),
-            vars(self),  # the exception's own pickle state, read by its own __reduce__
-        )
 
-
-class LookupValidationError(ConfigurationError):
+class LookupValidationError(_PickledByArguments, ConfigurationError):
     """Raised when a django-filter lookup expression is invalid for a terminal.
 
     Distinct from ``PathResolutionError``: path classification and lookup
@@ -170,6 +185,8 @@ class LookupValidationError(ConfigurationError):
     offending part so the failure is actionable.
     """
 
+    _pickle_arguments: ClassVar[tuple[str, ...]] = ("terminal", "lookup_expr", "part")
+
     def __init__(
         self,
         terminal: object,
@@ -185,15 +202,6 @@ class LookupValidationError(ConfigurationError):
         self.terminal: object = terminal
         self.lookup_expr: str = lookup_expr
         self.part: str = part
-
-    @override
-    def __reduce__(self) -> tuple[object, ...]:
-        """Preserve constructor arguments and instance state across pickle roundtrips."""
-        return (
-            type(self),
-            (self.terminal, self.lookup_expr, self.part),
-            vars(self),  # the exception's own pickle state, read by its own __reduce__
-        )
 
 
 class OptimizerError(DjangoStrawberryFrameworkError):

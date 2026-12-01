@@ -18,10 +18,10 @@ and the GlobalID-callable validator share:
   callable marked by ``markcoroutinefunction``.
 
 And to the brittle Strawberry-private ``_strawberry_schema`` / ``.config``
-accessors (``strawberry_schema_from_*`` / ``schema_config_from_info``): the
+accessors (``strawberry_schema_from_info`` / ``schema_config_from_info``): the
 optimizer middleware, nested planner, and connection window helpers all need
 the same dig from plan-time graphql-core ``info`` and resolve-time Strawberry
-``Info``, so the private attribute name lives in exactly one place.
+``Info``.
 
 And to the published-name readers (``published_argument`` /
 ``published_python_name``): a request-time reader learns the name the
@@ -147,7 +147,6 @@ __all__ = (
     "return_type_of",
     "schema_config_from_info",
     "strawberry_schema_from_info",
-    "strawberry_schema_from_schema",
     "unwrap_non_null",
     "wrapped_resolver",
 )
@@ -180,17 +179,6 @@ def call_forwarded(
     itself spells its arguments, so the checker sees them.
     """
     return method(*args, **kwargs)
-
-
-def strawberry_schema_from_schema(schema: object) -> object:
-    """Unwrap a Strawberry Schema to its inner schema; return ``schema`` if already unwrapped.
-
-    Centralizes the brittle Strawberry-private ``_strawberry_schema`` contract.
-    Test fixtures sometimes pass the inner schema directly, so the fallback is
-    the input itself.
-    """
-    unwrapped = getattr(schema, "_strawberry_schema", None)
-    return schema if unwrapped is None else unwrapped
 
 
 def strawberry_schema_from_info(info: object) -> "Schema | None":

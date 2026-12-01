@@ -55,14 +55,13 @@ import time
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, fields, replace
 from itertools import islice
-from typing import TYPE_CHECKING, TypeGuard, TypeVar, overload
+from typing import TYPE_CHECKING, ClassVar, TypeGuard, TypeVar, overload
 
 from django.db.models import Model, QuerySet
 from graphql import GraphQLError
-from typing_extensions import override
 
 from .conf import resource_policy_setting
-from .exceptions import ConfigurationError, DjangoStrawberryFrameworkError
+from .exceptions import ConfigurationError, DjangoStrawberryFrameworkError, _PickledByArguments
 from .utils import introspection
 from .utils._narrowing import iter_of, read_attr, require_instance
 from .utils.context import get_context_value, stash_on_context
@@ -112,7 +111,7 @@ DST_RESOURCE_DEADLINE = "dst_resource_deadline"
 
 # basedpyright: ``GraphQLError.__init__`` calls ``super().__init__(message)``, which reaches
 # ``BaseException.__init__`` through the package base (it defines no ``__init__``)
-class ResourceLimitExceeded(GraphQLError, DjangoStrawberryFrameworkError):  # pyright: ignore[reportUnsafeMultipleInheritance]  # noqa: N818 - the wire-visible name of a bound rejection, not an internal error class
+class ResourceLimitExceeded(_PickledByArguments, GraphQLError, DjangoStrawberryFrameworkError):  # pyright: ignore[reportUnsafeMultipleInheritance]  # noqa: N818 - the wire-visible name of a bound rejection, not an internal error class
     """A request exceeded one of its resource bounds; nothing was executed.
 
     Multiple-inherits ``GraphQLError`` (so the rejection travels the wire as a
@@ -128,6 +127,13 @@ class ResourceLimitExceeded(GraphQLError, DjangoStrawberryFrameworkError):  # py
     three ride in ``extensions`` so a client can act on the rejection without
     parsing prose.
     """
+
+    _pickle_arguments: ClassVar[tuple[str, ...]] = (
+        "bound",
+        "limit",
+        "charged",
+        "detail",
+    )
 
     def __init__(
         self,
@@ -151,20 +157,6 @@ class ResourceLimitExceeded(GraphQLError, DjangoStrawberryFrameworkError):  # py
         self.limit: int = limit
         self.charged: int = charged
         self.detail: str = detail
-
-    @override
-    def __reduce__(self) -> tuple[object, ...]:
-        """Preserve constructor arguments and instance state across pickle roundtrips."""
-        return (
-            type(self),
-            (
-                self.bound,
-                self.limit,
-                self.charged,
-                self.detail,
-            ),
-            self.__dict__,
-        )
 
 
 def _is_builtin_number(value: object) -> TypeGuard[int | float]:

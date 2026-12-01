@@ -224,21 +224,6 @@ def _forward_join_columns(field: object) -> tuple[str, ...]:
     return _precomputed_attnames(field, "link_target_attnames")
 
 
-def _m2m_join_columns(field: object) -> tuple[str, ...]:
-    """Return the related model's pk attname, the only child column an M2M prefetch needs.
-
-    Django selects the attach key itself from the through table
-    (``ManyRelatedManager.get_prefetch_querysets`` adds one
-    ``_prefetch_related_val_<attname>`` select per through-table source column
-    and keys ``rel_obj_attr`` on those), so the related row contributes no link
-    column of its own.
-    """
-    related_model = read_attr(field, "related_model")
-    # A model's pk ``attname`` is its column name, a string.
-    pk = read_attr(read_attr(related_model, "_meta"), "pk")
-    return (require(read_attr(pk, "attname"), is_str),)
-
-
 def _generic_child_attname(field: object, name_attr: str) -> str:
     """Return the child column attname a ``GenericRelation`` names via ``name_attr``.
 
@@ -295,7 +280,10 @@ def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescrip
         lateral_shape = LateralJoinShape.DIRECT_FK
     elif is_m2m:
         partition = _partition_expr(field)
-        parent_join_columns = _m2m_join_columns(field)
+        # Django keys the attach on the through table's source columns
+        # (``ManyRelatedManager.get_prefetch_querysets``); the related row adds only its pk.
+        pk = read_attr(read_attr(read_attr(field, "related_model"), "_meta"), "pk")
+        parent_join_columns = (require(read_attr(pk, "attname"), is_str),)
         lateral_shape = LateralJoinShape.THROUGH_TABLE
         parent_link_field, through_child_field = m2m_through_link_fields(field)
     elif windowable:

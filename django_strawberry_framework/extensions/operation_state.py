@@ -186,7 +186,13 @@ class OperationState:
         the caller's answer to who ends it.
         """
         self._resumed_bindings.append(functools.partial(_bind_resumed, variable, value))
-        return _register_resumed_binding(variable, token)
+        # No resume takes the token on the ordinary operation path, where the scope that
+        # armed the value also ends it; a plain ``strawberry.Schema`` has no runner either.
+        registrar = _RESUME_REGISTRARS.get()
+        if registrar is None:
+            return False
+        registrar.append(functools.partial(_reset_adopted_binding, variable, token))
+        return True
 
     def resumed_bindings(self) -> tuple[Callable[[], _Binding], ...]:
         """One rebind per variable an extension asked the runner to bind again on resume.
@@ -259,21 +265,6 @@ _RESUME_REGISTRARS: ContextVar[list[_Binding] | None] = ContextVar(
     "django_strawberry_framework_resume_registrar",
     default=None,
 )
-
-
-def _register_resumed_binding(variable: ContextVar[_ValueT], token: Token[_ValueT]) -> bool:
-    """Hand ``token`` to the resume driving this task, if one is; say whether it took it.
-
-    Nothing to hand it to on the ordinary operation path, where the scope that
-    armed the value is also the scope that ends it, in the task that made the
-    token. A plain ``strawberry.Schema`` has no runner and reaches this the same
-    way.
-    """
-    registrar = _RESUME_REGISTRARS.get()
-    if registrar is None:
-        return False
-    registrar.append(functools.partial(_reset_adopted_binding, variable, token))
-    return True
 
 
 class _OperationModeMarker(SchemaExtension):

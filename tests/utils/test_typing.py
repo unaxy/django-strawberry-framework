@@ -39,7 +39,6 @@ from django_strawberry_framework.utils.typing import (
     published_python_name,
     schema_config_from_info,
     strawberry_schema_from_info,
-    strawberry_schema_from_schema,
     unwrap_non_null,
 )
 from tests._info import make_info, raw_info_of
@@ -64,7 +63,6 @@ def test_typing_exports_all() -> None:
         "return_type_of",
         "schema_config_from_info",
         "strawberry_schema_from_info",
-        "strawberry_schema_from_schema",
         "unwrap_non_null",
         "wrapped_resolver",
     )
@@ -175,13 +173,8 @@ def test_is_async_callable_sees_through_supported_wrappers(
     assert is_async_callable(value) is expected
 
 
-def test_strawberry_schema_from_info_and_schema() -> None:
-    """Private ``_strawberry_schema`` digs stay on the shared typing helpers."""
-    inner = object()
-    assert strawberry_schema_from_schema(SimpleNamespace(_strawberry_schema=inner)) is inner
-    assert strawberry_schema_from_schema(inner) is inner
-    null_schema = SimpleNamespace(_strawberry_schema=None)
-    assert strawberry_schema_from_schema(null_schema) is null_schema
+def test_strawberry_schema_from_info_answers_none_without_a_schema() -> None:
+    """An info with no schema, or a schema with no ``_strawberry_schema``, answers ``None``."""
     assert strawberry_schema_from_info(SimpleNamespace(schema=SimpleNamespace())) is None
     assert strawberry_schema_from_info(SimpleNamespace()) is None
 
