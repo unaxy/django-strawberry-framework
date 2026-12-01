@@ -28,7 +28,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from itertools import takewhile
 from types import GenericAlias, MappingProxyType
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Generic, TypeVar
 
 import strawberry
 from django import forms
@@ -107,7 +107,7 @@ from django_strawberry_framework.utils.querysets import (
     joinless_relation_on,
 )
 from django_strawberry_framework.utils.relations import generated_column_source
-from django_strawberry_framework.utils.strings import flatten_lookup_path, pascal_case_or_raise
+from django_strawberry_framework.utils.strings import flatten_lookup_path
 from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.utils.widgets import (
     multi_widget_keys,
@@ -133,7 +133,6 @@ from .base import (
     _compared_columns,
     _declared_field_name,
     _EnumMemberFilterMixin,
-    _filterset_lookup_lhs_path,
     _filterset_lookup_operand,
     _filterset_lookup_source_field,
     _filterset_model_field,
@@ -1343,8 +1342,8 @@ def _served_reach(
 def _range_axis_scalar(filter_instance: Filter, filterset_cls: type[FilterSet]) -> object:
     """Return the scalar both axes of a range filter's own form clean, the build refusing two.
 
-    The range input carries one scalar for both bounds (``_build_range_input_class``:
-    ``start`` and ``end`` of one type, under one generated name per value path), so a
+    The range input carries one scalar for both bounds (``RangeInput[T]``: ``start``
+    and ``end`` of one type), so a
     ``MultiValueField`` whose axes clean different kinds (``fields=(forms.DateField(),
     forms.IntegerField())``) has no type that each bound's form can clean, and is a
     ``ConfigurationError`` naming the filter as declared (``_declaration_of``).
@@ -2105,11 +2104,9 @@ def convert_filter_to_input_annotation(
     Dispatch rides ``utils/converters.py::convert_with_mro`` with the same
     kind table ``normalize_input_value`` uses.
 
-    ``filterset_cls`` (the ``FilterSet`` whose leaf this is) qualifies the nested
-    ``RangeFilter`` sub-input class name so two filtersets sharing a ``field_name``
-    mint two distinct GraphQL type names (spec-027 forward path; see
-    ``_build_range_input_class``, which also covers the set/field splits that still
-    meet), and names a choice enum when no type owns the set (``_enum_prefix``).
+    ``filterset_cls`` (the ``FilterSet`` whose leaf this is) names a choice enum when no
+    type owns the set (``_enum_prefix``); a range is ``RangeInput[<axis scalar>]``, which
+    Strawberry names from the scalar alone.
 
     A ``LookupChoiceFilter`` raises ``ConfigurationError`` before anything reads it:
     it filters by a value and a lookup read from two form-data keys (``<name>`` and
@@ -2195,7 +2192,7 @@ def convert_filter_to_input_annotation(
             _refuse_form_serving_no_value(matched, inner, filterset_cls, _range_bounds)
         else:
             inner = _range_axis_scalar(matched, filterset_cls)
-        return _build_range_input_class(matched, inner, filterset_cls)
+        return RangeInput[inner]
 
     def _list(matched: Filter) -> object:
         column = _array_element_column(matched, model_field, filterset_cls)
@@ -2432,79 +2429,18 @@ def _unwrap_enum_member(value: object) -> object:
     return value
 
 
-def _build_range_input_class(
-    filter_instance: Filter,
-    inner: object,
-    filterset_cls: type[FilterSet],
-) -> type[object]:
-    """Return a Strawberry input dataclass with ``start: T | None`` and ``end: T | None``.
-
-    Each call builds a fresh class and nothing caches it: the name and axes depend
-    only on the owning filterset, the Django field path and the inner scalar, and
-    the arguments factory builds each filterset's input once per generation.
-
-    The class name is qualified by the owning ``FilterSet`` and stemmed on the value path,
-    the ``field_name`` followed by every transform Django's query applies ahead of the
-    lookup (``filters/base.py::_filterset_lookup_lhs_path``) --
-    ``f"{filterset_cls.__name__}{Pascal(value_path)}RangeInputType"``, so
-    ``RangeFilter(field_name="occurred_at", lookup_expr="year__range")``, a bare
-    ``lookup_expr="year"`` and ``RangeFilter(field_name="occurred_at__year",
-    lookup_expr="range")`` all spell ``OccurredAtYear`` and a ``range`` over the column
-    itself ``OccurredAt``, two types whose axes differ (``Int`` and ``DateTime``); a
-    ``method=`` filter's bounds are its column's, so its stem is the ``field_name``; a set
-    with no model, a path no query of the model resolves (an annotation, a
-    ``FilteredRelation`` alias) and a ``lookup_expr`` no walk accepts are stemmed on the
-    ``field_name`` and the ``lookup_expr`` parts ahead of the last -- mirroring the
-    per-field operator-bag naming (``ClassBasedTypeNameMixin.type_name_for``). Without
-    this qualifier the name
-    derived from ``field_name`` alone, so two filtersets that share a
-    ``field_name`` for a ``RangeFilter`` (e.g. both filter a ``price`` column)
-    each mint a DISTINCT sub-input class under the SAME GraphQL type name, and
-    two filtersets serving one schema with ranges of different scalars (a
-    ``date`` range vs an ``int`` range) could not share it. The qualifier keeps
-    the common case distinct; it is not injective (``A`` over ``b_c`` and ``AB``
-    over ``c`` both spell ``ABCRangeInputType``, and ``shelf__code`` /
-    ``shelf_code`` in one set share a stem). These nested classes are embedded
-    directly in the annotation, NOT materialized through Decision 9's
-    ``_materialized_names`` ledger, so the arguments factory claims each one
-    through ``utils/inputs.py::claim_generated_type_name`` when it claims its
-    set's root: two ranges of different axes under one name reached from one set
-    raise ``ConfigurationError`` at finalize, and a pair from two sets fails only
-    a schema serving both.
-    """
-    field_name = getattr(filter_instance, "field_name", "field") or "field"
-    lookup_expr = filter_instance.lookup_expr
-    if read_attr(filter_instance, "method", None) is not None:
-        # A ``method=`` filter's bounds are its column's (``_filterset_lookup_operand``).
-        value_path = field_name
-    else:
-        # Where no query of the model walks the path (no model, an alias or annotation only
-        # the queryset holds, an unwalkable ``lookup_expr``), the stem keeps the parts the
-        # ``lookup_expr`` spells ahead of the last.
-        value_path = _filterset_lookup_lhs_path(
-            filterset_cls,
-            field_name,
-            lookup_expr,
-        ) or LOOKUP_SEP.join((field_name, *lookup_expr.split(LOOKUP_SEP)[:-1]))
-    # A stem with no word character would collide on the generated name, so it raises.
-    stem = pascal_case_or_raise(
-        value_path,
-        make_error=lambda bad: ConfigurationError(
-            f"RangeFilter stem {bad!r} contains no word characters; rename the "
-            "RangeFilter's `field_name=` so its name has at least one alphanumeric token.",
-        ),
-    )
-    cls_name = f"{filterset_cls.__name__}{stem}RangeInputType"
-    return build_input_class(
-        cls_name,
-        [
-            ("start", optional_annotation(inner), {"default": None}),
-            ("end", optional_annotation(inner), {"default": None}),
-        ],
-    )
+_RangeAxisT = TypeVar("_RangeAxisT")
 
 
-#: The axes a range input carries: ``_build_range_input_class`` declares exactly these.
+@strawberry.input
+class RangeInput(Generic[_RangeAxisT]):
+    """A range filter's two bounds, each optional; Strawberry names each specialisation."""
+
+    start: _RangeAxisT | None = None
+    end: _RangeAxisT | None = None
+
+
+#: The axes a range input carries: ``RangeInput`` declares exactly these.
 _RANGE_AXES = frozenset({"start", "end"})
 
 

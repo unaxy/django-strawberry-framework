@@ -25267,16 +25267,15 @@ def _rendered_input_type(type_ref: JSONObject) -> str:
 @pytest.mark.parametrize(
     ("input_type", "field", "sdl"),
     [
-        pytest.param("ShelfFilterPkRangeInputType", "start", "Int", id="pk-range-start"),
-        pytest.param("ShelfFilterPkRangeInputType", "end", "Int", id="pk-range-end"),
-        pytest.param("ShelfFilterIdRangeInputType", "start", "Int", id="id-range-start"),
+        pytest.param("ShelfFilterPkSpanFilterInputType", "range", "IntRangeInput", id="pk-range"),
+        pytest.param("ShelfFilterIdSpanFilterInputType", "range", "IntRangeInput", id="id-range"),
         pytest.param("ShelfFilterPkAmongFilterInputType", "in", "[Int!]", id="pk-list"),
         pytest.param("ShelfFilterIdFilterInputType", "in", "[Int!]", id="id-list"),
         pytest.param(
-            "ShelfFilterBranchPkRangeInputType",
-            "start",
-            "Int",
-            id="relation-pk-range-start",
+            "ShelfFilterBranchPkSpanFilterInputType",
+            "range",
+            "IntRangeInput",
+            id="relation-pk-range",
         ),
         pytest.param(
             "ShelfFilterBranchPkAmongFilterInputType",
@@ -25285,10 +25284,10 @@ def _rendered_input_type(type_ref: JSONObject) -> str:
             id="relation-pk-list",
         ),
         pytest.param(
-            "PatronProfileFilterPkRangeInputType",
-            "start",
-            "Int",
-            id="relation-valued-pk-range-start",
+            "PatronProfileFilterPkSpanFilterInputType",
+            "range",
+            "IntRangeInput",
+            id="relation-valued-pk-range",
         ),
         pytest.param(
             "PatronProfileFilterPkAmongFilterInputType",
@@ -25308,7 +25307,8 @@ def test_declared_pk_leaf_publishes_the_primary_key_column_scalar(
     ``ShelfFilter.pk_span`` / ``pk_among`` over ``Shelf.id``, ``branch_pk_span`` /
     ``branch_pk_among`` over ``Branch.id`` and ``PatronProfileFilter.pk_span`` /
     ``pk_among`` over the ``patron`` one-to-one primary key, which stores ``Patron.id``:
-    each is ``Int`` as ``id_span`` and the generated ``id`` ``in`` are, never ``String``.
+    each is ``Int`` (a range of them ``IntRangeInput``) as ``id_span`` and the generated
+    ``id`` ``in`` are, never ``String``.
     """
     data = _assert_graphql_success(_INPUT_FIELD_TYPES, variables={"name": input_type})
 

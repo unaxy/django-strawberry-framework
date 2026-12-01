@@ -20,8 +20,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 import strawberry
 from apps.library.models import Branch, Shelf
+from apps.scalars.models import ScalarSpecimen
 from django import forms
-from django.db.models import IntegerField, Model, TextField
+from django.db.models import Model
 from django_filters import CharFilter
 from graphql import FieldNode, NameNode
 from graphql.execution import Executor
@@ -32,12 +33,12 @@ from strawberry.exceptions import DuplicatedTypeName
 from strawberry.extensions.base_extension import SchemaExtension
 from strawberry.extensions.runner import SchemaExtensionsRunner
 from strawberry.schema.config import StrawberryConfig
+from strawberry.schema.name_converter import NameConverter
+from strawberry.tools import merge_types
 from strawberry.types import ExecutionContext as StrawberryExecutionContext
 from strawberry.types import ExecutionResult
+from strawberry.types.base import StrawberryObjectDefinition, StrawberryType
 from typing_extensions import override
-
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
 
 from django_strawberry_framework import (
     DjangoConnection,
@@ -56,6 +57,9 @@ from django_strawberry_framework.extensions.error_policy import DjangoErrorPolic
 from django_strawberry_framework.extensions.operation_state import _ResumedStream
 from django_strawberry_framework.extensions.resource_policy import DjangoResourcePolicyExtension
 from django_strawberry_framework.filters import FilterSet, RangeFilter
+from django_strawberry_framework.management.commands.inspect_django_type import (
+    _converter_type_name,
+)
 from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.resource_policy import ResourcePolicy, bounded_rows
@@ -69,6 +73,9 @@ from tests._idioms import (
     ModelSerializerBase,
     declare_django_type,
 )
+
+if TYPE_CHECKING:
+    from strawberry.directive import StrawberryDirective
 
 
 def _unchecked_entries(*entries: object) -> list[SchemaExtension]:
@@ -809,39 +816,28 @@ def _set_member_split() -> tuple[_ClashSide, _ClashSide]:
 
 
 def _range_split() -> tuple[_ClashSide, _ClashSide]:
-    """``A`` over ``b_c`` and ``AB`` over ``c`` spell one range name, of two axis types."""
+    """The ``set_code`` / ``code`` split, its bags embedding an ``Int`` and a ``String`` range."""
 
-    class _IntRangeRow(Model):
-        b_c: IntegerField[float | int | str | Combinable, int] = IntegerField()
-
-        class Meta:
-            app_label = "library"
-            managed = False
-
-    class _TextRangeRow(Model):
-        c: TextField[str | Combinable, str] = TextField()
+    class BookFilter(FilterSet):
+        set_code = RangeFilter(field_name="id")
 
         class Meta:
-            app_label = "library"
-            managed = False
-
-    class A(FilterSet):
-        x = RangeFilter(field_name="b_c")
-
-        class Meta:
-            model = _IntRangeRow
+            model = Branch
             fields = []
 
-    class AB(FilterSet):
-        y = RangeFilter(field_name="c")
+    class BookFilterSet(FilterSet):
+        code = RangeFilter(field_name="code")
 
         class Meta:
-            model = _TextRangeRow
+            model = Shelf
             fields = []
 
-    ints = _node("IntRangeNode", _IntRangeRow, ("id",), filterset_class=A)
-    texts = _node("TextRangeNode", _TextRangeRow, ("id",), filterset_class=AB)
-    return _ClashSide(_connection("ints", ints)), _ClashSide(_connection("texts", texts))
+    branches = _node("BranchNode", Branch, ("id", "name"), filterset_class=BookFilter)
+    shelves = _node("ShelfNode", Shelf, ("id", "code"), filterset_class=BookFilterSet)
+    return (
+        _ClashSide(_connection("branches", branches)),
+        _ClashSide(_connection("shelves", shelves)),
+    )
 
 
 def _root_and_bag() -> tuple[_ClashSide, _ClashSide]:
@@ -977,15 +973,13 @@ _GENERATED_NAME_CLASHES = [
     ),
     pytest.param(
         _range_split,
-        "ABCRangeInputType",
-        "by the 'exact' input of FilterSet {} member 'x' and by the 'exact' input of "
-        "FilterSet {} member 'y'".format(
-            _LOCALS.format("_range_split", "A"),
-            _LOCALS.format("_range_split", "AB"),
+        "BookFilterSetCodeFilterInputType",
+        "by FilterSet {} member 'set_code' and by FilterSet {} member 'code'".format(
+            _LOCALS.format("_range_split", "BookFilter"),
+            _LOCALS.format("_range_split", "BookFilterSet"),
         ),
-        "A range input's name joins the set name, the PascalCase stem of the range filter's "
-        "field_name (letter case dropped, interior underscore runs collapsed) and "
-        "'RangeInputType', so two field paths or sets can spell one name.",
+        "A member's nested input name joins the set name and the member's PascalCase stem, "
+        "so another set/member split spells the same name.",
         id="range-split",
     ),
     pytest.param(
@@ -1080,6 +1074,176 @@ def test_django_schema_names_the_declarations_behind_a_generated_name_clash(
         "one so its generated type name is unique."
     )
     assert isinstance(raised.value.__cause__, DuplicatedTypeName)
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+def test_a_consumer_input_named_like_a_range_specialisation_is_a_duplicate_type() -> None:
+    """A consumer input spelled ``IntRangeInput`` collides with ``RangeInput[int]``.
+
+    Strawberry names each range specialisation from its axis type alone, so the consumer's
+    class and the generated range share one name; the build raises Strawberry's own error.
+    """
+
+    class IntRangeRowFilter(FilterSet):
+        span = RangeFilter(field_name="id")
+
+        class Meta:
+            model = Branch
+            fields = []
+
+    @strawberry.input
+    class IntRangeInput:
+        low: int
+
+    def probe(bounds: object) -> object:
+        return read_attr(bounds, "low")
+
+    # The module defers annotations, which a class local to this test cannot resolve.
+    probe.__annotations__ = {"bounds": IntRangeInput, "return": int}
+    consumer_query = strawberry.type(
+        type("ConsumerQuery", (), {"probe": strawberry.field(resolver=probe)}),
+    )
+
+    branches = _node("RangeRowNode", Branch, ("id",), filterset_class=IntRangeRowFilter)
+    finalize_django_types()
+    query, _mutation = _roots(_ClashSide(_connection("branches", branches)))
+    merged = merge_types("Query", (query, consumer_query))
+    with pytest.raises(DuplicatedTypeName, match=r"^Type IntRangeInput is defined multiple times"):
+        DjangoSchema(query=merged, config=strawberry_config())
+
+
+class _UnsuffixedInputNames(NameConverter):
+    """Names every input object from its own name alone, generic specialisations alike."""
+
+    @override
+    def from_input_object(self, input_type: StrawberryObjectDefinition) -> str:
+        return f"{input_type.name}Gql"
+
+
+class _SuffixedInputNames(NameConverter):
+    """Suffixes the name ``super()`` gives, so ``from_generic`` still names each axis."""
+
+    @override
+    def from_input_object(self, input_type: StrawberryObjectDefinition) -> str:
+        return f"{super().from_input_object(input_type)}Gql"
+
+
+_DEFAULT_NAMES = NameConverter()
+
+
+class _PrefixedTypeNames(NameConverter):
+    """Prefixes every input object's published name through the ``from_type`` dispatcher."""
+
+    @override
+    def from_type(self, type_: StrawberryType | StrawberryDirective[object]) -> str:
+        assert isinstance(type_, StrawberryType), "no directive reaches this schema"
+        name = _converter_type_name(_DEFAULT_NAMES, type_)
+        if isinstance(type_, StrawberryObjectDefinition) and type_.is_input:
+            return f"Api{name}"
+        return name
+
+
+class _AlikeTypeNames(NameConverter):
+    """Publishes every generic input specialisation under one name through ``from_type``."""
+
+    @override
+    def from_type(self, type_: StrawberryType | StrawberryDirective[object]) -> str:
+        assert isinstance(type_, StrawberryType), "no directive reaches this schema"
+        if isinstance(type_, StrawberryObjectDefinition) and type_.concrete_of is not None:
+            return "AnyRangeInput"
+        return _converter_type_name(_DEFAULT_NAMES, type_)
+
+
+def _int_and_decimal_ranges() -> type:
+    """A query root over a set with an ``Int`` range and a ``Decimal`` range."""
+
+    class SpecimenRangeFilter(FilterSet):
+        ids = RangeFilter(field_name="id")
+        prices = RangeFilter(field_name="price")
+
+        class Meta:
+            model = ScalarSpecimen
+            fields = []
+
+    specimens = _node(
+        "SpecimenRangeNode",
+        ScalarSpecimen,
+        ("id",),
+        filterset_class=SpecimenRangeFilter,
+    )
+    finalize_django_types()
+    query, _mutation = _roots(_ClashSide(_connection("specimens", specimens)))
+    return query
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+def test_a_name_converter_naming_range_specialisations_alike_is_refused() -> None:
+    """A converter giving ``RangeInput[int]`` and ``RangeInput[Decimal]`` one name is refused.
+
+    Strawberry would serve the first specialisation's axes under that name for both, so
+    ``DjangoSchema`` refuses the schema naming the converter.
+    """
+    query = _int_and_decimal_ranges()
+    with pytest.raises(ConfigurationError) as raised:
+        DjangoSchema(query=query, config=strawberry_config(name_converter=_UnsuffixedInputNames()))
+    assert "(_UnsuffixedInputNames) publishes as 'RangeInputGql'" in str(raised.value)
+    assert str(raised.value).endswith(
+        "Name generic specialisations apart, as Strawberry's NameConverter.from_generic does.",
+    )
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+def test_a_name_converter_delegating_to_from_generic_serves_each_range_axis() -> None:
+    """A converter that keeps ``super()``'s name publishes one range input per axis."""
+    query = _int_and_decimal_ranges()
+    schema = DjangoSchema(
+        query=query,
+        config=strawberry_config(name_converter=_SuffixedInputNames()),
+    )
+    result = schema.execute_sync(
+        '{ ints: __type(name: "IntRangeInputGql") { inputFields { type { name } } } '
+        'decimals: __type(name: "DecimalRangeInputGql") { inputFields { type { name } } } }',
+    )
+    assert result.errors is None
+    assert result.data == {
+        "ints": {"inputFields": [{"type": {"name": "Int"}}, {"type": {"name": "Int"}}]},
+        "decimals": {
+            "inputFields": [{"type": {"name": "Decimal"}}, {"type": {"name": "Decimal"}}],
+        },
+    }
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+def test_a_from_type_converter_prefixing_inputs_serves_each_range_axis() -> None:
+    """A ``from_type`` override renames each range input and still serves one per axis."""
+    query = _int_and_decimal_ranges()
+    schema = DjangoSchema(
+        query=query,
+        config=strawberry_config(name_converter=_PrefixedTypeNames()),
+    )
+    result = schema.execute_sync(
+        '{ ints: __type(name: "ApiIntRangeInput") { inputFields { type { name } } } '
+        'decimals: __type(name: "ApiDecimalRangeInput") { inputFields { type { name } } } }',
+    )
+    assert result.errors is None
+    assert result.data == {
+        "ints": {"inputFields": [{"type": {"name": "Int"}}, {"type": {"name": "Int"}}]},
+        "decimals": {
+            "inputFields": [{"type": {"name": "Decimal"}}, {"type": {"name": "Decimal"}}],
+        },
+    }
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+def test_a_from_type_converter_naming_range_specialisations_alike_is_refused() -> None:
+    """The ``from_type`` dispatcher naming two specialisations alike fails the build.
+
+    Strawberry asks ``from_type`` for each specialisation it converts and refuses the
+    second under the first's name itself, with ``DuplicatedTypeName``.
+    """
+    query = _int_and_decimal_ranges()
+    with pytest.raises(DuplicatedTypeName, match=r"^Type AnyRangeInput is defined multiple times"):
+        DjangoSchema(query=query, config=strawberry_config(name_converter=_AlikeTypeNames()))
 
 
 def _same_named_enums() -> list[type]:

@@ -133,9 +133,9 @@ from django_strawberry_framework.filters.inputs import (
     LOGIC_OPERATORS_BY_PYTHON_ATTR,
     LOGIC_OPERATORS_BY_WIRE,
     LOOKUP_NAME_MAP,
+    RangeInput,
     _build_input_fields,
     _build_logic_fields,
-    _build_range_input_class,
     _field_specs,
     _filter_input_prechecks,
     _scalar_from_form_field,
@@ -887,12 +887,7 @@ def test_convert_filter_to_input_annotation_handles_range_filter() -> None:
     f = RangeFilter(field_name="value")
     model_field: _Int = models.IntegerField()
     annotation = convert_filter_to_input_annotation(f, model_field, None, FilterSet)
-    non_none = [arg for arg in type_args(annotation) if arg is not type(None)]
-    assert len(non_none) == 1
-    range_cls = non_none[0]
-    assert hasattr(range_cls, "__strawberry_definition__")
-    fields = {field.python_name for field in _definition_fields(range_cls)}
-    assert fields == {"start", "end"}
+    assert annotation == RangeInput[int] | None
 
 
 def test_convert_filter_to_input_annotation_handles_list_filter() -> None:
@@ -2293,14 +2288,6 @@ def _bases(*classes: type) -> tuple[type, ...]:
     return classes
 
 
-def _input_shape(annotation: object) -> object:
-    """``annotation`` with a generated range input class read as its axis names."""
-    member = _class_arg(annotation)
-    if get_object_definition(member) is None:
-        return member
-    return sorted(field.python_name for field in _definition_fields(member))
-
-
 @pytest.mark.parametrize(
     ("parent", "value"),
     [
@@ -2339,11 +2326,12 @@ def test_a_consumer_class_pairing_multiple_choice_with_another_kind_keeps_that_k
         else parent(field_name="condition")
     )
 
-    assert _input_shape(
-        convert_filter_to_input_annotation(both, model_field, None, FilterSet),
-    ) == _input_shape(
-        convert_filter_to_input_annotation(single, model_field, None, FilterSet),
-    )
+    assert convert_filter_to_input_annotation(
+        both,
+        model_field,
+        None,
+        FilterSet,
+    ) == convert_filter_to_input_annotation(single, model_field, None, FilterSet)
     assert normalize_input_value(both, value, field_name="condition") == normalize_input_value(
         single,
         value,
@@ -3042,19 +3030,8 @@ class Query:
 
 
 # ---------------------------------------------------------------------------
-# range input / type_name_for naming guards
+# type_name_for naming guards
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "bad",
-    ["_", "__", "___"],
-)
-def test_range_input_class_raises_for_a_stem_without_a_word_character(bad: str) -> None:
-    """A range stem with no word character raises rather than naming an empty stem."""
-    with pytest.raises(ConfigurationError) as excinfo:
-        _build_range_input_class(RangeFilter(field_name=bad), int, _range_owner())
-    assert repr(bad) in str(excinfo.value)
 
 
 @pytest.mark.parametrize(
@@ -3069,12 +3046,8 @@ def test_range_input_class_raises_for_a_stem_without_a_word_character(bad: str) 
 def test_type_name_for_raises_for_no_word_character_field_path(bad: str) -> None:
     """``type_name_for`` raises rather than silently collapsing to the root name.
 
-    The guard lives in the shared ``utils.strings.pascal_case_or_raise`` both
-    ``_build_range_input_class`` and ``ClassBasedTypeNameMixin`` wrap, so the bag-class
-    naming path in
-    ``_build_input_fields`` -- which routes through ``type_name_for`` /
-    ``utils.strings.pascal_case`` rather than the range stem's guard
-    -- also surfaces the no-word-character collision
+    The guard lives in ``ClassBasedTypeNameMixin.type_name_for``, so the bag-class naming
+    path in ``_build_input_fields`` also surfaces the no-word-character collision
     loudly instead of producing a generic ``f"{cls.__name__}InputType"``
     that silently collides with the root input type's own name.
     """
@@ -3805,45 +3778,6 @@ class _EqRangeFilter(RangeFilter):
     __hash__ = None  # pyright: ignore[reportAssignmentType]
 
 
-def _range_owner() -> type[FilterSet]:
-    class RangeOwnerFilter(FilterSet):
-        class Meta:
-            model = library_models.Branch
-            fields = []
-
-    return RangeOwnerFilter
-
-
-def test_range_input_class_for_a_filter_defining_eq_without_hash() -> None:
-    """An unhashable ``RangeFilter`` still gets its range input class.
-
-    Owned names over HTTP:
-    ``test_scalars_filter_api.py::test_range_input_types_are_scoped_per_filterset``.
-    """
-    cls = _build_range_input_class(_EqRangeFilter(field_name="id"), int, _range_owner())
-    assert cls.__name__ == "RangeOwnerFilterIdRangeInputType"
-    assert cls.__annotations__["start"] == (int | None)
-
-
-def test_build_range_input_class_name_and_axes_follow_owner_field_and_scalar() -> None:
-    """One filter instance gets the name and axes of each owner, field and scalar it is built for."""
-
-    class FirstFilter(FilterSet):
-        class Meta:
-            model = library_models.Branch
-            fields = []
-
-    f = RangeFilter(field_name="price")
-    owned = _build_range_input_class(f, int, FirstFilter)
-    other_scalar = _build_range_input_class(f, str, FirstFilter)
-    f.field_name = "cost"
-    other_field = _build_range_input_class(f, int, FirstFilter)
-
-    assert owned.__name__ == "FirstFilterPriceRangeInputType"
-    assert other_scalar.__annotations__["start"] == (str | None)
-    assert other_field.__name__ == "FirstFilterCostRangeInputType"
-
-
 def test_finalize_accepts_a_range_filter_defining_eq_without_hash() -> None:
     """A ``Meta.filterset_class`` declaring an unhashable ``RangeFilter`` finalizes."""
 
@@ -3863,22 +3797,6 @@ def test_finalize_accepts_a_range_filter_defining_eq_without_hash() -> None:
     finalize_django_types()
     assert registry.get(library_models.Branch) is UnhashableRangeBranchType
     assert "UnhashableRangeFilterInputType" in FilterArgumentsFactory.input_object_types
-
-
-def test_range_input_class_retains_neither_filter_nor_filterset() -> None:
-    """Building a range input class keeps no reference to its filter or owning filterset."""
-
-    def build() -> tuple[weakref.ref[type[FilterSet]], weakref.ref[RangeFilter]]:
-        owner = _range_owner()
-        f = RangeFilter(field_name="id")
-        owner.base_filters["span"] = f
-        _build_range_input_class(f, int, owner)
-        return weakref.ref(owner), weakref.ref(f)
-
-    owner_ref, filter_ref = build()
-    gc.collect()
-    assert owner_ref() is None
-    assert filter_ref() is None
 
 
 def test_filterset_is_collectable_after_finalize_and_registry_clear() -> None:
@@ -3906,55 +3824,6 @@ def test_filterset_is_collectable_after_finalize_and_registry_clear() -> None:
     registry.clear()
     gc.collect()
     assert ref() is None
-
-
-def test_build_range_input_class_qualifies_the_field_fallback_stem_by_its_set() -> None:
-    """A range with no ``field_name`` takes the ``Field`` stem, still qualified by its set.
-
-    Live scoping of owned names:
-    ``examples/fakeshop/test_query/test_scalars_filter_api.py::test_range_input_types_are_scoped_per_filterset``.
-    """
-
-    class StemFilter(FilterSet):
-        class Meta:
-            model = library_models.Branch
-            fields = []
-
-    assert _build_range_input_class(RangeFilter(), int, StemFilter).__name__ == (
-        "StemFilterFieldRangeInputType"
-    )
-
-
-@pytest.mark.django_db
-def test_direct_range_conversion_does_not_poison_owned_input_build() -> None:
-    """An earlier conversion under another set cannot defeat owner-qualified generation."""
-
-    class OwnedPriceFilter(FilterSet):
-        price = RangeFilter(field_name="price")
-
-        class Meta:
-            model = scalar_models.ScalarSpecimen
-            fields = []
-
-    declared_filter = OwnedPriceFilter.base_filters["price"]
-    model_field = scalar_models.ScalarSpecimen._meta.get_field("price")
-    direct = convert_filter_to_input_annotation(declared_filter, model_field, None, FilterSet)
-    direct_cls = _class_arg(direct)
-    assert direct_cls.__name__ == "FilterSetPriceRangeInputType"
-
-    triples = _build_input_fields(OwnedPriceFilter)
-    price_annotation = next(
-        annotation for python_attr, annotation, _kwargs in triples if python_attr == "price"
-    )
-    bag = _class_arg(price_annotation)
-    owned_cls = next(
-        arg
-        for annotation in _annotations(bag).values()
-        for arg in type_args(annotation)
-        if isinstance(arg, type) and arg.__name__.endswith("RangeInputType")
-    )
-    assert owned_cls.__name__ == "OwnedPriceFilterPriceRangeInputType"
-    assert owned_cls is not direct_cls
 
 
 def test_build_input_class_threads_description_into_strawberry_field() -> None:
@@ -4626,25 +4495,22 @@ def test_a_filter_through_an_array_len_is_typed_and_compares_the_length(
 
 
 @pytest.mark.parametrize(
-    ("lookup_expr", "transform", "bound"),
+    ("lookup_expr", "bound"),
     [
-        pytest.param("year__range", "year", int, id="year"),
-        pytest.param("date__range", "date", datetime.date, id="date"),
-        pytest.param("year", "year", int, id="bare-year"),
-        pytest.param("date", "date", datetime.date, id="bare-date"),
+        pytest.param("year__range", int, id="year"),
+        pytest.param("date__range", datetime.date, id="date"),
+        pytest.param("year", int, id="bare-year"),
+        pytest.param("date", datetime.date, id="bare-date"),
     ],
 )
-def test_two_ranges_over_one_column_mint_one_range_type_per_value_path(
+def test_two_ranges_over_one_column_type_each_axis_by_what_it_compares(
     lookup_expr: str,
-    transform: str,
     bound: type,
 ) -> None:
-    """A ``range`` and a range through a transform over one column are two range types in one set.
+    """A ``range`` and a range through a transform over one column take different axes.
 
-    Each is stemmed on the ``field_name`` plus every transform Django's query applies ahead
-    of the lookup, a bare trailing ``year`` / ``date`` (Django's implicit ``exact``)
-    included, so the column's ``DateTime`` bounds and the transform's output bounds never
-    claim one name.
+    The transform's output types the bounds, a bare trailing ``year`` / ``date`` (Django's
+    implicit ``exact``) included, while the column's own range keeps ``DateTime`` bounds.
     """
 
     class TwoRangeFilter(FilterSet):
@@ -4663,82 +4529,15 @@ def test_two_ranges_over_one_column_mint_one_range_type_per_value_path(
     _ = type("TwoRangeType", (DjangoType,), {"Meta": type("Meta", (), meta)})
     finalize_django_types()
     input_cls = FilterArgumentsFactory.input_object_types["TwoRangeFilterInputType"]
-    ranges: dict[str, object] = {}
-    for name in ("stamps_span", "years_span"):
-        (annotation,) = _annotations(_class_arg(_annotations(input_cls)[name])).values()
-        range_cls = _class_arg(annotation)
-        ranges[range_cls.__name__] = _class_arg(_annotations(range_cls)["start"])
-
-    assert ranges == {
-        "TwoRangeFilterOccurredAtRangeInputType": datetime.datetime,
-        f"TwoRangeFilterOccurredAt{transform.title()}RangeInputType": bound,
+    ranges = {
+        name: next(iter(_annotations(_class_arg(_annotations(input_cls)[name])).values()))
+        for name in ("stamps_span", "years_span")
     }
 
-
-def _model_less_range_owner() -> type[FilterSet]:
-    class ModelLessRangeOwnerFilter(FilterSet):
-        pass
-
-    return ModelLessRangeOwnerFilter
-
-
-def _specimen_range_owner() -> type[FilterSet]:
-    class SpecimenRangeOwnerFilter(FilterSet):
-        class Meta:
-            model = scalar_models.ScalarSpecimen
-            fields = []
-
-    return SpecimenRangeOwnerFilter
-
-
-@pytest.mark.parametrize(
-    (
-        "owner",
-        "field_name",
-        "lookup_expr",
-        "name",
-    ),
-    [
-        pytest.param(
-            _model_less_range_owner,
-            "occurred_at",
-            "date",
-            "ModelLessRangeOwnerFilterOccurredAtRangeInputType",
-            id="no-model",
-        ),
-        pytest.param(
-            _specimen_range_owner,
-            "par__occurred_at",
-            "year__range",
-            "SpecimenRangeOwnerFilterParOccurredAtYearRangeInputType",
-            id="unresolved-path",
-        ),
-        pytest.param(
-            _specimen_range_owner,
-            "occurred_at",
-            "bogus__range",
-            "SpecimenRangeOwnerFilterOccurredAtBogusRangeInputType",
-            id="unwalkable-lookup",
-        ),
-    ],
-)
-def test_a_range_no_query_of_the_model_walks_is_stemmed_on_its_spelled_transforms(
-    owner: Callable[[], type[FilterSet]],
-    field_name: str,
-    lookup_expr: str,
-    name: str,
-) -> None:
-    """A range no build-time query of the model walks keeps the ``lookup_expr`` spelled ahead.
-
-    A set with no model, a path only a queryset alias resolves (Django's ``FieldError``) and
-    a ``lookup_expr`` no walk from the column accepts (``LookupValidationError``) answer no
-    value path, so the stem is the ``field_name`` and the ``lookup_expr`` parts ahead of the
-    last. The ``FilteredRelation`` alias is pinned live by ``test_scalars_filter_api.py``'s
-    ``parentDaysSpan`` rows; no shipped type serves a set with no model.
-    """
-    range_filter = RangeFilter(field_name=field_name, lookup_expr=lookup_expr)
-
-    assert _build_range_input_class(range_filter, int, owner()).__name__ == name
+    assert ranges == {
+        "stamps_span": RangeInput[datetime.datetime] | None,
+        "years_span": RangeInput[bound] | None,
+    }
 
 
 def test_a_range_whose_axes_clean_two_kinds_is_refused_naming_the_filter() -> None:
@@ -5185,12 +4984,7 @@ def test_a_range_filter_running_consumer_code_over_an_array_takes_element_bounds
     declared = _consumer_code(range_class, mode, [], field_name="ints")
     served = _serve_array_filter(declared, exposed=False)
 
-    range_input = _served_arr_annotation(served)
-    assert isinstance(range_input, type)
-    assert {name: type_args(bound) for name, bound in _annotations(range_input).items()} == {
-        "start": (int, type(None)),
-        "end": (int, type(None)),
-    }
+    assert _served_arr_annotation(served) == RangeInput[int]
 
 
 @pytest.mark.parametrize(
@@ -5543,12 +5337,11 @@ def test_a_filter_override_over_a_json_column_types_values_by_its_text_form() ->
         attr: _annotations(_class_arg(ann))
         for attr, ann, _kwargs in _build_input_fields(OverriddenPayloadSet)
     }
-    span_axes = _annotations(_class_arg(annotations["span"]["exact"]))
 
     assert annotations["payload"] == {"exact": str | None, "is_null": bool | None}
     assert annotations["text"] == {"exact": str | None}
     assert annotations["among"] == {"in_": list[str] | None}
-    assert span_axes == {"start": str | None, "end": str | None}
+    assert annotations["span"] == {"exact": RangeInput[str] | None}
 
 
 @pytest.mark.parametrize(

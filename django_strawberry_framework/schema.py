@@ -82,11 +82,11 @@ import strawberry
 from asgiref.sync import AsyncToSync, async_to_sync, sync_to_async
 from django.db import DatabaseError, connections, transaction
 from django.db.transaction import TransactionManagementError
-from graphql import located_error
+from graphql import GraphQLInputObjectType, get_named_type, located_error
 from graphql.execution.executor import to_nodes
 from strawberry.exceptions import DuplicatedTypeName
 from strawberry.extensions.base_extension import SchemaExtension
-from strawberry.types.base import StrawberryObjectDefinition
+from strawberry.types.base import StrawberryObjectDefinition, get_object_definition
 from strawberry.types.field import StrawberryField
 from strawberry.types.graphql import OperationType
 from strawberry.types.private import is_private
@@ -110,7 +110,13 @@ from .resource_policy import ResourcePolicy, resolve_resource_policy
 from .utils import introspection
 from .utils.execution_mode import OperationMode, async_execution
 from .utils.inputs import field_name_collision_remedy, generated_type_name_collision
-from .utils.typing import call_forwarded, wrapped_resolver
+from .utils.typing import (
+    call_forwarded,
+    graphql_input_fields,
+    graphql_type_of,
+    peel_strawberry_containers,
+    wrapped_resolver,
+)
 from .utils.write_transaction import managed_write_transaction, resolve_write_alias
 
 if TYPE_CHECKING:
@@ -464,6 +470,9 @@ class DjangoSchema(strawberry.Schema):
     schema's, so ``foo_bar`` beside ``fooBar`` is refused under the default
     ``auto_camel_case=True`` and served as two fields under
     ``auto_camel_case=False``.
+    A field taking a generic input specialisation (a filter range's
+    ``RangeInput[Decimal]``) whose published name the converter also gives another
+    specialisation is refused there too, naming the converter and both type arguments.
 
     **A typed node field that cannot return its target is refused.**
     ``DjangoNodeField(GenreType)`` / ``DjangoNodesField(GenreType)`` whose published
@@ -768,6 +777,11 @@ def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:
     what the consumer can change (``utils/inputs.py::field_name_collision_remedy``):
     a generated input field takes no ``name=``, so two of them name the set,
     mutation, form or serializer and the members they are generated from.
+
+    A field of a generic input specialisation (``RangeInput[Decimal]``) whose published
+    name serves another specialisation is refused too: Strawberry merges every
+    specialisation of one generic under one name (``is_same_type_definition`` matches the
+    origin), so a converter that names them alike would serve one axis for all.
     """
     name_converter = schema.config.name_converter
     for type_name, concrete in schema.schema_converter.type_map.items():
@@ -780,14 +794,36 @@ def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:
                 continue
             graphql_name = name_converter.from_field(field)
             prior = published.setdefault(graphql_name, field)
-            if prior is field:
+            if prior is not field:
+                raise ConfigurationError(
+                    f"{type_name}: fields {prior.python_name!r} and {field.python_name!r} both "
+                    f"publish the GraphQL field name {introspection.text(graphql_name)!r} under "
+                    "this schema's name converter, so one would silently replace the other. "
+                    f"{field_name_collision_remedy(prior, field)}",
+                )
+            embedded = get_object_definition(peel_strawberry_containers(field.type)[1])
+            implementation = concrete.implementation
+            if (
+                embedded is None
+                or embedded.concrete_of is None
+                or not isinstance(implementation, GraphQLInputObjectType)
+            ):
                 continue
-            raise ConfigurationError(
-                f"{type_name}: fields {prior.python_name!r} and {field.python_name!r} both "
-                f"publish the GraphQL field name {introspection.text(graphql_name)!r} under this "
-                "schema's name converter, so one would silently replace the other. "
-                f"{field_name_collision_remedy(prior, field)}",
-            )
+            served_name = get_named_type(
+                graphql_type_of(graphql_input_fields(implementation)[graphql_name]),
+            ).name
+            served = schema.schema_converter.type_map.get(served_name)
+            if served is None or not isinstance(served.definition, StrawberryObjectDefinition):
+                continue
+            if served.definition.type_var_map != embedded.type_var_map:
+                raise ConfigurationError(
+                    f"{type_name}: field {field.python_name!r} takes {embedded.name!r} of "
+                    f"{dict(embedded.type_var_map)!r}, which this schema's name converter "
+                    f"({type(name_converter).__qualname__}) publishes as {served_name!r}, the "
+                    f"name of its specialisation of {dict(served.definition.type_var_map)!r}, so "
+                    "one would be served with the other's fields. Name generic specialisations "
+                    "apart, as Strawberry's NameConverter.from_generic does.",
+                )
 
 
 def _refuse_incremental_execution(config: StrawberryConfig | None) -> None:

@@ -15,7 +15,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Annotated
+from typing import Annotated
 
 import pytest
 import strawberry
@@ -23,7 +23,7 @@ from apps.library import models
 from apps.products import services
 from apps.products.models import Category
 from django import forms
-from django.db.models import IntegerField, Model, QuerySet, TextField
+from django.db.models import Model, QuerySet
 from django.http import HttpRequest
 from django.test import override_settings
 from django_filters import AllValuesFilter, BooleanFilter, CharFilter, Filter
@@ -63,9 +63,6 @@ from django_strawberry_framework.filters import (
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing import AsyncTestClient
 from tests._idioms import CATEGORY_COLUMNS, ModelSerializerBase, canonical_order, scrambled
-
-if TYPE_CHECKING:
-    from django.db.models.expressions import Combinable
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 _MOUNT = SchemaMount(
@@ -1005,6 +1002,57 @@ def _set_member_split() -> tuple[_ClashSide, _ClashSide]:
     )
 
 
+def _range_split() -> tuple[_ClashSide, _ClashSide]:
+    """``BookFilter`` + ``set_code`` and ``BookFilterSet`` + ``code`` bags embed two ranges.
+
+    One bag takes ``IntRangeInput`` and the other ``StrRangeInput``, so the two bags under
+    one name differ in shape.
+    """
+
+    class BookFilter(FilterSet):
+        set_code = RangeFilter(field_name="id")
+
+        class Meta:
+            model = models.Branch
+            fields = []
+
+    class BookFilterSet(FilterSet):
+        code = RangeFilter(field_name="code")
+
+        class Meta:
+            model = models.Shelf
+            fields = []
+
+    branches = make_django_type(
+        "BranchNode",
+        models.Branch,
+        ("id", "name"),
+        meta_extra={"filterset_class": BookFilter},
+    )
+    shelves = make_django_type(
+        "ShelfNode",
+        models.Shelf,
+        ("id", "code"),
+        meta_extra={"filterset_class": BookFilterSet},
+    )
+    return (
+        _ClashSide(
+            _connection("branches", branches),
+            operation=(
+                "{ branches(filter: {setCode: {exact: {start: 1, end: 2}}}) "
+                "{ edges { node { id } } } }"
+            ),
+        ),
+        _ClashSide(
+            _connection("shelves", shelves),
+            operation=(
+                '{ shelves(filter: {code: {exact: {start: "a", end: "b"}}}) '
+                "{ edges { node { id } } } }"
+            ),
+        ),
+    )
+
+
 def _root_and_bag() -> tuple[_ClashSide, _ClashSide]:
     """FilterSet ``BookFilterSetFilter``'s root and ``BookFilter.set``'s bag share a name."""
 
@@ -1044,64 +1092,6 @@ def _root_and_bag() -> tuple[_ClashSide, _ClashSide]:
             operation='{ shelves(filter: {code: {exact: "x"}}) { edges { node { id } } } }',
         ),
     )
-
-
-def _range_split() -> tuple[_ClashSide, _ClashSide]:
-    """``A`` over ``b_c`` and ``AB`` over ``c`` spell one range name, of two axis types.
-
-    The two rows are unmanaged models no operation reads: the sides are compared
-    by what each mount publishes under the shared name.
-    """
-
-    class _IntRangeRow(Model):
-        b_c: "IntegerField[float | int | str | Combinable, int]" = IntegerField()
-
-        class Meta:
-            app_label = "library"
-            managed = False
-
-        @override
-        def __str__(self) -> str:
-            return str(self.b_c)
-
-    class _TextRangeRow(Model):
-        c: "TextField[str | Combinable, str]" = TextField()
-
-        class Meta:
-            app_label = "library"
-            managed = False
-
-        @override
-        def __str__(self) -> str:
-            return self.c
-
-    class A(FilterSet):
-        x = RangeFilter(field_name="b_c")
-
-        class Meta:
-            model = _IntRangeRow
-            fields = []
-
-    class AB(FilterSet):
-        y = RangeFilter(field_name="c")
-
-        class Meta:
-            model = _TextRangeRow
-            fields = []
-
-    ints = make_django_type(
-        "IntRangeNode",
-        _IntRangeRow,
-        ("id",),
-        meta_extra={"filterset_class": A},
-    )
-    texts = make_django_type(
-        "TextRangeNode",
-        _TextRangeRow,
-        ("id",),
-        meta_extra={"filterset_class": AB},
-    )
-    return _ClashSide(_connection("ints", ints)), _ClashSide(_connection("texts", texts))
 
 
 def _filter_and_order_root() -> tuple[_ClashSide, _ClashSide]:
@@ -1239,7 +1229,7 @@ def _type_shape(side: str, name: str) -> JSONObject:
             id="set-member-split",
         ),
         pytest.param(_root_and_bag, "BookFilterSetFilterInputType", id="root-and-bag"),
-        pytest.param(_range_split, "ABCRangeInputType", id="range-split"),
+        pytest.param(_range_split, "BookFilterSetCodeFilterInputType", id="range-split"),
         pytest.param(_filter_and_order_root, "FooInputType", id="filter-and-order-root"),
         pytest.param(_model_and_form_input, "ShelfCodeTopicInput", id="model-and-form-input"),
         pytest.param(

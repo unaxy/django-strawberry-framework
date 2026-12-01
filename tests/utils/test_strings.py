@@ -15,7 +15,6 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils.strings import (
     flatten_lookup_path,
     pascal_case,
-    pascal_case_or_raise,
 )
 from tests._idioms import ClaimsClass, ClassReadRaises
 
@@ -88,23 +87,6 @@ def test_string_helpers_normalize_hostile_string_subclasses() -> None:
     """Hostile subclass overrides cannot escape through helper internals."""
     assert pascal_case(_HostileString("is_private")) == "IsPrivate"
     assert flatten_lookup_path(_HostileString("category__name")) == "category_name"
-
-
-def test_pascal_case_or_raise_raises_on_empty_and_delegates_on_valid() -> None:
-    """pascal_case_or_raise validates non-empty tokens and returns PascalCase."""
-    assert (
-        pascal_case_or_raise(
-            "category_name",
-            make_error=lambda n: ValueError(f"empty name: {n}"),
-        )
-        == "CategoryName"
-    )
-
-    with pytest.raises(ValueError, match="empty name: _"):
-        pascal_case_or_raise(
-            "_",
-            make_error=lambda n: ValueError(f"empty name: {n}"),
-        )
 
 
 @pytest.mark.parametrize(

@@ -1773,9 +1773,10 @@ _class_claims: WeakKeyDictionary[type[object], _TypeNameClaim] = WeakKeyDictiona
 def _claim_type_key(field_type: object) -> object:
     """Return a comparable key for a generated field's resolved Strawberry type.
 
-    Wrappers recurse. A nested input is keyed by its GraphQL name and qualname (an
+    Wrappers recurse. A nested input is keyed by its GraphQL name, qualname (an
     embedded input is claimed first, so its qualname already names its shape
-    variant), a lazy reference by its name and module, an enum by its name and its
+    variant) and type arguments (``RangeInput[int]`` beside ``RangeInput[str]``), a lazy
+    reference by its name and module, an enum by its name and its
     class (two distinct enums of one name never make two inputs one shape); a
     scalar, ``NewType`` or custom scalar is its own key.
     """
@@ -1789,7 +1790,12 @@ def _claim_type_key(field_type: object) -> object:
         return ("enum", field_type.name, field_type.wrapped_cls)
     definition = get_object_definition(field_type)
     if definition is not None:
-        return ("type", definition.name, read_attr(field_type, "__qualname__"))
+        return (
+            "type",
+            definition.name,
+            read_attr(field_type, "__qualname__"),
+            tuple(definition.type_var_map.items()),
+        )
     return field_type
 
 
@@ -1797,10 +1803,7 @@ def _describe_claim(claim: _TypeNameClaim) -> str:
     """Name the declaration a claim came from, down to the member it was reached through."""
     if not claim.path:
         return claim.owner
-    member = f"{claim.owner} member {claim.path[0]!r}"
-    if len(claim.path) == 1:
-        return member
-    return f"the {'.'.join(claim.path[1:])!r} input of {member}"
+    return f"{claim.owner} member {claim.path[0]!r}"
 
 
 def _claim_cause(prior: _TypeNameClaim, claim: _TypeNameClaim) -> str:
@@ -1814,13 +1817,6 @@ def _claim_cause(prior: _TypeNameClaim, claim: _TypeNameClaim) -> str:
         return (
             "A root input's name (its declaration's name plus a suffix) equals a nested "
             "input's name (a set name, a member stem and a suffix)."
-        )
-    if len(prior.path) > 1 or len(claim.path) > 1:
-        return (
-            "A range input's name joins the set name, the PascalCase stem of the range "
-            "filter's field_name (letter case dropped, interior underscore runs "
-            "collapsed) and 'RangeInputType', so two field paths or sets can spell one "
-            "name."
         )
     if prior.owner != claim.owner:
         return (
@@ -1857,9 +1853,9 @@ def claim_generated_type_name(
     root claims its own name) are claimed first, under ``path + (field,)``. A class
     already holding the name is a no-op. A class whose fields render like an
     earlier claimant's, in any declaration order (two members whose operator bags
-    carry one lookup set, two ranges over one column, two flavors deriving one
-    input), takes that claimant's qualname, so Strawberry merges them as one
-    type. A new shape takes a distinct qualname, so a schema serving both fails
+    carry one lookup set, two flavors deriving one input), takes that claimant's
+    qualname, so Strawberry merges them as one type. A new shape takes a distinct
+    qualname, so a schema serving both fails
     Strawberry's duplicate-name check, which ``schema.py::DjangoSchema``
     restates through ``generated_type_name_collision``. When the two shapes are
     reached from one set (``scope``), every schema serving that set serves both,
@@ -2073,10 +2069,10 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
     collision check and the idempotent cache are
     single-sited here; each family factory subclasses this DIRECTLY and supplies
     its own caches plus the family hook attributes below. Each built root claims
-    its GraphQL type name, and the name of every input it embeds (operator bags,
-    ranges), through ``claim_generated_type_name`` scoped to its set, so two
-    fields of different shape under one generated name reached from one set raise
-    ``ConfigurationError`` at finalize naming both members.
+    its GraphQL type name, and the name of every input it embeds (operator bags),
+    through ``claim_generated_type_name`` scoped to its set, so two fields of different
+    shape under one generated name reached from one set raise ``ConfigurationError`` at
+    finalize naming both members.
 
     Required per-family class attributes:
 

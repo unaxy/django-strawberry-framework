@@ -253,45 +253,82 @@ def test_scalars_order_by_label_desc() -> None:
     )
 
 
-_RANGE_TYPE_QUERY = """
+def _range_bag(lookup: str, type_name: str, scalar: str) -> dict[str, object]:
+    """The introspected shape of a one-lookup bag whose lookup takes ``type_name``'s range."""
+    return {
+        "inputFields": [
+            {
+                "name": lookup,
+                "type": {
+                    "name": type_name,
+                    "inputFields": [
+                        {"name": "start", "type": {"name": scalar}},
+                        {"name": "end", "type": {"name": scalar}},
+                    ],
+                },
+            },
+        ],
+    }
+
+
+_SHARED_RANGE_TYPE_QUERY = """
 query {
-  scalar: __type(name: "ScalarSpecimenFilterPriceRangeInputType") {
-    name
-    inputFields { name }
+  scalar: __type(name: "ScalarSpecimenFilterPriceSpanFilterInputType") {
+    inputFields { name type { name inputFields { name type { name } } } }
   }
-  nullable: __type(name: "NullableScalarSpecimenFilterPriceRangeInputType") {
-    name
-    inputFields { name }
+  nullable: __type(name: "NullableScalarSpecimenFilterPriceSpanFilterInputType") {
+    inputFields { name type { name inputFields { name type { name } } } }
   }
 }
 """
 
 
 @pytest.mark.django_db
-def test_range_input_types_are_scoped_per_filterset() -> None:
-    """Two shipped filtersets sharing a RangeFilter field_name mint distinct nested types.
+def test_two_filtersets_ranging_one_scalar_share_one_range_type() -> None:
+    """Two shipped filtersets with a ``Decimal`` range publish the one ``DecimalRangeInput``.
 
     ``price_span`` is a declared ``RangeFilter(field_name="price")`` on both
-    ``ScalarSpecimenFilter`` and ``NullableScalarSpecimenFilter``. Unscoped,
-    both nested classes would claim ``PriceRangeInputType`` (one merged type
-    while their axes match, two shapes no schema could serve once they differ).
-    The owning-filterset qualifier keeps both
-    ``__type`` results non-null, each with ``start`` / ``end``.
+    ``ScalarSpecimenFilter`` and ``NullableScalarSpecimenFilter``; each set's bag names the
+    ``RangeInput[Decimal]`` specialisation, so the schema serves one range type for both.
     """
-    data = _assert_graphql_success(_RANGE_TYPE_QUERY)
+    shared = _range_bag("range", "DecimalRangeInput", "Decimal")
 
-    scalar = json_object(data, "scalar")
-    nullable = json_object(data, "nullable")
-    assert scalar["name"] == "ScalarSpecimenFilterPriceRangeInputType"
-    assert nullable["name"] == "NullableScalarSpecimenFilterPriceRangeInputType"
-    assert scalar["name"] != nullable["name"]
-    assert {json_at(field, "name") for field in json_list(scalar, "inputFields")} == {
-        "start",
-        "end",
+    assert _assert_graphql_success(_SHARED_RANGE_TYPE_QUERY) == {
+        "scalar": shared,
+        "nullable": shared,
     }
-    assert {json_at(field, "name") for field in json_list(nullable, "inputFields")} == {
-        "start",
-        "end",
+
+
+_RANGE_SPECIALISATIONS = {
+    "IntRangeInput": "Int",
+    "StrRangeInput": "String",
+    "BigIntRangeInput": "BigInt",
+    "DecimalRangeInput": "Decimal",
+    "DateRangeInput": "Date",
+    "FloatRangeInput": "Float",
+}
+
+
+@pytest.mark.django_db
+def test_the_shipped_schema_publishes_one_range_input_per_axis_type() -> None:
+    """Each range the shipped schema serves is a ``RangeInput[T]`` named from its axis type.
+
+    Strawberry names a specialisation from the Python type of its axis (``str`` spells
+    ``StrRangeInput``), each with an optional ``start`` and ``end`` of that scalar.
+    """
+    query = " ".join(
+        f'{name}: __type(name: "{name}") {{ inputFields {{ name type {{ name }} }} }}'
+        for name in _RANGE_SPECIALISATIONS
+    )
+
+    assert _assert_graphql_success(f"query {{ {query} }}") == {
+        name: {
+            "inputFields": [
+                {"name": "start", "type": {"name": scalar}},
+                {"name": "end", "type": {"name": scalar}},
+            ],
+        }
+        for name, scalar in _RANGE_SPECIALISATIONS.items()
     }
 
 
@@ -924,8 +961,8 @@ def test_datetime_crossing_a_filtered_relation_alias_outside_years_one_to_9999_i
 
 _PARENT_DAYS_SPAN_TYPE_QUERY = """
 query {
-  span: __type(name: "ScalarSpecimenParentStampFilterParOccurredAtRangeInputType") {
-    inputFields { name type { name } }
+  span: __type(name: "ScalarSpecimenParentStampFilterParentDaysSpanFilterInputType") {
+    inputFields { name type { name inputFields { name type { name } } } }
   }
 }
 """
@@ -948,9 +985,9 @@ def test_range_through_a_filtered_relation_alias_compares_a_lone_bound_through_i
     ``parentDaysSpan`` is a declared ``RangeFilter`` over ``par__occurred_at``, a path only
     the resolver's queryset (its ``par`` alias) resolves, with the bare ``date`` transform as
     its ``lookup_expr``. No query of the model holds the alias when the schema is built, so
-    the range type is stemmed on the ``field_name`` and its bounds are the range form's
-    ``String``; the lone bound is compared through the parent's ``date`` over the queryset
-    it runs on, so an end date keeps a parent stamped later that day.
+    its bounds are the range form's ``String`` (``StrRangeInput``); the lone bound is
+    compared through the parent's ``date`` over the queryset it runs on, so an end date
+    keeps a parent stamped later that day.
     """
     alpha = _seed_specimen("alpha")
     beta = _seed_specimen("beta", occurred_at=_DATETIME.replace(year=2020))
@@ -958,12 +995,7 @@ def test_range_through_a_filtered_relation_alias_compares_a_lone_bound_through_i
     _seed_specimen("child-of-beta", parent=beta)
 
     assert _assert_graphql_success(_PARENT_DAYS_SPAN_TYPE_QUERY) == {
-        "span": {
-            "inputFields": [
-                {"name": "start", "type": {"name": "String"}},
-                {"name": "end", "type": {"name": "String"}},
-            ],
-        },
+        "span": _range_bag("date", "StrRangeInput", "String"),
     }
     assert response_json(
         post_graphql(
@@ -1053,11 +1085,11 @@ query {
   lagAmong: __type(name: "ScalarSpecimenParentStampFilterParentLagAmongFilterInputType") {
     inputFields { name type { kind ofType { kind ofType { name } } } }
   }
-  lagSpan: __type(name: "ScalarSpecimenParentStampFilterParentLagRangeInputType") {
-    inputFields { name type { name } }
+  lagSpan: __type(name: "ScalarSpecimenParentStampFilterParentLagSpanFilterInputType") {
+    inputFields { name type { name inputFields { name type { name } } } }
   }
-  countSpan: __type(name: "ScalarSpecimenParentStampFilterChildCountRangeInputType") {
-    inputFields { name type { name } }
+  countSpan: __type(name: "ScalarSpecimenParentStampFilterChildCountSpanFilterInputType") {
+    inputFields { name type { name inputFields { name type { name } } } }
   }
 }
 """
@@ -1092,18 +1124,8 @@ def test_a_filter_over_a_queryset_annotation_publishes_string_values() -> None:
                 },
             ],
         },
-        "lagSpan": {
-            "inputFields": [
-                {"name": "start", "type": {"name": "String"}},
-                {"name": "end", "type": {"name": "String"}},
-            ],
-        },
-        "countSpan": {
-            "inputFields": [
-                {"name": "start", "type": {"name": "String"}},
-                {"name": "end", "type": {"name": "String"}},
-            ],
-        },
+        "lagSpan": _range_bag("range", "StrRangeInput", "String"),
+        "countSpan": _range_bag("range", "StrRangeInput", "String"),
     }
 
 
@@ -1242,8 +1264,8 @@ query {
   among: __type(name: "ScalarSpecimenFilterOccurredYearAmongFilterInputType") {
     inputFields { name type { kind ofType { kind ofType { name } } } }
   }
-  span: __type(name: "ScalarSpecimenFilterOccurredAtYearRangeInputType") {
-    inputFields { name type { name } }
+  span: __type(name: "ScalarSpecimenFilterOccurredYearSpanFilterInputType") {
+    inputFields { name type { name inputFields { name type { name } } } }
   }
 }
 """
@@ -1266,10 +1288,7 @@ def test_year_through_a_declared_transform_path_is_typed_by_the_transforms_outpu
             "type": {"kind": "LIST", "ofType": {"kind": "NON_NULL", "ofType": {"name": "Int"}}},
         },
     ]
-    assert json_list(data, "span", "inputFields") == [
-        {"name": "start", "type": {"name": "Int"}},
-        {"name": "end", "type": {"name": "Int"}},
-    ]
+    assert json_object(data, "span") == _range_bag("range", "IntRangeInput", "Int")
 
 
 @pytest.mark.django_db
@@ -1787,14 +1806,14 @@ def test_generated_null_test_after_a_transform_filters_as_django_does(
 
 _LOOKUP_EXPR_RANGE_TYPES_QUERY = """
 query {
-  years: __type(name: "GeneratedYearFilterOccurredAtYearRangeInputType") {
-    inputFields { name type { name } }
+  years: __type(name: "GeneratedYearFilterYearsSpanFilterInputType") {
+    inputFields { name type { name inputFields { name type { name } } } }
   }
-  stamps: __type(name: "GeneratedYearFilterOccurredAtRangeInputType") {
-    inputFields { name type { name } }
+  stamps: __type(name: "GeneratedYearFilterYearSpanOfStampsFilterInputType") {
+    inputFields { name type { name inputFields { name type { name } } } }
   }
-  days: __type(name: "GeneratedYearFilterOccurredAtDateRangeInputType") {
-    inputFields { name type { name } }
+  days: __type(name: "GeneratedYearFilterDaysOfFilterInputType") {
+    inputFields { name type { name inputFields { name type { name } } } }
   }
 }
 """
@@ -1802,36 +1821,21 @@ query {
 
 @pytest.mark.django_db
 @pytest.mark.usefixtures("generated_year_schema")
-def test_two_ranges_over_one_column_are_named_by_what_each_compares() -> None:
-    """A ``year__range`` and a ``method=`` ``year__range`` over ``occurred_at`` are two types.
+def test_two_ranges_over_one_column_are_typed_by_what_each_compares() -> None:
+    """A ``year__range`` and a ``method=`` ``year__range`` over ``occurred_at`` differ in axes.
 
-    Each is stemmed on its value path: ``OccurredAtYear`` with the ``year`` transform's
-    ``Int`` bounds (the bare ``year`` range's too), ``OccurredAtDate`` with the bare
-    ``date`` transform's ``Date`` bounds, and ``OccurredAt`` with the column's ``DateTime``
-    bounds for the ``method=`` range, whose method receives the column's values.
+    The ``year`` transform's output types its bounds ``Int`` (``IntRangeInput``), the bare
+    ``date`` transform's ``Date`` (``DateRangeInput``), and the ``method=`` range keeps the
+    column's ``DateTime`` (``DatetimeRangeInput``), since its method receives the column's
+    values.
     """
     payload = response_json(post_graphql(_LOOKUP_EXPR_RANGE_TYPES_QUERY, url="/graphql-test/"))
 
     assert payload == {
         "data": {
-            "years": {
-                "inputFields": [
-                    {"name": "start", "type": {"name": "Int"}},
-                    {"name": "end", "type": {"name": "Int"}},
-                ],
-            },
-            "stamps": {
-                "inputFields": [
-                    {"name": "start", "type": {"name": "DateTime"}},
-                    {"name": "end", "type": {"name": "DateTime"}},
-                ],
-            },
-            "days": {
-                "inputFields": [
-                    {"name": "start", "type": {"name": "Date"}},
-                    {"name": "end", "type": {"name": "Date"}},
-                ],
-            },
+            "years": _range_bag("yearRange", "IntRangeInput", "Int"),
+            "stamps": _range_bag("yearRange", "DatetimeRangeInput", "DateTime"),
+            "days": _range_bag("date", "DateRangeInput", "Date"),
         },
     }
 

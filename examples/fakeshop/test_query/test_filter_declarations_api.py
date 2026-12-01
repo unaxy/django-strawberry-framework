@@ -1195,8 +1195,8 @@ def test_a_csv_declaration_some_value_of_its_column_answers_serves_it(
     ) == {"data": {"rows": {"edges": [{"node": {"label": label}} for label in labels]}}}
 
 
-def test_same_named_ranges_with_different_axis_scalars_publish_distinct_inputs() -> None:
-    """A decimal column and a text annotation keep both owner-qualified range inputs."""
+def test_same_named_ranges_with_different_axis_scalars_publish_their_own_ranges() -> None:
+    """A decimal column and a text annotation each take their own axis's range input."""
 
     class ScalarPriceFilter(FilterSet):
         price = RangeFilter(field_name="price")
@@ -1245,22 +1245,36 @@ def test_same_named_ranges_with_different_axis_scalars_publish_distinct_inputs()
     schema = DjangoSchema(query=Query, config=strawberry_config())
     assert _post(
         schema,
-        '{ decimal: __type(name: "ScalarPriceFilterPriceRangeInputType") '
-        "{ inputFields { name type { kind name } } } "
-        'text: __type(name: "TextPriceFilterPriceRangeInputType") '
-        "{ inputFields { name type { kind name } } } }",
+        '{ decimal: __type(name: "ScalarPriceFilterPriceFilterInputType") '
+        "{ inputFields { type { name inputFields { name type { kind name } } } } } "
+        'text: __type(name: "TextPriceFilterPriceFilterInputType") '
+        "{ inputFields { type { name inputFields { name type { kind name } } } } } }",
     ) == {
         "data": {
             "decimal": {
                 "inputFields": [
-                    {"name": "start", "type": {"kind": "SCALAR", "name": "Decimal"}},
-                    {"name": "end", "type": {"kind": "SCALAR", "name": "Decimal"}},
+                    {
+                        "type": {
+                            "name": "DecimalRangeInput",
+                            "inputFields": [
+                                {"name": "start", "type": {"kind": "SCALAR", "name": "Decimal"}},
+                                {"name": "end", "type": {"kind": "SCALAR", "name": "Decimal"}},
+                            ],
+                        },
+                    },
                 ],
             },
             "text": {
                 "inputFields": [
-                    {"name": "start", "type": {"kind": "SCALAR", "name": "String"}},
-                    {"name": "end", "type": {"kind": "SCALAR", "name": "String"}},
+                    {
+                        "type": {
+                            "name": "StrRangeInput",
+                            "inputFields": [
+                                {"name": "start", "type": {"kind": "SCALAR", "name": "String"}},
+                                {"name": "end", "type": {"kind": "SCALAR", "name": "String"}},
+                            ],
+                        },
+                    },
                 ],
             },
         },
@@ -1368,16 +1382,11 @@ def _naming_schema(case: str, *, snake: bool | None = None) -> DjangoSchema:
             "price": CharFilter(field_name="name", lookup_expr="exact"),
             "price_": RangeFilter(field_name="city"),
         }
-    elif case == "digit-ranges":
+    else:
+        assert case == "digit-ranges"
         declarations = {
             "price_2": RangeFilter(field_name="price_2"),
             "price2": RangeFilter(field_name="price2"),
-        }
-    else:
-        assert case == "leading-ranges"
-        declarations = {
-            "_price": RangeFilter(field_name="_price"),
-            "price": RangeFilter(field_name="price"),
         }
     naming_filter = type(
         "NamingFilter",
@@ -1400,12 +1409,7 @@ def _naming_schema(case: str, *, snake: bool | None = None) -> DjangoSchema:
             info: object,
             **kwargs: object,
         ) -> QuerySet[Branch]:
-            return queryset.annotate(
-                price=F("name"),
-                _price=F("city"),
-                price2=F("city"),
-                price_2=F("name"),
-            )
+            return queryset.annotate(price2=F("city"), price_2=F("name"))
 
     @strawberry.type
     class Query:
@@ -1438,40 +1442,9 @@ def _naming_schema(case: str, *, snake: bool | None = None) -> DjangoSchema:
             "NamingFilterPrice_FilterInputType",
             [{"name": "exact", "type": {"kind": "SCALAR", "name": "String"}}],
             [
-                {
-                    "name": "exact",
-                    "type": {"kind": "INPUT_OBJECT", "name": "NamingFilterCityRangeInputType"},
-                },
+                {"name": "exact", "type": {"kind": "INPUT_OBJECT", "name": "StrRangeInput"}},
             ],
             id="edge-bags",
-        ),
-        pytest.param(
-            "digit-ranges",
-            "NamingFilterPrice_2RangeInputType",
-            "NamingFilterPrice2RangeInputType",
-            [
-                {"name": "start", "type": {"kind": "SCALAR", "name": "String"}},
-                {"name": "end", "type": {"kind": "SCALAR", "name": "String"}},
-            ],
-            [
-                {"name": "start", "type": {"kind": "SCALAR", "name": "String"}},
-                {"name": "end", "type": {"kind": "SCALAR", "name": "String"}},
-            ],
-            id="digit-ranges",
-        ),
-        pytest.param(
-            "leading-ranges",
-            "NamingFilter_PriceRangeInputType",
-            "NamingFilterPriceRangeInputType",
-            [
-                {"name": "start", "type": {"kind": "SCALAR", "name": "String"}},
-                {"name": "end", "type": {"kind": "SCALAR", "name": "String"}},
-            ],
-            [
-                {"name": "start", "type": {"kind": "SCALAR", "name": "String"}},
-                {"name": "end", "type": {"kind": "SCALAR", "name": "String"}},
-            ],
-            id="leading-ranges",
         ),
     ],
 )

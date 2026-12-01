@@ -77,7 +77,7 @@ from .utils.permissions import (
     run_active_input_permission_checks,
 )
 from .utils.relations import is_model_class
-from .utils.strings import pascal_case_or_raise
+from .utils.strings import pascal_case
 
 #: Django's ``import_string``: django-stubs types its result ``Any``; a lazy reference names
 #: an arbitrary object, which the family gate then checks.
@@ -113,7 +113,7 @@ class ClassBasedTypeNameMixin:
     rule with their own suffixes instead of re-deriving the convention inline.
 
     Port of ``django_graphene_filters/mixins.py::ClassBasedTypeNameMixin``,
-    using this package's ``utils/strings.py::pascal_case_or_raise`` in place of
+    using this package's ``utils/strings.py::pascal_case`` in place of
     the cookbook's ``stringcase.pascalcase``.
     """
 
@@ -129,9 +129,7 @@ class ClassBasedTypeNameMixin:
         guard the per-field segment would silently collapse to an empty
         string and the resulting type name would collide with the root
         ``f"{cls.__name__}{cls._root_type_suffix}"`` (or with a sibling
-        field's bag class). The conversion + guard are the shared
-        ``utils/strings.py::pascal_case_or_raise`` (shared with
-        ``filters/inputs.py::_build_range_input_class``); ``pascal_case`` splits on
+        field's bag class). ``utils/strings.py::pascal_case`` splits on
         ``"_"`` and drops empty tokens, so a ``LOOKUP_SEP`` (``"__"``)
         boundary PascalCases each path segment, matching the cookbook's
         per-segment split. Raising here surfaces the real cause at the
@@ -150,14 +148,13 @@ class ClassBasedTypeNameMixin:
         cls_name = cls.__name__
         if field_path is None:
             return f"{cls_name}{cls._root_type_suffix}"
-        pascal = pascal_case_or_raise(
-            field_path,
-            make_error=lambda bad: ConfigurationError(
-                f"{cls_name}.type_name_for received field_path {bad!r} "
+        pascal = pascal_case(field_path)
+        if not pascal:
+            raise ConfigurationError(
+                f"{cls_name}.type_name_for received field_path {field_path!r} "
                 "which contains no word characters; rename the filter / field so "
                 "its name has at least one alphanumeric token.",
-            ),
-        )
+            )
         return f"{cls_name}{pascal}{cls._field_type_suffix}"
 
 

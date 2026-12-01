@@ -404,13 +404,8 @@ input AnnotationFilterProfilePatronLoansBookShelfBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfBranchPkSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfBranchPksForRequestFilterInputType {
@@ -441,13 +436,8 @@ input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesBranchPkAmongFilte
   in: [Int!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesBranchPkSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfBranchShelvesBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesCodeFilterInputType {
@@ -486,13 +476,8 @@ input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesConditionFilterInp
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesConditionSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfBranchShelvesConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesHomeBranchFilterInputType {
@@ -532,39 +517,24 @@ input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesIdFilterInputType 
   in: [Int!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesIdSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfBranchShelvesIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesPkSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfBranchShelvesPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesTierSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfBranchShelvesTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfBranchShelvesTopicFilterInputType {
@@ -617,13 +587,8 @@ input AnnotationFilterProfilePatronLoansBookShelfConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfConditionSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfHomeBranchFilterInputType {
@@ -663,39 +628,24 @@ input AnnotationFilterProfilePatronLoansBookShelfIdFilterInputType {
   in: [Int!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfIdSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfPkSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input AnnotationFilterProfilePatronLoansBookShelfTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input AnnotationFilterProfilePatronLoansBookShelfTierSpanFilterInputType {
-  range: AnnotationFilterProfilePatronLoansBookShelfTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input AnnotationFilterProfilePatronLoansBookShelfTopicFilterInputType {
@@ -764,13 +714,8 @@ input AnnotationFilterProfilePkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input AnnotationFilterProfilePkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input AnnotationFilterProfilePkSpanFilterInputType {
-  range: AnnotationFilterProfilePkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input AnnotationFilterProfilePostalCodeFilterInputType {
@@ -888,6 +833,11 @@ type AttemptOutcomeType {
 }
 
 scalar BigInt
+
+input BigIntRangeInput {
+  start: BigInt = null
+  end: BigInt = null
+}
 
 input BlankCodeShelfSerializerInput {
   """Constraints: allow_blank=true."""
@@ -1562,13 +1512,8 @@ input BookFilterShelfBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input BookFilterShelfBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BookFilterShelfBranchPkSpanFilterInputType {
-  range: BookFilterShelfBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BookFilterShelfBranchPksForRequestFilterInputType {
@@ -1599,13 +1544,8 @@ input BookFilterShelfBranchShelvesBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input BookFilterShelfBranchShelvesBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BookFilterShelfBranchShelvesBranchPkSpanFilterInputType {
-  range: BookFilterShelfBranchShelvesBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BookFilterShelfBranchShelvesCodeFilterInputType {
@@ -1644,13 +1584,8 @@ input BookFilterShelfBranchShelvesConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input BookFilterShelfBranchShelvesConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input BookFilterShelfBranchShelvesConditionSpanFilterInputType {
-  range: BookFilterShelfBranchShelvesConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input BookFilterShelfBranchShelvesHomeBranchFilterInputType {
@@ -1690,39 +1625,24 @@ input BookFilterShelfBranchShelvesIdFilterInputType {
   in: [Int!] = null
 }
 
-input BookFilterShelfBranchShelvesIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BookFilterShelfBranchShelvesIdSpanFilterInputType {
-  range: BookFilterShelfBranchShelvesIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BookFilterShelfBranchShelvesPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input BookFilterShelfBranchShelvesPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BookFilterShelfBranchShelvesPkSpanFilterInputType {
-  range: BookFilterShelfBranchShelvesPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BookFilterShelfBranchShelvesTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input BookFilterShelfBranchShelvesTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BookFilterShelfBranchShelvesTierSpanFilterInputType {
-  range: BookFilterShelfBranchShelvesTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BookFilterShelfBranchShelvesTopicFilterInputType {
@@ -1775,13 +1695,8 @@ input BookFilterShelfConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input BookFilterShelfConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input BookFilterShelfConditionSpanFilterInputType {
-  range: BookFilterShelfConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input BookFilterShelfHomeBranchFilterInputType {
@@ -1821,39 +1736,24 @@ input BookFilterShelfIdFilterInputType {
   in: [Int!] = null
 }
 
-input BookFilterShelfIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BookFilterShelfIdSpanFilterInputType {
-  range: BookFilterShelfIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BookFilterShelfPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input BookFilterShelfPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BookFilterShelfPkSpanFilterInputType {
-  range: BookFilterShelfPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BookFilterShelfTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input BookFilterShelfTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BookFilterShelfTierSpanFilterInputType {
-  range: BookFilterShelfTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BookFilterShelfTopicFilterInputType {
@@ -2270,13 +2170,8 @@ input BranchFilterShelvesBooksShelfBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input BranchFilterShelvesBooksShelfBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BranchFilterShelvesBooksShelfBranchPkSpanFilterInputType {
-  range: BranchFilterShelvesBooksShelfBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BranchFilterShelvesBooksShelfCodeFilterInputType {
@@ -2315,13 +2210,8 @@ input BranchFilterShelvesBooksShelfConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input BranchFilterShelvesBooksShelfConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input BranchFilterShelvesBooksShelfConditionSpanFilterInputType {
-  range: BranchFilterShelvesBooksShelfConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input BranchFilterShelvesBooksShelfHomeBranchFilterInputType {
@@ -2361,39 +2251,24 @@ input BranchFilterShelvesBooksShelfIdFilterInputType {
   in: [Int!] = null
 }
 
-input BranchFilterShelvesBooksShelfIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BranchFilterShelvesBooksShelfIdSpanFilterInputType {
-  range: BranchFilterShelvesBooksShelfIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BranchFilterShelvesBooksShelfPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input BranchFilterShelvesBooksShelfPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BranchFilterShelvesBooksShelfPkSpanFilterInputType {
-  range: BranchFilterShelvesBooksShelfPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BranchFilterShelvesBooksShelfTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input BranchFilterShelvesBooksShelfTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BranchFilterShelvesBooksShelfTierSpanFilterInputType {
-  range: BranchFilterShelvesBooksShelfTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BranchFilterShelvesBooksShelfTopicFilterInputType {
@@ -2456,13 +2331,8 @@ input BranchFilterShelvesBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input BranchFilterShelvesBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BranchFilterShelvesBranchPkSpanFilterInputType {
-  range: BranchFilterShelvesBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BranchFilterShelvesBranchPksForRequestFilterInputType {
@@ -2509,13 +2379,8 @@ input BranchFilterShelvesConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input BranchFilterShelvesConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input BranchFilterShelvesConditionSpanFilterInputType {
-  range: BranchFilterShelvesConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input BranchFilterShelvesHomeBranchFilterInputType {
@@ -2555,39 +2420,24 @@ input BranchFilterShelvesIdFilterInputType {
   in: [Int!] = null
 }
 
-input BranchFilterShelvesIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BranchFilterShelvesIdSpanFilterInputType {
-  range: BranchFilterShelvesIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BranchFilterShelvesPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input BranchFilterShelvesPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BranchFilterShelvesPkSpanFilterInputType {
-  range: BranchFilterShelvesPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BranchFilterShelvesTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input BranchFilterShelvesTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input BranchFilterShelvesTierSpanFilterInputType {
-  range: BranchFilterShelvesTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input BranchFilterShelvesTopicFilterInputType {
@@ -5500,13 +5350,8 @@ input CirculationDeskFilterBranchShelvesBooksShelfBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input CirculationDeskFilterBranchShelvesBooksShelfBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input CirculationDeskFilterBranchShelvesBooksShelfBranchPkSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesBooksShelfBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesBooksShelfCodeFilterInputType {
@@ -5545,13 +5390,8 @@ input CirculationDeskFilterBranchShelvesBooksShelfConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input CirculationDeskFilterBranchShelvesBooksShelfConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input CirculationDeskFilterBranchShelvesBooksShelfConditionSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesBooksShelfConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesBooksShelfHomeBranchFilterInputType {
@@ -5591,39 +5431,24 @@ input CirculationDeskFilterBranchShelvesBooksShelfIdFilterInputType {
   in: [Int!] = null
 }
 
-input CirculationDeskFilterBranchShelvesBooksShelfIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input CirculationDeskFilterBranchShelvesBooksShelfIdSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesBooksShelfIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesBooksShelfPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input CirculationDeskFilterBranchShelvesBooksShelfPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input CirculationDeskFilterBranchShelvesBooksShelfPkSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesBooksShelfPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesBooksShelfTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input CirculationDeskFilterBranchShelvesBooksShelfTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input CirculationDeskFilterBranchShelvesBooksShelfTierSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesBooksShelfTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesBooksShelfTopicFilterInputType {
@@ -5686,13 +5511,8 @@ input CirculationDeskFilterBranchShelvesBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input CirculationDeskFilterBranchShelvesBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input CirculationDeskFilterBranchShelvesBranchPkSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesBranchPksForRequestFilterInputType {
@@ -5739,13 +5559,8 @@ input CirculationDeskFilterBranchShelvesConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input CirculationDeskFilterBranchShelvesConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input CirculationDeskFilterBranchShelvesConditionSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesHomeBranchFilterInputType {
@@ -5785,39 +5600,24 @@ input CirculationDeskFilterBranchShelvesIdFilterInputType {
   in: [Int!] = null
 }
 
-input CirculationDeskFilterBranchShelvesIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input CirculationDeskFilterBranchShelvesIdSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input CirculationDeskFilterBranchShelvesPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input CirculationDeskFilterBranchShelvesPkSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input CirculationDeskFilterBranchShelvesTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input CirculationDeskFilterBranchShelvesTierSpanFilterInputType {
-  range: CirculationDeskFilterBranchShelvesTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input CirculationDeskFilterBranchShelvesTopicFilterInputType {
@@ -6396,6 +6196,11 @@ type CreateUniqueScalarSpecimenViaUnboundedAmountSerializerPayload {
 """Date (isoformat)"""
 scalar Date
 
+input DateRangeInput {
+  start: Date = null
+  end: Date = null
+}
+
 """Date with time (isoformat)"""
 scalar DateTime
 
@@ -6457,6 +6262,11 @@ type DatedEntrySpecimenType {
 
 """Decimal (fixed-point)"""
 scalar Decimal
+
+input DecimalRangeInput {
+  start: Decimal = null
+  end: Decimal = null
+}
 
 input DecisionFilterActorIdFilterInputType {
   exact: Int = null
@@ -7082,6 +6892,11 @@ type FinishWorkAttemptPayload {
   errors: [FieldError!]!
 }
 
+input FloatRangeInput {
+  start: Float = null
+  end: Float = null
+}
+
 input GenreFilterBooksCirculationStatusFilterInputType {
   exact: BookTypeCirculationStatusEnum = null
   in: [BookTypeCirculationStatusEnum!] = null
@@ -7245,13 +7060,8 @@ input GenreFilterBooksShelfBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input GenreFilterBooksShelfBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input GenreFilterBooksShelfBranchPkSpanFilterInputType {
-  range: GenreFilterBooksShelfBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input GenreFilterBooksShelfBranchPksForRequestFilterInputType {
@@ -7282,13 +7092,8 @@ input GenreFilterBooksShelfBranchShelvesBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input GenreFilterBooksShelfBranchShelvesBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input GenreFilterBooksShelfBranchShelvesBranchPkSpanFilterInputType {
-  range: GenreFilterBooksShelfBranchShelvesBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input GenreFilterBooksShelfBranchShelvesCodeFilterInputType {
@@ -7327,13 +7132,8 @@ input GenreFilterBooksShelfBranchShelvesConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input GenreFilterBooksShelfBranchShelvesConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input GenreFilterBooksShelfBranchShelvesConditionSpanFilterInputType {
-  range: GenreFilterBooksShelfBranchShelvesConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input GenreFilterBooksShelfBranchShelvesHomeBranchFilterInputType {
@@ -7373,39 +7173,24 @@ input GenreFilterBooksShelfBranchShelvesIdFilterInputType {
   in: [Int!] = null
 }
 
-input GenreFilterBooksShelfBranchShelvesIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input GenreFilterBooksShelfBranchShelvesIdSpanFilterInputType {
-  range: GenreFilterBooksShelfBranchShelvesIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input GenreFilterBooksShelfBranchShelvesPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input GenreFilterBooksShelfBranchShelvesPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input GenreFilterBooksShelfBranchShelvesPkSpanFilterInputType {
-  range: GenreFilterBooksShelfBranchShelvesPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input GenreFilterBooksShelfBranchShelvesTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input GenreFilterBooksShelfBranchShelvesTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input GenreFilterBooksShelfBranchShelvesTierSpanFilterInputType {
-  range: GenreFilterBooksShelfBranchShelvesTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input GenreFilterBooksShelfBranchShelvesTopicFilterInputType {
@@ -7458,13 +7243,8 @@ input GenreFilterBooksShelfConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input GenreFilterBooksShelfConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input GenreFilterBooksShelfConditionSpanFilterInputType {
-  range: GenreFilterBooksShelfConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input GenreFilterBooksShelfHomeBranchFilterInputType {
@@ -7504,39 +7284,24 @@ input GenreFilterBooksShelfIdFilterInputType {
   in: [Int!] = null
 }
 
-input GenreFilterBooksShelfIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input GenreFilterBooksShelfIdSpanFilterInputType {
-  range: GenreFilterBooksShelfIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input GenreFilterBooksShelfPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input GenreFilterBooksShelfPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input GenreFilterBooksShelfPkSpanFilterInputType {
-  range: GenreFilterBooksShelfPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input GenreFilterBooksShelfTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input GenreFilterBooksShelfTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input GenreFilterBooksShelfTierSpanFilterInputType {
-  range: GenreFilterBooksShelfTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input GenreFilterBooksShelfTopicFilterInputType {
@@ -9125,6 +8890,11 @@ input HookNarrowedShelfSerializerCodea2a87d17285f9699Branchbae09e1ddf328129Input
   branchId: Int!
 }
 
+input IntRangeInput {
+  start: Int = null
+  end: Int = null
+}
+
 input InterlibraryLoanFormInput {
   lenderId: Int
   title: String!
@@ -9891,13 +9661,8 @@ input LoanFilterBookShelfBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input LoanFilterBookShelfBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input LoanFilterBookShelfBranchPkSpanFilterInputType {
-  range: LoanFilterBookShelfBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input LoanFilterBookShelfBranchPksForRequestFilterInputType {
@@ -9928,13 +9693,8 @@ input LoanFilterBookShelfBranchShelvesBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input LoanFilterBookShelfBranchShelvesBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input LoanFilterBookShelfBranchShelvesBranchPkSpanFilterInputType {
-  range: LoanFilterBookShelfBranchShelvesBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input LoanFilterBookShelfBranchShelvesCodeFilterInputType {
@@ -9973,13 +9733,8 @@ input LoanFilterBookShelfBranchShelvesConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input LoanFilterBookShelfBranchShelvesConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input LoanFilterBookShelfBranchShelvesConditionSpanFilterInputType {
-  range: LoanFilterBookShelfBranchShelvesConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input LoanFilterBookShelfBranchShelvesHomeBranchFilterInputType {
@@ -10019,39 +9774,24 @@ input LoanFilterBookShelfBranchShelvesIdFilterInputType {
   in: [Int!] = null
 }
 
-input LoanFilterBookShelfBranchShelvesIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input LoanFilterBookShelfBranchShelvesIdSpanFilterInputType {
-  range: LoanFilterBookShelfBranchShelvesIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input LoanFilterBookShelfBranchShelvesPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input LoanFilterBookShelfBranchShelvesPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input LoanFilterBookShelfBranchShelvesPkSpanFilterInputType {
-  range: LoanFilterBookShelfBranchShelvesPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input LoanFilterBookShelfBranchShelvesTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input LoanFilterBookShelfBranchShelvesTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input LoanFilterBookShelfBranchShelvesTierSpanFilterInputType {
-  range: LoanFilterBookShelfBranchShelvesTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input LoanFilterBookShelfBranchShelvesTopicFilterInputType {
@@ -10104,13 +9844,8 @@ input LoanFilterBookShelfConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input LoanFilterBookShelfConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input LoanFilterBookShelfConditionSpanFilterInputType {
-  range: LoanFilterBookShelfConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input LoanFilterBookShelfHomeBranchFilterInputType {
@@ -10150,39 +9885,24 @@ input LoanFilterBookShelfIdFilterInputType {
   in: [Int!] = null
 }
 
-input LoanFilterBookShelfIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input LoanFilterBookShelfIdSpanFilterInputType {
-  range: LoanFilterBookShelfIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input LoanFilterBookShelfPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input LoanFilterBookShelfPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input LoanFilterBookShelfPkSpanFilterInputType {
-  range: LoanFilterBookShelfPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input LoanFilterBookShelfTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input LoanFilterBookShelfTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input LoanFilterBookShelfTierSpanFilterInputType {
-  range: LoanFilterBookShelfTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input LoanFilterBookShelfTopicFilterInputType {
@@ -10910,13 +10630,8 @@ input NullableScalarSpecimenFilterPartnerOccurredAtFilterInputType {
   isNull: Boolean = null
 }
 
-input NullableScalarSpecimenFilterPartnerOccurredAtYearRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input NullableScalarSpecimenFilterPartnerOccurredBetweenFilterInputType {
-  exact: NullableScalarSpecimenFilterPartnerOccurredOnRangeInputType = null
+  exact: DateRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerOccurredDayOfFilterInputType {
@@ -10924,7 +10639,7 @@ input NullableScalarSpecimenFilterPartnerOccurredDayOfFilterInputType {
 }
 
 input NullableScalarSpecimenFilterPartnerOccurredInBoxesFilterInputType {
-  exact: NullableScalarSpecimenFilterPartnerOccurredOnRangeInputType = null
+  exact: DateRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerOccurredOnFilterInputType {
@@ -10936,11 +10651,6 @@ input NullableScalarSpecimenFilterPartnerOccurredOnFilterInputType {
   in: [Date!] = null
   range: [Date!] = null
   isNull: Boolean = null
-}
-
-input NullableScalarSpecimenFilterPartnerOccurredOnRangeInputType {
-  start: Date = null
-  end: Date = null
 }
 
 input NullableScalarSpecimenFilterPartnerOccurredTimeFilterInputType {
@@ -10959,7 +10669,7 @@ input NullableScalarSpecimenFilterPartnerOccurredYearAmongFilterInputType {
 }
 
 input NullableScalarSpecimenFilterPartnerOccurredYearSpanFilterInputType {
-  range: NullableScalarSpecimenFilterPartnerOccurredAtYearRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerParentFilterInputType {
@@ -10997,7 +10707,7 @@ input NullableScalarSpecimenFilterPartnerPriceAmongFilterInputType {
 }
 
 input NullableScalarSpecimenFilterPartnerPriceBetweenFilterInputType {
-  exact: NullableScalarSpecimenFilterPartnerPriceRangeInputType = null
+  exact: DecimalRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerPriceFilterInputType {
@@ -11012,28 +10722,23 @@ input NullableScalarSpecimenFilterPartnerPriceFilterInputType {
 }
 
 input NullableScalarSpecimenFilterPartnerPriceInFieldBoxesFilterInputType {
-  exact: NullableScalarSpecimenFilterPartnerPriceRangeInputType = null
+  exact: DecimalRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerPriceInUnderscoredBoxesFilterInputType {
-  exact: NullableScalarSpecimenFilterPartnerPriceRangeInputType = null
-}
-
-input NullableScalarSpecimenFilterPartnerPriceRangeInputType {
-  start: Decimal = null
-  end: Decimal = null
+  exact: DecimalRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerPriceSpanFilterInputType {
-  range: NullableScalarSpecimenFilterPartnerPriceRangeInputType = null
+  range: DecimalRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerPriceSpanInFieldBoxesFilterInputType {
-  range: NullableScalarSpecimenFilterPartnerPriceRangeInputType = null
+  range: DecimalRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerPriceWindowFilterInputType {
-  exact: NullableScalarSpecimenFilterPartnerPriceRangeInputType = null
+  exact: DecimalRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerScoreFilterInputType {
@@ -11062,17 +10767,12 @@ input NullableScalarSpecimenFilterPartnerSignedBigFilterInputType {
   isNull: Boolean = null
 }
 
-input NullableScalarSpecimenFilterPartnerSignedBigRangeInputType {
-  start: BigInt = null
-  end: BigInt = null
-}
-
 input NullableScalarSpecimenFilterPartnerSignedBigSpanFilterInputType {
-  range: NullableScalarSpecimenFilterPartnerSignedBigRangeInputType = null
+  range: BigIntRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerSignedBigWindowFilterInputType {
-  exact: NullableScalarSpecimenFilterPartnerSignedBigRangeInputType = null
+  exact: BigIntRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPartnerTagActiveFilterInputType {
@@ -11144,13 +10844,8 @@ input NullableScalarSpecimenFilterPartnerUnsignedBigFilterInputType {
   isNull: Boolean = null
 }
 
-input NullableScalarSpecimenFilterPartnerUnsignedBigRangeInputType {
-  start: BigInt = null
-  end: BigInt = null
-}
-
 input NullableScalarSpecimenFilterPartnerUnsignedBigSpanFilterInputType {
-  range: NullableScalarSpecimenFilterPartnerUnsignedBigRangeInputType = null
+  range: BigIntRangeInput = null
 }
 
 input NullableScalarSpecimenFilterPriceFilterInputType {
@@ -11164,13 +10859,8 @@ input NullableScalarSpecimenFilterPriceFilterInputType {
   isNull: Boolean = null
 }
 
-input NullableScalarSpecimenFilterPriceRangeInputType {
-  start: Decimal = null
-  end: Decimal = null
-}
-
 input NullableScalarSpecimenFilterPriceSpanFilterInputType {
-  range: NullableScalarSpecimenFilterPriceRangeInputType = null
+  range: DecimalRangeInput = null
 }
 
 input NullableScalarSpecimenFilterScoreFilterInputType {
@@ -11184,13 +10874,8 @@ input NullableScalarSpecimenFilterScoreFilterInputType {
   isNull: Boolean = null
 }
 
-input NullableScalarSpecimenFilterScoreRangeInputType {
-  start: Float = null
-  end: Float = null
-}
-
 input NullableScalarSpecimenFilterScoreWindowFilterInputType {
-  exact: NullableScalarSpecimenFilterScoreRangeInputType = null
+  exact: FloatRangeInput = null
 }
 
 input NullableScalarSpecimenFilterSignedBigFilterInputType {
@@ -11670,13 +11355,8 @@ input PatronFilterLoansBookShelfBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input PatronFilterLoansBookShelfBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronFilterLoansBookShelfBranchPkSpanFilterInputType {
-  range: PatronFilterLoansBookShelfBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronFilterLoansBookShelfBranchPksForRequestFilterInputType {
@@ -11707,13 +11387,8 @@ input PatronFilterLoansBookShelfBranchShelvesBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input PatronFilterLoansBookShelfBranchShelvesBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronFilterLoansBookShelfBranchShelvesBranchPkSpanFilterInputType {
-  range: PatronFilterLoansBookShelfBranchShelvesBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronFilterLoansBookShelfBranchShelvesCodeFilterInputType {
@@ -11752,13 +11427,8 @@ input PatronFilterLoansBookShelfBranchShelvesConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input PatronFilterLoansBookShelfBranchShelvesConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input PatronFilterLoansBookShelfBranchShelvesConditionSpanFilterInputType {
-  range: PatronFilterLoansBookShelfBranchShelvesConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input PatronFilterLoansBookShelfBranchShelvesHomeBranchFilterInputType {
@@ -11798,39 +11468,24 @@ input PatronFilterLoansBookShelfBranchShelvesIdFilterInputType {
   in: [Int!] = null
 }
 
-input PatronFilterLoansBookShelfBranchShelvesIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronFilterLoansBookShelfBranchShelvesIdSpanFilterInputType {
-  range: PatronFilterLoansBookShelfBranchShelvesIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronFilterLoansBookShelfBranchShelvesPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input PatronFilterLoansBookShelfBranchShelvesPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronFilterLoansBookShelfBranchShelvesPkSpanFilterInputType {
-  range: PatronFilterLoansBookShelfBranchShelvesPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronFilterLoansBookShelfBranchShelvesTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input PatronFilterLoansBookShelfBranchShelvesTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronFilterLoansBookShelfBranchShelvesTierSpanFilterInputType {
-  range: PatronFilterLoansBookShelfBranchShelvesTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronFilterLoansBookShelfBranchShelvesTopicFilterInputType {
@@ -11883,13 +11538,8 @@ input PatronFilterLoansBookShelfConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input PatronFilterLoansBookShelfConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input PatronFilterLoansBookShelfConditionSpanFilterInputType {
-  range: PatronFilterLoansBookShelfConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input PatronFilterLoansBookShelfHomeBranchFilterInputType {
@@ -11929,39 +11579,24 @@ input PatronFilterLoansBookShelfIdFilterInputType {
   in: [Int!] = null
 }
 
-input PatronFilterLoansBookShelfIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronFilterLoansBookShelfIdSpanFilterInputType {
-  range: PatronFilterLoansBookShelfIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronFilterLoansBookShelfPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input PatronFilterLoansBookShelfPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronFilterLoansBookShelfPkSpanFilterInputType {
-  range: PatronFilterLoansBookShelfPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronFilterLoansBookShelfTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input PatronFilterLoansBookShelfTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronFilterLoansBookShelfTierSpanFilterInputType {
-  range: PatronFilterLoansBookShelfTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronFilterLoansBookShelfTopicFilterInputType {
@@ -12294,13 +11929,8 @@ input PatronProfileFilterPatronLoansBookShelfBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfBranchPkSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfBranchPksForRequestFilterInputType {
@@ -12331,13 +11961,8 @@ input PatronProfileFilterPatronLoansBookShelfBranchShelvesBranchPkAmongFilterInp
   in: [Int!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfBranchShelvesBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesBranchPkSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfBranchShelvesBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesCodeFilterInputType {
@@ -12376,13 +12001,8 @@ input PatronProfileFilterPatronLoansBookShelfBranchShelvesConditionFilterInputTy
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfBranchShelvesConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesConditionSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfBranchShelvesConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesHomeBranchFilterInputType {
@@ -12422,39 +12042,24 @@ input PatronProfileFilterPatronLoansBookShelfBranchShelvesIdFilterInputType {
   in: [Int!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfBranchShelvesIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesIdSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfBranchShelvesIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfBranchShelvesPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesPkSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfBranchShelvesPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfBranchShelvesTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesTierSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfBranchShelvesTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfBranchShelvesTopicFilterInputType {
@@ -12507,13 +12112,8 @@ input PatronProfileFilterPatronLoansBookShelfConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfConditionSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfHomeBranchFilterInputType {
@@ -12553,39 +12153,24 @@ input PatronProfileFilterPatronLoansBookShelfIdFilterInputType {
   in: [Int!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfIdSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfPkSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input PatronProfileFilterPatronLoansBookShelfTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronProfileFilterPatronLoansBookShelfTierSpanFilterInputType {
-  range: PatronProfileFilterPatronLoansBookShelfTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronProfileFilterPatronLoansBookShelfTopicFilterInputType {
@@ -12654,13 +12239,8 @@ input PatronProfileFilterPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input PatronProfileFilterPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input PatronProfileFilterPkSpanFilterInputType {
-  range: PatronProfileFilterPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input PatronProfileFilterPostalCodeFilterInputType {
@@ -14134,13 +13714,8 @@ input ScalarSpecimenFilterOccurredAtFilterInputType {
   isNull: Boolean = null
 }
 
-input ScalarSpecimenFilterOccurredAtYearRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ScalarSpecimenFilterOccurredBetweenFilterInputType {
-  exact: ScalarSpecimenFilterOccurredOnRangeInputType = null
+  exact: DateRangeInput = null
 }
 
 input ScalarSpecimenFilterOccurredDayOfFilterInputType {
@@ -14148,7 +13723,7 @@ input ScalarSpecimenFilterOccurredDayOfFilterInputType {
 }
 
 input ScalarSpecimenFilterOccurredInBoxesFilterInputType {
-  exact: ScalarSpecimenFilterOccurredOnRangeInputType = null
+  exact: DateRangeInput = null
 }
 
 input ScalarSpecimenFilterOccurredOnFilterInputType {
@@ -14160,11 +13735,6 @@ input ScalarSpecimenFilterOccurredOnFilterInputType {
   in: [Date!] = null
   range: [Date!] = null
   isNull: Boolean = null
-}
-
-input ScalarSpecimenFilterOccurredOnRangeInputType {
-  start: Date = null
-  end: Date = null
 }
 
 input ScalarSpecimenFilterOccurredTimeFilterInputType {
@@ -14183,7 +13753,7 @@ input ScalarSpecimenFilterOccurredYearAmongFilterInputType {
 }
 
 input ScalarSpecimenFilterOccurredYearSpanFilterInputType {
-  range: ScalarSpecimenFilterOccurredAtYearRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ScalarSpecimenFilterParentFilterInputType {
@@ -14221,7 +13791,7 @@ input ScalarSpecimenFilterPriceAmongFilterInputType {
 }
 
 input ScalarSpecimenFilterPriceBetweenFilterInputType {
-  exact: ScalarSpecimenFilterPriceRangeInputType = null
+  exact: DecimalRangeInput = null
 }
 
 input ScalarSpecimenFilterPriceFilterInputType {
@@ -14236,28 +13806,23 @@ input ScalarSpecimenFilterPriceFilterInputType {
 }
 
 input ScalarSpecimenFilterPriceInFieldBoxesFilterInputType {
-  exact: ScalarSpecimenFilterPriceRangeInputType = null
+  exact: DecimalRangeInput = null
 }
 
 input ScalarSpecimenFilterPriceInUnderscoredBoxesFilterInputType {
-  exact: ScalarSpecimenFilterPriceRangeInputType = null
-}
-
-input ScalarSpecimenFilterPriceRangeInputType {
-  start: Decimal = null
-  end: Decimal = null
+  exact: DecimalRangeInput = null
 }
 
 input ScalarSpecimenFilterPriceSpanFilterInputType {
-  range: ScalarSpecimenFilterPriceRangeInputType = null
+  range: DecimalRangeInput = null
 }
 
 input ScalarSpecimenFilterPriceSpanInFieldBoxesFilterInputType {
-  range: ScalarSpecimenFilterPriceRangeInputType = null
+  range: DecimalRangeInput = null
 }
 
 input ScalarSpecimenFilterPriceWindowFilterInputType {
-  exact: ScalarSpecimenFilterPriceRangeInputType = null
+  exact: DecimalRangeInput = null
 }
 
 input ScalarSpecimenFilterScoreFilterInputType {
@@ -14286,17 +13851,12 @@ input ScalarSpecimenFilterSignedBigFilterInputType {
   isNull: Boolean = null
 }
 
-input ScalarSpecimenFilterSignedBigRangeInputType {
-  start: BigInt = null
-  end: BigInt = null
-}
-
 input ScalarSpecimenFilterSignedBigSpanFilterInputType {
-  range: ScalarSpecimenFilterSignedBigRangeInputType = null
+  range: BigIntRangeInput = null
 }
 
 input ScalarSpecimenFilterSignedBigWindowFilterInputType {
-  exact: ScalarSpecimenFilterSignedBigRangeInputType = null
+  exact: BigIntRangeInput = null
 }
 
 input ScalarSpecimenFilterTagActiveFilterInputType {
@@ -14360,13 +13920,8 @@ input ScalarSpecimenFilterUnsignedBigFilterInputType {
   isNull: Boolean = null
 }
 
-input ScalarSpecimenFilterUnsignedBigRangeInputType {
-  start: BigInt = null
-  end: BigInt = null
-}
-
 input ScalarSpecimenFilterUnsignedBigSpanFilterInputType {
-  range: ScalarSpecimenFilterUnsignedBigRangeInputType = null
+  range: BigIntRangeInput = null
 }
 
 input ScalarSpecimenInput {
@@ -14411,13 +13966,8 @@ input ScalarSpecimenParentStampFilterChildCountAmongFilterInputType {
   in: [String!] = null
 }
 
-input ScalarSpecimenParentStampFilterChildCountRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input ScalarSpecimenParentStampFilterChildCountSpanFilterInputType {
-  range: ScalarSpecimenParentStampFilterChildCountRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input ScalarSpecimenParentStampFilterInputType {
@@ -14437,30 +13987,20 @@ input ScalarSpecimenParentStampFilterLabelFilterInputType {
   exact: String = null
 }
 
-input ScalarSpecimenParentStampFilterParOccurredAtRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input ScalarSpecimenParentStampFilterParentDayOfFilterInputType {
   date: DateTime = null
 }
 
 input ScalarSpecimenParentStampFilterParentDaysSpanFilterInputType {
-  date: ScalarSpecimenParentStampFilterParOccurredAtRangeInputType = null
+  date: StrRangeInput = null
 }
 
 input ScalarSpecimenParentStampFilterParentLagAmongFilterInputType {
   in: [String!] = null
 }
 
-input ScalarSpecimenParentStampFilterParentLagRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input ScalarSpecimenParentStampFilterParentLagSpanFilterInputType {
-  range: ScalarSpecimenParentStampFilterParentLagRangeInputType = null
+  range: StrRangeInput = null
 }
 
 type ScalarSpecimenParentStampType {
@@ -14946,13 +14486,8 @@ input ShelfFilterBooksShelfBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input ShelfFilterBooksShelfBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterBooksShelfBranchPkSpanFilterInputType {
-  range: ShelfFilterBooksShelfBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterBooksShelfCodeFilterInputType {
@@ -14991,13 +14526,8 @@ input ShelfFilterBooksShelfConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input ShelfFilterBooksShelfConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input ShelfFilterBooksShelfConditionSpanFilterInputType {
-  range: ShelfFilterBooksShelfConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input ShelfFilterBooksShelfHomeBranchFilterInputType {
@@ -15037,39 +14567,24 @@ input ShelfFilterBooksShelfIdFilterInputType {
   in: [Int!] = null
 }
 
-input ShelfFilterBooksShelfIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterBooksShelfIdSpanFilterInputType {
-  range: ShelfFilterBooksShelfIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterBooksShelfPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input ShelfFilterBooksShelfPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterBooksShelfPkSpanFilterInputType {
-  range: ShelfFilterBooksShelfPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterBooksShelfTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input ShelfFilterBooksShelfTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterBooksShelfTierSpanFilterInputType {
-  range: ShelfFilterBooksShelfTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterBooksShelfTopicFilterInputType {
@@ -15132,13 +14647,8 @@ input ShelfFilterBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input ShelfFilterBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterBranchPkSpanFilterInputType {
-  range: ShelfFilterBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterBranchPksForRequestFilterInputType {
@@ -15169,13 +14679,8 @@ input ShelfFilterBranchShelvesBranchPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input ShelfFilterBranchShelvesBranchPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterBranchShelvesBranchPkSpanFilterInputType {
-  range: ShelfFilterBranchShelvesBranchPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterBranchShelvesCodeFilterInputType {
@@ -15214,13 +14719,8 @@ input ShelfFilterBranchShelvesConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input ShelfFilterBranchShelvesConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input ShelfFilterBranchShelvesConditionSpanFilterInputType {
-  range: ShelfFilterBranchShelvesConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input ShelfFilterBranchShelvesHomeBranchFilterInputType {
@@ -15260,39 +14760,24 @@ input ShelfFilterBranchShelvesIdFilterInputType {
   in: [Int!] = null
 }
 
-input ShelfFilterBranchShelvesIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterBranchShelvesIdSpanFilterInputType {
-  range: ShelfFilterBranchShelvesIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterBranchShelvesPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input ShelfFilterBranchShelvesPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterBranchShelvesPkSpanFilterInputType {
-  range: ShelfFilterBranchShelvesPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterBranchShelvesTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input ShelfFilterBranchShelvesTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterBranchShelvesTierSpanFilterInputType {
-  range: ShelfFilterBranchShelvesTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterBranchShelvesTopicFilterInputType {
@@ -15345,13 +14830,8 @@ input ShelfFilterConditionFilterInputType {
   in: [ShelfTypeConditionEnum!] = null
 }
 
-input ShelfFilterConditionRangeInputType {
-  start: String = null
-  end: String = null
-}
-
 input ShelfFilterConditionSpanFilterInputType {
-  range: ShelfFilterConditionRangeInputType = null
+  range: StrRangeInput = null
 }
 
 input ShelfFilterHomeBranchFilterInputType {
@@ -15391,13 +14871,8 @@ input ShelfFilterIdFilterInputType {
   in: [Int!] = null
 }
 
-input ShelfFilterIdRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterIdSpanFilterInputType {
-  range: ShelfFilterIdRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterInputType {
@@ -15528,26 +15003,16 @@ input ShelfFilterPkAmongFilterInputType {
   in: [Int!] = null
 }
 
-input ShelfFilterPkRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterPkSpanFilterInputType {
-  range: ShelfFilterPkRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterTierAmongFilterInputType {
   in: [ShelfRelationsFormInputTierEnum!] = null
 }
 
-input ShelfFilterTierRangeInputType {
-  start: Int = null
-  end: Int = null
-}
-
 input ShelfFilterTierSpanFilterInputType {
-  range: ShelfFilterTierRangeInputType = null
+  range: IntRangeInput = null
 }
 
 input ShelfFilterTopicFilterInputType {
@@ -15799,6 +15264,11 @@ type StatusType {
   key: String!
   label: String!
   order: Int!
+}
+
+input StrRangeInput {
+  start: String = null
+  end: String = null
 }
 
 type SubmitContactPayload {

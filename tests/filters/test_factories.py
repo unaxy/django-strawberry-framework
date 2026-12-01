@@ -16,7 +16,7 @@ import pytest
 import strawberry
 from apps.library import models as library_models
 from apps.products.models import Category
-from django.db.models import DO_NOTHING, ForeignKey, IntegerField, Model, TextField
+from django.db.models import Model, TextField
 from django_filters import CharFilter
 from strawberry import relay
 from strawberry.types.base import get_object_definition
@@ -416,6 +416,21 @@ def _case_variant_members() -> type[FilterSet]:
     return CaseFilter
 
 
+def _range_case_variant_members() -> type[FilterSet]:
+    """``Price`` and ``price`` mint one bag name over an ``Int`` and a ``String`` range."""
+
+    class RangeCaseFilter(FilterSet):
+        Price = RangeFilter(field_name="id")
+        price = RangeFilter(field_name="name")
+
+        class Meta:
+            model = library_models.Branch
+            fields = []
+
+    _node_over(library_models.Branch, RangeCaseFilter, "name")
+    return RangeCaseFilter
+
+
 def _prefix_case_variant_members() -> type[FilterSet]:
     """``MY_price`` and ``my_price`` mint one bag name: lookups of two filter classes."""
 
@@ -429,35 +444,6 @@ def _prefix_case_variant_members() -> type[FilterSet]:
 
     _node_over(library_models.Branch, PrefixCaseFilter, "name")
     return PrefixCaseFilter
-
-
-def _range_field_paths() -> type[FilterSet]:
-    """Ranges over ``shelf__code`` (text) and ``shelf_code`` (integer) mint one range name."""
-
-    class _ShelfCodeRow(Model):
-        # DO_NOTHING, not CASCADE: this unmanaged model has no table, so a cascade would
-        # make every Shelf delete in the session query a missing table.
-        shelf: ForeignKey[library_models.Shelf | Combinable, library_models.Shelf] = ForeignKey(
-            library_models.Shelf,
-            on_delete=DO_NOTHING,
-            related_name="+",
-        )
-        shelf_code: IntegerField[float | int | str | Combinable, int] = IntegerField()
-
-        class Meta:
-            app_label = "library"
-            managed = False
-
-    class RangePathFilter(FilterSet):
-        a = RangeFilter(field_name="shelf__code")
-        b = RangeFilter(field_name="shelf_code")
-
-        class Meta:
-            model = _ShelfCodeRow
-            fields = []
-
-    _node_over(_ShelfCodeRow, RangePathFilter)
-    return RangePathFilter
 
 
 def _declared_and_flat_members() -> type[FilterSet]:
@@ -507,12 +493,28 @@ def test_two_members_of_one_bag_name_and_one_lookup_set_in_any_order_finalize() 
     assert (bags["Price"]).__qualname__ == (bags["price"]).__qualname__
 
 
+def test_case_variant_members_ranging_one_axis_share_one_bag() -> None:
+    """``Price`` and ``price`` over two ``Int`` ranges mint one shape, not a clash."""
+
+    class SameAxisFilter(FilterSet):
+        Price = RangeFilter(field_name="id")
+        price = RangeFilter(field_name="id")
+
+        class Meta:
+            model = library_models.Branch
+            fields = []
+
+    _node_over(library_models.Branch, SameAxisFilter, "name")
+    finalize_django_types()
+    root = get_object_definition(
+        FilterArgumentsFactory.input_object_types["SameAxisFilterInputType"],
+        strict=True,
+    )
+    bags = {field.python_name: peel_strawberry_containers(field.type)[1] for field in root.fields}
+    assert (bags["Price"]).__qualname__ == (bags["price"]).__qualname__
+
+
 _CASE_CAUSE = "The member names differ only in letter case, which the PascalCase stem drops."
-_RANGE_CAUSE = (
-    "A range input's name joins the set name, the PascalCase stem of the range filter's "
-    "field_name (letter case dropped, interior underscore runs collapsed) and "
-    "'RangeInputType', so two field paths or sets can spell one name."
-)
 
 
 @pytest.mark.parametrize(
@@ -541,12 +543,12 @@ _RANGE_CAUSE = (
             id="prefix-case-variant",
         ),
         pytest.param(
-            _range_field_paths,
-            "RangePathFilterShelfCodeRangeInputType",
-            "member 'a'",
-            "member 'b'",
-            _RANGE_CAUSE,
-            id="range-field-paths",
+            _range_case_variant_members,
+            "RangeCaseFilterPriceFilterInputType",
+            "member 'Price'",
+            "member 'price'",
+            _CASE_CAUSE,
+            id="range-case-variant",
         ),
         pytest.param(
             _declared_and_flat_members,
@@ -567,17 +569,15 @@ def test_two_shapes_of_one_generated_name_in_one_set_raise_at_finalize(
 ) -> None:
     """Every schema serving the set would serve both shapes, so finalize refuses the set.
 
-    The message names both members (a range input through the member whose operator bag
-    embeds it) and how their names met.
+    The message names both members and how their names met.
     """
     filterset = build()
     owner = f"FilterSet {filterset.__module__}.{filterset.__qualname__}"
-    via = "the 'exact' input of " if cause is _RANGE_CAUSE else ""
     with pytest.raises(ConfigurationError) as raised:
         finalize_django_types()
     assert str(raised.value) == (
         f"Generated GraphQL type {type_name!r} is claimed with different fields by "
-        f"{via}{owner} {first} and by {via}{owner} {second}; a schema serves one input "
+        f"{owner} {first} and by {owner} {second}; a schema serves one input "
         f"type per name, so it cannot serve both. {cause} Rename one so its generated "
         "type name is unique."
     )
