@@ -355,7 +355,7 @@ def _leaf(
     column = model._meta.get_field(leaf.field_name.split("__")[0])
     record = filter_generation_provenance(leaf)
     assert record is not None
-    return leaf, (record.origin, convert_filter_to_input_annotation(leaf, column, None, filterset))
+    return leaf, (record, convert_filter_to_input_annotation(leaf, column, None, filterset))
 
 
 @pytest.mark.parametrize(

@@ -154,7 +154,7 @@ FieldSpec = GeneratedInputFieldSpec
 build_input_class = build_strawberry_input_class
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Container, Iterable, Iterator, Mapping
 
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.inputs import MaterializeFn, SetInputNamespace
@@ -1114,15 +1114,19 @@ def _validates_nothing(value: object) -> None:
     _ = value
 
 
-def _django_resolves(owner: type[object], *names: str) -> bool:
-    """Whether every method ``names`` the class ``owner`` resolves is defined by Django.
+def _django_resolves(
+    owner: type[object],
+    *names: str,
+    packages: Container[str] = ("django",),
+) -> bool:
+    """Whether every method ``names`` the class ``owner`` resolves is defined in ``packages``.
 
     Read as ``filters/base.py::_runs_shipped_filter`` reads ``filter``: the function the
     class's MRO resolves (``utils/introspection.py::mro_attr``, unwrapped from its
-    ``__func__``), for the module that defines it.
+    ``__func__``), for the module that defines it; Django's by default.
     """
     stored = [introspection.mro_attr(owner, name) for name in names]
-    return all(introspection.defined_in(entry, ("django",)) for entry in stored)
+    return all(introspection.defined_in(entry, packages) for entry in stored)
 
 
 def _django_converts(column: ModelField) -> bool:
@@ -1243,8 +1247,7 @@ def _refuse_form_serving_no_value(
         filter_generation_provenance,
     )
 
-    provenance = filter_generation_provenance(filter_instance)
-    if provenance is not None and provenance.origin in _FRAMEWORK_GENERATED_ORIGINS:
+    if filter_generation_provenance(filter_instance) in _FRAMEWORK_GENERATED_ORIGINS:
         return
     declaration = _declaration_of(filter_instance, filterset_cls)
     declared = declaration.declared
@@ -1561,23 +1564,6 @@ def _eager_choice_form_field(
     return form_field
 
 
-#: The ``ChoiceField`` methods deciding which values its form accepts (``_validates_its_keys``).
-_CHOICE_VALIDATION_METHODS: tuple[str, ...] = ("validate", "valid_value")
-
-
-def _validates_its_keys(form_field: forms.ChoiceField) -> bool:
-    """Whether ``form_field`` accepts its own choices' keys and nothing else, as Django's does.
-
-    Its class's ``validate`` and ``valid_value`` (``_CHOICE_VALIDATION_METHODS``), each the
-    function its real MRO resolves, are read for the module defining them, as
-    ``_django_resolves`` reads a method: a consumer override accepting values off its keys
-    widens which values pass, so the keys do not stand in for it.
-    """
-    form_class = type(form_field)
-    stored = [introspection.mro_attr(form_class, name) for name in _CHOICE_VALIDATION_METHODS]
-    return all(introspection.defined_in(entry, _SHIPPED_FORM_PACKAGES) for entry in stored)
-
-
 def _form_choice_samples(filter_instance: Filter, form_field: object) -> tuple[object, ...] | None:
     """Return the values the filter's built choice ``form_field`` accepts, ``None`` for any other.
 
@@ -1590,10 +1576,17 @@ def _form_choice_samples(filter_instance: Filter, form_field: object) -> tuple[o
     truthiness ``flatten_choices`` asks with the size of the choices it wraps, which an
     iterator declared as ``choices`` has none of. ``None`` where the form is no
     ``ChoiceField`` whose choices the build may read (``_eager_choice_form_field``) or one
-    whose ``validate`` / ``valid_value`` is a consumer's (``_validates_its_keys``).
+    whose ``validate`` / ``valid_value`` is a consumer's (``_django_resolves`` over the
+    shipped form packages): a consumer override accepting values off its keys widens which
+    values pass, so the keys do not stand in for it.
     """
     choice_field = _eager_choice_form_field(filter_instance, form_field)
-    if choice_field is None or not _validates_its_keys(choice_field):
+    if choice_field is None or not _django_resolves(
+        type(choice_field),
+        "validate",
+        "valid_value",
+        packages=_SHIPPED_FORM_PACKAGES,
+    ):
         return None
     pairs = list_of(object_result(flatten_choices, object_result(iter, choice_field.choices)))
     return tuple(list_of(pair)[0] for pair in pairs)
@@ -2671,7 +2664,7 @@ def _is_declared_head(filterset_cls: type[FilterSet], name: str, filter_instance
     expansion's copy of a child filter that is one on its own set, followed
     through the record the copy carries (``filters/sets.py::_expansion_record``)
     to the set declaring it. The child set's declarations answer, never the
-    copy's provenance stamp: ``origin="declared"`` says a consumer owns the
+    copy's provenance stamp: ``"declared"`` says a consumer owns the
     object, not which set declares it, and a child set's own filter that a
     ``get_filters()`` override returns into another set carries it there too.
     """

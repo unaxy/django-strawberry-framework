@@ -847,10 +847,10 @@ class SetLifecycleAttrs:
     guard: str  # the expansion reentry-guard slot (``_is_expanding_filters`` / ``_is_expanding_fields``).
     # Family-specific EXTRA class-level slots published atomically alongside the
     # expansion cache (empty for the order family). The filter family adds its
-    # candidate-metadata expansion-snapshot slot here so ``registry.clear()``
-    # resets filters and metadata TOGETHER, by construction: a free-floating
+    # expansion-snapshot slot (the published table and its routed names) here so
+    # ``registry.clear()`` resets both TOGETHER, by construction: a free-floating
     # fourth class attribute would survive the clear that deletes ``cache`` and
-    # pair stale metadata with a rebuilt ``base_filters``.
+    # pair stale routed names with a rebuilt ``base_filters``.
     extra: tuple[str, ...] = ()
 
     @property

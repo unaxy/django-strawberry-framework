@@ -154,6 +154,7 @@ from django_strawberry_framework.filters.inputs import (
     range_form_keys,
 )
 from django_strawberry_framework.filters.sets import (
+    _leaf_eligibility,
     _widget_keys,
     filter_generation_provenance,
 )
@@ -3224,7 +3225,7 @@ def test_filter_overrides_model_choice_keys_keep_their_class_and_type_from_the_t
     ``exact`` keeps django-filter's ``ModelChoiceFilter`` and ``in`` its
     ``ConcreteInFilter(BaseInFilter, ModelChoiceFilter)`` wrapper, both still holding
     their ``queryset`` (so the form still validates) and stamped ``override_generated``,
-    which keeps them out of the optimizer's candidate rows. The input is the category
+    which keeps them out of the optimizer's routing. The input is the category
     pk: one ``Int`` for ``exact``, a list for ``in``. The tuple normalization
     below is a Python carrier observation; raw scalar refusal and real form
     acceptance live in
@@ -3255,11 +3256,14 @@ def test_filter_overrides_model_choice_keys_keep_their_class_and_type_from_the_t
         assert leaf.queryset is not None
         assert leaf.queryset.model is Category
         record = filter_generation_provenance(leaf)
-        assert record is not None
-        assert record.origin == "override_generated"
+        assert record == "override_generated"
     snapshot = ItemFilter._expansion_snapshot()
     assert snapshot is not None
-    assert not {"category", "category__in"} & set(snapshot.candidates)
+    assert {
+        _leaf_eligibility(Item, snapshot.filters[n]) for n in ("category", "category__in")
+    } == {
+        None,
+    }
     assert convert_filter_to_input_annotation(exact, relation, None, ItemFilter) == (int | None)
     assert convert_filter_to_input_annotation(in_, relation, None, ItemFilter) == (
         list[int] | None
@@ -3286,8 +3290,7 @@ def test_declared_model_choice_filter_follows_a_relation_valued_primary_key() ->
 
     leaf = AnnotationFilter.get_filters()["profile"]
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "declared"
+    assert record == "declared"
     relation = library_models.Annotation._meta.get_field("profile")
     assert convert_filter_to_input_annotation(leaf, relation, None, AnnotationFilter) == (
         int | None

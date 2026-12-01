@@ -162,15 +162,14 @@ from django_strawberry_framework.filters.sets import (
     _FILTER_FAMILY_REGISTRY,
     _GENERATION_PROVENANCE_ATTR,
     _MODEL_CHOICE_ONLY_EXTRAS,
-    CandidateFilterMetadata,
     ChildProjection,
     ExpansionSnapshot,
-    FilterGenerationProvenance,
+    FilterOrigin,
     ProjectedChildFilter,
-    _candidate_metadata_for,
     _constrains_nothing,
     _expansion_record,
     _is_audited_family,
+    _leaf_eligibility,
     _lookups_for_field,
     _normalize_policy_entry,
     _pk_membership,
@@ -277,8 +276,15 @@ def _snapshot(filterset_class: type[FilterSet]) -> ExpansionSnapshot:
     return snapshot
 
 
-def _provenance(filter_instance: object) -> FilterGenerationProvenance:
-    """Return the generation-provenance record stamped on ``filter_instance``, failing when unstamped."""
+def _eligibility(filterset_class: type[FilterSet], name: str) -> bool | None:
+    """Return ``_leaf_eligibility`` of the filter ``filterset_class`` publishes as ``name``."""
+    model = filterset_class._meta.model
+    assert model is not None
+    return _leaf_eligibility(model, _snapshot(filterset_class).filters[name])
+
+
+def _provenance(filter_instance: object) -> FilterOrigin:
+    """Return the generation-provenance origin stamped on ``filter_instance``, failing when unstamped."""
     provenance = filter_generation_provenance(filter_instance)
     assert provenance is not None
     return provenance
@@ -5436,12 +5442,11 @@ def test_generated_to_field_scalar_candidate_filters_by_one_routed_exists() -> N
             model = library_models.Genre
             fields = {"name": ["exact"], "favoring_profiles__favorite_genre": ["exact"]}
 
-    # Publish the atomic expansion snapshot (sets ``base_filters`` + candidate
-    # rows). The traversal to_field leaf is an eligible, pk-marked, ROUTABLE candidate.
+    # Publish the atomic expansion snapshot (sets ``base_filters`` + routed
+    # names). The traversal to_field leaf is an eligible, pk-marked, ROUTABLE candidate.
     ParentFilter.get_filters()
-    candidate = _snapshot(ParentFilter).candidates["favoring_profiles__favorite_genre"]
-    assert candidate.eligible is True
-    assert candidate.routable is True
+    assert _eligibility(ParentFilter, "favoring_profiles__favorite_genre") is True
+    assert "favoring_profiles__favorite_genre" in _snapshot(ParentFilter).routed
 
     target = library_models.Genre.objects.create(name="C1")
     query = ParentFilter(
@@ -5471,9 +5476,8 @@ def test_generated_to_field_membership_keeps_its_marker_annotation_and_routed_ex
             fields = {"name": ["exact"], "favoring_profiles__favorite_genre": ["in"]}
 
     ParentFilter.get_filters()
-    candidate = _snapshot(ParentFilter).candidates["favoring_profiles__favorite_genre__in"]
-    assert candidate.eligible is True
-    assert candidate.routable is True
+    assert _eligibility(ParentFilter, "favoring_profiles__favorite_genre__in") is True
+    assert "favoring_profiles__favorite_genre__in" in _snapshot(ParentFilter).routed
 
     expanded_leaf = ParentFilter.get_filters()["favoring_profiles__favorite_genre__in"]
     assert isinstance(expanded_leaf, GlobalIDMultipleChoiceFilter)
@@ -5580,12 +5584,11 @@ def test_direct_m2m_relation_override_on_relay_target_is_honored() -> None:
     # The consumer's class survives -- NOT replaced by GlobalIDMultipleChoiceFilter.
     assert isinstance(leaf, CustomRelationFilter)
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "override_generated"
-    # override_generated is not framework-generated, so it gets NO candidate row.
+    assert record == "override_generated"
+    # override_generated is not framework-generated, so its eligibility is ``None``.
     snapshot = BookFilter._expansion_snapshot()
     assert snapshot is not None
-    assert "genres" not in snapshot.candidates
+    assert _eligibility(BookFilter, "genres") is None
 
 
 def test_direct_forward_fk_relation_override_on_relay_target_is_honored() -> None:
@@ -5613,11 +5616,10 @@ def test_direct_forward_fk_relation_override_on_relay_target_is_honored() -> Non
     assert isinstance(leaf, CustomFKFilter)
     assert not isinstance(leaf, GlobalIDFilter)
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "override_generated"
+    assert record == "override_generated"
     snapshot = BookFilter._expansion_snapshot()
     assert snapshot is not None
-    assert "shelf" not in snapshot.candidates
+    assert _eligibility(BookFilter, "shelf") is None
 
 
 def test_filter_defaults_shadow_relation_override_on_relay_target_is_honored() -> None:
@@ -5656,12 +5658,11 @@ def test_filter_defaults_shadow_relation_override_on_relay_target_is_honored() -
     leaf = BookFilter.get_filters()["genres"]
     assert isinstance(leaf, CustomRelationFilter)
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "override_generated"
+    assert record == "override_generated"
     assert BookFilter._is_generation_capable() is False
     snapshot = BookFilter._expansion_snapshot()
     assert snapshot is not None
-    assert "genres" not in snapshot.candidates
+    assert _eligibility(BookFilter, "genres") is None
 
 
 def test_related_filter_expansion_preserves_child_relation_override() -> None:
@@ -5703,14 +5704,13 @@ def test_related_filter_expansion_preserves_child_relation_override() -> None:
     leaf = expanded["book__genres"]
     assert isinstance(leaf, CustomRelationFilter)
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "override_generated"
+    assert record == "override_generated"
     snapshot = LoanParentFilter._expansion_snapshot()
     assert snapshot is not None
-    assert "book__genres" not in snapshot.candidates
+    assert _eligibility(LoanParentFilter, "book__genres") is None
 
 
-def test_a_consumer_relation_override_is_absent_from_the_frozen_candidate_table() -> None:
+def test_a_consumer_relation_override_has_no_leaf_eligibility() -> None:
     """Only Python query metadata and construction callbacks remain here.
 
     Observable SQL and rowsets belong to the native HTTP module
@@ -5740,7 +5740,7 @@ def test_a_consumer_relation_override_is_absent_from_the_frozen_candidate_table(
     BookFilter.get_filters()
     snapshot = BookFilter._expansion_snapshot()
     assert snapshot is not None
-    assert "genres" not in snapshot.candidates
+    assert _eligibility(BookFilter, "genres") is None
 
 
 def test_filter_for_field_picks_scalar_filter_for_non_relay_target() -> None:
@@ -6171,7 +6171,7 @@ def test_generated_relay_membership_keeps_candidate_and_outer_query_state() -> N
     FlatBookFilter.get_filters()
     snapshot = FlatBookFilter._expansion_snapshot()
     assert snapshot is not None
-    assert snapshot.candidates["genres__in"].eligible is True
+    assert _eligibility(FlatBookFilter, "genres__in") is True
     result = FlatBookFilter(
         data={"genres__in": [global_id_for(GenreType, saved_pk(row)) for row in (first, second)]},
         queryset=library_models.Book.objects.order_by("id"),
@@ -11014,7 +11014,7 @@ def test_generation_provenance_framework_default_for_generated_leaf() -> None:
 
     leaf = BookFilter.get_filters()["title__icontains"]
     record = filter_generation_provenance(leaf)
-    assert record == FilterGenerationProvenance(origin="framework_default")
+    assert record == "framework_default"
     assert leaf.distinct is False
     assert _expansion_record(leaf) is None
 
@@ -11031,8 +11031,7 @@ def test_generation_provenance_package_replacement_for_own_pk_global_id() -> Non
     resolved = CategoryFilter.filter_for_field(pk_field, "id", "exact")
     assert isinstance(resolved, GlobalIDFilter)
     record = filter_generation_provenance(resolved)
-    assert record is not None
-    assert record.origin == "package_replacement"
+    assert record == "package_replacement"
     assert resolved.distinct is False
 
 
@@ -11049,8 +11048,7 @@ def test_generation_provenance_package_replacement_for_relay_relation() -> None:
     resolved = BookFilter.filter_for_field(field, "genres")
     assert isinstance(resolved, GlobalIDMultipleChoiceFilter)
     record = filter_generation_provenance(resolved)
-    assert record is not None
-    assert record.origin == "package_replacement"
+    assert record == "package_replacement"
     # ``genres`` is an M2M (a many-side hop), so the framework adds distinct.
     assert resolved.distinct is True
 
@@ -11067,7 +11065,7 @@ def test_generation_provenance_declared_for_consumer_declared_filter() -> None:
 
     leaf = BookFilter.get_filters()["title_search"]
     record = filter_generation_provenance(leaf)
-    assert record == FilterGenerationProvenance(origin="declared")
+    assert record == "declared"
 
 
 def test_generation_provenance_override_generated_for_meta_filter_overrides() -> None:
@@ -11101,8 +11099,7 @@ def test_generation_provenance_override_generated_for_meta_filter_overrides() ->
 
     leaf = BookFilter.get_filters()["title"]
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "override_generated"
+    assert record == "override_generated"
 
 
 def test_generation_provenance_framework_default_distinct_for_to_many_path() -> None:
@@ -11115,8 +11112,7 @@ def test_generation_provenance_framework_default_distinct_for_to_many_path() -> 
 
     leaf = BookFilter.get_filters()["genres__name__icontains"]
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "framework_default"
+    assert record == "framework_default"
     assert leaf.distinct is True
 
 
@@ -11130,8 +11126,7 @@ def test_generation_provenance_framework_default_not_distinct_for_to_one_path() 
 
     leaf = BookFilter.get_filters()["shelf__code__icontains"]
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "framework_default"
+    assert record == "framework_default"
     assert leaf.distinct is False
 
 
@@ -11152,8 +11147,7 @@ def test_generation_provenance_expanded_leaf_inherits_generated_child_origin() -
 
     leaf = BookFilter.get_filters()["genres__name__icontains"]
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "framework_default"
+    assert record == "framework_default"
     assert _expansion_record(leaf) == ChildProjection(GenreFilter, "name__icontains", "genres")
 
 
@@ -11176,8 +11170,7 @@ def test_generation_provenance_expanded_leaf_of_declared_child_stays_declared() 
 
     leaf = BookFilter.get_filters()["genres__label"]
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "declared"
+    assert record == "declared"
     assert _expansion_record(leaf) == ChildProjection(GenreFilter, "label", "genres")
 
 
@@ -11254,13 +11247,12 @@ def test_generation_provenance_survives_deepcopy_and_per_request_instance() -> N
         request=None,
     )
     instance_record = filter_generation_provenance(instance.filters["genres__name__icontains"])
-    assert instance_record is not None
-    assert instance_record.origin == "framework_default"
+    assert instance_record == "framework_default"
     assert instance.filters["genres__name__icontains"].distinct is True
 
 
 def test_generation_provenance_declared_never_restamped_by_later_machinery() -> None:
-    """A declared filter's record is stamped once and never overwritten."""
+    """A declared filter's ``declared`` origin survives later machinery."""
 
     class BookFilter(FilterSet):
         custom = django_filters.CharFilter(field_name="title")
@@ -11271,16 +11263,15 @@ def test_generation_provenance_declared_never_restamped_by_later_machinery() -> 
 
     declared = BookFilter.declared_filters["custom"]
     first = filter_generation_provenance(declared)
-    assert first is not None
-    assert first.origin == "declared"
+    assert first == "declared"
 
-    # Repeated expansion passes must not restamp (same identity preserved).
+    # Repeated expansion passes keep the origin.
     BookFilter.get_filters()
     BookFilter.get_filters()
-    assert filter_generation_provenance(declared) is first
+    assert filter_generation_provenance(declared) == "declared"
 
 
-def test_a_borrowed_generated_leaf_gets_its_own_declared_provenance_and_no_candidate() -> None:
+def test_a_borrowed_generated_leaf_gets_its_own_declared_provenance_and_no_eligibility() -> None:
     """Only Python query metadata and construction callbacks remain here.
 
     Observable SQL and rowsets belong to the native HTTP module
@@ -11295,11 +11286,9 @@ def test_a_borrowed_generated_leaf_gets_its_own_declared_provenance_and_no_candi
     assert SourceBookFilter._is_generation_capable() is True
     SourceBookFilter.get_filters()
     source_leaf = SourceBookFilter.base_filters["loans__note__icontains"]
-    source_record = filter_generation_provenance(source_leaf)
-    assert source_record is not None
-    assert source_record.origin == "framework_default"
+    assert filter_generation_provenance(source_leaf) == "framework_default"
     borrowed = copy.deepcopy(source_leaf)
-    assert _provenance(borrowed).origin == "framework_default"
+    assert _provenance(borrowed) == "framework_default"
 
     class DeclaredReuse(FilterSet):
         loans__note__icontains = borrowed
@@ -11310,21 +11299,21 @@ def test_a_borrowed_generated_leaf_gets_its_own_declared_provenance_and_no_candi
 
     own_decl = DeclaredReuse.declared_filters["loans__note__icontains"]
     assert own_decl is not borrowed
-    assert _provenance(borrowed).origin == "framework_default"
-    assert filter_generation_provenance(source_leaf) is source_record
-    assert _provenance(own_decl).origin == "declared"
+    assert _provenance(borrowed) == "framework_default"
+    assert filter_generation_provenance(source_leaf) == "framework_default"
+    assert _provenance(own_decl) == "declared"
     DeclaredReuse.get_filters()
     snapshot = DeclaredReuse._expansion_snapshot()
     assert snapshot is not None
-    assert "loans__note__icontains" not in snapshot.candidates
+    assert _eligibility(DeclaredReuse, "loans__note__icontains") is None
 
 
-def test_inherited_declared_filter_retains_declared_record_unchanged() -> None:
-    """Positive control: an INHERITED declared filter keeps its ``declared`` record.
+def test_inherited_declared_filter_keeps_its_declared_origin() -> None:
+    """Positive control: an INHERITED declared filter keeps its ``declared`` origin.
 
     A subclass that does not re-declare the filter must not restamp or mangle the
-    inherited declaration: it is the SAME instance, and its record (stamped once by
-    the base class's metaclass run) is retained untouched.
+    inherited declaration: it is the SAME instance, and its ``declared`` origin (stamped
+    by the base class's metaclass run) is retained.
     """
 
     class BaseDeclaredFilter(FilterSet):
@@ -11335,24 +11324,22 @@ def test_inherited_declared_filter_retains_declared_record_unchanged() -> None:
             fields = {"title": ["exact"]}
 
     base_decl = BaseDeclaredFilter.declared_filters["title_search"]
-    base_record = filter_generation_provenance(base_decl)
-    assert base_record == FilterGenerationProvenance(origin="declared")
+    assert filter_generation_provenance(base_decl) == "declared"
 
     class SubDeclaredFilter(BaseDeclaredFilter):
         pass
 
     inherited = SubDeclaredFilter.declared_filters["title_search"]
-    # Same instance, same record object -- not re-stamped by the subclass run.
+    # Same instance, still ``declared`` after the subclass run.
     assert inherited is base_decl
-    assert filter_generation_provenance(inherited) is base_record
-    assert filter_generation_provenance(inherited) == FilterGenerationProvenance(origin="declared")
+    assert filter_generation_provenance(inherited) == "declared"
 
 
 def test_inherited_declaration_without_record_is_backfilled() -> None:
     """The ``if provenance is None`` fallback backfills a record-less inheritance.
 
     The fallback is kept for an inherited declaration that somehow reaches
-    the subclass metaclass run without a provenance record: it is stamped
+    the subclass metaclass run without a provenance stamp: it is stamped
     ``declared`` (never left record-less), while an inherited declaration that DOES
     carry a record is untouched (covered by the positive control above).
     """
@@ -11375,11 +11362,11 @@ def test_inherited_declaration_without_record_is_backfilled() -> None:
 
     inherited = SubDeclaredFilter.declared_filters["title_search"]
     assert inherited is base_decl
-    assert filter_generation_provenance(inherited) == FilterGenerationProvenance(origin="declared")
+    assert filter_generation_provenance(inherited) == "declared"
 
 
-def test_candidate_snapshot_rows_cover_direct_leaves_only() -> None:
-    """A direct to-many leaf's row is eligible, a direct to-one leaf's is not, an expansion has none."""
+def test_leaf_eligibility_covers_direct_leaves_only() -> None:
+    """A direct to-many leaf is eligible, a direct to-one leaf is not, an expansion answers ``None``."""
 
     class ShelfFilter(FilterSet):
         class Meta:
@@ -11397,33 +11384,28 @@ def test_candidate_snapshot_rows_cover_direct_leaves_only() -> None:
     snapshot = BookFilter._expansion_snapshot()
     assert snapshot is not None
 
-    to_many_row = snapshot.candidates["genres__name__icontains"]
-    assert to_many_row.eligible is True
+    assert _eligibility(BookFilter, "genres__name__icontains") is True
     # Classified against the ROOT model (Book), on the model-field path.
     assert classify_path(library_models.Book, "genres__name").first_many_index is not None
     to_many = filter_generation_provenance(snapshot.filters["genres__name__icontains"])
-    assert to_many is not None
-    assert to_many.origin == "framework_default"
+    assert to_many == "framework_default"
 
-    to_one_row = snapshot.candidates["title__icontains"]
-    assert to_one_row.eligible is False
+    assert _eligibility(BookFilter, "title__icontains") is False
     assert classify_path(library_models.Book, "title").first_many_index is None
     to_one = filter_generation_provenance(snapshot.filters["title__icontains"])
-    assert to_one is not None
-    assert to_one.origin == "framework_default"
+    assert to_one == "framework_default"
     assert _expansion_record(snapshot.filters["title__icontains"]) is None
 
-    # The expansion is a framework-generated leaf of the child set, and still rowless.
+    # The expansion is a framework-generated leaf of the child set, and its eligibility is still ``None``.
     expanded = snapshot.filters["shelf__code__icontains"]
     expanded_record = filter_generation_provenance(expanded)
-    assert expanded_record is not None
-    assert expanded_record.origin == "framework_default"
+    assert expanded_record == "framework_default"
     assert _expansion_record(expanded) == ChildProjection(ShelfFilter, "code__icontains", "shelf")
-    assert "shelf__code__icontains" not in snapshot.candidates
+    assert _eligibility(BookFilter, "shelf__code__icontains") is None
 
 
-def test_candidate_snapshot_omits_declared_and_method_filters() -> None:
-    """Declared filters (incl. method filters) are ``declared`` origin -> no row."""
+def test_leaf_eligibility_is_none_for_declared_and_method_filters() -> None:
+    """Declared filters (incl. method filters) are ``declared`` origin -> eligibility ``None``."""
 
     class BookFilter(FilterSet):
         title_search = django_filters.CharFilter(field_name="title")
@@ -11447,15 +11429,15 @@ def test_candidate_snapshot_omits_declared_and_method_filters() -> None:
     BookFilter.get_filters()
     snapshot = BookFilter._expansion_snapshot()
     assert snapshot is not None
-    # A framework-generated leaf DOES get a row ...
-    assert "title" in snapshot.candidates
+    # A framework-generated leaf DOES get an eligibility answer ...
+    assert _eligibility(BookFilter, "title") is not None
     # ... but declared / method-carrying declared leaves do NOT (fail closed).
-    assert "title_search" not in snapshot.candidates
-    assert "note_method" not in snapshot.candidates
+    assert _eligibility(BookFilter, "title_search") is None
+    assert _eligibility(BookFilter, "note_method") is None
 
 
-def test_candidate_snapshot_omits_override_generated_leaf() -> None:
-    """A ``Meta.filter_overrides`` product is ``override_generated`` -> no row.
+def test_leaf_eligibility_is_none_for_override_generated_leaf() -> None:
+    """A ``Meta.filter_overrides`` product is ``override_generated`` -> eligibility ``None``.
 
     The override must GENUINELY diverge from the package policy (a consumer ``extra``
     provider here): a byte-equal override is framework-equivalent under the normalized
@@ -11479,11 +11461,11 @@ def test_candidate_snapshot_omits_override_generated_leaf() -> None:
     BookFilter.get_filters()
     snapshot = BookFilter._expansion_snapshot()
     assert snapshot is not None
-    assert "title" not in snapshot.candidates
+    assert _eligibility(BookFilter, "title") is None
 
 
-def test_candidate_snapshot_includes_package_replacement_global_id_leaf() -> None:
-    """An own-PK GlobalID ``package_replacement`` leaf gets a row (ineligible per path)."""
+def test_leaf_eligibility_answers_a_package_replacement_global_id_leaf() -> None:
+    """An own-PK GlobalID ``package_replacement`` leaf gets an answer (ineligible per path)."""
     GenreType = _register_relay_target(library_models.Genre)
 
     class GenreFilter(FilterSet):
@@ -11496,16 +11478,14 @@ def test_candidate_snapshot_includes_package_replacement_global_id_leaf() -> Non
     GenreFilter.get_filters()
     snapshot = GenreFilter._expansion_snapshot()
     assert snapshot is not None
-    id_row = snapshot.candidates["id"]
     id_provenance = filter_generation_provenance(snapshot.filters["id"])
-    assert id_provenance is not None
-    assert id_provenance.origin == "package_replacement"
+    assert id_provenance == "package_replacement"
     # The own PK is a local column (no many-side hop), so it is ineligible.
-    assert id_row.eligible is False
+    assert _eligibility(GenreFilter, "id") is False
     assert classify_path(library_models.Genre, "id").first_many_index is None
 
 
-def test_candidate_metadata_helper_raises_on_unclassifiable_framework_leaf() -> None:
+def test_leaf_eligibility_raises_on_unclassifiable_framework_leaf() -> None:
     """A framework-generated leaf with an unresolvable path is a defect -> RAISES.
 
     Unreachable through the public pipeline (``get_model_field`` guards
@@ -11513,27 +11493,23 @@ def test_candidate_metadata_helper_raises_on_unclassifiable_framework_leaf() -> 
     synthetic provenance-stamped filter whose ``field_name`` is garbage.
     """
     leaf = django_filters.CharFilter(field_name="not_a_real_field")
-    setattr(
-        leaf,
-        _GENERATION_PROVENANCE_ATTR,
-        FilterGenerationProvenance(origin="framework_default"),
-    )
+    setattr(leaf, _GENERATION_PROVENANCE_ATTR, "framework_default")
     with pytest.raises(PathResolutionError):
-        _candidate_metadata_for(library_models.Book, leaf)
+        _leaf_eligibility(library_models.Book, leaf)
 
 
-def test_candidate_metadata_helper_never_classifies_declared_leaf() -> None:
+def test_leaf_eligibility_never_classifies_declared_leaf() -> None:
     """A declared leaf with a garbage path returns ``None`` and is NEVER classified."""
     leaf = django_filters.CharFilter(field_name="not_a_real_field")
-    setattr(leaf, _GENERATION_PROVENANCE_ATTR, FilterGenerationProvenance(origin="declared"))
+    setattr(leaf, _GENERATION_PROVENANCE_ATTR, "declared")
     # No raise despite the unresolvable path -- declared leaves fail closed.
-    assert _candidate_metadata_for(library_models.Book, leaf) is None
+    assert _leaf_eligibility(library_models.Book, leaf) is None
 
 
-def test_candidate_metadata_helper_returns_none_for_unstamped_leaf() -> None:
-    """An unstamped (consumer-returned) leaf has no record -> no row, fail closed."""
+def test_leaf_eligibility_returns_none_for_unstamped_leaf() -> None:
+    """An unstamped (consumer-returned) leaf has no record -> eligibility ``None``, fail closed."""
     leaf = django_filters.CharFilter(field_name="genres__name")
-    assert _candidate_metadata_for(library_models.Book, leaf) is None
+    assert _leaf_eligibility(library_models.Book, leaf) is None
 
 
 def test_expansion_snapshot_build_failure_publishes_nothing_then_retry_recovers() -> None:
@@ -11571,7 +11547,7 @@ def test_expansion_snapshot_build_failure_publishes_nothing_then_retry_recovers(
     assert "genres__name__icontains" in filters
     snapshot = BookFilter._expansion_snapshot()
     assert snapshot is not None
-    assert "genres__name__icontains" in snapshot.candidates
+    assert _eligibility(BookFilter, "genres__name__icontains") is not None
 
 
 def test_expansion_snapshot_is_isolated_per_subclass() -> None:
@@ -11665,7 +11641,7 @@ def test_expansion_snapshot_reset_by_registry_clear_and_rebuilt_fresh() -> None:
     snapshot = BookFilter._expansion_snapshot()
     assert snapshot is not None
     assert "genres__name__icontains" in snapshot.filters
-    assert "title" in snapshot.candidates
+    assert _eligibility(BookFilter, "title") is not None
 
     registry.clear()
 
@@ -11680,7 +11656,7 @@ def test_expansion_snapshot_reset_by_registry_clear_and_rebuilt_fresh() -> None:
     assert rebuilt is not None
     assert rebuilt is not snapshot
     assert "genres__name__icontains" in rebuilt.filters
-    assert "title" in rebuilt.candidates
+    assert _eligibility(BookFilter, "title") is not None
 
 
 def _routed_exists(queryset: QuerySet[django_models.Model]) -> list[Exists]:
@@ -11717,9 +11693,8 @@ def test_a_no_op_constructor_keeps_the_frozen_candidate_unroutable() -> None:
 
     assert InitOverrideFilter._is_generation_capable() is False
     InitOverrideFilter.get_filters()
-    row = _snapshot(InitOverrideFilter).candidates["loans__note__icontains"]
-    assert row.eligible is True
-    assert row.routable is False
+    assert _eligibility(InitOverrideFilter, "loans__note__icontains") is True
+    assert "loans__note__icontains" not in _snapshot(InitOverrideFilter).routed
 
 
 def test_a_mutating_generation_hook_keeps_its_frozen_candidate_unroutable() -> None:
@@ -11749,9 +11724,8 @@ def test_a_mutating_generation_hook_keeps_its_frozen_candidate_unroutable() -> N
 
     assert MutatingFilter._is_generation_capable() is False
     MutatingFilter.get_filters()
-    row = _snapshot(MutatingFilter).candidates["loans__note__icontains"]
-    assert row.eligible is True
-    assert row.routable is False
+    assert _eligibility(MutatingFilter, "loans__note__icontains") is True
+    assert "loans__note__icontains" not in _snapshot(MutatingFilter).routed
 
 
 def test_filter_override_distinct_is_preserved_on_to_many_path() -> None:
@@ -11759,7 +11733,7 @@ def test_filter_override_distinct_is_preserved_on_to_many_path() -> None:
 
     The override owns the selection, so the to-many path grants no framework
     ``distinct``: the ``True`` on the leaf can only have come from the consumer's
-    ``extra`` provider, and the provenance record is ``override_generated``.
+    ``extra`` provider, and the provenance stamp is ``override_generated``.
     """
 
     def _override_extra(_field: object) -> dict[str, object]:
@@ -11776,8 +11750,7 @@ def test_filter_override_distinct_is_preserved_on_to_many_path() -> None:
     leaf = OverrideFilter.get_filters()["loans__note__icontains"]
     assert leaf.distinct is True
     provenance = filter_generation_provenance(leaf)
-    assert provenance is not None
-    assert provenance.origin == "override_generated"
+    assert provenance == "override_generated"
 
 
 def test_filter_for_lookup_override_own_relay_pk_is_preserved() -> None:
@@ -11803,8 +11776,7 @@ def test_filter_for_lookup_override_own_relay_pk_is_preserved() -> None:
     assert isinstance(leaf, CharFilter)
     assert not isinstance(leaf, GlobalIDFilter)
     provenance = filter_generation_provenance(leaf)
-    assert provenance is not None
-    assert provenance.origin == "override_generated"
+    assert provenance == "override_generated"
 
 
 def test_filter_override_extra_only_does_not_add_distinct_on_to_many_path() -> None:
@@ -11824,11 +11796,10 @@ def test_filter_override_extra_only_does_not_add_distinct_on_to_many_path() -> N
     leaf = OverrideFilter.get_filters()["loans__note__icontains"]
     assert leaf.distinct is False
     provenance = filter_generation_provenance(leaf)
-    assert provenance is not None
-    assert provenance.origin == "override_generated"
+    assert provenance == "override_generated"
     snapshot = OverrideFilter._expansion_snapshot()
     assert snapshot is not None
-    assert "loans__note__icontains" not in snapshot.candidates
+    assert _eligibility(OverrideFilter, "loans__note__icontains") is None
 
 
 def test_filter_override_own_relay_pk_is_preserved() -> None:
@@ -11851,8 +11822,7 @@ def test_filter_override_own_relay_pk_is_preserved() -> None:
     assert isinstance(leaf, CharFilter)
     assert not isinstance(leaf, GlobalIDFilter)
     provenance = filter_generation_provenance(leaf)
-    assert provenance is not None
-    assert provenance.origin == "override_generated"
+    assert provenance == "override_generated"
 
 
 def test_a_parent_lookup_override_keeps_its_custom_class_and_unroutable_candidate() -> None:
@@ -11884,8 +11854,7 @@ def test_a_parent_lookup_override_keeps_its_custom_class_and_unroutable_candidat
     LookupOverrideFilter.get_filters()
     leaf = LookupOverrideFilter.get_filters()["loans__note__icontains"]
     assert isinstance(leaf, CustomGenerated)
-    row = _snapshot(LookupOverrideFilter).candidates["loans__note__icontains"]
-    assert row.routable is False
+    assert "loans__note__icontains" not in _snapshot(LookupOverrideFilter).routed
 
 
 def test_a_copied_defaults_table_keeps_the_frozen_candidate_unroutable() -> None:
@@ -11907,8 +11876,7 @@ def test_a_copied_defaults_table_keeps_the_frozen_candidate_unroutable() -> None
 
     assert DefaultsOverrideFilter._is_generation_capable() is False
     DefaultsOverrideFilter.get_filters()
-    row = _snapshot(DefaultsOverrideFilter).candidates["loans__note__icontains"]
-    assert row.routable is False
+    assert "loans__note__icontains" not in _snapshot(DefaultsOverrideFilter).routed
 
 
 def test_an_instance_replacement_constructor_keeps_its_frozen_candidate_unroutable() -> None:
@@ -11940,9 +11908,8 @@ def test_an_instance_replacement_constructor_keeps_its_frozen_candidate_unroutab
 
     assert ReplacingFilter._is_generation_capable() is False
     ReplacingFilter.get_filters()
-    frozen = _snapshot(ReplacingFilter).candidates["genres__name__icontains"]
-    assert frozen.eligible is True
-    assert frozen.routable is False
+    assert _eligibility(ReplacingFilter, "genres__name__icontains") is True
+    assert "genres__name__icontains" not in _snapshot(ReplacingFilter).routed
 
 
 def test_an_unmodified_generated_candidate_is_frozen_as_eligible_and_routable() -> None:
@@ -11959,9 +11926,8 @@ def test_an_unmodified_generated_candidate_is_frozen_as_eligible_and_routable() 
 
     assert BookLoanFilter._is_generation_capable() is True
     BookLoanFilter.get_filters()
-    frozen = _snapshot(BookLoanFilter).candidates["loans__note__icontains"]
-    assert frozen.eligible is True
-    assert frozen.routable is True
+    assert _eligibility(BookLoanFilter, "loans__note__icontains") is True
+    assert "loans__note__icontains" in _snapshot(BookLoanFilter).routed
 
 
 def test_is_generation_capable_true_for_unmodified_subclass() -> None:
@@ -12027,7 +11993,7 @@ def test_is_generation_capable_false_for_plain_function_seam_override() -> None:
     assert PlainSeamFilter._is_generation_capable() is False
 
 
-def test_a_custom_generated_child_keeps_its_class_provenance_and_no_candidate() -> None:
+def test_a_custom_generated_child_keeps_its_class_provenance_and_no_eligibility() -> None:
     """Only Python query metadata and construction callbacks remain here.
 
     Observable SQL and rowsets belong to the native HTTP module
@@ -12064,9 +12030,9 @@ def test_a_custom_generated_child_keeps_its_class_provenance_and_no_candidate() 
     assert ChildLoanFilter._is_generation_capable() is False
     leaf = ParentBookFilter.get_filters()["loans__note__icontains"]
     assert isinstance(leaf, CustomChildGenerated)
-    assert _provenance(leaf).origin == "framework_default"
+    assert _provenance(leaf) == "framework_default"
     assert not _is_audited_family(leaf)  # unaudited subclass -> no family
-    assert "loans__note__icontains" not in _snapshot(ParentBookFilter).candidates
+    assert _eligibility(ParentBookFilter, "loans__note__icontains") is None
 
 
 def test_a_stock_generated_child_copy_is_owned_by_the_declared_branch() -> None:
@@ -12093,7 +12059,7 @@ def test_a_stock_generated_child_copy_is_owned_by_the_declared_branch() -> None:
     assert ChildLoanFilter._is_generation_capable() is True
     leaf = ParentBookFilter.get_filters()["loans__note__icontains"]
     assert _is_audited_family(leaf)
-    assert "loans__note__icontains" not in _snapshot(ParentBookFilter).candidates
+    assert _eligibility(ParentBookFilter, "loans__note__icontains") is None
 
 
 def test_origin_isnull_boolean_override_on_many_side_is_override_generated() -> None:
@@ -12102,7 +12068,7 @@ def test_origin_isnull_boolean_override_on_many_side_is_override_generated() -> 
     ``Loan.note`` is a ``TextField``; the ``isnull`` lookup resolves the SELECTION
     field to ``BooleanField``, which the consumer override governs. The generated
     ``loans__note__isnull`` leaf (a many-side path) must therefore be
-    ``override_generated`` and INELIGIBLE (no candidate row), even though the
+    ``override_generated`` and INELIGIBLE (eligibility ``None``), even though the
     unresolved model field is a TextField.
     """
 
@@ -12121,9 +12087,9 @@ def test_origin_isnull_boolean_override_on_many_side_is_override_generated() -> 
     # django-filter actually selected the override product ...
     assert isinstance(leaf, CustomBoolean)
     # ... and the origin oracle agrees via the RESOLVED (BooleanField) selection.
-    assert _provenance(leaf).origin == "override_generated"
-    # An override product gets NO candidate row -> never routed.
-    assert "loans__note__isnull" not in _snapshot(BookFilter).candidates
+    assert _provenance(leaf) == "override_generated"
+    # An override product has eligibility ``None`` -> never routed.
+    assert _eligibility(BookFilter, "loans__note__isnull") is None
 
 
 def test_origin_transform_output_field_selects_override_is_override_generated() -> None:
@@ -12148,7 +12114,7 @@ def test_origin_transform_output_field_selects_override_is_override_generated() 
 
     leaf = SpecimenFilter.get_filters()["occurred_on__year"]
     assert isinstance(leaf, CustomNumber)
-    assert _provenance(leaf).origin == "override_generated"
+    assert _provenance(leaf) == "override_generated"
 
 
 def test_origin_precision_plain_many_side_leaf_stays_framework_default_and_eligible() -> None:
@@ -12173,15 +12139,13 @@ def test_origin_precision_plain_many_side_leaf_stays_framework_default_and_eligi
             }
 
     BookFilter.get_filters()
-    candidates = _snapshot(BookFilter).candidates
-    # isnull leaf is the override product -> no row.
-    assert "loans__note__isnull" not in candidates
+    # isnull leaf is the override product -> no eligibility answer.
+    assert _eligibility(BookFilter, "loans__note__isnull") is None
     # icontains leaf is untouched by the BooleanField override.
     icontains = BookFilter.get_filters()["loans__note__icontains"]
-    assert _provenance(icontains).origin == "framework_default"
-    row = candidates["loans__note__icontains"]
-    assert row.eligible is True
-    assert row.routable is True
+    assert _provenance(icontains) == "framework_default"
+    assert _eligibility(BookFilter, "loans__note__icontains") is True
+    assert "loans__note__icontains" in _snapshot(BookFilter).routed
 
 
 def test_generation_origin_oracle_fails_closed_on_unresolvable_lookup() -> None:
@@ -12209,11 +12173,11 @@ def test_generation_origin_oracle_fails_closed_on_unresolvable_lookup() -> None:
 def test_method_owned_leaf_is_ineligible_on_framework_many_side_path() -> None:
     """A framework-origin many-side leaf carrying a consumer ``method`` is INELIGIBLE.
 
-    ``_candidate_metadata_for`` eligibility requires ``method is None`` -- a set method
+    ``_leaf_eligibility`` requires ``method is None`` -- a set method
     routes through a consumer ``FilterMethod`` whose semantics the correlated adapter
     must never smuggle into a subquery. A synthetic
     framework-stamped leaf with a genuine to-many ``field_name`` but a set method gets
-    a candidate row that is ineligible SOLELY because of the method (mirrors the
+    an eligibility answer that is ``False`` SOLELY because of the method (mirrors the
     unknown-family eligibility probe).
     """
 
@@ -12221,17 +12185,12 @@ def test_method_owned_leaf_is_ineligible_on_framework_many_side_path() -> None:
         return qs
 
     leaf = CharFilter(field_name="genres", method=_passthrough_method)
-    setattr(
-        leaf,
-        _GENERATION_PROVENANCE_ATTR,
-        FilterGenerationProvenance(origin="framework_default"),
-    )
+    setattr(leaf, _GENERATION_PROVENANCE_ATTR, "framework_default")
     assert _is_audited_family(leaf)  # CharFilter IS a registered family
-    row = _candidate_metadata_for(library_models.Book, leaf)
-    assert isinstance(row, CandidateFilterMetadata)
     assert classify_path(library_models.Book, "genres").first_many_index is not None
     assert getattr(leaf, "method", None) is not None  # method IS set
-    assert row.eligible is False  # ...ineligible SOLELY because a method is set
+    # ...ineligible SOLELY because a method is set
+    assert _leaf_eligibility(library_models.Book, leaf) is False
 
 
 def _extra_only_shadow_filter(
@@ -12281,9 +12240,8 @@ def test_m2m_extra_only_shadow_is_consumer_owned() -> None:
     assert isinstance(leaf, django_filters.ModelMultipleChoiceFilter)
     assert not isinstance(leaf, GlobalIDMultipleChoiceFilter)
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "override_generated"
-    assert "genres" not in _snapshot(BookFilter).candidates
+    assert record == "override_generated"
+    assert _eligibility(BookFilter, "genres") is None
     # OBSERVABLE: the consumer's restricted queryset survived generation (a GlobalID
     # replacement would have stripped it as a model-choice-only extra).
     assert _is_model_multiple_choice_field(leaf.field)
@@ -12305,9 +12263,8 @@ def test_fk_extra_only_shadow_is_consumer_owned() -> None:
     assert isinstance(leaf, django_filters.ModelChoiceFilter)
     assert not isinstance(leaf, GlobalIDFilter)
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "override_generated"
-    assert "shelf" not in _snapshot(BookFilter).candidates
+    assert record == "override_generated"
+    assert _eligibility(BookFilter, "shelf") is None
     # OBSERVABLE: the consumer's non-default to_field target survived.
     assert _is_model_choice_field(leaf.field)
     assert leaf.field.to_field_name == "code"
@@ -12335,9 +12292,8 @@ def test_extra_only_shadow_survives_related_filter_expansion() -> None:
     assert isinstance(leaf, django_filters.ModelMultipleChoiceFilter)
     assert not isinstance(leaf, GlobalIDMultipleChoiceFilter)
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "override_generated"
-    assert "book__genres" not in _snapshot(LoanParentFilter).candidates
+    assert record == "override_generated"
+    assert _eligibility(LoanParentFilter, "book__genres") is None
     assert _is_model_multiple_choice_field(leaf.field)
     assert leaf.field.queryset is not None
     assert leaf.field.queryset.query.is_empty()
@@ -12357,7 +12313,7 @@ def test_an_extra_only_relation_override_has_no_frozen_framework_candidate() -> 
         {"genres": ["exact"]},
     )
     BookFilter.get_filters()
-    assert "genres" not in _snapshot(BookFilter).candidates
+    assert _eligibility(BookFilter, "genres") is None
 
 
 def test_shallow_copy_untouched_entry_stays_framework_default() -> None:
@@ -12433,7 +12389,7 @@ def test_normalize_policy_entry_none_returns_none() -> None:
     assert _normalize_policy_entry({"filter_class": CharFilter}) == (CharFilter, None)
 
 
-def test_a_consumer_ordering_override_keeps_override_provenance_and_no_candidate() -> None:
+def test_a_consumer_ordering_override_keeps_override_provenance_and_no_eligibility() -> None:
     """Only Python query metadata and construction callbacks remain here.
 
     Observable SQL and rowsets belong to the native HTTP module
@@ -12456,7 +12412,7 @@ def test_a_consumer_ordering_override_keeps_override_provenance_and_no_candidate
     note_field = library_models.Loan._meta.get_field("note")
     assert BookFilter._generation_origin_for_field(note_field, "icontains") == "override_generated"
     BookFilter.get_filters()
-    assert "loans__note__icontains" not in _snapshot(BookFilter).candidates
+    assert _eligibility(BookFilter, "loans__note__icontains") is None
 
 
 def test_exclude_extra_override_refused_and_pristine_never_excludes() -> None:
@@ -12464,7 +12420,7 @@ def test_exclude_extra_override_refused_and_pristine_never_excludes() -> None:
 
     An ``extra`` provider that yields ``{"exclude": True}`` installed via
     ``Meta.filter_overrides`` diverges the normalized entry, so the leaf is
-    ``override_generated`` and gets NO candidate row (the gate refuses it) even though
+    ``override_generated`` and has eligibility ``None`` (the gate refuses it) even though
     the generated instance itself carries ``exclude=True``. On the PRISTINE framework
     path every generated candidate leaf carries ``exclude=False`` -- the standing
     invariant that generated candidates never carry ``exclude=True``.
@@ -12484,7 +12440,7 @@ def test_exclude_extra_override_refused_and_pristine_never_excludes() -> None:
     note_field = library_models.Loan._meta.get_field("note")
     assert BookFilter._generation_origin_for_field(note_field, "icontains") != "framework_default"
     filters = BookFilter.get_filters()
-    assert "loans__note__icontains" not in _snapshot(BookFilter).candidates
+    assert _eligibility(BookFilter, "loans__note__icontains") is None
     # The consumer asked for exclude; the instance carries it, but it is NOT a candidate.
     assert filters["loans__note__icontains"].exclude is True
 
@@ -12494,11 +12450,12 @@ def test_exclude_extra_override_refused_and_pristine_never_excludes() -> None:
             fields = {"loans__note": ["icontains"]}
 
     pristine_filters = PristineFilter.get_filters()
-    candidates = _snapshot(PristineFilter).candidates
-    assert candidates  # pristine framework leaves DID produce candidate rows
+    framework = {
+        name for name in pristine_filters if _eligibility(PristineFilter, name) is not None
+    }
     # No pristine framework leaf carries the consumer's ``exclude`` -- read off the
     # generated instances themselves, which is what django-filter executes.
-    assert set(candidates) == {"loans__note__icontains"}
+    assert framework == {"loans__note__icontains"}
     assert pristine_filters["loans__note__icontains"].exclude is False
 
 
@@ -12515,9 +12472,8 @@ def test_pristine_defaults_produce_routable_candidate() -> None:
             fields = {"loans__note": ["icontains"]}
 
     BookFilter.get_filters()
-    row = _snapshot(BookFilter).candidates["loans__note__icontains"]
-    assert row.eligible is True
-    assert row.routable is True
+    assert _eligibility(BookFilter, "loans__note__icontains") is True
+    assert "loans__note__icontains" in _snapshot(BookFilter).routed
     assert BookFilter.base_filters["loans__note__icontains"].exclude is False
 
 
@@ -12690,8 +12646,7 @@ def test_relation_key_with_no_filter_defaults_entry_builds_the_boolean_null_test
 
     assert type(leaf) is BooleanFilter
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == "framework_default"
+    assert record == "framework_default"
     assert isinstance(
         probe.get_filters()[field_name],
         (RelationPkFilter, RelationPkMultipleFilter),
@@ -12779,8 +12734,7 @@ def test_relation_key_isnull_follows_the_boolean_field_selection_like_a_foreign_
     assert type(leaf) is isnull_class
     assert (leaf.label == _CONSUMER_NULL_TEST_LABEL) is (isnull_label is not None), leaf.label
     record = filter_generation_provenance(leaf)
-    assert record is not None
-    assert record.origin == isnull_origin
+    assert record == isnull_origin
 
 
 #: The inherited table without its ``BooleanField`` entry, the class a null test is selected off.
@@ -12964,9 +12918,7 @@ def test_benign_base_override_does_not_block_to_many_routing() -> None:
             }
 
     BookFilter.get_filters()
-    candidates = _snapshot(BookFilter).candidates
-    assert "loans__note" in candidates
-    assert candidates["loans__note"].eligible is True
+    assert _eligibility(BookFilter, "loans__note") is True
 
 
 class _UnknownFamilyFilter(Filter):
@@ -13157,25 +13109,20 @@ def test_bare_filter_base_is_not_a_registered_family() -> None:
 def test_unknown_family_leaf_is_ineligible_on_framework_many_side_path() -> None:
     """An unknown family behind a framework origin on a many-side path fails CLOSED.
 
-    Mirrors the ``_candidate_metadata_for`` provenance tests: a synthetic filter with
+    Mirrors the ``_leaf_eligibility`` provenance tests: a synthetic filter with
     a stamped framework-generated provenance and a genuine to-many ``field_name``
-    ("genres" is an M2M on ``Book``) DOES get a candidate row and DOES cross a
+    ("genres" is an M2M on ``Book``) DOES get an eligibility answer and DOES cross a
     many-side hop, yet is INELIGIBLE because its class resolves to no registered
     family. Without the family gate this leaf would be routable before its runtime
     reads were audited.
     """
     leaf = _UnknownFamilyFilter(field_name="genres")
-    setattr(
-        leaf,
-        _GENERATION_PROVENANCE_ATTR,
-        FilterGenerationProvenance(origin="framework_default"),
-    )
+    setattr(leaf, _GENERATION_PROVENANCE_ATTR, "framework_default")
     assert not _is_audited_family(leaf)
-    row = _candidate_metadata_for(library_models.Book, leaf)
-    assert isinstance(row, CandidateFilterMetadata)
     assert classify_path(library_models.Book, "genres").first_many_index is not None
     assert getattr(leaf, "method", None) is None  # not disqualified by a method
-    assert row.eligible is False  # ...ineligible SOLELY because the family is unknown
+    # ...ineligible SOLELY because the family is unknown
+    assert _leaf_eligibility(library_models.Book, leaf) is False
 
 
 @pytest.mark.parametrize(
@@ -13230,7 +13177,7 @@ def test_audited_release_changes_only_the_frozen_candidate_routability() -> None
     ``examples/fakeshop/test_query/test_filter_querysets_api.py``.
     """
 
-    def candidate(*, audited: bool) -> CandidateFilterMetadata:
+    def candidate(*, audited: bool) -> tuple[bool | None, bool]:
         with mock.patch.object(sets_module, "_DJANGO_FILTER_OPTIMIZER_AUDITED", audited):
 
             class GateBookFilter(FilterSet):
@@ -13239,14 +13186,11 @@ def test_audited_release_changes_only_the_frozen_candidate_routability() -> None
                     fields = {"genres__name": ["icontains"]}
 
             GateBookFilter.get_filters()
-            return _snapshot(GateBookFilter).candidates["genres__name__icontains"]
+            name = "genres__name__icontains"
+            return _eligibility(GateBookFilter, name), name in _snapshot(GateBookFilter).routed
 
-    audited = candidate(audited=True)
-    unaudited = candidate(audited=False)
-    assert audited.eligible is True
-    assert unaudited.eligible is True
-    assert audited.routable is True
-    assert unaudited.routable is False
+    assert candidate(audited=True) == (True, True)
+    assert candidate(audited=False) == (True, False)
 
 
 def _patron_child_with_method_string() -> type[FilterSet]:
@@ -13562,11 +13506,11 @@ def test_a_projection_child_binds_its_own_deferred_copy_to_its_own_instance() ->
     assert vars(copied["patron__email"])["parent"] is child
 
 
-def test_projected_leaf_gets_no_candidate_row() -> None:
-    """A projected generated many-side leaf gets no candidate row.
+def test_projected_leaf_gets_no_eligibility_answer() -> None:
+    """A projected generated many-side leaf has eligibility ``None``.
 
     Its class is the projected subclass, which no audited family names, and it is
-    a ``RelatedFilter`` expansion, so the snapshot holds no row for it.
+    a ``RelatedFilter`` expansion, so its eligibility is ``None``.
     """
 
     class LoanChild(FilterSet):
@@ -13594,10 +13538,10 @@ def test_projected_leaf_gets_no_candidate_row() -> None:
     leaf = BookParent.get_filters()["loans__note__icontains"]
     assert isinstance(leaf, ProjectedChildFilter)
     assert not _is_audited_family(leaf)
-    assert _provenance(leaf).origin == "framework_default"
+    assert _provenance(leaf) == "framework_default"
     snapshot = BookParent._expansion_snapshot()
     assert snapshot is not None
-    assert "loans__note__icontains" not in snapshot.candidates
+    assert _eligibility(BookParent, "loans__note__icontains") is None
 
 
 def test_projected_leaf_child_runs_on_the_parents_database_with_its_request() -> None:
@@ -17306,9 +17250,8 @@ def test_a_borrowed_expanded_copy_is_its_borrowers_own_filter(
     """
     donor = _gate_recording_genre_parent("genres", customize_child=False)
     borrowed = donor.get_filters()["genres__named"]
-    donor_provenance = filter_generation_provenance(borrowed)
     donor_expansion = _expansion_record(borrowed)
-    assert donor_provenance is not None
+    assert filter_generation_provenance(borrowed) is not None
     assert donor_expansion is not None
 
     class OtherGenreChild(FilterSet):
@@ -17329,7 +17272,6 @@ def test_a_borrowed_expanded_copy_is_its_borrowers_own_filter(
     assert aliased is not borrowed
     assert aliased is borrower.declared_filters["aliased"]
     assert _expansion_record(aliased) is donor_expansion
-    assert filter_generation_provenance(borrowed) is donor_provenance
     assert _expansion_record(borrowed) is donor_expansion
     assert donor.get_filters()["genres__named"] is borrowed
 
@@ -17405,7 +17347,6 @@ def test_a_borrowed_projected_copy_is_refused_where_its_branch_is_not_held(
     donor = _gate_recording_genre_parent("genres", customize_child=True)
     borrowed = donor.get_filters()["genres__named"]
     assert isinstance(borrowed, ProjectedChildFilter)
-    donor_provenance = filter_generation_provenance(borrowed)
     donor_expansion = _expansion_record(borrowed)
 
     class OtherGenreChild(FilterSet):
@@ -17420,6 +17361,7 @@ def test_a_borrowed_projected_copy_is_refused_where_its_branch_is_not_held(
     if borrower_branch:
         attrs["genres"] = RelatedFilter(OtherGenreChild, field_name="genres")
     borrower = type("Borrower", (FilterSet,), attrs)
+    assert borrower.declared_filters["aliased"] is not borrowed
     with pytest.raises(ConfigurationError) as exc_info:
         borrower.get_filters()
     message = str(exc_info.value)
@@ -17428,7 +17370,6 @@ def test_a_borrowed_projected_copy_is_refused_where_its_branch_is_not_held(
     assert "declares no 'genres' RelatedFilter into" in message
     assert "Declare that RelatedFilter, or declare a filter of this set's own." in message
 
-    assert filter_generation_provenance(borrowed) is donor_provenance
     assert _expansion_record(borrowed) is donor_expansion
     root = library_models.Book.objects.all()
     donor_gates = {
@@ -17718,7 +17659,7 @@ def test_generated_choice_exact_over_to_many_path_is_an_eligible_enum_choice_lea
     assert type(leaf) is EnumChoiceFilter
     snapshot = BranchConditionFilter._expansion_snapshot()
     assert snapshot is not None
-    assert snapshot.candidates["shelves__condition"].eligible is True
+    assert _eligibility(BranchConditionFilter, "shelves__condition") is True
 
 
 _TEXT_CHOICE_SINGLE_VALUE_LOOKUPS = (
