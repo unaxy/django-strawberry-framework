@@ -1120,27 +1120,7 @@ class _UnsuffixedInputNames(NameConverter):
         return f"{input_type.name}Gql"
 
 
-class _SuffixedInputNames(NameConverter):
-    """Suffixes the name ``super()`` gives, so ``from_generic`` still names each axis."""
-
-    @override
-    def from_input_object(self, input_type: StrawberryObjectDefinition) -> str:
-        return f"{super().from_input_object(input_type)}Gql"
-
-
 _DEFAULT_NAMES = NameConverter()
-
-
-class _PrefixedTypeNames(NameConverter):
-    """Prefixes every input object's published name through the ``from_type`` dispatcher."""
-
-    @override
-    def from_type(self, type_: StrawberryType | StrawberryDirective[object]) -> str:
-        assert isinstance(type_, StrawberryType), "no directive reaches this schema"
-        name = _converter_type_name(_DEFAULT_NAMES, type_)
-        if isinstance(type_, StrawberryObjectDefinition) and type_.is_input:
-            return f"Api{name}"
-        return name
 
 
 class _AlikeTypeNames(NameConverter):
@@ -1190,48 +1170,6 @@ def test_a_name_converter_naming_range_specialisations_alike_is_refused() -> Non
     assert str(raised.value).endswith(
         "Name generic specialisations apart, as Strawberry's NameConverter.from_generic does.",
     )
-
-
-@pytest.mark.usefixtures("isolate_global_registry")
-def test_a_name_converter_delegating_to_from_generic_serves_each_range_axis() -> None:
-    """A converter that keeps ``super()``'s name publishes one range input per axis."""
-    query = _int_and_decimal_ranges()
-    schema = DjangoSchema(
-        query=query,
-        config=strawberry_config(name_converter=_SuffixedInputNames()),
-    )
-    result = schema.execute_sync(
-        '{ ints: __type(name: "IntRangeInputGql") { inputFields { type { name } } } '
-        'decimals: __type(name: "DecimalRangeInputGql") { inputFields { type { name } } } }',
-    )
-    assert result.errors is None
-    assert result.data == {
-        "ints": {"inputFields": [{"type": {"name": "Int"}}, {"type": {"name": "Int"}}]},
-        "decimals": {
-            "inputFields": [{"type": {"name": "Decimal"}}, {"type": {"name": "Decimal"}}],
-        },
-    }
-
-
-@pytest.mark.usefixtures("isolate_global_registry")
-def test_a_from_type_converter_prefixing_inputs_serves_each_range_axis() -> None:
-    """A ``from_type`` override renames each range input and still serves one per axis."""
-    query = _int_and_decimal_ranges()
-    schema = DjangoSchema(
-        query=query,
-        config=strawberry_config(name_converter=_PrefixedTypeNames()),
-    )
-    result = schema.execute_sync(
-        '{ ints: __type(name: "ApiIntRangeInput") { inputFields { type { name } } } '
-        'decimals: __type(name: "ApiDecimalRangeInput") { inputFields { type { name } } } }',
-    )
-    assert result.errors is None
-    assert result.data == {
-        "ints": {"inputFields": [{"type": {"name": "Int"}}, {"type": {"name": "Int"}}]},
-        "decimals": {
-            "inputFields": [{"type": {"name": "Decimal"}}, {"type": {"name": "Decimal"}}],
-        },
-    }
 
 
 @pytest.mark.usefixtures("isolate_global_registry")

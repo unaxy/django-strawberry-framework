@@ -87,10 +87,12 @@ import datetime
 import uuid
 from collections.abc import Iterator, Mapping
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 import pytest
 import strawberry
 from apps.scalars import models
+from config import schema as config_schema
 from django.db import connection
 from django.db.models import QuerySet
 from django.http import HttpRequest
@@ -101,6 +103,7 @@ from django.urls import path
 from django.utils import timezone
 from graphql_client import (
     JSONObject,
+    SchemaMount,
     json_at,
     json_list,
     json_object,
@@ -111,6 +114,9 @@ from graphql_client import (
 from graphql_client import assert_graphql_data as _assert_graphql_data
 from graphql_client import assert_graphql_success as _assert_graphql_success
 from strawberry import relay
+from strawberry.schema.name_converter import NameConverter
+from strawberry.types.base import StrawberryObjectDefinition, StrawberryType
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoConnection,
@@ -127,7 +133,13 @@ from django_strawberry_framework.filters import (
     RangeFilter,
     RelatedFilter,
 )
+from django_strawberry_framework.management.commands.inspect_django_type import (
+    _converter_type_name,
+)
 from django_strawberry_framework.views import DjangoGraphQLView
+
+if TYPE_CHECKING:
+    from strawberry.directive import StrawberryDirective
 
 _DATE = datetime.date(2021, 6, 15)
 _DATETIME = datetime.datetime(2021, 6, 15, 9, 30, tzinfo=datetime.timezone.utc)
@@ -296,6 +308,81 @@ def test_two_filtersets_ranging_one_scalar_share_one_range_type() -> None:
     assert _assert_graphql_success(_SHARED_RANGE_TYPE_QUERY) == {
         "scalar": shared,
         "nullable": shared,
+    }
+
+
+class _SuffixedInputNames(NameConverter):
+    """Suffixes the name ``super()`` gives, so ``from_generic`` still names each axis."""
+
+    @override
+    def from_input_object(self, input_type: StrawberryObjectDefinition) -> str:
+        return f"{super().from_input_object(input_type)}Gql"
+
+
+_DEFAULT_NAMES = NameConverter()
+
+
+class _PrefixedTypeNames(NameConverter):
+    """Prefixes every input object's published name through the ``from_type`` dispatcher."""
+
+    @override
+    def from_type(self, type_: "StrawberryType | StrawberryDirective[object]") -> str:
+        assert isinstance(type_, StrawberryType), "no directive reaches this schema"
+        name = _converter_type_name(_DEFAULT_NAMES, type_)
+        if isinstance(type_, StrawberryObjectDefinition) and type_.is_input:
+            return f"Api{name}"
+        return name
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("converter", "int_name", "decimal_name"),
+    [
+        pytest.param(
+            _SuffixedInputNames(),
+            "IntRangeInputGql",
+            "DecimalRangeInputGql",
+            id="from-input-object",
+        ),
+        pytest.param(
+            _PrefixedTypeNames(),
+            "ApiIntRangeInput",
+            "ApiDecimalRangeInput",
+            id="from-type",
+        ),
+    ],
+)
+def test_custom_input_names_keep_range_specialisations_distinct_over_http(
+    converter: NameConverter,
+    int_name: str,
+    decimal_name: str,
+) -> None:
+    """Both converter hooks keep the Int and Decimal range inputs distinct on the wire."""
+    schema = DjangoSchema(
+        query=config_schema.Query,
+        mutation=config_schema.Mutation,
+        config=strawberry_config(name_converter=converter),
+    )
+    document = (
+        f'{{ ints: __type(name: "{int_name}") {{ inputFields {{ name type {{ name }} }} }} '
+        f'decimals: __type(name: "{decimal_name}") {{ inputFields {{ name type {{ name }} }} }} }}'
+    )
+
+    assert _RANGE_NAMING_MOUNT.payload(schema, document) == {
+        "data": {
+            "ints": {
+                "inputFields": [
+                    {"name": "start", "type": {"name": "Int"}},
+                    {"name": "end", "type": {"name": "Int"}},
+                ],
+            },
+            "decimals": {
+                "inputFields": [
+                    {"name": "start", "type": {"name": "Decimal"}},
+                    {"name": "end", "type": {"name": "Decimal"}},
+                ],
+            },
+        },
     }
 
 
@@ -1384,7 +1471,8 @@ def _holder_view(request: HttpRequest) -> HttpResponseBase:
     return DjangoGraphQLView.as_view(schema=schema)(request)
 
 
-urlpatterns = [path("graphql-test/", _holder_view)]
+_RANGE_NAMING_MOUNT = SchemaMount(__name__, "graphql-range-names/")
+urlpatterns = [path("graphql-test/", _holder_view), *_RANGE_NAMING_MOUNT.urlpatterns]
 
 
 @pytest.fixture
