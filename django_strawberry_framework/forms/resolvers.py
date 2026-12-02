@@ -59,7 +59,8 @@ and the form-specific invariants this module owns:
   included, is decoded.
 
 - **``update`` disables every declared field its input omitted** (spec-038 Decision 8)
-  after ``get_form`` (``_disable_omitted``), unless a hook bound a value for it: Django
+  after ``get_form`` (``_disable_omitted``), unless a hook bound a value for it or it is a
+  file field, which stays enabled (``_omitted_unbound``): Django
   then cleans the field's initial, the stored value ``ModelForm`` builds through
   ``model_to_dict`` or a consumer's ``initial``, never bound data, and the whole form
   validates in one pass. A ``forms.JSONField`` sent a JSON value binds its
@@ -235,7 +236,7 @@ from django_strawberry_framework.utils.errors import (
     unstorable_value_errors,
     validation_error_to_field_errors,
 )
-from django_strawberry_framework.utils.inputs import published_input_specs
+from django_strawberry_framework.utils.inputs import FILE, published_input_specs
 from django_strawberry_framework.utils.query_bind import date_checks_guarded
 from django_strawberry_framework.utils.querysets import sync_pipeline_recourse
 from django_strawberry_framework.utils.relations import (
@@ -260,6 +261,7 @@ from django_strawberry_framework.utils.write_values import (
 )
 from django_strawberry_framework.write_mixins import backing_model_of
 
+from .converter import form_field_kind
 from .inputs import (
     _MODEL_CHOICE_FIELD,
     _MODEL_MULTIPLE_CHOICE_FIELD,
@@ -1131,16 +1133,29 @@ def _bound_form_or_field_errors(
         if name in form.fields
         for key in (form.add_prefix(name), *_widget_keys(form, name))
     }
+    # An omitted file field nothing bound stays enabled; one Django's ``FileField`` does not
+    # clean to the stored file keeps it where it cleans empty.
+    unbound_files: list[str] = []
     for name in omitted:
-        if _disables_omitted(form, name, sent_keys):
-            if disabled is not None:
-                disabled.append(form.fields[name])
-            unbindable |= _disable_omitted(form, name)
+        if not _omitted_unbound(form, name, sent_keys):
+            continue
+        if form_field_kind(form.fields[name]) == FILE:
+            # A ``FileField`` cleans the omitted upload to the stored file on its own.
+            if not isinstance(form.fields[name], forms.FileField):
+                unbound_files.append(name)
+            continue
+        if disabled is not None:
+            disabled.append(form.fields[name])
+        unbindable |= _disable_omitted(form, name)
     unbindable |= _bind_provided_presentations(form, sent, specs)
     _assert_bound_choice_agreement(mutation_cls, form, [*form_data, *omitted])
     if unbindable:
         return None, _form_errors_to_field_errors(unbindable, specs)
-    stored = _disabled_column_values(form, updating=instance is not None)
+    stored = _disabled_column_values(
+        form,
+        updating=instance is not None,
+        unbound_files=unbound_files,
+    )
     # A ``disabled`` field's column is restored, whether the input sent it.
     kept = omitted.union(field.name for field in stored)
     checks: AbstractContextManager[None] = (
@@ -1148,6 +1163,9 @@ def _bound_form_or_field_errors(
         if model_form
         else nullcontext()
     )
+    # Django's ``changed_data`` is a ``cached_property``: a list read before the bind and
+    # disabling above is dropped, so ``clean()`` reads one computed from the form it validates.
+    _ = instance_state(form).pop("changed_data", None)
     with checks:
         valid = form.is_valid()
     if not valid:
@@ -1156,24 +1174,27 @@ def _bound_form_or_field_errors(
     return form, None
 
 
-def _disables_omitted(form: forms.BaseForm, name: str, sent_keys: Container[str]) -> bool:
-    """Whether an update disables its omitted field ``name`` on the bound form.
+def _omitted_unbound(form: forms.BaseForm, name: str, sent_keys: Container[str]) -> bool:
+    """Whether the update binds nothing for its omitted field ``name`` on the bound form.
 
-    Not when the bound form no longer declares it, and not when a ``get_form`` /
+    Such a field is disabled (``_disable_omitted``), except a file field, the schema's upload
+    kind (``converter.form_field_kind``: a ``FileField``, or any field whose widget is a
+    ``forms.FileInput``): Django cleans a disabled one's initial, the stored ``FieldFile``,
+    through ``to_python`` (a storage ``size()`` read, an ``ImageField``'s Pillow open) or hands
+    it to a custom field's ``clean()``, so it stays enabled and cleans the omitted upload's
+    ``None``. Django's ``FileField`` cleans that to the stored file; any other file field
+    keeps its stored file where it cleans empty (``_keep_disabled_columns``).
+    Not when the bound form no longer declares it, nor a field the consumer declared
+    ``disabled``, and not when a ``get_form`` /
     ``get_form_kwargs`` hook or the form's ``__init__`` bound a value for it under any key
     it reads (``_binds_nothing``): the decode binds nothing for an omitted field, so such a
     key is the consumer's, unless a sent field reads it too (``sent_keys``: a declared
     ``value_year`` beside a ``SelectDateWidget``'s ``value``), whose value the decode put
-    there. Key presence decides, never ``value_omitted_from_data``. Not a
-    file field: Django cleans a disabled one's initial through ``to_python`` (a storage
-    ``size()`` read, an ``ImageField``'s Pillow open), while an unbound one returns it as is.
+    there. Key presence decides, never ``value_omitted_from_data``.
     """
     field = form.fields.get(name)
     return (
-        field is not None
-        and not field.disabled
-        and not isinstance(field, forms.FileField)
-        and _binds_nothing(form, name, ignored=sent_keys)
+        field is not None and not field.disabled and _binds_nothing(form, name, ignored=sent_keys)
     )
 
 
@@ -1217,7 +1238,7 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     # A column ``Meta.fields`` / ``Meta.exclude`` keeps out of ``model_to_dict``.
     no_initial = name not in form.initial and read_attr(form_field, "initial") is None
     if column is not None and column.editable and no_initial:
-        form.initial[name] = column.value_from_object(instance)
+        _put_initial(form, name, object_result(column.value_from_object, instance))
     initial = call_method(form, "get_initial_for_field", form_field, name)
     try:
         _ = widget_entries(read_attr(form_field, "widget"), form.add_prefix(name), initial)
@@ -1240,9 +1261,21 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
         except ObjectDoesNotExist:
             related = None
         form_key = None if related is None else form_field.prepare_value(related)
-        form.initial[name] = form_key
+        _put_initial(form, name, form_key)
     choice_error = _unrepresentable_choice(form_field, form_key, value=stored_key)
     return {} if choice_error is None else {name: [choice_error]}
+
+
+def _put_initial(form: forms.BaseForm, name: str, value: object) -> None:
+    """Set ``value`` as the initial of the form's field ``name``, the one its cleaning reads.
+
+    ``BoundField.initial`` is a ``cached_property`` Django's disabled-field cleaning reads
+    (``Field._clean_bound_field``), so a value read before (a ``get_form`` hook or the form's
+    ``__init__`` reading ``form[name].initial``) is dropped and read again from
+    ``form.initial``.
+    """
+    form.initial[name] = value
+    _ = instance_state(form[name]).pop("initial", None)
 
 
 #: The model methods ``ModelForm._post_clean`` reaches that convert a column's value or bind it
@@ -1324,14 +1357,21 @@ def _unstorable_values_kept_from_checks(
         namespace.update(held)
 
 
-def _disabled_column_values(form: forms.BaseForm, *, updating: bool) -> dict[_FieldAny, object]:
-    """Read the value ``form.instance`` holds in each scalar column a ``disabled`` field writes.
+def _disabled_column_values(
+    form: forms.BaseForm,
+    *,
+    updating: bool,
+    unbound_files: Container[str],
+) -> dict[_FieldAny, object]:
+    """Read the value ``form.instance`` holds in each scalar column a kept field writes.
 
     Read before ``is_valid()``, whose ``construct_instance`` overwrites the instance in
     place: the value the instance held when ``get_form`` built the form. Only a concrete,
-    editable, non-relation, non-file column inside ``Meta.fields`` and outside
-    ``Meta.exclude`` whose form field is ``disabled`` (by the consumer, or because an
-    update's input omitted it: ``_disable_omitted``) on an ``updating`` form.
+    editable, non-relation column inside ``Meta.fields`` and outside ``Meta.exclude`` on an
+    ``updating`` form, whose form field is ``disabled`` (by the consumer, or because an
+    update's input omitted it: ``_disable_omitted``) and no ``FileField``, or is a file
+    field other than a ``FileField`` the input omitted and nothing bound (``unbound_files``,
+    ``_omitted_unbound``).
     """
     if not updating:
         return {}
@@ -1342,8 +1382,13 @@ def _disabled_column_values(form: forms.BaseForm, *, updating: bool) -> dict[_Fi
         field: field.value_from_object(instance)
         for field in instance._meta.concrete_fields
         if field.name in form.fields
-        and form.fields[field.name].disabled
-        and not isinstance(form.fields[field.name], forms.FileField)
+        and (
+            field.name in unbound_files
+            or (
+                form.fields[field.name].disabled
+                and not isinstance(form.fields[field.name], forms.FileField)
+            )
+        )
         and field.editable
         and not field.is_relation
         and (options.fields is None or field.name in options.fields)
@@ -1352,19 +1397,34 @@ def _disabled_column_values(form: forms.BaseForm, *, updating: bool) -> dict[_Fi
 
 
 def _keep_disabled_columns(form: forms.BaseForm, stored: Mapping[_FieldAny, object]) -> None:
-    """Write each ``disabled`` column's ``stored`` value back where the form field's cleaning made it.
+    """Write each kept column's ``stored`` value back where the form field's cleaning made it.
 
     Django cleans a disabled field's initial, which ``ModelForm`` builds from
     ``form.instance``, and ``construct_instance`` writes the form field's cleaning of it (a
     ``CharField``'s ``strip``, its ``""`` for ``NULL``, a ``DateTimeInput``'s zeroed
     microseconds). The instance gets the stored value back through ``Field.save_form_data``;
-    an initial consumer code sets is the consumer's value.
+    an initial consumer code sets is the consumer's value. An omitted file field other than
+    a ``FileField``, nothing bound, is enabled and cleans the omitted upload's ``None``:
+    where its cleaned value is empty (a ``CharField`` with a ``FileInput`` cleans ``""``,
+    which ``FileField.save_form_data`` stores as a clear) and the instance still holds that
+    empty value, the instance gets the stored file back as it was read; a non-empty value
+    its cleaning, a ``clean_<field>`` or a form ``clean()`` makes, and a value a model
+    ``clean()`` sets on the instance, is written. A ``FileField`` is never in ``stored``
+    here: it cleans the omitted upload to the stored file, so an empty value is a
+    ``clean_<field>``'s and is written.
     """
     if not stored:
         return
     instance = require_instance(read_attr(form, "instance"), models.Model)
     for field, value in stored.items():
-        if _holds_own_cleaning(form, instance, field, value):
+        form_field = form.fields[field.name]
+        if not form_field.disabled:
+            empty = form_field.empty_values
+            # Still the empty value ``construct_instance`` wrote: no model ``clean()`` set one.
+            held: object = field.value_from_object(instance)
+            if form.cleaned_data.get(field.name) in empty and held in empty:
+                setattr(instance, field.attname, value)
+        elif _holds_own_cleaning(form, instance, field, value):
             field.save_form_data(instance, value)
 
 

@@ -7,7 +7,7 @@ from apps.products import models as product_models
 from apps.products.services import seed_data
 from django import forms
 from django.db import connection
-from django.db.models import QuerySet
+from django.db.models import Model, QuerySet
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
@@ -444,6 +444,83 @@ def test_form_fk_name_key_preserves_omission_and_checks_a_supplied_target(value:
             if query["sql"].lstrip().upper().startswith("UPDATE")
             and '"library_loan"' in query["sql"]
         ]
+
+
+def _shelf_schema(*, read_bound_initial: bool) -> tuple[DjangoSchema, type[DjangoType]]:
+    """A name-keyed ``branch`` Shelf update whose ``get_form`` may read the bound initial."""
+
+    class BranchNode(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("id", "name")
+
+    class ShelfNode(DjangoType):
+        class Meta:
+            model = models.Shelf
+            fields = ("id", "code")
+            interfaces = (relay.Node,)
+
+    class ShelfForm(forms.ModelForm[models.Shelf]):
+        branch = forms.ModelChoiceField(queryset=models.Branch.objects.all(), to_field_name="name")
+
+        class Meta:
+            model = models.Shelf
+            fields = ("code", "branch")
+
+    class UpdateShelf(DjangoModelFormMutation):
+        class Meta:
+            form_class = ShelfForm
+            operation = "update"
+            permission_classes = []
+
+        @override
+        def get_form(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: Model | None = None,
+        ) -> forms.ModelForm[models.Shelf]:
+            form = super().get_form(info, data=data, files=files, instance=instance)
+            if read_bound_initial:
+                # Django caches ``BoundField.initial`` on this first read: the stored pk.
+                assert read_attr(form["branch"], "initial") == read_attr(instance, "branch_id")
+            return form
+
+    @strawberry.type
+    class Mutation:
+        update_shelf = DjangoMutationField(UpdateShelf)
+
+    del BranchNode
+    return _schema(Mutation), ShelfNode
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("read", [False, True], ids=["unread", "read-before-validation"])
+def test_form_fk_name_key_omitted_after_a_bound_initial_read_keeps_the_relation(
+    *,
+    read: bool,
+) -> None:
+    """An omitted name-keyed FK cleans its name even when the built form read its bound initial.
+
+    Under ``to_field_name="name"`` the omitted relation's initial is the related row's name
+    (spec-038 Decision 8). Reading ``form["branch"].initial`` on the built form caches the
+    stored pk on the bound field Django's cleaning reads; the code-only update still keeps
+    the branch. The unread row is the control.
+    """
+    branch = models.Branch.objects.create(name="Bound initial branch")
+    shelf = models.Shelf.objects.create(code="Before", branch=branch)
+    schema, shelf_type = _shelf_schema(read_bound_initial=read)
+    payload = _post(
+        schema,
+        "mutation($id: ID!, $d: ShelfFormPartialInput!){ updateShelf(id:$id, data:$d){ "
+        "node{ code } errors{ field messages codes path } } }",
+        {"id": global_id_for(shelf_type, shelf.pk), "d": {"code": "After"}},
+    )
+    assert payload == {"data": {"updateShelf": {"node": {"code": "After"}, "errors": []}}}
+    shelf.refresh_from_db()
+    assert (shelf.code, shelf.branch_id) == ("After", branch.pk)
 
 
 def _pick_schema() -> tuple[DjangoSchema, type[DjangoType]]:

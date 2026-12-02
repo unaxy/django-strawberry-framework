@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 import strawberry
+from apps.library import models as library_models
 from apps.products import models as product_models
 from apps.products.services import seed_data
 from django import forms
@@ -586,6 +587,94 @@ def test_plain_form_passed_deadline_stops_before_perform_mutate_or_any_read() ->
     assert created == []
     assert [query["sql"].upper() for query in captured.captured_queries] == ["BEGIN", "ROLLBACK"]
     assert not product_models.Category.objects.filter(name="ExpiredPlainForm").exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("read", "data", "error"),
+    [
+        pytest.param(False, {"city": "After"}, None, id="unread-city"),
+        pytest.param(True, {"city": "After"}, None, id="read-city"),
+        pytest.param(True, {"name": "Renamed"}, "rename_blocked", id="read-rename"),
+    ],
+)
+def test_update_omitting_a_field_after_a_changed_data_read_never_reports_it_changed(
+    *,
+    read: bool,
+    data: dict[str, object],
+    error: str | None,
+) -> None:
+    """``changed_data`` in ``clean()`` never names an omitted field, read early or not.
+
+    The form's ``clean()`` refuses a rename when ``"name"`` is in ``changed_data``.
+    Reading ``form.changed_data`` on the built form caches a list computed while the
+    omitted ``name`` was still enabled and unbound; a city-only update still saves. The
+    unread row is the control for the read, and a sent new name the control for the guard.
+    """
+    branch = library_models.Branch.objects.create(name="Stable branch", city="Before")
+
+    class BranchForm(forms.ModelForm[library_models.Branch]):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+        @override
+        def clean(self) -> dict[str, object] | None:
+            if "name" in self.changed_data:
+                self.add_error(
+                    "name",
+                    forms.ValidationError("A branch keeps its name.", code="rename_blocked"),
+                )
+            return super().clean()
+
+    class BranchNode(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("id", "name", "city")
+            interfaces = (relay.Node,)
+
+    class UpdateBranch(DjangoModelFormMutation):
+        class Meta:
+            form_class = BranchForm
+            operation = "update"
+            permission_classes = []
+
+        @override
+        def get_form(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> forms.ModelForm[library_models.Branch]:
+            form = super().get_form(info, data=data, files=files, instance=instance)
+            if read:
+                # Django caches ``changed_data`` on this first read: every field unbound here.
+                assert form.changed_data == ["name", "city"]
+            return form
+
+    @strawberry.type
+    class Mutation:
+        update_branch = DjangoMutationField(UpdateBranch)
+
+    finalize_django_types()
+    result = _post(
+        _schema(Mutation),
+        "mutation($id: ID!, $d: BranchFormPartialInput!){ updateBranch(id:$id, data:$d){ "
+        "node{ name city } errors{ field codes } } }",
+        variables={"id": global_id_for(BranchNode, saved_pk(branch)), "d": data},
+    )
+    expected: dict[str, object] = (
+        {"node": {"name": "Stable branch", "city": "After"}, "errors": []}
+        if error is None
+        else {"node": None, "errors": [{"field": "name", "codes": [error]}]}
+    )
+    assert result == {"data": {"updateBranch": expected}}
+    branch.refresh_from_db()
+    assert (branch.name, branch.city) == (
+        ("Stable branch", "After") if error is None else ("Stable branch", "Before")
+    )
 
 
 @pytest.mark.django_db

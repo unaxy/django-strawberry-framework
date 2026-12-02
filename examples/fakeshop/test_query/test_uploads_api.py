@@ -24,7 +24,13 @@ model. They cover:
   ``FieldError`` on ``id``;
 - a holder ``ModelForm`` update over the ``null=True, blank=False`` ``spare_image``
   (no shipped form writes it): an explicit ``null`` is the form field's
-  ``required`` error, never a kept or cleared image.
+  ``required`` error, never a kept or cleared image;
+- holder ``ModelForm`` updates omitting ``attachment``: a ``FileField``, a field
+  rendered with a ``forms.FileInput`` and a ``CharField`` with one keep the stored
+  file and report ``changed_data`` as Django does; a ``FileField``'s
+  ``clean_attachment`` clear is written; a required widget-only field refuses with
+  its ``required`` error; a widget-only field's non-empty ``clean_attachment`` value
+  and a model ``clean()``'s value are written.
 
 The suite drives through the package's own ``TestClient`` (spec-043):
 the JSON posts earn the helper's happy-path lines live, and the two multipart
@@ -47,7 +53,7 @@ from django.contrib.auth.models import Permission, User
 from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.base import ContentFile, File
 from django.core.files.storage import FileSystemStorage
-from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
 from django.http import HttpRequest, HttpResponseBase
 from django.test import override_settings
 from django.urls import path
@@ -64,6 +70,7 @@ from graphql_client import (
 )
 from PIL import Image
 from strawberry import relay
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoModelFormMutation,
@@ -979,3 +986,220 @@ def test_form_update_explicit_null_on_a_required_image_is_its_required_error_ove
         "spare",
         "scalar_media/images/spare.png",
     )
+
+
+class _UploadOnlyField(forms.Field):
+    """A file field by its ``FileInput`` widget alone: it cleans an upload or nothing."""
+
+    widget = forms.FileInput
+
+    @override
+    def clean(self, value: object) -> object:
+        if value is not None and not isinstance(value, UploadedFile):
+            raise forms.ValidationError("Expected an uploaded file.", code="upload_only")
+        return value
+
+
+def _attachment_form_schema(
+    field: forms.Field,
+    changed: list[str],
+    *,
+    cleaned: str | None = None,
+) -> DjangoSchema:
+    """A holder ``updateMedia`` ``ModelForm`` mutation over ``label`` and ``attachment``.
+
+    Its ``clean()`` records the form's ``changed_data`` in ``changed``; with ``cleaned``, its
+    ``clean_attachment`` returns that value (``""`` is Django's clear of a stored file).
+    """
+
+    class AttachmentForm(forms.ModelForm[models.MediaSpecimen]):
+        attachment = field
+
+        class Meta:
+            model = models.MediaSpecimen
+            fields = ("label", "attachment")
+
+        if cleaned is not None:
+
+            def clean_attachment(self) -> object:
+                return cleaned
+
+        @override
+        def clean(self) -> dict[str, object] | None:
+            changed.extend(self.changed_data)
+            return super().clean()
+
+    class MediaNode(DjangoType):
+        class Meta:
+            model = models.MediaSpecimen
+            fields = ("id", "label")
+
+    class UpdateMedia(DjangoModelFormMutation):
+        class Meta:
+            form_class = AttachmentForm
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update_media = DjangoMutationField(UpdateMedia)
+
+    del MediaNode
+    finalize_django_types()
+    return DjangoSchema(query=PingQuery, mutation=Mutation)
+
+
+def _label_only_update(
+    tmp_path: Path,
+    field: forms.Field,
+    changed: list[str],
+    *,
+    cleaned: str | None = None,
+) -> tuple[object, tuple[str, str | None]]:
+    """Post a label-only update of a stored specimen; the payload and the row's label and file."""
+    with override_settings(MEDIA_ROOT=str(tmp_path)):
+        specimen = models.MediaSpecimen.objects.create(
+            label="stored",
+            attachment="scalar_media/files/stored.txt",
+            image="scalar_media/images/stored.png",
+        )
+        _HOLDER["schema"] = _attachment_form_schema(field, changed, cleaned=cleaned)
+        try:
+            with override_settings(ROOT_URLCONF=__name__):
+                payload = graphql_payload(
+                    "mutation($id: ID!, $d: AttachmentFormPartialInput!){ updateMedia(id:$id, "
+                    "data:$d){ result{ label } errors{ field messages codes } } }",
+                    variables={"id": str(specimen.pk), "d": {"label": "renamed"}},
+                    url="/graphql-media-form/",
+                )
+        finally:
+            _HOLDER["schema"] = None
+    specimen.refresh_from_db()
+    return payload, (specimen.label, specimen.attachment.name)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    ("attachment", "changed"),
+    [
+        pytest.param(forms.FileField(required=False), ["label"], id="stock-file-field"),
+        pytest.param(
+            _UploadOnlyField(required=False),
+            ["label", "attachment"],
+            id="file-input-widget",
+        ),
+        pytest.param(
+            forms.CharField(required=False, widget=forms.FileInput),
+            ["label", "attachment"],
+            id="charfield-file-input",
+        ),
+    ],
+)
+def test_form_update_omitting_an_upload_keeps_the_stored_file_over_http(
+    tmp_path: Path,
+    attachment: forms.Field,
+    changed: list[str],
+) -> None:
+    """A label-only update keeps the stored file, whatever makes the form field a file field.
+
+    The schema reads a field rendered with a ``forms.FileInput`` as an upload as it reads a
+    ``forms.FileField`` (spec-038 Decision 7), and a file field is never disabled (spec-038
+    Decision 8): its ``clean()`` gets the omitted upload's ``None``, as in Django, never the
+    stored ``FieldFile``, and an empty cleaned value (a ``CharField``'s ``""``) never replaces
+    the stored file. The field stays enabled, so ``changed_data`` in ``clean()`` answers for
+    it as Django does for a form posted without an upload: ``FileField.has_changed`` leaves
+    it out, and a field of the consumer's own answers through its own ``has_changed()``. The
+    stock ``FileField`` row is the control.
+    """
+    recorded: list[str] = []
+    payload, row = _label_only_update(tmp_path, attachment, recorded)
+    assert payload == {"data": {"updateMedia": {"result": {"label": "renamed"}, "errors": []}}}
+    assert recorded == changed
+    assert row == ("renamed", "scalar_media/files/stored.txt")
+
+
+_SAVED: dict[str, object] = {"result": {"label": "renamed"}, "errors": []}
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    (
+        "attachment",
+        "cleaned",
+        "model_set",
+        "expected",
+        "row",
+    ),
+    [
+        pytest.param(
+            forms.FileField(required=False),
+            "",
+            None,
+            _SAVED,
+            ("renamed", ""),
+            id="stock-file-field-clean-clears",
+        ),
+        pytest.param(
+            forms.Field(widget=forms.FileInput),
+            None,
+            None,
+            {
+                "result": None,
+                "errors": [
+                    {
+                        "field": "attachment",
+                        "messages": ["This field is required."],
+                        "codes": ["required"],
+                    },
+                ],
+            },
+            ("stored", "scalar_media/files/stored.txt"),
+            id="required-file-input-widget",
+        ),
+        pytest.param(
+            forms.CharField(required=False, widget=forms.FileInput),
+            None,
+            "scalar_media/files/model.txt",
+            _SAVED,
+            ("renamed", "scalar_media/files/model.txt"),
+            id="file-input-widget-model-clean-sets",
+        ),
+        pytest.param(
+            forms.CharField(required=False, widget=forms.FileInput),
+            "scalar_media/files/cleaned.txt",
+            None,
+            _SAVED,
+            ("renamed", "scalar_media/files/cleaned.txt"),
+            id="file-input-widget-clean-field-sets",
+        ),
+    ],
+)
+def test_form_update_omitting_an_upload_answers_with_the_fields_own_cleaning_over_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    attachment: forms.Field,
+    cleaned: str | None,
+    model_set: str | None,
+    expected: dict[str, object],
+    row: tuple[str, str | None],
+) -> None:
+    """An omitted upload is cleaned as Django cleans a form posted without one.
+
+    A ``FileField`` cleans it to the stored file, so a ``clean_attachment`` returning ``""``
+    is the consumer's clear and is written. A field that is a file field only by its
+    ``FileInput`` widget cleans ``None``, so a required one refuses the update with its own
+    ``required`` error and the row is unchanged; for an optional one, a non-empty value its
+    ``clean_attachment`` returns, or a value a model ``clean()`` sets on the column, is
+    written.
+    """
+    if model_set is not None:
+
+        def clean(specimen: models.MediaSpecimen) -> None:
+            specimen.attachment = model_set
+
+        monkeypatch.setattr(models.MediaSpecimen, "clean", clean)
+    payload, stored = _label_only_update(tmp_path, attachment, [], cleaned=cleaned)
+    assert payload == {"data": {"updateMedia": expected}}
+    assert stored == row

@@ -1661,25 +1661,55 @@ write flavor rides.
        field it disabled again once the write ends, however it ends
        (`django_strawberry_framework/forms/resolvers.py::_modelform_write_step`), so a field
        object a `get_form` hook shares across forms is never left disabled for a later
-       request. A disabled field is never in `changed_data`, Django's own answer. One field
-       object the form holds under two names is a request-time `ConfigurationError` naming
-       both, nothing written: disabling it for the omitted name would disable the sent one
-       and drop its value. A field object shared between forms is never left disabled, but
-       two requests running at once would share the flag, so it must not be shared.
+       request. A disabled field is never in `changed_data`, Django's own answer (an omitted
+       file field is not disabled; see the file-field rule below): a `changed_data` read
+       before (a `get_form` hook, a form `__init__`) is a Django `cached_property` computed
+       while the field was enabled, so the resolver drops it once the form is bound and
+       disabled, before `is_valid()`
+       (`django_strawberry_framework/forms/resolvers.py::_bound_form_or_field_errors`).
+       During validation and the write a disabled omitted field is never reported; a first
+       read after the write ends is Django's answer for the enabled field, which reports
+       it. One field object the form holds under two names is a request-time
+       `ConfigurationError` naming both, nothing written: disabling it for the omitted name
+       would disable the sent one and drop its value. A field object shared between forms
+       is never left disabled, but two requests running at once would share the flag, so it
+       must not be shared.
      - **What the consumer's form sees.** `self.fields[<field>].disabled` is `True` for an
-       omitted field during `clean()` and `save()`. `form.data` holds only the keys the
-       request sent, plus any a hook bound, so an omitted field is read from `cleaned_data`
-       or `self.instance`. `cleaned_data` holds the form field's cleaning of the stored
-       value (a `DateTimeInput` drops microseconds there), while the column keeps the stored
-       value exactly. A declared field over an editable column `Meta.fields` / `Meta.exclude`
-       keeps out of the `model_to_dict` initial, with no initial of its own or the
-       consumer's, gets the column's stored value as `model_to_dict` reads it.
-     - **A file field is never disabled.** Django cleans a disabled file field's initial
-       through `FileField.to_python`, a storage `size()` read (an `ImageField` also opens
-       the file for Pillow), while an unbound one returns its initial, the stored file, as
-       is. An omitted file is preserved by the bound `form_class(instance=…)` via its
-       `initial`, never re-supplied and never cleared, and an upload or a
-       `ClearableFileInput` clear key a hook binds is read.
+       omitted field during `clean()` and `save()`, except a file field (below). `form.data`
+       holds only the keys the request sent, plus any a hook bound, so an omitted field is
+       read from `cleaned_data` or `self.instance`. `cleaned_data` holds the form field's
+       cleaning of the stored value (a `DateTimeInput` drops microseconds there), while the
+       column keeps the stored value exactly. A declared field over an editable column
+       `Meta.fields` / `Meta.exclude` keeps out of the `model_to_dict` initial, with no
+       initial of its own or the consumer's, gets the column's stored value as
+       `model_to_dict` reads it. Each initial the resolver sets (that stored value, a single
+       relation's key under `to_field_name`) drops the bound field's cached
+       `BoundField.initial`, the value Django's disabled-field cleaning reads, so one a hook
+       or `__init__` read before is read again
+       (`django_strawberry_framework/forms/resolvers.py::_put_initial`).
+     - **A file field is never disabled.** A file field is Decision 7's upload kind
+       (`django_strawberry_framework/forms/converter.py::form_field_kind`: a `FileField` /
+       `ImageField`, or any field whose widget is a `forms.FileInput`). Django cleans a
+       disabled file field's initial, the stored `FieldFile`: `FileField.to_python` makes a
+       storage `size()` read (an `ImageField` also opens the file for Pillow), and a custom
+       field's `clean()` gets the stored file where it expects an upload, while an unbound
+       one cleans the omitted upload's `None`, as Django cleans a form posted without an
+       upload. A `FileField` cleans it to the stored file (`FileField.clean(None, initial)`
+       answers the initial), so the file is kept, and a value its `clean_<field>` returns is
+       written as returned (`""` clears the file). A field that is a file field only by its
+       widget cleans `None`, so it must accept `None`: a required one refuses the update
+       with its own `required` error, which Django's `FileField` avoids through its initial.
+       For such a field nothing bound, an empty value, from its cleaning (a `CharField` with
+       a `FileInput` cleans `""`, which the model `FileField.save_form_data` stores as a
+       clear), a `clean_<field>`, a form `clean()` or a model `clean()`, keeps the stored
+       file: once the form is valid, an instance still holding an empty value for the column
+       gets the stored file back
+       (`django_strawberry_framework/forms/resolvers.py::_keep_disabled_columns`), so a
+       clear is written in `save()`; a non-empty value from any of them is written. An
+       upload or a `ClearableFileInput` clear key a hook binds is read: that field is bound,
+       never kept this way. Enabled, an omitted file field is in `changed_data` as Django
+       answers for a form posted without an upload: `FileField.has_changed` leaves it out,
+       and a consumer field with a file widget answers through its own `has_changed()`.
      - **The field cleans its Python initial.** Django hands a disabled field's `clean()`
        its initial as the Python value, never the text `prepare_value` presents: Django's
        own fields take it (`forms.JSONField` and `MultiValueField` return it as is,
@@ -2311,8 +2341,9 @@ Rationale companion: [Decision 14][rationale-d14].
   cleans each one's initial, the stored value
   ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)).
   So a `name`-only update preserves the unprovided scalar (`description`), the FK
-  (`category`), the M2M (`genres`), and any file field (never disabled; omitted → kept
-  via the bound form's `initial`). An initial consumer code sets for an omitted field is
+  (`category`), the M2M (`genres`), and any file field (never disabled; omitted → kept:
+  Django's `FileField` cleans to the stored file, and another file field's empty cleaned
+  value never replaces it). An initial consumer code sets for an omitted field is
   cleaned and written; a value a hook binds under any key the field reads, its widget's
   part keys included, is the consumer's and the field is not disabled; a consumer field
   whose `clean()` cannot take its Python initial raises. An omitted column keeps
@@ -2338,8 +2369,9 @@ Rationale companion: [Decision 14][rationale-d14].
   form reads files from `files=`, never `data=`), so `form_class(data=…, files=…,
   instance=…)` validates them — proven by a raw `django.test.Client` multipart live
   test (Slice 4). The three file actions are **upload** (provide an `Upload`),
-  **preserve** (omit it on partial update → kept via the bound
-  `ModelForm(instance=…)`'s `initial`) and **clear** (an explicit `null` on update).
+  **preserve** (omit it on partial update → kept: Django's `FileField` cleans to the
+  bound `ModelForm(instance=…)`'s `initial`, and another file field's empty cleaned
+  value never replaces the stored file) and **clear** (an explicit `null` on update).
   Django's `FileField` reads `None` as "no change" and `False` as "clear" (the value
   `ClearableFileInput` returns for its checked clear box), so the update binds an
   explicit `null` through `files=` as `False`
