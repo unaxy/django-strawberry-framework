@@ -111,7 +111,7 @@ from django_strawberry_framework.utils.execution_mode import OperationMode, bind
 from django_strawberry_framework.utils.typing import call_forwarded
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable, Generator, Iterable
+    from collections.abc import AsyncGenerator, Callable, Generator
     from types import TracebackType
     from typing import TypeAlias
 
@@ -288,16 +288,6 @@ class _OperationModeMarker(SchemaExtension):
     def __init__(self, mode: OperationMode) -> None:
         super().__init__()
         self.mode: OperationMode = mode
-
-
-def _declared_operation_mode(extensions: Iterable[SchemaExtension]) -> OperationMode | None:
-    """Return the mode the chain declares, or ``None`` when no chain member declares one.
-
-    Exact type, and the first one found: a consumer extension that grew a
-    ``mode`` attribute declares nothing, and a chain the package built carries
-    exactly one marker.
-    """
-    return next((ext.mode for ext in extensions if type(ext) is _OperationModeMarker), None)
 
 
 def operation_scope() -> object | None:
@@ -669,7 +659,12 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
         self._operation_states: _OperationStates = tuple(
             (extension, extension._new_operation_state(execution_context)) for extension in bound
         )
-        self._operation_mode: OperationMode | None = _declared_operation_mode(self.extensions)
+        # Exact type, first found: a consumer extension with a ``mode`` attribute declares
+        # nothing, and a chain the package built carries exactly one marker.
+        self._operation_mode: OperationMode | None = next(
+            (ext.mode for ext in self.extensions if type(ext) is _OperationModeMarker),
+            None,
+        )
         self._runner_scope: _RunnerScope | None = None
 
     def _scope(self) -> _RunnerScope:

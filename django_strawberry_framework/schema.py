@@ -197,17 +197,6 @@ def _window_drained() -> None:
     """Do nothing: queued behind a window, it completes once the window has returned."""
 
 
-async def _outlast_cancellation(done: asyncio.Future[None]) -> None:
-    """Wait until ``done`` completes, however often the awaiting task is cancelled.
-
-    The caller re-raises its own cancellation afterwards, so the task still ends
-    cancelled; only the moment it ends moves.
-    """
-    while not done.done():
-        with contextlib.suppress(asyncio.CancelledError):
-            _ = await asyncio.wait((done,))
-
-
 class DjangoMutationExecutionContext(CompletionExecutionContext):
     """Generated-mutation execution context.
 
@@ -379,7 +368,12 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         except asyncio.CancelledError:
             cancelled = True
             if executor is not None:
-                await _outlast_cancellation(asyncio.wrap_future(executor.submit(_window_drained)))
+                # Wait out the window however often this task is cancelled again; the
+                # re-raise below still ends it cancelled, only the moment it ends moves.
+                done = asyncio.wrap_future(executor.submit(_window_drained))
+                while not done.done():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        _ = await asyncio.wait((done,))
             raise
         finally:
             if executor is not None:

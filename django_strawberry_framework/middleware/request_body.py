@@ -155,7 +155,21 @@ class GraphQLRequestBodyBoundaryMiddleware:
             [HttpRequest],
             HttpResponseBase | Awaitable[HttpResponseBase],
         ] = get_response
-        _require_boundary_before_csrf()
+        # Chain-build time, so a misordered deployment fails at startup. Entries
+        # resolve to classes so a subclass of either middleware counts; a function
+        # middleware is skipped. The first entry of each type decides; a chain with
+        # no CSRF middleware passes (the view's own CSRF continuation protects it).
+        boundary_index = csrf_index = None
+        for index, path in enumerate(list_of(django_setting("MIDDLEWARE"))):
+            entry = _import_entry(require(path, is_str))
+            if not is_class(entry):
+                continue
+            if issubclass(entry, GraphQLRequestBodyBoundaryMiddleware) and boundary_index is None:
+                boundary_index = index
+            elif issubclass(entry, CsrfViewMiddleware) and csrf_index is None:
+                csrf_index = index
+        if boundary_index is not None and csrf_index is not None and csrf_index < boundary_index:
+            raise ConfigurationError(_MISORDERED_MIDDLEWARE_MESSAGE)
         if is_marked_coroutine_function(self.get_response):
             _ = markcoroutinefunction(self)
 
@@ -296,34 +310,3 @@ def _package_view_instance(view_func: object) -> View | None:
         return require_instance(object_result(view_class, **initkwargs), View)
     except TypeError:
         return None
-
-
-def _require_boundary_before_csrf() -> None:
-    """Raise ``ConfigurationError`` when a CSRF entry precedes this middleware.
-
-    Read off ``settings.MIDDLEWARE`` at instantiation - which is chain-build time,
-    so a misordered deployment fails at startup rather than on the first
-    multipart request. Entries are resolved and compared by class rather than by
-    dotted path, so a subclass of either middleware is recognized as what it is;
-    a non-class entry (a function middleware) is neither and is skipped.
-
-    The first entry of each middleware type in ``MIDDLEWARE`` is what decides the
-    comparison: the first boundary entry is what runs first to measure the body,
-    and the first CSRF entry is what would parse it.
-
-    Nothing is raised when the chain contains no CSRF middleware at all: there is
-    then no read to run behind, and the package view's own CSRF continuation
-    still protects the endpoint.
-    """
-    boundary_index = csrf_index = None
-    for index, path in enumerate(list_of(django_setting("MIDDLEWARE"))):
-        entry = _import_entry(require(path, is_str))
-        if not is_class(entry):
-            continue
-        if issubclass(entry, GraphQLRequestBodyBoundaryMiddleware) and boundary_index is None:
-            boundary_index = index
-        elif issubclass(entry, CsrfViewMiddleware) and csrf_index is None:
-            csrf_index = index
-    if boundary_index is None or csrf_index is None or csrf_index > boundary_index:
-        return
-    raise ConfigurationError(_MISORDERED_MIDDLEWARE_MESSAGE)
