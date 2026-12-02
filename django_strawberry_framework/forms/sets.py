@@ -231,7 +231,7 @@ def _cached_build_form_input(
 ) -> tuple[type[object], list[InputFieldSpec]]:
     """Build the operation's form input once per shape; return ``(input_cls, field_specs)``.
 
-    Mirrors ``mutations/sets.py::_materialize_input_for``'s cache-by-shape-identity:
+    Mirrors ``mutations/sets.py::DjangoMutation.build_input``'s cache-by-shape-identity:
     the first ``build_input`` for a given ``(form_class, operation_kind, effective
     set, basis content identity)`` builds + caches the class; a later identical
     shape reuses it so the materialize ledger dedupes idempotently. The 4th key
@@ -434,10 +434,20 @@ class _FormConstructionHooks:
     """The form construction hooks both form bases inherit (spec-038 Decision 8).
 
     The build's waiver check (``_build_and_stash_form_input``) compares a mutation's
-    hooks with its base's by identity, so overriding either one is detected.
+    ``get_form_kwargs`` / ``get_form`` with its base's by identity, so either override counts.
     """
 
     _mutation_meta: ClassVar[_ValidatedMutationMeta]
+
+    @classmethod
+    def get_form_fields(cls) -> dict[str, forms.Field]:
+        """Return the form-field basis the input derives from (overridable hook).
+
+        The default reads ``Meta.form_class.base_fields`` without instantiating the
+        form. An override must return a request-independent mapping of form field
+        names to ``forms.Field`` instances.
+        """
+        return get_form_fields(require(own_backing_class(cls, "form_class"), _is_form_class))
 
     def get_form_kwargs(
         self,
@@ -562,16 +572,6 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
     """
 
     @classmethod
-    def get_form_fields(cls) -> dict[str, forms.Field]:
-        """Return the form-field basis the input derives from (overridable hook).
-
-        The default reads ``Meta.form_class.base_fields`` without instantiating the
-        form. An override must return a request-independent mapping of form field
-        names to ``forms.Field`` instances.
-        """
-        return get_form_fields(require(own_backing_class(cls, "form_class"), _is_form_class))
-
-    @classmethod
     @override
     def _resolve_model(cls, meta: type[object]) -> object:
         """Resolve the model from ``Meta.form_class._meta.model`` (the ``036`` seam override).
@@ -694,7 +694,7 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
     ) -> type[object] | None:
         """Build + materialize the operation's form-derived input (the seam override).
 
-        Mirrors the ``036`` ``_materialize_input_for`` one-input-per-operation
+        Mirrors the ``036`` ``DjangoMutation.build_input`` one-input-per-operation
         shape: a ``create`` materializes the ``CREATE``-shaped ``<FormClass>Input``,
         an ``update`` materializes the ``PARTIAL``-shaped
         ``<FormClass>PartialInput``. The input comes from the form-input generator (the
@@ -764,16 +764,6 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
     Its bind materializes the form-derived input + the pinned ``{ ok errors }``
     payload (no object slot). The resolver pipeline lives in ``resolvers.py``.
     """
-
-    @classmethod
-    def get_form_fields(cls) -> dict[str, forms.Field]:
-        """Return the form-field basis the input derives from (overridable hook).
-
-        The default reads ``Meta.form_class.base_fields`` without instantiating the
-        form. An override must return a request-independent mapping of form field
-        names to ``forms.Field`` instances.
-        """
-        return get_form_fields(require(own_backing_class(cls, "form_class"), _is_form_class))
 
     # The validated ``Meta`` snapshot the metaclass stashes on a concrete subclass.
     # ``None`` on the abstract base (no ``Meta``); a type checker sees the

@@ -74,27 +74,12 @@ from django_strawberry_framework.utils.inputs import (
     FieldConversionBase,
 )
 
-
-class FormFieldConversion(FieldConversionBase):
-    """The model-less annotation + decode kind ``convert_form_field`` returns.
-
-    ``required`` is the form field's own ``field.required``, except the exact
-    built-in ``NullBooleanField`` which is always optional (Django's
-    ``validate`` is a no-op and GraphQL cannot express required-nullable inputs -
-    graphene-django parity). A validating ``NullBooleanField`` subclass keeps
-    its declared requiredness and therefore resolves to a non-null ``bool``
-    annotation, so GraphQL cannot permit omission while the generated dataclass
-    still requires the value. ``annotation`` is the resolved Strawberry
-    annotation for a SCALAR field; for a relation / file field the annotation is
-    finalized at the ``forms/inputs.py`` build site (where the backing model
-    column - if any - and the related primary ``DjangoType`` are known, so the
-    Relay-``GlobalID``-vs-raw-pk id type can be resolved), so those kinds carry
-    ``annotation=None`` here and
-    only the ``kind`` is authoritative. The ``(annotation, kind, required)``
-    value-object shape is the shared ``utils/inputs.py::FieldConversionBase``.
-    """
-
-    __slots__: tuple[str, ...] = ()
+# The model-less conversion ``convert_form_field`` returns. ``required`` is the field's own
+# ``field.required``, except the exact built-in ``NullBooleanField``, always optional (its
+# ``validate`` is a no-op and GraphQL cannot express required-nullable inputs; a validating
+# subclass keeps its requiredness and a non-null ``bool``). Relation / file kinds carry
+# ``annotation=None``: the ``forms/inputs.py`` build site finalizes it.
+FormFieldConversion = FieldConversionBase
 
 
 # The value shape of every form converter table entry: a ``forms.Field`` in, its

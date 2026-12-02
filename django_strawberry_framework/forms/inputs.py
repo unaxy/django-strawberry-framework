@@ -98,7 +98,6 @@ from django_strawberry_framework.utils.inputs import (
     SCALAR,
     InputFieldSpec,
     build_strawberry_input_class,
-    guard_dropped_required,
     is_input_attribute_name,
     make_input_namespace,
     name_set_input_type_name,
@@ -1321,22 +1320,17 @@ def guard_create_required_fields(
     narrowed shape FIRST must not suppress the guard for a later non-waiving
     mutation reusing the same cached shape. The guard is tied to the declaration,
     not the built input shape (spec-038 Decision 7, the create-required guard).
-
-    The drop-detection (``required - effective - waived``) is single-sited in
-    ``utils/inputs.py::guard_dropped_required``, shared with the
-    serializer create guard; the form flavor passes no ``waived`` set (it has no
-    injected-field mechanism) and keeps its own pinned error wording.
     """
-    guard_dropped_required(
-        _required_form_field_names(form_class, form_fields),
-        effective_field_names,
-        make_error=lambda dropped: ConfigurationError(
+    dropped = sorted(
+        _required_form_field_names(form_class, form_fields) - set(effective_field_names),
+    )
+    if dropped:
+        raise ConfigurationError(
             f"DjangoFormMutation create input for {form_class.__name__} drops required form "
             f"field(s) {dropped!r} via Meta.fields / Meta.exclude; a bound form can "
             "never validate without them. Keep them in the input, or override get_form_kwargs "
             "/ get_form to supply them (which waives this guard).",
-        ),
-    )
+        )
 
 
 def guard_partial_required_column_less_fields(
@@ -1359,9 +1353,7 @@ def guard_partial_required_column_less_fields(
     Scoping the required set to ``_model_column_for(...) is None`` is load-bearing:
     a blanket reuse of ``guard_create_required_fields`` here would wrongly reject
     model-backed required fields with a stored value that the partial path
-    legitimately drops. Drop detection itself is
-    ``utils/inputs.py::guard_dropped_required`` (same spine as the create guard);
-    only the required-set filter is form-partial-specific. The ``get_form_kwargs`` /
+    legitimately drops. The ``get_form_kwargs`` /
     ``get_form`` waiver (``guard_required=False``) suppresses this the same way it
     suppresses the create guard.
     """
@@ -1370,14 +1362,12 @@ def guard_partial_required_column_less_fields(
         for name in _required_form_field_names(form_class, form_fields)
         if _model_column_for(form_class, name) is None
     }
-    guard_dropped_required(
-        column_less_required,
-        effective_field_names,
-        make_error=lambda dropped: ConfigurationError(
+    dropped = sorted(column_less_required - set(effective_field_names))
+    if dropped:
+        raise ConfigurationError(
             f"DjangoModelFormMutation update input for {form_class.__name__} drops required "
             f"column-less form field(s) {dropped!r} via Meta.fields / Meta.exclude; the row holds "
             "no value for them, so a bound form can never validate without them. Keep "
             "them in the input, or override get_form_kwargs / get_form to supply them (which "
             "waives this guard).",
-        ),
-    )
+        )

@@ -558,7 +558,7 @@ def test_merged_narrowed_inputs_recased_alike_publish_both_names_over_http(
     Columns ``a_b`` + ``c`` and ``a_bc`` name the distinct shapes ``CollA_ubCInput`` and
     ``CollA_ubcInput``; ``to_camel_case`` maps both class names to ``CollAUbcinput``, so the
     merge with a consumer ``input_class`` pins the shape's name
-    (``django_strawberry_framework/mutations/sets.py::_materialize_merged_input``) and both
+    (``django_strawberry_framework/mutations/sets.py::DjangoMutation.build_input``) and both
     types build.
     """
 

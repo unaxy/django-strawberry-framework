@@ -106,7 +106,7 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.write_mixins import DeclarationRegistry, _BoundDeclaration
 
-    from .inputs import ModelFieldIndex, MutationInputShape
+    from .inputs import ModelFieldIndex
 
 
 # The mutation ``Meta``'s own allowed-key set (spec-036 Decision 12). Disjoint
@@ -217,12 +217,19 @@ def _validate_input_class(
             f"@strawberry.input-decorated type; got {input_class!r}.",
         )
 
-    expected = _expected_input_attr_names(
-        model,
-        fields=fields,
-        exclude=exclude,
-        operation_kind=operation_kind,
-    )
+    # The full ``relation_input_annotation`` (not only its python attr) also resolves each
+    # related model's raw pk scalar, so an unsupported one raises here at class creation.
+    expected = {
+        relation_input_annotation(field, related_primary_type=None)[0]
+        if getattr(field, "is_relation", False)
+        else field.name
+        for field in editable_input_fields(
+            model,
+            fields=fields,
+            exclude=exclude,
+            operation_kind=operation_kind,
+        )
+    }
     supplied = {field.python_name for field in input_class.__strawberry_definition__.fields}
     diverging = sorted(supplied - expected)
     if diverging:
@@ -234,37 +241,6 @@ def _validate_input_class(
             f"{sorted(expected)!r}.",
         )
     return input_class
-
-
-def _expected_input_attr_names(
-    model: type[models.Model],
-    *,
-    fields: tuple[str, ...] | None,
-    exclude: tuple[str, ...] | None,
-    operation_kind: str,
-) -> set[str]:
-    """Return the python-attr set the generator would emit for ``model``.
-
-    Single-sourced with ``build_mutation_input`` via ``editable_input_fields`` +
-    ``relation_input_annotation`` so a custom ``input_class``'s accepted names
-    cannot drift from what the generator actually produces. The id-type lookup
-    inside ``relation_input_annotation`` is irrelevant to the python-attr (which
-    is ``<field>_id`` / the field name regardless of GlobalID-vs-pk), so the
-    related-primary argument is passed ``None``.
-    """
-    names: set[str] = set()
-    for field in editable_input_fields(
-        model,
-        fields=fields,
-        exclude=exclude,
-        operation_kind=operation_kind,
-    ):
-        if getattr(field, "is_relation", False):
-            python_attr, _annotation = relation_input_annotation(field, related_primary_type=None)
-            names.add(python_attr)
-        else:
-            names.add(field.name)
-    return names
 
 
 class DjangoMutation(metaclass=DjangoMutationMetaclass):
@@ -452,7 +428,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         # Delete has no input; create and update each read only their matching
         # override. Without this guard, a valid customization is accepted and then
         # silently discarded at bind time. The same mapping selects the override in
-        # ``_materialize_input_for``, so validation cannot drift from materialization.
+        # ``DjangoMutation.build_input``, so validation cannot drift from materialization.
         overrides: dict[str, type[WithStrawberryObjectDefinition]] = {}
         for applies_to, override_key in _OPERATION_INPUT_OVERRIDE_ATTR.items():
             declared = introspection.mro_attr(meta, override_key)
@@ -508,25 +484,115 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         """Build + materialize the operation's generated input class (the bind hook seam).
 
         The overridable input-materialization seam ``bind_write_declarations`` calls at
-        phase 2.5. The **model default** delegates to ``_materialize_input_for``
-        (the model-column ``<Model>Input`` /
-        ``<Model>PartialInput`` built from the editable columns, or ``None`` for a
-        ``delete``), then stashes ``_input_field_specs`` + ``_model_fields_by_attr`` for
-        the decode; the form flavors override it to build the form-derived input from
-        ``forms/inputs.py`` instead (spec-038 Decision 13). Returning ``None`` means "no
-        input for this operation" (the model ``delete`` case).
+        phase 2.5. The **model default** builds the model-column ``<Model>Input``
+        (create) / ``<Model>PartialInput`` (update) from the editable columns, or returns
+        ``None`` for a ``delete`` (id-only, spec-036 Decision 14), then stashes
+        ``_input_field_specs`` + ``_model_fields_by_attr`` for the decode; the form flavors
+        override it to build the form-derived input from ``forms/inputs.py`` instead
+        (spec-038 Decision 13).
+
+        A consumer ``input_class`` / ``partial_input_class`` is **merged** with the
+        generated input, not a wholesale replacement (the spec-010 relation-override
+        contract): it declares the field(s) it customizes under the generated naming
+        scheme (validated at class creation) and the generator fills the rest.
         """
         del primary_type  # the model input resolves each RELATED model's primary itself.
-        input_cls = _materialize_input_for(cls.__name__, meta)
-        if input_cls is not None:
-            # The decode's bind-time hand-off: total-coverage specs (merged
-            # dataclass, consumer overrides included) + the Django-field index
-            # (``relation_field.null`` and ``_model_decode_step``'s
-            # FK-to-field-name reversal).
-            cls._input_field_specs, cls._model_fields_by_attr = mutation_input_field_specs(
-                backing_model_of(meta),
-                input_cls,
+        operation_kind = NON_DELETE_OPERATION_INPUT_KIND.get(meta.operation)
+        if operation_kind is None:
+            return None  # delete: id-only, no input.
+        model = backing_model_of(meta)
+        # ``mutation_input_shape`` single-sources the cache key (the EFFECTIVE field set, so two
+        # narrowings to one shape dedupe, spec-036 Edge cases #"Two mutations over one model")
+        # and the generated name; ``build_mutation_input`` takes it so it does not re-walk.
+        shape = mutation_input_shape(
+            model,
+            operation_kind,
+            fields=meta.fields,
+            exclude=meta.exclude,
+        )
+        # The operation table names the override slot this operation honors.
+        override_attr = _OPERATION_INPUT_OVERRIDE_ATTR[meta.operation]
+        declared = read_attr(meta, override_attr)
+        if declared is None:
+            # Identical shapes share one cached class object, so materializing it again
+            # dedupes idempotently instead of colliding on the name (spec-036 Decision 6).
+            input_cls = get_or_store_shape_build(
+                _shape_build_cache,
+                shape.cache_key,
+                lambda: build_mutation_input(model, shape),
             )
+            materialize_mutation_input_class(
+                input_cls.__name__,
+                input_cls,
+                f"the input of DjangoMutation {cls.__name__!r}",
+            )
+        else:
+            consumer_input = require(declared, _is_input_type)
+            consumer_fields = {
+                field.python_name: field
+                for field in consumer_input.__strawberry_definition__.fields
+            }
+            # Lock each relation override to a Relay target to the generated id's
+            # ``strawberry.ID`` core and container shape (spec-036 Decision 10) before the
+            # remainder is built. It runs here, not at class creation, because the Relay
+            # check reads ``registry.get``, populated only at finalization; which relations
+            # are locked is the decode's own ``relation_takes_global_id`` rule, and the list
+            # depth reads the generated annotation, so neither drifts from the generator.
+            # A ``relay.GlobalID`` core also renders the input ``GlobalID`` under
+            # ``relay_use_legacy_global_id`` while the root ``id:`` stays ``ID``; an FK
+            # overridden as a list fails because the FK decoder wraps the value in a
+            # one-element list and the inner list is not an id string.
+            for field in shape.selected:
+                if not getattr(field, "is_relation", False):
+                    continue
+                # A relation field's ``related_model`` is its resolved target model class.
+                related_primary_type = registry.get(require(field.related_model, is_model_class))
+                if not relation_takes_global_id(related_primary_type):
+                    continue  # raw-pk relation (non-Relay target): no GlobalID decode to feed.
+                python_attr, annotation = relation_input_annotation(
+                    field,
+                    related_primary_type=related_primary_type,
+                )
+                consumer_field = consumer_fields.get(python_attr)
+                if consumer_field is None:
+                    continue  # not overridden; the generated ID remainder is used.
+                expected_depth = 1 if get_origin(annotation) is list else 0
+                consumer_depth, consumer_core = peel_strawberry_containers(consumer_field.type)
+                if consumer_core is not strawberry.ID or consumer_depth != expected_depth:
+                    expected = "list[strawberry.ID]" if expected_depth else "strawberry.ID"
+                    kind = "M2M" if expected_depth else "forward FK/OneToOne"
+                    raise ConfigurationError(
+                        f"DjangoMutation {cls.__name__}.Meta.{override_attr} overrides "
+                        f"relation field {python_attr!r} with an id type/shape that diverges "
+                        "from the generated input. "
+                        f"{introspection.name(field.related_model)} has a primary Relay-Node "
+                        f"type, so the {kind} relation input is {expected} - the raw id string, "
+                        "decoded, type- and visibility-checked by the package (spec-036 "
+                        "Decision 10). Another core type either cannot carry the id string "
+                        "(every id is an invalid relation) or, as relay.GlobalID, is parsed by "
+                        "Strawberry before the decode (a malformed id is a top-level error, not "
+                        "the relation FieldError); a divergent container shape rejects every id "
+                        "as an invalid relation. "
+                        f"Declare {python_attr!r} as {expected}.",
+                    )
+            # The generator skips the consumer's attrs (disjoint field sets) and the two combine
+            # by inheritance, the consumer base first, so its field definitions stay exact. The
+            # merged class is mutation-specific (never cached) but takes the canonical shape
+            # name, so two representations of one shape collide loudly; ``name=`` pins it
+            # because Strawberry re-cases a ``__name__`` carrying an underscore.
+            remainder = build_mutation_input(model, shape, overrides=frozenset(consumer_fields))
+            input_cls = strawberry.input(
+                type(shape.type_name, (consumer_input, remainder), {}),
+                name=shape.type_name,
+            )
+            materialize_mutation_input_class(shape.type_name, input_cls)
+        # The decode's bind-time hand-off: total-coverage specs (merged dataclass, consumer
+        # overrides included) + the Django-field index (``relation_field.null`` and
+        # ``_model_decode_step``'s FK-to-field-name reversal).
+        cls._input_field_specs, cls._model_fields_by_attr = mutation_input_field_specs(
+            model,
+            input_cls,
+        )
         return input_cls
 
     @classmethod
@@ -681,226 +747,6 @@ def _resolve_primary_type(
         "registered DjangoType; the mutation has no type to return. Declare a "
         f"DjangoType for {model.__name__}.",
     )
-
-
-def _materialize_input_for(
-    mutation_name: str,
-    meta: _ValidatedMutationMeta,
-) -> type[WithStrawberryObjectDefinition] | None:
-    """Build + materialize the operation's input class, or return ``None`` for ``delete``.
-
-    ``create`` builds the ``<Model>Input`` (``CREATE`` kind); ``update`` builds the
-    ``<Model>PartialInput`` (``PARTIAL`` kind); ``delete`` is ``id:``-only and
-    needs no input (spec-036 Decision 14). A consumer ``input_class`` /
-    ``partial_input_class`` is **merged** with the generated input, NOT a wholesale
-    replacement (the spec-010 relation-override contract, spec-036 DoD): the
-    consumer declares the field(s) it wants to customize
-    (using the generated naming scheme - validated at class creation), the
-    generator fills the rest of the editable shape, and the consumer's fields are
-    honored, never clobbered. See ``_materialize_merged_input``.
-
-    Identical generated shapes dedupe to one class object: the shape identity is
-    ``(model, operation kind, frozenset(effective field names))`` (spec-036
-    Decision 6). The first mutation with a given shape builds + caches the class in
-    ``_shape_build_cache``; a later mutation with the identical shape reuses that
-    cached object, so ``materialize_mutation_input_class`` sees the SAME class
-    twice and dedupes idempotently (rather than a fresh, name-colliding object). A
-    consumer-merged input is materialized under the SAME canonical shape name (it
-    customizes representations of existing columns, it does not change the field
-    set), so two mutations resolving the same shape to two DIFFERENT representations
-    still raise the collision.
-    """
-    operation_kind = NON_DELETE_OPERATION_INPUT_KIND.get(meta.operation)
-    if operation_kind is None:
-        return None  # delete: id-only, no input.
-
-    # Derive the shape ONCE: ``mutation_input_shape`` single-sources the
-    # cache key (the EFFECTIVE field set, NOT the raw ``(fields, exclude)``
-    # spelling - two narrowings to one effective shape must dedupe, spec-036
-    # Edge cases #"Two mutations over one model") AND the generated name, so the
-    # bind cache key and the generated type name cannot drift. The same
-    # descriptor is handed to
-    # ``build_mutation_input`` so it does not re-walk the editable fields.
-    shape = mutation_input_shape(
-        backing_model_of(meta),
-        operation_kind,
-        fields=meta.fields,
-        exclude=meta.exclude,
-    )
-    # The operation table names the override slot this operation honors; the
-    # snapshot holds a validated input class or ``None`` there.
-    override_attr = _OPERATION_INPUT_OVERRIDE_ATTR[meta.operation]
-    consumer_input = read_attr(meta, override_attr)
-    if consumer_input is not None:
-        return _materialize_merged_input(
-            mutation_name,
-            meta,
-            require(consumer_input, _is_input_type),
-            shape,
-            override_attr=override_attr,
-        )
-
-    input_cls = get_or_store_shape_build(
-        _shape_build_cache,
-        shape.cache_key,
-        lambda: build_mutation_input(backing_model_of(meta), shape),
-    )
-    materialize_mutation_input_class(
-        input_cls.__name__,
-        input_cls,
-        f"the input of DjangoMutation {mutation_name!r}",
-    )
-    return input_cls
-
-
-def _materialize_merged_input(
-    mutation_name: str,
-    meta: _ValidatedMutationMeta,
-    consumer_input: type[WithStrawberryObjectDefinition],
-    shape: MutationInputShape,
-    *,
-    override_attr: str,
-) -> type[WithStrawberryObjectDefinition]:
-    """Merge a consumer ``input_class`` with the generated remainder.
-
-    ``override_attr`` is the ``Meta`` key the consumer input came from
-    (``input_class`` / ``partial_input_class``), named in any rejection.
-
-    The consumer-authored ``@strawberry.input`` declares only the field(s) it
-    customizes (a custom scalar, validator, alias, description), using the
-    generated naming scheme (``_validate_input_class`` already pinned ``supplied
-    expected``). Those python-attr names are passed to ``build_mutation_input`` as
-    ``overrides`` so the generator emits every OTHER editable column and SKIPS the
-    consumer-authored ones - the generated remainder. The two are combined by
-    **class inheritance** (``strawberry.input(type(name, (consumer, remainder), {}),
-    name=name)``): Strawberry collects the union of both bases' fields, the consumer base
-    takes MRO precedence, and the consumer's field definitions are preserved
-    EXACTLY (annotation, default / required-ness, ``name=`` alias, description,
-    directives) rather than reconstructed from triples. Because ``overrides``
-    guarantees the two field sets are disjoint, there is no duplicate-field clash.
-
-    The merged class is named + materialized under the **canonical shape name**
-    (``shape.type_name`` from the shared ``mutation_input_shape`` descriptor,
-    derived from the full selected field set, which still includes the overridden
-    columns, so it is the same ``<Model>Input`` / shape-derived name the
-    all-generated path uses): the consumer customizes representations of existing
-    columns, it does NOT change the shape identity ``(model, operation kind,
-    frozenset(effective names))``. A merged input is therefore NOT cached in
-    ``_shape_build_cache`` (it is mutation-specific), and if two mutations resolve
-    the same shape to two different representations they collide on that name and
-    raise the ``ConfigurationError`` at ``materialize_mutation_input_class`` -
-    the same fail-loud the all-generated collision uses. The name is pinned with
-    ``name=`` because Strawberry re-cases a class ``__name__`` that carries an
-    underscore (a ``pascalize_token`` escape), so an unpinned shape would publish a
-    name its ledger entry does not hold, and two distinct shapes could re-case alike.
-    """
-    consumer_attrs = frozenset(
-        field.python_name for field in consumer_input.__strawberry_definition__.fields
-    )
-    _validate_relation_override_types(
-        mutation_name,
-        consumer_input,
-        shape,
-        attr_name=override_attr,
-    )
-    remainder = build_mutation_input(backing_model_of(meta), shape, overrides=consumer_attrs)
-    merged = strawberry.input(
-        type(shape.type_name, (consumer_input, remainder), {}),
-        name=shape.type_name,
-    )
-    materialize_mutation_input_class(shape.type_name, merged)
-    return merged
-
-
-def _validate_relation_override_types(
-    mutation_name: str,
-    consumer_input: type[WithStrawberryObjectDefinition],
-    shape: MutationInputShape,
-    *,
-    attr_name: str,
-) -> None:
-    """Type- and shape-lock a relation override to the generated id (spec-036 Decision 10).
-
-    A relation column whose related model HAS a primary Relay-Node type generates a
-    ``strawberry.ID`` (forward FK / OneToOne) or ``list[strawberry.ID]`` (M2M) input: the
-    raw id string, decoded server-side - **type-checked against the relation target**
-    AND **visibility-checked through the related type's ``get_queryset``** (spec-036
-    Decision 10) - so a permitted writer cannot attach a row they could not *see*, and a
-    malformed, wrong-model or hidden id is the relation ``FieldError`` in the payload.
-    The decode branch is the target's
-    (``utils/write_values.py::relation_takes_global_id``), never the value's, so every
-    value an override admits still meets the GlobalID decode and the visibility check;
-    what the lock protects is the WIRE contract that decode needs:
-
-    - ``category_id: int`` (non-string core) - the decode cannot read an integer as a
-      GlobalID, so every request is the field-keyed invalid-relation ``FieldError``;
-    - ``category_id: relay.GlobalID`` (Strawberry-parsed core) - Strawberry parses the
-      value during argument conversion, before the resolver runs, so a malformed id
-      fails there as a top-level error the error policy masks instead of reaching the
-      decode as the relation ``FieldError``, and the legacy-SDL setting
-      (``relay_use_legacy_global_id``) renders the input ``GlobalID`` while the root
-      ``id:`` stays ``ID``;
-    - ``genres: strawberry.ID`` (M2M overridden as a SCALAR) - the M2M decoder
-      materializes the value as a container and refuses a string atom, so every request
-      is the field-keyed invalid-relation ``FieldError``;
-    - ``genres: list[list[strawberry.ID]]`` (NESTED list) - each inner list is not an id
-      string, the decode fails, and every request is the field-keyed invalid-relation
-      ``FieldError``;
-    - ``category_id: list[strawberry.ID]`` (FK overridden as a LIST) - the FK decoder
-      wraps the value in a one-element list, the inner list fails the same decode, and
-      every request is the field-keyed invalid-relation ``FieldError``.
-
-    So a relation override MUST keep BOTH the generated ``strawberry.ID`` core AND its
-    container shape (scalar for FK / OneToOne, one-level ``list`` for M2M); any
-    divergence in core type or list depth is a fail-loud ``ConfigurationError``,
-    caught at the bind rather than on every request.
-
-    Enforced at the phase-2.5 bind, NOT at class creation: whether the related model
-    has a primary Relay-Node type is a ``registry.get`` lookup only reliably populated
-    at finalization (this is exactly why ``_validate_input_class`` passes
-    ``related_primary_type=None`` - the python-attr name is registry-independent, the
-    id *type* is not). Which relations are locked is the decode's own rule
-    (``relation_takes_global_id`` over the same ``registry.get``), and the expected list
-    depth reads ``relation_input_annotation``'s emitted annotation (``get_origin(...) is
-    list``), so "ID iff Relay-Node primary" and "list iff collection-valued" cannot drift
-    from what ``build_mutation_input`` produces or the decode reads. A raw-pk relation (a
-    non-Relay target) generates a raw pk input already, and an override there is left
-    alone.
-    """
-    consumer_fields = {
-        field.python_name: field for field in consumer_input.__strawberry_definition__.fields
-    }
-    for field in shape.selected:
-        if not getattr(field, "is_relation", False):
-            continue
-        # A relation field's ``related_model`` is its resolved target model class.
-        related_primary_type = registry.get(require(field.related_model, is_model_class))
-        if not relation_takes_global_id(related_primary_type):
-            continue  # raw-pk relation (non-Relay target): no GlobalID decode to feed.
-        python_attr, annotation = relation_input_annotation(
-            field,
-            related_primary_type=related_primary_type,
-        )
-        consumer_field = consumer_fields.get(python_attr)
-        if consumer_field is None:
-            continue  # not overridden; the generated ID remainder is used.
-        expected_depth = 1 if get_origin(annotation) is list else 0
-        consumer_depth, consumer_core = peel_strawberry_containers(consumer_field.type)
-        if consumer_core is not strawberry.ID or consumer_depth != expected_depth:
-            expected = "list[strawberry.ID]" if expected_depth else "strawberry.ID"
-            kind = "M2M" if expected_depth else "forward FK/OneToOne"
-            raise ConfigurationError(
-                f"DjangoMutation {mutation_name}.Meta.{attr_name} overrides relation field "
-                f"{python_attr!r} with an id type/shape that diverges from the generated input. "
-                f"{introspection.name(field.related_model)} has a primary Relay-Node type, so the {kind} "
-                f"relation input is {expected} - the raw id string, decoded, type- and "
-                "visibility-checked by the package (spec-036 Decision 10). Another core type "
-                "either cannot carry the id string (every id is an invalid relation) or, as "
-                "relay.GlobalID, is parsed by Strawberry before the decode (a malformed id is "
-                "a top-level error, not the relation FieldError); a divergent container "
-                "shape rejects every id as an invalid relation. "
-                f"Declare {python_attr!r} as {expected}.",
-            )
 
 
 def bind_mutations() -> None:

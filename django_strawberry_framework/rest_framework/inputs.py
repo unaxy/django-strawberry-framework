@@ -76,7 +76,6 @@ from django_strawberry_framework.utils.inputs import (
     build_strawberry_input_class,
     generated_input_type_name,
     get_or_store_shape_build,
-    guard_dropped_required,
     is_input_attribute_name,
     iter_input_field_collisions,
     make_input_namespace,
@@ -1237,100 +1236,18 @@ def guard_create_required_serializer_fields(
     declaration, not the built input shape (the
     ``forms/inputs.py::guard_create_required_fields`` per-declaration precedent).
     """
-    # The drop-detection (``required - effective - injected``) is single-sited in
-    # ``utils/inputs.py::guard_dropped_required``, shared with the form
-    # create guard; the serializer passes ``Meta.injected_fields`` through the shared
-    # subtraction parameter and keeps its own pinned error wording.
-    guard_dropped_required(
-        {name for name, field in writable_serializer_fields(field_map).items() if field.required},
-        effective_field_names,
-        waived=injected_fields or (),
-        make_error=lambda dropped: ConfigurationError(
+    required = {
+        name for name, field in writable_serializer_fields(field_map).items() if field.required
+    }
+    dropped = sorted(required - set(effective_field_names) - set(injected_fields or ()))
+    if dropped:
+        raise ConfigurationError(
             f"SerializerMutation create input for {serializer_class.__name__} drops required "
             f"serializer field(s) {dropped!r} via Meta.fields / Meta.exclude; the "
             "serializer can never validate without them. Keep them in the input, or declare them "
             "in Meta.injected_fields and supply them from a get_serializer_injected_data "
             "override.",
-        ),
-    )
-
-
-def _collect_input_attr_collision_messages(
-    serializer_class: type[DRFBaseSerializer],
-    field_specs: list[InputFieldSpec],
-) -> list[str]:
-    """Return every input-attr / GraphQL-name / writable-source collision message.
-
-    Three ways two serializer fields collapse to one generated input field (or one
-    model attr), all of which would otherwise SILENTLY drop / double-write - so all
-    fail loud (the package's fail-loud contract). It COLLECTS every collision message
-    and returns them rather than raising on the first, so the caller
-    (``_walk_serializer_fields``) can aggregate them with the per-field conversion errors
-    into ONE ``ConfigurationError`` (report all actionable problems at once,
-    not one-fix-rerun-per-field); each per-collision sentence is one bullet in the
-    aggregate:
-
-    * ``input_attr`` clash - a relation field ``category`` remaps to input attr
-      ``category_id``, so a serializer declaring BOTH a relation ``category`` AND a
-      field literally named ``category_id`` produces two specs with
-      ``input_attr == "category_id"``; ``build_strawberry_input_class`` would write
-      the second over the first.
-    * ``source`` clash - two WRITABLE fields whose sources resolve to one model
-      attribute would double-write it. A ``read_only`` field sharing a ``source``
-      with a writable one is fine (read-only is dropped before this is reached), so
-      only the writable-vs-writable collision is reported. (The ``source``-collision
-      arm is DRF-only - forms have no ``source`` axis.) ``source_of`` keys
-      ``spec.source or spec.target_name`` through ``write_source_key`` against the
-      serializer's model, so a bare declared name (``source is None``) still collides
-      with an alias that names it as ``source``, and a primary key field with
-      ``source="pk"`` - the same key ``raise_writable_source_ownership_errors`` applies for sets /
-      resolvers (star sources and a relation bound to its ``attname`` never reach this
-      schema-time walk; the converter rejects them before a spec is built).
-
-    Two names the executing schema's ``NameConverter`` names alike (``foo_bar`` /
-    ``fooBar`` by default) are refused per schema
-    (``schema.py::_refuse_field_name_collisions``).
-
-    The seen-dict walk + the collision arms are single-sited in
-    ``utils/inputs.py::iter_input_field_collisions``; the
-    serializer flavor collects every yielded message for aggregation (the form
-    raises on the first instead), with byte-stable wording via the threaded
-    serializer nouns (incl. the serializer-only ``source_of`` arm).
-    """
-    model = serializer_model(serializer_class)
-    return list(
-        iter_input_field_collisions(
-            field_specs,
-            sources=write_input_sources(
-                f"SerializerMutation for {serializer_class.__name__!r}",
-                "serializer",
-                {spec.input_attr: spec.target_name for spec in field_specs},
-                rename_clause="Rename one,",
-            ),
-            name_of=lambda spec: spec.target_name,
-            source_of=lambda spec: write_source_key(model, spec.source or spec.target_name),
-        ),
-    )
-
-
-def _aggregate_field_problems(
-    serializer_class: type[DRFBaseSerializer],
-    messages: list[str],
-) -> ConfigurationError:
-    """Build ONE ``ConfigurationError`` from all collected schema-time problems.
-
-    A SINGLE problem is raised VERBATIM (so the precise per-field / per-collision wording -
-    and every ``pytest.raises(match=...)`` substring - is preserved unchanged); TWO OR MORE
-    are grouped under a header with one bullet each, so a consumer with several bad fields
-    fixes them all in one pass instead of fix-one-field-rerun-discover-the-next.
-    """
-    if len(messages) == 1:
-        return ConfigurationError(messages[0])
-    bullets = "\n".join(f"  - {message}" for message in messages)
-    return ConfigurationError(
-        f"SerializerMutation input for {serializer_class.__name__} has "
-        f"{len(messages)} schema-time problem(s):\n{bullets}",
-    )
+        )
 
 
 def _walk_serializer_fields(
@@ -1444,14 +1361,35 @@ def _walk_serializer_fields(
         )
         triples.append((python_attr, annotation, field_kwargs))
 
-    # fold the collision messages (over the fields that DID resolve) in with the
-    # per-field errors, then raise ONE aggregated ConfigurationError if anything failed.
-    all_problems = field_errors + _collect_input_attr_collision_messages(
-        serializer_class,
-        field_specs,
+    # Fold the collision messages (over the fields that DID resolve) in with the per-field
+    # errors. ``utils/inputs.py::iter_input_field_collisions`` yields the input-attr clash
+    # (relation ``category`` remaps to ``category_id``) and, DRF-only, the writable-source
+    # clash; ``source_of`` keys ``spec.source or spec.target_name`` through
+    # ``write_source_key`` so a bare name collides with an alias naming it as ``source`` and
+    # a ``source="pk"`` field with the primary key. Two names the schema's ``NameConverter``
+    # names alike are refused per schema (``schema.py::_refuse_field_name_collisions``).
+    problems = field_errors + list(
+        iter_input_field_collisions(
+            field_specs,
+            sources=write_input_sources(
+                f"SerializerMutation for {serializer_class.__name__!r}",
+                "serializer",
+                {spec.input_attr: spec.target_name for spec in field_specs},
+                rename_clause="Rename one,",
+            ),
+            name_of=lambda spec: spec.target_name,
+            source_of=lambda spec: write_source_key(model, spec.source or spec.target_name),
+        ),
     )
-    if all_problems:
-        raise _aggregate_field_problems(serializer_class, all_problems)
+    # One problem is raised verbatim (its wording pinned); several are bulleted.
+    if len(problems) == 1:
+        raise ConfigurationError(problems[0])
+    if problems:
+        bullets = "\n".join(f"  - {message}" for message in problems)
+        raise ConfigurationError(
+            f"SerializerMutation input for {serializer_class.__name__} has "
+            f"{len(problems)} schema-time problem(s):\n{bullets}",
+        )
     return field_specs, triples
 
 

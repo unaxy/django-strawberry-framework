@@ -410,8 +410,8 @@ FILE: str = "file"
 class FieldConversionBase:
     """The annotation + decode kind + required-ness value object.
 
-    The shared shape behind ``forms/converter.py::FormFieldConversion`` and
-    ``rest_framework/serializer_converter.py::SerializerFieldConversion``:
+    The form flavor's conversion (``forms/converter.py::FormFieldConversion`` names it) and
+    the base of ``rest_framework/serializer_converter.py::SerializerFieldConversion``:
     ``required`` is the flavor field's own ``field.required``; ``annotation`` is
     the resolved Strawberry annotation for a ``SCALAR`` field, while a relation
     / file (/ nested) field carries ``annotation=None`` here - the annotation is
@@ -1014,7 +1014,7 @@ def get_or_store_shape_build(
 
     The get-or-store spine the three write-flavor shape caches share:
 
-    - model bind (``mutations/sets.py::_materialize_input_for``) keys
+    - model bind (``mutations/sets.py::DjangoMutation.build_input``) keys
       ``MutationInputShape.cache_key`` and puts ``build_mutation_input`` in
       the factory so a hit never re-walks editable columns;
     - form ``forms/sets.py::_cached_build_form_input`` keys the pre-build name-set after
@@ -1053,7 +1053,7 @@ def pascalize_token(name: str) -> str:
     ``Foo_cbar``. Retained underscores are valid GraphQL name characters, and
     every materialization pins the finished name explicitly
     (``build_strawberry_input_class`` and the merged
-    ``mutations/sets.py::_materialize_merged_input``), since Strawberry re-cases
+    ``mutations/sets.py::DjangoMutation.build_input``), since Strawberry re-cases
     an underscore in a class ``__name__``.
     Deliberately not ``utils/strings.py::pascal_case``: this is an injective
     token encoder, not a display-case helper.
@@ -1345,28 +1345,6 @@ def resolve_effective_fields(
     if not effective:
         raise ConfigurationError(empty_message)
     return effective
-
-
-def guard_dropped_required(
-    required_field_names: Iterable[str],
-    effective_field_names: Iterable[str],
-    *,
-    waived: Iterable[object] = (),
-    make_error: Callable[[list[str]], Exception],
-) -> None:
-    """Raise if a create narrowing drops a still-required field not covered by ``waived``.
-
-    The set-arithmetic core the form + serializer create-required guards share:
-    ``sorted(required - effective - waived)``; a non-empty dropped set raises the
-    flavor's ``make_error(dropped)`` (a ``ConfigurationError`` either way). The form
-    flavor passes no ``waived`` (it has no injected-field mechanism); the serializer
-    passes ``Meta.injected_fields``. The MESSAGE stays flavor-specific (built by
-    ``make_error`` over the sorted dropped list) so each pinned wording is
-    byte-preserved; only the drop-detection is single-sited.
-    """
-    dropped = sorted(set(required_field_names) - set(effective_field_names) - set(waived))
-    if dropped:
-        raise make_error(dropped)
 
 
 def is_input_attribute_name(name: object) -> TypeIs[str]:

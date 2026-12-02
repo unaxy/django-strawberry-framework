@@ -259,6 +259,7 @@ def test_form_and_serializer_scalar_tables_ride_make_kind_converter() -> None:
         serializers.CharField(),
     )
     assert isinstance(form_hit, form_converter.FormFieldConversion)
+    assert not isinstance(form_hit, ser_converter.SerializerFieldConversion)
     assert isinstance(ser_hit, ser_converter.SerializerFieldConversion)
     assert form_hit.annotation is str
     assert ser_hit.annotation is str

@@ -480,7 +480,7 @@ on card `TODO-ALPHA-059-0.1.0` (the beta cut) true rather than asserted.
   more places than the input build:
   `django_strawberry_framework/mutations/inputs.py::mutation_input_shape`
   calls it twice (narrowed, then un-narrowed for the full name set),
-  `django_strawberry_framework/mutations/sets.py::_expected_input_attr_names`
+  `django_strawberry_framework/mutations/sets.py::_validate_input_class`
   (with `fields=` / `exclude=`) and
   `django_strawberry_framework/auth/mutations.py::derive_register_fields`
   (with `fields=`) call it narrowed for validation, and `django_strawberry_framework/mutations/sets.py::DjangoMutation._validate_meta`
@@ -806,10 +806,10 @@ called un-narrowed by
 `django_strawberry_framework/mutations/inputs.py::mutation_input_shape #"editable_input_fields(model, operation_kind=operation_kind)"`
 (the full name set), so a raise there would fire for a relation
 `Meta.exclude` removed; its narrowed validation callers,
-`django_strawberry_framework/mutations/sets.py::_expected_input_attr_names`
+`django_strawberry_framework/mutations/sets.py::_validate_input_class`
 (`fields=` / `exclude=`) and
 `django_strawberry_framework/auth/mutations.py::derive_register_fields`
-(`fields=`), have no mutation name to report. The guard runs at three sites,
+(`fields=`), pass it no mutation name to report. The guard runs at three sites,
 each over the already-narrowed set:
 
 - model flavor: `django_strawberry_framework/mutations/sets.py::DjangoMutation._validate_meta`,

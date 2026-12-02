@@ -2620,8 +2620,8 @@ held by the identity ratchet where a symbol is shared:
   reverse-map record every write flavor shares (shared core + the optional `source` /
   `related_model` / `nested_specs` / `annotation_repr` / `required` axes the serializer
   uses), and `utils/inputs.py::FieldConversionBase` is the shared conversion result
-  (`annotation` + `kind` + `required`) both `FormFieldConversion` and
-  `SerializerFieldConversion` extend. (The set families' `GeneratedInputFieldSpec` is a
+  (`annotation` + `kind` + `required`): `FormFieldConversion` names it and
+  `SerializerFieldConversion` extends it. (The set families' `GeneratedInputFieldSpec` is a
   separate filter / order record.) ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth).)
 - **The input-namespace clear is a one-ledger lifecycle.** The per-flavor lifecycle
   (module-path const + `_materialized_names` ledger + `materialize_*_input_class` wrapper
@@ -2729,7 +2729,7 @@ the Slice-1 DRY bullet enumerates, and that one is executable
 | `rest_framework/` module | May import from | The substrate it must not re-implement |
 | --- | --- | --- |
 | [`serializer_converter.py`][rf-converter] | `exceptions`, `registry`, `scalars`, `mutations/inputs.py`, `types/converters.py`, `utils/converters.py`, `utils/inputs.py` | the shared fail-loud dispatch skeleton, the shared conversion base + field spec, the four input-kind constants, the read-side scalar / enum core (`convert_scalar`, `scalar_for_field`, `build_enum_from_choices`, `choice_enum_name`), the model-column relation classifiers (`model_column_write_kind`, `model_column_write_annotation`, `annotate_queryset_relation`), the [`Upload`][glossary-upload-scalar] scalar, `predicted_input_field_name`, the `register_subsystem_clear` seam |
-| [`inputs.py`][rf-inputs] | `exceptions`, `registry`, `mutations/inputs.py`, `utils/inputs.py`, `.serializer_converter` | the input-namespace one-ledger trio, the shape-build cache pair, `build_strawberry_input_class`, `generated_input_type_name`, `guard_dropped_required`, `iter_input_field_collisions`, `optional_input_field`, `resolve_effective_fields`, `normalize_field_name_sequence`, `pascalize_token`, `InputFieldSpec`, `predicted_input_field_name`, the `CREATE` / `PARTIAL` kinds, the `register_subsystem_clear` seam |
+| [`inputs.py`][rf-inputs] | `exceptions`, `registry`, `mutations/inputs.py`, `utils/inputs.py`, `.serializer_converter` | the input-namespace one-ledger trio, the shape-build cache pair, `build_strawberry_input_class`, `generated_input_type_name`, `iter_input_field_collisions`, `optional_input_field`, `resolve_effective_fields`, `normalize_field_name_sequence`, `pascalize_token`, `InputFieldSpec`, `predicted_input_field_name`, the `CREATE` / `PARTIAL` kinds, the `register_subsystem_clear` seam |
 | [`sets.py`][rf-sets] | `exceptions`, `mutations/inputs.py`, `mutations/operations.py`, `mutations/sets.py`, `utils/inputs.py`, `write_mixins.py`, `.inputs`, `.serializer_converter` | `DjangoMutation`, `_ValidatedMutationMeta`, `_validate_permission_classes`, `reject_unknown_meta_keys`, `MODEL_BACKED_WRITE_META_KEYS`, `NON_DELETE_OPERATION_INPUT_KIND` + `require_non_delete_operation`, `build_and_stash_input`, `normalize_meta_field_selection`, `own_backing_class`, `require_backing_class` / `require_subclass`, `resolve_backed_model_or_raise` (the no-model raise + `require_model_class`) / `resolve_meta_model`, `validate_select_for_update`, `normalize_field_name_sequence` |
 | [`resolvers.py`][rf-resolvers] | `exceptions`, `mutations/inputs.py`, `mutations/resolvers.py`, `utils/errors.py`, `utils/inputs.py`, `utils/permissions.py`, `utils/querysets.py`, `utils/relations.py`, `utils/write_transaction.py`, `utils/write_values.py`, `.hook_context`, `.inputs`, `.serializer_converter` | the shared sync-pipeline skeleton `run_write_pipeline_sync` + `make_resolver_entries`, the shared decode primitives in `utils/write_values.py` — `decode_visible_relation`, `decode_visible_relation_ids`, `decode_provided_fields`, `decode_field_handlers`, `decoded_into` — the shared leaf-error constructors in `utils/errors.py`, the `NON_FIELD_ERROR_KEY` sentinel and `FieldError`, the write-transaction substrate (`require_write_pipeline`, `pipeline_write_phase`, `pin_write_queryset`, `base_locked_queryset`, `pks_match`, `make_cross_alias_save_guard`), `related_visibility_queryset`, `request_from_info` |
 | [`__init__.py`][rf-init] | `utils/imports.py` | the shared `require_optional_module` core behind `require_drf()` (Decision 12) |
@@ -3743,8 +3743,7 @@ Earned live by `createShelfViaMetadataSerializer`'s `label` field.
 relation-primary, dotted / `source="*"`, the type-override conflict, a kind mismatch)
 instead of raising on
 the first, folds in the input-attr / GraphQL-name / source collision messages
-(`_collect_input_attr_collision_messages`), and raises ONE `ConfigurationError`
-(`_aggregate_field_problems`). A SINGLE problem is raised verbatim (so the precise per-field
+(`utils/inputs.py::iter_input_field_collisions`), and raises ONE `ConfigurationError`. A SINGLE problem is raised verbatim (so the precise per-field
 wording and every `pytest.raises(match=...)` substring hold); TWO OR MORE are grouped under
 a `… has N schema-time problem(s):` header with one bullet each, so a consumer with several
 bad fields fixes them all in one pass. The aggregate is a `ConfigurationError`, so the

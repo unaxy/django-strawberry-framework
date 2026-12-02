@@ -183,7 +183,7 @@ def editable_input_fields(
     Kept (in declaration order): concrete editable columns whose ``editable``
     flag is ``True`` and that are not the primary key, plus forward M2M fields,
     plus - on the ``CREATE`` ``operation_kind`` only - a client-assigned primary
-    key (``_client_assigned_primary_key``: a ``OneToOneField(primary_key=True)``, a
+    key (one Django does not assign: a ``OneToOneField(primary_key=True)``, a
     text / integer key Django does not assign itself, or each member column of a
     ``CompositePrimaryKey``), the one way a create names its
     row; it is required exactly when ``input_field_required`` says so (a key with a
@@ -244,7 +244,15 @@ def editable_input_fields(
         # to keep (create) or drop (update).
         if not is_stored_column(field) or not getattr(field, "editable", False):
             continue
-        if not is_row_key_column(field) or _client_assigned_primary_key(field):
+        # Django assigns the ``_meta.auto_field`` (left out of the INSERT, the database value
+        # taken) and a multi-table child's parent link (``Model._save_parents``); every other
+        # key takes the client's value, as ``ModelForm`` and ``ModelSerializer`` publish it on
+        # create. ``formfield()`` returning ``None`` says nothing about who assigns the key.
+        remote = field.remote_field
+        if not is_row_key_column(field) or (
+            field is not field.model._meta.auto_field
+            and (remote is None or not remote.parent_link)
+        ):
             selected.append(field)
 
     by_name = {field.name: field for field in selected}
@@ -269,21 +277,45 @@ def editable_input_fields(
     if fields is None or exclude is None:
         for key, names in (("fields", fields), ("exclude", exclude)):
             for name in names or ():
-                if name in carrier_links:
-                    raise _carrier_backed_link_error(
-                        model,
-                        name,
-                        carrier_links[name],
-                        key,
-                        input_names=[name for name in by_name if name not in row_identity],
+                if name not in carrier_links:
+                    continue
+                # The ``fields`` remedy offers only the carriers that are inputs, by the field
+                # NAME ``Meta.fields`` takes (``owner``, not its column ``owner_id``).
+                carrier_link = carrier_links[name]
+                inputs = [input_name for input_name in by_name if input_name not in row_identity]
+                writable = [c.name for c in carrier_link.carriers if c.name in inputs]
+                unwritable = [c.name for c in carrier_link.carriers if c.name not in inputs]
+                if key == "exclude":
+                    remedy = "It is never part of the generated input; drop it from `exclude`."
+                elif not writable:
+                    remedy = (
+                        f"Its carrier field(s) ({', '.join(unwritable)}) are not mutation "
+                        "inputs, so a generated input cannot set it; drop it from `fields`."
                     )
+                else:
+                    remedy = (
+                        f"Name its carrier field(s) ({', '.join(writable)}) in `fields` instead."
+                    )
+                    if unwritable:
+                        remedy += (
+                            f" Its other carrier field(s) ({', '.join(unwritable)}) are not "
+                            "mutation inputs."
+                        )
+                raise ConfigurationError(
+                    f"DjangoMutation for {model.__name__} declares `{key}` naming "
+                    f"{model.__name__}.{name}, a ForeignObject that targets "
+                    f"{carrier_link.targets[0].model.__name__} "
+                    f"({', '.join(carrier_link.target_attnames)}) through the carrier column(s) "
+                    f"({', '.join(carrier_link.carrier_attnames)}). It has no column of its own "
+                    f"and cannot be generated as a mutation input. {remedy}",
+                )
 
     # The one empty-input rule of the model flavor: an empty selection would build
     # an empty ``@strawberry.input``, which Strawberry refuses only at ``Schema(...)``
     # with a raw ``ValueError`` naming the generated type (spec-036 - empty input
     # fails at the framework boundary). A consumer ``input_class`` cannot fill an
     # empty selection: its accepted names are this same selection
-    # (``mutations/sets.py::_expected_input_attr_names``), so the class-creation walk
+    # (``mutations/sets.py::_validate_input_class``), so the class-creation walk
     # in ``DjangoMutation._validate_meta`` and the generator both refuse here.
     effective = resolve_effective_fields(
         by_name,
@@ -301,69 +333,6 @@ def editable_input_fields(
         row_identity=row_identity,
     )
     return list(effective.values())
-
-
-def _client_assigned_primary_key(field: ConcreteField) -> bool:
-    """Return whether a create must take ``field``, the primary key, from the client.
-
-    Django assigns the other primary keys itself: the model's ``_meta.auto_field`` (set by
-    ``AutoFieldMixin.contribute_to_class`` for ``AutoField``, ``BigAutoField``,
-    ``SmallAutoField`` and any consumer ``AutoFieldMixin`` field; the save path leaves it
-    out of the INSERT) takes the database value, and a multi-table child's parent link
-    takes the parent row's key in ``Model._save_parents``. Every other editable key - a
-    ``OneToOneField(primary_key=True)``, a text or integer key - takes the value the
-    client supplies, falling back only to its own ``default`` / ``db_default`` (which make it
-    optional, ``input_field_required``), the reason Django's ``ModelForm`` and DRF's
-    ``ModelSerializer`` publish it on create. A ``formfield()`` returning ``None`` is not
-    asked: it opts a column out of ``ModelForm`` and says nothing about who assigns the key.
-    """
-    if field is field.model._meta.auto_field:
-        return False
-    remote = field.remote_field
-    return remote is None or not remote.parent_link
-
-
-def _carrier_backed_link_error(
-    model: type[models.Model],
-    name: str,
-    link: RelationLink,
-    key: str,
-    *,
-    input_names: Collection[str],
-) -> ConfigurationError:
-    """Build the error for ``Meta.<key>`` naming a carrier-backed forward link.
-
-    The ``fields`` remedy offers only the carriers ``input_names`` (the basis)
-    holds, by the field NAME ``Meta.fields`` takes (``owner`` for a
-    ``ForeignKey`` carrier whose column is ``owner_id``); a carrier the basis
-    drops (the primary key, an ``editable=False`` column) is named as not an
-    input, and when no carrier is one the error says the generated input
-    cannot set the relation at all.
-    """
-    carriers = ", ".join(link.carrier_attnames)
-    targets = ", ".join(link.target_attnames)
-    related = link.targets[0].model.__name__
-    writable = [carrier.name for carrier in link.carriers if carrier.name in input_names]
-    unwritable = [carrier.name for carrier in link.carriers if carrier.name not in input_names]
-    if key == "exclude":
-        remedy = "It is never part of the generated input; drop it from `exclude`."
-    elif not writable:
-        remedy = (
-            f"Its carrier field(s) ({', '.join(unwritable)}) are not mutation inputs, so a "
-            "generated input cannot set it; drop it from `fields`."
-        )
-    else:
-        remedy = f"Name its carrier field(s) ({', '.join(writable)}) in `fields` instead."
-        if unwritable:
-            remedy += (
-                f" Its other carrier field(s) ({', '.join(unwritable)}) are not mutation inputs."
-            )
-    return ConfigurationError(
-        f"DjangoMutation for {model.__name__} declares `{key}` naming "
-        f"{model.__name__}.{name}, a ForeignObject that targets {related} ({targets}) "
-        f"through the carrier column(s) ({carriers}). It has no column of its own and "
-        f"cannot be generated as a mutation input. {remedy}",
-    )
 
 
 def input_field_required(field: ConcreteField) -> bool:
@@ -481,7 +450,7 @@ def relation_input_python_attr(field: ModelField) -> str:
     is ``model_column_write_kind``'s rule (``relation_multi``), read here rather than
     restated. Single-sourced so the generator (``relation_input_annotation``) and the
     bind-time reverse index (``_relation_field_index``) spell the scheme once: the
-    class-creation validator (``mutations/sets.py::_expected_input_attr_names``)
+    class-creation validator (``mutations/sets.py::_validate_input_class``)
     and the relation-override lock already compose the generator by name, and the
     index is the reverse half of the same grammar. A scheme change moves this one
     body; both halves follow.

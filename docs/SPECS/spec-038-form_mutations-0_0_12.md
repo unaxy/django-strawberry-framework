@@ -2212,7 +2212,7 @@ Rationale companion: [Decision 12][rationale-d12].
 pass** (it is a [`DjangoMutation`][glossary-djangomutation] subclass, so its metaclass
 calls `register_mutation` and the bind resolves its primary
 [`DjangoType`][glossary-djangotype] and materializes its `<Name>Payload`). The bind's
-input-materialization step (`_materialize_input_for`) routes through the overridable
+input-materialization step is the overridable
 `build_input(meta, primary_type)` hook
 ([Decision 6](#decision-6--base-class-strategy-djangomodelformmutation-rides-the-djangomutation-base-the-plain-form-is-the-model-less-sibling)),
 so the form flavor materializes the **form-derived** input under its form-derived name
