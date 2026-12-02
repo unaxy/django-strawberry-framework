@@ -290,7 +290,7 @@ def test_phase_2_5_rejects_multi_owner_with_diverging_pk_identity() -> None:
     single ``FilterSet``, so the shared filterset's own ``id`` filter
     would resolve to a GlobalID under one owner but a scalar under the
     other. ``finalize_django_types()`` must reject the second binding via
-    ``_check_filterset_owner_pk_identity`` rather than silently pinning
+    ``_check_set_owner_axes`` rather than silently pinning
     the first owner.
     """
 
@@ -336,7 +336,7 @@ def test_phase_2_5_rejects_multi_owner_with_diverging_get_queryset() -> None:
     is stored. Two owners with different ``get_queryset`` hooks would therefore
     scope the branch by whichever owner finalized first - a silent, registration-
     order-dependent row-visibility leak. ``finalize_django_types()`` must reject
-    the second binding via ``_check_set_owner_get_queryset_safety`` rather
+    the second binding via ``_check_set_owner_axes`` rather
     than silently pinning the first owner's visibility.
 
     Both owners are plain (non-Relay) so the own-PK axis agrees and this test
@@ -975,7 +975,7 @@ def test_phase_2_5_accepts_multi_owner_agreeing_on_every_axis() -> None:
     only exercises the ``previous is definition`` identity short-circuit in
     ``_bind_filterset_owner``; this test binds two distinct
     ``DjangoTypeDefinition`` instances, so the second runs
-    ``_check_filterset_owner_axes`` and passes it.
+    ``_check_set_owner_axes`` and passes it.
 
     Setup: two ``DjangoType``s registered against ``Book`` (one primary,
     one secondary per ``Meta.primary``), both plain, both with the identity

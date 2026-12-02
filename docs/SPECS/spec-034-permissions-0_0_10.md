@@ -279,7 +279,7 @@ This package deliberately did not port that sentinel tier. Its relation resolver
 re-check a forward FK through the target type's own visibility hook
 ([`django_strawberry_framework/types/resolvers.py::_visible_related_object`][resolvers],
 reached whenever
-[`types/resolvers.py::_custom_visibility_type`][resolvers] resolves a registered
+[`types/resolvers.py::_make_relation_resolver`][resolvers] resolves a registered
 target with a custom hook), so a hidden target resolves to `None` at the field —
 and a **non-null** FK field cannot return `None` without a null violation
 ([Edge cases](#edge-cases-and-constraints)). Row exclusion at the cascade layer is

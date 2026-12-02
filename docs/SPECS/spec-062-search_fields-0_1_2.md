@@ -1305,8 +1305,8 @@ definitions — one per scope — and the migration documentation states the
 mechanics plainly rather than implying a transparent port: both types
 register over one model, so one must set `Meta.primary = True`; Relay
 types with distinct GraphQL names generally need separate FilterSet
-subclasses (the existing `_check_filterset_owner_pk_identity` finalize
-check); and whether the secondary's GlobalIDs decode to the primary or
+subclasses (the own-PK Relay-identity axis of the existing
+`_check_set_owner_axes` finalize check); and whether the secondary's GlobalIDs decode to the primary or
 carry distinct node identity is an explicit, pre-existing multi-type
 choice, not something the search surface decides. Each connection must
 serve its exact type — reusing one type across both connections does not

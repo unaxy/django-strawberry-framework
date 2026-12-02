@@ -304,29 +304,6 @@ def _check_n1(
         _resolver_logger.warning("Potential N+1 on %s%s", field_name, suffix)
 
 
-def _custom_visibility_type(field_meta: "FieldMeta") -> "type[DjangoType] | None":
-    """Return a registered target type whose custom visibility hook must run here.
-
-    Optimizer prefetch planning applies a custom target ``get_queryset`` to the
-    child querysets of relations it PLANS, and to a consumer ``Prefetch``
-    queryset it seals on such a path. Everything else reaching a generated
-    relation resolver - a schema with no optimizer, a relation the walker never
-    planned, a cache the consumer prefetched itself that no seal reached - has
-    not passed through that hook, so the resolver applies it
-    (``_optimizer_scoped_relation`` draws that line). Default identity hooks
-    stay on the existing fast path and preserve prefetched-cache behavior.
-    """
-    if field_meta.related_model is None:
-        return None
-    target_type = registry.get(field_meta.related_model)
-    if target_type is None:
-        return None
-    definition = registry.get_definition(target_type)
-    if definition is None or not definition.has_custom_get_queryset:
-        return None
-    return target_type
-
-
 #: The ``SyncMisuseError`` recourse ``_visible_related_object`` / ``_visible_many_rows``
 #: append when a relation target's ``get_queryset`` is ``async def``: the relation is read
 #: by the synchronous executor, and the asynchronous one awaits the same hook.
@@ -540,7 +517,17 @@ def _make_relation_resolver(
         DjangoTypeDefinition,
     ).field_map[field.name]
     kind = field_meta.relation_kind
-    visibility_type = _custom_visibility_type(field_meta)
+    # The registered target type whose custom ``get_queryset`` this resolver applies.
+    # Optimizer prefetch planning applies it to the child querysets of relations it
+    # PLANS and to a consumer ``Prefetch`` it seals there; anything else (no optimizer,
+    # an unplanned relation, a consumer's own unsealed cache) has not passed through it
+    # (``_optimizer_scoped_relation`` draws that line). Identity hooks stay on the
+    # fast path, keeping prefetched-cache behaviour; ``get_definition(None)`` is ``None``.
+    related_model = field_meta.related_model
+    visibility_type = None if related_model is None else registry.get(related_model)
+    target_definition = registry.get_definition(visibility_type)
+    if target_definition is None or not target_definition.has_custom_get_queryset:
+        visibility_type = None
 
     if field_meta.is_many_side:
         # A related manager keys its ``prefetch_related`` result by its own cache

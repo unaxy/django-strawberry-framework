@@ -715,48 +715,6 @@ def require_returned_node(
 _FRAMEWORK_CLOSURE_MARKER = "_dsf_globalid_framework_closure"
 
 
-def _inherits_framework_closure(type_cls: type[relay.Node]) -> bool:
-    """Return whether ``type_cls``'s MRO-resolved ``resolve_typename`` is a framework closure.
-
-    True when the attribute (own or inherited) is a closure
-    ``_install_typename_closure`` stamped with ``_FRAMEWORK_CLOSURE_MARKER``.
-    Read by ``install_globalid_typename_resolver`` to decide whether a
-    ``type``-classified type must install its OWN closure: inheriting a
-    parent's framework closure would otherwise shadow Strawberry's default and
-    emit the PARENT's payload (the parent ``definition`` is captured in the
-    inherited closure).
-    """
-    existing = introspection.mro_attr(type_cls, "resolve_typename")
-    existing_func = read_attr(existing, "__func__", existing)
-    return read_attr(existing_func, _FRAMEWORK_CLOSURE_MARKER, None) is True
-
-
-def _consumer_overrode_resolve_typename(type_cls: type[relay.Node]) -> bool:
-    """Return whether ``type_cls`` declares its own ``resolve_typename``.
-
-    ``utils/introspection.py::overrides`` against ``relay.Node`` (MRO-aware identity of
-    the stored functions) - the same discriminator ``install_relay_node_resolvers`` uses for the
-    ``resolve_*`` installs. Every declared shape counts: a ``classmethod``, a
-    ``staticmethod`` and a plain function taking ``(root, info)`` are all
-    overrides, since Strawberry reads ``resolve_typename`` off the class and
-    calls it with ``(root, info)``. A method inherited unchanged from
-    ``relay.Node`` (or a re-export of it, such as
-    ``resolve_typename = relay.Node.resolve_typename``), or a
-    ``resolve_typename = None`` declaration, is NOT an override - and neither
-    is a framework closure installed on a concrete Relay PARENT and inherited
-    through the MRO (discriminated by ``_FRAMEWORK_CLOSURE_MARKER``; the
-    step-0 re-entrancy guard protects the same definition across finalize
-    re-runs, but only the marker protects a DIFFERENT definition inheriting the
-    installed closure). A consumer override inherited from an abstract base
-    lacks the marker, so it still classifies ``custom``.
-    """
-    existing = introspection.mro_attr(type_cls, "resolve_typename")
-    existing_func = read_attr(existing, "__func__", existing)
-    if existing_func is None or read_attr(existing_func, _FRAMEWORK_CLOSURE_MARKER, None) is True:
-        return False
-    return introspection.overrides(type_cls, relay.Node, "resolve_typename")
-
-
 def install_globalid_typename_resolver(
     type_cls: type[relay.Node],
     definition: DjangoTypeDefinition,
@@ -803,7 +761,22 @@ def install_globalid_typename_resolver(
     if definition.effective_globalid_strategy is not None:
         return
 
-    if _consumer_overrode_resolve_typename(type_cls):
+    existing = introspection.mro_attr(type_cls, "resolve_typename")
+    existing_func = read_attr(existing, "__func__", existing)
+    inherits_closure = read_attr(existing_func, _FRAMEWORK_CLOSURE_MARKER, None) is True
+    # An override is any declared shape Strawberry calls with ``(root, info)``
+    # (classmethod, staticmethod, plain function), by ``introspection.overrides``'
+    # MRO-aware function identity, the discriminator ``install_relay_node_resolvers``
+    # uses. Not one: a method inherited unchanged from ``relay.Node`` or re-exported
+    # from it, ``resolve_typename = None``, and a framework closure a concrete Relay
+    # parent installed (the step-0 guard covers the same definition across re-runs,
+    # only the marker a different definition). A consumer override inherited from an
+    # abstract base lacks the marker, so it still classifies ``custom``.
+    if (
+        existing_func is not None
+        and not inherits_closure
+        and introspection.overrides(type_cls, relay.Node, "resolve_typename")
+    ):
         if definition.globalid_strategy is not None:
             raise ConfigurationError(
                 f"{definition.graphql_type_name}: declares both a resolve_typename "
@@ -817,7 +790,7 @@ def install_globalid_typename_resolver(
     strategy = _resolve_globalid_strategy(definition, globalid_setting)
     classification = "callable" if callable(strategy) else strategy
 
-    if classification != "type" or _inherits_framework_closure(type_cls):
+    if classification != "type" or inherits_closure:
         _install_typename_closure(type_cls, definition, strategy)
     definition.effective_globalid_strategy = classification
 

@@ -265,7 +265,17 @@ def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]
     """
     offenders: list[tuple[type[models.Model], type[DjangoType], str | None]] = []
     for model in multi_type_models:
-        emitter = _first_model_label_emitter(model)
+        # The first type, in registration order, whose recorded strategy emits
+        # model-label IDs.
+        emitter = next(
+            (
+                type_cls
+                for type_cls in registry.types_for(model)
+                if _definition_or_raise(type_cls).effective_globalid_strategy
+                in MODEL_LABEL_STRATEGIES
+            ),
+            None,
+        )
         if emitter is None:
             continue
         # ``_audit_primary_ambiguity`` already rejected every multi-type model
@@ -305,21 +315,6 @@ def _audit_model_label_routing(multi_type_models: tuple[type[models.Model], ...]
         f"{body}\n\n"
         f"{' '.join(fixes)}",
     )
-
-
-def _first_model_label_emitter(model: type[models.Model]) -> type[DjangoType] | None:
-    """Return the first registered type for ``model`` that emits model-label IDs.
-
-    Iterates ``registry.types_for(model)`` in registration order and returns the
-    first type whose recorded ``effective_globalid_strategy`` emits model-label
-    IDs, or ``None`` if none do. Single-sources the per-type strategy read so the
-    audit body stays readable.
-    """
-    for type_cls in registry.types_for(model):
-        strategy = _definition_or_raise(type_cls).effective_globalid_strategy
-        if strategy in MODEL_LABEL_STRATEGIES:
-            return type_cls
-    return None
 
 
 def _definition_or_raise(type_cls: object) -> DjangoTypeDefinition:
@@ -972,7 +967,7 @@ def _bind_set_owner_common(
     - ``format_model_mismatch`` produces the family-named first-bind error from the
       set, the owner and the set's ``Meta.model``.
     - ``before_second_owner_check`` checks the family's owner-dependent axes
-      (``_check_filterset_owner_axes`` / ``_check_orderset_owner_axes``).
+      (``_check_set_owner_axes``, bound per family).
 
     First binding stores ``definition`` after rejecting a ``Meta.model``
     unrelated to the owner's (``definition.model`` must BE the set's model or
@@ -994,10 +989,9 @@ def _bind_set_owner_common(
 
     Scope note: an axis is owner-dependent when its answer differs between two
     owners of one set; only the first binding is stored, yet the set reads that
-    slot at query time. The three such axes are the owners' table
-    (``_check_set_owner_table_identity``), own-PK Relay identity (filter family
-    only, ``_check_filterset_owner_pk_identity``) and ``get_queryset`` visibility
-    (``_check_set_owner_get_queryset_safety``). A declared relation's target type
+    slot at query time. The three such axes, all checked by ``_check_set_owner_axes``,
+    are the owners' table, own-PK Relay identity (filter family only) and
+    ``get_queryset`` visibility. A declared relation's target type
     is not one: it is ``registry.get`` of the target model of the relation the set
     declares on its own ``Meta.model``, which every owner's model is or derives
     from, so it never varies by owner.
@@ -1035,7 +1029,7 @@ def _bind_filterset_owner(
     lookup-class refusals, the relation hops its visibility walks) resolves on that
     model, so a model-less set would publish an input no request could apply.
     Re-binding the same ``(filterset_cls, definition)`` pair is a no-op; a
-    second, distinct owner is accepted only when ``_check_filterset_owner_axes``
+    second, distinct owner is accepted only when ``_check_set_owner_axes``
     passes. Owners that diverge on an owner-dependent axis declare a
     ``FilterSet`` subclass per owner.
     """
@@ -1061,242 +1055,100 @@ def _bind_filterset_owner(
             dash=" - ",
             purpose="lookups",
         ),
-        before_second_owner_check=_check_filterset_owner_axes,
+        before_second_owner_check=partial(
+            _check_set_owner_axes,
+            family="FilterSet",
+            related="RelatedFilter",
+            pk_axis=True,
+        ),
     )
 
 
-def _check_filterset_owner_axes(
-    filterset_cls: type[FilterSet],
-    previous: DjangoTypeDefinition,
-    new: DjangoTypeDefinition,
-) -> None:
-    """Reject a shared filterset whose two owners diverge on any owner-dependent axis.
-
-    Wired as ``_bind_filterset_owner``'s ``before_second_owner_check``. Only the
-    first binding's ``_owner_definition`` is stored, yet the filterset reads it at
-    query time, so a second owner must answer every owner-dependent axis as the
-    first does (spec-027 #"Multi-owner reuse"). Checked in order: the table
-    (``_check_set_owner_table_identity``), own-PK Relay identity
-    (``_check_filterset_owner_pk_identity``), then ``get_queryset`` visibility
-    (``_check_set_owner_get_queryset_safety``); each raises ``ConfigurationError``
-    naming both owners.
-    """
-    _check_set_owner_table_identity(filterset_cls, previous, new, family="FilterSet")
-    _check_filterset_owner_pk_identity(filterset_cls, previous, new)
-    _check_set_owner_get_queryset_safety(
-        filterset_cls,
-        previous,
-        new,
-        family="FilterSet",
-        related="RelatedFilter",
-    )
-
-
-def _check_orderset_owner_axes(
-    orderset_cls: type[OrderSet],
-    previous: DjangoTypeDefinition,
-    new: DjangoTypeDefinition,
-) -> None:
-    """Reject a shared orderset whose two owners diverge on any owner-dependent axis.
-
-    Wired as ``_bind_orderset_owner``'s ``before_second_owner_check``: the
-    owners' table (``_check_set_owner_table_identity``), then ``get_queryset``
-    visibility (``_check_set_owner_get_queryset_safety``). Own-PK Relay identity
-    is not an axis here: ``ORDER BY id`` uses the column, not the GraphQL ID type
-    (spec-028 Decision 6).
-    """
-    _check_set_owner_table_identity(orderset_cls, previous, new, family="OrderSet")
-    _check_set_owner_get_queryset_safety(
-        orderset_cls,
-        previous,
-        new,
-        family="OrderSet",
-        related="RelatedOrder",
-    )
-
-
-def _check_set_owner_table_identity(
-    set_cls: type[FilterSet | OrderSet],
-    previous: DjangoTypeDefinition,
-    new: DjangoTypeDefinition,
-    *,
-    family: str,
-) -> None:
-    """Reject a shared set whose two owners read different tables.
-
-    A path re-entering the table of the set it walks from reads the type the set
-    is bound to (``utils/querysets.py::relation_target_type``), and re-entry is by
-    table: the owner model's ``_meta.concrete_model``. Owners over one model, or
-    over a model and its proxies, read one table, so each answers re-entry with
-    itself and an identity-hook pair stays interchangeable. A multi-table-
-    inheritance parent and child are different tables: the parent owner answers
-    re-entry into the parent table with itself, the child owner with the
-    parent's primary type, so the stored first binding would decide the rows.
-    Refused unconditionally, whether or not the set declares a re-entering path.
-    """
-    if previous.model._meta.concrete_model is not new.model._meta.concrete_model:
-        raise ConfigurationError(
-            _format_owner_table_mismatch_error(set_cls, previous, new, family=family),
-        )
-
-
-def _check_set_owner_get_queryset_safety(
+def _check_set_owner_axes(
     set_cls: type[FilterSet | OrderSet],
     previous: DjangoTypeDefinition,
     new: DjangoTypeDefinition,
     *,
     family: str,
     related: str,
+    pk_axis: bool,
 ) -> None:
-    """Reject a shared set with multiple owners when EITHER owner scopes visibility.
+    """Reject a shared set whose two owners diverge on any owner-dependent axis.
 
-    Both families read visibility from the set's bound owner
-    (``utils/permissions.py::set_bound_type``): a set used as a ``RelatedFilter``
-    / ``RelatedOrder`` target scopes the related branch or term through the type
-    it is bound to (``FilterSet._target_type_for_related_filter``,
-    ``OrderSet._scoped_hops``), and a path re-entering the set's table scopes
-    by that type (``utils/querysets.py::relation_target_type``). Only the first
-    binding is stored, so if that visibility is owner-dependent it silently pins
-    to whichever owner finalized first - a registration-order-dependent row-leak
-    (for an order term, a hidden related row positioning its parent).
-
-    Function identity is NOT visibility equivalence. Two owners inheriting ONE
-    shared custom ``get_queryset`` classmethod still receive a different ``cls``,
-    so a ``cls``-parameterized override (``queryset.filter(kind=cls.KIND)``) yields
-    different rows per owner while resolving to the same function object. A
-    ``__func__`` identity compare would wrongly accept that pairing and reintroduce
-    the leak. Only the framework's default identity hook
-    (``DjangoType.get_queryset`` -> ``return queryset``) is provably
-    owner-independent, and ``definition.has_custom_get_queryset`` (set at
-    class-creation by ``utils/introspection.py::overrides`` against ``DjangoType``) is
-    exactly the "carries any override" predicate. Fail CLOSED on
-    any custom override - shared or not - and require separate set subclasses per
-    owner. ``family`` / ``related`` name the set family and its related
-    declaration in the message.
+    The ``before_second_owner_check`` of ``_bind_filterset_owner`` (``pk_axis=True``)
+    and ``_bind_orderset_owner``. Only the first binding's ``_owner_definition`` is
+    stored, yet the set reads it at query time, so a second owner must answer every
+    owner-dependent axis as the first does (spec-027 #"Multi-owner reuse"). Checked in
+    order, so a pair failing two axes reports the first: the table, own-PK Relay
+    identity (filter family only), then ``get_queryset`` visibility; each refusal names
+    both owners. ``family`` / ``related`` name the set family and its related
+    declaration in the messages.
     """
+    # Table: a path re-entering the set's table reads the type the set is bound to
+    # (``utils/querysets.py::relation_target_type``), and re-entry is by the owner
+    # model's ``_meta.concrete_model``. A model and its proxies share a table, so an
+    # identity-hook pair stays interchangeable; a multi-table-inheritance parent owner
+    # answers re-entry into the parent table with itself, the child owner with the
+    # parent's primary type, so the stored first binding would decide the rows. Refused
+    # whether or not the set declares a re-entering path.
+    if previous.model._meta.concrete_model is not new.model._meta.concrete_model:
+        noun = family.lower()
+        raise ConfigurationError(
+            f"{family} {set_cls.__qualname__} cannot bind to multiple owners "
+            f"over different tables: {previous.origin.__qualname__} "
+            f"(model {previous.model.__name__}) and "
+            f"{new.origin.__qualname__} "
+            f"(model {new.model.__name__}). A path re-entering this {noun}'s "
+            "table reads the type it is bound to, but only the first binding is stored, "
+            "and a multi-table-inheritance parent and child are different tables - so "
+            "the second owner would read re-entered rows through the first owner's "
+            "visibility. Owners over one model or its proxies share a table and may "
+            f"share a {noun}. Declare separate {family} subclasses per owner.",
+        )
+    # Own-PK Relay identity: a filterset's own primary key resolves to a ``GlobalID``
+    # typed to the owner, keyed on its Relay-node-ness and ``graphql_type_name``. Not
+    # an order axis: ``ORDER BY id`` uses the column, not the GraphQL ID type
+    # (spec-028 Decision 6).
+    if pk_axis:
+        prev_is_relay = implements_relay_node(previous.origin)
+        new_is_relay = implements_relay_node(new.origin)
+        if prev_is_relay != new_is_relay or (
+            prev_is_relay and previous.graphql_type_name != new.graphql_type_name
+        ):
+            raise ConfigurationError(
+                f"FilterSet {set_cls.__qualname__} cannot bind to multiple owners with "
+                f"diverging own-primary-key Relay identity: "
+                f"{previous.origin.__qualname__} "
+                f"(relay_node={prev_is_relay}, "
+                f"type_name={previous.graphql_type_name!r}) vs "
+                f"{new.origin.__qualname__} "
+                f"(relay_node={new_is_relay}, "
+                f"type_name={new.graphql_type_name!r}). The filterset's own `id` filter "
+                "resolves to a GlobalID typed to its owner, so owners diverging on "
+                "Relay-node-ness or GraphQL type name cannot share one FilterSet. Declare "
+                "separate FilterSet subclasses for the diverging owners.",
+            )
+    # Visibility: both families read it from the bound owner
+    # (``utils/permissions.py::set_bound_type``: a ``RelatedFilter`` / ``RelatedOrder``
+    # target's branch or term, and a path re-entering the set's table), so
+    # owner-dependent visibility pins to whichever owner finalized first. Function
+    # identity is not visibility equivalence: a ``get_queryset`` two owners inherit
+    # from one base still runs with each owner's own ``cls``, so only the framework's
+    # identity default is provably owner-independent, and any override fails CLOSED.
     if previous.has_custom_get_queryset or new.has_custom_get_queryset:
         raise ConfigurationError(
-            _format_owner_get_queryset_mismatch_error(
-                set_cls,
-                previous,
-                new,
-                family=family,
-                related=related,
-            ),
+            f"{family} {set_cls.__qualname__} cannot bind to multiple owners when "
+            f"either scopes get_queryset visibility: "
+            f"{previous.origin.__qualname__} and/or "
+            f"{new.origin.__qualname__} defines a custom get_queryset. "
+            f"When this {family.lower()} is used as a {related} target, or a path re-enters "
+            "its table, its related-row visibility is scoped through the bound owner's "
+            "get_queryset, but only the first binding is stored - so it would scope by "
+            "whichever owner finalized first, a registration-order-dependent "
+            "row-visibility leak. A shared custom get_queryset is NOT safe either: it "
+            "still runs with each owner's own cls, so a cls-parameterized hook can "
+            f"diverge per owner. Declare separate {family} subclasses per owner.",
         )
-
-
-def _check_filterset_owner_pk_identity(
-    filterset_cls: type[FilterSet],
-    previous: DjangoTypeDefinition,
-    new: DjangoTypeDefinition,
-) -> None:
-    """Filter-only own-PK Relay-identity axis for multi-owner binding.
-
-    A filterset's own primary key resolves to a Relay ``GlobalID`` typed to the
-    *owner* -- keyed on ``owner.origin``'s Relay-node-ness and its
-    ``graphql_type_name``. Two owners that disagree on either would make the
-    shared filterset's ``id`` filter resolve to a different (or differently-
-    typed) GlobalID depending on which owner finalized first; only the FIRST
-    binding is stored, so the second owner would silently mis-resolve. Called
-    from ``_check_filterset_owner_axes``; the order family has no such axis
-    (``_check_orderset_owner_axes``).
-    """
-    prev_is_relay = implements_relay_node(previous.origin)
-    new_is_relay = implements_relay_node(new.origin)
-    if prev_is_relay != new_is_relay or (
-        prev_is_relay and previous.graphql_type_name != new.graphql_type_name
-    ):
-        raise ConfigurationError(_format_owner_pk_mismatch_error(filterset_cls, previous, new))
-
-
-def _format_owner_pk_mismatch_error(
-    filterset_cls: type[FilterSet],
-    previous: DjangoTypeDefinition,
-    new: DjangoTypeDefinition,
-) -> str:
-    """Return the multi-owner own-PK Relay-identity mismatch message.
-
-    Sibling of ``_format_owner_get_queryset_mismatch_error``; names both owners and
-    their Relay-node-ness + ``graphql_type_name`` so the consumer can see
-    why the shared filterset's own-PK GlobalID would resolve ambiguously.
-    Grep-stable alongside the other ``_format_*`` finalize-error helpers.
-    """
-    return (
-        f"FilterSet {filterset_cls.__qualname__} cannot bind to multiple owners with "
-        f"diverging own-primary-key Relay identity: "
-        f"{previous.origin.__qualname__} "
-        f"(relay_node={implements_relay_node(previous.origin)}, "
-        f"type_name={previous.graphql_type_name!r}) vs "
-        f"{new.origin.__qualname__} "
-        f"(relay_node={implements_relay_node(new.origin)}, "
-        f"type_name={new.graphql_type_name!r}). The filterset's own `id` filter "
-        "resolves to a GlobalID typed to its owner, so owners diverging on "
-        "Relay-node-ness or GraphQL type name cannot share one FilterSet. Declare "
-        "separate FilterSet subclasses for the diverging owners."
-    )
-
-
-def _format_owner_get_queryset_mismatch_error(
-    set_cls: type[FilterSet | OrderSet],
-    previous: DjangoTypeDefinition,
-    new: DjangoTypeDefinition,
-    *,
-    family: str,
-    related: str,
-) -> str:
-    """Return the multi-owner custom-``get_queryset`` visibility message for either family.
-
-    Sibling of ``_format_owner_pk_mismatch_error``; names both owners so the
-    consumer can see why the shared set's related-row visibility would be
-    registration-order-dependent. ``family`` (``"FilterSet"`` / ``"OrderSet"``)
-    and ``related`` (``"RelatedFilter"`` / ``"RelatedOrder"``) are the ONLY
-    divergence, so the sentence is spelled once. Grep-stable alongside the other
-    ``_format_*`` finalize-error helpers.
-    """
-    noun = family.lower()
-    return (
-        f"{family} {set_cls.__qualname__} cannot bind to multiple owners when "
-        f"either scopes get_queryset visibility: "
-        f"{previous.origin.__qualname__} and/or "
-        f"{new.origin.__qualname__} defines a custom get_queryset. "
-        f"When this {noun} is used as a {related} target, or a path re-enters its "
-        "table, its related-row visibility is scoped through the bound owner's "
-        "get_queryset, but only the first binding is stored - so it would scope by "
-        "whichever owner finalized first, a registration-order-dependent "
-        "row-visibility leak. A shared custom get_queryset is NOT safe either: it "
-        "still runs with each owner's own cls, so a cls-parameterized hook can "
-        f"diverge per owner. Declare separate {family} subclasses per owner."
-    )
-
-
-def _format_owner_table_mismatch_error(
-    set_cls: type[FilterSet | OrderSet],
-    previous: DjangoTypeDefinition,
-    new: DjangoTypeDefinition,
-    *,
-    family: str,
-) -> str:
-    """Return the multi-owner different-table message for either family.
-
-    Sibling of ``_format_owner_get_queryset_mismatch_error``; names both owners
-    and their models. ``family`` (``"FilterSet"`` / ``"OrderSet"``) is the ONLY
-    divergence, so the sentence is spelled once. Grep-stable alongside the other
-    ``_format_*`` finalize-error helpers.
-    """
-    noun = family.lower()
-    return (
-        f"{family} {set_cls.__qualname__} cannot bind to multiple owners "
-        f"over different tables: {previous.origin.__qualname__} "
-        f"(model {previous.model.__name__}) and "
-        f"{new.origin.__qualname__} "
-        f"(model {new.model.__name__}). A path re-entering this {noun}'s "
-        "table reads the type it is bound to, but only the first binding is stored, "
-        "and a multi-table-inheritance parent and child are different tables - so "
-        "the second owner would read re-entered rows through the first owner's "
-        "visibility. Owners over one model or its proxies share a table and may "
-        f"share a {noun}. Declare separate {family} subclasses per owner."
-    )
 
 
 def _format_owner_set_model_mismatch_error(
@@ -1383,7 +1235,7 @@ def _bind_orderset_owner(orderset_cls: type[OrderSet], definition: DjangoTypeDef
     """Bind ``orderset_cls._owner_definition`` to its first owner.
 
     Re-binding the same ``(orderset_cls, definition)`` pair is a no-op; a
-    second, distinct owner is accepted only when ``_check_orderset_owner_axes``
+    second, distinct owner is accepted only when ``_check_set_owner_axes``
     passes. Owners that diverge on an owner-dependent axis declare an
     ``OrderSet`` subclass per owner.
     """
@@ -1399,7 +1251,12 @@ def _bind_orderset_owner(orderset_cls: type[OrderSet], definition: DjangoTypeDef
             dash=" -- ",
             purpose="order_by(...) lookups",
         ),
-        before_second_owner_check=_check_orderset_owner_axes,
+        before_second_owner_check=partial(
+            _check_set_owner_axes,
+            family="OrderSet",
+            related="RelatedOrder",
+            pk_axis=False,
+        ),
     )
 
 
@@ -1737,49 +1594,36 @@ def _audit_globalid_filter_strategies(wired: list[type[FilterSet]]) -> None:
                     strategy = target.definition.effective_globalid_strategy
                     if strategy in ENCODE_ONLY_GLOBALID_STRATEGIES:
                         declaration = _leaf_declaration(filter_instance, filterset_cls)
-                        raise ConfigurationError(
-                            _format_globalid_encode_only_filter_error(
-                                root,
-                                "__".join([step.rpartition(".")[2] for step in through] + [key]),
-                                (*through, *declaration.through),
-                                declaration.attribute
-                                if declaration.attribute is not None
-                                else f"{filterset_cls.__name__}.{key}",
-                                target.definition,
-                                strategy,
-                            ),
+                        request_key = "__".join(
+                            [step.rpartition(".")[2] for step in through] + [key],
                         )
-
-
-def _format_globalid_encode_only_filter_error(
-    filterset_cls: type[FilterSet],
-    request_key: str,
-    through: tuple[str, ...],
-    attribute: str,
-    target: DjangoTypeDefinition,
-    strategy: str,
-) -> str:
-    """Build the encode-only GlobalID-filter ConfigurationError message.
-
-    ``filterset_cls`` is the wired set serving ``request_key``; ``through`` the
-    ``RelatedFilter`` attributes the leaf is reached across (empty for the wired set's
-    own declaration) and ``attribute`` the declaration, ``<Set>.<name>``.
-    """
-    route = (
-        ""
-        if not through
-        else f" ({attribute}, reached through RelatedFilter {', then '.join(through)})"
-    )
-    return (
-        f"Cannot finalize Django types: filterset "
-        f"{filterset_cls.__qualname__} {'serves' if through else 'declares'} "
-        f"GlobalID filter {request_key!r}{route} targeting "
-        f"{target.graphql_type_name}, whose "
-        f"globalid strategy is '{strategy}'. The '{strategy}' strategy is encode-only "
-        f"(no decode path exists), so this filter input could never validly consume the "
-        f"IDs its target emits. Remove the filter, read its value in `method=`, or give "
-        f"{target.graphql_type_name} a decodable globalid strategy (model / type / type+model)."
-    )
+                        # The RelatedFilter attributes the leaf is reached across; empty
+                        # for the wired set's own declaration.
+                        routed = (*through, *declaration.through)
+                        attribute = (
+                            declaration.attribute
+                            if declaration.attribute is not None
+                            else f"{filterset_cls.__name__}.{key}"
+                        )
+                        route = (
+                            f" ({attribute}, reached through RelatedFilter "
+                            f"{', then '.join(routed)})"
+                            if routed
+                            else ""
+                        )
+                        type_name = target.definition.graphql_type_name
+                        raise ConfigurationError(
+                            f"Cannot finalize Django types: filterset "
+                            f"{root.__qualname__} {'serves' if routed else 'declares'} "
+                            f"GlobalID filter {request_key!r}{route} targeting "
+                            f"{type_name}, whose "
+                            f"globalid strategy is '{strategy}'. The '{strategy}' strategy "
+                            "is encode-only (no decode path exists), so this filter input "
+                            "could never validly consume the IDs its target emits. Remove "
+                            "the filter, read its value in `method=`, or give "
+                            f"{type_name} a decodable globalid strategy "
+                            "(model / type / type+model).",
+                        )
 
 
 def _audit_filter_copies(wired: list[type[FilterSet]]) -> None:
@@ -1838,7 +1682,7 @@ def _bind_filtersets() -> None:
     Subpass 1 - bind every owner. Walks every wired definition and
     binds ``filterset_cls._owner_definition`` via
     ``_bind_filterset_owner``. The multi-owner axis checks
-    (``_check_filterset_owner_axes``) reject diverging multi-owner reuse
+    (``_check_set_owner_axes``) reject diverging multi-owner reuse
     before any subsequent subpass runs.
 
     Subpass 2 - expand every filterset. Publishes
