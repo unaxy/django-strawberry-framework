@@ -1715,7 +1715,9 @@ write flavor rides.
        own fields take it (`forms.JSONField` and `MultiValueField` return it as is,
        `ModelMultipleChoiceField.clean` reads a list of related rows through its own
        `prepare_value`, by the `to_field_name` key). A consumer field whose `clean()`
-       cannot take its Python initial raises, and the exception propagates. A field whose
+       cannot take its Python initial raises: a `ValidationError` is the omitted field's own
+       `FieldError` through `_form_errors_to_field_errors`, nothing written, and any other
+       exception propagates as a top-level error. A field whose
        input shape disagrees with its column (Decision 7: a `MultipleChoiceField` over a
        column without choices that is neither an `ArrayField` nor a `JSONField`, a built-in
        single-value field over an `ArrayField`) cleans the stored value in the column's
@@ -2447,7 +2449,9 @@ Rationale companion: [Decision 14][rationale-d14].
   restore), a field whose `__init__` sets `self.initial` to the stored value's JSON text, or
   whose `clean()` reads the stored value as given, reads every stored JSON kind back, a field
   the form's `__init__` drops keeps the column, and a hook-bound text is kept; a field parsing
-  its value as JSON text raises on a stored object, the Python value it is handed.
+  its value as JSON text is handed a stored object, list or string as the Python value, whose
+  text is no JSON text: its `ValidationError` is the `payload` `invalid` `FieldError`, nothing
+  written, while a stored number or `NULL` cleans and is kept.
   A `forms.JSONField`, a `MultipleChoiceField`, a bare `forms.Field` and a column subclass
   converting in `to_python` keep `JSON`. A `JSONField` listing choices is a choice column: the
   `TypedChoiceField` Django builds for it, and a declared `ChoiceField` / `TypedChoiceField`,
@@ -2927,8 +2931,9 @@ behavior reachable through `/graphql/`, package tests own internals.
     a `CharField` subclass parsing JSON text in `clean` and presenting a value as its JSON
     text in `prepare_value`) stores the JSON value the text sent spells (object, list, string,
     number, boolean, `null`), refuses a raw object or list as the coercion error and text that
-    is no JSON as its `invalid` error with nothing written, and keeps a stored object, list,
-    string, number or `NULL` on an update omitting it, sync and async
+    is no JSON as its `invalid` error with nothing written, and on an update omitting it
+    keeps a stored number or `NULL` and refuses a stored object, list or string as that
+    `invalid` error with nothing written, sync and async
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py`); the default-`forms.JSONField`
     form's `payload` (`createNullableScalarSpecimenViaJsonForm` /
     `updateNullableScalarSpecimenViaJsonForm`) stores each JSON value sent as sent (strings,

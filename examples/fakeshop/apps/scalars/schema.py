@@ -52,7 +52,8 @@ omitting the field, stores ``NULL``, while an update omitting ``label``, ``flag`
 ``payload`` or ``score`` keeps the stored value, ``NULL`` included, where the form field's
 own cleaning would rewrite it. The ``ViaJsonTextForm`` pair writes ``payload`` through
 ``forms.NullableScalarSpecimenJsonTextForm``'s ``JsonTextField``, typed ``String``, which parses
-the JSON text sent and presents the stored value as its JSON text to an update omitting it.
+the JSON text sent; an update omitting it cleans the stored Python value, keeping a stored
+number or ``NULL`` and refusing a stored object, list or string as the field's ``invalid`` error.
 The ``ViaJsonForm`` pair writes ``payload`` through ``forms.NullableScalarSpecimenJsonForm``'s
 own ``forms.JSONField``, typed ``JSON``, which stores each JSON value sent, a JSON string as that
 string, and keeps the stored value of an update omitting it.

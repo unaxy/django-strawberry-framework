@@ -87,8 +87,9 @@ write ``payload`` through ``NullableScalarSpecimenJsonTextForm``'s ``JsonTextFie
 ``CharField`` parsing JSON text, typed ``String``: the JSON text of an object, list, string,
 number, boolean or ``null`` sent is stored as that JSON value, a raw object or list sent is the
 variable coercion error and text that is no JSON the field's ``invalid`` error, nothing
-written; an update omitting ``payload`` binds the field's presentation of the stored value,
-its JSON text, and keeps a stored object, list, string, number or ``NULL``, sync and async.
+written. An update omitting ``payload`` hands the field's ``clean()`` the stored Python value:
+a stored number or ``NULL`` is kept, while a stored object, list or string, whose text the
+field cannot parse, is the field's ``invalid`` error with nothing written, sync and async.
 
 ``createNullableScalarSpecimenViaJsonForm`` / ``updateNullableScalarSpecimenViaJsonForm`` write
 ``payload`` through ``NullableScalarSpecimenJsonForm``'s own ``forms.JSONField``, typed ``JSON``,
@@ -172,7 +173,6 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import is_dict, is_list_or_tuple
 from django_strawberry_framework.utils.typing import object_result
-from tests._idioms import STORED_JSON
 
 _UNSTORABLE = "Enter a value the database can represent."
 _UNREPRESENTABLE_IN_ZONE = "Enter a value the current time zone can represent."
@@ -1924,14 +1924,44 @@ def test_json_text_field_refuses_text_that_is_no_json(operation: str) -> None:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("stored", STORED_JSON)
-def test_update_omitting_a_json_text_field_reads_its_presentation_back(stored: object) -> None:
-    """An update omitting ``payload`` binds the field's presentation and keeps the stored value.
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param({"k": "v"}, id="object"),
+        pytest.param(["x", 1], id="list"),
+        pytest.param("s", id="string"),
+    ],
+)
+def test_update_omitting_a_json_text_field_refuses_a_stored_value_it_cannot_clean(
+    stored: object,
+) -> None:
+    """An update omitting ``payload`` over a stored object, list or string is refused.
 
-    The field reads text and the stored value is a JSON value, so the update binds the field's
-    ``prepare_value`` of the form's initial, the stored value's JSON text an HTML form posts
-    back for an unchanged field, which the field parses back to the stored value: an
-    object, list, string, number and ``NULL`` are each kept.
+    The omitted field is disabled, so Django hands its ``clean()`` the stored Python value. The
+    ``CharField`` cleaning turns an object or list into its Python text (``{'k': 'v'}``) and a
+    string into its bare text (``s``), neither of them JSON text, so the field's own
+    ``ValidationError`` is the ``payload`` ``invalid`` ``FieldError`` and nothing is written.
+    """
+    root, document, variables = _json_text_write("update", {}, stored)
+
+    payload = response_json(post_graphql(document, variables=variables))
+
+    assert payload == _field_refusal(root, "payload", "Enter valid JSON text."), payload
+    rows = list(models.NullableScalarSpecimen.objects.values_list("label", "payload"))
+    assert rows == [("stored", stored)], rows
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "stored",
+    [pytest.param(5, id="number"), pytest.param(None, id="null")],
+)
+def test_update_omitting_a_json_text_field_keeps_a_stored_value_it_cleans(stored: object) -> None:
+    """An update omitting ``payload`` over a stored number or ``NULL`` keeps it.
+
+    The disabled field's ``clean()`` takes the stored Python value: the ``CharField`` cleaning
+    turns ``5`` into the JSON text ``5`` and ``None`` into ``""``, which the field reads as
+    ``None``, so the form is valid and the column keeps the stored value.
     """
     root, document, variables = _json_text_write("update", {}, stored)
 
@@ -1942,18 +1972,19 @@ def test_update_omitting_a_json_text_field_reads_its_presentation_back(stored: o
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    ("data", "expected"),
+    ("data", "stored", "expected"),
     [
-        pytest.param({"payload": '{"a": 1}'}, {"a": 1}, id="sent"),
-        pytest.param({}, {"k": "v"}, id="omitted"),
+        pytest.param({"payload": '{"a": 1}'}, {"k": "v"}, {"a": 1}, id="sent"),
+        pytest.param({}, 5, 5, id="omitted-number"),
     ],
 )
 async def test_async_json_text_field_writes_the_same_way(
     data: Mapping[str, object],
+    stored: object,
     expected: object,
 ) -> None:
-    """The async pipeline parses the JSON text sent and keeps an omitted stored value the same way."""
-    root, document, variables = await sync_to_async(_json_text_write)("update", data, {"k": "v"})
+    """The async pipeline parses the JSON text sent and keeps an omitted stored number the same way."""
+    root, document, variables = await sync_to_async(_json_text_write)("update", data, stored)
     with _MOUNT.serving(config_schema.schema):
         result = await AsyncTestClient().query(
             document,
@@ -1963,6 +1994,26 @@ async def test_async_json_text_field_writes_the_same_way(
         )
 
     await sync_to_async(_assert_json_written)(root, response_json(result.response), expected)
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_async_update_omitting_a_json_text_field_refuses_a_stored_object() -> None:
+    """The async pipeline refuses an omitted stored object as the ``payload`` error the same way."""
+    root, document, variables = await sync_to_async(_json_text_write)("update", {}, {"k": "v"})
+    with _MOUNT.serving(config_schema.schema):
+        result = await AsyncTestClient().query(
+            document,
+            variables=variables,
+            assert_no_errors=False,
+            url="/graphql-async/",
+        )
+
+    payload = response_json(result.response)
+    assert payload == _field_refusal(root, "payload", "Enter valid JSON text."), payload
+    rows = await sync_to_async(list)(
+        models.NullableScalarSpecimen.objects.values_list("label", "payload"),
+    )
+    assert rows == [("stored", {"k": "v"})], rows
 
 
 #: The default-``forms.JSONField`` form's create and update root fields and their input types.

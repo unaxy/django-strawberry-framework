@@ -34,8 +34,10 @@ list). Its ``payload`` input is the ``CharField``'s ``String``, not the column's
 
 ``NullableScalarSpecimenJsonTextForm`` writes ``payload`` through ``JsonTextField``, a
 ``CharField`` reading JSON text: its ``clean`` parses the text sent and its
-``prepare_value`` presents a value as its JSON text, as ``forms.JSONField``'s does, so an update
-omitting ``payload`` reads the stored JSON value back from the form's presentation of it.
+``prepare_value`` presents a value as its JSON text, as ``forms.JSONField``'s does. An update
+omitting ``payload`` hands its ``clean`` the stored Python value, never that presentation: a
+stored number or ``NULL`` cleans and is kept, while the text of a stored object, list or string
+is no JSON text, so the update is refused as the field's ``invalid`` error.
 
 ``NullableScalarSpecimenJsonForm`` writes ``payload`` through the form field the ``JSONField``
 builds itself, a ``forms.JSONField``, typed ``JSON``: each JSON value sent is bound as the
@@ -230,8 +232,9 @@ class NullableScalarSpecimenJsonTextForm(forms.ModelForm[models.NullableScalarSp
     """A ``NullableScalarSpecimen`` ``ModelForm`` writing the JSON column ``payload`` as JSON text.
 
     ``payload`` is the ``JsonTextField``'s ``String``: the text sent is parsed and its JSON
-    value stored, and an update omitting ``payload`` binds the field's presentation of the
-    stored value, its JSON text, which the field parses back to the stored value.
+    value stored. An update omitting ``payload`` cleans the stored Python value, which keeps a
+    stored number or ``NULL`` and refuses a stored object, list or string as the field's
+    ``invalid`` error.
     """
 
     payload = JsonTextField(required=False)
