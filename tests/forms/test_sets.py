@@ -5,24 +5,27 @@ Covers ``django_strawberry_framework/forms/sets.py``:
 - the two-flavor ``Meta`` validation matrix at class creation (missing /
   wrong-type ``form_class``; a ``ModelForm`` on the plain base rejected naming
   ``DjangoModelFormMutation``; a non-``ModelForm`` on ``DjangoModelFormMutation``;
-  a ``ModelForm`` with no resolvable model; ``operation = "delete"`` rejected on
-  the ``ModelForm`` base; ANY ``operation`` rejected on the plain base;
-  ``form_class`` accepted as a known key; ``fields`` + ``exclude`` both set;
-  unknown key; the unknown-name narrowing routed through the input-generation machinery);
+  a ``ModelForm`` with no resolvable model; ANY ``operation`` rejected on the plain
+  base; ``form_class`` accepted as a known key; ``fields`` + ``exclude`` both set and
+  ``model`` an unknown key on the plain base; the unknown-name narrowing routed
+  through the input-generation machinery);
 - plain-form input dedupe via the ``"form"`` sentinel;
 - the shape-cache dedupe contract keyed on basis CONTENT identity
   (``forms/inputs.py::_form_basis_content_identity``): shared-hook siblings /
 distinct hook functions / a default-vs-custom identical basis all dedupe onto
 one input class, a stateful hook's requiredness or choice-narrowing drift stays
 LOUD at the materialize ledger, and two distinct same-named form classes still collide;
-- declaration registration (the ``ModelForm`` flavor in the ``DjangoMutation``
-  registry, the plain flavor in the disjoint plain-form registry, abstract bases
-  nowhere, post-finalize rejected);
+- declaration registration (the plain flavor in the disjoint plain-form registry,
+  abstract bases nowhere, post-finalize rejected);
 - the phase-2.5 bind - both paths (the ``DjangoMutation``-ride for the
   ``ModelForm`` flavor through the ``build_input`` seam into ``forms.inputs``, and
   the ``bind_form_mutations()`` path for the plain flavor with the pinned
-  ``{ ok errors }`` payload);
-- the no-registered-primary-type finalize error for ``DjangoModelFormMutation``.
+  ``{ ok errors }`` payload).
+
+The shared ``Meta`` rules ``DjangoModelFormMutation`` applies with the other flavors
+(operation, unknown key, ``fields`` + ``exclude``, the permission default, the
+mutation registry, the missing primary type) are pinned per flavor in
+``tests/test_write_mixins.py``.
 
 System-under-test is the bases / metaclasses / validation / bind, run against the
 products ``Item`` / ``Category`` FK fixtures + package-local form fixtures (a
@@ -251,29 +254,6 @@ def test_default_form_field_hook_rejects_a_class_without_form_metadata() -> None
 # ---------------------------------------------------------------------------
 
 
-def test_modelform_delete_operation_rejected() -> None:
-    """``operation = "delete"`` on ``DjangoModelFormMutation`` is rejected (no form delete)."""
-    form_cls = _item_model_form()
-    with pytest.raises(ConfigurationError, match="operation must be one of"):
-
-        @definition_raises
-        class DeleteItem(DjangoModelFormMutation):
-            class Meta:
-                form_class = form_cls
-                operation = "delete"
-
-
-def test_modelform_missing_operation_rejected() -> None:
-    """A missing ``operation`` on the ``ModelForm`` base is rejected (``None`` invalid)."""
-    form_cls = _item_model_form()
-    with pytest.raises(ConfigurationError, match="operation must be one of"):
-
-        @definition_raises
-        class CreateItem(DjangoModelFormMutation):
-            class Meta:
-                form_class = form_cls
-
-
 @pytest.mark.parametrize(
     "operation",
     [
@@ -381,31 +361,6 @@ def test_plain_form_empty_permission_classes_is_allow_any_opt_out() -> None:
     assert Submit._mutation_meta.permission_classes == ()
 
 
-def test_modelform_unset_permission_classes_keeps_model_permission_default() -> None:
-    """The ModelForm flavor still defaults to ``[DjangoModelPermission]``."""
-    form_cls = _item_model_form()
-
-    class CreateItem(DjangoModelFormMutation):
-        class Meta:
-            form_class = form_cls
-            operation = "create"
-
-    assert CreateItem._mutation_meta.permission_classes == (DjangoModelPermission,)
-
-
-def test_modelform_unknown_meta_key_raises() -> None:
-    """A stray ``Meta`` key on the ``ModelForm`` base raises the typo guard."""
-    form_cls = _item_model_form()
-    with pytest.raises(ConfigurationError, match="unknown keys"):
-
-        @definition_raises
-        class CreateItem(DjangoModelFormMutation):
-            class Meta:
-                form_class = form_cls
-                operation = "create"
-                widget = "nope"
-
-
 def test_plain_form_model_key_is_unknown() -> None:
     """``model`` is NOT an allowed plain-form key (the form allowed set omits it)."""
     form_cls = _contact_form()
@@ -416,20 +371,6 @@ def test_plain_form_model_key_is_unknown() -> None:
             class Meta:
                 form_class = form_cls
                 model = product_models.Item
-
-
-def test_modelform_fields_and_exclude_both_raises() -> None:
-    """Declaring both ``fields`` and ``exclude`` on the ``ModelForm`` base raises."""
-    form_cls = _item_model_form()
-    with pytest.raises(ConfigurationError, match="both `fields` and `exclude`"):
-
-        @definition_raises
-        class CreateItem(DjangoModelFormMutation):
-            class Meta:
-                form_class = form_cls
-                operation = "create"
-                fields = ("name",)
-                exclude = ("category",)
 
 
 def test_plain_form_fields_and_exclude_both_raises() -> None:
@@ -776,19 +717,6 @@ def test_plain_form_admits_a_model_permission_overriding_has_permission() -> Non
 # ---------------------------------------------------------------------------
 # Declaration registration (disjoint ledgers)
 # ---------------------------------------------------------------------------
-
-
-def test_modelform_registers_in_mutation_registry() -> None:
-    """A concrete ``DjangoModelFormMutation`` rides the ``DjangoMutation`` declaration registry."""
-    form_cls = _item_model_form()
-
-    class CreateItem(DjangoModelFormMutation):
-        class Meta:
-            form_class = form_cls
-            operation = "create"
-
-    assert CreateItem in iter_mutations()
-    assert CreateItem not in iter_form_mutations()
 
 
 def test_plain_form_registers_in_disjoint_form_registry() -> None:
@@ -1245,27 +1173,6 @@ def test_plain_form_input_dedupes_via_form_sentinel() -> None:
     # Both resolve to the SAME deduped input class object.
     assert SubmitA._input_class is SubmitB._input_class
     assert SubmitA._input_class is form_materialized_names["ContactFormInput"]
-
-
-def test_modelform_no_registered_primary_type_raises_at_finalize() -> None:
-    """A ``DjangoModelFormMutation`` whose model has no registered ``DjangoType`` raises at finalize.
-
-    No primary type for the model means the mutation has no type to return - the
-    reused ``_resolve_primary_type`` path raises the "no registered DjangoType" /
-    "no type to return" error.
-    """
-    form_cls = _item_model_form()
-
-    class CreateItem(DjangoModelFormMutation):
-        class Meta:
-            form_class = form_cls
-            operation = "create"
-
-    assert CreateItem in iter_mutations()
-
-    # No DjangoType declared for Item this build.
-    with pytest.raises(ConfigurationError, match=r"no registered DjangoType|no type to return"):
-        finalize_django_types()
 
 
 def test_plain_form_default_perform_mutate_calls_form_save() -> None:

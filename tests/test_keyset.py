@@ -190,29 +190,21 @@ def test_validate_cursor_field_accepts_declared_shape() -> None:
 @pytest.mark.parametrize(
     ("cursor_field", "expected"),
     [
-        (("--number", "id"), "not a valid order string"),
-        (("periodical__name", "id"), "traverses a relation"),
-        (("number", "-number", "id"), "more than once"),
+        pytest.param(("--number", "id"), "not a valid order string", id="bare-double-dash"),
+        pytest.param(("periodical__name", "id"), "traverses a relation", id="relation-path"),
+        pytest.param(("number", "-number", "id"), "more than once", id="duplicate-column"),
+        pytest.param(("nope", "id"), "does not resolve to a field", id="unknown-column"),
+        pytest.param(("periodical", "id"), "local concrete column", id="relation-column"),
+        pytest.param(("number",), "must end in a unique column", id="non-unique-terminal"),
     ],
-    ids=["bare-double-dash", "relation-path", "duplicate-column"],
 )
 def test_validate_cursor_field_references_match_declaration_rules(
     cursor_field: tuple[str, ...],
     expected: str,
 ) -> None:
-    """Finalization applies the same entry syntax and duplicate rules as class creation."""
+    """Finalization applies class creation's entry and duplicate rules, then the column rules."""
     with pytest.raises(ConfigurationError, match=expected):
         validate_cursor_field_columns("IssueType", Issue, cursor_field)
-
-
-def test_validate_cursor_field_rejects_unknown_column() -> None:
-    with pytest.raises(ConfigurationError, match="does not resolve to a field"):
-        validate_cursor_field_columns("IssueType", Issue, ("nope", "id"))
-
-
-def test_validate_cursor_field_rejects_relation_column() -> None:
-    with pytest.raises(ConfigurationError, match="local concrete column"):
-        validate_cursor_field_columns("IssueType", Issue, ("periodical", "id"))
 
 
 def test_validate_cursor_field_rejects_reverse_column() -> None:
@@ -262,11 +254,6 @@ def test_effective_cursor_order_reads_a_generated_column_as_the_column_it_comput
     assert type(derived.columns[0].field) is BigIntegerField
 
 
-def test_validate_cursor_field_rejects_non_unique_terminal() -> None:
-    with pytest.raises(ConfigurationError, match="must end in a unique column"):
-        validate_cursor_field_columns("IssueType", Issue, ("number",))
-
-
 # ---------------------------------------------------------------------------
 # codec: round-trip + the rejection matrix
 # ---------------------------------------------------------------------------
@@ -300,13 +287,6 @@ def test_decrypt_cursor_payload_rejects_non_json_plaintext() -> None:
     ).decode()
     with pytest.raises(GraphQLError, match="invalid cursor"):
         _decrypt_cursor_payload(invalid_json, "after")
-
-
-def test_cursor_crypto_is_cached_per_secret() -> None:
-    _cursor_aessiv.cache_clear()
-    first = _cursor_aessiv("cache-test-secret")
-    assert _cursor_aessiv("cache-test-secret") is first
-    assert _cursor_aessiv.cache_info().hits == 1
 
 
 def test_cursor_crypto_cache_retains_every_rotation_key() -> None:

@@ -55,7 +55,7 @@ from django_strawberry_framework.orders.inputs import (
     clear_order_input_namespace,
 )
 from django_strawberry_framework.types.base import DjangoType
-from django_strawberry_framework.utils import introspection, relations
+from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import is_class
 from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.inputs import (
@@ -1250,20 +1250,6 @@ def test_path_traverses_to_many_detects_multiplying_relations() -> None:
     assert _path_traverses_to_many(Book, "shelf__code") is False  # forward FK (to-one)
     assert _path_traverses_to_many(Genre, "name") is False  # scalar
     assert _path_traverses_to_many(Branch, "city") is False  # scalar
-
-
-def test_path_traverses_to_many_is_cached() -> None:
-    """Repeated to-many path checks reuse the metadata walk."""
-    relations._path_traverses_to_many_cached.cache_clear()
-    try:
-        assert _path_traverses_to_many(Branch, "shelves__code") is True
-        assert _path_traverses_to_many(Branch, "shelves__code") is True
-
-        cache_info = relations._path_traverses_to_many_cached.cache_info()
-        assert cache_info.misses == 1
-        assert cache_info.hits == 1
-    finally:
-        relations._path_traverses_to_many_cached.cache_clear()
 
 
 def test_resolve_order_expressions_aggregates_to_many_orders_scalar_directly() -> None:

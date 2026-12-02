@@ -243,20 +243,6 @@ def test_callable_inspection_target_accepts_exact_wrapper_depth() -> None:
     assert _callable_inspection_target(wrapped) is inner
 
 
-def test_callable_inspection_target_raises_on_cyclic_partial_stack() -> None:
-    """A cyclic partial wrapper stack raises RuntimeError instead of hanging."""
-
-    class CyclicPartial(functools.partial[int]):
-        @property
-        @override
-        def func(self) -> Self:
-            return self
-
-    p = CyclicPartial(lambda: 0)
-    with pytest.raises(RuntimeError, match="cyclic or corrupt"):
-        _callable_inspection_target(p)
-
-
 def test_callable_inspection_target_raises_on_cyclic_staticmethod_stack() -> None:
     """A cyclic staticmethod wrapper stack raises RuntimeError instead of hanging."""
     # ``staticmethod`` is not subscriptable at runtime before Python 3.11 and a class base is

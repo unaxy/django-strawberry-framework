@@ -2,12 +2,10 @@
 
 Covers the spec-036 surface (``django_strawberry_framework/mutations/sets.py``):
 
-- the ``Meta`` validation matrix at class creation (unknown key; no-resolvable-model
-  via ``_resolve_model``; bad / missing ``operation``; ``fields`` + ``exclude``
-  both supplied; ``input_class`` not a ``@strawberry.input`` type; the
-  diverging-field-name rejection);
-- ``permission_classes`` defaulting to ``[DjangoModelPermission]`` (and an explicit
-  override honored);
+- the ``Meta`` validation matrix at class creation (no-resolvable-model via
+  ``_resolve_model``; a bad ``operation``; ``input_class`` not a
+  ``@strawberry.input`` type; the diverging-field-name rejection);
+- an explicit ``permission_classes`` override honored;
 - the ``_resolve_model`` overridable seam;
 - declaration registration (concrete registered, abstract base not, post-finalize
   rejected);
@@ -17,9 +15,13 @@ Covers the spec-036 surface (``django_strawberry_framework/mutations/sets.py``):
   colliding on one generated name raise ``ConfigurationError``, and the
   ``registry.clear()`` co-clear resets both the input/payload ledger and the
   declaration registry;
-- the no-registered-primary-type finalize error (zero-type vs ambiguous phrasings);
+- the ambiguous vs zero-type primary-type finalize phrasings;
 - the namespace-isolation contract (a mutation ``Meta`` key is not a ``DjangoType``
   ``Meta`` key, Decision 12).
+
+The shared ``Meta`` rules every flavor applies (missing operation, unknown key,
+``fields`` + ``exclude``, the permission default, the missing primary type) are
+pinned per flavor in ``tests/test_write_mixins.py``.
 
 Metaclass / validation / bind. The composed schema's bound mutations are live
 in ``examples/fakeshop/test_query/test_products_api.py`` and
@@ -159,41 +161,6 @@ def test_meta_bad_operation_raises() -> None:
             class Meta:
                 model = product_models.Item
                 operation = "upsert"
-
-
-def test_meta_missing_operation_raises() -> None:
-    """A missing ``operation`` raises the same operation error (``None`` is not valid)."""
-    with pytest.raises(ConfigurationError, match="operation must be one of"):
-
-        @definition_raises
-        class CreateItem(DjangoMutation):
-            class Meta:
-                model = product_models.Item
-
-
-def test_meta_unknown_key_raises() -> None:
-    """A stray ``Meta`` key raises the typo guard (mutation-local allowed set)."""
-    with pytest.raises(ConfigurationError, match="unknown keys"):
-
-        @definition_raises
-        class CreateItem(DjangoMutation):
-            class Meta:
-                model = product_models.Item
-                operation = "create"
-                widget = "nope"
-
-
-def test_meta_fields_and_exclude_both_raises() -> None:
-    """Declaring both ``fields`` and ``exclude`` raises (mutual exclusion at creation)."""
-    with pytest.raises(ConfigurationError, match="both `fields` and `exclude`"):
-
-        @definition_raises
-        class CreateItem(DjangoMutation):
-            class Meta:
-                model = product_models.Item
-                operation = "create"
-                fields = ("name",)
-                exclude = ("description",)
 
 
 @pytest.mark.parametrize(
@@ -539,17 +506,6 @@ def test_meta_applicable_input_override_is_accepted(
 # ---------------------------------------------------------------------------
 # permission_classes default + override
 # ---------------------------------------------------------------------------
-
-
-def test_permission_classes_defaults_to_django_model_permission() -> None:
-    """A ``Meta`` with no ``permission_classes`` resolves to ``[DjangoModelPermission]``."""
-
-    class CreateItem(DjangoMutation):
-        class Meta:
-            model = product_models.Item
-            operation = "create"
-
-    assert CreateItem._mutation_meta.permission_classes == (DjangoModelPermission,)
 
 
 def test_permission_classes_explicit_override_honored() -> None:
@@ -1453,20 +1409,6 @@ def test_registry_clear_co_clears_mutation_namespace_and_declarations() -> None:
 # ---------------------------------------------------------------------------
 # No-registered-primary-type finalize error (Decision 11 / Error-shapes)
 # ---------------------------------------------------------------------------
-
-
-def test_bind_no_registered_type_raises_no_type_to_return() -> None:
-    """A mutation over a model with no registered ``DjangoType`` raises at finalize."""
-
-    class CreatePeriodical(DjangoMutation):
-        class Meta:
-            model = library_models.Periodical
-            operation = "create"
-
-    assert CreatePeriodical in iter_mutations()
-
-    with pytest.raises(ConfigurationError, match="no type to return"):
-        finalize_django_types()
 
 
 def test_bind_resolve_primary_distinguishes_ambiguous_from_zero_type() -> None:

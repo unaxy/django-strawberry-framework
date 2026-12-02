@@ -460,16 +460,29 @@ def test_definition_fields_class_slot_is_reserved_but_unpopulated() -> None:
     assert definition.fields_class is None
 
 
-def test_meta_filterset_class_is_allowed_not_deferred() -> None:
-    """``Meta.filterset_class`` ships per spec-027 Decision 7 (promotion gate)."""
-    assert "filterset_class" in ALLOWED_META_KEYS
-    assert "filterset_class" not in DEFERRED_META_KEYS
+@pytest.mark.parametrize(
+    "key",
+    [
+        "filterset_class",
+        "orderset_class",
+        "relation_shapes",
+        "interfaces",
+        "connection",
+        "globalid_strategy",
+        "filesystem_path_fields",
+        "cursor_field",
+        "nullable_overrides",
+        "required_overrides",
+    ],
+)
+def test_shipped_meta_key_is_allowed_not_deferred(key: str) -> None:
+    """A key whose subsystem applies it end-to-end is allowed and never deferred.
 
-
-def test_meta_orderset_class_is_allowed_not_deferred() -> None:
-    """``Meta.orderset_class`` ships in spec-028 (Decision-7 promotion gate)."""
-    assert "orderset_class" in ALLOWED_META_KEYS
-    assert "orderset_class" not in DEFERRED_META_KEYS
+    This keeps ``"interfaces"`` out of ``test_meta_rejects_each_deferred_key``, where
+    the ``_validate_interfaces`` shape error would satisfy the deferred-key ``match=``.
+    """
+    assert key in ALLOWED_META_KEYS
+    assert key not in DEFERRED_META_KEYS
 
 
 def _declare_category_type_with_interface(entry: object) -> None:
@@ -565,12 +578,6 @@ def test_connection_key_requires_relay_node() -> None:
     message = str(excinfo.value)
     assert "requires a Relay-Node-shaped type" in message
     assert "add `relay.Node` to `Meta.interfaces` or inherit `relay.Node` directly." in message
-
-
-def test_meta_relation_shapes_in_allowed_meta_keys() -> None:
-    """``relation_shapes`` is supported rather than deferred (spec-032 Decision 7)."""
-    assert "relation_shapes" in ALLOWED_META_KEYS
-    assert "relation_shapes" not in DEFERRED_META_KEYS
 
 
 def _declare_relation_shapes_type(
@@ -757,20 +764,6 @@ def test_relation_shapes_on_consumer_assigned_relation_raises() -> None:
     assert "owns that field's shape" in message
 
 
-def test_interfaces_is_shipped_not_deferred() -> None:
-    """``interfaces`` is a shipped Meta key (in ``ALLOWED_META_KEYS``), not deferred.
-
-    Keeps ``"interfaces"`` out of ``test_meta_rejects_each_deferred_key``, where it
-    would pass for the wrong reason - the
-    ``_validate_interfaces`` shape error happens to contain the substring
-    ``"interfaces"``, so the deferred-key ``match=`` regex would be satisfied by a
-    shape-validation message rather than a deferred-key message. The
-    ``_validate_interfaces`` spec-015 Decision 4 validator is the full shipped contract.
-    """
-    assert "interfaces" in ALLOWED_META_KEYS
-    assert "interfaces" not in DEFERRED_META_KEYS
-
-
 def test_select_fields_signature_accepts_validated_specs() -> None:
     """``_select_fields`` consumes the already-normalized specs from ``_ValidatedMeta``.
 
@@ -819,12 +812,6 @@ def test_meta_filterset_class_accepts_filterset_subclass() -> None:
 
     definition = CategoryType.__django_strawberry_definition__
     assert definition.filterset_class is CategoryFilter
-
-
-def test_meta_connection_in_allowed_meta_keys() -> None:
-    """``Meta.connection`` is supported rather than deferred (spec-030 Decision 8)."""
-    assert "connection" in ALLOWED_META_KEYS
-    assert "connection" not in DEFERRED_META_KEYS
 
 
 def test_meta_connection_non_dict_raises() -> None:
@@ -954,12 +941,6 @@ def test_meta_connection_absent_leaves_definition_none() -> None:
 # ---------------------------------------------------------------------------
 # Meta.globalid_strategy + RELAY_GLOBALID_STRATEGY precedence (spec-031)
 # ---------------------------------------------------------------------------
-
-
-def test_meta_globalid_strategy_in_allowed_meta_keys() -> None:
-    """``Meta.globalid_strategy`` is supported rather than deferred (spec-031 Decision 6)."""
-    assert "globalid_strategy" in ALLOWED_META_KEYS
-    assert "globalid_strategy" not in DEFERRED_META_KEYS
 
 
 def test_meta_globalid_strategy_unknown_string_raises() -> None:
@@ -1992,14 +1973,6 @@ def _make_override_type(
     return type("OverrideType", (DjangoType,), {"Meta": meta_cls, **(namespace or {})})
 
 
-def test_nullable_overrides_in_allowed_meta_keys() -> None:
-    """Both nullability override keys are supported rather than deferred (Decision 6)."""
-    assert "nullable_overrides" in ALLOWED_META_KEYS
-    assert "required_overrides" in ALLOWED_META_KEYS
-    assert "nullable_overrides" not in DEFERRED_META_KEYS
-    assert "required_overrides" not in DEFERRED_META_KEYS
-
-
 def test_override_keeps_the_registered_choice_enum_object() -> None:
     """A nullability override wraps the registry's own generated enum, never a copy of it.
 
@@ -2215,8 +2188,13 @@ def _make_file_override_model_type(
 # unnamed sibling for.
 
 
-def test_meta_required_overrides_forces_non_null_file_output() -> None:
-    """``Meta.required_overrides`` on a ``FileField`` yields the BARE ``DjangoFileType``.
+@pytest.mark.parametrize(
+    ("named", "control"),
+    [("attachment", "image"), ("image", "attachment")],
+    ids=["file", "image"],
+)
+def test_meta_required_overrides_forces_non_null_file_output(named: str, control: str) -> None:
+    """``Meta.required_overrides`` on a file or image column yields its BARE output type.
 
     The file/image output object is nullable by default (spec-037 Decision 4), and
     ``required_overrides`` is the documented opt-out from that default. This pins
@@ -2225,30 +2203,17 @@ def test_meta_required_overrides_forces_non_null_file_output() -> None:
     the converter-level tests pin only the ``force_nullable`` keyword one layer
     below the contract's own spelling.
 
-    ``image`` is the control: an unnamed sibling file/image column in the SAME
-    type stays ``| None``, so a passing first assertion cannot be explained by
-    "file columns are non-null".
+    The unnamed sibling column in the SAME type is the control and stays ``| None``,
+    so a passing first assertion cannot be explained by "file columns are non-null";
+    each direction runs, so the branch is not ``FileField``-only.
     """
+    outputs = {"attachment": DjangoFileType, "image": DjangoImageType}
     model = _make_path_optin_model()
-    override_type = _make_path_optin_type(model, required_overrides=("attachment",))
+    override_type = _make_path_optin_type(model, required_overrides=(named,))
     finalize_django_types()
 
-    assert override_type.__annotations__["attachment"] is DjangoFileType
-    assert override_type.__annotations__["image"] == (DjangoImageType | None)
-
-
-def test_meta_required_overrides_forces_non_null_image_output() -> None:
-    """The override reaches an ``ImageField`` too, so the branch is not ``FileField``-only.
-
-    ``attachment`` is the control in the mirrored direction: the unnamed file
-    column stays ``| None`` while the named image column loses it.
-    """
-    model = _make_path_optin_model()
-    override_type = _make_path_optin_type(model, required_overrides=("image",))
-    finalize_django_types()
-
-    assert override_type.__annotations__["image"] is DjangoImageType
-    assert override_type.__annotations__["attachment"] == (DjangoFileType | None)
+    assert override_type.__annotations__[named] is outputs[named]
+    assert override_type.__annotations__[control] == (outputs[control] | None)
 
 
 def test_meta_nullable_overrides_on_a_file_column_is_a_no_op() -> None:
@@ -2303,12 +2268,6 @@ def _make_path_optin_type(
         },
     )
     return type("PathOptInType", (DjangoType,), {"Meta": meta_cls, **(namespace or {})})
-
-
-def test_filesystem_path_fields_is_an_allowed_meta_key() -> None:
-    """``Meta.filesystem_path_fields`` is ALLOWED and not a deferred-key promotion."""
-    assert "filesystem_path_fields" in ALLOWED_META_KEYS
-    assert "filesystem_path_fields" not in DEFERRED_META_KEYS
 
 
 def test_filesystem_path_fields_opts_an_image_column_into_the_image_sibling() -> None:
@@ -2464,12 +2423,6 @@ def test_exclude_accepts_a_frozenset_too() -> None:
 # =============================================================================
 # Meta.cursor_field validation (the keyset-cursor opt-in's class-creation stage)
 # =============================================================================
-
-
-def test_meta_cursor_field_in_allowed_meta_keys() -> None:
-    """``Meta.cursor_field`` is supported rather than accepted as a deferred setting."""
-    assert "cursor_field" in ALLOWED_META_KEYS
-    assert "cursor_field" not in DEFERRED_META_KEYS
 
 
 def test_meta_cursor_field_valid_declaration_lands_on_definition() -> None:
@@ -2863,21 +2816,21 @@ def _exec_pep563_module(program: str, module_name: str) -> dict[str, type[Django
     return module.__dict__
 
 
-def test_pep563_auto_annotation_synthesizes_model_inferred_type() -> None:
-    """`name: auto` in a PEP 563 consumer still synthesizes the model type.
+_PEP563_AUTO_SPELLINGS = pytest.mark.parametrize(
+    ("import_line", "spelling"),
+    [("from strawberry import auto", "auto"), ("import strawberry", "strawberry.auto")],
+    ids=["imported", "dotted"],
+)
 
-    Under ``from __future__ import annotations`` the marker reaches
-    ``__init_subclass__`` as the STRING "auto" - raw annotation values are
-    never evaluated there. ``_is_auto_annotation`` must accept that spelling
-    or the field is misclassified as consumer-authored, no synthesis runs,
-    and the literal string rides into ``cls.__annotations__``.
-    """
-    namespace = _exec_pep563_module(
-        """
+
+def _pep563_auto_program(import_line: str, spelling: str, fields: str) -> str:
+    """A PEP 563 consumer module annotating ``Category.name`` with ``spelling``."""
+    return f"""
 from __future__ import annotations
 
+{import_line}
+
 from django_strawberry_framework import DjangoType
-from strawberry import auto
 
 from apps.products.models import Category
 
@@ -2885,49 +2838,30 @@ from apps.products.models import Category
 class PEP563AutoType(DjangoType):
     class Meta:
         model = Category
-        fields = ("id", "name")
+        fields = {fields}
 
-    name: auto
-""",
-        "test_base_pep563_auto",
-    )
-    pep563_type = namespace["PEP563AutoType"]
-    assert pep563_type.__annotations__["name"] is str
-    finalize_django_types()
-    assert get_object_definition(pep563_type) is not None
+    name: {spelling}
+"""
 
 
-def test_pep563_dotted_auto_annotation_synthesizes_model_inferred_type() -> None:
-    """`name: strawberry.auto` in a PEP 563 consumer is the same marker.
+@_PEP563_AUTO_SPELLINGS
+def test_pep563_auto_annotation_synthesizes_model_inferred_type(
+    import_line: str,
+    spelling: str,
+) -> None:
+    """`name: auto` / `name: strawberry.auto` in a PEP 563 consumer synthesizes the model type.
 
-    ``auto`` has two source spellings - the imported name and the dotted
-    ``strawberry.auto`` attribute - and PEP 563 preserves whichever the
-    consumer wrote as the raw annotation STRING. Recognizing only "auto"
-    misclassified the dotted spelling as a consumer-authored annotation, so
-    no synthesis ran and the literal string rode into
-    ``cls.__annotations__``.
+    Under ``from __future__ import annotations`` the marker reaches
+    ``__init_subclass__`` as the raw annotation STRING the consumer wrote, in
+    either source spelling. ``_is_auto_annotation`` must accept both or the field
+    is misclassified as consumer-authored, no synthesis runs, and the literal
+    string rides into ``cls.__annotations__``.
     """
     namespace = _exec_pep563_module(
-        """
-from __future__ import annotations
-
-import strawberry
-
-from django_strawberry_framework import DjangoType
-
-from apps.products.models import Category
-
-
-class PEP563DottedAutoType(DjangoType):
-    class Meta:
-        model = Category
-        fields = ("id", "name")
-
-    name: strawberry.auto
-""",
-        "test_base_pep563_dotted_auto",
+        _pep563_auto_program(import_line, spelling, '("id", "name")'),
+        f"test_base_pep563_{spelling.replace('.', '_')}",
     )
-    pep563_type = namespace["PEP563DottedAutoType"]
+    pep563_type = namespace["PEP563AutoType"]
     assert pep563_type.__annotations__["name"] is str
     finalize_django_types()
     assert get_object_definition(pep563_type) is not None
@@ -2970,28 +2904,13 @@ class PEP563ForeignDottedType(DjangoType):
     assert get_object_definition(pep563_type) is not None
 
 
-def test_pep563_unselected_dotted_auto_annotation_raises() -> None:
-    """The unselected-`auto` guard fires for the dotted spelling too."""
+@_PEP563_AUTO_SPELLINGS
+def test_pep563_unselected_auto_annotation_raises(import_line: str, spelling: str) -> None:
+    """The unselected-`auto` guard fires for either PEP 563 string spelling."""
     with pytest.raises(ConfigurationError, match=r"not selected in Meta\.fields"):
-        _exec_pep563_module(
-            """
-from __future__ import annotations
-
-import strawberry
-
-from django_strawberry_framework import DjangoType
-
-from apps.products.models import Category
-
-
-class PEP563UnselectedDottedAutoType(DjangoType):
-    class Meta:
-        model = Category
-        fields = ("id",)
-
-    name: strawberry.auto
-""",
-            "test_base_pep563_unselected_dotted_auto",
+        _ = _exec_pep563_module(
+            _pep563_auto_program(import_line, spelling, '("id",)'),
+            f"test_base_pep563_unselected_{spelling.replace('.', '_')}",
         )
 
 
@@ -3033,30 +2952,6 @@ class PEP563RelationAutoType(DjangoType):
     assert pep563_type.__annotations__["items"] is PendingRelationAnnotation
     finalize_django_types()
     assert get_object_definition(pep563_type) is not None
-
-
-def test_pep563_unselected_auto_annotation_raises() -> None:
-    """The unselected-`auto` guard fires for the PEP 563 string spelling too."""
-    with pytest.raises(ConfigurationError, match=r"not selected in Meta\.fields"):
-        _exec_pep563_module(
-            """
-from __future__ import annotations
-
-from django_strawberry_framework import DjangoType
-from strawberry import auto
-
-from apps.products.models import Category
-
-
-class PEP563UnselectedAutoType(DjangoType):
-    class Meta:
-        model = Category
-        fields = ("id",)
-
-    name: auto
-""",
-            "test_base_pep563_unselected_auto",
-        )
 
 
 def test_auto_string_spelling_accepted_without_future_import() -> None:

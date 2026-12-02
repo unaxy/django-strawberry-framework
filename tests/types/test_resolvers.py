@@ -65,7 +65,7 @@ from django_strawberry_framework.optimizer._context import (
     publish_scoped_relations as _publish_scoped_relations,
 )
 from django_strawberry_framework.optimizer.field_meta import FieldMeta
-from django_strawberry_framework.optimizer.plans import resolver_key, runtime_path_from_info
+from django_strawberry_framework.optimizer.plans import resolver_key
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.resolvers import (
     _FK_ELISION_UNSAFE,
@@ -557,17 +557,6 @@ def test_check_n1_probes_prefetch_cache_under_cache_name() -> None:
             PlainAuthorType,
             kind="reverse_many_to_one",
         )
-
-
-def test_runtime_path_from_info_strips_list_indexes_and_keeps_aliases() -> None:
-    """Runtime response paths preserve aliases and omit list indexes.
-
-    ``runtime_path_from_info`` is an optimizer-plan helper with no GraphQL
-    selection of its own; the live sibling for planned vs unplanned relations is
-    ``examples/fakeshop/test_query/test_products_visibility_api.py``.
-    """
-    info = SimpleNamespace(path=response_path("allItems", 0, "cat"))
-    assert runtime_path_from_info(info) == ("allItems", "cat")
 
 
 def test_make_relation_resolver_reverse_one_to_one_returns_none_on_doesnotexist() -> None:

@@ -72,7 +72,7 @@ A key that is validated but never applied is a bug — failure class 4 of `## Pr
 
 A key may also enter as accepted **without ever having been deferred**, when its feature ships in the same change that adds the key. There is no promotion to make in that case, and the rule is satisfied trivially rather than waived; the distinction is worth keeping visible so a net-new accepted key is never mistaken for a promotion whose end-to-end check was skipped.
 
-[`Meta.interfaces`][glossary-metainterfaces] is a promoted key: it is accepted and applied end-to-end — validated by `types/base.py::_validate_interfaces` and injected into the generated type's bases by the finalizer's `apply_interfaces` step — and `tests/types/test_base.py::test_interfaces_is_shipped_not_deferred` pins that it is not also in `DEFERRED_META_KEYS`.
+[`Meta.interfaces`][glossary-metainterfaces] is a promoted key: it is accepted and applied end-to-end — validated by `types/base.py::_validate_interfaces` and injected into the generated type's bases by the finalizer's `apply_interfaces` step — and the `interfaces` row of `tests/types/test_base.py::test_shipped_meta_key_is_allowed_not_deferred` pins that it is not also in `DEFERRED_META_KEYS`.
 
 ## Coordination with `spec-001-django_types-0_0_1.md` and `spec-002-optimizer-0_0_2.md`
 

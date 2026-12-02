@@ -887,9 +887,8 @@ Rationale companion: [Decision 10][rationale-d10].
   data"). [`Meta.nullable_overrides`][glossary-metanullable-overrides] on a file column
   is a redundant declaration the validator **accepts** and the annotation ignores. Both
   directions are pinned through the public `Meta` surface by
-  `tests/types/test_base.py::test_meta_required_overrides_forces_non_null_file_output`,
-  `tests/types/test_base.py::test_meta_required_overrides_forces_non_null_image_output`
-  and `tests/types/test_base.py::test_meta_nullable_overrides_on_a_file_column_is_a_no_op`;
+  `tests/types/test_base.py::test_meta_required_overrides_forces_non_null_file_output`
+  (one row per file and image column) and `tests/types/test_base.py::test_meta_nullable_overrides_on_a_file_column_is_a_no_op`;
   the two `required_overrides` rows carry an un-overridden sibling file/image column in
   the same type as their control.
 - **Storage without local `path`.** The absolute filesystem `path` is not a default

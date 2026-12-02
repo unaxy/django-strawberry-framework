@@ -5,14 +5,12 @@ Covers ``django_strawberry_framework/rest_framework/sets.py``:
 - the serializer ``Meta`` validation matrix at class creation (missing /
   wrong-type ``serializer_class``; a plain ``serializers.Serializer`` with no
   model rejected; a ``ModelSerializer`` with no ``Meta.model`` rejected;
-  ``operation = "delete"`` rejected; missing ``operation`` rejected;
-  ``serializer_class`` accepted as a known key; ``fields`` + ``exclude`` both set;
-  bare-string ``optional_fields``; unknown key);
+  ``serializer_class`` accepted as a known key; bare-string ``optional_fields``;
+  ``model`` an unknown key);
 - the public surface (``from django_strawberry_framework import SerializerMutation``
   resolves through the root ``__getattr__``; NOT in ``__all__``);
-- declaration registration (the serializer flavor rides the ``DjangoMutation``
-  registry, NOT the plain-form registry; the abstract base registers nowhere;
-  late declaration after finalize rejected);
+- declaration registration (the abstract base registers nowhere; late declaration
+  after finalize rejected);
 - the phase-2.5 bind (the ``bind_mutations()`` path - the serializer-derived input
   materializes into ``rest_framework.inputs`` under its own name and the mutation's
   ``<Name>Data`` slot the ``data:`` reference names, the model-backed ``<Name>Payload``
@@ -26,12 +24,16 @@ Covers ``django_strawberry_framework/rest_framework/sets.py``:
   injecting declaration that materializes a narrowed shape FIRST does NOT poison
   the per-shape build cache for a later non-injecting declaration over the same
   shape);
-- the no-registered-primary-type finalize error;
 - choice fields over a choice column at finalize: a declared flat ``ChoiceField`` over a
   grouped column binds whether the column is read as ``str`` or not at all, an auto-generated
   one is refused (it would take the read enum), and a declared value the column does not list
   is refused over a grouped or a flat column whatever reads it;
 - the model-flavor seam defaults (the model base keeps its allowed keys and binds).
+
+The shared ``Meta`` rules ``SerializerMutation`` applies with the other flavors
+(operation, unknown key, ``fields`` + ``exclude``, the permission default, the
+mutation registry, the missing primary type) are pinned per flavor in
+``tests/test_write_mixins.py``.
 
 System-under-test is the base / validation / bind, run against the products
 ``Item`` / ``Category`` FK fixtures + package-local ``ModelSerializer`` fixtures.
@@ -68,7 +70,6 @@ from typing_extensions import override
 
 import django_strawberry_framework
 from django_strawberry_framework import (
-    DjangoModelPermission,
     DjangoMutation,
     DjangoMutationField,
     DjangoSchema,
@@ -253,32 +254,6 @@ def test_modelserializer_non_model_meta_model_raises_at_class_creation() -> None
                 operation = "create"
 
 
-def test_delete_operation_rejected() -> None:
-    """``operation = "delete"`` is rejected via the shared non-delete message.
-
-    DRF serializers do not delete.
-    """
-    serializer_cls = _item_serializer()
-    with pytest.raises(ConfigurationError, match="operation must be one of"):
-
-        @definition_raises
-        class DeleteItem(SerializerMutation):
-            class Meta:
-                serializer_class = serializer_cls
-                operation = "delete"
-
-
-def test_missing_operation_rejected() -> None:
-    """A missing ``operation`` is rejected (``None`` invalid)."""
-    serializer_cls = _item_serializer()
-    with pytest.raises(ConfigurationError, match="operation must be one of"):
-
-        @definition_raises
-        class CreateItem(SerializerMutation):
-            class Meta:
-                serializer_class = serializer_cls
-
-
 def test_serializer_class_accepted_as_known_key() -> None:
     """A valid ``SerializerMutation`` declaration does not raise; the snapshot is stamped."""
     serializer_cls = _item_serializer()
@@ -291,18 +266,6 @@ def test_serializer_class_accepted_as_known_key() -> None:
     assert CreateItem._mutation_meta.serializer_class is serializer_cls
     assert CreateItem._mutation_meta.model is product_models.Item
     assert CreateItem._mutation_meta.operation == "create"
-
-
-def test_unset_permission_classes_keeps_model_permission_default() -> None:
-    """An unset ``permission_classes`` resolves to ``[DjangoModelPermission]`` (the 036 write-auth seam)."""
-    serializer_cls = _item_serializer()
-
-    class CreateItem(SerializerMutation):
-        class Meta:
-            serializer_class = serializer_cls
-            operation = "create"
-
-    assert CreateItem._mutation_meta.permission_classes == (DjangoModelPermission,)
 
 
 def test_permission_classes_accepted_as_known_key() -> None:
@@ -337,20 +300,6 @@ def test_invalid_permission_classes_message_names_the_serializer_site() -> None:
                 serializer_class = serializer_cls
                 operation = "create"
                 permission_classes = [123]
-
-
-def test_fields_and_exclude_both_raises() -> None:
-    """Declaring both ``fields`` and ``exclude`` raises."""
-    serializer_cls = _item_serializer()
-    with pytest.raises(ConfigurationError, match="both `fields` and `exclude`"):
-
-        @definition_raises
-        class CreateItem(SerializerMutation):
-            class Meta:
-                serializer_class = serializer_cls
-                operation = "create"
-                fields = ("name",)
-                exclude = ("description",)
 
 
 def test_optional_fields_bare_string_rejected_at_class_creation() -> None:
@@ -483,19 +432,6 @@ def test_unordered_name_keys_are_stored_in_canonical_order(
     assert CreateNamedItem._mutation_meta.injected_fields == tuple(canonical_order(injected))
 
 
-def test_unknown_meta_key_raises() -> None:
-    """A stray ``Meta`` key raises the typo guard."""
-    serializer_cls = _item_serializer()
-    with pytest.raises(ConfigurationError, match="unknown keys"):
-
-        @definition_raises
-        class CreateItem(SerializerMutation):
-            class Meta:
-                serializer_class = serializer_cls
-                operation = "create"
-                widget = "nope"
-
-
 def test_model_key_is_unknown() -> None:
     """``model`` is NOT an allowed serializer key (the serializer allowed set omits it)."""
     serializer_cls = _item_serializer()
@@ -512,19 +448,6 @@ def test_model_key_is_unknown() -> None:
 # ---------------------------------------------------------------------------
 # Declaration registration
 # ---------------------------------------------------------------------------
-
-
-def test_serializer_mutation_registers_in_mutation_registry() -> None:
-    """A concrete ``SerializerMutation`` rides the ``DjangoMutation`` declaration registry."""
-    serializer_cls = _item_serializer()
-
-    class CreateItem(SerializerMutation):
-        class Meta:
-            serializer_class = serializer_cls
-            operation = "create"
-
-    assert CreateItem in iter_mutations()
-    assert CreateItem not in iter_form_mutations()
 
 
 def test_abstract_base_registers_nowhere() -> None:
@@ -638,27 +561,6 @@ def test_update_binds_partial_input() -> None:
     finalize_django_types()
     assert "ItemSerializerPartialInput" in serializer_materialized_names
     assert UpdateItem._input_class is serializer_materialized_names["ItemSerializerPartialInput"]
-
-
-def test_no_registered_primary_type_raises_at_finalize() -> None:
-    """A ``SerializerMutation`` whose model has no registered ``DjangoType`` raises at finalize.
-
-    No primary type for the model means the mutation has no type to return - the
-    reused ``_resolve_primary_type`` path raises the "no registered DjangoType" /
-    "no type to return" error.
-    """
-    serializer_cls = _item_serializer()
-
-    class CreateItem(SerializerMutation):
-        class Meta:
-            serializer_class = serializer_cls
-            operation = "create"
-
-    assert CreateItem in iter_mutations()
-
-    # No DjangoType declared for Item this build.
-    with pytest.raises(ConfigurationError, match=r"no registered DjangoType|no type to return"):
-        finalize_django_types()
 
 
 # ---------------------------------------------------------------------------

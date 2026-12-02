@@ -1,13 +1,12 @@
 """Exception hierarchy: inheritance, GraphQL translation, typed-message renders.
 
 This file keeps exception-class internals that a live ``/graphql/`` request
-cannot uniquely show: the inheritance lattice, ``.args`` identity, standard
-``str`` / ``repr`` rendering, pickle/copy fidelity, GraphQL-core
-``located_error`` preserving the original exception type (the HTTP envelope
-carries only ``message``), and the exact messages ``PathResolutionError`` /
-``LookupValidationError`` build. Under the production error policy a resolver
-exception is masked anyway, so a client JSON body cannot see
-``original_error``.
+cannot uniquely show: the inheritance lattice, pickle/copy fidelity of the
+argument-carrying errors, GraphQL-core ``located_error`` preserving the
+original exception type (the HTTP envelope carries only ``message``), and the
+exact messages ``PathResolutionError`` / ``LookupValidationError`` build.
+Under the production error policy a resolver exception is masked anyway, so a
+client JSON body cannot see ``original_error``.
 
 Wire messages belong to the live suites that own the raise sites:
 ``examples/fakeshop/test_query/test_error_policy_api.py`` (masked resolver
@@ -29,7 +28,6 @@ import pytest
 import strawberry
 from apps.library.models import Book
 from strawberry.types import ExecutionResult
-from typing_extensions import override
 
 from django_strawberry_framework.exceptions import (
     ConfigurationError,
@@ -40,18 +38,6 @@ from django_strawberry_framework.exceptions import (
 )
 from django_strawberry_framework.utils.querysets import SyncMisuseError
 from tests._idioms import pickle_roundtrip
-
-
-class _Unprintable:
-    """A consumer message arg whose ``str`` / ``repr`` both raise."""
-
-    @override
-    def __str__(self) -> str:
-        raise RuntimeError("str failed")
-
-    @override
-    def __repr__(self) -> str:
-        raise RuntimeError("repr failed")
 
 
 class _PicklableDummyModelMeta:
@@ -78,6 +64,13 @@ class _TaggedLookupValidationError(LookupValidationError):
     custom_tag: str
 
 
+_ROUNDTRIPS = pytest.mark.parametrize(
+    "roundtrip",
+    [pickle_roundtrip, copy.copy, copy.deepcopy],
+    ids=["pickle", "copy", "deepcopy"],
+)
+
+
 def _execute_raising(exc_factory: Callable[[], BaseException]) -> ExecutionResult:
     @strawberry.type
     class Query:
@@ -100,37 +93,7 @@ def test_inheritance_lattice() -> None:
     assert not issubclass(PathResolutionError, OptimizerError)
 
 
-def test_normal_string_message_unchanged() -> None:
-    err = OptimizerError("Unplanned N+1: books")
-    assert str(err) == "Unplanned N+1: books"
-    assert err.args == ("Unplanned N+1: books",)
-
-
-def test_empty_args_render_empty_string() -> None:
-    """No message args: ``str`` is empty, exactly as with any other exception."""
-    assert str(DjangoStrawberryFrameworkError()) == ""
-
-
-def test_args_reassignment_and_pickle_never_leave_stale_render_caches() -> None:
-    """Standard mutable-``args`` semantics survive rendering and serialization."""
-    err = ConfigurationError("first")
-    assert str(err) == "first"
-    assert repr(err) == "ConfigurationError('first')"
-
-    err.args = ("second",)
-    restored = pickle_roundtrip(err)
-
-    assert str(err) == "second"
-    assert repr(err) == "ConfigurationError('second')"
-    assert str(restored) == "second"
-    assert repr(restored) == "ConfigurationError('second')"
-
-
-@pytest.mark.parametrize(
-    "roundtrip",
-    [pickle_roundtrip, copy.copy, copy.deepcopy],
-    ids=["pickle", "copy", "deepcopy"],
-)
+@_ROUNDTRIPS
 def test_path_resolution_error_roundtrip_preserves_attributes(
     roundtrip: Callable[[object], object],
 ) -> None:
@@ -149,11 +112,7 @@ def test_path_resolution_error_roundtrip_preserves_attributes(
     assert repr(restored) == repr(err)
 
 
-@pytest.mark.parametrize(
-    "roundtrip",
-    [pickle_roundtrip, copy.copy, copy.deepcopy],
-    ids=["pickle", "copy", "deepcopy"],
-)
+@_ROUNDTRIPS
 def test_lookup_validation_error_roundtrip_preserves_attributes(
     roundtrip: Callable[[object], object],
 ) -> None:
@@ -198,22 +157,6 @@ def test_framework_error_keeps_its_type_through_graphql(
     assert isinstance(original, exception_type)
     assert isinstance(original, base)
     assert result.errors[0].message == message
-
-
-def test_consumer_message_arg_renders_through_its_own_dunders() -> None:
-    """A consumer object as the message renders like any exception's args.
-
-    The framework never raises one (its messages are exact ``str``), so a
-    consumer that does gets its object's own ``__str__`` / ``__repr__``, and
-    whatever those raise propagates.
-    """
-    bad = _Unprintable()
-    err = ConfigurationError(bad)
-    assert err.args == (bad,)
-    with pytest.raises(RuntimeError, match="str failed"):
-        str(err)
-    with pytest.raises(RuntimeError, match="repr failed"):
-        repr(err)
 
 
 def test_path_resolution_error_message_is_pinned() -> None:

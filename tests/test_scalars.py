@@ -181,16 +181,12 @@ def test_strawberry_config_default_scalar_map_includes_bigint() -> None:
     assert cfg.scalar_map[BigInt].name == "BigInt"
 
 
-def test_strawberry_config_accepts_none_extra_scalar_map() -> None:
-    """Explicit ``extra_scalar_map=None`` matches the no-arg default."""
-    cfg = strawberry_config(extra_scalar_map=None)
-    assert len(cfg.scalar_map) == 1
-    assert BigInt in cfg.scalar_map
-
-
-def test_strawberry_config_accepts_empty_extra_scalar_map() -> None:
-    """``extra_scalar_map={}`` matches ``extra_scalar_map=None`` (edge case)."""
-    cfg = strawberry_config(extra_scalar_map={})
+@pytest.mark.parametrize("extra_scalar_map", [None, {}], ids=["none", "empty"])
+def test_strawberry_config_accepts_an_absent_extra_scalar_map(
+    extra_scalar_map: "Mapping[object, ScalarDefinition] | None",
+) -> None:
+    """``extra_scalar_map=None`` and ``extra_scalar_map={}`` match the no-arg default."""
+    cfg = strawberry_config(extra_scalar_map=extra_scalar_map)
     assert len(cfg.scalar_map) == 1
     assert BigInt in cfg.scalar_map
 

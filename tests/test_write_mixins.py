@@ -8,7 +8,8 @@ primitives (``normalize_meta_field_selection``,
 ``model_backed_permission_and_lock``), including their hostile-input reads; the
 declaration-ledger factory and the ``Meta``-validating metaclass; the frozen
 validated snapshot and the sealed ``_mutation_meta`` head; and the shared
-phase-2.5 drain (``bind_write_declarations``).
+phase-2.5 drain (``bind_write_declarations``); and, once per flavor, the shared
+``Meta`` rules each flavor's own ``_validate_meta`` applies.
 
 Class-creation and bind contracts a request cannot express: every row here
 raises or stashes at declaration / finalize time. The flavors' wire behavior is
@@ -18,6 +19,7 @@ live in ``examples/fakeshop/test_query/``.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -37,12 +39,21 @@ from django_strawberry_framework.forms.sets import (
     _ALLOWED_MODELFORM_META_KEYS,
     _ALLOWED_PLAIN_FORM_META_KEYS,
     DjangoFormMutation,
+    DjangoModelFormMutation,
     bind_form_mutations,
+    iter_form_mutations,
 )
 from django_strawberry_framework.mutations.inputs import _materialized_names
-from django_strawberry_framework.mutations.sets import _ALLOWED_MUTATION_META_KEYS, bind_mutations
+from django_strawberry_framework.mutations.sets import (
+    _ALLOWED_MUTATION_META_KEYS,
+    bind_mutations,
+    iter_mutations,
+)
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.rest_framework.sets import _ALLOWED_SERIALIZER_META_KEYS
+from django_strawberry_framework.rest_framework.sets import (
+    _ALLOWED_SERIALIZER_META_KEYS,
+    SerializerMutation,
+)
 from django_strawberry_framework.write_mixins import (
     COMMON_WRITE_META_KEYS,
     MODEL_BACKED_WRITE_META_KEYS,
@@ -65,6 +76,7 @@ from tests._idioms import (
     HostileHashStr,
     HostileRepr,
     InheritingModelPermission,
+    ModelSerializerBase,
     OverridingModelPermission,
 )
 
@@ -589,3 +601,124 @@ def test_validated_mutation_meta_record_refuses_slot_writes_and_deletes() -> Non
     # The validated configuration is untouched by all three attempts.
     assert snapshot.permission_classes == (DjangoModelPermission,)
     assert snapshot.operation == "create"
+
+
+# ---------------------------------------------------------------------------
+# The shared Meta rules, pinned once per flavor's ``_validate_meta``
+# ---------------------------------------------------------------------------
+
+
+def _item_model_form_meta() -> dict[str, object]:
+    """The ``Meta`` keys backing a ``DjangoModelFormMutation`` over products ``Item``."""
+
+    class ItemModelForm(forms.ModelForm[product_models.Item]):
+        class Meta:
+            model = product_models.Item
+            fields = ("name", "category", "is_private")
+
+    return {"form_class": ItemModelForm}
+
+
+def _item_serializer_meta() -> dict[str, object]:
+    """The ``Meta`` keys backing a ``SerializerMutation`` over products ``Item``."""
+
+    class ItemSerializer(ModelSerializerBase[product_models.Item]):
+        class Meta:
+            model = product_models.Item
+            fields = (
+                "name",
+                "description",
+                "category",
+                "is_private",
+            )
+
+    return {"serializer_class": ItemSerializer}
+
+
+_FLAVORS: dict[str, tuple[type[DjangoMutation], Callable[[], dict[str, object]]]] = {
+    "mutation": (DjangoMutation, lambda: {"model": product_models.Item}),
+    "model-form": (DjangoModelFormMutation, _item_model_form_meta),
+    "serializer": (SerializerMutation, _item_serializer_meta),
+}
+
+
+_BOTH_FIELDS_AND_EXCLUDE = {"operation": "create", "fields": ("name",), "exclude": ("category",)}
+
+
+def _declare_item_mutation(flavor: str, **meta: object) -> type[DjangoMutation]:
+    """Declare a ``flavor`` mutation over ``Item`` whose ``Meta`` adds ``meta`` to its backing."""
+    base, backing = _FLAVORS[flavor]
+
+    class CreateItem(base):
+        Meta = type("Meta", (), {**backing(), **meta})
+
+    return CreateItem
+
+
+@pytest.mark.parametrize(
+    ("flavor", "meta", "match"),
+    [
+        ("model-form", {"operation": "delete"}, "operation must be one of"),
+        ("serializer", {"operation": "delete"}, "operation must be one of"),
+        ("mutation", {}, "operation must be one of"),
+        ("model-form", {}, "operation must be one of"),
+        ("serializer", {}, "operation must be one of"),
+        ("mutation", {"operation": "create", "widget": "nope"}, "unknown keys"),
+        ("model-form", {"operation": "create", "widget": "nope"}, "unknown keys"),
+        ("serializer", {"operation": "create", "widget": "nope"}, "unknown keys"),
+        ("mutation", _BOTH_FIELDS_AND_EXCLUDE, "both `fields` and `exclude`"),
+        ("model-form", _BOTH_FIELDS_AND_EXCLUDE, "both `fields` and `exclude`"),
+        ("serializer", _BOTH_FIELDS_AND_EXCLUDE, "both `fields` and `exclude`"),
+    ],
+    ids=[
+        "model-form-delete",
+        "serializer-delete",
+        "mutation-missing-operation",
+        "model-form-missing-operation",
+        "serializer-missing-operation",
+        "mutation-unknown-key",
+        "model-form-unknown-key",
+        "serializer-unknown-key",
+        "mutation-fields-and-exclude",
+        "model-form-fields-and-exclude",
+        "serializer-fields-and-exclude",
+    ],
+)
+def test_every_flavor_applies_the_shared_meta_rules(
+    flavor: str,
+    meta: dict[str, object],
+    match: str,
+) -> None:
+    """Each flavor's own ``_validate_meta`` applies the shared operation, key and narrowing rules.
+
+    Forms and serializers never delete, so only those two flavors refuse ``delete``.
+    """
+    with pytest.raises(ConfigurationError, match=match):
+        _ = _declare_item_mutation(flavor, **meta)
+
+
+@pytest.mark.parametrize("flavor", _FLAVORS)
+def test_every_flavor_defaults_permission_classes_to_the_model_permission(flavor: str) -> None:
+    """An unset ``permission_classes`` resolves to ``(DjangoModelPermission,)``."""
+    mutation = _declare_item_mutation(flavor, operation="create")
+
+    assert mutation._mutation_meta.permission_classes == (DjangoModelPermission,)
+
+
+@pytest.mark.parametrize("flavor", ["model-form", "serializer"])
+def test_a_model_backed_flavor_rides_the_mutation_registry(flavor: str) -> None:
+    """A concrete form or serializer flavor records as a ``DjangoMutation``, not a plain form."""
+    mutation = _declare_item_mutation(flavor, operation="create")
+
+    assert mutation in iter_mutations()
+    assert mutation not in iter_form_mutations()
+
+
+@pytest.mark.parametrize("flavor", _FLAVORS)
+def test_every_flavor_without_a_registered_primary_type_fails_finalize(flavor: str) -> None:
+    """No ``DjangoType`` for the model leaves ``_resolve_primary_type`` no type to return."""
+    mutation = _declare_item_mutation(flavor, operation="create")
+    assert mutation in iter_mutations()
+
+    with pytest.raises(ConfigurationError, match="no type to return"):
+        finalize_django_types()

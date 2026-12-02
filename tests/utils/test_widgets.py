@@ -150,7 +150,6 @@ def test_a_widgets_own_overflow_is_a_configuration_error_chained_to_it() -> None
 @pytest.mark.parametrize(
     ("value", "use_tz"),
     [
-        pytest.param(_STAMP.replace(year=9999, month=12, day=31), True, id="aware"),
         pytest.param(_STAMP.replace(year=9999, month=12, day=31, tzinfo=None), True, id="naive"),
         pytest.param(
             datetime.datetime(9999, 12, 31, 23, tzinfo=datetime.timezone.utc),

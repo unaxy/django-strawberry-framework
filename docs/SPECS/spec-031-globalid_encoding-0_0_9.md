@@ -438,7 +438,7 @@ Tests live across the package-internal `tests/types/` tree and the `examples/fak
 
 ### Slice 1 — `tests/types/test_base.py` (extend)
 
-- `test_meta_globalid_strategy_in_allowed_meta_keys` — `"globalid_strategy"` in [`ALLOWED_META_KEYS`][base], not in [`DEFERRED_META_KEYS`][base].
+- the `globalid_strategy` row of `test_shipped_meta_key_is_allowed_not_deferred` — `"globalid_strategy"` in [`ALLOWED_META_KEYS`][base], not in [`DEFERRED_META_KEYS`][base].
 - `test_meta_globalid_strategy_unknown_string_raises` / `..._non_relay_type_raises` / `..._wrong_type_raises` — the three `_validate_globalid_strategy` failures raise [`ConfigurationError`][glossary-configurationerror].
 - `test_meta_globalid_strategy_callable_accepted_and_stored` — a well-formed `(type_cls, model, root)` callable validates and lands on the definition slot unchanged.
 - `test_meta_globalid_strategy_callable_wrong_arity_raises` / `..._callable_four_arg_signature_rejected` / `..._async_callable_raises` — a wrong-arity callable, the dropped-`info` four-arg shape, and an `async def` callable each raise [`ConfigurationError`][glossary-configurationerror] at type creation (the `inspect.signature` arity bind + the shared [`utils/typing.py::is_async_callable`][relay-utils-typing] guard).
