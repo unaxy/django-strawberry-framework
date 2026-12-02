@@ -66,7 +66,7 @@ Note which attribute this module never writes: ``_body``. Filling Django's cache
 would make ``HttpRequest.body`` short-circuit past its own
 ``DATA_UPLOAD_MAX_MEMORY_SIZE`` check, so the bounded branch hands its bytes back
 as a *stream* instead and leaves the property fully in charge (see
-:func:`_measured_by_bounded_read`). The package's job is to add a ceiling, never
+:func:`body_exceeds_limit`). The package's job is to add a ceiling, never
 to remove Django's.
 
 Seekability, measured rather than assumed
@@ -95,7 +95,7 @@ body would defeat Django's streaming upload handlers: a multipart body is bounde
 by its declared length and Django's own parser (spec-046 Decision 7).
 
 A request stream that fails mid-read is a broken or aborted client, so the
-bounded read (:func:`_bounded_read_exceeds_limit`) reports it as this module's
+bounded read in :func:`body_exceeds_limit` reports it as this module's
 fail-closed ``True`` rather than letting the ``OSError`` from the socket (which
 Django's own ``HttpRequest.read`` re-raises as ``UnreadablePostError``) escape the
 boundary and become a ``500`` and an error log for a request the package simply
@@ -174,8 +174,7 @@ def body_exceeds_limit(request: HttpRequest, limit: int) -> bool:
        from "over it" - and no further. An allowed body is handed back as a
        rewound stream, so ``HttpRequest.body`` still runs normally over the
        original bytes and Django's own ceiling still applies. A read that cannot
-       complete answers ``True`` without a measurement (see
-       :func:`_bounded_read_exceeds_limit`).
+       complete answers ``True`` without a measurement, and logs one ``WARNING``.
 
     Returns ``False`` without measuring anything in two states the package
     cannot bound and must not pretend to: no ``_stream`` at all (a synthetic
@@ -191,9 +190,51 @@ def body_exceeds_limit(request: HttpRequest, limit: int) -> bool:
     if stream is None or getattr(request, "_read_started", False):
         return False
     remaining = _measured_remaining(stream)
-    if remaining is None:
-        return _bounded_read_exceeds_limit(request, stream, limit)
-    return remaining > limit
+    if remaining is not None:
+        return remaining > limit
+    # The bounded read. A failure reading the request stream, closing it, or installing the
+    # replacement means the package cannot prove this body is within the limit, so it answers
+    # the fail-closed ``True`` and the caller's ordinary ``413``: an aborted or broken client
+    # (a non-seekable stream whose ``read`` raises ``OSError``, re-raised by Django as
+    # ``UnreadablePostError``) would otherwise propagate through
+    # ``views.py::_RequestBodyBoundaryMixin`` and past upstream's ``except HTTPException`` as
+    # a ``500`` and an error log. ``Exception``, never ``BaseException``: cancellation and
+    # process-control exceptions still propagate. A partially consumed stream is left as it
+    # is (``_read_started`` stays ``True``, ``_body`` is never written), so anything
+    # downstream that reached for the body would get Django's own ``RawPostDataException``
+    # rather than the collected prefix; the caller refuses the request instead.
+    try:
+        # Reads through ``request.read`` so Django keeps its own bookkeeping: it sets
+        # ``_read_started`` and translates a stream ``OSError`` into ``UnreadablePostError``.
+        # Over the limit the loop stops at ``limit + 1`` bytes, the chunks are never joined
+        # and the rest of the request stays unread.
+        chunks: list[bytes] = []
+        read_so_far = 0
+        while read_so_far <= limit:
+            chunk = request.read(min(_READ_CHUNK_BYTES, limit + 1 - read_so_far))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            read_so_far += len(chunk)
+        if read_so_far > limit:
+            return True
+        # Under the limit the prefix IS the whole body (the loop exits early only on
+        # end-of-stream), handed back as an equivalent byte source rather than by pre-filling
+        # Django's cache: writing ``request._body`` would make ``HttpRequest.body``
+        # short-circuit on it and disable Django's own ``DATA_UPLOAD_MAX_MEMORY_SIZE`` ceiling
+        # (a ``CONTENT_LENGTH`` comparison, plus a seekable-size check on the releases that
+        # have one, which the ``BytesIO`` satisfies); the package adds a ceiling, never
+        # removes one. ``_read_started`` goes back to the ``False`` the request was
+        # constructed with, true again because the installed stream is complete and unread.
+        _ = call_method(stream, "close")
+        request._stream = BytesIO(b"".join(chunks))
+        # basedpyright: django-stubs omits HttpRequest._read_started, which HttpRequest.read
+        # reads; the omission reads as an unknown attribute
+        request._read_started = False  # pyright: ignore[reportAttributeAccessIssue]
+    except Exception:
+        logger.warning(_UNREADABLE_STREAM_LOG_MESSAGE, type(stream).__name__, exc_info=True)
+        return True
+    return False
 
 
 def _measured_remaining(stream: object) -> int | None:
@@ -227,84 +268,3 @@ def _measured_remaining(stream: object) -> int | None:
     if end <= position:
         return None
     return end - position
-
-
-def _bounded_read_exceeds_limit(request: HttpRequest, stream: object, limit: int) -> bool:
-    """Measure by reading, and answer fail-closed if the stream will not be read.
-
-    The bounded read's error boundary, kept separate from the read itself so that
-    the measurement below can be written as the straight line it is. A failure
-    reading the request stream, closing it, or installing the replacement means
-    the package cannot prove this body is within the limit, so it produces the
-    fail-closed ``True`` and the caller's ordinary ``413``.
-
-    The shape this closes is an ordinary aborted or broken client: a non-seekable
-    request stream whose ``read`` raises ``OSError``, which Django re-raises as
-    ``django.http.request.UnreadablePostError``. Unguarded, that would propagate
-    through ``views.py::_RequestBodyBoundaryMixin`` and past upstream's
-    ``except HTTPException``, turning a client that hung up mid-upload into a
-    ``500`` and an error log.
-
-    ``Exception``, never ``BaseException`` - cancellation and process-control
-    exceptions still propagate. A partially consumed
-    stream is left as it is: ``_read_started`` stays ``True`` and ``_body`` is
-    never written, so if anything downstream did reach for the body it would get
-    Django's own ``RawPostDataException`` rather than the prefix this function
-    happened to collect. The caller refuses the request instead, and the prefix is
-    dropped with the request.
-    """
-    try:
-        return _measured_by_bounded_read(request, stream, limit)
-    except Exception:
-        logger.warning(_UNREADABLE_STREAM_LOG_MESSAGE, type(stream).__name__, exc_info=True)
-        return True
-
-
-def _measured_by_bounded_read(request: HttpRequest, stream: object, limit: int) -> bool:
-    """Read at most ``limit + 1`` bytes of ``stream``; report whether that exceeds ``limit``.
-
-    Reads through ``request.read`` rather than ``stream.read`` so Django keeps
-    ownership of its own bookkeeping: ``read`` sets ``_read_started`` and
-    translates a stream ``OSError`` into ``UnreadablePostError`` - which the caller
-    turns into this module's fail-closed answer, so the translation is kept for
-    Django's sake rather than for an error contract of its own.
-
-    Over the limit, the loop stops as soon as ``limit + 1`` bytes have arrived
-    and the collected chunks are **never joined** - the remainder of the request
-    is left unread and no over-limit ``bytes`` value is ever allocated.
-
-    Under it, the prefix *is* the whole body (the loop only exits early on
-    end-of-stream), and it is handed back by giving the request an equivalent
-    byte source rather than by pre-filling Django's cache: the consumed stream is
-    closed and replaced with a rewound ``BytesIO`` over those exact bytes, and
-    ``_read_started`` is reset to the ``False`` the request was constructed with -
-    which is now true again, because the installed stream is complete and
-    unread. ``HttpRequest.body`` therefore still runs in full when Strawberry asks
-    for the body: it returns the original bytes byte-for-byte, and, crucially, it
-    still applies **Django's own** ``DATA_UPLOAD_MAX_MEMORY_SIZE`` ceiling in
-    whatever form the installed Django implements it (a ``CONTENT_LENGTH``
-    comparison everywhere, plus a seekable-size check on the releases that have
-    one - which the substituted ``BytesIO`` now satisfies).
-
-    Writing ``request._body`` directly instead was the obvious shape and is
-    wrong: it makes ``HttpRequest.body`` short-circuit on its cache, silently
-    disabling Django's ceiling for every request that took this branch, so a
-    project relying on a ``DATA_UPLOAD_MAX_MEMORY_SIZE`` lower than the package cap
-    would lose it. The package must add a ceiling, never remove one.
-    """
-    chunks: list[bytes] = []
-    read_so_far = 0
-    while read_so_far <= limit:
-        chunk = request.read(min(_READ_CHUNK_BYTES, limit + 1 - read_so_far))
-        if not chunk:
-            break
-        chunks.append(chunk)
-        read_so_far += len(chunk)
-    if read_so_far > limit:
-        return True
-    _ = call_method(stream, "close")
-    request._stream = BytesIO(b"".join(chunks))
-    # basedpyright: django-stubs omits HttpRequest._read_started, which HttpRequest.read reads; the
-    # omission reads as an unknown attribute
-    request._read_started = False  # pyright: ignore[reportAttributeAccessIssue]
-    return False

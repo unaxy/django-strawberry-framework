@@ -59,7 +59,7 @@ chain.** Strawberry's ``on_operation`` teardowns unwind LIFO, so the
 first-listed extension tears down LAST. Masking must happen after every
 extension that reads ``original_error`` has had its turn - in particular
 ``debug.py::DjangoDebugExtension``, which is documented to run after any
-masking extension - so ``schema.py::_admitted_chain`` lists the policy ahead
+masking extension - so ``schema.py::DjangoSchema.get_extensions`` lists the policy ahead
 of every consumer extension. The resource policy goes behind them for the
 mirror-image reason: it gates BEFORE execution, so it sets up last, with its
 budget armed around every consumer hook; the error policy rewrites AFTER

@@ -817,7 +817,7 @@ overriding `Schema.process_errors`, a per-operation single id, omitting
 ### Decision 10 — Extension ORDER is load-bearing, and the error policy is FIRST
 
 Every operation's chain is `[DjangoErrorPolicyExtension, *consumer extensions,
-DjangoResourcePolicyExtension, …]` (`schema.py::_admitted_chain`): the error policy at
+DjangoResourcePolicyExtension, …]` (`schema.py::DjangoSchema.get_extensions`): the error policy at
 **index 0**, the consumer's extensions in their own order behind it.
 
 `on_operation` teardowns unwind **LIFO**, so the FIRST-listed extension tears down **LAST**.
@@ -969,7 +969,7 @@ transport.
 after the one response the masking hook is installed on, so no seam here reaches it.
 `DjangoSchema` therefore refuses a `config=` with Strawberry's
 `enable_experimental_incremental_execution` set, raising `ConfigurationError` at construction
-(`django_strawberry_framework/schema.py::_refuse_incremental_execution`), and no `DjangoSchema`
+(`django_strawberry_framework/schema.py::DjangoSchema.__init__`), and no `DjangoSchema`
 operation produces an incremental frame. The shape exclusion in `is_maskable_result` stays for
 the frame type upstream's signatures still name; a consumer assembling a plain
 `strawberry.Schema` around the exported extension with the flag on gets unmasked deferred
@@ -995,7 +995,7 @@ constants look like they want a setting.
 | 3 | `conf.py` | `ERROR_POLICY_KEY` and `error_policy_setting()`, a thin reader that validates nothing. |
 | 3 | `extensions/error_policy.py` | `DjangoErrorPolicyExtension`: the teardown, the streamed-frame hook (`on_stream_result`), the structural classifier, the replacement builder, the log call, and the shared `mask_execution_result` / `masking_is_active` / `is_maskable_result` / `schema_error_policy` helpers. |
 | 3 | `extensions/__init__.py`, `__init__.py` | Exports; the extension is root-exported because it is part of the default recipe. |
-| 3 | `schema.py` | `DjangoSchema(error_policy=…)` resolved at construction, `schema.error_policy` (read-only), `_admitted_chain` (the error policy first), `_consumer_extension_entries` (a supplied masker dropped), and `_masked_return` on `execute` / `execute_sync`. |
+| 3 | `schema.py` | `DjangoSchema(error_policy=…)` resolved at construction, `schema.error_policy` (read-only), `get_extensions` (the error policy first), `_consumer_extension_entries` (a supplied masker dropped), and `_masked_return` on `execute` / `execute_sync`. |
 | 4 | `examples/fakeshop/test_query/`, `examples/fakeshop/apps/*/tests/`, `tests/` | The rows in [Test plan](#test-plan). |
 | 5 | `docs/GLOSSARY.md` (DB), `docs/README.md`, `docs/TREE.md`, `README.md`, `TODAY.md`, `KANBAN.md` (DB) | Fold-in and the migration note. |
 

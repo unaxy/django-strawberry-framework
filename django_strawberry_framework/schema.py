@@ -422,7 +422,7 @@ class DjangoSchema(strawberry.Schema):
     as ``schema.error_policy``, and enforced by
     ``extensions/error_policy.py::DjangoErrorPolicyExtension``, which is FIRST in
     every operation's chain - the position is load-bearing, see
-    ``_admitted_chain``. Under ``settings.DEBUG = False`` an unexpected resolver
+    :meth:`get_extensions`. Under ``settings.DEBUG = False`` an unexpected resolver
     or hook exception therefore reaches the client as a stable message plus a
     correlation identifier rather than as whatever the exception happened to say.
     Opting out is explicit: ``DjangoSchema(error_policy={"enabled": False})``.
@@ -448,7 +448,7 @@ class DjangoSchema(strawberry.Schema):
 
     **Incremental delivery is refused at construction.** A ``config=`` with
     ``enable_experimental_incremental_execution`` set raises
-    ``ConfigurationError`` (:func:`_refuse_incremental_execution`): masking, the
+    ``ConfigurationError`` at construction: masking, the
     resource bounds and deadline, and the mutation transaction window each hold
     for one response per operation, and a ``@defer`` / ``@stream`` payload is
     delivered outside it.
@@ -512,7 +512,22 @@ class DjangoSchema(strawberry.Schema):
             resource_policy if declared_resource is None else declared_resource,
         )
         resolved_error = resolve_error_policy(error_policy)
-        _refuse_incremental_execution(config)
+        # Every guarantee this schema enforces holds for ONE response per operation (the error
+        # policy masks the result an operation hands back, the resource bounds and the deadline
+        # are armed for the operation's scope, a generated mutation's transaction spans the
+        # completion of its own payload), and a deferred payload is delivered after that
+        # response, outside all three. On the pinned graphql-core the flag has no executor and
+        # fails every operation with a raw ``RuntimeError`` outside every extension, so it is
+        # refused at startup. Read as Strawberry reads it - by truthiness, from the ``config=``
+        # argument, the only spelling that reaches it.
+        if config is not None and config.enable_experimental_incremental_execution:
+            raise ConfigurationError(
+                "DjangoSchema does not support incremental delivery (@defer / @stream): the "
+                "error policy, the execution resource bounds and deadline, and a generated "
+                "mutation's transaction are each enforced on one response per operation, "
+                "and a deferred payload is delivered outside it. Remove "
+                "enable_experimental_incremental_execution from the StrawberryConfig.",
+            )
         # Strawberry resolves an entry as ``ext if isinstance(ext, SchemaExtension)
         # else ext()``, so anything that is neither an instance nor callable would
         # fail at the first operation, deep inside the engine; it is named here.
@@ -575,11 +590,30 @@ class DjangoSchema(strawberry.Schema):
         """Resolve the entries into this operation's chain, between this schema's authorities.
 
         The chain is this schema's two enforcement authorities with the
-        consumer's resolved extensions between them (:func:`_admitted_chain`):
-        the error policy tears down last, so it is first, and the resource
-        policy sets up last, so it is last.
+        consumer's resolved extensions between them, and both positions are the
+        contract (spec-048 Decision 10). Strawberry's ``on_operation`` teardowns
+        unwind LIFO, so the first-listed error policy tears down last - and masking
+        must be last, after every extension that reads ``GraphQLError.original_error``
+        has had its turn (``extensions/debug.py::DjangoDebugExtension`` is exactly such
+        an extension). The resource policy is last for the mirror-image reason: it
+        gates BEFORE execution, so it sets up last, with its own budget armed around
+        every consumer hook, and its validation hook restates a rejection a consumer
+        validation hook ahead of it replaced, whatever validation cache the consumer
+        keeps. Both authorities are constructed fresh per operation and read their
+        configuration from this schema: an instance shared across operations would
+        share one set of charge counters between concurrent requests.
+
+        The mode marker goes last because it is not a hook at all: it declares which
+        executor is driving this operation, the runner reads it out of this list, and
+        ``get_extensions(sync=True)`` is ``execute_sync`` alone - that flag, not the
+        ambient event loop, names the executor (``utils/execution_mode.py``).
         """
-        return _admitted_chain(super().get_extensions(sync=sync), sync=sync)
+        return [
+            DjangoErrorPolicyExtension(),
+            *super().get_extensions(sync=sync),
+            DjangoResourcePolicyExtension(),
+            _OperationModeMarker(OperationMode.SYNC if sync else OperationMode.ASYNC),
+        ]
 
     @override
     def create_extensions_runner(
@@ -722,44 +756,6 @@ class DjangoSchema(strawberry.Schema):
         return source
 
 
-def _admitted_chain(resolved: list[SchemaExtension], *, sync: bool) -> list[SchemaExtension]:
-    """Return the schema's authorities around ``resolved``.
-
-    The error policy is FIRST and the resource policy LAST, and both positions
-    are the contract (spec-048 Decision 10). Strawberry's ``on_operation``
-    teardowns unwind LIFO, so the first-listed extension tears down last - and
-    masking must be last, after every extension that reads
-    ``GraphQLError.original_error`` has had its turn.
-    ``extensions/debug.py::DjangoDebugExtension`` is exactly such an extension
-    and is documented to be listed after any masking extension. The resource
-    policy is last for the mirror-image reason: it gates BEFORE execution, so it
-    wants to set up last, with its own budget armed around every consumer hook.
-
-    The resource policy's own validation hook restates a rejection a consumer
-    validation hook ahead of it replaced, and nothing sets up after it, so the
-    published rejection survives every consumer entry wherever the consumer put
-    a validation cache.
-
-    Both authorities are constructed fresh per operation and read their
-    configuration from this schema. An
-    instance shared across operations would share one set of charge counters
-    between concurrent requests.
-
-    The mode marker goes last because it is not a hook at all: it
-    declares which executor is driving this operation, the runner reads it out
-    of this list, and nothing in the chain's setup or teardown order has
-    anything to say about it (``utils/execution_mode.py``).
-    """
-    return [
-        DjangoErrorPolicyExtension(),
-        *resolved,
-        DjangoResourcePolicyExtension(),
-        # ``get_extensions(sync=True)`` is ``execute_sync`` alone: that flag, not the
-        # ambient event loop, names the executor driving the operation.
-        _OperationModeMarker(OperationMode.SYNC if sync else OperationMode.ASYNC),
-    ]
-
-
 def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:
     """Refuse two fields of one published type that this schema names alike.
 
@@ -824,36 +820,6 @@ def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:
                     "one would be served with the other's fields. Name generic specialisations "
                     "apart, as Strawberry's NameConverter.from_generic does.",
                 )
-
-
-def _refuse_incremental_execution(config: StrawberryConfig | None) -> None:
-    """Refuse a config that turns on incremental delivery (``@defer`` / ``@stream``).
-
-    Every guarantee this schema enforces is enforced on ONE response per
-    operation: the error policy masks the result an operation hands back, the
-    resource bounds and the deadline are armed for the operation's scope, and a
-    generated mutation's transaction spans the completion of its own payload.
-    A deferred payload is delivered after that response, outside all three, so
-    a schema that accepted the flag would publish those guarantees while serving
-    frames none of them reach. On the graphql-core this package pins the flag
-    has no executor at all and fails every operation with a raw ``RuntimeError``
-    outside every extension; refusing it here names that misconfiguration at
-    startup instead of on every request.
-
-    The flag is read the way Strawberry reads it - by truthiness, from the
-    ``config=`` argument - because that is what decides whether Strawberry takes
-    the incremental path. ``config`` is a keyword-only parameter of
-    :meth:`DjangoSchema.__init__`, so it is the only spelling that reaches it.
-    """
-    if config is None or not config.enable_experimental_incremental_execution:
-        return
-    raise ConfigurationError(
-        "DjangoSchema does not support incremental delivery (@defer / @stream): the "
-        "error policy, the execution resource bounds and deadline, and a generated "
-        "mutation's transaction are each enforced on one response per operation, "
-        "and a deferred payload is delivered outside it. Remove "
-        "enable_experimental_incremental_execution from the StrawberryConfig.",
-    )
 
 
 def _consumer_extension_entries(

@@ -737,7 +737,7 @@ with neither an integer, the page is `first = <cap>` (the rule graphene-django's
 applies), and `last: 0` with no integer `first` is the `first: 0` page.
 `::derive_connection_window_bounds`, `::derive_keyset_window_bounds` and
 `connection.py::_consume_fallback` all call it, so the planned window and the per-parent page
-are the same bounded page on both forks, and the `_page_bound` charge (0 for `last: 0`) is
+are the same bounded page on both forks, and the `_collection_rows` charge (0 for `last: 0`) is
 what the field serves. Nor does a negative cursor: `utils/connections.py::decode_offset_cursor`
 rejects a negative or non-canonical `after` / `before` index inside
 `::offset_engine_arguments`, which `::derive_connection_window_bounds` and
@@ -938,7 +938,7 @@ different envelope from the package's other typed failures.
 
 **`DjangoSchema` builds the extension; a consumer does not install it.**
 `schema.py::DjangoSchema.get_extensions` answers every operation with
-`schema.py::_admitted_chain`: a fresh `DjangoErrorPolicyExtension` first, the consumer's
+the chain it builds: a fresh `DjangoErrorPolicyExtension` first, the consumer's
 resolved extensions, a fresh `DjangoResourcePolicyExtension` reading the schema's own
 policy, and the operation's executor-mode marker. The extension is fresh per operation because a shared instance would
 share one set of charge counters across concurrent requests, and it is last so it sets up
@@ -1080,9 +1080,9 @@ check runs rather than about how long anything takes.
 | 1 | `resource_policy.py` (new) | `ResourcePolicy`, `DEFAULT_RESOURCE_POLICY`, `ResourceLimitExceeded`, `RESOURCE_LIMIT_ERROR_CODE`, `DST_RESOURCE_POLICY` / `DST_RESOURCE_DEADLINE`, `resolve_resource_policy`, `begin_resource_budget` / `end_resource_budget` / `policy_from_info`, `effective_bound`, `validate_collection_bound`, `validate_trusted_flag`, `bounded_rows` / `bounded_rows_async`, `check_deadline`, `MAX_RESOURCE_BOUND`. |
 | 1 | `utils/context.py` (new), `optimizer/_context.py` | The shape-agnostic dispatch lifted out and shared; the optimizer module keeps its keys and its reset and re-exports the helpers. |
 | 1 | `conf.py` | `RESOURCE_POLICY_KEY` and `resource_policy_setting()`, a thin reader that validates nothing. |
-| 2 | `extensions/resource_policy.py` (new) | `scan_document_text`, `charge_document`, `_DocumentBudget`, `_ValueBudget` (per-reference charging), introspection meta-fields resolved through graphql-core's `get_field_def`, `_is_connection_type` (full edge shape), [`DjangoResourcePolicyExtension`][glossary-djangoresourcepolicyextension]. |
+| 2 | `extensions/resource_policy.py` (new) | `scan_document_text`, `charge_document`, `_DocumentWalk` (document-shape charges), `_ValueBudget` (per-reference charging), introspection meta-fields resolved through graphql-core's `get_field_def`, `_is_connection_type` (full edge shape), [`DjangoResourcePolicyExtension`][glossary-djangoresourcepolicyextension]. |
 | 2 | `extensions/__init__.py`, `__init__.py` | Exports; the extension is root-exported for a plain `strawberry.Schema`, whose consumer installs it. |
-| 2 | `schema.py` | `DjangoSchema(resource_policy=…)`, `schema.resource_policy` (read-only), and the per-operation chain `get_extensions` / `_admitted_chain` build from the schema's policies. |
+| 2 | `schema.py` | `DjangoSchema(resource_policy=…)`, `schema.resource_policy` (read-only), and the per-operation chain `get_extensions` builds from the schema's policies. |
 | 3 | `list_field.py` | `max_rows` / `trusted_max_rows`, constructor-site validation, the bound applied after visibility. |
 | 3 | `types/resolvers.py` | The generated many-side relation resolver bounds both the prefetched and the manager path. |
 | 3 | `utils/connections.py`, `connection.py` | The policy ceiling over `relay_max_results`, resolved once per connection resolve. |
@@ -1124,7 +1124,7 @@ check runs rather than about how long anything takes.
 - **`effective_bound` is the only narrowing rule between a request policy and a field's own
   declaration**, so no field-side call site may open-code `min(...)` against a policy value.
   The pre-execution document walk narrows under a different rule and keeps its own site:
-  `extensions/resource_policy.py::_page_bound` clamps a document's `first:` / `last:` (a
+  `extensions/resource_policy.py::_collection_rows` clamps a document's `first:` / `last:` (a
   literal, or a variable holding an exact `int`) to `max_page_size` while charging collection cost, where there is no field, no declared
   field maximum, and no trusted opt-in for `effective_bound` to weigh. Two rules, one site
   each — not one rule with an exception.
@@ -1134,7 +1134,7 @@ check runs rather than about how long anything takes.
   bound that rejects because a charge passed its limit - in the pre-parse scan, the document
   walk and the value walk - has one message, code, and extension shape. The rejection that
   sits beside it is a different rule rather than a second copy of this one:
-  `extensions/resource_policy.py::_ValueBudget._charge_upload`'s unmeasurable-size branch has
+  `extensions/resource_policy.py::_ValueBudget._charge_leaf`'s unmeasurable-upload-size branch has
   no charge to compare - it synthesizes `limit + 1` to say "exceeded a budget integers cannot
   express". A new bound charged against a limit goes through `check`; nothing else may.
 - **`_is_connection_type` is the only connection detection**, and it matches the whole edge

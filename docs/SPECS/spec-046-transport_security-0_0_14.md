@@ -131,7 +131,7 @@ Each top-level item maps to one commit / PR.
         probed count of zero or less sends the request to the bounded read
         ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
         #"An unmeasurable stream goes to the bounded read").
-  - [ ] `_request_body.py::_bounded_read_exceeds_limit`: reading the request stream,
+  - [ ] `_request_body.py::body_exceeds_limit`'s bounded read: reading the request stream,
         closing it and installing the replacement failing is the module's fail-closed `True`
         plus one operator-side `WARNING` — never an `UnreadablePostError` escaping past
         upstream's `except HTTPException` as a `500`

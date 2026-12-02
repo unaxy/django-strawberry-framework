@@ -612,7 +612,7 @@ The engine and Django facts the decisions build on:
   subsequent payloads would carry debug data. The contract covers
   **non-incremental query/mutation `ExecutionResult`s only**. A
   `DjangoSchema` refuses that config at construction
-  (`django_strawberry_framework/schema.py::_refuse_incremental_execution`),
+  (`django_strawberry_framework/schema.py::DjangoSchema.__init__`),
   so under it no incremental result object is produced.
 - **Async SQL-capture fidelity.** Exception capture is
   execution-color-agnostic; SQL capture is guaranteed on the ordinary

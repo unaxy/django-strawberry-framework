@@ -179,7 +179,6 @@ if TYPE_CHECKING:
         GraphQLSchema,
         GraphQLType,
         SelectionNode,
-        TypeNode,
         VariableDefinitionNode,
     )
 
@@ -233,7 +232,7 @@ _NODE_IDS_ARGUMENT = "ids"
 _CONNECTION_MARKER_FIELD = "edges"
 _EDGE_MARKER_FIELDS = frozenset({"node", "cursor"})
 
-#: The connection arguments that name a page size (``_page_bound``).
+#: The connection arguments that name a page size (``_collection_rows``).
 _PAGE_SIZE_ARGUMENTS = frozenset({"first", "last"})
 
 
@@ -367,25 +366,6 @@ def _nested_specs_map(spec: InputFieldSpec | None) -> Mapping[str, InputFieldSpe
     return {nested_spec.input_attr: nested_spec for nested_spec in nested}
 
 
-def _popped_value(value: object, variables: Mapping[str, object] | None) -> object:
-    """Return what one value frame stands for when the walk pops it.
-
-    A literal list or input object stays its AST node, so the walk charges each
-    member the request spelled. A variable reference resolves through
-    ``variables`` by graphql-core's own ``value_from_ast_untyped`` lookup - a
-    supplied value, a default's literal AST, or ``Undefined`` for a name
-    neither carries - and to ``None`` where ``variables`` is ``None``. Any
-    other literal is converted, one leaf at a time. A Python value is itself.
-    """
-    if isinstance(value, VariableNode):
-        if variables is None:
-            return None
-        value = _value_from_ast(value, variables)
-    if not isinstance(value, ValueNode) or isinstance(value, (ListValueNode, ObjectValueNode)):
-        return value
-    return _value_from_ast(value)
-
-
 class _ValueBudget:
     """Running charges for one request's argument values.
 
@@ -484,7 +464,18 @@ class _ValueBudget:
                 "an argument value nests lists or input objects deeper than the policy allows",
             )
             node_type = unwrap_non_null(node_type)
-            node_value = _popped_value(node_value, variables)
+            # A variable reference resolves through ``variables`` by graphql-core's own
+            # ``value_from_ast_untyped`` (a supplied value, a default's literal AST, or
+            # ``Undefined``), and to ``None`` where ``variables`` is ``None``; a literal
+            # list or input object stays its AST node so the walk charges each member the
+            # request spelled, and any other literal is converted one leaf at a time.
+            if isinstance(node_value, VariableNode):
+                node_value = None if variables is None else _value_from_ast(node_value, variables)
+            if isinstance(node_value, ValueNode) and not isinstance(
+                node_value,
+                (ListValueNode, ObjectValueNode),
+            ):
+                node_value = _value_from_ast(node_value)
             if node_value is None:
                 continue
             if (
@@ -743,114 +734,51 @@ class _ValueBudget:
         the reach honestly is the point, since a bound the package does not own
         is not a bound it can promise.
 
-        A string is measured as its UTF-8 encoding.
+        A string is measured as its UTF-8 encoding. A file is charged against the
+        count, per-file and aggregate bounds, from a ``size`` that must BE a size:
+        an upload whose ``size`` is absent, ``None``, non-integral, or negative is
+        unmeasurable, and an unmeasurable file is rejected rather than charged as
+        zero bytes, which keeps a stream the framework cannot measure out of the
+        permit path. "Integral" is the built-in type, not ``isinstance``
+        (``resource_policy.py::_is_builtin_number``): an ``int`` SUBCLASS reports
+        a size whose comparisons and arithmetic are the file object's own code,
+        and its reflected ``__radd__`` takes priority over ``int``'s in the
+        aggregate - which is how a per-file size that passes every per-file bound
+        turns ``upload_bytes`` into a value no aggregate bound can ever exceed.
         """
         named = get_named_type(node_type) if node_type is not None else None
         if named is not None and named is self.upload_scalar:
-            self._charge_upload(value)
-            return
-        if isinstance(value, str):
+            self.upload_count += 1
+            self.policy.check(
+                "max_upload_count",
+                self.upload_count,
+                "the request carries more files than the policy allows",
+            )
+            size = getattr(value, "size", None)
+            if type(size) is not int or size < 0:
+                raise ResourceLimitExceeded(
+                    "max_upload_file_bytes",
+                    self.policy.max_upload_file_bytes,
+                    self.policy.max_upload_file_bytes + 1,
+                    "an uploaded file does not report a usable size, so its bytes cannot be bounded",
+                )
+            self.policy.check(
+                "max_upload_file_bytes",
+                size,
+                "an uploaded file is larger than the policy allows",
+            )
+            self.upload_bytes += size
+            self.policy.check(
+                "max_upload_total_bytes",
+                self.upload_bytes,
+                "the request's uploads exceed the aggregate byte budget the policy allows",
+            )
+        elif isinstance(value, str):
             self.policy.check(
                 "max_scalar_bytes",
                 len(str.encode(value, "utf-8", errors="surrogatepass")),
                 "a scalar value is larger than the policy allows",
             )
-
-    def _charge_upload(self, value: object) -> None:
-        """Charge one uploaded file against the count, per-file, and aggregate bounds.
-
-        The size is read from the file object and must BE a size: an upload whose
-        ``size`` is absent, ``None``, non-integral, or negative is unmeasurable,
-        and an unmeasurable file is rejected rather than charged as zero bytes.
-        Charging the answer instead of one spelling of the missing input is what
-        keeps a stream the framework cannot measure out of the permit path.
-
-        "Integral" is the built-in type, not ``isinstance``
-        (``resource_policy.py::_is_builtin_number``): an ``int`` SUBCLASS reports
-        a size whose comparisons and arithmetic are the file object's own code,
-        and its reflected ``__radd__`` takes priority over ``int``'s in the
-        aggregate below - which is how a per-file size that passes every
-        per-file bound turns ``upload_bytes`` into a value no aggregate bound
-        can ever exceed.
-        """
-        self.upload_count += 1
-        self.policy.check(
-            "max_upload_count",
-            self.upload_count,
-            "the request carries more files than the policy allows",
-        )
-        size = getattr(value, "size", None)
-        if type(size) is not int or size < 0:
-            raise ResourceLimitExceeded(
-                "max_upload_file_bytes",
-                self.policy.max_upload_file_bytes,
-                self.policy.max_upload_file_bytes + 1,
-                "an uploaded file does not report a usable size, so its bytes cannot be bounded",
-            )
-        self.policy.check(
-            "max_upload_file_bytes",
-            size,
-            "an uploaded file is larger than the policy allows",
-        )
-        self.upload_bytes += size
-        self.policy.check(
-            "max_upload_total_bytes",
-            self.upload_bytes,
-            "the request's uploads exceed the aggregate byte budget the policy allows",
-        )
-
-
-class _DocumentBudget:
-    """Running charges for one request's document shape."""
-
-    def __init__(self, policy: ResourcePolicy) -> None:
-        self.policy: ResourcePolicy = policy
-        self.selections: int = 0
-        self.fragments: int = 0
-        self.aliases: int = 0
-        self.cost: int = 0
-
-    def charge_selection(self, *, aliased: bool) -> None:
-        """Charge one expanded field selection, and its alias when it has one."""
-        self.selections += 1
-        self.policy.check(
-            "max_selections",
-            self.selections,
-            "the document selects more fields after fragment expansion than the policy allows",
-        )
-        if not aliased:
-            return
-        self.aliases += 1
-        self.policy.check(
-            "max_aliases",
-            self.aliases,
-            "the document carries more aliases after fragment expansion than the policy allows",
-        )
-
-    def charge_fragment(self) -> None:
-        """Charge one fragment spread or inline fragment the shape walk enters.
-
-        A fragment that selects no field is still walked once per spread, so
-        without this charge a chain of fragments that each spread the next twice
-        costs ``2 ** depth`` steps and charges nothing. It shares the selection
-        ceiling but keeps its own count, so a document's field count is
-        unchanged.
-        """
-        self.fragments += 1
-        self.policy.check(
-            "max_selections",
-            self.fragments,
-            "the document enters more fragments after fragment expansion than the policy allows",
-        )
-
-    def charge_collection(self, rows: int) -> None:
-        """Charge one collection selection's multiplicative row cost."""
-        self.cost += rows
-        self.policy.check(
-            "max_collection_cost",
-            self.cost,
-            "the document's collections would fetch more rows in aggregate than the policy allows",
-        )
 
 
 def _bound_scalar(graphql_schema: GraphQLSchema, python_type: object) -> GraphQLNamedType | None:
@@ -927,36 +855,6 @@ class _NodeIdArguments(Visitor):
         self.spreads.add(node.name.value)
 
 
-def _page_bound(
-    policy: ResourcePolicy,
-    field_def: GraphQLField,
-    node: FieldNode,
-    variables: dict[str, object] | None,
-) -> int:
-    """Return the row bound one connection selection would fetch.
-
-    A ``first`` / ``last`` argument (by the Python name ``field_def`` publishes
-    it under) narrows the bound; anything else - absent,
-    non-integral, out of range, or supplied through a variable that is not an
-    integer - falls back to the policy's own page ceiling, which is the
-    conservative answer rather than the permissive one.
-
-    "Integral" is the built-in type (``resource_policy.py::_is_builtin_number``),
-    so a variable holding an ``int`` SUBCLASS narrows nothing. The bound this
-    returns becomes a charge against ``max_collection_cost``, and a subclass
-    reaching that counter answers both the ``min`` that would clamp it and the
-    reflected ``__radd__`` the running total is accumulated through.
-    """
-    for argument in node.arguments or ():
-        argument_def = field_def.args.get(argument.name.value)
-        if argument_def is None or published_python_name(argument_def) not in _PAGE_SIZE_ARGUMENTS:
-            continue
-        value = _value_from_ast(argument.value, variables)
-        if type(value) is int and value >= 0:
-            return min(value, policy.max_page_size)
-    return policy.max_page_size
-
-
 def _collection_rows(
     policy: ResourcePolicy,
     parent_type: GraphQLNamedType | None,
@@ -979,9 +877,23 @@ def _collection_rows(
     unwrapped = unwrap_non_null(graphql_type_of(field_def))
     if isinstance(unwrapped, GraphQLList):
         return policy.max_list_rows
-    if _is_connection_type(get_named_type(unwrapped)):
-        return _page_bound(policy, field_def, node, variables)
-    return None
+    if not _is_connection_type(get_named_type(unwrapped)):
+        return None
+    # A ``first`` / ``last`` argument (by the Python name ``field_def`` publishes it under)
+    # narrows the bound; anything else - absent, non-integral, out of range, or supplied
+    # through a variable that is not an integer - falls back to the policy's own page ceiling,
+    # the conservative answer. "Integral" is the built-in type
+    # (``resource_policy.py::_is_builtin_number``): an ``int`` SUBCLASS reaching the
+    # ``max_collection_cost`` counter would answer the ``min`` that clamps it and the reflected
+    # ``__radd__`` the running total is accumulated through.
+    for argument in node.arguments or ():
+        argument_def = field_def.args.get(argument.name.value)
+        if argument_def is None or published_python_name(argument_def) not in _PAGE_SIZE_ARGUMENTS:
+            continue
+        value = _value_from_ast(argument.value, variables)
+        if type(value) is int and value >= 0:
+            return min(value, policy.max_page_size)
+    return policy.max_page_size
 
 
 def _is_connection_type(candidate: object) -> bool:
@@ -1057,17 +969,6 @@ def _type_system_directives(definition: Node) -> Iterator[DirectiveNode]:
                 stack.extend(item for item in child if isinstance(item, Node))
 
 
-def _declared_input_type(graphql_schema: GraphQLSchema, type_node: TypeNode) -> GraphQLType | None:
-    """Return the input type a variable definition declares, or ``None`` when it names none."""
-    # basedpyright: graphql-core overloads ``type_from_ast`` on the bare generic
-    # ``GraphQLList``, so the function reads as partially Unknown
-    declared = graphql.type_from_ast(graphql_schema, type_node)  # pyright: ignore[reportUnknownMemberType]
-    # graphql-core's ``is_input_type``, asked of the named type: a scalar, an enum or an
-    # input object under any list / non-null wrapping.
-    named = get_named_type(declared)
-    return declared if is_leaf_type(named) or is_input_object_type(named) else None
-
-
 class _DocumentWalk:
     """One request's walk over its document: both budgets, and the fragments it expanded.
 
@@ -1076,7 +977,7 @@ class _DocumentWalk:
     ``None`` where graphql-core coerces no variable (every definition but the
     selected operations), and a reference there is charged as ``None``: one
     node, nothing below it. ``variables`` holds each default converted, which
-    is what ``_page_bound`` narrows a page by; ``references`` is the map a
+    is what ``_collection_rows`` narrows a page by; ``references`` is the map a
     charged reference resolves through, the same supplied values with each
     default as its literal AST, so a default is charged as the request spelled
     it. ``read`` collects the variables a charged value
@@ -1086,7 +987,8 @@ class _DocumentWalk:
     holds, per document node that carries directives, the ones among them that
     carry arguments, keyed by the node's ``id`` like ``unshaped``: the walk
     lives inside one ``charge_document`` call, whose document keeps every keyed
-    node alive.
+    node alive. ``selections``, ``fragments_entered``, ``aliases`` and ``cost``
+    are the running document-shape charges.
     """
 
     def __init__(
@@ -1098,7 +1000,10 @@ class _DocumentWalk:
         self.policy: ResourcePolicy = policy
         self.graphql_schema: GraphQLSchema = graphql_schema
         self.fragments: Mapping[str, FragmentDefinitionNode] = fragments
-        self.budget: _DocumentBudget = _DocumentBudget(policy)
+        self.selections: int = 0
+        self.fragments_entered: int = 0
+        self.aliases: int = 0
+        self.cost: int = 0
         self.values: _ValueBudget = _ValueBudget(policy, graphql_schema)
         self.expanded: set[str] = set()
         self.unshaped: set[int] = set()
@@ -1206,8 +1111,14 @@ class _DocumentWalk:
                 continue
             if node_id_variables is None:
                 node_id_variables = self.node_id_variables(operation)
+            # basedpyright: graphql-core overloads ``type_from_ast`` on the bare generic
+            # ``GraphQLList``, so the function reads as partially Unknown
+            declared = graphql.type_from_ast(graphql_schema, var_def.type)  # pyright: ignore[reportUnknownMemberType]
+            # graphql-core's ``is_input_type``, asked of the named type: a scalar, an enum or an
+            # input object under any list / non-null wrapping.
+            named = get_named_type(declared)
             self.values.charge(
-                _declared_input_type(graphql_schema, var_def.type),
+                declared if is_leaf_type(named) or is_input_object_type(named) else None,
                 var_def.default_value,
                 in_mutation=self.in_mutation,
                 node_ids=name in node_id_variables,
@@ -1275,7 +1186,17 @@ class _DocumentWalk:
             # exists or is already expanding on this path.
             self.charge_directives(node)
             if shape and not isinstance(node, FieldNode):
-                self.budget.charge_fragment()
+                # A fragment that selects no field is still walked once per spread, so
+                # without this charge a chain of fragments that each spread the next
+                # twice costs ``2 ** depth`` steps and charges nothing. It shares the
+                # selection ceiling but keeps its own count, so a document's field count is
+                # unchanged.
+                self.fragments_entered += 1
+                self.policy.check(
+                    "max_selections",
+                    self.fragments_entered,
+                    "the document enters more fragments after fragment expansion than the policy allows",
+                )
             if isinstance(node, FragmentSpreadNode):
                 name = node.name.value
                 fragment = self.fragments.get(name)
@@ -1319,7 +1240,19 @@ class _DocumentWalk:
             # hand-built document's defect, refused rather than charged as a field.
             node = require_instance(node, FieldNode)
             if shape:
-                self.budget.charge_selection(aliased=node.alias is not None)
+                self.selections += 1
+                self.policy.check(
+                    "max_selections",
+                    self.selections,
+                    "the document selects more fields after fragment expansion than the policy allows",
+                )
+                if node.alias is not None:
+                    self.aliases += 1
+                    self.policy.check(
+                        "max_aliases",
+                        self.aliases,
+                        "the document carries more aliases after fragment expansion than the policy allows",
+                    )
             # graphql-core's static lookup, the one validation's ``TypeInfo`` makes. It
             # resolves the introspection meta-fields, so ``__schema`` opens a charged
             # subtree like any other field; ``None`` (a parent that is not a composite
@@ -1353,7 +1286,13 @@ class _DocumentWalk:
                 )
                 if rows is not None:
                     child_multiplier = multiplier * rows
-                    self.budget.charge_collection(child_multiplier)
+                    self.cost += child_multiplier
+                    self.policy.check(
+                        "max_collection_cost",
+                        self.cost,
+                        "the document's collections would fetch more rows in aggregate than the "
+                        "policy allows",
+                    )
             if node.selection_set is None:
                 continue
             # Below a field the parent does not have nothing is typed and no

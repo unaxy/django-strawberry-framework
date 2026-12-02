@@ -667,17 +667,17 @@ def test_ambiguous_user_primary_raises_the_set_meta_primary_message() -> None:
     )
 
 
-def test_current_user_bind_refuses_an_unresolved_primary(
+def test_current_user_bind_refuses_a_primary_that_is_not_a_djangotype(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A ``current_user`` bind reached with no resolved user type is a typed error."""
+    """A ``current_user`` bind whose resolved user type is not a ``DjangoType`` is a typed error."""
 
-    def unresolved(_model: object, _surfaces: object) -> None:
-        return None
+    def not_a_type(_model: object) -> object:
+        return object()
 
     current_user()
-    monkeypatch.setattr(auth_mutations, "_resolve_user_primary_or_raise", unresolved)
-    with pytest.raises(TypeError, match="expected the type the source guarantees, got NoneType"):
+    monkeypatch.setattr(registry, "get", not_a_type)
+    with pytest.raises(TypeError, match="expected the type the source guarantees, got object"):
         bind_auth_mutations()
 
 

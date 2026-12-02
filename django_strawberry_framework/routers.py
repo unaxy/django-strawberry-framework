@@ -272,52 +272,6 @@ def require_channels() -> ModuleType:
     return require_optional_module("channels", install_hint=_CHANNELS_INSTALL_HINT)
 
 
-def _require_factory_calling_convention(
-    factory: _ApplicationFactory,
-    *,
-    schema: BaseSchema,
-) -> None:
-    """Raise ``ConfigurationError`` unless ``factory(schema=schema)`` can bind.
-
-    See ``_factory_application`` rejection 1 for why the binding is pre-checked
-    rather than caught. An un-introspectable callable is deliberately allowed
-    through: ``inspect.signature`` raises ``TypeError`` / ``ValueError`` for the
-    standard un-introspectable shapes, and neither is evidence that the CALL
-    would fail.
-    """
-    try:
-        signature = inspect.signature(factory)
-    except (TypeError, ValueError):
-        return
-    try:
-        _ = signature.bind(schema=schema)
-    except TypeError as exc:
-        raise ConfigurationError(
-            f"{_FACTORY_CONTRACT_HINT} The factory {introspection.describe(factory)} cannot accept "
-            f"that call: {exc}.",
-        ) from exc
-
-
-def _refused_coroutine(application: object) -> bool:
-    """Dispose of a refused factory result; return whether it is a coroutine.
-
-    The refused value is released through the package's one awaitable disposal
-    (``utils/querysets.py::_dispose_sync_awaitable``): a coroutine is closed and
-    a future is cancelled. Dropping a coroutine un-awaited makes CPython emit an
-    unraisable "coroutine ... was never awaited" RuntimeWarning from the garbage
-    collector at an unrelated moment - noise that points at the package instead
-    of at the factory, and a hard error in any consumer running under
-    ``-W error``.
-
-    Both tests read the real class, so a lazy proxy is never evaluated to decide
-    the refusal. Anything but a coroutine or a future is disposed of by nobody.
-    """
-    is_coroutine = is_real_instance(application, _COROUTINE)
-    if is_coroutine or is_real_instance(application, _FUTURE):
-        _dispose_sync_awaitable(application)
-    return is_coroutine
-
-
 def _factory_application(
     factory: _ApplicationFactory,
     *,
@@ -345,8 +299,7 @@ def _factory_application(
        construction time is deliberately narrow, and stated rather than implied:
        the only honest, false-positive-free check is that the object is
        CALLABLE. ``callable`` reads the type's call slot, so it dispatches
-       into no consumer code; the coroutine check reads the real class
-       (:func:`_refused_coroutine`).
+       into no consumer code; the coroutine check reads the real class.
        ASGI conformance - accepting ``(scope, receive, send)``,
        awaiting, emitting the right event dicts - is observable only by running a
        real connection through it, which construction must not do. So this is a
@@ -367,13 +320,35 @@ def _factory_application(
     its body is a consumer bug whose traceback is the most useful thing the
     package can hand back, and wrapping it would only bury it.
     """
-    _require_factory_calling_convention(factory, schema=schema)
+    try:
+        signature = inspect.signature(factory)
+    except (TypeError, ValueError):
+        # An un-introspectable callable is allowed through: neither error is evidence that the
+        # CALL would fail.
+        pass
+    else:
+        try:
+            _ = signature.bind(schema=schema)
+        except TypeError as exc:
+            raise ConfigurationError(
+                f"{_FACTORY_CONTRACT_HINT} The factory {introspection.describe(factory)} cannot "
+                f"accept that call: {exc}.",
+            ) from exc
     application = factory(schema=schema)
     if callable(application):
         return application
 
     received = introspection.describe(application)
-    addendum = _ASYNC_FACTORY_HINT if _refused_coroutine(application) else ""
+    # The refused value is released through the package's one awaitable disposal
+    # (``utils/querysets.py::_dispose_sync_awaitable``): a coroutine is closed and a future
+    # cancelled. A coroutine dropped un-awaited makes CPython emit an unraisable "never
+    # awaited" RuntimeWarning at an unrelated moment, a hard error under ``-W error``. Both
+    # tests read the real class, so a lazy proxy is never evaluated to decide the refusal;
+    # anything else is disposed of by nobody.
+    is_coroutine = is_real_instance(application, _COROUTINE)
+    if is_coroutine or is_real_instance(application, _FUTURE):
+        _dispose_sync_awaitable(application)
+    addendum = _ASYNC_FACTORY_HINT if is_coroutine else ""
     raise ConfigurationError(
         f"{_FACTORY_CONTRACT_HINT}{addendum} The factory {introspection.describe(factory)} returned "
         f"{received}.",

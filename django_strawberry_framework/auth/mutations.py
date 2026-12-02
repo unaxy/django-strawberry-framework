@@ -827,37 +827,11 @@ def _logout_observation(
     return ok, payload_cls(ok=ok, errors=[])
 
 
-def _django_http_logout(request: HttpRequest, payload_cls: type[_GeneratedPayload]) -> object:
-    """Capture the actor, build the payload, then run Django's native logout; fail closed.
-
-    The Django HTTP teardown. The
-    ``ok`` observation is captured BEFORE teardown via ``_authenticated_actor_or_none``
-    (the ONE anonymity definition shared with ``current_user``) and the payload is
-    constructed before mutation, so ``ok`` describes the state actually being
-    transitioned and payload construction cannot fail after teardown. Django's native
-    ``logout`` fires ``user_logged_out``, then ``request.session.flush()`` (which
-    ``clear()`` + ``delete()`` - the durable invalidation, no resolver-side save
-    needed), then assigns ``request.user = AnonymousUser()``. Teardown runs
-    unconditionally, including for an anonymous request carrying residual session
-    data. On ANY failure (a raising ``user_logged_out`` receiver before flush, or a
-    store outage during ``flush``/``delete``) the local actor is made anonymous and
-    the error propagates - never a false ``{ok: true}``. This path holds
-    no asyncio lock; the scope lock is Channels-scope-only.
-    """
-    _ok, payload = _logout_observation(request, payload_cls)
-    try:
-        auth.logout(request)
-    except BaseException:  # incl. asyncio.CancelledError: anonymize, then re-raise
-        request.user = AnonymousUser()
-        raise
-    return payload
-
-
 async def _channels_logout(
     request: ChannelsRequestAdapter,
     payload_cls: type[_GeneratedPayload],
 ) -> object:
-    """Run the Channels twin of ``_django_http_logout``, awaited natively under the scope lock.
+    """Run the Channels twin of the Django HTTP logout, awaited natively under the scope lock.
 
     ``channels.auth.logout`` (a ``database_sync_to_async`` callable) fires
     ``user_logged_out``, then ``session.flush()`` (the durable invalidation: on a
@@ -943,7 +917,25 @@ def _logout_resolve_body(holder_cls: _SealedAuthHolderMeta, info: Info[object, o
     # ``sessions.classify_transport`` returns ``DJANGO_HTTP`` only for an ``HttpRequest``
     # and a Channels transport only for a ``ChannelsRequestAdapter``.
     if transport is sessions.Transport.DJANGO_HTTP:
-        return _django_http_logout(require_instance(request, HttpRequest), payload_cls)
+        # The Django HTTP teardown. The ``ok`` observation is captured BEFORE teardown via
+        # ``_authenticated_actor_or_none`` (the ONE anonymity definition shared with
+        # ``current_user``) and the payload is built before mutation, so ``ok`` describes the
+        # state being transitioned and payload construction cannot fail after teardown.
+        # Django's native ``logout`` fires ``user_logged_out``, then ``request.session.flush()``
+        # (``clear()`` + ``delete()``: the durable invalidation, no resolver-side save), then
+        # assigns ``request.user = AnonymousUser()``; it runs unconditionally, including for an
+        # anonymous request carrying residual session data. On ANY failure (a raising
+        # ``user_logged_out`` receiver before flush, a store outage during ``flush`` /
+        # ``delete``) the local actor is made anonymous and the error propagates - never a
+        # false ``{ok: true}``. No asyncio lock: the scope lock is Channels-scope-only.
+        http_request = require_instance(request, HttpRequest)
+        _ok, payload = _logout_observation(http_request, payload_cls)
+        try:
+            auth.logout(http_request)
+        except BaseException:  # incl. asyncio.CancelledError: anonymize, then re-raise
+            http_request.user = AnonymousUser()
+            raise
+        return payload
 
     channels_request = require_instance(request, ChannelsRequestAdapter)
     return async_to_sync(_channels_logout)(channels_request, payload_cls)
@@ -1373,39 +1365,6 @@ def register_mutation(
     )
 
 
-def _resolve_user_primary_or_raise(
-    user_model: type[models.Model],
-    surfaces: Sequence[str],
-) -> type[DjangoType]:
-    """Resolve the user model's primary ``DjangoType``, or raise the auth-specific fix.
-
-    Rides ``registry.get(user_model)`` - the SAME getter ``_resolve_primary_type``
-    uses, so "what counts as a registered primary" stays single-sited (spec-040 Decision 8);
-    ``registry.types_for`` is consulted only to split the no-registered-type
-    message from the multiple-types-without-primary ambiguity. Fired from
-    ``bind_auth_mutations()`` BEFORE ``bind_mutations()`` so the register rider's
-    generic ``_resolve_primary_type`` message can never pre-empt this actionable
-    one (Decision 8), and only when a user-typed surface was actually declared
-    (the surface-keyed bind - a logout-only ledger never reaches this lookup).
-    """
-    primary = registry.get(user_model)
-    if primary is not None:
-        return primary
-    factories = " / ".join(_SURFACE_FACTORY_NAMES[surface] for surface in surfaces)
-    if registry.types_for(user_model):
-        raise ConfigurationError(
-            f"auth {factories} declared, but the user model {user_model.__name__} has multiple "
-            "registered DjangoTypes and no declared primary; set Meta.primary = True on one of "
-            "them so the auth user type is unambiguous.",
-        )
-    raise ConfigurationError(
-        f"auth {factories} declared with no registered DjangoType for the user model "
-        f"{user_model.__name__}; declare a DjangoType with Meta.model = get_user_model() "
-        "(mark it Meta.primary = True if the model has several types) so the auth surface "
-        "has a user type to return.",
-    )
-
-
 def bind_auth_mutations() -> None:
     """Bind the declared auth surfaces at phase 2.5 (spec-040 Decision 9).
 
@@ -1433,7 +1392,27 @@ def bind_auth_mutations() -> None:
     ]
     primary = None
     if user_typed:
-        primary = _resolve_user_primary_or_raise(get_user_model(), user_typed)
+        # Resolved through ``registry.get`` - the SAME getter ``_resolve_primary_type`` uses, so
+        # "what counts as a registered primary" stays single-sited (spec-040 Decision 8) - and
+        # BEFORE ``bind_mutations()``, so the register rider's generic message can never
+        # pre-empt this actionable one; ``registry.types_for`` only splits "none registered"
+        # from "several, no declared primary".
+        user_model = get_user_model()
+        primary = registry.get(user_model)
+        if primary is None:
+            factories = " / ".join(_SURFACE_FACTORY_NAMES[surface] for surface in user_typed)
+            if registry.types_for(user_model):
+                raise ConfigurationError(
+                    f"auth {factories} declared, but the user model {user_model.__name__} has "
+                    "multiple registered DjangoTypes and no declared primary; set "
+                    "Meta.primary = True on one of them so the auth user type is unambiguous.",
+                )
+            raise ConfigurationError(
+                f"auth {factories} declared with no registered DjangoType for the user model "
+                f"{user_model.__name__}; declare a DjangoType with Meta.model = get_user_model() "
+                "(mark it Meta.primary = True if the model has several types) so the auth "
+                "surface has a user type to return.",
+            )
 
     login_holder = by_surface.get("login")
     if login_holder is not None:
