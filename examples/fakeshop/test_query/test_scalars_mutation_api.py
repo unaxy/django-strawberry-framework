@@ -43,8 +43,9 @@ prefixed copy. The ``ViaPosted`` pairs' ``get_form_kwargs`` binds each value as 
 the temporal form's one-key ``DateTimeField`` parses and stores it, while the split
 widget's ``decompress`` cannot split the text of a datetime: the ``AttributeError`` it
 raises propagates before ``is_valid()``, masked on the wire, with nothing written on
-create, update or an update omitting ``occurredAt``. A datetime whose wall clock in the
-current time zone leaves years 1..9999 cannot be split either: the split form answers the
+create or update, while an update omitting ``occurredAt`` keeps the stored datetime. A
+datetime whose wall clock in the current time zone leaves years 1..9999 cannot be split
+either: the split form answers the
 ``occurredAt`` ``invalid`` ``FieldError`` ("Enter a value the current time zone can
 represent."), even for ``0001-01-01T00:30:00+00:00``, which the database stores, on create,
 update and an update omitting ``occurredAt`` over such a stored value, sync and async.
@@ -1159,7 +1160,7 @@ def _posted_write(form: str, operation: str) -> tuple[str, str, JSONObject, date
     """Write through a ``ViaPosted`` form: its root, document, payload and the datetime bound.
 
     A create sends ``_SENT_AT``; an update renames the seeded row and sends ``_SENT_AT``
-    or, ``update-omitted``, omits ``occurredAt``, so its stored ``_STORED_AT`` is bound.
+    or, ``update-omitted``, omits ``occurredAt``, so its stored ``_STORED_AT`` is kept.
     """
     create_field, create_input, update_field, update_input = _POSTED_FORMS[form]
     selection = "{ result { label occurredAt } errors { field messages codes path } }"
@@ -1207,7 +1208,7 @@ def test_posted_text_over_a_one_key_datetime_widget_is_parsed_and_stored(operati
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("operation", ["create", "update", "update-omitted"])
+@pytest.mark.parametrize("operation", ["create", "update"])
 def test_posted_text_over_a_split_datetime_widget_is_a_masked_decompress_error(
     operation: str,
     caplog: pytest.LogCaptureFixture,
@@ -1215,10 +1216,9 @@ def test_posted_text_over_a_split_datetime_widget_is_a_masked_decompress_error(
     """The text of a datetime has no parts ``SplitDateTimeWidget.decompress`` can split.
 
     ``decompress`` takes the field's value, a ``datetime``: on the hook's posted text for
-    ``occurred_at`` (the datetime sent, or on an update omitting it the stored one) it
-    raises ``AttributeError`` while the form is bound, before ``is_valid()``. The client
-    gets the error policy's masked top-level error and nothing is written: no row created,
-    the updated row's label and datetime kept.
+    the ``occurred_at`` sent it raises ``AttributeError`` while the form is bound, before
+    ``is_valid()``. The client gets the error policy's masked top-level error and nothing
+    is written: no row created, the updated row's label and datetime kept.
     """
     caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
     root, document, payload, _bound = _posted_write("split", operation)
@@ -1244,6 +1244,25 @@ def test_posted_text_over_a_split_datetime_widget_is_a_masked_decompress_error(
     assert isinstance(logged[1], AttributeError), logged
     rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_at"))
     assert rows == ([] if operation == "create" else [("stored", _STORED_AT)])
+
+
+@pytest.mark.django_db
+def test_update_omitting_a_split_datetime_under_posted_text_keeps_the_stored_datetime() -> None:
+    """An update omitting ``occurredAt`` through the split widget keeps the stored datetime.
+
+    The hook's posted text holds no ``occurred_at`` key, so the omitted field is disabled and
+    cleans its initial, the stored ``datetime``, which ``decompress`` splits and the field
+    compresses back: the label is renamed and the datetime kept.
+    """
+    root, _document, payload, bound = _posted_write("split", "update-omitted")
+
+    assert payload == {
+        "data": {
+            root: {"result": {"label": "renamed", "occurredAt": bound.isoformat()}, "errors": []},
+        },
+    }
+    rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_at"))
+    assert rows == [("renamed", _STORED_AT)]
 
 
 def _create_model_value(data: Mapping[str, object]) -> JSONObject:
