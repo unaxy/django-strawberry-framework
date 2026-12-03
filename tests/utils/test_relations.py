@@ -1,6 +1,6 @@
 """Relation utility tests for kinds, many-side detection, instance accessors, and package re-exports.
 
-``classify_path`` / ``validate_lookup_expr`` are construction-time taxonomy.
+``classify_path`` / ``_walk_lookup_expr`` are construction-time taxonomy.
 Traversal on the wire is ``examples/fakeshop/test_query/test_library_api.py``.
 """
 
@@ -63,6 +63,7 @@ from django_strawberry_framework.utils.relations import (
     _classify_path_cached,
     _is_traversable_relation,
     _lenient_traverses_to_many,
+    _walk_lookup_expr,
     carrier_backed_link,
     classify_path,
     descendant_relation_path,
@@ -87,7 +88,6 @@ from django_strawberry_framework.utils.relations import (
     respell_relation_path,
     reverse_relation_by_accessor,
     stored_value_link,
-    validate_lookup_expr,
 )
 from tests._relation_fixtures import (
     RpCompositeChild,
@@ -523,7 +523,6 @@ def test_classify_path_local_scalar_has_no_hops() -> None:
     assert plan.hops == ()
     assert plan.terminal is Book._meta.get_field("title")
     assert plan.first_many_index is None
-    assert plan.relation_chain == ()
 
 
 def test_classify_path_forward_fk_chain_is_row_preserving() -> None:
@@ -537,7 +536,6 @@ def test_classify_path_forward_fk_chain_is_row_preserving() -> None:
     assert [hop.target_model for hop in plan.hops] == [_Shelf, _Branch]
     assert plan.terminal is _Branch._meta.get_field("name")
     assert plan.first_many_index is None
-    assert plan.relation_chain == ("shelf", "branch")
 
 
 def test_classify_path_accepts_pk_alias_mid_and_tail() -> None:
@@ -547,10 +545,9 @@ def test_classify_path_accepts_pk_alias_mid_and_tail() -> None:
     assert [hop.segment for hop in plan.hops] == ["shelf"]
     assert plan.terminal is _Shelf._meta.pk
     assert plan.first_many_index is None
-    assert plan.relation_chain == ("shelf",)
 
     deep = classify_path(Book, "shelf__branch__pk")
-    assert deep.relation_chain == ("shelf", "branch")
+    assert [hop.segment for hop in deep.hops] == ["shelf", "branch"]
     assert deep.terminal is Branch._meta.pk
 
 
@@ -565,7 +562,6 @@ def test_classify_path_reverse_fk_is_first_many() -> None:
     assert hop.many_side is True
     assert plan.first_many_index == 0
     assert plan.terminal is Loan._meta.get_field("note")
-    assert plan.relation_chain == ("loans",)
 
 
 def test_classify_path_forward_m2m_is_first_many() -> None:
@@ -638,7 +634,6 @@ def test_classify_path_named_reverse_fk_behind_to_one_prefix() -> None:
     assert [hop.target_model for hop in plan.hops] == [Book, Loan, Patron]
     assert plan.terminal is Patron._meta.get_field("email")
     assert plan.first_many_index == 1
-    assert plan.relation_chain == ("book", "loans", "patron")
 
 
 _unique_reverse_apps = Apps([AppConfig("test_relations_unique_reverse", sys.modules[__name__])])
@@ -748,7 +743,6 @@ def test_classify_path_relation_terminal_is_hop_and_terminal() -> None:
     assert hop.kind == "many"
     assert plan.terminal is genres_field
     assert plan.first_many_index == 0
-    assert plan.relation_chain == ("genres",)
 
 
 def test_classify_path_self_referential_forward_chain_is_row_preserving() -> None:
@@ -876,7 +870,7 @@ def test_classify_path_first_many_matches_django_oracle(model: type[Model], path
 
 
 # ---------------------------------------------------------------------------
-# validate_lookup_expr: transform + lookup validation, separate from paths.
+# _walk_lookup_expr: transform + lookup validation, separate from paths.
 # ---------------------------------------------------------------------------
 
 
@@ -890,10 +884,10 @@ def test_classify_path_first_many_matches_django_oracle(model: type[Model], path
         ("gte", "GreaterThanOrEqual"),
     ],
 )
-def test_validate_lookup_expr_plain_lookups_on_scalar(lookup_expr: str, lookup_name: str) -> None:
+def test_walk_lookup_expr_plain_lookups_on_scalar(lookup_expr: str, lookup_name: str) -> None:
     """A plain final lookup on a scalar terminal resolves to its lookup class."""
     terminal = Book._meta.get_field("title")
-    resolved = validate_lookup_expr(terminal, lookup_expr)
+    resolved = _walk_lookup_expr(terminal, lookup_expr).lookup
     assert resolved.__name__ == lookup_name
 
 
@@ -908,22 +902,22 @@ def test_validate_lookup_expr_plain_lookups_on_scalar(lookup_expr: str, lookup_n
         pytest.param("date", "Exact", id="trailing_transform_implies_exact"),
     ],
 )
-def test_validate_lookup_expr_resolves_through_transforms(lookup_expr: str, expected: str) -> None:
+def test_walk_lookup_expr_resolves_through_transforms(lookup_expr: str, expected: str) -> None:
     """A lookup path validates through each transform's output field.
 
     ``Decision.created_date`` is a ``DateTimeField``; the returned lookup class is
     the one resolved on the last transform's output.
     """
     terminal = Decision._meta.get_field("created_date")
-    resolved = validate_lookup_expr(terminal, lookup_expr)
+    resolved = _walk_lookup_expr(terminal, lookup_expr).lookup
     assert resolved.__name__ == expected
 
 
-def test_validate_lookup_expr_invalid_final_lookup_raises() -> None:
+def test_walk_lookup_expr_invalid_final_lookup_raises() -> None:
     """An unknown final lookup on a valid terminal raises with message content."""
     terminal = Book._meta.get_field("title")
     with pytest.raises(LookupValidationError) as excinfo:
-        validate_lookup_expr(terminal, "not_a_lookup")
+        _walk_lookup_expr(terminal, "not_a_lookup")
 
     err = excinfo.value
     assert err.part == "not_a_lookup"
@@ -934,11 +928,11 @@ def test_validate_lookup_expr_invalid_final_lookup_raises() -> None:
     assert "title" in message
 
 
-def test_validate_lookup_expr_invalid_mid_chain_transform_raises() -> None:
+def test_walk_lookup_expr_invalid_mid_chain_transform_raises() -> None:
     """An unresolvable non-final transform raises naming the offending part."""
     terminal = Decision._meta.get_field("created_date")
     with pytest.raises(LookupValidationError) as excinfo:
-        validate_lookup_expr(terminal, "bogus__gte")
+        _walk_lookup_expr(terminal, "bogus__gte")
 
     assert excinfo.value.part == "bogus"
     assert "bogus__gte" in str(excinfo.value)
@@ -948,7 +942,7 @@ def test_validate_lookup_expr_invalid_mid_chain_transform_raises() -> None:
     ("lookup_expr", "lookup_class"),
     [("isnull", RelatedIsNull), ("exact", RelatedExact), ("in", RelatedIn)],
 )
-def test_validate_lookup_expr_relation_descriptor_terminal(
+def test_walk_lookup_expr_relation_descriptor_terminal(
     lookup_expr: str,
     lookup_class: type[Lookup[object]],
 ) -> None:
@@ -958,31 +952,31 @@ def test_validate_lookup_expr_relation_descriptor_terminal(
     ``get_lookup`` with the ``Related*`` lookup family.
     """
     terminal = Book._meta.get_field("loans")
-    resolved = validate_lookup_expr(terminal, lookup_expr)
+    resolved = _walk_lookup_expr(terminal, lookup_expr).lookup
     assert resolved is lookup_class
 
 
-def test_validate_lookup_expr_forward_m2m_terminal_isnull() -> None:
+def test_walk_lookup_expr_forward_m2m_terminal_isnull() -> None:
     """A forward M2M descriptor terminal resolves ``isnull`` to a lookup class."""
     terminal = Book._meta.get_field("genres")
-    resolved = validate_lookup_expr(terminal, "isnull")
+    resolved = _walk_lookup_expr(terminal, "isnull").lookup
     assert resolved.__name__ == "IsNull"
 
 
-def test_validate_lookup_expr_empty_expr_raises() -> None:
+def test_walk_lookup_expr_empty_expr_raises() -> None:
     """An empty lookup expression raises."""
     terminal = Book._meta.get_field("title")
     with pytest.raises(LookupValidationError) as excinfo:
-        validate_lookup_expr(terminal, "")
+        _walk_lookup_expr(terminal, "")
 
     assert excinfo.value.lookup_expr == ""
 
 
-def test_validate_lookup_expr_empty_part_raises() -> None:
+def test_walk_lookup_expr_empty_part_raises() -> None:
     """A trailing ``__`` (empty part) raises."""
     terminal = Book._meta.get_field("title")
     with pytest.raises(LookupValidationError) as excinfo:
-        validate_lookup_expr(terminal, "date__")
+        _walk_lookup_expr(terminal, "date__")
 
     assert excinfo.value.part == ""
 
@@ -1193,8 +1187,8 @@ def test_lookup_validation_rejects_a_non_string_expression() -> None:
     """A non-string ``lookup_expr`` is a typed lookup error, rendered truthfully."""
     with pytest.raises(LookupValidationError) as excinfo:
         # basedpyright: the non-str lookup expression is the input under test;
-        # validate_lookup_expr types the parameter as str
-        validate_lookup_expr(Book._meta.get_field("title"), 123)  # pyright: ignore[reportArgumentType]
+        # _walk_lookup_expr types the parameter as str
+        _walk_lookup_expr(Book._meta.get_field("title"), 123)  # pyright: ignore[reportArgumentType]
     assert str(excinfo.value) == (
         "Invalid lookup expression 123 for terminal title: part 123 is not a valid "
         "transform or lookup."
@@ -1599,7 +1593,7 @@ def test_m2m_through_link_answers_empty_without_a_through_link(double: SimpleNam
         "chained-transforms",
     ],
 )
-def test_validate_lookup_expr_output_less_transform_resolves_through_the_column(
+def test_walk_lookup_expr_output_less_transform_resolves_through_the_column(
     lookup_expr: str,
     lookup_class: type[Lookup[object]],
 ) -> None:
@@ -1611,7 +1605,7 @@ def test_validate_lookup_expr_output_less_transform_resolves_through_the_column(
     """
     terminal = Book._meta.get_field("title")
     with register_lookup(TextField, Lower):
-        resolved = validate_lookup_expr(terminal, lookup_expr)
+        resolved = _walk_lookup_expr(terminal, lookup_expr).lookup
     assert resolved is lookup_class
 
 
@@ -1620,14 +1614,14 @@ def test_validate_lookup_expr_output_less_transform_resolves_through_the_column(
     [("lower__bogus", "bogus"), ("lower__bogus__exact", "bogus")],
     ids=["final-part", "mid-chain-part"],
 )
-def test_validate_lookup_expr_unknown_part_after_output_less_transform_raises(
+def test_walk_lookup_expr_unknown_part_after_output_less_transform_raises(
     lookup_expr: str,
     part: str,
 ) -> None:
     """A name the transform's resolved output field does not know is a typed rejection."""
     terminal = Book._meta.get_field("title")
     with register_lookup(TextField, Lower), pytest.raises(LookupValidationError) as excinfo:
-        validate_lookup_expr(terminal, lookup_expr)
+        _walk_lookup_expr(terminal, lookup_expr)
     assert excinfo.value.part == part
     assert excinfo.value.lookup_expr == lookup_expr
 
@@ -1637,7 +1631,7 @@ def test_validate_lookup_expr_unknown_part_after_output_less_transform_raises(
     [("a__b", KeyTransformExact), ("a__b__icontains", KeyTransformIContains)],
     ids=["trailing-key-implies-exact", "icontains"],
 )
-def test_validate_lookup_expr_nested_json_keys_resolve_key_transform_lookups(
+def test_walk_lookup_expr_nested_json_keys_resolve_key_transform_lookups(
     lookup_expr: str,
     lookup_class: type[Lookup[object]],
 ) -> None:
@@ -1647,7 +1641,7 @@ def test_validate_lookup_expr_nested_json_keys_resolve_key_transform_lookups(
     column carries, so the next key and the final lookup resolve against it.
     """
     terminal = ScalarSpecimen._meta.get_field("payload")
-    assert validate_lookup_expr(terminal, lookup_expr) is lookup_class
+    assert _walk_lookup_expr(terminal, lookup_expr).lookup is lookup_class
 
 
 @pytest.mark.parametrize(
@@ -1655,7 +1649,7 @@ def test_validate_lookup_expr_nested_json_keys_resolve_key_transform_lookups(
     [("exact", RelatedExact), ("isnull", RelatedIsNull)],
     ids=["exact", "isnull"],
 )
-def test_validate_lookup_expr_forward_fk_column_answers_related_lookups(
+def test_walk_lookup_expr_forward_fk_column_answers_related_lookups(
     lookup_expr: str,
     lookup_class: type[Lookup[object]],
 ) -> None:
@@ -1665,7 +1659,7 @@ def test_validate_lookup_expr_forward_fk_column_answers_related_lookups(
     key, matching the column Django's ORM filters a relation through.
     """
     terminal = Book._meta.get_field("shelf")
-    assert validate_lookup_expr(terminal, lookup_expr) is lookup_class
+    assert _walk_lookup_expr(terminal, lookup_expr).lookup is lookup_class
 
 
 @pytest.mark.parametrize(

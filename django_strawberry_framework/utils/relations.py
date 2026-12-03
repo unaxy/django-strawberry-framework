@@ -208,9 +208,7 @@ class ClassifiedPath:
     by an ``isnull`` relation filter) it is the terminal relation descriptor
     itself, which ALSO appears as the last hop. ``first_many_index`` is the
     index into ``hops`` of the first ``many_side`` hop, or ``None`` when the
-    whole path is row-preserving. ``relation_chain`` is the tuple of relation
-    (hop) segments - the path minus a scalar terminal - the safe subquery
-    grouping key predicate generation consumes.
+    whole path is row-preserving.
     """
 
     model: type[models.Model]
@@ -218,7 +216,6 @@ class ClassifiedPath:
     hops: tuple[RelationPathHop, ...]
     terminal: ModelField
     first_many_index: int | None
-    relation_chain: tuple[str, ...]
 
 
 def _resolve_segment_field(model: type[models.Model], segment: str) -> ModelField:
@@ -336,51 +333,7 @@ def classify_path(model: type[models.Model], field_path: str) -> ClassifiedPath:
         # Every segment resolved or raised, so the last resolved field is the final segment's.
         terminal=resolved[-1],
         first_many_index=first_many_index,
-        relation_chain=tuple(hop.segment for hop in hops),
     )
-
-
-def validate_lookup_expr(terminal: ModelField, lookup_expr: str) -> type[models.lookups.Lookup]:
-    """Validate a django-filter lookup expression against a classified terminal.
-
-    A contract SEPARATE from path classification. ``terminal`` is a
-    ``ClassifiedPath.terminal`` - a concrete Django field or a relation
-    descriptor (forward relation field / ``ForeignObjectRel``). ``lookup_expr``
-    is a ``LOOKUP_SEP``-joined chain of zero or more transforms followed by a
-    final lookup (e.g. ``"icontains"``, ``"date__year__gte"``, ``"exact"``,
-    ``"isnull"``).
-
-    The walk advances an EXPRESSION cursor (the terminal's column, then
-    successive transform instances). For each non-final part the cursor's
-    ``get_transform`` must resolve a transform; the cursor advances to that
-    transform bound to the previous cursor, so validation of the next part runs
-    against the transform's own output field - NEVER re-validated against the
-    original terminal. For the final part the cursor's ``get_lookup`` is tried
-    first; if it returns ``None`` the part is treated as a TRAILING TRANSFORM
-    with an implicit ``exact`` (Django's own ORM semantics: a lookup path
-    ending on a transform compiles as ``transform + exact``), accepted only
-    when the transform's output field supports ``exact``.
-
-    A ``Field`` terminal (scalar or forward relation) starts the walk at its
-    column, ``Field.cached_col``: the ``Col`` whose output field is the
-    terminal itself, which is where Django's own ``Query.build_lookup`` starts.
-    The column answers ``get_lookup`` / ``get_transform`` through that output
-    field, and a transform that declares no ``output_field`` of its own
-    (``Lower``, a ``JSONField`` key) resolves one from the column, so
-    ``lower__icontains`` and ``a__b`` validate exactly as Django compiles them.
-    A reverse ``ForeignObjectRel`` has no column; it starts the walk as itself,
-    answering ``get_lookup`` / ``get_transform`` through its forward field
-    (``RelatedIsNull`` / ``RelatedExact`` / ``RelatedIn``).
-
-    Returns the resolved final lookup CLASS (the trailing-transform case
-    returns the ``exact`` lookup class) - cheap and useful to callers.
-
-    Raises ``LookupValidationError`` (naming the terminal, the full
-    ``lookup_expr``, and the offending part) for an empty expression, an empty
-    part, an unresolvable mid-chain transform, or a final part that is neither
-    a lookup nor a trailing transform with a supported ``exact``.
-    """
-    return _walk_lookup_expr(terminal, lookup_expr).lookup
 
 
 def lookup_operand(
@@ -389,7 +342,7 @@ def lookup_operand(
 ) -> tuple[ConcreteField, type[models.lookups.Lookup], tuple[type[object], ...]]:
     """Return the field ``lookup_expr``'s final lookup compares on ``field``, that lookup, and its nodes.
 
-    The walk is ``validate_lookup_expr``'s, from ``field.cached_col``, the column Django's
+    The walk is ``_walk_lookup_expr``'s, from ``field.cached_col``, the column Django's
     ``Query.build_lookup`` starts from, so every transform and lookup is the one Django's
     query resolves; for a ``GeneratedField`` that is its ``output_field`` instance's
     registry (``lookup_registry``), never the copy of the output class's lookups the
@@ -411,7 +364,7 @@ def lookup_transform_parts(terminal: ModelField | Expression, lookup_expr: str) 
     """Return the parts of ``lookup_expr`` Django's query applies to ``terminal`` as transforms.
 
     Every part ahead of the final one, and the final one too when it is a trailing
-    transform with an implicit ``exact`` (``validate_lookup_expr``'s rule, Django's own
+    transform with an implicit ``exact`` (``_walk_lookup_expr``'s rule, Django's own
     ``Query.build_lookup``): ``genre_key__in`` applies ``genre_key``, and so does a bare
     ``genre_key``. ``terminal`` may be a queryset expression (an annotation), which the
     walk starts from as itself, as ``Query.build_lookup`` does. Raises
@@ -455,8 +408,43 @@ def lookup_registry(field: ModelField) -> ModelField:
 def _walk_lookup_expr(terminal: ModelField | Expression, lookup_expr: str) -> _LookupWalk:
     """Return the expression ``lookup_expr``'s final lookup applies to, that lookup, and its transforms.
 
-    ``validate_lookup_expr``'s walk; see it for the cursor, the trailing-transform rule
-    and the refusals.
+    Lookup validation is a contract SEPARATE from path classification. ``terminal`` is a
+    ``ClassifiedPath.terminal`` - a concrete Django field or a relation
+    descriptor (forward relation field / ``ForeignObjectRel``) - or a queryset
+    expression, which starts the walk as itself. ``lookup_expr``
+    is a ``LOOKUP_SEP``-joined chain of zero or more transforms followed by a
+    final lookup (e.g. ``"icontains"``, ``"date__year__gte"``, ``"exact"``,
+    ``"isnull"``).
+
+    The walk advances an EXPRESSION cursor (the terminal's column, then
+    successive transform instances). For each non-final part the cursor's
+    ``get_transform`` must resolve a transform; the cursor advances to that
+    transform bound to the previous cursor, so validation of the next part runs
+    against the transform's own output field - NEVER re-validated against the
+    original terminal. For the final part the cursor's ``get_lookup`` is tried
+    first; if it returns ``None`` the part is treated as a TRAILING TRANSFORM
+    with an implicit ``exact`` (Django's own ORM semantics: a lookup path
+    ending on a transform compiles as ``transform + exact``), accepted only
+    when the transform's output field supports ``exact``.
+
+    A ``Field`` terminal (scalar or forward relation) starts the walk at its
+    column, ``Field.cached_col``: the ``Col`` whose output field is the
+    terminal itself, which is where Django's own ``Query.build_lookup`` starts.
+    The column answers ``get_lookup`` / ``get_transform`` through that output
+    field, and a transform that declares no ``output_field`` of its own
+    (``Lower``, a ``JSONField`` key) resolves one from the column, so
+    ``lower__icontains`` and ``a__b`` validate exactly as Django compiles them.
+    A reverse ``ForeignObjectRel`` has no column; it starts the walk as itself,
+    answering ``get_lookup`` / ``get_transform`` through its forward field
+    (``RelatedIsNull`` / ``RelatedExact`` / ``RelatedIn``).
+
+    The answer's ``lookup`` is the resolved final lookup CLASS (the
+    trailing-transform case answers the ``exact`` lookup class).
+
+    Raises ``LookupValidationError`` (naming the terminal, the full
+    ``lookup_expr``, and the offending part) for an empty expression, an empty
+    part, an unresolvable mid-chain transform, or a final part that is neither
+    a lookup nor a trailing transform with a supported ``exact``.
     """
     if type(lookup_expr) is not str:
         raise LookupValidationError(terminal, lookup_expr, lookup_expr) from None

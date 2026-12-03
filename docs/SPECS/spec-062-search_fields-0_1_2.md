@@ -52,7 +52,7 @@ status**).
 
 This card consumes machinery already on `main`: the structured
 path-classification walker plus lookup validator in `utils/relations.py`
-(`classify_path`, `validate_lookup_expr`), and the visible-row
+(`classify_path`, `_walk_lookup_expr`), and the visible-row
 restriction every declared branch and walked flat filter leaf runs
 through — `utils/permissions.py::walk_declared_relation_path` (the
 declared hops a path walks), `filters/sets.py::FilterSet._branch_visibility_seed`
@@ -234,7 +234,7 @@ viewer cannot see.
   cache; filter generation and order resolution share it. Beside it,
   `utils/relations.py::classify_path` is the structured
   path-classification walker (hops + terminal + first-many index), with
-  the separate `utils/relations.py::validate_lookup_expr` lookup
+  the separate `utils/relations.py::_walk_lookup_expr` lookup
   validator; this card's frozen search path plan is built from them — the
   walker is the ONLY path-acceptance oracle
   ([Decision 2](#decision-2--declaration-time-shape-validation-finalize-time-path-validation)).
@@ -565,7 +565,7 @@ structured classifier in `utils/relations.py` exactly once per unique
 path — classifying the model path, rejecting a relation-terminal path
 (search needs a concrete field to apply `icontains` to), and validating
 `icontains` against the classified terminal via
-`utils/relations.py::validate_lookup_expr` (existence of a model field does not prove
+`utils/relations.py::_walk_lookup_expr` (existence of a model field does not prove
 `<field>__icontains` is portable; accepted terminal families are pinned
 in Edge cases). Any failure raises
 [`ConfigurationError`][glossary-configurationerror] naming the type, the
@@ -1328,7 +1328,7 @@ implement the original per-action policy.
   declaration validation reads it to reject reserved shortcut syntax,
   never redeclares it.
 - The structured path-classification walker (`classify_path`) +
-  `validate_lookup_expr` in `utils/relations.py` are the ONLY path/lookup
+  `_walk_lookup_expr` in `utils/relations.py` are the ONLY path/lookup
   acceptance oracle — no
   `django_filters.utils.get_model_field` second oracle, no hand-rolled
   `_meta.get_field` walk, no third reimplementation of to-many detection.

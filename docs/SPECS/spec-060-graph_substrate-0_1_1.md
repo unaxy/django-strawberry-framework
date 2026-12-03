@@ -144,7 +144,7 @@ Terms this spec relies on (statuses per [`docs/GLOSSARY.md`][glossary]):
   validator — derives no relation kinds itself), a `GraphPathPlanSet`
   grouping object keyed on the classifier's complete relation chain **plus a
   terminal-is-relation flag** (a relation-terminal arm like `patron` and a
-  scalar-terminal arm like `patron__name` share a `relation_chain` but must
+  scalar-terminal arm like `patron__name` share their relation hops but must
   not share a correlated body; test-pinned — the key card 062's arm-grouping
   needs), exact owning-`DjangoTypeDefinition`
   identity with injected (not `graph/`-resolved) type references, and
@@ -1217,7 +1217,7 @@ ownership partition applies.
   Django's own field-before-lookup resolution order, so a model field named
   `date` or `year` wins over the transform of the same name (test-pinned) —
   validating the remainder through
-  `utils/relations.py::validate_lookup_expr`. Results memoize in
+  `utils/relations.py::_walk_lookup_expr`. Results memoize in
   `graph/paths.py` on the hashable `(model, key)` pair; the public
   `classify_path` stays uncached by contract. The splitter derives no
   relation kinds, and it lands in the substrate precisely so no consumer

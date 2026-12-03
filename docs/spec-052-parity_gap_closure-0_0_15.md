@@ -940,7 +940,7 @@ in two places only: a name a later registration replaces (Django's `Exact` as
 built, on the class or on the `output_field` instance. Every
 walk starts from the generated field's own column
 (`django_strawberry_framework/utils/relations.py::lookup_operand`, the walk
-`validate_lookup_expr` runs from `Field.cached_col`;
+`django_strawberry_framework/utils/relations.py::_walk_lookup_expr` runs from `Field.cached_col`;
 `django_strawberry_framework/utils/relations.py::generated_column_source`
 reads the generated field back from the clone): the generated leaf's filter
 selection (`FilterSet._upstream_filter_for_field` and the ownership oracle

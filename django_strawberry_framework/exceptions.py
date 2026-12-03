@@ -168,7 +168,7 @@ class LookupValidationError(_PickledByArguments, ConfigurationError):
     is not available on its output field". Both are configuration-family
     (subclass ``ConfigurationError``), catchable through the package base.
 
-    Raised by ``utils/relations.py::validate_lookup_expr`` when:
+    Raised by ``utils/relations.py::_walk_lookup_expr`` when:
 
         - ``lookup_expr`` is empty, or splitting it on ``LOOKUP_SEP`` yields an
           empty part (e.g. ``"date__"`` or a leading ``"__"``).
