@@ -242,6 +242,65 @@ def test_relation_input_override_keeps_visibility_and_existence_validation(
     )
 
 
+@pytest.mark.django_db
+def test_matching_mutations_share_one_custom_input_type() -> None:
+    """The same custom input and effective fields serve both live mutations."""
+
+    class BranchType(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+    @strawberry.input
+    class BranchNaming:
+        name: str = strawberry.field(name="branchName")
+
+    class FirstCreate(DjangoMutation):
+        class Meta:
+            model = library_models.Branch
+            operation = "create"
+            fields = ("name", "city")
+            input_class = BranchNaming
+            permission_classes = []
+
+    class SecondCreate(DjangoMutation):
+        class Meta:
+            model = library_models.Branch
+            operation = "create"
+            exclude = ("isil",)
+            input_class = BranchNaming
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        first_create = DjangoMutationField(FirstCreate)
+        second_create = DjangoMutationField(SecondCreate)
+
+    finalize_django_types()
+    assert registry.get(library_models.Branch) is BranchType
+    schema = _schema(Mutation)
+    payload = _post(
+        schema,
+        "mutation($a: BranchCityNameInput!, $b: BranchCityNameInput!) { "
+        "firstCreate(data:$a){ result{ name city } errors{ field } } "
+        "secondCreate(data:$b){ result{ name city } errors{ field } } }",
+        {
+            "a": {"branchName": "First", "city": "Boston"},
+            "b": {"branchName": "Second", "city": "Portland"},
+        },
+    )
+    assert payload == {
+        "data": {
+            "firstCreate": {"result": {"name": "First", "city": "Boston"}, "errors": []},
+            "secondCreate": {"result": {"name": "Second", "city": "Portland"}, "errors": []},
+        },
+    }
+    assert list(library_models.Branch.objects.order_by("name").values_list("name", "city")) == [
+        ("First", "Boston"),
+        ("Second", "Portland"),
+    ]
+
+
 def _book_schema(
     *,
     operation: str = "create",

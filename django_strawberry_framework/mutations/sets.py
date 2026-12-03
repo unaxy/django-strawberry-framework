@@ -126,6 +126,7 @@ _ALLOWED_MUTATION_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | fro
 # ``fields=("name",)`` vs the complementary ``exclude=(<the rest>)``, or a
 # ``fields`` list naming the full editable set vs an un-narrowed create) must
 # dedupe to one type (spec-036 Edge cases #"Two mutations over one model").
+# For a custom input, the override class is also part of the key.
 # Keying on the effective set mirrors
 # ``mutations/inputs.py::mutation_input_shape``'s identity tuple (cache_key /
 # type_name), so the cache key, the generated name, the field name seam, and the
@@ -140,8 +141,8 @@ _ALLOWED_MUTATION_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | fro
 # stale class from a prior (failed or re-run) finalize never leaks across a
 # clear that does not itself re-bind.
 _shape_build_cache: dict[
-    tuple[type[models.Model], str, frozenset[str]],
-    type[WithStrawberryObjectDefinition],
+    tuple[type[models.Model], str, frozenset[str], type[object] | None],
+    type[object],
 ]
 clear_mutation_shape_build_cache: Callable[[], None]
 _shape_build_cache, clear_mutation_shape_build_cache = make_shape_build_cache()
@@ -518,7 +519,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
             # dedupes idempotently instead of colliding on the name (spec-036 Decision 6).
             input_cls = get_or_store_shape_build(
                 _shape_build_cache,
-                shape.cache_key,
+                (*shape.cache_key, None),
                 lambda: build_mutation_input(model, shape),
             )
             materialize_mutation_input_class(
@@ -575,15 +576,21 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
                         "as an invalid relation. "
                         f"Declare {python_attr!r} as {expected}.",
                     )
-            # The generator skips the consumer's attrs (disjoint field sets) and the two combine
-            # by inheritance, the consumer base first, so its field definitions stay exact. The
-            # merged class is mutation-specific (never cached) but takes the canonical shape
-            # name, so two representations of one shape collide loudly; ``name=`` pins it
-            # because Strawberry re-cases a ``__name__`` carrying an underscore.
-            remainder = build_mutation_input(model, shape, overrides=frozenset(consumer_fields))
-            input_cls = strawberry.input(
-                type(shape.type_name, (consumer_input, remainder), {}),
-                name=shape.type_name,
+
+            overrides = frozenset(consumer_fields)
+
+            def build_merged_input() -> type[object]:
+                # Disjoint attributes let Strawberry inherit the consumer metadata verbatim.
+                remainder = build_mutation_input(model, shape, overrides=overrides)
+                return strawberry.input(
+                    type(shape.type_name, (consumer_input, remainder), {}),
+                    name=shape.type_name,
+                )
+
+            input_cls = get_or_store_shape_build(
+                _shape_build_cache,
+                (*shape.cache_key, consumer_input),
+                build_merged_input,
             )
             materialize_mutation_input_class(shape.type_name, input_cls)
         # The decode's bind-time hand-off: total-coverage specs (merged dataclass, consumer

@@ -1687,7 +1687,12 @@ def test_mutation_shape_build_cache_clears_via_registry_and_direct_clear() -> No
         __strawberry_definition__: ClassVar[StrawberryObjectDefinition]
         name: str
 
-    probe_key = (product_models.Category, "create", frozenset({"name"}))
+    probe_key = (
+        product_models.Category,
+        "create",
+        frozenset({"name"}),
+        None,
+    )
     _shape_build_cache[probe_key] = ProbeInput
     assert probe_key in _shape_build_cache
 
