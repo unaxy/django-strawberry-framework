@@ -117,7 +117,6 @@ if TYPE_CHECKING:
 
     from strawberry.extensions.context import ExtensionContextManagerBase
     from strawberry.types import ExecutionContext
-    from strawberry.types.execution import StreamExecutionResult
     from typing_extensions import TypeIs
 
     #: The reset that undoes one binding a scope made.
@@ -433,8 +432,7 @@ def _bind(
 
     Nothing is bound when ``scope`` is already the live scope here, which is the
     runner meeting its own bindings: the stream resume holds them while the
-    generator's operation scope enters, and the operation scope holds them while
-    the streaming-result scope does. Rebinding would be harmless; the tokens it
+    generator's operation scope enters. Rebinding would be harmless; the tokens it
     would leave are not, because the inner scope's exit can run in a task that
     cannot reset them - and every one of those cases is a scope that spans a
     ``yield``.
@@ -616,10 +614,11 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
     middleware and every ordinary exception path; result collection, which
     upstream performs AFTER the synchronous operation teardown and, on the async
     path, both inside an early-return operation scope and after a completed one;
-    the streaming-result hook, whose binding the operation scope already covers
-    and which is bound anyway so the contract is the runner's rather than one
-    call ordering's; and every resumption of a streamed operation, which is the
-    only one of them that can happen in a task the operation never started in.
+    and every resumption of a streamed operation, which is the only one of them
+    that can happen in a task the operation never started in. Upstream enters
+    every streaming-result hook inside the operation scope, and each resumption
+    holds the bindings across the frame's ``yield``, so those hooks need none of
+    their own.
     """
 
     def __init__(
@@ -668,12 +667,6 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
     def operation(self) -> Any:  # pyright: ignore[reportExplicitAny, reportAny]
         """Return the operation scope, with this operation's bindings around it."""
         return _BoundScope(self._scope(), self._operation_states, super().operation())
-
-    @override
-    # basedpyright: returns _BoundScope, not the base's StreamResultContextManager
-    def on_stream_result(self, result: StreamExecutionResult) -> Any:  # pyright: ignore[reportExplicitAny, reportAny]
-        """Return the streaming-result scope, bound so the runner's contract is complete."""
-        return _BoundScope(self._scope(), self._operation_states, super().on_stream_result(result))
 
     @contextlib.contextmanager
     def resumed(self) -> Generator[None, None, None]:

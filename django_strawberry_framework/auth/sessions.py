@@ -27,7 +27,7 @@ The module also owns:
   transport-specific configuration error instead of a raw downstream failure
   (a missing ``session`` attribute on Django, ``channels.auth``'s ``ValueError``
   when the scope has no ``session`` key));
-* the per-scope ``asyncio.Lock`` primitive and its single acquisition helper that
+* the per-scope ``asyncio.Lock`` primitive and its single accessor that
   the login / logout state machines serialize their same-scope mutations under;
 * the session-engine capability answers (login is unsupported on any WebSocket;
   logout is unsupported on a signed-cookie-engine WebSocket) the later stages
@@ -45,7 +45,6 @@ The module also owns:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import enum
 from typing import TYPE_CHECKING, cast
 
@@ -70,8 +69,6 @@ from django_strawberry_framework.utils.sessions import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-
     from django.contrib.sessions.backends.base import SessionBase
 
 # The single channels-ABSENT install hint for the auth transport (mirrors
@@ -175,13 +172,10 @@ def require_session(request: object, transport: Transport) -> SessionBase:
     return cast("SessionBase", session)
 
 
-@contextlib.asynccontextmanager
-async def scope_session_lock(
-    adapter: ChannelsRequestAdapter,
-) -> AsyncGenerator[asyncio.Lock, None]:
-    """Hold the per-scope ``asyncio.Lock`` for the duration of the ``async with`` block.
+def scope_session_lock(adapter: ChannelsRequestAdapter) -> asyncio.Lock:
+    """Return the per-scope ``asyncio.Lock`` its callers hold with ``async with``.
 
-    The single acquisition helper the login / logout state machines serialize
+    The single lock the login / logout state machines serialize
     their same-scope session mutation, persistence, and compensation under
     (security invariant 12: one scope-owned lock, never a process-global registry
     or ``ContextVar``). The lock is created lazily on first use and stored under
@@ -201,9 +195,7 @@ async def scope_session_lock(
     only ever reach the native async body, never the bridge.
     """
     scope = require(adapter.scope, is_mutable_mapping)
-    lock = scope_singleton(scope, _SCOPE_LOCK_KEY, factory=asyncio.Lock)
-    async with lock:
-        yield lock
+    return scope_singleton(scope, _SCOPE_LOCK_KEY, factory=asyncio.Lock)
 
 
 def login_supported(transport: Transport) -> bool:

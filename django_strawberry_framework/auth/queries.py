@@ -132,16 +132,13 @@ def current_user(
     holder_cls = _declare_fixed_auth_surface("current_user", "CurrentUser", permission_classes)
     sync_body = functools.partial(_current_user_resolve_body, holder_cls)
 
-    # The async body bridges to ``sync_body`` through the ONE shared sync boundary
-    # (spec-040 Decision 10): request resolution, the permission gate (whose
-    # ``instance=request.user`` forces the ``SimpleLazyObject``, a sync ORM touch) and
-    # the actor read all run inside it.
-    async def async_body(info: Info[object, object], **kwargs: object) -> object:
-        return await sync_to_async(sync_body)(info, **kwargs)
-
     return _make_auth_field(
         sync_body=sync_body,
-        async_body=async_body,
+        # The async body bridges to ``sync_body`` through the ONE shared sync boundary
+        # (spec-040 Decision 10): request resolution, the permission gate (whose
+        # ``instance=request.user`` forces the ``SimpleLazyObject``, a sync ORM touch)
+        # and the actor read all run inside it.
+        async_body=sync_to_async(sync_body),
         arguments=[],
         # ``_lazy_ref`` builds an ``Annotated[...]`` typing alias, whose ``__or__``
         # builds the ``Optional`` at runtime.

@@ -22,17 +22,23 @@ def sync_boundary_spy(monkeypatch: pytest.MonkeyPatch) -> list[Callable[..., obj
 
     Both ``login`` / ``logout`` and ``current_user`` ride the same
     ``_make_auth_field`` dispatch seam and cross this ONE shared
-    ``sync_to_async`` worker - ``current_user`` through its bridging
-    async body, ``login`` / ``logout`` through their native async bodies. Counting
-    its calls counts how many times an async body was awaited (and so proves which
-    path resolved the field). Each async body resolves its module-global name at
-    call time, so patching both module attributes is observed.
+    ``sync_to_async`` worker - ``current_user`` through its bridged async body,
+    ``login`` / ``logout`` through their native async bodies. Counting the bridge's
+    invocations counts how many times an async body was awaited (and so proves
+    which path resolved the field). ``current_user`` builds its bridge when the
+    field is declared and the native bodies build theirs per call, so the patch is
+    observed by every field declared after the fixture runs.
     """
     calls: list[Callable[..., object]] = []
 
     def _spy(fn: Callable[..., object]) -> Callable[..., Awaitable[object]]:
-        calls.append(fn)
-        return sync_to_async(fn)
+        bridged = sync_to_async(fn)
+
+        async def _counted(*args: object, **kwargs: object) -> object:
+            calls.append(fn)
+            return await bridged(*args, **kwargs)
+
+        return _counted
 
     monkeypatch.setattr(auth_mutations, "sync_to_async", _spy)
     monkeypatch.setattr(auth_queries, "sync_to_async", _spy)

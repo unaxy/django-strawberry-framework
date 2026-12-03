@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar
 from asgiref.sync import iscoroutinefunction
 from django.db.models import Field
 from django.db.models.options import Options
-from graphql import GraphQLList, GraphQLNonNull
+from graphql import GraphQLList
 from strawberry.schema import Schema
 from strawberry.schema.schema_converter import GraphQLCoreConverter
 from strawberry.types.base import StrawberryContainer, StrawberryList
@@ -431,14 +431,22 @@ if TYPE_CHECKING:
         """Return whether the value is a graphql-core ``GraphQLList`` (its item read as ``GraphQLType``)."""
         ...
 
-    def _is_graphql_non_null(_value: object, /) -> TypeIs[GraphQLNonNull[_GraphQLNullableType]]:
-        """Return whether the value is a graphql-core ``GraphQLNonNull``."""
+    def unwrap_non_null(_gql_type: _T, /) -> _T | _GraphQLNullableType:
+        """Peel one ``GraphQLNonNull`` layer; leave a list wrapper in place.
+
+        graphql-core's ``get_nullable_type``, typed for the package's callers: its
+        overloads reject a bare ``GraphQLType`` and its return reads as partially
+        Unknown. One peel is the whole peel, since ``GraphQLNonNull`` refuses to wrap
+        another ``GraphQLNonNull``. The resource policy's list-vs-connection
+        classification reads the ``GraphQLList`` this leaves in place.
+        """
         ...
 
 else:
+    from graphql import get_nullable_type as unwrap_non_null
+
     # The class's own ``__instancecheck__``: one check per walked value with no extra frame.
     is_graphql_list = GraphQLList.__instancecheck__
-    _is_graphql_non_null = GraphQLNonNull.__instancecheck__
 
 
 def graphql_type_of(
@@ -460,20 +468,6 @@ def return_type_of(info: "GraphQLResolveInfo[object]") -> "GraphQLType":
     # basedpyright: graphql-core's GraphQLOutputType union lists the bare generic GraphQLList,
     # so the attribute reads as partially Unknown
     return info.return_type  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-
-
-def unwrap_non_null(gql_type: _T) -> "_T | _GraphQLNullableType":
-    """Peel one ``GraphQLNonNull`` layer; leave a list wrapper in place.
-
-    graphql-core's ``get_nullable_type``, typed for the package's callers: its
-    overloads reject a bare ``GraphQLType`` and its return reads as partially
-    Unknown. One peel is the whole peel, since ``GraphQLNonNull`` refuses to wrap
-    another ``GraphQLNonNull``. The resource policy's list-vs-connection
-    classification reads the ``GraphQLList`` this leaves in place.
-    """
-    if _is_graphql_non_null(gql_type):
-        return gql_type.of_type
-    return gql_type
 
 
 def peel_strawberry_containers(

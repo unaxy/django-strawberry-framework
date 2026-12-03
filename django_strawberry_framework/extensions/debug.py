@@ -311,17 +311,14 @@ def _serialize_sql_row(
 def _serialize_exception(exception: BaseException) -> _DebugExceptionRow:
     """Serialize ``exception`` to graphene's ``wrap_exception``-shaped triple.
 
-    The three explicit ``format_exception`` arguments are load-bearing:
+    ``format_exception(exception)`` reads the exception's own ``__traceback__``:
     serialization happens after graphql-core's ``except`` block finished, so
-    ambient state (``traceback.format_exc()`` / ``sys.exc_info()``) is gone -
-    the exception's own ``__traceback__`` is the durable source.
+    ambient state (``traceback.format_exc()`` / ``sys.exc_info()``) is gone.
     """
     return {
         "excType": str(type(exception)),
         "message": str(exception),
-        "stack": "".join(
-            traceback.format_exception(type(exception), exception, exception.__traceback__),
-        ),
+        "stack": "".join(traceback.format_exception(exception)),
     }
 
 

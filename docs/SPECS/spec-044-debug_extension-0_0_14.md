@@ -1334,8 +1334,8 @@ GLOSSARY entry body:
 
 The exception row carries graphene's triple, byte-compatible in form:
 `excType` (`str(type(exc))`, the `"<class 'ValueError'>"` shape), `message`
-(`str(exc)`), `stack` (`"".join(traceback.format_exception(type(exc), exc,
-exc.__traceback__))`). The explicit traceback argument is load-bearing:
+(`str(exc)`), `stack` (`"".join(traceback.format_exception(exc))`). The
+exception's own `__traceback__`, which that one-argument form reads, is load-bearing:
 serialization happens after graphql-core's `except` block has finished, so
 `traceback.format_exc()` would produce `NoneType: None`.
 
@@ -1584,8 +1584,8 @@ down (D-N2–D-N8).
 - [ ] **D4** — the two wire serializers are **module-level functions**, not
   closures or methods: one exception serializer
   (`django_strawberry_framework/extensions/debug.py::_serialize_exception`)
-  owns the triple — including the load-bearing explicit arguments
-  `traceback.format_exception(type(exc), exc, exc.__traceback__)`
+  owns the triple — including the load-bearing
+  `traceback.format_exception(exc)` over the exception's own `__traceback__`
   ([Decision 8](#decision-8--the-sql-row-shape-graphenes-wire-names-narrowed-to-what-djangos-log-supports)) —
   and one SQL-row serializer
   (`django_strawberry_framework/extensions/debug.py::_serialize_sql_row`)

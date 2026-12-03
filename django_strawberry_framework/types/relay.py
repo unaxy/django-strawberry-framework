@@ -33,7 +33,7 @@ from weakref import WeakKeyDictionary
 
 from django.apps import apps
 from django.db import models
-from graphql import GraphQLObjectType, get_named_type, is_abstract_type
+from graphql import GraphQLObjectType, get_named_type, is_type_sub_type_of
 from strawberry import relay
 from strawberry.relay.exceptions import NodeIDAnnotationError
 from strawberry.types.base import StrawberryObjectDefinition
@@ -631,9 +631,8 @@ def node_type_returned_by(schema: Schema, field_type: GraphQLType, published_nam
     returned = get_named_type(field_type)
     if returned.name == published_name:
         return True
-    graphql_schema = schema._schema
-    node = require_instance(graphql_schema.get_type(published_name), GraphQLObjectType)
-    return is_abstract_type(returned) and graphql_schema.is_sub_type(returned, node)
+    node = require_instance(schema._schema.get_type(published_name), GraphQLObjectType)
+    return is_type_sub_type_of(schema._schema, node, returned)
 
 
 def require_returned_node(

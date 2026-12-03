@@ -1431,8 +1431,8 @@ construction-time factory-call designs.
 
 One state object per (package-managed resolved extension, runner) - the package's own
 authorities, its optimizer, its debug extension - bound by the runner around the operation
-scope, around result collection, around the streaming-result hook, and around every resumption
-of a streamed operation. Each binding is a token, so a nested operation restores its caller's
+scope (which encloses every streaming-result hook), around result collection, and around every
+resumption of a streamed operation. Each binding is a token, so a nested operation restores its caller's
 answer on the way out. No token spans a `yield`: a stream is rebound in the task that drives it, because Python
 resumes an async generator in the caller's context.
 

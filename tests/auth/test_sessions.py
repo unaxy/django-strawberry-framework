@@ -3,7 +3,7 @@
 The private ``auth/sessions.py`` transport boundary. These are pure-unit tests over
 fabricated request / scope shapes (no ``create_users`` / ``seed_data`` seeding is
 needed -- no user rows are touched): they pin the real-class-first
-classification, the per-scope ``asyncio.Lock`` acquisition helper (including the
+classification, the per-scope ``asyncio.Lock`` accessor (including the
 immutable-scope rejection a real ASGI ``dict`` scope can never reach), the
 signed-cookie session-engine detection, and the login/logout capability answers
 the later stages gate on. Missing Django ``SessionMiddleware`` over HTTP is
@@ -219,22 +219,22 @@ def test_require_session_returns_the_present_channels_session() -> None:
 
 
 # ---------------------------------------------------------------------------
-# scope_session_lock -- lazy per-scope asyncio.Lock, one acquisition helper
+# scope_session_lock -- lazy per-scope asyncio.Lock, one accessor
 # ---------------------------------------------------------------------------
 
 
 async def test_scope_lock_is_lazily_created_and_reused_per_scope() -> None:
     scope = {"type": "websocket"}
     adapter = _adapter(scope)
-    async with scope_session_lock(adapter) as first:
+    first = scope_session_lock(adapter)
+    async with first:
         assert first.locked()
     # Deliberately spelled as the raw literal (not ``_SCOPE_LOCK_KEY``): this one
     # site pins the public scope-key bytes so a rename of the constant cannot
     # silently change the string stored on the consumer's scope.
     stored = scope["__django_strawberry_framework_auth_session_lock__"]
     assert stored is first
-    async with scope_session_lock(adapter) as second:
-        assert second is stored  # same scope -> same lock object
+    assert scope_session_lock(adapter) is stored  # same scope -> same lock object
 
 
 async def test_scope_lock_serializes_two_operations_on_one_scope() -> None:
@@ -245,8 +245,8 @@ async def test_scope_lock_serializes_two_operations_on_one_scope() -> None:
     at an event barrier. Task B, released only after A holds, blocks on the SAME
     scope-owned lock (``await a_holds.wait()`` guarantees the store already holds
     A's lock, so B contends for it rather than minting its own). The main coroutine
-    then advances the loop with ``_drain_until`` until B is provably parked inside
-    ``scope_session_lock``'s acquire -- i.e. a waiter is enqueued on the lock --
+    then advances the loop with ``_drain_until`` until B is provably parked acquiring
+    the lock ``scope_session_lock`` returns -- i.e. a waiter is enqueued on the lock --
     before asserting B has not entered. This makes the "B is blocked" barrier a
     fact about the lock's own waiter queue instead of an assumption about when B
     was scheduled, so the proof cannot race under a different loop implementation.
@@ -307,7 +307,7 @@ async def test_scope_lock_rejects_an_immutable_scope_loudly() -> None:
     adapter = _adapter(MappingProxyType({"type": "websocket"}))
     with pytest.raises(TypeError, match="got mappingproxy"):
         async with scope_session_lock(adapter):
-            pass  # the __aenter__ raise never reaches the body
+            pass  # the call raises before the body
 
 
 # ---------------------------------------------------------------------------
@@ -416,7 +416,8 @@ async def test_cancelling_a_task_holding_the_scope_lock_releases_it() -> None:
         assert not lock.locked()  # cancellation unwound the async-with release
 
         # No orphaned held lock: a subsequent operation proceeds on the same lock.
-        async with scope_session_lock(adapter) as again:
+        again = scope_session_lock(adapter)
+        async with again:
             assert again is lock
             assert again.locked()
         assert not lock.locked()
@@ -465,7 +466,8 @@ async def test_cancelling_a_task_waiting_on_the_scope_lock_leaves_it_acquirable(
         assert not lock.locked()
 
         # The lock survived the cancelled waiter: a fresh operation acquires it.
-        async with scope_session_lock(adapter) as again:
+        again = scope_session_lock(adapter)
+        async with again:
             assert again is lock
             assert again.locked()
     finally:
@@ -489,7 +491,8 @@ async def test_locks_are_scope_owned_and_independent_across_scopes() -> None:
     adapter2 = _adapter(scope2)
 
     # Acquiring scope 2's lock while scope 1's is held proves independence.
-    async with scope_session_lock(adapter1) as lock1, scope_session_lock(adapter2) as lock2:
+    lock1, lock2 = scope_session_lock(adapter1), scope_session_lock(adapter2)
+    async with lock1, lock2:
         assert lock1 is not lock2
         assert lock1.locked()
         assert lock2.locked()

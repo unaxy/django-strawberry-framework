@@ -16,12 +16,9 @@ from graphql import (
     GraphQLField,
     GraphQLInputField,
     GraphQLInt,
-    GraphQLList,
-    GraphQLNonNull,
     GraphQLObjectType,
     GraphQLScalarType,
     GraphQLSchema,
-    GraphQLString,
 )
 from strawberry.annotation import StrawberryAnnotation
 from strawberry.types.base import StrawberryList, StrawberryOptional
@@ -39,7 +36,6 @@ from django_strawberry_framework.utils.typing import (
     published_python_name,
     schema_config_from_info,
     strawberry_schema_from_info,
-    unwrap_non_null,
 )
 from tests._info import make_info, raw_info_of
 
@@ -327,20 +323,6 @@ def test_is_async_callable_ignores_the_metaclass_call_of_an_instance_class() -> 
     instance = object.__new__(_UsesAsyncMeta)
     assert not callable(instance)
     assert is_async_callable(instance) is False
-
-
-def test_unwrap_non_null_peels_only_non_null_layers() -> None:
-    """The peel stops at the list wrapper its callers must still see.
-
-    ``get_named_type`` would peel the ``GraphQLList`` too, which the resource
-    policy's list-vs-connection classification must still read.
-    """
-    # graphql-core's ``GraphQLNamedType.__new__`` widens every built-in scalar to its base.
-    assert isinstance(GraphQLString, GraphQLScalarType)
-    inner = GraphQLList(GraphQLNonNull(GraphQLString))
-    assert unwrap_non_null(GraphQLNonNull(inner)) is inner
-    assert unwrap_non_null(inner) is inner
-    assert unwrap_non_null(GraphQLString) is GraphQLString
 
 
 def _info_stand_in(stand_in: object) -> strawberry.Info[object, object]:

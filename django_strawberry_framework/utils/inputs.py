@@ -39,7 +39,7 @@ import keyword
 import sys
 from collections import Counter
 from collections.abc import Collection
-from dataclasses import dataclass, replace
+from dataclasses import MISSING, dataclass, replace
 from typing import TYPE_CHECKING, Annotated, ClassVar, Generic, TypeGuard, TypeVar, cast, final
 from weakref import WeakKeyDictionary
 
@@ -171,7 +171,7 @@ class GeneratedInputFieldSpec:
 class GeneratedFieldSources:
     """The declaration a generated input class's fields are generated from, by input attr.
 
-    ``build_strawberry_input_class`` records it for the class it builds, so a schema
+    ``build_strawberry_input_class`` records it on each field it builds, so a schema
     refusing two of the class's fields that its ``NameConverter`` names alike
     (``schema.py::_refuse_field_name_collisions``) names what the consumer can change
     (``field_name_collision_remedy``): a generated field takes no ``name=``, so the
@@ -1371,8 +1371,8 @@ def build_strawberry_input_class(
     even if it misses its domain-level collision guard, and so is a Python
     keyword attr (a column named ``from``), which the dataclass ``__init__``
     cannot take. ``sources`` names the
-    declaration the fields are generated from, recorded for the built class so a
-    schema refusing two fields it names alike names that declaration
+    declaration the fields are generated from, recorded in each built field's
+    metadata so a schema refusing two fields it names alike names that declaration
     (``field_name_collision_remedy``).
 
     The class is constructed via ``type(name, (), namespace)`` rather than
@@ -1438,21 +1438,17 @@ def build_strawberry_input_class(
                 f"{introspection.kind(field_description)}.",
             )
         # The PRESENCE of ``default`` (not its value) decides required-vs-optional:
-        # a required field gets NO class default at all, so ``None`` is a legal
-        # explicit default for an optional field rather than the required sentinel.
-        has_default = "default" in kwargs
-        default = kwargs.pop("default", None)
+        # an omitted one stays ``MISSING`` (Strawberry's own no-default), so a
+        # required field (a required FK ``categoryId``) stays non-null and coercion
+        # rejects omission, and ``None`` is a legal explicit default.
         annotations[python_attr] = annotation
-        # Pass ``default`` only when one was supplied so a required field (e.g. a
-        # required FK ``categoryId``) stays non-null and coercion rejects omission.
-        namespace[python_attr] = (
-            strawberry.field(default=default, name=requested_name, description=field_description)
-            if has_default
-            else strawberry.field(name=requested_name, description=field_description)
+        namespace[python_attr] = strawberry.field(
+            default=kwargs.get("default", MISSING),
+            name=requested_name,
+            description=field_description,
+            metadata=None if sources is None else {_SOURCES_KEY: sources},
         )
     cls = type(name, (), namespace)
-    if sources is not None:
-        _generated_field_sources[cls] = sources
     input_cls = strawberry.input(cls, name=name)
     # ``strawberry.input``'s signature returns its argument's type unchanged; Strawberry's own
     # guard proves the definition the decorator attached.
@@ -1461,20 +1457,15 @@ def build_strawberry_input_class(
     return input_cls
 
 
-# The declaration each generated class's fields come from, keyed by the class
-# ``build_strawberry_input_class`` built (the ``origin`` Strawberry stamps on each
-# of its fields, which a merged input's inherited fields keep).
-_generated_field_sources: WeakKeyDictionary[type[object], GeneratedFieldSources] = (
-    WeakKeyDictionary()
-)
+# The field-metadata key carrying the declaration a generated field comes from; Strawberry
+# copies a field's metadata into every inherited and specialized copy of it.
+_SOURCES_KEY = "django_strawberry_framework.generated_field_sources"
 
 
 def _sources_of(field: StrawberryField) -> GeneratedFieldSources | None:
     """Return the sources of the generated class ``field`` was collected from, else ``None``."""
-    # Strawberry types ``origin`` over resolver wrappers it leaves unparameterized; a
-    # resolver field's origin is its resolver, never a generated class.
-    origin: object = read_attr(field, "origin")
-    return _generated_field_sources.get(origin) if is_class(origin) else None
+    sources: object = field.metadata.get(_SOURCES_KEY)
+    return sources if isinstance(sources, GeneratedFieldSources) else None
 
 
 def field_name_collision_remedy(first: StrawberryField, second: StrawberryField) -> str:

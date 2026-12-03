@@ -282,8 +282,8 @@ def actor_lease(scope: MutableChannelsScope) -> asyncio.Lock:
     once on the way in and once on the way out - on the outbound hot path, per
     protected frame, inside the serialization point this whole design accepts. It
     also keeps the lease usable as a plain object where that is what a caller
-    needs, which is how ``auth/sessions.py::scope_session_lock`` already yields
-    its own lock rather than only its scope.
+    needs, the shape ``auth/sessions.py::scope_session_lock`` hands its own lock
+    back in too.
 
     Deliberately NOT re-entrant (an ``asyncio.Lock`` never is): a checkpoint that
     reached a second checkpoint on the same connection in the same task would be
