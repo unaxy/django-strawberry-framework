@@ -544,6 +544,7 @@ def test_a_walked_required_conjoined_leaf_asks_is_noop_once_of_the_whole_value(
     )
     # A value constraining something runs the statements one constraining nothing runs: the
     # default ``is_noop`` counts the choices for the whole value, never for each value.
+    assert every_statements == 3, every_statements
     assert (
         every_rows,
         _post(schema, shape.parent, published_where(schema, ("probe", "exact"), two)),

@@ -2399,8 +2399,10 @@ class _LeafChain:
         self,
         value: object,
         source: models.QuerySet[models.Model, object],
+        *,
+        terminal: Filter,
     ) -> object:
-        """Return the ``terminal`` value: ``value``, or the target key for a to-many key leaf.
+        """Return the value the request's terminal reads and retain the native no-op verdict.
 
         A to-many key leaf whose ``filter`` is shipped code (``_runs_shipped_filter``, the
         rule a set publishes by) first builds its predicate as declared
@@ -2410,9 +2412,12 @@ class _LeafChain:
         lookup and prepares ``value`` for it (``RelatedLookupMixin`` / ``RelatedIn``),
         raising what it raises for the declared predicate (a lookup the relation does not
         register, ``FieldError``; a lone model instance handed to ``in``, ``TypeError``), so
-        the target key column answers only a predicate Django builds. A class-level
-        ``filter`` override reaches here only as the ``fallback`` of a leaf whose value
-        names no row, on a relation whose many-to-many through key Django names no way
+        the target key column answers only a predicate Django builds. Django-filter's
+        own model-choice no-op verdict applies to the whole selection on both copies.
+        Reuse it to skip a no-op and to replay an active selection without counting the
+        choices again. A class-level ``filter`` override reaches here only as the ``fallback``
+        of a leaf whose value names no row, on a relation whose many-to-many through key
+        Django names no way
         (``_names_every_through``); it is consumer code, never run twice for one request,
         so its value is read on the key column as it is.
         """
@@ -2425,22 +2430,22 @@ class _LeafChain:
         # filter coerces its decoded key per the alias's backend, ``alias=qs.db``).
         # Over rows resolving the ``FilteredRelation`` aliases of ``source``, the rows the
         # leaf runs over, so a path starting at one resolves as there.
-        _ = refuse_rebound_annotations(
-            require(
-                declared.filter(
-                    resolving_filtered_relations(
-                        base_queryset(
-                            require(read_attr(declared, "model"), is_model_class),
-                            using=source.db,
-                        ),
-                        source,
-                    ),
-                    value,
-                ),
-                is_queryset,
-            ),
+        seed = resolving_filtered_relations(
+            base_queryset(require(read_attr(declared, "model"), is_model_class), using=source.db),
             source,
         )
+        built = require(declared.filter(seed, value), is_queryset)
+        _ = refuse_rebound_annotations(built, source)
+        if (
+            isinstance(declared, ModelMultipleChoiceFilter)
+            and isinstance(terminal, ModelMultipleChoiceFilter)
+            and not declared.always_filter
+            and "is_noop" not in instance_state(declared)
+            and introspection.mro_attr(type(declared), "is_noop") is MultipleChoiceFilter.is_noop
+        ):
+            if built is seed:
+                return None
+            _replay_active_choice(terminal)
         return _relation_key_value(value, self.to_many_key.attname)
 
 
@@ -8300,7 +8305,10 @@ class FilterSet(
         terminal = chain.terminal
         rows, terminal = self._relation_view(chain.view, terminal, rows, None)
         try:
-            return terminal.filter(rows, chain.terminal_value(value, built)) is not rows
+            return (
+                terminal.filter(rows, chain.terminal_value(value, built, terminal=terminal))
+                is not rows
+            )
         except FieldError:
             # Only a compiled lookup can raise it, so the leaf constrains something.
             return True
@@ -8694,7 +8702,7 @@ class FilterSet(
                 # a parent ANY value matches: the positive twin negated at the parent is the
                 # unconjoined one.
                 terminal.conjoined = False
-        value = chain.terminal_value(value, queryset)
+        value = chain.terminal_value(value, queryset, terminal=terminal)
         null_extends = (
             terminal.method is None and terminal.lookup_expr == "isnull" and value is True
         )
