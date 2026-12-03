@@ -1097,13 +1097,10 @@ def _bound_form_or_field_errors(
     is the ``mutation_cls`` instance whose ``get_form`` hook builds the form. On the
     ``ModelForm`` flavor the built form's ``instance`` must be a row of the mutation's
     model (or a subclass), or the request is a ``ConfigurationError`` before any bind or
-    ``is_valid()``, nothing written (``_require_backing_row``). A form whose validation
-    already ran (``cleaned_data`` set: ``is_valid()``, ``errors``, ``add_error()`` or
-    rendering a visible field) holds Django's cached result for the data it was built
-    with, so it is a ``ConfigurationError``, nothing written, on any update and on a create
-    or plain form whose ``data`` or ``files`` the package then binds again: under a form
-    prefix or a widget's keys (``_bind_under_form_keys``) or as a JSON field's text
-    (``_bind_provided_presentations``). On an update, a column
+    ``is_valid()``, nothing written (``_require_backing_row``). A form ``get_form`` returns
+    already validated (``cleaned_data`` set: ``is_valid()``, ``errors``, ``add_error()`` or
+    rendering a visible field) is a ``ConfigurationError`` before any bind, nothing
+    written: a veto belongs in the form's ``clean()``. On an update, a column
     the input omitted, or a ``disabled`` field's, keeps its stored value where the form
     field's cleaning of it is the form field's own (``_keep_disabled_columns``). Each field
     object an update disables is appended to ``disabled``, for the caller to enable again
@@ -1127,13 +1124,17 @@ def _bound_form_or_field_errors(
     sent = dict(form_data)
     sent_names = [*sent, *provided_files]
     form = holder.get_form(info, data=form_data, files=provided_files, instance=instance)
+    # Django's ``full_clean()`` sets ``cleaned_data`` on a bound form and caches its result.
+    if hasattr(form, "cleaned_data"):
+        raise ConfigurationError(
+            f"{mutation_cls.__name__}: the form get_form() returned was already validated; "
+            "validation and a veto belong in the form's clean() or clean_<field>(), raising "
+            "ValidationError.",
+        )
     # ``_primary_type is None`` is the plain flavor, whose form has no row to write.
     model_form = mutation_cls._primary_type is not None
     if model_form:
         _ = _require_backing_row(mutation_cls, form, saved=False)
-    # Django's ``full_clean()`` sets ``cleaned_data`` on a bound form and caches its result.
-    validated = hasattr(form, "cleaned_data")
-    data, files = form.data, form.files
     unbindable = _bind_under_form_keys(form)
     # The keys the input's own fields are read from: never a hook's value for an omitted one.
     sent_keys = {
@@ -1157,12 +1158,6 @@ def _bound_form_or_field_errors(
             disabled.append(form.fields[name])
         unbindable |= _disable_omitted(form, name)
     unbindable |= _bind_provided_presentations(form, sent, specs)
-    if validated and (instance is not None or form.data is not data or form.files is not files):
-        raise ConfigurationError(
-            f"{mutation_cls.__name__}: the form get_form() returned was already validated; "
-            "validation and a veto belong in the form's clean() or clean_<field>(), raising "
-            "ValidationError.",
-        )
     _assert_bound_choice_agreement(mutation_cls, form, [*form_data, *omitted])
     if unbindable:
         return None, _form_errors_to_field_errors(unbindable, specs)

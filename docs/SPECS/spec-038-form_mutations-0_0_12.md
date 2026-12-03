@@ -1558,10 +1558,8 @@ write flavor rides.
    (`django_strawberry_framework/forms/resolvers.py::_require_backing_row`). It returns the
    form before its validation runs: Django caches a form's first validation, which
    `is_valid()`, `errors`, `add_error()` and rendering a visible field each run, so a form
-   whose validation already ran is a `ConfigurationError` with nothing written on any
-   update, and on a create or plain form whose values the package then binds again: under
-   the form's prefix or a widget's keys (`_bind_under_form_keys`) or as a JSON field's text
-   (`django_strawberry_framework/forms/resolvers.py::_bind_provided_presentations`). A veto
+   returned already validated is a `ConfigurationError` before any bind, nothing written,
+   on create, update and plain form alike. A veto
    belongs in the form's `clean()` / `clean_<field>()`
    (`django_strawberry_framework/forms/resolvers.py::_bound_form_or_field_errors`). This **does not replace** the relation-visibility
    gate (step 3, which runs before the form regardless) — `get_form_kwargs` adds

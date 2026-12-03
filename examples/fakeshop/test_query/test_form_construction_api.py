@@ -820,123 +820,39 @@ def _early_validation_refusal(mutation: str) -> str:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("how", "sent"),
+    ("shape", "form_prefix", "how"),
     [
-        pytest.param(None, {"city": "After"}, id="unvalidated"),
-        pytest.param("is_valid", {"city": "After"}, id="is-valid"),
-        pytest.param("errors", {"city": "After"}, id="errors-read"),
-        pytest.param("add_error", {"city": "After"}, id="add-error"),
-        pytest.param("render", {"city": "After"}, id="render"),
-        pytest.param("errors", {"name": "Renamed", "city": "After"}, id="errors-read-every-field"),
+        pytest.param("update", None, None, id="update-unvalidated"),
+        pytest.param("update", None, "is_valid", id="update-is-valid"),
+        pytest.param("update", None, "errors", id="update-errors-read"),
+        pytest.param("update", None, "add_error", id="update-add-error"),
+        pytest.param("update", None, "render", id="update-render"),
+        pytest.param("update-all", None, "errors", id="update-every-field-errors-read"),
+        pytest.param("create", None, "errors", id="create-errors-read"),
+        pytest.param("create", "b", "errors", id="create-prefixed-errors-read"),
+        pytest.param("create-split", None, "errors", id="create-split-errors-read"),
+        pytest.param("plain", None, "add_error", id="plain-add-error"),
+        pytest.param("plain", "n", "errors", id="plain-prefixed-errors-read"),
+        pytest.param("plain-json", None, "errors", id="plain-json-errors-read"),
+        pytest.param("plain-file", "n", "errors", id="plain-prefixed-file-errors-read"),
     ],
 )
-def test_update_refuses_a_form_its_get_form_hook_validated(
-    *,
-    how: str | None,
-    sent: dict[str, object],
-) -> None:
-    """An update whose ``get_form`` returns a form whose validation already ran is refused.
-
-    Django caches the first validation, run while the omitted ``name`` was still unbound, so
-    the package's binding of the stored value would never reach ``is_valid()``. Each early
-    call is a top-level ``ConfigurationError`` with the row unchanged, and so is one on an
-    update sending every field: any update refuses it. The unvalidated row is the control, a
-    city-only update that saves.
-    """
-    branch = library_models.Branch.objects.create(name="Kept branch", city="Before")
-
-    class BranchForm(forms.ModelForm[library_models.Branch]):
-        class Meta:
-            model = library_models.Branch
-            fields = ("name", "city")
-
-    class BranchNode(DjangoType):
-        class Meta:
-            model = library_models.Branch
-            fields = ("id", "name", "city")
-            interfaces = (relay.Node,)
-
-    class UpdateBranch(DjangoModelFormMutation):
-        class Meta:
-            form_class = BranchForm
-            operation = "update"
-            permission_classes = []
-
-        @override
-        def get_form(
-            self,
-            info: strawberry.Info[object, object],
-            *,
-            data: dict[str, object],
-            files: dict[str, object],
-            instance: models.Model | None = None,
-        ) -> forms.ModelForm[library_models.Branch]:
-            form = super().get_form(info, data=data, files=files, instance=instance)
-            _validate_early(form, how)
-            return form
-
-    @strawberry.type
-    class Mutation:
-        update_branch = DjangoMutationField(UpdateBranch)
-
-    finalize_django_types()
-    result = _post(
-        _schema(Mutation),
-        "mutation($id: ID!, $d: BranchFormPartialInput!){ updateBranch(id:$id, data:$d){ "
-        "node{ name city } errors{ field codes } } }",
-        variables={"id": global_id_for(BranchNode, saved_pk(branch)), "d": sent},
-    )
-    branch.refresh_from_db()
-    if how is None:
-        assert result == {
-            "data": {
-                "updateBranch": {"node": {"name": "Kept branch", "city": "After"}, "errors": []},
-            },
-        }
-        assert (branch.name, branch.city) == ("Kept branch", "After")
-        return
-    assert result["data"] is None, result
-    assert [json_object(error)["message"] for error in json_list(result, "errors")] == [
-        _early_validation_refusal("UpdateBranch"),
-    ], result
-    assert (branch.name, branch.city) == ("Kept branch", "Before")
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    (
-        "shape",
-        "form_prefix",
-        "how",
-        "outcome",
-    ),
-    [
-        pytest.param("create", "b", "errors", "refused", id="create-prefixed-errors-read"),
-        pytest.param("plain", "n", "errors", "refused", id="plain-prefixed-errors-read"),
-        pytest.param("create-split", None, "errors", "refused", id="create-split-errors-read"),
-        pytest.param("plain-json", None, "errors", "refused", id="plain-json-errors-read"),
-        pytest.param("plain-file", "n", "errors", "refused", id="plain-prefixed-file-errors-read"),
-        pytest.param("create", None, "errors", "saved", id="create-errors-read"),
-        pytest.param("plain", None, "add_error", "vetoed", id="plain-add-error"),
-    ],
-)
-def test_form_a_get_form_hook_validated_is_refused_only_where_the_package_binds_again(
+def test_a_form_its_get_form_hook_validated_is_refused(
     *,
     shape: str,
     form_prefix: str | None,
-    how: str,
-    outcome: str,
+    how: str | None,
 ) -> None:
-    """A create or plain form validated in ``get_form`` is refused once the package binds again.
+    """A form ``get_form`` returns already validated is refused on every write flavor.
 
-    The package binds the client's field-keyed values again under a form prefix (the upload
-    alone, too, when it is all the input sends), under each key a split date-time's widget
-    reads, and as a JSON field's text, so a validation that already ran answered for data the
-    form does not hold: a ``ConfigurationError``, nothing written. An unprefixed form of
-    one-key fields is bound as built, so its early result stands: the create saves and a
-    plain form's ``add_error`` veto answers not-ok without ``perform_mutate``.
+    Each early call (``is_valid()``, ``errors``, ``add_error()``, rendering a field) on an
+    update, a create and a plain form, prefixed or not, over one-key, split date-time, JSON
+    and upload fields, is a top-level ``ConfigurationError`` with no row written or changed
+    and no ``perform_mutate``. The unvalidated update is the control, a city-only update that
+    saves.
     """
     performed: list[object] = []
+    branch = library_models.Branch.objects.create(name="Kept branch", city="Before")
 
     class BranchForm(forms.ModelForm[library_models.Branch]):
         prefix = form_prefix
@@ -970,13 +886,32 @@ def test_form_a_get_form_hook_validated_is_refused_only_where_the_package_binds_
 
     assert registry.get(library_models.Branch) is BranchNode
     assert registry.get(scalar_models.ScalarSpecimen) is SpecimenNode
-    create_form = BranchForm if shape == "create" else ScalarSpecimenSplitStampForm
+    create_form = ScalarSpecimenSplitStampForm if shape == "create-split" else BranchForm
     plain_form = {"plain-json": PayloadForm, "plain-file": DocumentForm}.get(shape, NoteForm)
 
     class CreateRow(DjangoModelFormMutation):
         class Meta:
             form_class = create_form
             operation = "create"
+            permission_classes = []
+
+        @override
+        def get_form(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> forms.ModelForm[models.Model]:
+            form = super().get_form(info, data=data, files=files, instance=instance)
+            _validate_early(form, how)
+            return form
+
+    class UpdateRow(DjangoModelFormMutation):
+        class Meta:
+            form_class = BranchForm
+            operation = "update"
             permission_classes = []
 
         @override
@@ -1021,25 +956,34 @@ def test_form_a_get_form_hook_validated_is_refused_only_where_the_package_binds_
     @strawberry.type
     class Mutation:
         create_row = DjangoMutationField(CreateRow)
+        update_row = DjangoMutationField(UpdateRow)
         submit_note = DjangoMutationField(SubmitNote)
 
     finalize_django_types()
     schema = _schema(Mutation)
-    field = "createRow" if shape.startswith("create") else "submitNote"
-    selection = "node{ __typename }" if field == "createRow" else "ok"
+    mutation, field, selection = {
+        "create": ("CreateRow", "createRow", "node{ __typename }"),
+        "update": ("UpdateRow", "updateRow", "node{ name city }"),
+        "plain": ("SubmitNote", "submitNote", "ok"),
+    }[shape.split("-", maxsplit=1)[0]]
     data = {
         "create": '{name:"Early", city:"Town"}',
         "create-split": (
             '{label:"Early", occurredOn:"2024-01-02", occurredAt:"2024-01-02T03:04:05+00:00", '
             'occurredTime:"03:04:05", externalId:"7f3c8a52-1c1e-4c55-9d3e-2b6f0f1d5e01"}'
         ),
+        "update": '{city:"After"}',
+        "update-all": '{name:"Renamed", city:"After"}',
         "plain": '{city:"Town"}',
         "plain-json": "{payload:{a:1}}",
         "plain-file": "{document:$f}",
     }[shape]
+    located = (
+        f'id:"{global_id_for(BranchNode, saved_pk(branch))}", ' if field == "updateRow" else ""
+    )
     document = (
-        f"mutation{'($f: Upload!)' if shape == 'plain-file' else ''}{{ {field}(data:{data})"
-        f"{{ {selection} errors{{ field codes }} }} }}"
+        f"mutation{'($f: Upload!)' if shape == 'plain-file' else ''}{{ {field}({located}"
+        f"data:{data}){{ {selection} errors{{ field codes }} }} }}"
     )
     if shape == "plain-file":
         with _MOUNT.serving(schema):
@@ -1053,20 +997,19 @@ def test_form_a_get_form_hook_validated_is_refused_only_where_the_package_binds_
         payload = response_json(result.response)
     else:
         payload = _post(schema, document)
+    branch.refresh_from_db()
     stored = (
         library_models.Branch.objects.filter(name="Early").exists()
         or scalar_models.ScalarSpecimen.objects.filter(label="Early").exists()
     )
-    if outcome == "refused":
-        assert payload["data"] is None, payload
-        assert [json_object(error)["message"] for error in json_list(payload, "errors")] == [
-            _early_validation_refusal("CreateRow" if field == "createRow" else "SubmitNote"),
-        ], payload
-        assert (stored, performed) == (False, [])
-    elif outcome == "saved":
-        assert payload == {"data": {field: {"node": {"__typename": "BranchNode"}, "errors": []}}}
-        assert (stored, performed) == (True, [])
-    else:
-        vetoed: dict[str, object] = {"ok": False, "errors": [{"field": "__all__", "codes": []}]}
-        assert payload == {"data": {field: vetoed}}
-        assert (stored, performed) == (False, [])
+    if how is None:
+        saved: dict[str, object] = {"node": {"name": "Kept branch", "city": "After"}, "errors": []}
+        assert payload == {"data": {field: saved}}
+        assert (branch.name, branch.city) == ("Kept branch", "After")
+        return
+    assert payload["data"] is None, payload
+    assert [json_object(error)["message"] for error in json_list(payload, "errors")] == [
+        _early_validation_refusal(mutation),
+    ], payload
+    assert (stored, performed) == (False, [])
+    assert (branch.name, branch.city) == ("Kept branch", "Before")
