@@ -10,7 +10,6 @@ composition is pinned by the live HTTP
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
 
 import pytest
 from apps.library.models import Book
@@ -19,14 +18,10 @@ from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.filters import (
     FilterSet,
     RelatedFilter,
-    _helper_referenced_filtersets,
 )
 from django_strawberry_framework.filters.factories import FilterArgumentsFactory
 from django_strawberry_framework.filters.inputs import (
     INPUTS_MODULE_PATH as FILTER_INPUTS_MODULE_PATH,
-)
-from django_strawberry_framework.filters.inputs import (
-    _field_specs as _filter_field_specs,
 )
 from django_strawberry_framework.filters.inputs import (
     _materialized_names as _filter_materialized_names,
@@ -34,14 +29,10 @@ from django_strawberry_framework.filters.inputs import (
 from django_strawberry_framework.orders import (
     OrderSet,
     RelatedOrder,
-    _helper_referenced_ordersets,
 )
 from django_strawberry_framework.orders.factories import OrderArgumentsFactory
 from django_strawberry_framework.orders.inputs import (
     INPUTS_MODULE_PATH as ORDER_INPUTS_MODULE_PATH,
-)
-from django_strawberry_framework.orders.inputs import (
-    _field_specs as _order_field_specs,
 )
 from django_strawberry_framework.orders.inputs import (
     _materialized_names as _order_materialized_names,
@@ -50,44 +41,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.sets_mixins import LazyRelatedClassMixin
 from django_strawberry_framework.utils._narrowing import read_attr
 
-
-@pytest.fixture(autouse=True)
-def _isolate_registry() -> Iterator[None]:
-    """Clear both subsystems' caches around every test.
-
-    Mirrors ``tests/conftest.py::isolate_global_registry`` extended
-    to also reset the filter-side ledgers + factory caches so the
-    composition test starts from a clean state on BOTH subsystems. The
-    ``registry.clear()`` call already triggers
-    ``clear_order_input_namespace()`` / ``clear_filter_input_namespace()``
-    plus both ``_helper_referenced_*.clear()`` via the registered-callback replay
-    (spec-028 Decision 9); the explicit per-ledger clears below pin the
-    contract -- a regression in the ``registry.clear()`` lifecycle would
-    surface as state bleed across tests, not as a silent test pass.
-    """
-    registry.clear()
-    _filter_field_specs.clear()
-    _filter_materialized_names.clear()
-    _helper_referenced_filtersets.clear()
-    FilterArgumentsFactory.input_object_types.clear()
-    FilterArgumentsFactory._type_filterset_registry.clear()
-    _order_field_specs.clear()
-    _order_materialized_names.clear()
-    _helper_referenced_ordersets.clear()
-    OrderArgumentsFactory.input_object_types.clear()
-    OrderArgumentsFactory._type_orderset_registry.clear()
-    yield
-    registry.clear()
-    _filter_field_specs.clear()
-    _filter_materialized_names.clear()
-    _helper_referenced_filtersets.clear()
-    FilterArgumentsFactory.input_object_types.clear()
-    FilterArgumentsFactory._type_filterset_registry.clear()
-    _order_field_specs.clear()
-    _order_materialized_names.clear()
-    _helper_referenced_ordersets.clear()
-    OrderArgumentsFactory.input_object_types.clear()
-    OrderArgumentsFactory._type_orderset_registry.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 def test_finalizer_materializes_both_input_families_in_their_own_namespaces() -> None:

@@ -83,6 +83,17 @@ def _stub_type(name: str) -> type[DjangoType]:
     return as_django_type(type(name, (), {}))
 
 
+def _category_type() -> type[DjangoType]:
+    """Declare a fresh ``CategoryType`` over ``Category`` with ``id`` and ``name``."""
+
+    class CategoryType(DjangoType):
+        class Meta:
+            model = Category
+            fields = ("id", "name")
+
+    return CategoryType
+
+
 @pytest.fixture
 def fresh_registry() -> TypeRegistry:
     """Return a fresh registry instance per test (the global one is shared)."""
@@ -579,10 +590,7 @@ def test_finalize_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[object] = []
     monkeypatch.setattr(strawberry, "type", _recording_first_argument(strawberry.type, calls))
 
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
+    CategoryType = _category_type()
 
     finalize_django_types()
     finalize_django_types()
@@ -611,10 +619,7 @@ def test_finalize_skips_definitions_marked_finalized_when_registry_is_unfinalize
     monkeypatch.setattr(finalizer_module, "_attach_generated_resolvers", counting_attach)
     monkeypatch.setattr(strawberry, "type", counting_type)
 
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
+    CategoryType = _category_type()
 
     definition = registry.get_definition(CategoryType)
     assert definition is not None
@@ -634,11 +639,7 @@ def test_registering_concrete_type_after_finalization_raises() -> None:
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
+    CategoryType = _category_type()
 
     assert registry.get(Category) is CategoryType
 
@@ -660,11 +661,7 @@ def test_registry_clear_allows_fresh_type_classes_to_finalize_again() -> None:
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
+    CategoryType = _category_type()
 
     assert registry.get(Category) is CategoryType
 
@@ -755,10 +752,7 @@ def test_phase_1_failure_is_atomic_and_retryable_after_missing_target_registers(
     assert not hasattr(ItemType, "__strawberry_definition__")
     assert ItemType.__annotations__["category"] is PendingRelationAnnotation
 
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
+    CategoryType = _category_type()
 
     finalize_django_types()
 
@@ -937,11 +931,7 @@ def test_clear_does_not_remove_mutation_from_already_finalized_classes() -> None
     A live request never sees a half-finalized registry. Live sibling for a successful compose:
     ``examples/fakeshop/test_query/test_schema_composition_api.py``.
     """
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
+    CategoryType = _category_type()
 
     finalize_django_types()
     definition = CategoryType.__django_strawberry_definition__
@@ -1352,10 +1342,7 @@ def test_audit_runs_once_per_build(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(registry, "models_with_multiple_types", spy)
 
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
+    CategoryType = _category_type()
 
     assert registry.get(Category) is CategoryType
 
@@ -1593,11 +1580,7 @@ def test_unregister_raises_after_finalize() -> None:
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-
-    class CategoryType(DjangoType):
-        class Meta:
-            model = Category
-            fields = ("id", "name")
+    CategoryType = _category_type()
 
     finalize_django_types()
     with pytest.raises(ConfigurationError, match="finalized"):

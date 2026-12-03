@@ -13,7 +13,6 @@ Factory construction and collision guards have no wire shape. Published
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import get_args
 
 import pytest
@@ -26,31 +25,12 @@ from django_strawberry_framework.orders import (
     RelatedOrder,
 )
 from django_strawberry_framework.orders.factories import OrderArgumentsFactory
-from django_strawberry_framework.orders.inputs import (
-    Ordering,
-    _field_specs,
-    _materialized_names,
-)
+from django_strawberry_framework.orders.inputs import Ordering
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import is_tuple, read_attr
-from django_strawberry_framework.utils.inputs import _type_name_claims
 from tests._idioms import canonical_order, scrambled, type_args
 
-
-@pytest.fixture(autouse=True)
-def _isolate_state() -> Iterator[None]:
-    """Clear per-test state so cross-test class-level caches don't leak."""
-    _materialized_names.clear()
-    _field_specs.clear()
-    OrderArgumentsFactory.input_object_types.clear()
-    OrderArgumentsFactory._type_orderset_registry.clear()
-    _type_name_claims.clear()
-    yield
-    _materialized_names.clear()
-    _field_specs.clear()
-    OrderArgumentsFactory.input_object_types.clear()
-    OrderArgumentsFactory._type_orderset_registry.clear()
-    _type_name_claims.clear()
+pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # ---------------------------------------------------------------------------

@@ -145,11 +145,10 @@ def test_ordering_resolve_wraps_value_in_f_expression() -> None:
 
 
 @pytest.fixture
-def _materialization_cleanup() -> Iterator[None]:
-    """Strip any test-emitted ledger / module-global state after each test."""
+def _namespace_cleanup() -> Iterator[None]:
+    """Put back the module globals a test materialized; ``registry.clear()`` empties the rest."""
     module = sys.modules[INPUTS_MODULE_PATH]
     namespace_before: dict[str, object] = dict(vars(module))
-    ledger_before = dict(_materialized_names)
     try:
         yield
     finally:
@@ -158,11 +157,9 @@ def _materialization_cleanup() -> Iterator[None]:
         for name, value in namespace_before.items():
             if vars(module).get(name) is not value:
                 setattr(module, name, value)
-        _materialized_names.clear()
-        _materialized_names.update(ledger_before)
 
 
-@pytest.mark.usefixtures("_materialization_cleanup")
+@pytest.mark.usefixtures("_namespace_cleanup")
 def test_materialize_input_class_writes_to_module_global() -> None:
     """Materialization pins the class in ``sys.modules[INPUTS_MODULE_PATH]``."""
 
@@ -175,7 +172,7 @@ def test_materialize_input_class_writes_to_module_global() -> None:
     assert _materialized_names["FooInputType"] is Foo
 
 
-@pytest.mark.usefixtures("_materialization_cleanup")
+@pytest.mark.usefixtures("_namespace_cleanup")
 def test_materialize_input_class_is_idempotent_on_same_pair() -> None:
     """Second call with the same ``(name, cls)`` short-circuits to no-op."""
 
@@ -187,7 +184,7 @@ def test_materialize_input_class_is_idempotent_on_same_pair() -> None:
     assert _materialized_names["FooInputType"] is Foo
 
 
-@pytest.mark.usefixtures("_materialization_cleanup")
+@pytest.mark.usefixtures("_namespace_cleanup")
 def test_materialize_input_class_raises_on_collision() -> None:
     """A second class under the same name raises ``ConfigurationError``."""
 
@@ -424,27 +421,6 @@ def test_field_specs_populated_by_build_input_fields_for_relatedorder() -> None:
 # ---------------------------------------------------------------------------
 # clear_order_input_namespace
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def _namespace_cleanup() -> Iterator[None]:
-    """Strip test-emitted ledger / module-global state + factory caches."""
-    module = sys.modules[INPUTS_MODULE_PATH]
-    namespace_before: dict[str, object] = dict(vars(module))
-    ledger_before = dict(_materialized_names)
-    try:
-        yield
-    finally:
-        for name in set(vars(module)) - namespace_before.keys():
-            delattr(module, name)
-        for name, value in namespace_before.items():
-            if vars(module).get(name) is not value:
-                setattr(module, name, value)
-        _materialized_names.clear()
-        _materialized_names.update(ledger_before)
-    _field_specs.clear()
-    OrderArgumentsFactory.input_object_types.clear()
-    OrderArgumentsFactory._type_orderset_registry.clear()
 
 
 @pytest.mark.usefixtures("_namespace_cleanup")

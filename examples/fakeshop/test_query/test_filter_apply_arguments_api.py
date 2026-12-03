@@ -2242,6 +2242,18 @@ def _async_annotating_hook(
     return hook
 
 
+def _recording_form(events: list[str]) -> type[Form]:
+    """A filter form whose ``clean()`` logs ``"form.clean"`` to ``events`` first."""
+
+    class RecordingForm(Form):
+        @override
+        def clean(self) -> dict[str, object] | None:
+            events.append("form.clean")
+            return super().clean()
+
+    return RecordingForm
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize(
@@ -2730,15 +2742,9 @@ def test_complete_undeclared_annotation_owner_runs_after_consumer_form(
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     events: list[str] = []
 
-    class RecordingForm(Form):
-        @override
-        def clean(self) -> dict[str, object] | None:
-            events.append("form.clean")
-            return super().clean()
-
     class OrderedSet(_UndeclaredAnnotationCriteriaSet):
         class Meta(_UndeclaredAnnotationCriteriaSet.Meta):
-            form = RecordingForm
+            form = _recording_form(events)
 
         def check_lag_among_permission(self, request: object) -> None:
             del request
@@ -2996,15 +3002,9 @@ def test_valid_complete_value_reports_sync_misuse_after_actual_form_clean() -> N
     scalar_models.NullableScalarSpecimen.objects.create(label="of-child", partner=child)
     events: list[str] = []
 
-    class RecordingForm(Form):
-        @override
-        def clean(self) -> dict[str, object] | None:
-            events.append("form.clean")
-            return super().clean()
-
     class Criteria(_UndeclaredAnnotationCriteriaSet):
         class Meta(_UndeclaredAnnotationCriteriaSet.Meta):
-            form = RecordingForm
+            form = _recording_form(events)
 
     annotated_target = _async_annotating_hook(events, "hook")
 
@@ -4659,19 +4659,13 @@ def test_sync_flat_annotation_runs_after_gate_and_before_the_actual_form_clean(
         )
     events: list[str] = []
 
-    class RecordingForm(Form):
-        @override
-        def clean(self) -> dict[str, object] | None:
-            events.append("form.clean")
-            return super().clean()
-
     class OrderedAnnotationSet(FilterSet):
         partner = RelatedFilter(_AnnotationCriteriaSet, field_name="partner")
 
         class Meta:
             model = scalar_models.NullableScalarSpecimen
             fields = []
-            form = RecordingForm
+            form = _recording_form(events)
 
         def __init__(
             self,
@@ -5602,12 +5596,6 @@ def test_projected_method_values_keep_ordinary_sync_flat_hook_timing(
             events.append("method")
             return queryset.filter(label="child")
 
-    class RecordingForm(Form):
-        @override
-        def clean(self) -> dict[str, object] | None:
-            events.append("form.clean")
-            return super().clean()
-
     class MethodParent(FilterSet):
         partner = RelatedFilter(MethodChild, field_name="partner")
         own_number = NumberFilter(field_name="signed_big")
@@ -5615,7 +5603,7 @@ def test_projected_method_values_keep_ordinary_sync_flat_hook_timing(
         class Meta:
             model = scalar_models.NullableScalarSpecimen
             fields = []
-            form = RecordingForm
+            form = _recording_form(events)
 
     async def async_only_target(
         cls: type[object],
@@ -5716,19 +5704,13 @@ def test_filter_or_materialized_form_keeps_its_owned_range_bound_validator(
         )
     events: list[str] = []
 
-    class RecordingForm(Form):
-        @override
-        def clean(self) -> dict[str, object] | None:
-            events.append("form.clean")
-            return super().clean()
-
     class MaterializedRangeParent(FilterSet):
         partner = RelatedFilter(_AnnotationCriteriaSet, field_name="partner")
 
         class Meta:
             model = scalar_models.NullableScalarSpecimen
             fields = []
-            form = RecordingForm
+            form = _recording_form(events)
 
         def __init__(
             self,
@@ -5845,19 +5827,13 @@ def test_projected_child_inner_range_validator_survives_sibling_promotion(
             assert isinstance(field, RangeField)
             field.bound_field = FormDurationField(validators=[_reject_one_day])
 
-    class RecordingForm(Form):
-        @override
-        def clean(self) -> dict[str, object] | None:
-            events.append("form.clean")
-            return super().clean()
-
     class OwnedParent(FilterSet):
         partner = RelatedFilter(OwnedChild, field_name="partner")
 
         class Meta:
             model = scalar_models.NullableScalarSpecimen
             fields = []
-            form = RecordingForm
+            form = _recording_form(events)
 
     annotated_target = _annotating_hook(events, "hook")
 
@@ -5946,12 +5922,6 @@ def test_multihop_flat_annotation_prepares_only_its_owning_hop(
             model = models.Shelf
             fields = []
 
-    class RecordingForm(Form):
-        @override
-        def clean(self) -> dict[str, object] | None:
-            events.append("form.clean")
-            return super().clean()
-
     class BookCriteria(FilterSet):
         shelf = RelatedFilter(ShelfCriteria, field_name="shelf")
         branch_name_lengths = ListFilter(field_name="shelf__branch__name_len", lookup_expr="in")
@@ -5959,7 +5929,7 @@ def test_multihop_flat_annotation_prepares_only_its_owning_hop(
         class Meta:
             model = models.Book
             fields = []
-            form = RecordingForm
+            form = _recording_form(events)
 
     def shelf_hook(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
         del cls, info

@@ -242,11 +242,7 @@ def test_orderset_meta_fields_list_form() -> None:
 
 def test_orderset_get_fields_merges_related_orders() -> None:
     """``Meta.fields`` entries land first; ``related_orders`` merge on top."""
-
-    class ShelfOrder(OrderSet):
-        class Meta:
-            model = Shelf
-            fields = ["code"]
+    ShelfOrder = _shelf_code_order("ShelfOrder")
 
     class BookOrder(OrderSet):
         shelf = RelatedOrder(ShelfOrder, field_name="shelf")
@@ -263,11 +259,7 @@ def test_orderset_get_fields_merges_related_orders() -> None:
 
 def test_orderset_get_fields_caches_on_resolved_related_orders() -> None:
     """The two-condition gate writes ``_expanded_fields`` for class-ref targets."""
-
-    class ShelfOrder(OrderSet):
-        class Meta:
-            model = Shelf
-            fields = ["code"]
+    ShelfOrder = _shelf_code_order("ShelfOrder")
 
     class BookOrder(OrderSet):
         shelf = RelatedOrder(ShelfOrder, field_name="shelf")
@@ -304,11 +296,7 @@ def test_orderset_get_fields_does_not_cache_with_unresolved_string_target() -> N
 
 def test_orderset_meta_fields_none_returns_only_related_orders() -> None:
     """Missing ``Meta.fields`` collapses to the ``related_orders`` map only."""
-
-    class ShelfOrder(OrderSet):
-        class Meta:
-            model = Shelf
-            fields = ["code"]
+    ShelfOrder = _shelf_code_order("ShelfOrder")
 
     class BookOrder(OrderSet):
         shelf = RelatedOrder(ShelfOrder, field_name="shelf")
@@ -507,11 +495,7 @@ def test_orderset_meta_exclude_is_inherited_with_the_parent_meta() -> None:
 
 def test_orderset_meta_exclude_sweeps_beside_related_orders_only() -> None:
     """An exclude-only set sweeps its model even when it also declares ``RelatedOrder`` branches."""
-
-    class ShelfOrder(OrderSet):
-        class Meta:
-            model = Shelf
-            fields = ["code"]
+    ShelfOrder = _shelf_code_order("ShelfOrder")
 
     order = _order_class(
         {"model": Book, "exclude": ("subtitle",)},
@@ -530,11 +514,7 @@ def test_orderset_meta_exclude_sweeps_beside_related_orders_only() -> None:
 
 def test_orderset_meta_exclude_without_model_or_fields_is_refused_beside_related_orders() -> None:
     """A model-less related-only set may not declare ``Meta.exclude``: no model to sweep."""
-
-    class ShelfOrder(OrderSet):
-        class Meta:
-            model = Shelf
-            fields = ["code"]
+    ShelfOrder = _shelf_code_order("ShelfOrder")
 
     order = _order_class(
         {"exclude": ("subtitle",)},
@@ -670,10 +650,10 @@ def test_orderset_meta_exclude_refuses_a_declaration_it_cannot_apply(shape: str)
     assert message in str(excinfo.value)
 
 
-def _shelf_code_order() -> type[OrderSet]:
-    """Return a ``Shelf`` order set a ``RelatedOrder`` branch can target."""
+def _shelf_code_order(name: str = "ShelfCodeOrder") -> type[OrderSet]:
+    """Return a ``Shelf`` order set named ``name`` a ``RelatedOrder`` branch can target."""
     built = type(
-        "ShelfCodeOrder",
+        name,
         (OrderSet,),
         {"Meta": type("Meta", (), {"model": Shelf, "fields": ["code"]}), "__module__": __name__},
     )
@@ -1349,11 +1329,7 @@ def test_path_traverses_to_many_returns_false_for_nonmultiplying_paths() -> None
 @pytest.mark.django_db
 def test_orderset_apply_sync_handles_unset_in_nested_dict() -> None:
     """apply_sync with UNSET fields normalizes cleanly and preserves queryset."""
-
-    class ShelfOrder(OrderSet):
-        class Meta:
-            model = Shelf
-            fields = ["code"]
+    ShelfOrder = _shelf_code_order("ShelfOrder")
 
     class BookOrder(OrderSet):
         shelf = RelatedOrder(ShelfOrder, field_name="shelf")
@@ -1759,11 +1735,7 @@ def test_orderset_type_name_for_inherits_mixin_naming_convention() -> None:
 )
 def test_input_has_active_terms_contract(input_value: object, *, expected: bool) -> None:
     """Pin OrderSet._input_has_active_terms against a comprehensive input variation matrix."""
-
-    class ShelfOrder(OrderSet):
-        class Meta:
-            model = Shelf
-            fields = ["code"]
+    ShelfOrder = _shelf_code_order("ShelfOrder")
 
     class BookOrder(OrderSet):
         shelf = RelatedOrder(ShelfOrder, field_name="shelf")

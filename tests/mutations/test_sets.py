@@ -636,6 +636,17 @@ def test_resolve_model_seam_lets_subclass_supply_model_without_meta_model() -> N
 # ---------------------------------------------------------------------------
 
 
+def _create_item() -> type[DjangoMutation]:
+    """Declare a fresh ``CreateItem`` create mutation over ``Item``."""
+
+    class CreateItem(DjangoMutation):
+        class Meta:
+            model = product_models.Item
+            operation = "create"
+
+    return CreateItem
+
+
 def test_concrete_mutation_registers_abstract_base_does_not() -> None:
     """A concrete mutation is recorded; the abstract ``DjangoMutation`` base is not."""
 
@@ -650,11 +661,7 @@ def test_concrete_mutation_registers_abstract_base_does_not() -> None:
 
 def test_registration_is_idempotent() -> None:
     """Re-recording the same class (identity) does not double-register."""
-
-    class CreateItem(DjangoMutation):
-        class Meta:
-            model = product_models.Item
-            operation = "create"
+    CreateItem = _create_item()
 
     register_mutation(CreateItem)
     assert iter_mutations().count(CreateItem) == 1
@@ -699,10 +706,7 @@ def test_bind_materializes_input_and_payload_globals() -> None:
     """
     declare_products_primaries()
 
-    class CreateItem(DjangoMutation):
-        class Meta:
-            model = product_models.Item
-            operation = "create"
+    CreateItem = _create_item()
 
     class UpdateItem(DjangoMutation):
         class Meta:
@@ -765,10 +769,7 @@ def test_bind_is_retry_idempotent_after_fixable_later_phase_failure(
     """
     declare_products_primaries()
 
-    class CreateItem(DjangoMutation):
-        class Meta:
-            model = product_models.Item
-            operation = "create"
+    CreateItem = _create_item()
 
     # A fixable failure in a phase that runs AFTER the mutation bind (orderset bind
     # sits just past ``bind_mutations`` / ``bind_form_mutations`` in phase 2.5).
@@ -1388,10 +1389,7 @@ def test_registry_clear_co_clears_mutation_namespace_and_declarations() -> None:
     """``registry.clear()`` resets the materialized ledger AND the declaration registry."""
     declare_products_primaries()
 
-    class CreateItem(DjangoMutation):
-        class Meta:
-            model = product_models.Item
-            operation = "create"
+    CreateItem = _create_item()
 
     finalize_django_types()
     assert hasattr(sys.modules[INPUTS_MODULE_PATH], "ItemInput")  # materialized
@@ -1605,10 +1603,7 @@ def test_model_flavor_input_seams_produce_model_defaults() -> None:
     """
     declare_products_primaries()
 
-    class CreateItem(DjangoMutation):
-        class Meta:
-            model = product_models.Item
-            operation = "create"
+    CreateItem = _create_item()
 
     class UpdateItemName(DjangoMutation):
         class Meta:
