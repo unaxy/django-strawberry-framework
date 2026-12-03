@@ -2463,16 +2463,6 @@ def test_related_filter_accepts_unqualified_name_argument() -> None:
     assert f._filterset == "ShelfFilter"
 
 
-def test_related_filter_bind_filterset_sets_bound_filterset() -> None:
-    f = RelatedFilter("ShelfFilter")
-
-    f.bind_filterset(ShelfFilter)
-    assert f.bound_filterset is ShelfFilter
-    f.bind_filterset(BranchFilter)
-    # Idempotent: a second `bind_filterset` is a no-op.
-    assert f.bound_filterset is ShelfFilter
-
-
 def test_related_filter_filterset_property_resolves_lazy_string() -> None:
     rel = BranchFilterByString.related_filters["shelves"]
     assert rel.filterset is ShelfFilter

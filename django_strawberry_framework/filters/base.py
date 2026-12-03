@@ -4140,9 +4140,8 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
     Collapsed port of `django_graphene_filters/filters.py::BaseRelatedFilter`
     + `django_graphene_filters/filters.py::RelatedFilter` into a single
     consumer-facing class per spec-027 Decision 2 (single-symbol public
-    surface). The lazy-resolution logic (`bind_filterset`, `.filterset`
-    property, target-model-derived queryset) carries over from the
-    cookbook unchanged.
+    surface). The lazy-resolution logic (the `.filterset` property and the
+    target-model-derived queryset) carries over from the cookbook unchanged.
 
     Target acceptance shapes:
 
@@ -4150,7 +4149,8 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
     - An absolute import path (e.g. ``"apps.library.filters.ShelfFilter"``).
     - An unqualified class name resolved against the owning filterset's
       module (e.g. ``"ShelfFilter"`` when both filtersets live in the
-      same file).
+      same file); an instance shared by two filtersets uses the first one's module, so
+      give a shared or inherited one a class or an absolute path, or declare it per subclass.
     - ``None`` -- the placeholder form (the branch is skipped at input
       emission and BFS enqueue).
 
@@ -4246,43 +4246,6 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
     def flat(self) -> bool:
         """Whether the parent's expansion copies this declaration's target filters flat."""
         return self._flat
-
-    def bind_filterset(self, filterset: type[FilterSet]) -> None:
-        """Bind the owning `FilterSet` once; subsequent calls are no-ops.
-
-        The public spelling of the bind the metaclass performs at class
-        creation (``sets_mixins.py::collect_related_declarations`` calls
-        ``_bind_owner`` directly), so a call once the declaring class exists
-        is a no-op and cannot clobber that owner.
-
-        Silent-no-op contract:
-            A second call with a DIFFERENT ``filterset`` (the rare case
-            of a module-level ``RelatedFilter`` instance shared across
-            two ``FilterSet`` subclasses) is also silenced here. The
-            strict cross-owner mismatch detection runs later at
-            finalize time in
-            ``types/finalizer.py::_bind_filterset_owner`` (subpass 1 of
-            finalizer phase 2.5's ``_bind_filtersets`` umbrella's multi-owner
-            axis checks), so a real divergent-owner reuse still surfaces a
-            ``ConfigurationError`` with both owners named - just not at
-            class-creation time.
-
-        Unqualified-string caveat:
-            ``bound_filterset`` is the resolution scope for an UNQUALIFIED
-            string target (``RelatedFilter("ShelfFilter")``) - the
-            ``.filterset`` property resolves the name against
-            ``bound_filterset.__module__``. Because re-bind is a no-op, a
-            single ``RelatedFilter`` INSTANCE shared across two subclasses
-            (defined on a base ``FilterSet`` and inherited) keeps the FIRST
-            subclass's module as that scope, so a second subclass in a
-            different module that meant a same-named-but-different
-            ``ShelfFilter`` would resolve to the first's. Use a class object
-            or an absolute import path for a shared/inherited
-            ``RelatedFilter``, or declare it per subclass.
-
-        Thin wrapper over the shared ``RelatedSetTargetMixin._bind_owner``.
-        """
-        self._bind_owner(filterset)
 
     @override
     def _family_class(self) -> type[FilterSet]:

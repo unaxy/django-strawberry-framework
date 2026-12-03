@@ -569,6 +569,9 @@ def test_filterset_metaclass_none_removal_survives_diamond_inheritance() -> None
             for name in filterset_cls.get_filters()
         )
     assert "shelves" in BaseFilter.related_filters
+    # The inherited instance is shared and stays bound to its first owner.
+    assert KeptFilter.related_filters["shelves"] is BaseFilter.related_filters["shelves"]
+    assert KeptFilter.related_filters["shelves"].bound_filterset is BaseFilter
 
 
 def _shelf_filter() -> type[FilterSet]:

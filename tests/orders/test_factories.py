@@ -70,6 +70,9 @@ def test_factory_handles_cycles_via_seen_set() -> None:
     """Mutual ``A -> B -> A`` ``RelatedOrder``s do not blow the BFS stack."""
 
     class AOrderCycle(OrderSet):
+        # A zero-arg factory target closes the cycle onto the class declared below.
+        b = RelatedOrder(lambda: BOrderCycle, field_name="b")
+
         class Meta:
             model = library_models.Shelf
             fields = ["code"]
@@ -80,13 +83,6 @@ def test_factory_handles_cycles_via_seen_set() -> None:
         class Meta:
             model = library_models.Book
             fields = ["title"]
-
-    # Close the cycle by attaching A -> B post-declaration. Direct class
-    # attribute assignment bypasses the metaclass; manually bind via the
-    # ``related_orders`` dict + ``RelatedOrder.bind_orderset``.
-    rel = RelatedOrder(BOrderCycle, field_name="b")
-    rel.bind_orderset(AOrderCycle)
-    AOrderCycle.related_orders["b"] = rel
 
     factory = OrderArgumentsFactory(AOrderCycle)
     _ = factory.arguments  # must not recurse forever

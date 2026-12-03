@@ -45,9 +45,9 @@ class RelatedOrder(RelatedSetTargetMixin["OrderSet"]):
 
     Collapsed port of ``django_graphene_filters/orders.py::BaseRelatedOrder``
     + ``::RelatedOrder`` into a single consumer-facing class
-    per spec-028 Decision 2. The lazy-resolution logic (``bind_orderset``,
-    ``.orderset`` property, string-resolution through the shared mixin)
-    carries over from the cookbook unchanged.
+    per spec-028 Decision 2. The lazy-resolution logic (the ``.orderset``
+    property, string-resolution through the shared mixin) carries over from
+    the cookbook unchanged.
 
     Target acceptance shapes:
 
@@ -90,18 +90,6 @@ class RelatedOrder(RelatedSetTargetMixin["OrderSet"]):
         super().__init__()
         self._orderset: _OrderSetTarget = orderset
         self.field_name: str | None = field_name
-
-    def bind_orderset(self, orderset: type[OrderSet]) -> None:
-        """Bind the owning ``OrderSet`` once; subsequent calls are no-ops.
-
-        The public spelling of the bind ``OrderSetMetaclass.__new__``
-        performs at class creation (``sets_mixins.py::collect_related_declarations``
-        calls ``_bind_owner`` directly), so a call once the declaring class
-        exists is a no-op and cannot clobber that owner. Mirrors the filter
-        side's ``RelatedFilter.bind_filterset`` idempotency contract. Thin
-        wrapper over the shared ``RelatedSetTargetMixin._bind_owner``.
-        """
-        self._bind_owner(orderset)
 
     @override
     def _family_class(self) -> type[OrderSet]:

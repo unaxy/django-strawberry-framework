@@ -108,7 +108,7 @@ def test_metaclass_collects_related_orders() -> None:
     assert list(Owner.related_orders) == ["first", "second"]
 
 
-def test_metaclass_calls_bind_orderset_on_each_related_order() -> None:
+def test_metaclass_binds_each_related_order_to_the_new_class() -> None:
     """Every collected ``RelatedOrder`` is bound to the new class."""
 
     class TargetOrder(OrderSet):
@@ -134,6 +134,8 @@ def test_metaclass_inherits_related_orders_from_bases() -> None:
 
     assert "rel" in ChildOwner.related_orders
     assert ChildOwner.related_orders["rel"] is BaseOwner.related_orders["rel"]
+    # The shared inherited instance stays bound to its first owner.
+    assert ChildOwner.related_orders["rel"].bound_orderset is BaseOwner
 
 
 def test_metaclass_subclass_overrides_inherited_related_order() -> None:

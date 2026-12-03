@@ -194,7 +194,7 @@ class OrderSetMetaclass(type):
     ``related_orders`` are collected in MRO order with the current class's
     own declarations overriding same-named inherited ones (standard Python
     MRO semantics); every collected ``RelatedOrder`` is bound back to the
-    new class via ``bind_orderset``. ``Meta.fields`` has no cookbook synonym, so the
+    new class via ``RelatedSetTargetMixin._bind_owner``. ``Meta.fields`` has no cookbook synonym, so the
     expansion reads it as declared (``OrderSet._expand_meta_fields``).
     """
 

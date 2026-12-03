@@ -1,9 +1,8 @@
 """RelatedOrder binding and lazy-resolution tests plus Meta.orderset_class promotion and validation.
 
 Covers the ``RelatedOrder`` primitive: class / absolute-import / unqualified
-target resolution through the shared ``LazyRelatedClassMixin``, the
-``bind_orderset`` idempotency contract, and the spec-028 rule that the
-mixin's home is the neutral ``sets_mixins`` module (NOT ``filters/base.py``).
+target resolution through the shared ``LazyRelatedClassMixin`` and the
+spec-028 rule that the mixin's home is the neutral ``sets_mixins`` module (NOT ``filters/base.py``).
 Also covers the target-type gate: a target that RESOLVES to a non-``OrderSet``
 (the cross-family ``FilterSet``, a plain class, or a factory returning a
 non-class) raises ``ConfigurationError`` at the ``.orderset`` read instead of
@@ -95,14 +94,6 @@ def test_related_order_unresolved_target_raises_importerror_through_lazy_mixin()
 
     with pytest.raises(ImportError):
         _ = Owner.a.orderset
-
-
-def test_related_order_bind_orderset_is_idempotent() -> None:
-    """A second ``bind_orderset`` call does not clobber the first binding."""
-    related = RelatedOrder(AOrder, field_name="a")
-    related.bind_orderset(AOrder)
-    related.bind_orderset(BOrder)  # second call is a no-op.
-    assert related.bound_orderset is AOrder
 
 
 def test_related_order_imports_lazy_mixin_from_sets_mixins_not_filters_base() -> None:

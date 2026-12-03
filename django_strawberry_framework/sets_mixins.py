@@ -201,7 +201,7 @@ class LazyRelatedClassMixin:
 class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
     """Idempotent owner-bind + lazy target-class resolution for a related-set declaration.
 
-    The machinery shared by ``RelatedFilter`` / ``RelatedOrder``: an idempotent ``bind_*`` that records
+    The machinery shared by ``RelatedFilter`` / ``RelatedOrder``: ``_bind_owner``, which records
     the owning set ONCE (a second, possibly divergent, bind is a no-op - strict
     cross-owner mismatch is caught later at finalize), and a lazy ``.<target>``
     property that resolves a string / callable target through
@@ -233,10 +233,8 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
     shaped like the twin family, walks the twin's fields through the wrong
     input builder.
 
-    Subclasses keep their family-named public surface (``bind_filterset`` +
-    ``.filterset`` / ``bind_orderset`` + ``.orderset``) as thin wrappers over
-    ``_bind_owner`` / ``_resolved_target`` / ``_set_target``, so the public
-    ``RelatedFilter`` / ``RelatedOrder`` attributes are unchanged.
+    Subclasses keep their family-named target property (``.filterset`` /
+    ``.orderset``) as a thin wrapper over ``_resolved_target`` / ``_set_target``.
     """
 
     _target_attr: str
