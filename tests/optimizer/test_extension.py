@@ -158,7 +158,10 @@ if TYPE_CHECKING:
     from django_strawberry_framework.optimizer._context import PlanCacheKey
 
 #: The optimizer's document-key memo shape, for a test that swaps in an empty one.
-_DocKeyCache = OrderedDict[tuple[str, str | None, frozenset[str]], tuple[str, frozenset[str]]]
+_DocKeyCache = OrderedDict[
+    tuple[str, str | None, frozenset[str], frozenset[str]],
+    tuple[str, frozenset[str], frozenset[str]],
+]
 
 #: The wire names the default ``NameConverter`` publishes the pagination arguments
 #: under, the vocabulary the collector rows below spell their documents in.
@@ -170,6 +173,8 @@ _DEFAULT_PAGINATION_WIRE_NAMES = frozenset(
         "after",
     },
 )
+#: The wire names the default ``NameConverter`` publishes the sidecar arguments under.
+_DEFAULT_SIDECAR_WIRE_NAMES = frozenset({"filter", "orderBy"})
 
 
 def _as_partial_resolve_info(stand_in: object) -> GraphQLResolveInfo[object]:
@@ -1420,13 +1425,36 @@ def test_doc_key_cache_evicts_when_full(monkeypatch: pytest.MonkeyPatch) -> None
 
     ops = [_operation(parse(f"query Q{i} {{ field{i} }}")) for i in range(3)]
     for op in ops[:2]:
-        extension_module._doc_cache_entry(op, {}, _DEFAULT_PAGINATION_WIRE_NAMES)
-    extension_module._doc_cache_entry(ops[0], {}, _DEFAULT_PAGINATION_WIRE_NAMES)
-    extension_module._doc_cache_entry(ops[2], {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+        extension_module._doc_cache_entry(
+            op,
+            {},
+            _DEFAULT_PAGINATION_WIRE_NAMES,
+            _DEFAULT_SIDECAR_WIRE_NAMES,
+        )
+    extension_module._doc_cache_entry(
+        ops[0],
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
+    extension_module._doc_cache_entry(
+        ops[2],
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
 
     # Touching the first document makes the second the least recently used.
     assert len(extension_module._doc_key_cache) == 2
-    cached_bodies = {body for (body, _name, _wire_names) in extension_module._doc_key_cache}
+    cached_bodies = {
+        body
+        for (
+            body,
+            _name,
+            _paging,
+            _sidecar,
+        ) in extension_module._doc_key_cache
+    }
     assert ops[0].loc is not None
     assert ops[0].loc.source.body in cached_bodies
     assert ops[1].loc is not None
@@ -1477,6 +1505,7 @@ def test_registry_clear_empties_the_document_key_cache(monkeypatch: pytest.Monke
         _operation(parse("query Q { field }")),
         {},
         _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
     )
     assert len(extension_module._doc_key_cache) == 1
 
@@ -1615,14 +1644,24 @@ def test_cache_separates_operation_names_in_same_document() -> None:
 def test_directive_var_family_with_skip() -> None:
     """The directive family finds vars in @skip directives."""
     doc = parse("query Q($show: Boolean!) { items @skip(if: $show) { name } }")
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        _operation(doc),
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset({"show"})
 
 
 def test_directive_var_family_ignores_non_directive_vars() -> None:
     """Variables in field arguments (not directives) are not collected."""
     doc = parse("query Q($limit: Int!) { items(limit: $limit) { name } }")
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        _operation(doc),
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset()
 
 
@@ -1645,7 +1684,9 @@ def test_walk_cache_relevant_vars_visits_each_fragment_once_across_sibling_sprea
         visited,
         0,
         names,
+        set(),
         _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
     )
     assert names == {"v"}
     # Fragment F was descended exactly once even though it was spread twice: both
@@ -1657,7 +1698,12 @@ def test_walk_cache_relevant_vars_visits_each_fragment_once_across_sibling_sprea
 def test_directive_var_family_ignores_other_directives() -> None:
     """Only @skip and @include directives split the plan cache."""
     doc = parse("query Q($v: Boolean!) { items @custom(if: $v) { name } }")
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        _operation(doc),
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset()
 
 
@@ -1667,14 +1713,24 @@ def test_directive_var_family_nested_fragments() -> None:
         "query Q($a: Boolean!, $b: Boolean!) { "
         "items { name @skip(if: $a) entries @include(if: $b) { value } } }",
     )
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        _operation(doc),
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset({"a", "b"})
 
 
 def test_directive_var_family_no_directives() -> None:
     """A query with no directives yields an empty directive family."""
     doc = parse("{ items { name } }")
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        _operation(doc),
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset()
 
 
@@ -1801,7 +1857,12 @@ def test_fragment_spread_at_two_depths_collects_nested_pagination_variable(selec
     operation = _operation(document)
     fragments = _fragments_by_name(document.definitions[1:])
 
-    names = _collect_cache_relevant_var_names(operation, fragments, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        operation,
+        fragments,
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
 
     assert names == frozenset({"n"})
 
@@ -1815,14 +1876,24 @@ def test_pagination_var_collection_is_syntactic_superset() -> None:
     cache entries; under-collection would serve wrong data.
     """
     doc = parse("{ parents { someField(first: $n) { value } } }")
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        _operation(doc),
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset({"n"})
 
 
 def test_nested_pagination_var_family_excludes_root_field() -> None:
     """Root-field pagination variables are excluded from the collected name set."""
     doc = parse("query Q($n: Int!) { rootConn(first: $n) { edges { node { name } } } }")
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        _operation(doc),
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset()
 
 
@@ -1833,7 +1904,12 @@ def test_nested_pagination_var_family_all_arg_names() -> None:
         "parents { conn(first: $f, last: $l, before: $b, after: $a, limit: $lim) "
         "{ edges { node { name } } } } }",
     )
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        _operation(doc),
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset(
         {
             "f",
@@ -1851,7 +1927,12 @@ def test_nested_pagination_var_family_ignores_inline_literals() -> None:
     only tracks variable references (mirroring the directive collector).
     """
     doc = parse("{ parents { booksConnection(first: 3) { edges { node { title } } } } }")
-    names = _collect_cache_relevant_var_names(_operation(doc), {}, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        _operation(doc),
+        {},
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset()
 
 
@@ -2122,9 +2203,10 @@ def test_cache_key_variable_name_collection_memoized_for_nested_fallbacks(
         operation: OperationDefinitionNode,
         fragments: Mapping[str, FragmentDefinitionNode],
         pagination_wire_names: frozenset[str],
-    ) -> frozenset[str]:
+        sidecar_wire_names: frozenset[str],
+    ) -> tuple[frozenset[str], frozenset[str]]:
         calls["count"] += 1
-        return real(operation, fragments, pagination_wire_names)
+        return real(operation, fragments, pagination_wire_names, sidecar_wire_names)
 
     monkeypatch.setattr(extension_module, "_collect_cache_relevant_var_names", _counting)
     # Isolate the cross-request document LRU. This document's text is byte-
@@ -2184,12 +2266,58 @@ def test_collect_cache_relevant_var_names_unifies_both_families_through_fragment
     )
     operation = _operation(doc)
     fragments = _fragments_by_name(doc.definitions[1:])
-    names = _collect_cache_relevant_var_names(
+    names, _ = _collect_cache_relevant_var_names(
         operation,
         fragments,
         _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
     )
     assert names == frozenset({"skip", "n"})
+
+
+#: ``(document, sidecar wire names, expected sidecar variable names)`` per collector case.
+_SIDECAR_COLLECTOR_CASES: dict[str, tuple[str, frozenset[str], set[str]]] = {
+    "nested": (
+        "query Q($s: F) { a { x(filter: $s) { id } } }",
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+        {"s"},
+    ),
+    "root": ("query Q($s: F) { x(filter: $s) { id } }", _DEFAULT_SIDECAR_WIRE_NAMES, set()),
+    "nested-literal": (
+        'query Q { a { x(filter: { code: { exact: "z" } }) { id } } }',
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+        set(),
+    ),
+    "inner-variable": (
+        "query Q($c: String) { a { x(filter: { code: { exact: $c } }) { id } } }",
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+        set(),
+    ),
+    "fragment": (
+        "query Q($s: F) { a { ...N } } fragment N on Node { x(filter: $s) { id } }",
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+        {"s"},
+    ),
+    "renamed": (
+        "query Q($s: F, $o: O) { a { x(where: $s, sortBy: $o) { id } } }",
+        frozenset({"where", "sortBy"}),
+        {"s", "o"},
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(_SIDECAR_COLLECTOR_CASES))
+def test_collector_reads_a_nested_sidecar_variable_by_the_schemas_wire_names(case: str) -> None:
+    """Only a variable that IS a nested sidecar argument is a sidecar name; its payload never keys."""
+    document, sidecar_wire_names, expected = _SIDECAR_COLLECTOR_CASES[case]
+    doc = parse(document)
+    names, sidecar_names = _collect_cache_relevant_var_names(
+        _operation(doc),
+        _fragments_by_name(doc.definitions[1:]),
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        sidecar_wire_names,
+    )
+    assert (names, sidecar_names) == (frozenset(), frozenset(expected))
 
 
 # ---------------------------------------------------------------------------
@@ -2690,7 +2818,12 @@ def test_directive_var_family_follows_named_fragment_spreads(document: str) -> N
     doc = parse(document)
     operation = _operation(doc)
     fragments = {d.name.value: d for d in doc.definitions if isinstance(d, FragmentDefinitionNode)}
-    names = _collect_cache_relevant_var_names(operation, fragments, _DEFAULT_PAGINATION_WIRE_NAMES)
+    names, _ = _collect_cache_relevant_var_names(
+        operation,
+        fragments,
+        _DEFAULT_PAGINATION_WIRE_NAMES,
+        _DEFAULT_SIDECAR_WIRE_NAMES,
+    )
     assert names == frozenset({"show"})
 
 

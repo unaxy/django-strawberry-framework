@@ -78,7 +78,12 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils.connections import resolve_relay_max_results
+from django_strawberry_framework.utils.connections import (
+    CONNECTION_FILTER_KWARG,
+    CONNECTION_ORDER_KWARG,
+    is_supplied,
+    resolve_relay_max_results,
+)
 from django_strawberry_framework.utils.execution_mode import operation_is_async
 from django_strawberry_framework.utils.querysets import (
     normalize_query_source,
@@ -151,8 +156,10 @@ if TYPE_CHECKING:
     from .plans import OptimizationPlan
     from .selections import ConvertedSelection
 
-    #: One ``_doc_key_cache`` key: source body, operation name, pagination wire names.
-    _DocCacheKey: TypeAlias = tuple[str, str | None, frozenset[str]]
+    #: One ``_doc_key_cache`` key: source body, operation name, both wire-name sets.
+    _DocCacheKey: TypeAlias = tuple[str, str | None, frozenset[str], frozenset[str]]
+    #: One ``_doc_key_cache`` entry: document key, variable names, sidecar variable names.
+    _DocCacheEntry: TypeAlias = tuple[str, frozenset[str], frozenset[str]]
 
 _M = TypeVar("_M", bound=models.Model)
 
@@ -194,6 +201,8 @@ class _SchemaCacheRecord(NamedTuple):
     token: object
     #: Every wire name the schema publishes a pagination argument under.
     pagination_wire_names: frozenset[str]
+    #: Every wire name the schema publishes a sidecar argument under.
+    sidecar_wire_names: frozenset[str]
 
 
 #: ``{executable schema: its _SchemaCacheRecord}``, built once per schema and
@@ -206,18 +215,26 @@ _schema_cache_records: "WeakKeyDictionary[GraphQLSchema, _SchemaCacheRecord]" = 
 def _schema_cache_record(schema: "GraphQLSchema") -> _SchemaCacheRecord:
     """Return ``schema``'s plan-cache record, building it on first sight.
 
-    The pagination wire names are read back off the published field maps: an
-    argument whose declaration's Python name (``published_python_name``) is one
-    of ``_PAGINATION_PARAMETERS`` contributes the name a client sends it under,
-    so a converter renaming ``first`` keys the renamed variable and a converter
-    swapping ``first`` and ``last`` keys both. The set spans every field, which
-    keeps the collection a superset by name (spec-033 Decision 7). Memoized for
+    The pagination and sidecar wire names are read back off the published field
+    maps: an argument whose declaration's Python name (``published_python_name``)
+    is one of ``_PAGINATION_PARAMETERS`` or a sidecar's (``filter`` / ``order_by``) gives
+    the name a client sends it under, so a converter renaming ``first`` keys the
+    renamed variable and a converter swapping ``first`` and ``last`` keys both.
+    Each set spans every field, which keeps the collection a superset by name
+    (spec-033 Decision 7). Memoized for
     the schema's lifetime, so the schema's token stays the same across its
     operations.
     """
     memoized = _schema_cache_records.get(schema)
     if memoized is not None:
         return memoized
+    published = [
+        (wire_name, published_python_name(argument))
+        for named_type in schema.type_map.values()
+        if isinstance(named_type, (GraphQLObjectType, GraphQLInterfaceType))
+        for field in graphql_fields(named_type).values()
+        for wire_name, argument in field.args.items()
+    ]
     # ``setdefault`` publishes the first record built for ``schema``: two threads
     # meeting a new schema at once both answer with one token.
     return _schema_cache_records.setdefault(
@@ -225,12 +242,12 @@ def _schema_cache_record(schema: "GraphQLSchema") -> _SchemaCacheRecord:
         _SchemaCacheRecord(
             token=object(),
             pagination_wire_names=frozenset(
-                wire_name
-                for named_type in schema.type_map.values()
-                if isinstance(named_type, (GraphQLObjectType, GraphQLInterfaceType))
-                for field in graphql_fields(named_type).values()
-                for wire_name, argument in field.args.items()
-                if published_python_name(argument) in _PAGINATION_PARAMETERS
+                wire for wire, python in published if python in _PAGINATION_PARAMETERS
+            ),
+            sidecar_wire_names=frozenset(
+                wire
+                for wire, python in published
+                if python in (CONNECTION_FILTER_KWARG, CONNECTION_ORDER_KWARG)
             ),
         ),
     )
@@ -250,11 +267,13 @@ def _walk_cache_relevant_vars(
     visited_fragments: "set[tuple[str, int]]",
     depth: int,
     names: set[str],
+    sidecar_names: set[str],
     pagination_wire_names: frozenset[str],
+    sidecar_wire_names: frozenset[str],
 ) -> None:
-    """Collect BOTH cache-relevant variable families into ``names`` in one AST traversal.
+    """Collect the cache-relevant variable families into ``names`` / ``sidecar_names`` in one walk.
 
-    One descent collects two families on different axes:
+    One descent collects three families on different axes:
 
     * **Directive variables** - ``@skip`` / ``@include`` variable references on
       EVERY node, independent of depth.
@@ -266,6 +285,10 @@ def _walk_cache_relevant_vars(
       connection's slicing happens post-plan in ``ConnectionExtension`` and plan
       content is invariant in those, so hashing them would fragment the cache
       across every page of a pagination loop).
+    * **Nested sidecar variables** - into ``sidecar_names``, a variable that IS a
+      ``sidecar_wire_names`` argument's value on a ``FieldNode`` at depth >= 1: the
+      planner reads only whether sidecar input is supplied
+      (``utils/connections.py::has_connection_sidecar_kwargs``), so that alone keys.
 
     Depth increments only when descending into a **field** node's selection set;
     descending into a resolved fragment definition keeps the SPREAD-SITE depth (a
@@ -298,11 +321,15 @@ def _walk_cache_relevant_vars(
             for arg in directive.arguments or ():
                 if isinstance(arg.value, VariableNode):
                     names.add(arg.value.name.value)
-    # Nested pagination variables: only on a field node at depth >= 1.
+    # Nested pagination and sidecar variables: only on a field node at depth >= 1.
     if depth >= 1 and isinstance(node, FieldNode):
         for arg in node.arguments or ():
-            if arg.name.value in pagination_wire_names and isinstance(arg.value, VariableNode):
+            if not isinstance(arg.value, VariableNode):
+                continue
+            if arg.name.value in pagination_wire_names:
                 names.add(arg.value.name.value)
+            elif arg.name.value in sidecar_wire_names:
+                sidecar_names.add(arg.value.name.value)
     # A field node deepens the response path for its children; a fragment
     # wrapper does not, so its body inherits the field node's depth here.
     child_depth = depth + 1 if isinstance(node, FieldNode) else depth
@@ -325,7 +352,9 @@ def _walk_cache_relevant_vars(
                     visited_fragments,
                     child_depth,
                     names,
+                    sidecar_names,
                     pagination_wire_names,
+                    sidecar_wire_names,
                 )
 
 
@@ -333,8 +362,9 @@ def _collect_cache_relevant_var_names(
     operation: "OperationDefinitionNode",
     fragments: "Mapping[str, FragmentDefinitionNode]",
     pagination_wire_names: frozenset[str],
-) -> frozenset[str]:
-    """Union of the cache-relevant variable names for one operation.
+    sidecar_wire_names: frozenset[str],
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Return one operation's cache-relevant variable names and its nested sidecar variables.
 
     Combines the ``@skip`` / ``@include`` directive variable names with the
     non-root pagination variable names -- in ONE AST traversal
@@ -347,12 +377,23 @@ def _collect_cache_relevant_var_names(
     which the planner bakes into windowed prefetch querysets; the collection is
     a syntactic SUPERSET by design, since over-collection costs a duplicate cache
     entry while under-collection would serve wrong data (spec-033 Decision 7).
-    The result is what ``_doc_cache_entry`` memoizes cross-request alongside the
-    rendered document key (both are pure functions of the document text).
+    The sidecar names (``sidecar_wire_names``) key by whether each is supplied,
+    never by value. The result is what ``_doc_cache_entry`` memoizes cross-request
+    alongside the rendered document key (both are pure functions of the document text).
     """
     names: set[str] = set()
-    _walk_cache_relevant_vars(operation, fragments, set(), 0, names, pagination_wire_names)
-    return frozenset(names)
+    sidecar_names: set[str] = set()
+    _walk_cache_relevant_vars(
+        operation,
+        fragments,
+        set(),
+        0,
+        names,
+        sidecar_names,
+        pagination_wire_names,
+        sidecar_wire_names,
+    )
+    return frozenset(names), frozenset(sidecar_names)
 
 
 def _hashable_variable_value(value: object) -> "FrozenVariableValue":
@@ -417,8 +458,8 @@ _MAX_DOC_KEY_CACHE_SIZE = 256
 
 # Cross-request memo for the two document-derived cache-key ingredients - the
 # rendered document key AND the cache-relevant variable-NAME frozenset - keyed by
-# the operation's raw source text, its name, and the executing schema's
-# pagination wire names (``_SchemaCacheRecord.pagination_wire_names``). Both values are pure
+# the operation's raw source text, its name, and the executing schema's pagination
+# and sidecar wire names (``_SchemaCacheRecord``). Both values are pure
 # functions of those: two requests with byte-identical document text parse to
 # structurally identical ASTs, so the printed key and the ``@skip``/``@include``
 # plus nested-pagination name set are identical under one wire vocabulary. Caching them together means a
@@ -430,7 +471,7 @@ _MAX_DOC_KEY_CACHE_SIZE = 256
 # ``_plan_cache`` - the cached value is deterministic, so a dropped or double
 # insert only changes hit rate. Bounded LRU so a long-lived process with many
 # distinct documents does not grow without limit.
-_doc_key_cache: "OrderedDict[_DocCacheKey, tuple[str, frozenset[str]]]" = OrderedDict()
+_doc_key_cache: "OrderedDict[_DocCacheKey, _DocCacheEntry]" = OrderedDict()
 
 
 def clear_document_key_cache() -> None:
@@ -450,10 +491,11 @@ def _doc_cache_entry(
     operation: "OperationDefinitionNode",
     fragments: "Mapping[str, FragmentDefinitionNode]",
     pagination_wire_names: frozenset[str],
-) -> tuple[str, frozenset[str]]:
-    """Return ``(doc_key, cache_relevant_var_names)``, memoized cross-request by source text.
+    sidecar_wire_names: frozenset[str],
+) -> "_DocCacheEntry":
+    """Return ``(doc_key, var_names, sidecar_var_names)``, memoized cross-request by source text.
 
-    Keys on ``(operation.loc.source.body, operation_name, pagination_wire_names)``:
+    Keys on ``(operation.loc.source.body, operation_name, *wire names)``:
     the source body is the WHOLE document text (every operation and fragment
     definition), so any difference in a reachable fragment body is already
     reflected in it, the operation name disambiguates the operations of a
@@ -467,7 +509,12 @@ def _doc_cache_entry(
     miss-path collection.
     """
     name = operation.name.value if operation.name is not None else None
-    key = (require_instance(operation.loc, Location).source.body, name, pagination_wire_names)
+    key = (
+        require_instance(operation.loc, Location).source.body,
+        name,
+        pagination_wire_names,
+        sidecar_wire_names,
+    )
     cached = _doc_key_cache.get(key)
     if cached is not None:
         # ``move_to_end`` is the LRU promotion; guard the concurrent-eviction
@@ -478,7 +525,12 @@ def _doc_cache_entry(
         return cached
     entry = (
         _print_operation_with_reachable_fragments(operation, fragments),
-        _collect_cache_relevant_var_names(operation, fragments, pagination_wire_names),
+        *_collect_cache_relevant_var_names(
+            operation,
+            fragments,
+            pagination_wire_names,
+            sidecar_wire_names,
+        ),
     )
     _doc_key_cache[key] = entry
     if len(_doc_key_cache) > _MAX_DOC_KEY_CACHE_SIZE:
@@ -1383,7 +1435,10 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
            ``after`` under, on non-root
            field nodes (nested pagination values are baked into windowed
            prefetch plans, so they must key the cache; root
-           pagination variables stay out -- root slicing is post-plan).
+           pagination variables stay out -- root slicing is post-plan),
+           plus ``(var_name, supplied)`` for a variable that is a non-root
+           ``filter`` / ``order_by`` argument (supplied sidecar input leaves
+           that response key unwindowed; its payload never changes the plan).
         3. The target Django model class (different root fields in the
            same operation can return different models).
         4. The root response path, so multiple root fields returning the
@@ -1425,10 +1480,11 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         parts = memo.get(id(operation)) if memo is not None else None
         if parts is None:
             schema_record = _schema_cache_record(info.schema)
-            doc_key, relevant_var_names = _doc_cache_entry(
+            doc_key, relevant_var_names, sidecar_var_names = _doc_cache_entry(
                 operation,
                 fragments,
                 schema_record.pagination_wire_names,
+                schema_record.sidecar_wire_names,
             )
             variable_values: Mapping[str, object] = dict[str, object](get_variable_values(info))
             # The name-keyed pagination collector deliberately over-collects, so
@@ -1439,6 +1495,10 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
                 (k, _hashable_variable_value(variable_values[k]))
                 for k in relevant_var_names
                 if k in variable_values
+            ) | frozenset(
+                # A nested sidecar variable keys by whether it is supplied, never its payload.
+                (k, _hashable_variable_value(is_supplied(variable_values.get(k))))
+                for k in sidecar_var_names
             )
             parts = (
                 doc_key,

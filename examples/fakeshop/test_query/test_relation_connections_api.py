@@ -22,6 +22,7 @@ from django.db.models import ForeignObjectRel
 from django.db.models.expressions import Combinable
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
+from graphql import GraphQLObjectType, GraphQLSchema
 from graphql_client import RecordCompiledSql, SchemaMount, middleware_without_debug_toolbar
 from strategy_schemas import make_django_type
 from strategy_schemas import make_django_type as _make_type
@@ -43,9 +44,11 @@ from django_strawberry_framework import (
 from django_strawberry_framework.connection import _connection_type_for
 from django_strawberry_framework.extensions import DjangoResourcePolicyExtension
 from django_strawberry_framework.filters import FilterSet
+from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
+from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of
 from tests._idioms import declare_django_type, json_at, json_list
 from tests._relation_connection_schemas import (
     _genres_distinct_book_schema,
@@ -1462,6 +1465,313 @@ def test_strictness_raise_flags_only_the_sidecar_alias_beside_a_planned_sibling(
     assert [(error.get("message"), error.get("path")) for error in result.errors] == [
         (f"Unplanned N+1: books ({_SIDECAR_FALLBACK_REASON})", ["objs", 0, "a"]),
     ]
+
+
+class _BookSidecarFilter(FilterSet):
+    class Meta:
+        model = Book
+        fields = {"title": ["exact"]}
+
+
+class _BookSidecarOrder(OrderSet):
+    class Meta:
+        model = Book
+        fields = ("title",)
+
+
+def _sidecar_variable_schema(
+    strictness: str,
+    *,
+    auto_camel_case: bool = True,
+) -> tuple[DjangoOptimizerExtension, strawberry.Schema]:
+    """A genres list whose ``BookType`` takes both sidecars, plus a root books connection."""
+    book_type = make_django_type(
+        "BookType",
+        Book,
+        ("id", "title"),
+        meta_extra={"filterset_class": _BookSidecarFilter, "orderset_class": _BookSidecarOrder},
+    )
+    genre_type = _make_type("GenreType", Genre, ("id", "name", "books"))
+    finalize_django_types()
+    books_type = _connection_type_for(book_type, book_type.__django_strawberry_definition__)
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"objs": list[genre_type], "books": books_type},
+                "objs": DjangoListField(genre_type, resolver=_ordered_genres),
+                "books": DjangoConnectionField(book_type),
+            },
+        ),
+    )
+    optimizer = DjangoOptimizerExtension(strictness=strictness)
+    schema = DjangoSchema(
+        error_policy={"enabled": False},
+        query=query_cls,
+        config=strawberry_config(auto_camel_case=auto_camel_case),
+        extensions=[lambda: optimizer],
+    )
+    return optimizer, schema
+
+
+#: An active value per sidecar: each puts ``banana`` first where pk order puts ``apple``.
+_ACTIVE_SIDECARS = {"filter": {"title": {"exact": "banana"}}, "order_by": [{"title": "DESC"}]}
+
+
+def _argument_type(
+    schema: strawberry.Schema,
+    type_name: str,
+    field: str,
+    argument: str,
+) -> str:
+    """The published type of ``type_name.field(argument:)``, for a variable definition."""
+    graphql_schema: GraphQLSchema = schema._schema
+    owner = graphql_schema.get_type(type_name)
+    assert isinstance(owner, GraphQLObjectType)
+    return str(graphql_type_of(graphql_fields(owner)[field].args[argument]))
+
+
+def _sidecar_variable_document(
+    schema: strawberry.Schema,
+    kind: str,
+    naming: str = "camel",
+    *,
+    fragment: bool = False,
+) -> str:
+    """Two aliases of one nested connection; only ``a`` takes the sidecar, from ``$s``.
+
+    With ``fragment`` the ``a`` alias sits in a named fragment spread on the genre.
+    """
+    camel = naming == "camel"
+    connection = "booksConnection" if camel else "books_connection"
+    argument = "orderBy" if camel and kind == "order_by" else kind
+    variable_type = _argument_type(schema, "GenreType", connection, argument)
+    sidecar_alias = f"a: {connection}(first: 1, {argument}: $s) {{ edges {{ node {{ title }} }} }}"
+    sibling = f"b: {connection}(first: 1) {{ edges {{ node {{ title }} }} }}"
+    if fragment:
+        return (
+            f"query Q($s: {variable_type}) {{ objs {{ {sibling} ...A }} }} "
+            f"fragment A on GenreType {{ {sidecar_alias} }}"
+        )
+    return f"query Q($s: {variable_type}) {{ objs {{ {sibling} {sidecar_alias} }} }}"
+
+
+_OMITTED = object()
+
+
+def _sidecar_variables(value: object) -> dict[str, object]:
+    """``{"s": value}``, or no variables for ``_OMITTED``."""
+    return {} if value is _OMITTED else {"s": value}
+
+
+def _sidecar_outcome(result: GraphQLResponse) -> object:
+    """The flagged alias's error path, or ``a``'s first title per genre (``b`` reads ``apple``)."""
+    if result.errors is not None:
+        assert [error.get("message") for error in result.errors] == [
+            f"Unplanned N+1: books ({_SIDECAR_FALLBACK_REASON})",
+        ]
+        return result.errors[0].get("path")
+    assert result.data is not None
+    genres = json_list(result.data, "objs")
+    assert {json_at(genre, "b", "edges", 0, "node", "title") for genre in genres} == {"apple"}
+    return [json_at(genre, "a", "edges", 0, "node", "title") for genre in genres]
+
+
+def _post_sidecar_variable(
+    schema: strawberry.Schema,
+    document: str,
+    value: object,
+) -> tuple[object, int]:
+    """Post ``document`` with ``$s`` bound to ``value`` (or omitted).
+
+    Returns the outcome and the number of book statements, each of which must be
+    a window.
+    """
+    with CaptureQueriesContext(db_connection) as captured, _MOUNT.serving(schema):
+        result = TestClient().query(
+            document,
+            _sidecar_variables(value),
+            assert_no_errors=False,
+            url="/graphql-relation-connections/",
+        )
+    book_sql = _table_selects(captured, "library_book")
+    assert all("ROW_NUMBER() OVER" in sql.upper() for sql in book_sql), book_sql
+    return _sidecar_outcome(result), len(book_sql)
+
+
+_FLAGGED = (["objs", 0, "a"], 1)
+_UNFILTERED = (["apple", "apple"], 1)
+#: The sidecar-variable document's cache after three requests: one plan for a
+#: supplied ``$s`` and one for an unsupplied one, the third request a hit.
+_SUPPLIED_AND_UNSUPPLIED = (1, 2, 2)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", ["filter", "order_by"])
+@pytest.mark.parametrize("naming", ["camel", "snake"])
+def test_a_nested_sidecar_variable_keys_the_plan_by_whether_it_is_supplied(
+    kind: str,
+    naming: str,
+) -> None:
+    """A nested sidecar variable keys the shared plan by whether it is supplied.
+
+    One optimizer serves active, omitted, then null ``$s``: only the active
+    request flags the sidecar alias, and ``b`` stays windowed throughout (every
+    book statement is a window, and the inactive requests read one). The
+    omitted and null requests share one cached plan; the active one has its own.
+    """
+    _seed_window_books(["apple", "banana", "avocado"])
+    optimizer, schema = _sidecar_variable_schema("raise", auto_camel_case=naming == "camel")
+    document = _sidecar_variable_document(schema, kind, naming)
+    outcomes = [
+        _post_sidecar_variable(schema, document, value)
+        for value in (_ACTIVE_SIDECARS[kind], _OMITTED, None)
+    ]
+    assert outcomes == [_FLAGGED, _UNFILTERED, _UNFILTERED]
+    assert optimizer.cache_info() == _SUPPLIED_AND_UNSUPPLIED
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("kind", ["filter", "order_by"])
+async def test_a_nested_sidecar_variable_keys_the_plan_by_whether_it_is_supplied_async(
+    record_compiled_sql: RecordCompiledSql,
+    kind: str,
+) -> None:
+    """The asynchronous view keys a nested sidecar variable's plan the same way."""
+    await sync_to_async(_seed_window_books)(["apple", "banana", "avocado"])
+    optimizer, schema = await sync_to_async(_sidecar_variable_schema)("raise")
+    document = _sidecar_variable_document(schema, kind)
+    books = record_compiled_sql('FROM "library_book"')
+    outcomes: list[object] = []
+    with _MOUNT.serving(schema):
+        for value in (_ACTIVE_SIDECARS[kind], _OMITTED, None):
+            result = await AsyncTestClient().query(
+                document,
+                _sidecar_variables(value),
+                assert_no_errors=False,
+                url="/graphql-relation-connections-async/",
+            )
+            outcomes.append(_sidecar_outcome(result))
+    assert outcomes == [_FLAGGED[0], _UNFILTERED[0], _UNFILTERED[0]]
+    assert len(books) == 3, books
+    assert all("ROW_NUMBER() OVER" in sql.upper() for sql in books), books
+    assert optimizer.cache_info() == _SUPPLIED_AND_UNSUPPLIED
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", ["filter", "order_by"])
+@pytest.mark.parametrize("spelling", ["inline", "fragment"])
+def test_a_nested_sidecar_variable_flags_when_supplied_after_a_null_request(
+    kind: str,
+    spelling: str,
+) -> None:
+    """Null, active, then omitted ``$s``: the active request still flags its alias.
+
+    A plan cached from the null request and served to the active one would window
+    ``a`` and read it per parent with no strictness error. The ``fragment`` case
+    selects ``a`` through a named fragment spread on the genre.
+    """
+    _seed_window_books(["apple", "banana", "avocado"])
+    optimizer, schema = _sidecar_variable_schema("raise")
+    document = _sidecar_variable_document(schema, kind, fragment=spelling == "fragment")
+    outcomes = [
+        _post_sidecar_variable(schema, document, value)
+        for value in (None, _ACTIVE_SIDECARS[kind], _OMITTED)
+    ]
+    assert outcomes == [_UNFILTERED, _FLAGGED, _UNFILTERED]
+    assert optimizer.cache_info() == _SUPPLIED_AND_UNSUPPLIED
+
+
+_NESTED_SELECTION = "{ edges { node { title } } }"
+
+
+def _nested_books(arguments: str) -> str:
+    """A document selecting one nested ``booksConnection(arguments)`` per genre."""
+    return f"{{ objs {{ booksConnection({arguments}) {_NESTED_SELECTION} }} }}"
+
+
+#: Documents whose plan no variable decides: ``(document, $s per request)``.
+_SHARED_PLAN_DOCUMENTS = {
+    "nested-literal-filter": (
+        _nested_books('first: 1, filter: { title: { exact: "banana" } }'),
+        (_OMITTED, _OMITTED),
+    ),
+    "nested-literal-order": (
+        _nested_books("first: 1, orderBy: [{ title: DESC }]"),
+        (_OMITTED, _OMITTED),
+    ),
+    "no-sidecar": (_nested_books("first: 1"), (_OMITTED, _OMITTED)),
+    "root-variable": (
+        f"query Q($s: ROOT_ORDER) {{ books(first: 2, orderBy: $s) {_NESTED_SELECTION} }}",
+        (_ACTIVE_SIDECARS["order_by"], None),
+    ),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("case", list(_SHARED_PLAN_DOCUMENTS))
+def test_documents_without_a_nested_sidecar_variable_share_the_plan_cache(case: str) -> None:
+    """Literal nested sidecars, no sidecar, and a root sidecar variable reuse their cached plans.
+
+    The second request builds nothing: every plan it needs (the root plan, and a
+    literal sidecar's per-parent fallback plan) comes from the shared cache.
+    """
+    _seed_window_books(["apple", "banana", "avocado"])
+    optimizer, schema = _sidecar_variable_schema("off")
+    template, values = _SHARED_PLAN_DOCUMENTS[case]
+    document = template.replace("ROOT_ORDER", _argument_type(schema, "Query", "books", "orderBy"))
+    infos: list[tuple[int, int, int]] = []
+    with _MOUNT.serving(schema):
+        for value in values:
+            result = TestClient().query(
+                document,
+                {} if value is _OMITTED else {"s": value},
+                url="/graphql-relation-connections/",
+            )
+            assert result.errors is None, result.errors
+            infos.append(optimizer.cache_info())
+    (first_hits, first_misses, first_size), (second_hits, second_misses, second_size) = infos
+    assert first_misses == first_size >= 1
+    assert (second_misses, second_size) == (first_misses, first_size)
+    assert second_hits > first_hits
+
+
+@pytest.mark.django_db
+def test_a_variable_inside_a_nested_filter_literal_shares_one_plan() -> None:
+    """A variable inside a nested ``filter:`` literal never keys the plan.
+
+    The filter is supplied whatever ``$c`` holds, so three values share the plans
+    the first request built; each request still reads its own rows.
+    """
+    _seed_window_books(["apple", "banana", "avocado"])
+    optimizer, schema = _sidecar_variable_schema("off")
+    document = (
+        "query Q($c: String) { objs { "
+        f"booksConnection(first: 1, filter: {{ title: {{ exact: $c }} }}) {_NESTED_SELECTION} "
+        "} }"
+    )
+    infos: list[tuple[int, int, int]] = []
+    with _MOUNT.serving(schema):
+        for title in ("banana", "apple", "avocado"):
+            result = TestClient().query(
+                document,
+                {"c": title},
+                url="/graphql-relation-connections/",
+            )
+            assert result.data is not None
+            genres = json_list(result.data, "objs")
+            pages = {
+                json_at(genre, "booksConnection", "edges", 0, "node", "title") for genre in genres
+            }
+            assert pages == {title}
+            infos.append(optimizer.cache_info())
+    (_, misses, size), *later = infos
+    assert misses == size >= 1
+    assert [(later_misses, later_size) for _, later_misses, later_size in later] == [
+        (misses, size),
+    ] * 2
+    assert infos[0][0] < infos[1][0] < infos[2][0]
 
 
 @pytest.mark.django_db
