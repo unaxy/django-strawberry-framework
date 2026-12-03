@@ -225,6 +225,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_dict,
     is_instance,
     is_list,
+    is_list_or_tuple,
     is_real_instance,
     list_of,
     read_attr,
@@ -727,10 +728,7 @@ def _json_value_signature(value: object) -> str | None:
         return None
 
 
-def _bind_provided_presentations(
-    form: forms.BaseForm,
-    provided: Mapping[str, str | None],
-) -> dict[str, list[ValidationError]]:
+def _bind_provided_presentations(form: forms.BaseForm, provided: Mapping[str, str | None]) -> None:
     """Present supplied JSON to a field that parses JSON text, leaving consumer changes alone.
 
     The input specs identify fields accepting typed JSON. Django reads a string as JSON
@@ -753,7 +751,7 @@ def _bind_provided_presentations(
         value = _bound_form_value(form, name)
         if _json_value_signature(value) == signature:
             bindings[name] = form_field.prepare_value(value)
-    return _bind_form_values(form, bindings)
+    _bind_form_values(form, bindings)
 
 
 #: What ``_bound_form_value`` answers for a field the bound form holds no value for.
@@ -825,45 +823,28 @@ def _set_field_entries(
             bound.setlist(part_key, [part])
 
 
-def _bind_form_values(
-    form: forms.BaseForm,
-    values: Mapping[str, object],
-) -> dict[str, list[ValidationError]]:
-    """Bind ``values`` (keyed by field name) into the form's data under the keys each widget reads.
+def _bind_form_values(form: forms.BaseForm, values: Mapping[str, object]) -> None:
+    """Bind ``values`` (keyed by field name) whole under ``form.add_prefix(name)``.
 
-    Each value is bound whole under ``form.add_prefix(name)`` (what ``_bound_form_value``
-    reads) and in parts under each key a multi-key widget reads (``_widget_parts``). The
-    bound data is replaced, never mutated: a ``MultiValueDict`` (a ``QueryDict`` a
-    ``get_form`` override binds, immutable or not) is copied and each value set as its list
-    of values (``setlist``), each part as its one entry, since unpacking it into a ``dict``
-    would bind every other field's raw value list; any other mapping is merged into a
-    ``dict``. Returns the error of each value its widget cannot read, keyed by field name;
-    such a value is left unbound. No ``values`` leaves the bound data as it is.
+    Each value is the JSON text presentation of a field whose widget reads that one key
+    (``_bind_provided_presentations``), where ``_bound_form_value`` reads it. The bound
+    data is replaced, never mutated: a ``MultiValueDict`` (a ``QueryDict`` a ``get_form``
+    override binds, immutable or not) is copied and each value set as its list of values
+    (``setlist``), since unpacking it into a ``dict`` would bind every other field's raw
+    value list; any other mapping is merged into a ``dict``. No ``values`` leaves the bound
+    data as it is.
     """
     if not values:
-        return {}
-    errors: dict[str, list[ValidationError]] = {}
-    bindings: dict[str, tuple[str, dict[str, object]]] = {}
-    for name, value in values.items():
-        parts = _widget_parts(form, name, value)
-        if isinstance(parts, ValidationError):
-            errors[name] = [parts]
-        else:
-            bindings[name] = parts
+        return
+    keyed = {form.add_prefix(name): value for name, value in values.items()}
     bound = form.data
     if isinstance(bound, MultiValueDict):
         merged = bound.copy()
-        for name, (key, parts) in bindings.items():
-            value = values[name]
-            listed = isinstance(value, (list, tuple))
-            _set_field_entries(merged, key, parts, list_of(value) if listed else [value])
+        for key, value in keyed.items():
+            merged.setlist(key, list(value) if is_list_or_tuple(value) else [value])
         form.data = merged
     else:
-        merged_data: dict[str, object] = dict(bound)
-        for name, (key, parts) in bindings.items():
-            merged_data.update({key: values[name], **parts})
-        form.data = merged_data
-    return errors
+        form.data = {**bound, **keyed}
 
 
 def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationError]]:
@@ -1162,7 +1143,7 @@ def _bound_form_or_field_errors(
         if disabled is not None:
             disabled.append(form.fields[name])
         unbindable |= _disable_omitted(form, name)
-    unbindable |= _bind_provided_presentations(form, provided_json)
+    _bind_provided_presentations(form, provided_json)
     _assert_bound_choice_agreement(mutation_cls, form, [*form_data, *omitted])
     if unbindable:
         return None, _form_errors_to_field_errors(unbindable, specs)

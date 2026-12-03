@@ -1613,8 +1613,8 @@ write flavor rides.
    initial) goes through the same keys
    (`django_strawberry_framework/forms/resolvers.py::_bound_form_value` reads the whole
    value under `form.add_prefix`, so an explicit `null` reads as `None` whatever the
-   widget; `django_strawberry_framework/forms/resolvers.py::_bind_form_values` binds whole
-   and in parts), so a consumer `add_prefix` override is honoured; `form.errors` stays
+   widget; `django_strawberry_framework/forms/resolvers.py::_bind_form_values` binds a
+   JSON text presentation whole under it), so a consumer `add_prefix` override is honoured; `form.errors` stays
    keyed by field name. A `forms.JSONField` (a subclass included) whose widget reads one
    key parses a string as JSON text
    (`django_strawberry_framework/utils/widgets.py::reads_json_text`), so a value its

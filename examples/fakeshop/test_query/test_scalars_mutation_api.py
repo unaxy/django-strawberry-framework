@@ -965,6 +965,73 @@ def test_a_custom_widget_overflow_on_a_representable_datetime_is_a_configuration
         assert "'occurred_at_0', 'occurred_at_1'" in str(logged)
 
 
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_a_disabled_split_datetime_ignores_a_datetime_the_zone_cannot_present() -> None:
+    """A ``disabled`` ``SplitDateTimeField`` is bound whole, never split, and keeps the stored value.
+
+    Django reads no data for a disabled field and cleans its initial, so the package binds the
+    datetime sent whole under ``occurred_at`` and never splits it through the widget's
+    ``decompress``: ``0001-01-01T00:30:00+01:00`` under ``UTC``, which the enabled field
+    refuses as its ``invalid`` error
+    (``test_split_datetime_the_current_time_zone_cannot_present_is_the_field_error``), is
+    ignored, and the update writes ``label`` and keeps the stored ``occurred_at``.
+    """
+    specimen = _seed()
+
+    class LockedSplitForm(ScalarSpecimenTemporalForm):
+        occurred_at = forms.SplitDateTimeField(disabled=True)
+
+    class LockedNode(DjangoType):
+        class Meta:
+            model = models.ScalarSpecimen
+            fields = ("label", "occurred_at")
+
+    class UpdateLocked(DjangoModelFormMutation):
+        class Meta:
+            form_class = LockedSplitForm
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update_locked = DjangoMutationField(UpdateLocked)
+
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def ping(self) -> str:
+            return "ok"
+
+    finalize_django_types()
+    schema = DjangoSchema(
+        query=Query,
+        mutation=Mutation,
+        types=[LockedNode],
+        config=strawberry_config(),
+    )
+    document = (
+        "mutation Write($id: ID!, $data: LockedSplitFormPartialInput!) "
+        f"{{ updateLocked(id: $id, data: $data) {_SPLIT_SELECTION} }}"
+    )
+    data = {"label": "renamed", "occurredAt": "0001-01-01T00:30:00+01:00"}
+    with _MOUNT.serving(schema, USE_TZ=True, TIME_ZONE="UTC"), timezone.override("UTC"):
+        payload = response_json(
+            post_graphql(document, variables={"id": str(specimen.pk), "data": data}),
+        )
+
+    assert payload == {
+        "data": {
+            "updateLocked": {
+                "result": {"label": "renamed", "occurredAt": _STORED_AT.isoformat()},
+                "errors": [],
+            },
+        },
+    }
+    rows = list(models.ScalarSpecimen.objects.values_list("label", "occurred_at"))
+    assert rows == [("renamed", _STORED_AT)], rows
+
+
 _YEAR_ONE_IN_UTC = datetime.datetime(1, 1, 1, 0, 30, tzinfo=datetime.timezone.utc)
 
 

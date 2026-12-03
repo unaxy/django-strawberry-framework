@@ -10,10 +10,11 @@ from apps.library import models as library_models
 from apps.products import models as product_models
 from apps.products.services import seed_data
 from apps.scalars import models as scalar_models
-from apps.scalars.forms import ScalarSpecimenSplitStampForm
+from apps.scalars.forms import NullableScalarSpecimenJsonForm, ScalarSpecimenSplitStampForm
 from django import forms
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection, models
+from django.http import QueryDict
 from django.test.utils import CaptureQueriesContext
 from django.urls import path
 from graphql_client import SchemaMount, json_list, json_object, response_json, schema_view
@@ -1081,6 +1082,80 @@ def test_json_input_survives_a_copied_form_mapping(case: str) -> None:
     )
     assert payload == {"data": {"submit": {"ok": True, "errors": []}}}
     assert seen == ([{"source": "consumer"}] if case == "consumer-value" else [value])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("write_operation", ["create", "update"])
+@pytest.mark.parametrize(
+    "sent",
+    [
+        pytest.param({"a": ["x", {"b": "y"}]}, id="object"),
+        pytest.param([1, "two"], id="list"),
+        pytest.param("hi", id="string"),
+    ],
+)
+def test_json_input_survives_a_query_dict_form_mapping(write_operation: str, sent: object) -> None:
+    """A ``get_form`` binding the package's values as a ``QueryDict`` stores the JSON value sent.
+
+    The hook keeps each value as its key's one entry (``setlist``, never its text), so the
+    ``forms.JSONField`` over the JSON ``payload`` is handed its JSON text on a copy of the
+    ``QueryDict`` and stores the value as sent, while ``label`` keeps its one value rather
+    than being read as the key's value list. On create, and on update over a stored object.
+    """
+
+    class SpecimenNode(DjangoType):
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("id", "label", "payload")
+            interfaces = (relay.Node,)
+
+    class WriteSpecimen(DjangoModelFormMutation):
+        class Meta:
+            form_class = NullableScalarSpecimenJsonForm
+            operation = write_operation
+            permission_classes = []
+
+        @override
+        def get_form(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> NullableScalarSpecimenJsonForm:
+            posted = QueryDict(mutable=True)
+            for key, value in data.items():
+                _ = object_result(posted.setlist, key, [value])
+            specimen = (
+                instance if isinstance(instance, scalar_models.NullableScalarSpecimen) else None
+            )
+            return NullableScalarSpecimenJsonForm(posted, instance=specimen)
+
+    @strawberry.type
+    class Mutation:
+        write_specimen = DjangoMutationField(WriteSpecimen)
+
+    finalize_django_types()
+    label = "written" if write_operation == "create" else "renamed"
+    located = ""
+    if write_operation == "update":
+        stored = scalar_models.NullableScalarSpecimen.objects.create(
+            label="stored",
+            payload={"k": "v"},
+        )
+        located = f'id:"{global_id_for(SpecimenNode, saved_pk(stored))}", '
+    payload = _post(
+        _schema(Mutation),
+        f'mutation($value: JSON) {{ writeSpecimen({located}data:{{label:"{label}", '
+        "payload:$value}){ node{ label payload } errors{ field codes } } }",
+        {"value": sent},
+    )
+    assert payload == {
+        "data": {"writeSpecimen": {"node": {"label": label, "payload": sent}, "errors": []}},
+    }
+    rows = list(scalar_models.NullableScalarSpecimen.objects.values_list("label", "payload"))
+    assert rows == [(label, sent)], rows
 
 
 @pytest.mark.django_db

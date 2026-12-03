@@ -108,6 +108,7 @@ from .mutations.fields import MUTATION_CLASS_MARKER
 from .relay import refuse_unreturnable_node_targets
 from .resource_policy import ResourcePolicy, resolve_resource_policy
 from .utils import introspection
+from .utils._narrowing import require_instance
 from .utils.execution_mode import OperationMode, async_execution
 from .utils.inputs import field_name_collision_remedy, generated_type_name_collision
 from .utils.typing import (
@@ -774,7 +775,8 @@ def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:
     origin), so a converter that names them alike would serve one axis for all.
     """
     name_converter = schema.config.name_converter
-    for type_name, concrete in schema.schema_converter.type_map.items():
+    type_map = schema.schema_converter.type_map
+    for type_name, concrete in type_map.items():
         definition = concrete.definition
         if not isinstance(definition, StrawberryObjectDefinition):
             continue
@@ -802,15 +804,13 @@ def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:
             served_name = get_named_type(
                 graphql_type_of(graphql_input_fields(implementation)[graphql_name]),
             ).name
-            served = schema.schema_converter.type_map.get(served_name)
-            if served is None or not isinstance(served.definition, StrawberryObjectDefinition):
-                continue
-            if served.definition.type_var_map != embedded.type_var_map:
+            served = require_instance(type_map[served_name].definition, StrawberryObjectDefinition)
+            if served.type_var_map != embedded.type_var_map:
                 raise ConfigurationError(
                     f"{type_name}: field {field.python_name!r} takes {embedded.name!r} of "
                     f"{dict(embedded.type_var_map)!r}, which this schema's name converter "
                     f"({type(name_converter).__qualname__}) publishes as {served_name!r}, the "
-                    f"name of its specialisation of {dict(served.definition.type_var_map)!r}, so "
+                    f"name of its specialisation of {dict(served.type_var_map)!r}, so "
                     "one would be served with the other's fields. Name generic specialisations "
                     "apart, as Strawberry's NameConverter.from_generic does.",
                 )
