@@ -23,7 +23,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import cache, partial, reduce
-from itertools import tee
 from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
@@ -123,7 +122,6 @@ from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
     is_dict,
     is_instance,
-    is_iterable,
     is_list,
     is_list_or_tuple,
     is_lookup,
@@ -1942,14 +1940,6 @@ def _admitted_rows(
             "multi-table-inheritance children are NOT accepted.",
         )
     return child_rows.filter(_pk_membership(child_rows, explicit))
-
-
-def _independent_leaf_values(value: object) -> tuple[object, object]:
-    """Give a relation probe its own reader of a one-shot cleaned value."""
-    if isinstance(value, Iterator):
-        first, second = tee(require(value, is_iterable))
-        return first, second
-    return value, value
 
 
 def _model_choice_members(value: object) -> list[models.Model] | None:
@@ -8146,8 +8136,8 @@ class FilterSet(
         value: object,
         key_rows: Callable[[RelationHop, str], models.QuerySet[models.Model]],
         using: str,
-    ) -> tuple[_LeafChain, list[models.QuerySet[models.Model]] | None, object]:
-        """Return the request's chain, the rows it names, and the value the terminal reads.
+    ) -> tuple[_LeafChain, list[models.QuerySet[models.Model]] | None]:
+        """Return the chain a request with cleaned ``value`` reads, and the key rows it names.
 
         A to-many relation-key leaf running consumer code (``_LeafChain.key_match``) whose
         value names rows of the relation's target runs as declared, tied to the named sets
@@ -8160,18 +8150,14 @@ class FilterSet(
         """
         null_view = chain.null_view
         if null_view is not None and _carries_null_sentinel(null_view.terminal, value):
-            return null_view, None, value
+            return null_view, None
         match = chain.key_match
         if match is None:
-            return chain, None, value
-        value, probe = _independent_leaf_values(value)
-        if isinstance(probe, Iterator):
-            # Read model choices for visibility while the override retains its own iterator.
-            probe = list(require(probe, is_iterable))
-        named = match.named_rows(key_rows(match.hop, using), probe)
+            return chain, None
+        named = match.named_rows(key_rows(match.hop, using), value)
         if named is None:
-            return require_instance(chain.fallback, _LeafChain), None, value
-        return chain, named, value
+            return require_instance(chain.fallback, _LeafChain), None
+        return chain, named
 
     def _absent_leaf_applies(
         self,
@@ -8238,7 +8224,7 @@ class FilterSet(
                 return True
         # A caller passes only a leaf ``_flat_leaf_walk`` reads or a ``ProjectedChildFilter``,
         # which always carries its projection hop.
-        chain, _named, value = self._request_chain(
+        chain, _named = self._request_chain(
             require_instance(self._leaf_chain(filter_instance, aliases), _LeafChain),
             value,
             lambda hop, using: related_queryset(_hop_model(hop), using=using),
@@ -8310,11 +8296,8 @@ class FilterSet(
                 continue
             if self._recorded_verdict(name, value) is not None:
                 continue
-            replay, probe = _independent_leaf_values(value)
-            if replay is not value:
-                self.form.cleaned_data[name] = replay
-            applies = self._absent_leaf_applies(filter_instance, probe)
-            verdicts[name] = (replay, applies)
+            applies = self._absent_leaf_applies(filter_instance, value)
+            verdicts[name] = (value, applies)
             if applies:
                 hops.extend(type(self)._visibility_hops(filter_instance, self._leaf_aliases(None)))
         self._absent_leaf_verdicts = verdicts
@@ -8607,8 +8590,7 @@ class FilterSet(
         if not supplied:
             applies = self._recorded_verdict(name, value)
             if applies is None:
-                value, probe = _independent_leaf_values(value)
-                applies = self._absent_leaf_applies(filter_instance, probe, aliases)
+                applies = self._absent_leaf_applies(filter_instance, value, aliases)
             if not applies:
                 return queryset
         using = queryset.db
@@ -8626,7 +8608,7 @@ class FilterSet(
         # (``_branch_visibility_seed``).
         for hop in type(self)._visibility_hops(filter_instance, aliases):
             _ = self._hop_visible_rows(hop, using)
-        chain, named, value = self._request_chain(
+        chain, named = self._request_chain(
             require_instance(self._leaf_chain(filter_instance, aliases, runs=runs), _LeafChain),
             value,
             self._hop_visible_rows,

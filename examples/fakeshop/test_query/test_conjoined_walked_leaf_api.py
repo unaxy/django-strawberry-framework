@@ -21,13 +21,12 @@ type serves the set, with the number of statements it runs.
 """
 
 import asyncio
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import pytest
 import strawberry
 from apps.library import models
-from django import forms
 from django.db import connection
 from django.db.models import Model, QuerySet
 from django.test.utils import CaptureQueriesContext
@@ -61,7 +60,7 @@ from django_strawberry_framework.filters import (
 )
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils._narrowing import dict_of, is_iterable, read_attr, require
+from django_strawberry_framework.utils._narrowing import read_attr
 from tests._idioms import published_where, rows_filter_input
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -958,83 +957,3 @@ def test_walked_flat_filter_answers_each_parent_once(
             "once": {"edges": [{"node": {"name": name}} for name in ("East", "West")]},
         },
     }, payload
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("transport", ["sync", "async"])
-@pytest.mark.parametrize("supplied", [True, False])
-def test_walked_key_override_receives_its_one_shot_cleaned_selection(
-    transport: str,
-    *,
-    supplied: bool,
-) -> None:
-    """A separate visibility predicate may inspect the choices without consuming the override's."""
-    east = models.Branch.objects.create(name="East")
-    west = models.Branch.objects.create(name="West")
-    selected = models.Shelf.objects.create(branch=east, code="selected")
-    hidden = models.Shelf.objects.create(branch=west, code="other", topic="secret")
-    calls: list[list[object]] = []
-
-    class IteratorForm(forms.Form):
-        def clean_probe(self) -> Iterator[object]:
-            if not supplied:
-                return iter([selected, hidden])
-            value = dict_of(self.cleaned_data)["probe"]
-            return iter(require(value, is_iterable))
-
-    class IteratorFilter(ModelMultipleChoiceFilter):
-        @override
-        def filter(self, qs: QuerySet[Model], value: object) -> QuerySet[Model]:
-            assert isinstance(value, Iterator)
-            keys = [read_attr(row, "pk") for row in require(value, is_iterable)]
-            calls.append(keys)
-            return qs.filter(shelves__in=keys).distinct() if keys else qs
-
-    class Criteria(FilterSet):
-        probe = IteratorFilter(field_name="shelves", queryset=models.Shelf.objects.all())
-
-        class Meta:
-            model = models.Branch
-            fields = []
-            form = IteratorForm
-
-    root = _node(models.Branch, filterset_class=Criteria)
-    shelf_type = _node(models.Shelf, hiding=True)
-
-    def resolve_rows(
-        _root: object,
-        _info: strawberry.Info[object, object],
-    ) -> QuerySet[models.Branch]:
-        return models.Branch.objects.order_by("name")
-
-    @strawberry.type
-    class Query:
-        rows = DjangoConnectionField(root, resolver=resolve_rows)
-
-    finalize_django_types()
-    schema = DjangoSchema(query=Query, types=(shelf_type,))
-    where = (
-        published_where(schema, ("probe", "exact"), [selected.pk, hidden.pk]) if supplied else {}
-    )
-    input_type = rows_filter_input(schema).name
-    document = (
-        f"query($where: {input_type}!) {{ rows(filter:$where) {{ edges {{ node {{ name }} }} }} }}"
-    )
-    variables = {"where": where}
-
-    async def send() -> JSONObject:
-        result = await AsyncTestClient(path="/graphql-conjoined-walked-async/").query(
-            document,
-            variables=variables,
-        )
-        return response_json(result.response)
-
-    with _MOUNT.serving(schema):
-        payload = (
-            asyncio.run(send())
-            if transport == "async"
-            else graphql_payload(document, url="/graphql-conjoined-walked/", variables=variables)
-        )
-    assert payload == {"data": {"rows": {"edges": [{"node": {"name": "East"}}]}}}, payload
-    assert len(calls) == (1 if supplied else 2)
-    assert all(set(keys) == {selected.pk, hidden.pk} for keys in calls)
