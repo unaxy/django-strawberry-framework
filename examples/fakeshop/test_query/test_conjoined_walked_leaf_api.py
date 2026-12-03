@@ -20,6 +20,7 @@ child row as unwalked. Each request runs over ``/graphql`` against a connection 
 type serves the set, with the number of statements it runs.
 """
 
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -29,7 +30,7 @@ from apps.library import models
 from django.db import connection
 from django.db.models import Model, QuerySet
 from django.test.utils import CaptureQueriesContext
-from django_filters import Filter, ModelMultipleChoiceFilter, MultipleChoiceFilter
+from django_filters import BooleanFilter, Filter, ModelMultipleChoiceFilter, MultipleChoiceFilter
 from graphql_client import (
     JSONObject,
     SchemaMount,
@@ -37,6 +38,7 @@ from graphql_client import (
     json_at,
     json_list,
     json_object,
+    response_json,
 )
 from strategy_schemas import make_django_type
 from strawberry.scalars import JSON
@@ -56,6 +58,7 @@ from django_strawberry_framework.filters import (
     GlobalIDMultipleChoiceFilter,
     RelatedFilter,
 )
+from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import read_attr
 from tests._idioms import published_where, rows_filter_input
@@ -63,7 +66,11 @@ from tests._idioms import published_where, rows_filter_input
 pytestmark = pytest.mark.usefixtures("private_registry")
 
 
-_MOUNT = SchemaMount(__name__, "graphql-conjoined-walked/")
+_MOUNT = SchemaMount(
+    __name__,
+    "graphql-conjoined-walked/",
+    async_route="graphql-conjoined-walked-async/",
+)
 urlpatterns = _MOUNT.urlpatterns
 
 #: The label column each model's rows answer by.
@@ -846,3 +853,106 @@ def test_a_conjoined_method_filter_copied_from_a_child_set_receives_the_whole_va
         ]
         for titles in (("x1", "x3"), ("x1", "xh"))
     ] == [["alpha", "beta"], ["alpha"]]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("scope", ["declared", "hook"])
+@pytest.mark.parametrize("kind", ["nonnull", "choice", "two-hops"])
+def test_declared_flat_filter_keeps_occurrences_from_visible_joins(
+    transport: str,
+    scope: str,
+    kind: str,
+) -> None:
+    """Walked leaves preserve Django's join multiplicity for visible matches."""
+    east = models.Branch.objects.create(name="East")
+    west = models.Branch.objects.create(name="West")
+    _ = models.Branch.objects.create(name="Empty")
+    for branch, code, topic in (
+        (east, "a", "public"),
+        (east, "b", "public"),
+        (east, "hidden", "secret"),
+        (west, "c", "public"),
+    ):
+        shelf = models.Shelf.objects.create(branch=branch, code=code, topic=topic)
+        if kind == "two-hops":
+            _ = models.Book.objects.create(shelf=shelf, title=code)
+    path = "shelves__books" if kind == "two-hops" else "shelves"
+    nonnull = kind != "choice"
+    choices = [
+        "a",
+        "b",
+        "hidden",
+        "c",
+    ]
+    leaf: Filter = (
+        BooleanFilter(field_name=path, lookup_expr="isnull")
+        if nonnull
+        else MultipleChoiceFilter(
+            field_name="shelves__code",
+            choices=[(code, code) for code in choices],
+            distinct=False,
+        )
+    )
+    once: Filter = (
+        BooleanFilter(field_name=path, lookup_expr="isnull", distinct=True)
+        if nonnull
+        else MultipleChoiceFilter(
+            field_name="shelves__code",
+            choices=[(code, code) for code in choices],
+            distinct=True,
+        )
+    )
+    filters: dict[str, object] = {"probe": leaf, "once": once}
+    if scope == "declared":
+
+        class ShelfFilter(FilterSet):
+            class Meta:
+                model = models.Shelf
+                fields = []
+
+        filters["visible_shelves"] = RelatedFilter(
+            ShelfFilter,
+            field_name="shelves",
+            queryset=models.Shelf.objects.exclude(topic="secret"),
+        )
+    schema, _ = _schema(models.Branch, filters, {models.Shelf: scope == "hook"})
+    lookup, value = ("is_null", False) if nonnull else ("exact", choices)
+    variables = {
+        "many": published_where(schema, ("probe", lookup), value),
+        "once": published_where(schema, ("once", lookup), value),
+    }
+    input_type = rows_filter_input(schema).name
+    document = (
+        f"query($many: {input_type}!, $once: {input_type}!) {{ "
+        "many: rows(filter:$many){ edges{ node{ name } } } "
+        "once: rows(filter:$once){ edges{ node{ name } } } }"
+    )
+
+    async def send() -> JSONObject:
+        result = await AsyncTestClient(path="/graphql-conjoined-walked-async/").query(
+            document,
+            variables=variables,
+        )
+        return response_json(result.response)
+
+    with _MOUNT.serving(schema):
+        payload = (
+            asyncio.run(send())
+            if transport == "async"
+            else graphql_payload(document, url="/graphql-conjoined-walked/", variables=variables)
+        )
+
+    criterion = {f"{path}__isnull": False} if nonnull else {"shelves__code__in": choices}
+    native = models.Branch.objects.filter(
+        shelves__in=models.Shelf.objects.exclude(topic="secret"),
+        **criterion,
+    )
+    names = [branch.name for branch in native.order_by("name")]
+    assert names == ["East", "East", "West"]
+    assert payload == {
+        "data": {
+            "many": {"edges": [{"node": {"name": name}} for name in names]},
+            "once": {"edges": [{"node": {"name": name}} for name in ("East", "West")]},
+        },
+    }, payload
