@@ -2175,8 +2175,8 @@ def _run_form_pipeline_sync(
 # normalizes the ``UNSET``-default kwargs to ``_run_form_pipeline_sync`` (the plain
 # flavor never passes ``id``, so it defaults to ``UNSET`` and the plain body ignores
 # it); ``resolve_form_async`` is ``make_resolver_entries``' async entry, which runs the
-# same body through ``run_in_one_sync_boundary`` (one ``sync_to_async(thread_sensitive=True)``
-# call, so the ``transaction.atomic()`` + every ORM call run on one worker thread). Both
+# same body through one ``sync_to_async(thread_sensitive=True)``
+# call, so the ``transaction.atomic()`` + every ORM call run on one worker thread. Both
 # form bases' ``resolve_sync`` / ``resolve_async`` seams delegate here by name.
 resolve_form_sync: _SyncResolverEntry[_FormMutationClass]
 resolve_form_async: _AsyncResolverEntry[_FormMutationClass]

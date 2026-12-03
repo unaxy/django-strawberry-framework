@@ -300,7 +300,7 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         ``window`` is one sync call: it enters the atomic, then blocks in
         ``async_to_sync(complete)`` while the event loop resolves and completes
         the field. asgiref sends every thread-sensitive call from ``complete``'s
-        task tree (the pipeline's ``run_in_one_sync_boundary`` work, completion's
+        task tree (the pipeline's ``sync_to_async`` work, completion's
         nested resolvers, ``channels.db.database_sync_to_async``) to the thread
         blocked in ``async_to_sync`` before it consults any
         ``ThreadSensitiveContext``, so the enter, the pipeline's queries and the

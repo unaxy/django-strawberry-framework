@@ -1101,7 +1101,7 @@ Critical-evaluation fixes (2026-07-22): part1-plan is Rev 6. Enacted after the p
 Implementation-gate review enacted (2026-07-22): five blockers folded into the spec —
 (1) P0-1 Decision 12 same-related-row rule carried by the target-side fold (the terminal filters the deepest hop's visible rows; leak counterexamples incl. book__loans re-entry);
 (2) P0-2 exact-owner re-entry: build_search_path_plan(definition, paths) signature, frozen exact-owner reference, secondary-type regression;
-(3) P1-3 async permission gates via run_in_one_sync_boundary (Decision 6), live async ORM-reading-gate regression;
+(3) P1-3 async permission gates via asgiref's sync_to_async (Decision 6), live async ORM-reading-gate regression;
 (4) P1-4 named path-driven permission-plan helper in utils/permissions.py built post-_bind_filtersets, permission-plan test matrix, assign-after-both retry safety;
 (5) P1-5 active_search canonical home moved to utils/connections.py with filters/search.py re-export, lazy-subpackage import pin extended.
 Plus Decision 14 multi-type migration mechanics ([Meta.primary](docs/GLOSSARY.md#metaprimary), separate FilterSets, GlobalID strategy) and a DoD gate bullet. Part 1 plan unchanged (review: ready in principle).

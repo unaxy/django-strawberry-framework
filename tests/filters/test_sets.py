@@ -10149,7 +10149,7 @@ def test_apply_async_runs_permission_checks_off_event_loop_thread() -> None:
     """A blocking ``check_*_permission`` hook does not block the event loop.
 
     ``apply_async`` routes finalize (incl. permission checks) through
-    ``run_in_one_sync_boundary``.
+    ``sync_to_async``.
 
     Asserts the permission method observed a thread ident DIFFERENT from
     the event-loop thread ident -- which is what

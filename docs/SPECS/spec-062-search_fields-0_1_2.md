@@ -733,8 +733,8 @@ Plan reading, `Q` construction, and the `EXISTS` fold remain shared,
 un-awaited helper code so the twins stay thin. **The permission-gate
 pass is NOT colorless-by-sharing**: it ships as one synchronous,
 path-driven gate runner that `apply_search_sync` calls directly, while
-`apply_search_async` awaits `run_in_one_sync_boundary(<gate runner>, ...)`
-— exactly the boundary (`utils/querysets.py::run_in_one_sync_boundary`)
+`apply_search_async` awaits `sync_to_async(<gate runner>)(...)`
+— exactly the boundary (asgiref's `sync_to_async` on its `thread_sensitive=True` default)
 `FilterSet.apply_async` and `OrderSet.apply_async` put around their
 permission checks. That
 lets a synchronous consumer gate perform a blocking ORM read without
@@ -1257,7 +1257,7 @@ Mechanism:
   pass itself does no queryset work. If a consumer gate touches the
   database, it does so under the same contract the filter side already
   gives it — on the async pipeline, inside the
-  `run_in_one_sync_boundary` sync worker
+  `sync_to_async` worker
   ([Decision 6](#decision-6--pipeline-position-visibility--filter--search--orderby)).
 
 Alternatives rejected: **a dedicated `check_search_permission` /
@@ -1358,7 +1358,7 @@ implement the original per-action policy.
   the same `invoke_permission_method` primitive and per-class fired sets
   as the FilterSet's `_run_permission_checks`; never a synthesized filter
   input, never a reimplementation.
-- `utils/querysets.py::run_in_one_sync_boundary` for the async twin's
+- asgiref's `sync_to_async` for the async twin's
   permission pass (Decision 6) — the same sync-worker boundary
   `FilterSet.apply_async` / `OrderSet.apply_async` already use; never a
   bare call to the synchronous gate runner from async code.
@@ -1374,7 +1374,7 @@ implement the original per-action policy.
 - The sync/async search steps share every un-awaited helper (plan
   reading, `Q` construction, the `EXISTS` fold); visibility derivation
   forks by color, and the synchronous gate runner crosses to the async
-  side only through `run_in_one_sync_boundary`, per the FilterSet
+  side only through `sync_to_async`, per the FilterSet
   precedent (Decision 6).
 - Typo-guard `ConfigurationError` messages follow the existing
   `types/base.py` Meta-gate message shape (type name + offending value +
@@ -1885,7 +1885,7 @@ compiler shape.
   same-related-row compilation by the target-side fold (the terminal
   filters the deepest hop's visible rows; leak counterexample live), exact-owner visibility for
   root-model re-entry (secondary-type regression), the
-  `run_in_one_sync_boundary` gate boundary on the async pipeline, the
+  `sync_to_async` gate boundary on the async pipeline, the
   named path-driven permission-plan helper built after
   `_bind_filtersets`, and the cycle-safe `utils/connections.py` home for
   `active_search` (lazy-subpackage import pin extended).

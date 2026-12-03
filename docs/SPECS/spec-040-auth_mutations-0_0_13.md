@@ -1572,20 +1572,20 @@ the gate's own `instance=request.user` argument forces that lazy object as it is
 `SynchronousOnlyOperation`. The async body therefore runs the whole gate-then-sync-work
 block (on a Django request, the gate and the session work; on a Channels scope, the
 gate-through-`authenticate` prologue) in one sync helper run via
-`await sync_to_async(helper, thread_sensitive=True)()`. **No auth module ever spells
-`sync_to_async` itself** (Helper-reuse D17): every auth
-async body reaches the boundary through the ONE generic
-`run_in_one_sync_boundary(fn, *args, **kwargs)` primitive
-([`utils/querysets.py`][utils-querysets] — the neutral utils home, beside its sibling
-`reject_async_in_sync_context`, so read-side modules can reuse it without a
-root-into-subpackage import). `make_resolver_entries`' async entry
-([`mutations/resolvers.py`][mutations-resolvers]) is the mutation-shaped caller of
-`run_in_one_sync_boundary` (it passes `mutation_cls` / `info` / `data` / `id`). Each fixed
+`await sync_to_async(helper)(...)`. **Every auth async body calls asgiref's
+`sync_to_async` itself** (Helper-reuse D17): the package keeps no wrapper around it, and
+no call site spells `thread_sensitive=True` because that is asgiref's default at every
+supported version (the floor, asgiref 3.8.1, declares `thread_sensitive: bool = True` on
+both `asgiref/sync.py::sync_to_async` and `asgiref/sync.py::SyncToAsync.__init__`; the
+read-side seams in [`utils/querysets.py`][utils-querysets] call it the same way).
+`make_resolver_entries`' async entry
+([`mutations/resolvers.py`][mutations-resolvers]) is the mutation-shaped caller
+(`sync_to_async(sync_body)(mutation_cls, info, data, id)`). Each fixed
 auth field carries a real sync resolver body and a real *async* resolver body as separate seams — so a native async path can
 be specialized per field without touching the dispatch seam — and the invariant the
 D17 directive pins is the **count, not the call site**: whichever body runs, one
 resolution enters the thread-sensitive boundary exactly once, and the register
-rider's `resolve_async` rides the same primitive. The
+rider's `resolve_async` rides the same call. The
 [`SyncMisuseError`][glossary-syncmisuseerror] discipline is unaffected: a
 `sync_to_async(thread_sensitive=True)` worker is itself a sync context, so
 `reject_async_in_sync_context` still rejects an `async def` `has_permission` (never a
@@ -1844,14 +1844,13 @@ so each carries a source comment at its site.
   `_resolve_primary_type` uses; `registry.types_for` is consulted only to split
   no-type vs ambiguous-type messages
   ([Decision 8](#decision-8--the-user-models-primary-djangotype-is-required-validated-at-bind)).
-- [ ] **D17 / P3** — **no auth module spells `sync_to_async` itself.** Every auth async
-  path reaches the thread-sensitive worker through the generic
-  [`run_in_one_sync_boundary`][utils-querysets] primitive (its home is
-  [`utils/querysets.py`][utils-querysets], beside `reject_async_in_sync_context`, and
-  it is shared with the `036` wrapper and the read-side async seams), never an
-  auth-local copy. The invariant is the **count, not the call site**: one resolution
-  enters that boundary exactly once, with the permission gate inside it. The primitive
-  is called from each surface's own async body (`current_user`'s a local `async def`
+- [ ] **D17 / P3** — **every auth async path calls asgiref's `sync_to_async` directly.**
+  It reaches the thread-sensitive worker through `sync_to_async(fn)(...)` on asgiref's
+  `thread_sensitive=True` default, as the `036` wrapper and the read-side async seams in
+  [`utils/querysets.py`][utils-querysets] do, never through an auth-local wrapper. The
+  invariant is the **count, not the call site**: one resolution enters that boundary
+  exactly once, with the permission gate inside it. The call sits in each surface's own
+  async body (`current_user`'s a local `async def`
   in `auth/queries.py::current_user` that only closes over the sync body) — no auth-local
   copy of the boundary discipline exists, and introducing one would be a second
   definition of it, not a reuse

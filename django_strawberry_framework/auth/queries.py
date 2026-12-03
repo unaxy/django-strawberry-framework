@@ -23,13 +23,14 @@ from __future__ import annotations
 import functools
 from typing import TYPE_CHECKING
 
+from asgiref.sync import sync_to_async
+
 from django_strawberry_framework.mutations import resolvers
 from django_strawberry_framework.mutations.fields import _lazy_ref
 from django_strawberry_framework.registry import register_subsystem_clear
 from django_strawberry_framework.utils._narrowing import optional_annotation
 from django_strawberry_framework.utils.inputs import make_input_namespace
 from django_strawberry_framework.utils.permissions import request_from_info
-from django_strawberry_framework.utils.querysets import run_in_one_sync_boundary
 
 from .mutations import (
     _AUTH_FAMILY_LABEL,
@@ -136,7 +137,7 @@ def current_user(
     # ``instance=request.user`` forces the ``SimpleLazyObject``, a sync ORM touch) and
     # the actor read all run inside it.
     async def async_body(info: Info[object, object], **kwargs: object) -> object:
-        return await run_in_one_sync_boundary(sync_body, info, **kwargs)
+        return await sync_to_async(sync_body)(info, **kwargs)
 
     return _make_auth_field(
         sync_body=sync_body,

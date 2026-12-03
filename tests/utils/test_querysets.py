@@ -152,7 +152,6 @@ from django_strawberry_framework.utils.querysets import (
     reject_async_iterable_in_sync_context,
     reject_awaitable_sync_source,
     related_queryset,
-    run_in_one_sync_boundary,
     split_lookup,
     truncates_to_integer,
     visible_related_object,
@@ -1523,18 +1522,13 @@ async def test_apply_type_visibility_async_hops_only_for_a_hook_that_may_do_io(
     ``async def`` hook is awaited on the loop; a custom sync hook, or one on a
     class carrying no stamp, runs in exactly one worker.
     """
-    real_boundary = querysets_module.run_in_one_sync_boundary
     hops: list[Callable[..., object]] = []
 
-    async def _counting_boundary(
-        fn: Callable[..., object],
-        *args: object,
-        **kwargs: object,
-    ) -> object:
+    def _counting_boundary(fn: Callable[..., object]) -> Callable[..., Awaitable[object]]:
         hops.append(fn)
-        return await real_boundary(fn, *args, **kwargs)
+        return sync_to_async(fn)
 
-    monkeypatch.setattr(querysets_module, "run_in_one_sync_boundary", _counting_boundary)
+    monkeypatch.setattr(querysets_module, "sync_to_async", _counting_boundary)
     type_cls: type[DjangoType] = {
         "identity-default": lambda: _declared_type(Category, "_IdentityHookType"),
         "async-def": lambda: _AsyncType,
@@ -1546,27 +1540,6 @@ async def test_apply_type_visibility_async_hops_only_for_a_hook_that_may_do_io(
 
     assert isinstance(result, models.QuerySet)
     assert len(hops) == expected_hops
-
-
-# ---------------------------------------------------------------------------
-# run_in_one_sync_boundary -- the shared off-event-loop worker primitive
-# ---------------------------------------------------------------------------
-
-
-async def test_run_in_one_sync_boundary_runs_callable_off_event_loop() -> None:
-    """The primitive executes ``fn`` on a worker thread, not the event-loop thread."""
-    captured: dict[str, int] = {}
-
-    def _body() -> str:
-        captured["worker"] = threading.get_ident()
-        return "ok"
-
-    async def _run() -> str:
-        captured["loop"] = threading.get_ident()
-        return await run_in_one_sync_boundary(_body)
-
-    assert await _run() == "ok"
-    assert captured["worker"] != captured["loop"]
 
 
 # ---------------------------------------------------------------------------

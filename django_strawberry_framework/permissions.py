@@ -91,8 +91,8 @@ The per-edge target-hook invocation is delegated to
 that runs a sync ``get_queryset`` and rejects an async hook with
 ``SyncMisuseError`` (the coroutine is closed first) -- a visibility-hook-routing
 mistake is a data-leak bug, so the routing is not re-decided here. The async
-twin wraps the single sync walk in ``run_in_one_sync_boundary`` (the neutral
-``sync_to_async(thread_sensitive=True)`` owner in ``utils/querysets.py``) so
+twin wraps the single sync walk in one
+``sync_to_async(thread_sensitive=True)`` worker so
 blocking consumer-hook work (e.g. ``user.has_perm(...)`` permission-table
 reads) stays off the event loop; there is no second async walk implementation.
 An ``async def`` target hook therefore raises ``SyncMisuseError`` from both
@@ -107,6 +107,7 @@ from contextvars import ContextVar
 from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
+from asgiref.sync import sync_to_async
 from django.db import models
 from django.db.models import Q
 
@@ -136,7 +137,6 @@ from .utils.querysets import (
     apply_type_visibility_sync,
     model_for,
     related_queryset,
-    run_in_one_sync_boundary,
 )
 from .utils.relations import is_forward_single_relation, is_single_column_foreign_key
 
@@ -736,7 +736,7 @@ async def aapply_cascade_permissions(
 ) -> _QS:
     """Run the ``apply_cascade_permissions`` walk off the event loop.
 
-    Wraps the single sync walk in ``run_in_one_sync_boundary`` so blocking
+    Wraps the single sync walk in ``sync_to_async`` so blocking
     consumer-hook work (permission-table reads inside a target type's
     ``get_queryset``) never runs on the event loop. The ``ContextVar``
     install/reset happens inside the worker thread on the asgiref-copied
@@ -745,10 +745,4 @@ async def aapply_cascade_permissions(
     context inside the thread); narrow with ``fields=`` to skip an
     async-hooked edge (spec-034 Decision 10).
     """
-    return await run_in_one_sync_boundary(
-        apply_cascade_permissions,
-        cls,
-        queryset,
-        info,
-        fields,
-    )
+    return await sync_to_async(apply_cascade_permissions)(cls, queryset, info, fields)

@@ -36,6 +36,7 @@ from typing import (
 )
 
 import django_filters
+from asgiref.sync import sync_to_async
 from django import forms
 from django.core.exceptions import (
     EmptyResultSet,
@@ -190,7 +191,6 @@ from django_strawberry_framework.utils.querysets import (
     model_for,
     related_queryset,
     relation_path_visibility_types,
-    run_in_one_sync_boundary,
 )
 from django_strawberry_framework.utils.relations import (
     classify_path,
@@ -8417,9 +8417,9 @@ class FilterSet(
                 self._hop_visibility(),
                 parent_db=self._annotation_owner_alias(),
             )
-            needed, ready = await run_in_one_sync_boundary(
+            needed, ready = await sync_to_async(
                 partial(self._stage_known_annotation_validation, native_only=native_only),
-            )
+            )()
 
     def _settle_sibling_bind_hooks(self, arms: dict[str, _ProbedArm]) -> None:
         """Suppress new bind-only owners on this set and every arm when any form has native errors."""
@@ -8522,7 +8522,7 @@ class FilterSet(
         rows: models.QuerySet[models.Model],
     ) -> None:
         """Await missing parser owners, then clean every arm on its one form."""
-        await run_in_one_sync_boundary(self._validate_native_errors)
+        await sync_to_async(self._validate_native_errors)()
         for path, child_input in self._own_arms():
 
             def stage_arm(
@@ -8533,9 +8533,7 @@ class FilterSet(
                 needed, ready = arm._stage_known_annotation_validation(native_only=True)
                 return arm, needed, ready
 
-            arm, needed, ready = await run_in_one_sync_boundary(
-                partial(stage_arm, child_input, path),
-            )
+            arm, needed, ready = await sync_to_async(partial(stage_arm, child_input, path))()
             await arm._await_annotations_ready(needed, ready=ready, native_only=True)
             await arm._build_logic_arms_native_async(arms, rows)
 
@@ -8548,9 +8546,9 @@ class FilterSet(
         for path, _child_input in self._own_arms():
             arm = arms[path].instance
             arm._absent_leaf_verdicts = self._absent_leaf_verdicts
-            needed, ready = await run_in_one_sync_boundary(arm._stage_known_annotation_validation)
+            needed, ready = await sync_to_async(arm._stage_known_annotation_validation)()
             await arm._await_annotations_ready(needed, ready=ready)
-            absent = await run_in_one_sync_boundary(arm._probe_absent_relation_leaves)
+            absent = await sync_to_async(arm._probe_absent_relation_leaves)()
             hops.extend(absent)
             hops.extend(await arm._probe_logic_arms_async(arms))
         return tuple(hops)
@@ -9614,7 +9612,7 @@ class FilterSet(
                land in the same hop map. Without this step,
                ``_q_for_branch``'s sync derive (or a flat leaf's first-use
                derive) would raise ``SyncMisuseError`` mid-``.qs``.
-            4. Inside a ``run_in_one_sync_boundary`` worker, normalize the
+            4. Inside a ``sync_to_async`` worker, normalize the
                input and apply the related constraints via
                ``_apply_common_prelude`` (shared with ``apply_sync``), which
                calls a callable ``RelatedFilter`` ``queryset=``: consumer code
@@ -9695,9 +9693,7 @@ class FilterSet(
             needed, ready = instance._stage_known_annotation_validation(native_only=True)
             return instance, constrained, needed, ready
 
-        filterset_instance, constrained, needed, ready = await run_in_one_sync_boundary(
-            constrained_stage,
-        )
+        filterset_instance, constrained, needed, ready = await sync_to_async(constrained_stage)()
         await filterset_instance._await_annotations_ready(needed, ready=ready, native_only=True)
         arms: dict[str, _ProbedArm] = {}
         filterset_instance._probed_arms = arms
@@ -9707,11 +9703,9 @@ class FilterSet(
             filterset_instance._settle_sibling_bind_hooks(arms)
             return filterset_instance._stage_known_annotation_validation()
 
-        needed, ready = await run_in_one_sync_boundary(prepare_bind_phase)
+        needed, ready = await sync_to_async(prepare_bind_phase)()
         await filterset_instance._await_annotations_ready(needed, ready=ready)
-        root_absent = await run_in_one_sync_boundary(
-            filterset_instance._probe_absent_relation_leaves,
-        )
+        root_absent = await sync_to_async(filterset_instance._probe_absent_relation_leaves)()
         arm_absent = await filterset_instance._probe_logic_arms_async(arms)
         absent_hops = (*root_absent, *arm_absent)
         await cls._await_hop_visibility_async(
@@ -9720,7 +9714,7 @@ class FilterSet(
             flat_hop_visibility,
             parent_db=filterset_instance._annotation_owner_alias(),
         )
-        return await run_in_one_sync_boundary(lambda: filterset_instance.qs)
+        return await sync_to_async(lambda: filterset_instance.qs)()
 
     @classmethod
     def apply(

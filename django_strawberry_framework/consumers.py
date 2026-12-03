@@ -1360,7 +1360,7 @@ async def _refreshed_actor(scope: Mapping[str, object]) -> object:
 
     It is already decorated ``@database_sync_to_async``, so this crosses
     **exactly one** sync boundary and must not be wrapped again
-    (``utils/querysets.py::run_in_one_sync_boundary`` would add a second one and
+    (a ``sync_to_async`` wrap would add a second one and
     discard ``database_sync_to_async``'s ``close_old_connections``). The store is
     constructed outside that boundary, which is IO-free - a session store defers
     ``load()`` to first item access, and that access happens inside ``get_user``.

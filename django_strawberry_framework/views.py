@@ -84,6 +84,7 @@ import codecs
 from functools import wraps
 from typing import TYPE_CHECKING, Any, TypeVar, overload
 
+from asgiref.sync import sync_to_async
 from cross_web import DjangoHTTPRequestAdapter, HTTPException
 from django.utils.decorators import classonlymethod
 from django.views.decorators.csrf import csrf_protect
@@ -111,7 +112,6 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require,
 )
-from django_strawberry_framework.utils.querysets import run_in_one_sync_boundary
 from django_strawberry_framework.utils.typing import is_marked_coroutine_function, object_result
 
 if TYPE_CHECKING:
@@ -1269,7 +1269,7 @@ class AsyncDjangoGraphQLView(_RequestBodyBoundaryMixin, AsyncGraphQLView[Context
         session or user lookup.
         """
         self._enforce_request_boundary_once(request)
-        await run_in_one_sync_boundary(_evaluate_request_user, request)
+        await sync_to_async(_evaluate_request_user)(request)
         return await _csrf_protected_async_run(request, super().run, args, kwargs)
 
     @override

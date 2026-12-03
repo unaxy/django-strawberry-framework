@@ -35,6 +35,7 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 from weakref import WeakKeyDictionary
 
+from asgiref.sync import sync_to_async
 from django.db import models
 from graphql.language import OperationType
 from graphql.language.ast import (
@@ -81,7 +82,6 @@ from django_strawberry_framework.utils.connections import resolve_relay_max_resu
 from django_strawberry_framework.utils.execution_mode import operation_is_async
 from django_strawberry_framework.utils.querysets import (
     normalize_query_source,
-    run_in_one_sync_boundary,
 )
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
@@ -925,12 +925,12 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             async def _async_optimize() -> object:
                 value = await result
                 if self._needs_sync_boundary(value, info):
-                    return await run_in_one_sync_boundary(self._optimize, value, info)
+                    return await sync_to_async(self._optimize)(value, info)
                 return self._optimize(value, info)
 
             return _async_optimize()
         if operation_is_async() and self._needs_sync_boundary(result, info):
-            return run_in_one_sync_boundary(self._optimize, result, info)
+            return sync_to_async(self._optimize)(result, info)
         return self._optimize(result, info)
 
     def _optimize(self, result: object, info: "GraphQLResolveInfo[object]") -> object:
@@ -1548,10 +1548,5 @@ async def apply_connection_optimization_async(
         and optimizer is not None
         and optimizer._builds_plan(_raw_resolve_info(info), target_model, target_type, queryset)
     ):
-        return await run_in_one_sync_boundary(
-            apply_connection_optimization,
-            target_type,
-            queryset,
-            info,
-        )
+        return await sync_to_async(apply_connection_optimization)(target_type, queryset, info)
     return apply_connection_optimization(target_type, queryset, info)

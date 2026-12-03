@@ -23,6 +23,7 @@ from collections import OrderedDict
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
+    Awaitable,
     Callable,
     Coroutine,
     Iterable,
@@ -139,7 +140,6 @@ from django_strawberry_framework.utils._queryset_private import (
     queryset_prefetch_lookups,
 )
 from django_strawberry_framework.utils.connections import ConnectionWindowBounds
-from django_strawberry_framework.utils.querysets import run_in_one_sync_boundary
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._definition import make_definition
 from tests._idioms import (
@@ -847,15 +847,11 @@ async def test_resolve_hops_a_sync_root_under_the_async_executor_only_to_build_a
     schema = DjangoSchema(query=Query, extensions=[lambda: optimizer])
     hopped: list[object] = []
 
-    async def _counting_boundary(
-        fn: Callable[..., object],
-        *args: object,
-        **kwargs: object,
-    ) -> object:
+    def _counting_boundary(fn: Callable[..., object]) -> Callable[..., Awaitable[object]]:
         hopped.append(fn)
-        return await run_in_one_sync_boundary(fn, *args, **kwargs)
+        return sync_to_async(fn)
 
-    monkeypatch.setattr(extension_module, "run_in_one_sync_boundary", _counting_boundary)
+    monkeypatch.setattr(extension_module, "sync_to_async", _counting_boundary)
     names = [{"name": category.name} async for category in Category.objects.order_by("id")]
     document = "{ allCategories { name } }"
 

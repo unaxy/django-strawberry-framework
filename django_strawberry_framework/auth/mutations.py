@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeAlias, TypeVar, cast, final
 
 import strawberry
-from asgiref.sync import async_to_sync
+from asgiref.sync import async_to_sync, sync_to_async
 from django.contrib import auth
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
@@ -89,7 +89,6 @@ from django_strawberry_framework.utils.errors import (
 from django_strawberry_framework.utils.execution_mode import async_execution
 from django_strawberry_framework.utils.inputs import published_input_specs
 from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter, request_from_info
-from django_strawberry_framework.utils.querysets import run_in_one_sync_boundary
 from django_strawberry_framework.utils.sessions import actor_transition
 from django_strawberry_framework.utils.write_values import unstorable_text_error
 from django_strawberry_framework.write_mixins import (
@@ -738,7 +737,7 @@ async def _login_resolve_body_async(
     """Run the native ASYNC login body: bridge Django HTTP, await Channels HTTP natively.
 
     A Django ``HttpRequest`` under async execution stays inside the existing
-    thread-sensitive sync boundary (``run_in_one_sync_boundary`` around the sync body
+    thread-sensitive sync boundary (``sync_to_async`` around the sync body
     exactly once - the same bridge the other auth fields use). A classified Channels
     HTTP scope runs the all-sync prologue (gate + preflight + ``authenticate``) inside
     ONE sync boundary, constructs the success payload before mutation, then awaits the
@@ -748,20 +747,15 @@ async def _login_resolve_body_async(
     """
     request = request_from_info(info, family_label=_AUTH_FAMILY_LABEL)
     if sessions.classify_transport(request) is not sessions.Transport.CHANNELS_HTTP:
-        return await run_in_one_sync_boundary(
-            _login_resolve_body,
+        return await sync_to_async(_login_resolve_body)(
             holder_cls,
             info,
             username=username,
             password=password,
         )
-    request, _transport, session, payload_cls, slot, user = await run_in_one_sync_boundary(
+    request, _transport, session, payload_cls, slot, user = await sync_to_async(
         _login_authenticate,
-        holder_cls,
-        info,
-        username,
-        password,
-    )
+    )(holder_cls, info, username, password)
     payload = _login_result_payload(payload_cls, slot, user)
     if user is None:
         return payload
@@ -948,7 +942,7 @@ async def _logout_resolve_body_async(
     """Run the native ASYNC logout body: bridge Django HTTP, await Channels natively.
 
     A Django ``HttpRequest`` under async execution stays inside the existing
-    thread-sensitive sync boundary (``run_in_one_sync_boundary`` around the sync body
+    thread-sensitive sync boundary (``sync_to_async`` around the sync body
     exactly once - the same bridge the other auth fields use). A classified Channels
     scope (HTTP, or a server-side-engine WebSocket) runs the all-sync prologue (gate +
     capability + payload class) inside ONE sync boundary, then awaits the native
@@ -958,12 +952,8 @@ async def _logout_resolve_body_async(
     """
     request = request_from_info(info, family_label=_AUTH_FAMILY_LABEL)
     if sessions.classify_transport(request) is sessions.Transport.DJANGO_HTTP:
-        return await run_in_one_sync_boundary(_logout_resolve_body, holder_cls, info)
-    request, _transport, payload_cls = await run_in_one_sync_boundary(
-        _logout_prologue,
-        holder_cls,
-        info,
-    )
+        return await sync_to_async(_logout_resolve_body)(holder_cls, info)
+    request, _transport, payload_cls = await sync_to_async(_logout_prologue)(holder_cls, info)
     # The same ``info`` classified as a Channels transport above, and
     # ``sessions.classify_transport`` returns that only for a ``ChannelsRequestAdapter``.
     return await _channels_logout(require_instance(request, ChannelsRequestAdapter), payload_cls)

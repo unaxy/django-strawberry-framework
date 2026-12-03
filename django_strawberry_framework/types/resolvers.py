@@ -24,6 +24,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Final, Literal
 
 import strawberry
+from asgiref.sync import sync_to_async
 from django.db import models, router
 from strawberry.types import Info
 from strawberry.utils.await_maybe import AwaitableOrValue
@@ -66,7 +67,6 @@ from django_strawberry_framework.utils.querysets import (
     materialized_rows,
     model_for,
     related_queryset,
-    run_in_one_sync_boundary,
 )
 from django_strawberry_framework.utils.relations import (
     RelationKind,
@@ -494,9 +494,8 @@ def _make_relation_resolver(
 
     Every branch that would otherwise reach a SYNCHRONOUS descriptor read under
     an async execution is gated on ``_will_lazy_load_single(...) and
-    async_execution()`` and routed through the shared
-    ``run_in_one_sync_boundary`` worker (one
-    ``sync_to_async(thread_sensitive=True)`` hop, never a re-spelled copy).
+    async_execution()`` and routed through one
+    ``sync_to_async(thread_sensitive=True)`` hop.
     The lazy-load predicate is load-bearing, not
     belt-and-braces: an already-populated relation (optimizer ``select_related``
     or a warm ``fields_cache``) must stay on the direct read so the common
@@ -644,7 +643,7 @@ def _make_relation_resolver(
 
             async def _resolve_async() -> object:
                 try:
-                    related: object = await run_in_one_sync_boundary(read_attr, root, attr)
+                    related: object = await sync_to_async(read_attr)(root, attr)
                 except does_not_exist:
                     return None
                 res = visible(related, info, key)

@@ -902,7 +902,7 @@ the actor before its first `await`, runs on the event loop, where that read rais
 `django_strawberry_framework/utils/querysets.py::apply_type_visibility_async`).
 `django_strawberry_framework/views.py::AsyncDjangoGraphQLView.run` therefore evaluates the
 proxy once, through `django_strawberry_framework/views.py::_evaluate_request_user` in one
-`django_strawberry_framework/utils/querysets.py::run_in_one_sync_boundary` worker, after the
+asgiref `sync_to_async` worker, after the
 body boundary and before CSRF and execution. It evaluates the proxy in place, by reading
 `is_authenticated`, rather than assigning `await request.auser()`: Django 5.2's synchronous
 `login` replaces `request.user` but not `request.auser`, so a primed `auser` cache would keep
@@ -2411,8 +2411,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   ([Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)).
   Each of those four per-view overrides is a thin delegate onto a mixin-hosted method, so
   neither pair may carry body policy of its own. The async `run` alone also evaluates the
-  request actor ([Decision 6](#decision-6--the-graphql-http-endpoint-is-a-package-owned-django-view-in-the-consumers-urlconf)) through `run_in_one_sync_boundary`, the package's one sync-boundary
-  primitive; that step has no sync counterpart and so no mixin home. The view also sets `request_adapter_class` to the
+  request actor ([Decision 6](#decision-6--the-graphql-http-endpoint-is-a-package-owned-django-view-in-the-consumers-urlconf)) through asgiref's `sync_to_async`; that step has no sync counterpart and so no mixin home. The view also sets `request_adapter_class` to the
   package's own `_RawBodyRequestAdapter`, which is a class-attribute substitution rather than
   a method override. Every other behavior is inherited from
   `strawberry.django.views.GraphQLView` / `AsyncGraphQLView`.

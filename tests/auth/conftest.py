@@ -7,34 +7,33 @@ across the modules live in ``tests/auth/_helpers.py``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 import pytest
+from asgiref.sync import sync_to_async
 
 from django_strawberry_framework.auth import mutations as auth_mutations
 from django_strawberry_framework.auth import queries as auth_queries
-from django_strawberry_framework.utils.querysets import run_in_one_sync_boundary
 
 
 @pytest.fixture
 def sync_boundary_spy(monkeypatch: pytest.MonkeyPatch) -> list[Callable[..., object]]:
-    """Spy on ``run_in_one_sync_boundary`` so async-body entry is counted deterministically.
+    """Spy on each module's ``sync_to_async`` so async-body entry is counted deterministically.
 
     Both ``login`` / ``logout`` and ``current_user`` ride the same
     ``_make_auth_field`` dispatch seam and cross this ONE shared
-    ``run_in_one_sync_boundary`` worker - ``current_user`` through its bridging
+    ``sync_to_async`` worker - ``current_user`` through its bridging
     async body, ``login`` / ``logout`` through their native async bodies. Counting
     its calls counts how many times an async body was awaited (and so proves which
     path resolved the field). Each async body resolves its module-global name at
     call time, so patching both module attributes is observed.
     """
     calls: list[Callable[..., object]] = []
-    real = run_in_one_sync_boundary
 
-    async def _spy(fn: Callable[..., object], *args: object, **kwargs: object) -> object:
+    def _spy(fn: Callable[..., object]) -> Callable[..., Awaitable[object]]:
         calls.append(fn)
-        return await real(fn, *args, **kwargs)
+        return sync_to_async(fn)
 
-    monkeypatch.setattr(auth_mutations, "run_in_one_sync_boundary", _spy)
-    monkeypatch.setattr(auth_queries, "run_in_one_sync_boundary", _spy)
+    monkeypatch.setattr(auth_mutations, "sync_to_async", _spy)
+    monkeypatch.setattr(auth_queries, "sync_to_async", _spy)
     return calls

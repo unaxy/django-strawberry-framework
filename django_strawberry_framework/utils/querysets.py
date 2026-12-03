@@ -14,11 +14,6 @@ wrapper every raw-identity decode needs against a DIFFERENT field -
 single-sourcing the coercion mechanics while leaving the field selection to
 each caller.
 
-``run_in_one_sync_boundary`` is the sibling neutral
-primitive for "run a sync callable in exactly one
-``sync_to_async(thread_sensitive=True)`` worker", so the off-event-loop
-boundary cannot drift.
-
 The two colored visibility runners are the package's hardened ``get_queryset``
 security boundary (the get_queryset-visibility-boundary decision): every
 framework-owned invocation of the hook routes through them, so source
@@ -71,7 +66,6 @@ from typing import (
     TYPE_CHECKING,
     Generic,
     Literal,
-    ParamSpec,
     TypeGuard,
     TypeVar,
     cast,
@@ -205,8 +199,6 @@ else:
 
 _T = TypeVar("_T")
 _QuerySetT = TypeVar("_QuerySetT", bound=models.QuerySet[models.Model, object])
-_R = TypeVar("_R")
-_P = ParamSpec("_P")
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _RowT = TypeVar("_RowT")
 _RowT_co = TypeVar("_RowT_co", covariant=True)
@@ -1187,37 +1179,6 @@ def reject_async_iterable_in_sync_context(
             f"A {flavor_noun} resolver returned an AsyncIterable in a sync execution "
             "context. Use `await schema.execute(...)` for async iterable resolvers.",
         )
-
-
-async def run_in_one_sync_boundary(
-    fn: Callable[_P, _R],
-    *args: _P.args,
-    **kwargs: _P.kwargs,
-) -> _R:
-    """Run ``fn(*args, **kwargs)`` in ONE ``sync_to_async(thread_sensitive=True)`` worker.
-
-    The generic one-boundary primitive (spec-040 Decision 10): every async surface
-    that must keep a consumer-overridable sync hook off the event loop shares
-    this call, so the boundary discipline (``thread_sensitive=True``, never
-    per-step hops inside one unit of work) cannot drift. The unit differs by
-    surface. An auth or mutation resolution enters it exactly once, with its
-    permission gate and write pipeline inside (spec-040 Decision 10 pins that count for
-    auth). A sidecar ``apply_async`` enters it once for its permission pass. A
-    read path enters it once per custom synchronous ``get_queryset`` call
-    (``apply_type_visibility_async``; a cascade walk inside that hook rides the
-    same worker) and once per optimizer plan build
-    (``DjangoOptimizerExtension._needs_sync_boundary``,
-    ``apply_connection_optimization_async``), so one read resolution may enter it
-    more than once; the optimizer's hop serves a plain ``def`` root under the
-    asynchronous executor too (``DjangoOptimizerExtension.resolve``).
-    A ``sync_to_async`` worker is itself a sync context, so the standing
-    ``SyncMisuseError`` guards still fire inside ``fn``.
-
-    Neutral home: lives here with the sibling ``reject_async_in_sync_context``
-    primitive (cycle-safe utils substrate) rather than under ``mutations/``, so
-    read-side modules reuse it without a root-into-subpackage import.
-    """
-    return await sync_to_async(fn, thread_sensitive=True)(*args, **kwargs)
 
 
 def _concrete_or_none(candidate: object) -> type[models.Model] | None:
@@ -2889,7 +2850,7 @@ async def apply_type_visibility_async(
     """Run ``type_cls.get_queryset`` in an async context, awaiting awaitables.
 
     A custom synchronous ``get_queryset`` runs in ONE thread-sensitive worker
-    (``run_in_one_sync_boundary``), never on the event loop: a hook may read the
+    (``sync_to_async``), never on the event loop: a hook may read the
     database (``user.has_perm``, an ``.exists()``, a cascade walk) and Django
     refuses that on the loop thread. The identity default runs inline, because it
     is package code that does no I/O. An ``async def`` hook is called here and
@@ -2929,7 +2890,7 @@ async def apply_type_visibility_async(
     result: object = (
         hook(queryset, info)
         if identity is True or is_async_callable(hook)
-        else await run_in_one_sync_boundary(hook, queryset, info)
+        else await sync_to_async(hook)(queryset, info)
     )
     if is_awaitable(result):
         result = await result

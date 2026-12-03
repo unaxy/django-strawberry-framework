@@ -2248,7 +2248,7 @@ def test_two_overlapping_threads_isolate_traversal_state() -> None:
 async def test_aapply_gather_restores_task_contexts() -> None:
     """Two gathered ``aapply`` calls compose independently and leak no state.
 
-    ``run_in_one_sync_boundary`` is ``thread_sensitive=True``, so the two walks
+    ``sync_to_async`` is ``thread_sensitive=True``, so the two walks
     serialize on one worker thread - the pin here is task-context restoration
     (neither awaiting task observes traversal state afterward), not parallelism.
     """

@@ -34,6 +34,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from typing import TYPE_CHECKING, ClassVar, TypeVar
 
+from asgiref.sync import sync_to_async
 from django.db import models
 from django.db.models.constants import LOOKUP_SEP
 from typing_extensions import override
@@ -74,7 +75,6 @@ from django_strawberry_framework.utils.querysets import (
     model_for,
     related_queryset,
     relation_target_type,
-    run_in_one_sync_boundary,
 )
 from django_strawberry_framework.utils.relations import (
     classify_path,
@@ -927,7 +927,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
     ) -> models.QuerySet[_M]:
         """Async sibling of ``apply_sync`` per spec-028 Decision 8 sync/async-split.
 
-        Wraps ``_run_permission_checks`` in ``run_in_one_sync_boundary``
+        Wraps ``_run_permission_checks`` in ``sync_to_async``
         so a consumer's ``check_*_permission`` hook that performs a
         blocking ORM read does not block the event loop.
         It then awaits the visible rows of every type scoping a relation
@@ -938,7 +938,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         Decision 8).
         """
         request = cls._request_from_info(info)
-        await run_in_one_sync_boundary(cls._run_permission_checks, input_value, request)
+        await sync_to_async(cls._run_permission_checks)(input_value, request)
         flat_orders = cls._prepared_orderings(input_value)
         visible_rows = await cls._visible_rows_async(flat_orders, queryset, info)
         return cls._apply_orderings(queryset, flat_orders, visible_rows)

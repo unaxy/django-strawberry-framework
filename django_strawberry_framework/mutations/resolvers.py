@@ -109,6 +109,7 @@ import datetime
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple, cast
 
+from asgiref.sync import sync_to_async
 from django.core.exceptions import NON_FIELD_ERRORS, ObjectDoesNotExist, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import (
@@ -175,7 +176,6 @@ from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_sync,
     initial_queryset,
     model_for,
-    run_in_one_sync_boundary,
     sync_pipeline_recourse,
 )
 from django_strawberry_framework.utils.relations import is_row_key_column
@@ -1992,8 +1992,8 @@ def make_resolver_entries(
     The two byte-parallel module-level entries every dispatcher-backed write flavor
     exposes: a sync entry normalizing the ``UNSET``-default ``data`` / ``id`` kwargs
     to ``sync_body``'s positional args, and an async entry running the SAME
-    ``sync_body`` through ``utils/querysets.py::run_in_one_sync_boundary`` (one
-    ``sync_to_async(thread_sensitive=True)`` call). That boundary is single-sourced
+    ``sync_body`` through one
+    ``sync_to_async(thread_sensitive=True)`` call. That boundary is single-sourced
     here so the flavors cannot drift on it: ``sync_body`` (the flavor's
     ``_run_*_pipeline_sync``) runs on ONE worker thread, so its
     ``transaction.atomic()`` and every ORM call never interleave with an ``await``; a
@@ -2023,7 +2023,7 @@ def make_resolver_entries(
         id: object = UNSET,  # noqa: A002 - the GraphQL argument name
     ) -> object:
         """Run ``sync_body`` in one ``sync_to_async(thread_sensitive=True)`` call."""
-        return await run_in_one_sync_boundary(sync_body, mutation_cls, info, data, id)
+        return await sync_to_async(sync_body)(mutation_cls, info, data, id)
 
     return resolve_sync, resolve_async
 

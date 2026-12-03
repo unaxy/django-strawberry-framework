@@ -130,7 +130,7 @@ The serializer-specific invariants this module owns:
 
 - **One ``transaction.atomic()`` boundary; the async path runs the sync body in
   one ``sync_to_async(thread_sensitive=True)`` call** - ``make_resolver_entries``'
-  async entry, which runs the body through ``run_in_one_sync_boundary`` for the model
+  async entry, which runs the body through ``sync_to_async`` for the model
   and form flavors too, so the three flavors cannot drift on the boundary contract.
 
 Single-sourced: the locate / authorize / id-decode / re-fetch / payload / atomic

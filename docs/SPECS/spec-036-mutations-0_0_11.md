@@ -356,7 +356,7 @@ error; package imports, queries and synchronous execution do not require the aud
 
 **A generated mutation requires `DjangoSchema` (`ConfigurationError`, before any database work).** The completion-spanning transaction is the schema's to open, so the write pipeline refuses to run under a plain `strawberry.Schema`: reaching a generated mutation through one raises [`ConfigurationError`][glossary-configurationerror] naming the mutation class, before any database work. A schema exposing generated mutations is built as `DjangoSchema` ([Error shapes](#error-shapes), Slice 4).
 
-The **async** path does **not** interleave sync ORM calls with `await`s; it runs the synchronous ORM pipeline (the whole locate → snapshot block, including a sync `get_queryset`) in a **single `sync_to_async(..., thread_sensitive=True)`** call ([`utils/querysets.py::run_in_one_sync_boundary`][querysets]), so the whole transaction executes on one thread under Django's async-safety contract rather than as fragile per-call hops.
+The **async** path does **not** interleave sync ORM calls with `await`s; it runs the synchronous ORM pipeline (the whole locate → snapshot block, including a sync `get_queryset`) in a **single `sync_to_async(..., thread_sensitive=True)`** call (asgiref's default, as in [`utils/querysets.py`][querysets]), so the whole transaction executes on one thread under Django's async-safety contract rather than as fragile per-call hops.
 
 Rationale companion — this Decision's justification and rejected alternatives: [Decision 8][rationale-d8].
 
