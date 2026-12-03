@@ -2746,3 +2746,82 @@ def test_an_update_restoring_its_row_through_a_class_outside_the_family_answers_
         'UPDATE "library_venue"',
     ]
     assert _stored_venues() == ([(located, "Saved")], [], [])
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("hide_kiosk", [False, True])
+def test_related_order_joins_descendant_columns_and_keeps_inherited_orders(
+    transport: str,
+    *,
+    hide_kiosk: bool,
+) -> None:
+    """A short RelatedOrder reaches kiosk columns and retains the inherited sort."""
+    ordinary = models.Venue.objects.create(name="First")
+    late_code = models.SelfServeDesk.objects.create(name="Middle", kiosk_code="Z")
+    early_code = models.SelfServeDesk.objects.create(name="Last", kiosk_code="A")
+    for code, venue in (("base", ordinary), ("late", late_code), ("early", early_code)):
+        _ = models.RepairTicket.objects.create(code=code, venue=venue)
+
+    class KioskOrder(OrderSet):
+        class Meta:
+            model = models.SelfServeDesk
+            fields = ("name", "kiosk_code")
+
+    class KioskType(DjangoType):
+        class Meta:
+            model = models.SelfServeDesk
+            fields = ("name", "kiosk_code")
+            orderset_class = KioskOrder
+
+        if hide_kiosk:
+
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.SelfServeDesk],
+                info: strawberry.Info,
+            ) -> QuerySet[models.SelfServeDesk]:
+                del cls, info
+                return queryset.exclude(name="Last")
+
+    class TicketOrder(OrderSet):
+        venue = RelatedOrder(KioskOrder, field_name="venue")
+
+        class Meta:
+            model = models.RepairTicket
+            fields = ("code",)
+
+    class TicketType(DjangoType):
+        class Meta:
+            model = models.RepairTicket
+            fields = ("code",)
+            orderset_class = TicketOrder
+
+    @strawberry.type
+    class Query:
+        tickets: list[TicketType] = DjangoListField(TicketType)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, types=(KioskType,))
+    reply = _branch_reads(
+        schema,
+        """
+        {
+          descendant: tickets(orderBy:[{venue:{kioskCode:ASC_NULLS_LAST}}, {code:ASC}]) { code }
+          inherited: tickets(orderBy:[{venue:{name:ASC_NULLS_LAST}}, {code:ASC}]) { code }
+        }
+        """,
+        transport,
+    )
+
+    expected_descendant = ["late", "base", "early"] if hide_kiosk else ["early", "late", "base"]
+    expected_inherited = ["late", "base", "early"] if hide_kiosk else ["base", "early", "late"]
+    assert reply == {
+        "data": {
+            "descendant": [{"code": code} for code in expected_descendant],
+            "inherited": [{"code": code} for code in expected_inherited],
+        },
+    }, reply

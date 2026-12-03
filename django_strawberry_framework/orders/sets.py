@@ -78,6 +78,7 @@ from django_strawberry_framework.utils.querysets import (
 )
 from django_strawberry_framework.utils.relations import (
     classify_path,
+    descendant_relation_path,
     is_model_class,
     leading_relation_hops,
     order_column_paths,
@@ -166,6 +167,23 @@ def _require_scoped_order_target(
 #: The ``Meta`` keys an ``OrderSet`` reads (``OrderSet._expand_meta_fields``); a class
 #: body's own ``Meta`` declaring any other key is refused at class creation.
 _ALLOWED_ORDERSET_META_KEYS: frozenset[str] = frozenset({"model", "fields", "exclude"})
+
+
+def _order_join_path(
+    model: type[models.Model],
+    hop: DeclaredHop,
+    *,
+    continue_to_target: bool,
+) -> str:
+    """Read the declaration's path, optionally reaching into its descendant target set."""
+    relation = introspection.text(
+        getattr(hop.related_obj, "field_name", None) or hop.declared_attr,
+    )
+    if continue_to_target:
+        target = introspection.mro_attr(getattr(hop.target, "Meta", None), "model")
+        if is_model_class(target):
+            return descendant_relation_path(model, relation, target)
+    return relation
 
 
 class OrderSetMetaclass(type):
@@ -523,34 +541,55 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         return list(order_data)
 
     @classmethod
+    def _continued_order_path(cls, model: type[models.Model], field_path: str) -> str:
+        """Continue each declared hop to its target when the short term cannot resolve."""
+        hops, rest = walk_declared_relation_path(cls, field_path)
+        paths: list[str] = []
+        for hop in hops:
+            path = _order_join_path(model, hop, continue_to_target=True)
+            joins = leading_relation_hops(model, path)
+            if len(joins) != len(path.split(LOOKUP_SEP)):
+                return field_path
+            paths.append(path)
+            model = joins[-1].target_model
+        return LOOKUP_SEP.join((*paths, *rest))
+
+    @classmethod
     def _active_order_terms(
         cls,
         flat_orders: list[tuple[str, Ordering | None]],
         *,
         model: type[models.Model],
-    ) -> list[tuple[int, str, Ordering, object]]:
-        """Return ``(index, field_path, direction, terminal)`` for every term with a direction.
+    ) -> list[tuple[int, str, str, Ordering, object]]:
+        """Return the index, declared and resolved paths, direction, and field of each term.
 
         ``terminal`` is the path's last field, from the one ``classify_path``
         that validates it. A ``None`` direction contributes no term. A path
         ``classify_path`` cannot resolve against ``model`` raises ``ConfigurationError``
         naming the term.
         """
-        terms: list[tuple[int, str, Ordering, object]] = []
+        terms: list[tuple[int, str, str, Ordering, object]] = []
         for index, (field_path, direction) in enumerate(flat_orders):
             if direction is None:
                 continue
+            resolved_path = field_path
             try:
-                terminal = classify_path(model, field_path).terminal
+                terminal = classify_path(model, resolved_path).terminal
             except PathResolutionError as exc:
-                raise ConfigurationError(
-                    f"OrderSet {cls.__qualname__} received invalid order path "
-                    f"{field_path!r} for model {introspection.kind(model)}: {exc}",
-                ) from exc
+                # Inherited columns keep a short path that already resolves.
+                resolved_path = cls._continued_order_path(model, field_path)
+                try:
+                    terminal = classify_path(model, resolved_path).terminal
+                except PathResolutionError:
+                    raise ConfigurationError(
+                        f"OrderSet {cls.__qualname__} received invalid order path "
+                        f"{field_path!r} for model {introspection.kind(model)}: {exc}",
+                    ) from exc
             terms.append(
                 (
                     index,
                     field_path,
+                    resolved_path,
                     direction,
                     terminal,
                 ),
@@ -562,6 +601,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         cls,
         model: type[models.Model],
         field_path: str,
+        *,
+        declared_path: str | None = None,
     ) -> tuple[tuple[str, type[DjangoType], ModelField], ...]:
         """Return ``(joined path, scoping type, relation)`` per hop of ``field_path`` that hides rows.
 
@@ -585,7 +626,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         declaration on every set a wired set reaches, so this answers for an
         order a caller applies directly.
 
-        The joined path of a hop is what ``visible_row_exists`` correlates to,
+        The declared path still chooses the scope after a descendant-only term continues
+        through parent links. The joined path of a hop is what ``visible_row_exists`` correlates to,
         and the relation is the field that path ends on (``classify_path``'s
         terminal for it), so a hop keyed by columns other than the related pk
         (``utils/relations.py::non_pk_forward_link``) is tested on its carriers
@@ -594,7 +636,8 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         joins = leading_relation_hops(model, field_path)
         if not joins:
             return ()
-        declared, _remainder = walk_declared_relation_path(cls, field_path)
+        source_path = field_path if declared_path is None else declared_path
+        declared, _remainder = walk_declared_relation_path(cls, source_path)
         # The set each join is walked from (its re-entry root) and, for the join a
         # declaration ends on, that declaration, whose target set's bound type the
         # join answers for when ``_require_scoped_order_target`` accepts it.
@@ -603,7 +646,12 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         ends: dict[int, tuple[DeclaredHop, str]] = {}
         start = 0
         for hop in declared:
-            relation = str(getattr(hop.related_obj, "field_name", None) or hop.declared_attr)
+            source_model = model if start == 0 else joins[start - 1].target_model
+            relation = _order_join_path(
+                source_model,
+                hop,
+                continue_to_target=source_path != field_path,
+            )
             end = start + len(relation.split(LOOKUP_SEP))
             roots.update(dict.fromkeys(range(start, end), root))
             root = set_bound_type(hop.target)
@@ -717,13 +765,17 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         """
         annotations: dict[str, models.Aggregate] = {}
         expressions: list[OrderBy] = []
-        for index, field_path, direction, terminal in cls._active_order_terms(
+        for index, declared, field_path, direction, terminal in cls._active_order_terms(
             flat_orders,
             model=model,
         ):
             tests = [
                 visible_row_exists(visible_rows(scope), joined, relation)
-                for joined, scope, relation in cls._scoped_hops(model, field_path)
+                for joined, scope, relation in cls._scoped_hops(
+                    model,
+                    field_path,
+                    declared_path=declared,
+                )
             ]
             to_many = _path_traverses_to_many(model, field_path)
             for column_path in order_column_paths(field_path, terminal):
@@ -779,11 +831,12 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         the order expressions are built synchronously and read only this map.
         """
         derived: dict[type[DjangoType], models.QuerySet[models.Model]] = {}
-        for _index, field_path, _direction, _terminal in cls._active_order_terms(
+        for _index, declared, field_path, _direction, _terminal in cls._active_order_terms(
             flat_orders,
             model=queryset.model,
         ):
-            for _joined, scope, _relation in cls._scoped_hops(queryset.model, field_path):
+            hops = cls._scoped_hops(queryset.model, field_path, declared_path=declared)
+            for _joined, scope, _relation in hops:
                 if scope not in derived:
                     seed = related_queryset(model_for(scope), using=queryset.db)
                     derived[scope] = await apply_type_visibility_async(scope, seed, info)
