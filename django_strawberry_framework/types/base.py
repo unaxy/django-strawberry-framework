@@ -753,7 +753,6 @@ class DjangoType:
             consumer_assigned_relation_fields=consumer_assigned_relation_fields,
             consumer_assigned_scalar_fields=consumer_assigned_scalar_fields,
             interfaces=validated.interfaces,
-            primary=validated.primary,
             filterset_class=validated.filterset_class,
             orderset_class=validated.orderset_class,
             connection=validated.connection,

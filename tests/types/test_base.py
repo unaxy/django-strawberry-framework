@@ -1352,8 +1352,8 @@ def test_meta_primary_non_bool_raises_configuration_error(bad: object) -> None:
                 primary = bad
 
 
-def test_meta_primary_propagates_to_definition() -> None:
-    """The ``primary`` flag is stored on ``DjangoTypeDefinition`` for introspection."""
+def test_meta_primary_registers_the_type_as_primary() -> None:
+    """``Meta.primary = True`` makes the type the registry's primary for its model."""
 
     class ItemTypePrimary(DjangoType):
         class Meta:
@@ -1361,22 +1361,19 @@ def test_meta_primary_propagates_to_definition() -> None:
             fields = ("id", "name")
             primary = True
 
-    definition = registry.get_definition(ItemTypePrimary)
-    assert definition is not None
-    assert definition.primary is True
+    assert registry.primary_for(Item) is ItemTypePrimary
 
 
-def test_meta_primary_absent_definition_primary_defaults_false() -> None:
-    """Absent ``Meta.primary`` lands ``False`` on the dataclass default."""
+def test_meta_primary_absent_registers_no_primary() -> None:
+    """Absent ``Meta.primary`` registers the type without claiming the primary."""
 
     class ItemType(DjangoType):
         class Meta:
             model = Item
             fields = ("id", "name")
 
-    definition = registry.get_definition(ItemType)
-    assert definition is not None
-    assert definition.primary is False
+    assert registry.types_for(Item) == (ItemType,)
+    assert registry.primary_for(Item) is None
 
 
 def test_two_types_same_model_one_primary_both_register_successfully() -> None:

@@ -311,7 +311,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── inputs.py                 # Generated-input construction and lifecycle primitives shared by set and write families.
     ├── introspection.py          # Class and callable identity for the package's own reads, and the spellings error messages use.
     ├── lazy.py                   # Django lazy-proxy unwrapping: the object a ``LazyObject`` stands for, before a type check.
-    ├── permissions.py            # Shared permission traversal and Django/Channels request-context decoding.
+    ├── permissions.py            # Permission-gate primitives and Django/Channels request-context decoding.
     ├── policies.py               # Shared schema-construction policy normalization.
     ├── query_bind.py             # Guard the one ORM compilation a uniqueness check actually performs.
     ├── querysets.py              # Shared query-source, field-coercion, sync/async hook, and visibility contracts.
@@ -454,7 +454,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── inputs.py                 # Generated-input construction and lifecycle primitives shared by set and write families.
     ├── introspection.py          # Class and callable identity for the package's own reads, and the spellings error messages use.
     ├── lazy.py                   # Django lazy-proxy unwrapping: the object a ``LazyObject`` stands for, before a type check.
-    ├── permissions.py            # Shared permission traversal and Django/Channels request-context decoding.
+    ├── permissions.py            # Permission-gate primitives and Django/Channels request-context decoding.
     ├── policies.py               # Shared schema-construction policy normalization.
     ├── predicates.py             # planned by TODO-BETA-060-0.1.1 - Graph substrate: shared graph policy and dependency planning.
     ├── query_bind.py             # Guard the one ORM compilation a uniqueness check actually performs.

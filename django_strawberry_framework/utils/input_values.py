@@ -8,8 +8,8 @@ branch, or a logical operator. That classification serves four
 correctness-sensitive call sites -- the filter normalizer
 (``filters/sets.py::FilterSet._normalize_input``), the order normalizer
 (``orders/inputs.py::normalize_input_value``), and the permission walk
-(``utils/permissions.py::active_permission_targets`` and
-``active_related_branches``). A drift between any two of them in the active-input
+(``sets_mixins.py::ActiveInputPermissionMixin._active_permission_targets`` and
+``_iter_active_related_branches``). A drift between any two of them in the active-input
 decision would be a real bug class -- a filter applied without its permission gate, a
 related visibility hook skipped, work done on inactive input -- so the neutral
 mechanics are single-sited here.

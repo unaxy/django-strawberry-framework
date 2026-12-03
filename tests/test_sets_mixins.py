@@ -44,7 +44,6 @@ from django_strawberry_framework.filters.inputs import _field_specs as _filter_s
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
 from django_strawberry_framework.orders.inputs import _field_specs as _order_specs
 from django_strawberry_framework.sets_mixins import (
-    RE_READABLE_FIELDS_HELP,
     ActiveInputPermissionAttrs,
     ActiveInputPermissionMixin,
     ClassBasedTypeNameMixin,
@@ -141,8 +140,7 @@ def test_sets_mixins_all_exports_are_complete() -> None:
 
     The population is every public name the module's own top-level statements
     bind (functions, classes, assignments), read from its source, so an
-    imported name such as ``TYPE_CHECKING`` is not mistaken for a definition and
-    a module-level constant is not missed for having no ``__module__``.
+    imported name such as ``TYPE_CHECKING`` is not mistaken for a definition.
     """
     assert "should_cache_expansion" in sm.__all__
     for symbol in sm.__all__:
@@ -156,7 +154,7 @@ def test_sets_mixins_all_exports_are_complete() -> None:
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
             module_defined.add(node.target.id)
     public = {name for name in module_defined if not name.startswith("_")}
-    assert "RE_READABLE_FIELDS_HELP" in public
+    assert "require_field_names" in public
     missing = sorted(public - set(sm.__all__))
     assert not missing, f"Public symbols missing from __all__: {missing}"
 
@@ -1326,8 +1324,10 @@ def test_re_readable_gate_message_is_pinned() -> None:
         )
     assert str(excinfo.value) == (
         f"OrderSet {_Probe.__qualname__}.Meta.fields must be '__all__' or a re-readable "
-        f"collection of field names; got list_iterator ({one_shot!r}). "
-        f"{RE_READABLE_FIELDS_HELP}"
+        f"collection of field names; got list_iterator ({one_shot!r}). Accepted: a "
+        "re-readable collection of field names -- list, tuple, set, frozenset, dict "
+        "keys/values, or another sized collection; not a one-shot iterator or generator, "
+        "and not a bare string."
     )
 
 

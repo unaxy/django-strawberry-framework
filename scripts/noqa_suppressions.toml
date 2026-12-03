@@ -92,7 +92,6 @@
 "django_strawberry_framework/types/resolvers.py::_build_fk_id_stub" = { BLE001 = 1 }
 "django_strawberry_framework/utils/connections.py::UnwindowableConnection" = { N818 = 1 }
 "django_strawberry_framework/utils/errors.py::_refused_read_back" = { S608 = 1 }
-"django_strawberry_framework/utils/permissions.py::run_active_input_permission_checks" = { PLC0415 = 1 }
 "django_strawberry_framework/utils/write_transaction.py::pipeline_alias_guard._reject_statements._reject" = { FBT001 = 1 }
 "django_strawberry_framework/utils/write_transaction.py::pipeline_alias_guard._reject_writes_outside_write_phase" = { FBT001 = 1 }
 "django_strawberry_framework/utils/write_values.py::decode_visible_relation_ids" = { PLC0415 = 1 }

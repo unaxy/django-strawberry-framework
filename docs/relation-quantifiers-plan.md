@@ -9,7 +9,7 @@ opt-out, landed; its plan is `git show 771c299f:docs/related-filter-flat-opt-out
 ## The problem
 
 - **An empty branch has two meanings.** A present nested branch is "active" regardless of its inner value
-  (`utils/permissions.py::active_related_branches`). So `shelves: {}` means "has some visible shelf", and
+  (`sets_mixins.py::ActiveInputPermissionMixin._iter_active_related_branches`). So `shelves: {}` means "has some visible shelf", and
   `not: {shelves: {}}` means "has none". A root `filter: {}` means "no constraint". The same value means different
   things by position.
 - **spec-027 contradicts the code.** Its `apply_async` paragraph says a "present-but-empty nested branch ...

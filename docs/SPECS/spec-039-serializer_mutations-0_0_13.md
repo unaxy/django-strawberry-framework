@@ -2704,8 +2704,8 @@ reuse:
   `connection_sidecar_inputs_from_kwargs`, …) — read-side pagination windowing. The serializer
   payload's `node` is a single re-fetched object, not a connection.
 - **`utils/input_values.py`** (`iter_active_fields`, `SetInputTraversal`, `ActiveField`, …)
-  and the active-input permission walkers in [`utils/permissions.py`][utils-permissions]
-  (`run_active_input_permission_checks`, …) — the
+  and the active-input permission walk (`invoke_permission_method`, `relation_path_gates`, …
+  in [`utils/permissions.py`][utils-permissions]) — the
   FilterSet / OrderSet set-input traversal substrate. The serializer write path has no
   set-input dataclass traversal and no per-field `check_<field>_permission` walk (its
   authorization is the inherited [`DjangoModelPermission`][glossary-djangomodelpermission]

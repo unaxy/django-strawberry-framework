@@ -22,6 +22,7 @@ from django.utils.functional import SimpleLazyObject
 from graphql import GraphQLError
 from typing_extensions import override
 
+import django_strawberry_framework.sets_mixins as sm
 import django_strawberry_framework.utils.permissions as perm
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.sets_mixins import (
@@ -35,14 +36,11 @@ from django_strawberry_framework.utils.permissions import (
     UndeclaredHop,
     _request_from_context,
     _safe_get_model,
-    active_permission_targets,
-    active_related_branches,
     extract_branch_value,
     invoke_permission_method,
     relation_path_gates,
     request_from_info,
     resolve_auth_aliases,
-    run_active_input_permission_checks,
     set_bound_definition,
     walk_declared_relation_path,
 )
@@ -417,12 +415,11 @@ def test_invoke_permission_method_rejects_a_non_callable_gate_slot() -> None:
     # ``object.__new__(cls)`` contract) for the class-declared gate slot to be
     # visible through instance attribute access.
     with pytest.raises(ConfigurationError, match="must be callable"):
-        run_active_input_permission_checks(
-            _Set,
+        _Set._run_permission_checks(
             {"name": "x"},
             HttpRequest(),
-            fired={},
-            bare=object.__new__(_Set),
+            _fired={},
+            _bare=object.__new__(_Set),
         )
 
 
@@ -568,12 +565,11 @@ def test_nested_branch_gate_denies_on_a_false_return() -> None:
 
     fired: dict[type[object], set[str]] = {}
     with pytest.raises(GraphQLError, match="Not authorized to use child on _Parent"):
-        run_active_input_permission_checks(
-            _Parent,
+        _Parent._run_permission_checks(
             {"name": "v", "child": {"x": 1}},
             HttpRequest(),
-            fired=fired,
-            bare=object.__new__(_Parent),
+            _fired=fired,
+            _bare=object.__new__(_Parent),
         )
     assert calls == ["parent.name", "child._run", "parent.child"]
     assert fired[_Parent] == {"check_name_permission"}
@@ -612,9 +608,9 @@ def _fire_flat(
     *,
     fired: dict[type[object], set[str]],
 ) -> None:
-    """Fire the gates ``run_active_input_permission_checks`` fires for a flat leaf's ORM path."""
+    """Fire the gates ``_run_permission_checks`` fires for a flat leaf's ORM path."""
     for gate_cls, gate_path in relation_path_gates(owner, source_path):
-        perm._fire_gate_on_class(gate_cls, gate_path, HttpRequest(), fired=fired)
+        sm._fire_gate_on_class(gate_cls, gate_path, HttpRequest(), fired=fired)
 
 
 def test_flat_relation_path_gates_fires_the_deep_target_chain() -> None:
@@ -1048,11 +1044,11 @@ def test_related_permission_declarations_fail_closed_for_malformed_metadata() ->
 
 
 # ---------------------------------------------------------------------------
-# run_active_input_permission_checks -- core dispatch + per-class dedup
+# _run_permission_checks -- core dispatch + per-class dedup
 # ---------------------------------------------------------------------------
 
 
-def test_run_active_input_permission_checks_double_dispatch_and_dedup() -> None:
+def test_run_permission_checks_double_dispatch_and_dedup() -> None:
     """Parent per-branch gate + child gate both fire once; child recurses via its own class."""
     calls: list[str] = []
 
@@ -1090,7 +1086,7 @@ def test_run_active_input_permission_checks_double_dispatch_and_dedup() -> None:
             cls,
             input_value: object,
         ) -> tuple[list[str], list[tuple[str, object, object]]]:
-            # The fused single-pass contract ``run_active_input_permission_checks``
+            # The fused single-pass contract ``_run_permission_checks``
             # consumes: one call yields BOTH the per-field gate
             # paths (repeated ``name`` -> must dedup) and the related branches.
             return ["name", "name"], [("child", related_obj, {"x": 1})]
@@ -1103,12 +1099,11 @@ def test_run_active_input_permission_checks_double_dispatch_and_dedup() -> None:
 
     fired: dict[type, set[str]] = {}
     bare = object.__new__(_Parent)
-    run_active_input_permission_checks(
-        _Parent,
+    _Parent._run_permission_checks(
         {"name": "v", "child": {"x": 1}},
         HttpRequest(),
-        fired=fired,
-        bare=bare,
+        _fired=fired,
+        _bare=bare,
     )
     # ``name`` gate fires ONCE despite the repeated path; the parent's per-branch
     # ``child`` gate fires once AND the child class recurses once. The shared core
@@ -1118,14 +1113,14 @@ def test_run_active_input_permission_checks_double_dispatch_and_dedup() -> None:
     assert calls.count("child._run@1") == 1
 
 
-def test_active_related_branches_empty_when_no_related_collection() -> None:
+def test_iter_active_related_branches_empty_when_no_related_collection() -> None:
     class _NoRel(ActiveInputPermissionMixin):
         _permission = _ORDER_PERMISSION
 
-    assert active_related_branches(_NoRel, {"a": 1}) == []
+    assert _NoRel._iter_active_related_branches({"a": 1}) == []
 
 
-def test_run_active_input_permission_checks_caps_related_recursion() -> None:
+def test_run_permission_checks_caps_related_recursion() -> None:
     """A self-referential related branch is capped with a typed error (report Defect 5).
 
     The shared core threads a depth budget and refuses to recurse past the set's
@@ -1156,26 +1151,6 @@ def test_run_active_input_permission_checks_caps_related_recursion() -> None:
             # runtime shape of ``CardFilter.dependencies`` -> ``CardFilter``.
             return [], [("child", _rel, {"x": 1})]
 
-        @override
-        @classmethod
-        def _run_permission_checks(
-            cls,
-            input_value: object,
-            request: object,
-            *,
-            _fired: dict[type[object], set[str]] | None = None,
-            _bare: ActiveInputPermissionMixin | None = None,
-            _depth: int = 0,
-        ) -> None:
-            run_active_input_permission_checks(
-                cls,
-                input_value,
-                request,
-                fired=_fired if _fired is not None else {},
-                bare=object.__new__(cls),
-                depth=_depth,
-            )
-
     _rel = type("Rel", (), {"child_set": _SelfRef})()
 
     with pytest.raises(ConfigurationError, match="nesting exceeded"):
@@ -1185,8 +1160,7 @@ def test_run_active_input_permission_checks_caps_related_recursion() -> None:
 def test_active_permission_targets_excludes_logic_and_related_keys_from_the_leaf_half() -> None:
     """The LEAF half of the single classification pass drops logic and related keys.
 
-    The gate dispatch consumes exactly this half, through ``sets_mixins``' own
-    one-line delegate.
+    The gate dispatch consumes exactly this half.
     """
 
     class _Set(ActiveInputPermissionMixin):
@@ -1201,8 +1175,7 @@ def test_active_permission_targets_excludes_logic_and_related_keys_from_the_leaf
             ),
         )
 
-    paths, branches = active_permission_targets(
-        _Set,
+    paths, branches = _Set._active_permission_targets(
         {"title": "asc", "shelf": {"code": "x"}, "and_": [{"title": "x"}]},
     )
     # ``shelf`` (related, recognized off ``_Set.related_orders``) and ``and_``
@@ -1217,7 +1190,7 @@ def test_active_permission_targets_excludes_logic_and_related_keys_from_the_leaf
 # ---------------------------------------------------------------------------
 
 
-def test_run_active_input_permission_checks_falls_back_to_default_traversal_depth() -> None:
+def test_run_permission_checks_falls_back_to_default_traversal_depth() -> None:
     """When child set defines no _MAX_LOGIC_DEPTH, traversal uses DEFAULT_SET_INPUT_TRAVERSAL_DEPTH."""
 
     class _ChildWithoutDepthCap(ActiveInputPermissionMixin):
@@ -1260,13 +1233,12 @@ def test_run_active_input_permission_checks_falls_back_to_default_traversal_dept
         ConfigurationError,
         match="nesting exceeded the maximum traversal depth \\(8\\)",
     ):
-        run_active_input_permission_checks(
-            _Parent,
+        _Parent._run_permission_checks(
             {"child": {}},
             HttpRequest(),
-            fired={},
-            bare=object.__new__(_Parent),
-            depth=8,
+            _fired={},
+            _bare=object.__new__(_Parent),
+            _depth=8,
         )
 
 
@@ -1379,7 +1351,7 @@ def test_bare_channels_consumer_in_object_context_is_adapted() -> None:
     assert resolved.channel_name == "specific..inmemory!ws"
 
 
-def test_run_active_input_permission_checks_safely_handles_missing_target_attr() -> None:
+def test_run_permission_checks_safely_handles_missing_target_attr() -> None:
     """If a related object lacks target_attr, child recursion is safely skipped without AttributeError."""
 
     class _DuckRelatedObj:
@@ -1409,12 +1381,11 @@ def test_run_active_input_permission_checks_safely_handles_missing_target_attr()
             """The per-branch gate; its fire is recorded in ``fired``."""
 
     fired: dict[type[object], set[str]] = {}
-    run_active_input_permission_checks(
-        _SampleFilter,
+    _SampleFilter._run_permission_checks(
         {"duck": {"sub": 1}},
         object(),
-        fired=fired,
-        bare=object.__new__(_SampleFilter),
+        _fired=fired,
+        _bare=object.__new__(_SampleFilter),
     )
     assert fired.get(_SampleFilter) == {"check_duck_permission"}
 
@@ -1490,12 +1461,11 @@ def test_a_related_target_that_is_not_a_permission_set_is_refused_before_the_bra
     _DuckChildSet.ran = False
     fired: dict[type[object], set[str]] = {}
     with pytest.raises(TypeError, match="expected the type the source guarantees"):
-        run_active_input_permission_checks(
-            _Parent,
+        _Parent._run_permission_checks(
             {"name": "v", "child": {"x": 1}},
             HttpRequest(),
-            fired=fired,
-            bare=object.__new__(_Parent),
+            _fired=fired,
+            _bare=object.__new__(_Parent),
         )
     assert calls == ["parent.name"]
     assert fired[_Parent] == {"check_name_permission"}

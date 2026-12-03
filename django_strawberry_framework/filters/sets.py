@@ -7255,7 +7255,7 @@ class FilterSet(
         no ORM path; any other leaf gates on its ``field_name``
         (``inputs.py::leaf_gate_path``), whose hops
         ``utils/permissions.py::relation_path_gates`` reads, the gates
-        ``utils/permissions.py::run_active_input_permission_checks`` fires.
+        ``sets_mixins.py::ActiveInputPermissionMixin._run_permission_checks`` fires.
         """
         if _is_declared_head(cls, name, filter_instance):
             return ()

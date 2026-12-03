@@ -72,13 +72,13 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] `"primary"` is in `django_strawberry_framework/types/base.py` `ALLOWED_META_KEYS`.
   - [ ] `_validate_meta` per [Decision 1](#decision-1--metaprimary-shape-and-validation): a declared `Meta.primary` must be a `bool`, else `ConfigurationError("Meta.primary must be a bool")`. Default is `False` when absent.
   - [ ] `_validate_meta` returns the value on `_ValidatedMeta.primary`, and `DjangoType.__init_subclass__` passes it through `registry.register(definition, primary=validated.primary)`.
-  - [ ] `django_strawberry_framework/types/definition.py::DjangoTypeDefinition` carries `primary: bool = False`, populated from the same validated value and stored for introspection (the schema audit and optimizer walker route through `registry.primary_for(model)` and the threaded origin type respectively — they do NOT consume `definition.primary`; the single source of truth for "which type is primary for which model" remains `registry._primaries`, accessed via the `primary_for(model)` helper).
+  - [ ] `django_strawberry_framework/types/definition.py::DjangoTypeDefinition` carries no primary flag: the single source of truth for "which type is primary for which model" is `registry._primaries`, accessed via the `primary_for(model)` helper (the schema audit and optimizer walker route through `registry.primary_for(model)` and the threaded origin type respectively).
   - [ ] Tests in `tests/types/test_base.py`:
     - [ ] `tests/types/test_base.py::test_registry_collision_raises_configuration_error` — two `DjangoType` subclasses on `Category`, both `Meta.primary = True`; the second declaration raises the duplicate-primary error at class creation.
     - [ ] `tests/test_registry.py::test_unregister_of_primary_leaves_state_that_audit_rejects` — declares a `DjangoType` with `Meta.primary = True` first on its model; asserts `registry.primary_for(Model) is TheType`.
     - [ ] `test_meta_primary_false_does_not_register_primary` — declares with `Meta.primary = False` explicitly; asserts `registry.primary_for(Model) is None`.
     - [ ] `test_meta_primary_non_bool_raises_configuration_error` — `Meta.primary = "yes"` raises with message containing `"must be a bool"`.
-    - [ ] `test_meta_primary_propagates_to_definition` — `registry.get_definition(TheType).primary is True`.
+    - [ ] `test_meta_primary_registers_the_type_as_primary` — `registry.primary_for(Model) is TheType`.
     - [ ] `test_two_types_same_model_one_primary_both_register_successfully` — declares `ItemType` and `AdminItemType(Meta.primary=True)` on `Item`; asserts no error, `types_for(Item) == (ItemType, AdminItemType)`, `primary_for(Item) is AdminItemType`.
     - [ ] `test_two_primary_types_same_model_raises` — declares two `DjangoType` subclasses on `Item`, both with `Meta.primary = True`; the second declaration raises `ConfigurationError` with message containing `"Cannot register"` and `"is already the primary type"`.
 - [ ] Slice 3: Cross-type ambiguity audit at finalization
@@ -357,11 +357,9 @@ Secondary types are still **discoverable** for any `(type → model)` reverse-lo
 
 **Coverage target: 100%.**
 
-### Decision 8 — `DjangoTypeDefinition.primary`
+### Decision 8 — The registry is the one primary authority
 
-`DjangoTypeDefinition.primary: bool = False` (`types/definition.py`) gives introspection callers a way to read the flag without re-querying the registry. The dataclass default is `False`, so call sites that build `DjangoTypeDefinition(...)` without the keyword work unchanged.
-
-**What does NOT read `definition.primary`.** The Slice 3 ambiguity audit calls `registry.primary_for(model)`. The Slice 4 optimizer root-planning path receives the resolver's origin Strawberry type via `source_type=` threading. The schema audit iterates `registry.iter_types()` for warning collection. None of these read `definition.primary`. The single source of truth for "which type is primary for which model" is `registry._primaries`, accessed via the `primary_for(model)` helper; `definition.primary` is a per-type denormalization for read convenience, not a separate authority. No code path reads `definition.primary` to make an ambiguity-routing decision — those decisions belong on the registry side so the helper-trio (`get`, `primary_for`, `types_for`) stays the unambiguous lookup surface.
+`DjangoTypeDefinition` (`types/definition.py`) carries no primary flag. The single source of truth for "which type is primary for which model" is `registry._primaries`, accessed via the `primary_for(model)` helper. The Slice 3 ambiguity audit calls `registry.primary_for(model)`. The Slice 4 optimizer root-planning path receives the resolver's origin Strawberry type via `source_type=` threading. The schema audit iterates `registry.iter_types()` for warning collection. Ambiguity-routing decisions belong on the registry side so the helper-trio (`get`, `primary_for`, `types_for`) stays the unambiguous lookup surface.
 
 ### Decision 9 — Optimizer origin-type propagation
 
@@ -444,7 +442,7 @@ Registry-internal surface. The registry tests call `registry.register(...)` dire
 
 Files: `django_strawberry_framework/types/base.py`, `django_strawberry_framework/types/definition.py`, `tests/types/test_base.py`.
 
-`"primary"` in `ALLOWED_META_KEYS`; type validated in `_validate_meta`; threaded from `__init_subclass__` to `register`; `primary: bool = False` on `DjangoTypeDefinition`.
+`"primary"` in `ALLOWED_META_KEYS`; type validated in `_validate_meta`; threaded from `__init_subclass__` to `register`.
 
 ### Slice 3 — Cross-type ambiguity audit at finalization
 
@@ -491,7 +489,7 @@ Test categories (numbered for traceability against the slice checklist):
 4. `register()` idempotency: re-registering the same definition adds nothing.
 5. `register()` atomicity: a refused call leaves `_definitions`, `_types` and `_primaries` as they were, for a pre-existing registration re-registered with a different definition (regression).
 6. `Meta.primary` validation: bool-only; default `False`; `ALLOWED_META_KEYS` membership.
-7. `DjangoTypeDefinition.primary` propagation.
+7. `Meta.primary` reaches the registry: `primary_for` returns the declaring type.
 8. Two-type declaration without primary: both register; `types_for` returns both; finalize raises the audit error.
 9. Two-type declaration with one primary: both register; `primary_for` returns the declared primary; finalize succeeds; relation resolution picks the primary.
 10. Two-type declaration with two primaries: second declaration raises at registration time.
@@ -528,7 +526,7 @@ Per [Slice 6](#slice-6--docs-and-board): the `Meta.primary` and `DjangoType` ent
 - `registry.register` accepts a keyword-only `primary: bool = False`.
 - `registry.get(model)` returns the primary if declared, the single registered type otherwise, or `None` for multi-type-pending-primary.
 - `registry.primary_for(model)`, `registry.types_for(model)`, `registry.models_with_multiple_types()` exist and are tested.
-- `DjangoTypeDefinition.primary` populated from `Meta.primary`.
+- `registry.primary_for(model)` returns the type declaring `Meta.primary = True`.
 - `_audit_primary_ambiguity` runs inside `finalize_django_types` after the `is_finalized()` short-circuit and before pending-relation resolution, over a multi-type-model tuple the caller materialized once for the build; it raises a `ConfigurationError` listing the model and every registered class plus the actionable fix sentence. The audit executes exactly once per build (subsequent finalize calls hit the `is_finalized()` guard).
 - Duplicate-primary collisions raise at registration time with message `"Cannot register <new> as primary for <model>; <existing> is already the primary type"`.
 - `types/base.py` `_build_annotations` always defers **auto-synthesized** relation fields to the `PendingRelationAnnotation` sentinel, which finalization rewrites; no eager-bind branch. The `if field.name in consumer_authored_fields: continue` short-circuit leaves annotation overrides and assigned `strawberry.field` resolvers unaffected.

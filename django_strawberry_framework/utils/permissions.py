@@ -1,20 +1,15 @@
-"""Shared permission traversal and Django/Channels request-context decoding.
+"""Permission-gate primitives and Django/Channels request-context decoding.
 
-FilterSet and OrderSet share the SAME active-input permission
-contract: resolve the request from ``info``, walk only supplied input fields,
-dedupe ``check_<field>_permission`` calls by class, recurse into active related
-branches, and fire both child gates and parent branch gates. A divergence
-between the two families would be a real authorization-bug class, so the neutral
-mechanics are single-sited here.
-
-This module owns mechanics only; the family-specific shape lives on
-``sets_mixins.ActiveInputPermissionAttrs`` (one instance per set class):
-
-* the filter side's logical ``and`` / ``or`` / ``not`` recursion and depth cap
-  stay in ``FilterSet._run_logic_permission_checks`` /
-  ``FilterSet._check_permission_depth`` (hooks around
-  ``run_active_input_permission_checks``); the order side handles a top-level
-  list of order-input dataclasses via ``handle_top_level_list=True``.
+FilterSet and OrderSet share the SAME active-input permission contract, run by
+``sets_mixins.py::ActiveInputPermissionMixin._run_permission_checks``. The
+neutral primitives that walk calls are single-sited here, so the two families
+cannot diverge on them: resolving the request from ``info``
+(``request_from_info``, the Channels adapter), firing one
+``check_<field>_permission`` gate with its per-class dedup and async refusal
+(``invoke_permission_method``), and reading the gates a flat relation path
+fires (``relation_path_gates``). The family-specific shape lives on
+``sets_mixins.ActiveInputPermissionAttrs`` (one instance per set class) and the
+mixin's hooks.
 
 It depends on neither family package (it operates on a duck-typed ``cls`` that
 exposes the per-family permission methods), so both can import it without a
@@ -29,7 +24,7 @@ flat leaf walks.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, TypeAlias, overload
 
@@ -54,15 +49,10 @@ from ._narrowing import (
     optional_instance,
     read_attr,
     require,
-    require_class,
     require_instance,
 )
 from .input_values import (
-    LEAF,
-    RELATED,
-    assert_set_traversal_depth,
     is_inactive_value,
-    iter_active_fields,
 )
 from .querysets import reject_async_in_sync_context, relation_target_type
 from .relations import descendant_relation_path, is_model_class, leading_relation_hops
@@ -75,8 +65,6 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.sets_mixins import ActiveInputPermissionMixin
     from django_strawberry_framework.types.base import DjangoType
-
-    from .input_values import RelatedBranch
 
     #: A Channels connection scope as the adapter holds it. A scope its producer typed
     #: is ``str``-keyed (an ASGI scope); one read reflectively off a context object is
@@ -103,13 +91,10 @@ _GATE_ASYNC_RECOURSE = (
 
 __all__ = [
     "ChannelsRequestAdapter",
-    "active_permission_targets",
-    "active_related_branches",
     "extract_branch_value",
     "invoke_permission_method",
     "request_from_info",
     "resolve_auth_aliases",
-    "run_active_input_permission_checks",
 ]
 
 
@@ -358,78 +343,6 @@ def invoke_permission_method(
             raise GraphQLError(f"Not authorized to use {field_path} on {owner}.")
         if fired is not None:
             fired.add(method_name)
-
-
-def active_permission_targets(
-    cls: type[ActiveInputPermissionMixin],
-    input_value: object,
-) -> tuple[list[str], list[RelatedBranch]]:
-    """Partition active top-level fields into ``(leaf_paths, related_branches)`` in ONE walk.
-
-    ``run_active_input_permission_checks`` needs both the per-field gate paths
-    (``LEAF``) and the related branches (``RELATED``) at the same nesting level.
-    Running ``iter_active_fields`` once over ``cls._permission.traversal`` and
-    partitioning by ``.kind`` removes a second full traversal per level.
-    ``LOGIC`` records are dropped (the logical-branch recursion owns them). A
-    leaf with no field spec gates on ``cls._permission_fallback_path``.
-    """
-    leaf_paths: list[str] = []
-    branches: list[RelatedBranch] = []
-    for field in iter_active_fields(cls, input_value, cls._permission.traversal):
-        if field.kind == LEAF:
-            leaf_paths.append(
-                field.spec.django_source_path
-                if field.spec is not None
-                else cls._permission_fallback_path(field.python_attr),
-            )
-        elif field.kind == RELATED:
-            branches.append((field.python_attr, field.related_obj, field.raw_value))
-    return leaf_paths, branches
-
-
-def active_related_branches(
-    cls: type[ActiveInputPermissionMixin],
-    input_value: object,
-) -> list[RelatedBranch]:
-    """List ``(field_name, related_obj, child_input)`` for present related branches.
-
-    Active-branch scoping: a related branch is "active" when its key is present
-    in the input, regardless of the inner value's emptiness. Inactive branches
-    are skipped end-to-end so an empty branch does not exercise the child's
-    gates. The order side's top-level list is walked element by element, so the
-    parent gate fires once per active branch occurrence (the caller's ``_fired``
-    dedup collapses repeats per class).
-
-    The ``RELATED`` records of ``iter_active_fields`` over the family traversal,
-    in input-iteration order, which is immaterial here (the per-class ``_fired``
-    dedup, the AND-commutative ``_apply_related_constraints`` narrowing, and the
-    field-name-keyed visibility map are all order-independent). Field specs and
-    logic keys never classify a related branch, so the walk reads neither.
-    """
-    traversal = replace(cls._permission.traversal, field_specs={}, logic_keys=frozenset())
-    return [
-        (field.python_attr, field.related_obj, field.raw_value)
-        for field in iter_active_fields(cls, input_value, traversal)
-        if field.kind == RELATED
-    ]
-
-
-def _fire_gate_on_class(
-    gate_cls: type[object],
-    field_path: str,
-    request: object,
-    *,
-    fired: dict[type[object], set[str]],
-) -> None:
-    """Fire ``check_<field_path>_permission`` on a fresh bare instance of ``gate_cls``.
-
-    Deduped via the per-class set inside the shared ``fired`` map -- matching the
-    ``object.__new__(cls)`` bare-instance contract the family
-    ``_run_permission_checks`` already uses (the gate is a
-    ``check_X_permission(self, request)`` method that needs no constructed set).
-    """
-    class_fired = fired.setdefault(gate_cls, set())
-    invoke_permission_method(object.__new__(gate_cls), field_path, request, fired=class_fired)
 
 
 @dataclass(frozen=True)
@@ -790,109 +703,3 @@ def _key_gate_path(target: type[object]) -> str | None:
     pk = getattr(meta, "pk", None)
     name = getattr(pk, "name", None)
     return name if isinstance(name, str) else None
-
-
-def run_active_input_permission_checks(
-    cls: type[ActiveInputPermissionMixin],
-    input_value: object,
-    request: object,
-    *,
-    fired: dict[type[object], set[str]],
-    bare: ActiveInputPermissionMixin,
-    depth: int = 0,
-) -> None:
-    """Fire the per-field and per-branch gates for one input level.
-
-    The shared core of ``FilterSet`` / ``OrderSet`` ``_run_permission_checks``:
-    it owns the per-class dedup set, the active-field gate loop, and the
-    active-related-branch loop (recurse into the child set's own
-    ``_run_permission_checks`` then fire the parent's per-branch gate). The
-    family wrappers own the prologue (None / ``UNSET`` guard, depth cap, bare
-    allocation) and -- filter only -- the logical ``and`` / ``or`` / ``not``
-    recursion that re-enters with the same ``bare`` and shared ``fired`` map.
-
-    ``depth`` is the shared traversal budget: it counts BOTH the logical and the
-    related recursion (the family wrapper hands its own ``_depth`` in, and the
-    related recursion below re-enters the child's ``_run_permission_checks`` with
-    ``depth + 1``). A self-referential related branch would otherwise recurse
-    input-deep and blow the stack; the cap converts that into a typed
-    ``ConfigurationError`` at the source. The per-set cap is ``_MAX_LOGIC_DEPTH``
-    when the set defines one (``FilterSet``) and ``DEFAULT_SET_INPUT_TRAVERSAL_DEPTH``
-    otherwise (``OrderSet``), so both sides share one budget.
-
-    ``cls._permission.target_attr`` names the attribute on each related object
-    that resolves the child set (``filterset`` / ``orderset``). Both the
-    child-set recursion and the parent branch gate live in DIFFERENT per-class
-    dedup sets, so both fire once -- the intentional parent-vs-child double
-    dispatch.
-
-    Flat relation-traversal leaves are gated the same as their nested twins: for
-    each active leaf whose source path crosses a relation (``category__name``),
-    the gates ``relation_path_gates`` reads off it fire, so a
-    client cannot bypass a target gate by spelling the predicate flat (a gate
-    path the set reads as a name, not an ORM path, walks nothing:
-    ``_gate_path_spells_relations``), and
-    ``_permission_walk_gates`` names the gates the nested twin of each active
-    leaf's ORM path fires (a declared filter's ``field_name``, a projected child
-    filter's own path in its set), which fire too.
-    """
-    class_fired = fired.setdefault(cls, set())
-
-    # ONE active-input traversal yields both the per-field gate paths and the
-    # related branches for this level, rather than two separate
-    # full walks of the same input. Gates key on the SOURCE FIELD (one fire per
-    # field across all its lookups).
-    field_paths, related_branches = cls._active_permission_targets(input_value)
-    for field_path in field_paths:
-        invoke_permission_method(bare, field_path, request, fired=class_fired)
-        # A flat relation-traversal leaf (``category__name``) must ALSO fire the
-        # target set's gate chain its nested twin (``category: {name}``) fires, or
-        # the flat spelling silently bypasses the target gate. A gate path that
-        # is a declared name, not an ORM path, walks nothing: whatever its leaf's
-        # ORM path walks, ``_permission_walk_gates`` fires below.
-        if cls._gate_path_spells_relations(field_path):
-            for gate_cls, gate_path in relation_path_gates(cls, field_path):
-                _fire_gate_on_class(gate_cls, gate_path, request, fired=fired)
-
-    # A leaf whose ORM path walks a declared branch under a name of its own (a
-    # declared filter, ``home_branch`` over ``branch``; a projected child filter
-    # walking its own set's branch) fires the gates its nested twin fires; the
-    # gate path above names only the leaf.
-    for gate_cls, gate_path in cls._permission_walk_gates(input_value):
-        _fire_gate_on_class(gate_cls, gate_path, request, fired=fired)
-
-    for field_name, related_obj, child_input in related_branches:
-        # ``related_obj`` is a declaration ``sets_mixins.py::collect_related_declarations``
-        # collected; its target property admits only ``None`` or the family's set class
-        # (``RelatedSetTargetMixin._validate_target``). A target other than ``None`` that
-        # is not a set class carrying the permission facade is a defect: refused before
-        # any gate below fires, never skipped as a branch with no child set to check.
-        child_target: object = getattr(related_obj, cls._permission.target_attr, None)
-        if child_target is not None:
-            # Deferred: ``sets_mixins`` imports this module at module scope.
-            from django_strawberry_framework.sets_mixins import (  # noqa: PLC0415 - import cycle
-                ActiveInputPermissionMixin,
-            )
-
-            child_set = require_class(child_target, ActiveInputPermissionMixin)
-            # Child set is (usually) a different class; it keys its own per-class
-            # set inside the shared ``fired`` map and allocates its own bare.
-            # Thread the shared depth budget so a self-referential related branch
-            # (``CardFilter.dependencies`` -> ``CardFilter``) is capped with a
-            # typed error rather than recursing input-deep into a ``RecursionError``.
-            next_depth = depth + 1
-            assert_set_traversal_depth(
-                child_set,
-                next_depth,
-                branch="related-branch",
-                input_noun="related",
-            )
-            child_set._run_permission_checks(
-                child_input,
-                request,
-                _fired=fired,
-                _depth=next_depth,
-            )
-        # Per-branch gate on the parent (e.g. ``check_shelves_permission`` when
-        # the ``shelves`` branch is active), deduped against the parent's set.
-        invoke_permission_method(bare, field_name, request, fired=class_fired)

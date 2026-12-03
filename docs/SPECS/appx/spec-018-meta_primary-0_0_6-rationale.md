@@ -39,9 +39,9 @@ Companion to [`spec-018-meta_primary-0_0_6.md`][spec-018]. The spec states the c
 
 The tests sit in the modules that own the behavior: `Meta.primary` validation in `tests/types/test_base.py`, the audit cluster across `tests/test_registry.py` and `tests/types/test_definition_order.py`, relation resolution in `tests/types/test_converters.py`, the optimizer cases in `tests/optimizer/`.
 
-## Decision 8 — `DjangoTypeDefinition.primary`
+## Decision 8 — The registry is the one primary authority
 
-The field is a per-type denormalization for introspection. Routing decisions read the registry (`primary_for`, `get`, `types_for`) so there is one authority for "which type is primary".
+The definition carries no primary flag. Routing decisions read the registry (`primary_for`, `get`, `types_for`), so there is one authority for "which type is primary".
 
 ## Decision 9 — Optimizer origin-type propagation
 

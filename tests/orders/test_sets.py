@@ -1105,7 +1105,7 @@ def test_orderset_active_permission_leaf_paths_walks_dict_items() -> None:
             fields = ["title"]
 
     # Populate ``_field_specs`` so the spec lookup in
-    # ``utils/permissions.py::active_permission_targets`` returns a real
+    # ``sets_mixins.py::ActiveInputPermissionMixin._active_permission_targets`` returns a real
     # ``django_source_path`` rather than the python-attr fallback.
     _ = OrderArgumentsFactory(DictInputOrder).arguments
 
@@ -1116,7 +1116,7 @@ def test_orderset_active_permission_leaf_paths_walks_dict_items() -> None:
 def test_orderset_active_permission_leaf_paths_falls_back_to_python_attr_when_no_field_spec_entry() -> (
     None
 ):
-    """Covers ``utils/permissions.py::active_permission_targets`` #"_permission_fallback_path(field".
+    """Covers ``ActiveInputPermissionMixin._active_permission_targets`` fallback path.
 
     When ``_field_specs`` has no entry for ``(cls, python_attr)`` (e.g.
     a permission check fired outside the apply pipeline before

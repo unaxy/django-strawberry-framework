@@ -1199,7 +1199,7 @@ Mechanism:
   (post the `active_search` gate, pre-compilation) fires the filterset's
   `check_<field>_permission` gates that cover the declared paths. The
   existing permission core is input-driven —
-  `utils/permissions.py::run_active_input_permission_checks` requires a
+  `sets_mixins.py::ActiveInputPermissionMixin._run_permission_checks` requires a
   concrete filter/order input to traverse — and search has no input, so
   this card adds **one named, path-driven helper in
   `utils/permissions.py`** rather than synthesizing a fake filter input
