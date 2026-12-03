@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 import pytest
 import strawberry
-from apps.library.models import Book, Branch, Shelf, Venue
+from apps.library.models import Book, Branch, Issue, Periodical, Shelf, Venue
 from apps.scalars.models import NullableScalarSpecimen, ScalarSpecimen
 from django import forms
 from django.db import connection
@@ -29,6 +29,7 @@ from django_filters import (
     CharFilter,
     ChoiceFilter,
     DateFilter,
+    DateFromToRangeFilter,
     DateRangeFilter,
     Filter,
     MultipleChoiceFilter,
@@ -36,6 +37,7 @@ from django_filters import (
     TypedChoiceFilter,
     TypedMultipleChoiceFilter,
 )
+from django_filters import RangeFilter as NativeRangeFilter
 from django_filters.fields import ChoiceField
 from graphql_client import JSONObject, SchemaMount, response_json
 from strawberry import relay
@@ -54,6 +56,7 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RangeFilter, RelatedFilter
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
+from django_strawberry_framework.utils._narrowing import read_attr
 from tests._idioms import (
     CountingFieldClassFilter,
     CountingFieldOverrideFilter,
@@ -1780,3 +1783,65 @@ def test_an_isnull_named_filter_override_receives_its_forms_number(transport: st
     }
     assert received == [decimal.Decimal(5)]
     assert isinstance(received[0], decimal.Decimal)
+
+
+def _callback_range_schema(probe: Filter) -> DjangoSchema:
+    class IssueFilter(FilterSet):
+        span = probe
+
+        class Meta:
+            model = Issue
+            fields = []
+
+        def apply_day(
+            self,
+            rows: QuerySet[Issue],
+            _name: str,
+            value: slice,
+        ) -> QuerySet[Issue]:
+            start = read_attr(value, "start")
+            number = start.day if isinstance(start, datetime.datetime) else start
+            return rows.filter(number=number)
+
+    class IssueNode(DjangoType):
+        class Meta:
+            model = Issue
+            fields = ("id", "title")
+            interfaces = (relay.Node,)
+            filterset_class = IssueFilter
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[IssueNode] = DjangoConnectionField(IssueNode)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize("column_backed", [True, False])
+def test_a_callback_range_accepts_bounds_its_form_can_clean(
+    transport: str,
+    *,
+    column_backed: bool,
+) -> None:
+    """Numeric bounds work with a numeric column and text dates with a name the method owns."""
+    series = Periodical.objects.create(name="Days")
+    _ = Issue.objects.create(periodical=series, number=1, title="One")
+    _ = Issue.objects.create(periodical=series, number=2, title="Two")
+    probe = (
+        NativeRangeFilter(field_name="number", method="apply_day")
+        if column_backed
+        else DateFromToRangeFilter(field_name="calendar_day", method="apply_day")
+    )
+    bound = "2" if column_backed else '"2026-12-02"'
+    document = (
+        "{ rows(filter: { span: { exact: { start: "
+        + bound
+        + " } } }) { edges { node { title } } } }"
+    )
+
+    assert _post_declaration(_callback_range_schema(probe), document, transport) == {
+        "data": {"rows": {"edges": [{"node": {"title": "Two"}}]}},
+    }

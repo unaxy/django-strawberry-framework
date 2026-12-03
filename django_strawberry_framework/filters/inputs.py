@@ -1147,17 +1147,18 @@ def _django_converts(column: ModelField) -> bool:
 
 def _answers_sample(
     filter_instance: Filter,
-    model: type[models.Model],
+    model: type[models.Model] | None,
     form_value: object,
 ) -> bool:
-    """Whether the filter's own form and lookup turn ``form_value`` into a predicate on ``model``.
+    """Whether the form cleans ``form_value`` and the shipped lookup (if asked) applies it.
 
     Asked of upstream, as a request asks it: the form field the filter's class builds (on
     ``filters/base.py::copied_filter``'s copy of the filter, which evaluates no deferred
     ``choices``) cleans the value with its and its axes' validators and ``validate`` removed,
     and the filter's own ``filter`` applies the cleaned value to a fresh queryset of
     ``model``, holding no predicate, which builds the lookup and prepares the value through
-    the column (``Lookup.get_prep_lookup``) without running SQL.
+    the column (``Lookup.get_prep_lookup``) without running SQL. With no ``model``
+    the caller asks only the form, as the predicate belongs to consumer code.
     A form refusing the value (``ValidationError``; the ``AttributeError`` a temporal form
     raises stripping a kind it reads only as text; the ``TypeError`` a ``JSONField`` form
     raises decoding one; the ``decimal.InvalidOperation`` a ``coerce=Decimal`` raises for a
@@ -1192,6 +1193,8 @@ def _answers_sample(
         decimal.InvalidOperation,
     ):
         return False
+    if model is None:
+        return cleaned not in EMPTY_VALUES
     with warnings.catch_warnings():
         # A lossy preparation's warning (a ``date`` on a ``DateTimeField``) belongs to no query.
         warnings.simplefilter("ignore")
@@ -1238,8 +1241,11 @@ def _refuse_form_serving_no_value(
     query), and a column converting in its own ``to_python`` / ``get_prep_value`` (a
     relation's target key included, ``_django_converts``) or a lookup preparing in its own
     ``get_prep_lookup`` (``_django_resolves``) is consumer code bounding which values pass,
-    so none is asked. A transform, a column holding values as given, a package
-    column-cleaned filter and a null test type their leaf on other arms.
+    so none is asked. A column-backed range running consumer code still publishes the
+    column's scalar and cleans both bounds in its own form. In that case ask the range
+    form alone when its cleaning and compression are shipped code. A transform, a column
+    holding values as given, a package column-cleaned filter and a null test type their
+    leaf on other arms.
     """
     from .sets import (  # noqa: PLC0415 - import cycle
         _FRAMEWORK_GENERATED_ORIGINS,
@@ -1253,13 +1259,14 @@ def _refuse_form_serving_no_value(
     owner = declaration.filterset
     operand = _filterset_lookup_operand(owner, declared)
     column = operand.field
+    shipped = _runs_shipped_filter(declared)
     if (
         column is None
         or isinstance(declared, _ColumnCleanedFilter)
         or column is not _filterset_model_field(owner, declared)
         or holds_values_as_given(column)
         or operand.null_test
-        or not _runs_shipped_filter(declared)
+        or (not shipped and form_value is not _range_bounds)
         or not _django_converts(column)
         or (operand.lookup is not None and not _django_resolves(operand.lookup, "get_prep_lookup"))
     ):
@@ -1272,14 +1279,33 @@ def _refuse_form_serving_no_value(
         or not form_fields
         or any(isinstance(field, forms.ModelChoiceField) for field in form_fields)
         or not all(_cleans_in_shipped_code(field) for field in form_fields)
+        or (
+            not shipped
+            and (
+                not _cleans_in_shipped_code(form_field)
+                or not _django_resolves(
+                    type(form_field),
+                    "compress",
+                    packages=_SHIPPED_FORM_PACKAGES,
+                )
+            )
+        )
     ):
         return
     samples = _asked_samples(declared, element, form_field)
+    lookup_model = model if shipped else None
     if samples is None or any(
-        _answers_sample(declared, model, form_value(declared, sample)) for sample in samples
+        _answers_sample(declared, lookup_model, form_value(declared, sample)) for sample in samples
     ):
         return
     form_kind = ", ".join(sorted({introspection.kind(form_field) for form_field in form_fields}))
+    if not shipped:
+        raise ConfigurationError(
+            f"{_declaration_subject(declaration, filterset_cls)} is published as "
+            f"{_field_label(column)} bounds, but its range form cannot clean that kind "
+            f"({form_kind}). Use a range form that cleans the column's kind, or give "
+            "the callback a field_name that names no column.",
+        )
     raise ConfigurationError(
         f"{_declaration_subject(declaration, filterset_cls)} is published as "
         f"{_field_label(column)} values, but its own form field ({form_kind}) and lookup "

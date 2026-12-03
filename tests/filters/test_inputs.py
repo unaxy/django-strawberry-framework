@@ -7124,6 +7124,28 @@ def test_a_declared_filter_no_value_of_its_column_answers_is_refused(case: str) 
     )
 
 
+def test_a_callback_range_refuses_a_column_type_its_form_cannot_clean() -> None:
+    """Schema publication refuses the range form before it could run the callback."""
+
+    class IssueFilter(FilterSet):
+        span = DateFromToRangeFilter(field_name="number", method="apply_day")
+
+        class Meta:
+            model = library_models.Issue
+            fields = []
+
+        def apply_day(
+            self,
+            _rows: QuerySet[library_models.Issue],
+            _name: str,
+            _value: object,
+        ) -> QuerySet[library_models.Issue]:
+            raise AssertionError("Schema publication must not run the filter method.")
+
+    with pytest.raises(ConfigurationError, match=r"Issue\.number bounds.*range form cannot clean"):
+        _ = _build_input_fields(IssueFilter)
+
+
 @pytest.mark.parametrize(
     "base",
     [FilterSet, _CustomizingFilterSet],
