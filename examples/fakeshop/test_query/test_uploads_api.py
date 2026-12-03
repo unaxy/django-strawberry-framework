@@ -33,7 +33,7 @@ model. They cover:
   and a model ``clean()``'s value are written.
 
 The suite drives through the package's own ``TestClient`` (spec-043):
-the JSON posts earn the helper's happy-path lines live, and the two multipart
+the JSON posts earn the helper's happy-path lines live, and the multipart
 mutations earn the owned path-keyed ``files=`` builder - the nested
 input-object shape (``data.attachment`` / ``data.image``) combined with a named
 operation is exactly the envelope the engine base's map builder cannot produce.
@@ -633,6 +633,48 @@ def test_multipart_create_uploads_real_files_over_http(tmp_path: Path) -> None:
     assert json_str(result, "image", "name").endswith("up.png")
     assert json_at(result, "image", "width") == _IMAGE_WIDTH
     assert json_at(result, "image", "height") == _IMAGE_HEIGHT
+
+
+@pytest.mark.django_db
+def test_multipart_upload_variables_can_share_the_envelope_names(tmp_path: Path) -> None:
+    """The public file paths can be named operations and map in the same multipart post."""
+    create_users(1)
+    user = User.objects.get(username="regular_1")
+    user.user_permissions.add(
+        Permission.objects.get(codename="add_mediaspecimen", content_type__app_label="scalars"),
+    )
+    client = TestClient()
+    document = """
+        mutation UploadParts($operations: Upload!, $map: Upload!) {
+          createMediaSpecimen(data:{label:"reserved-paths", attachment:$operations, image:$map}) {
+            result { attachment { name size } image { name width } }
+            errors { field }
+          }
+        }
+    """
+    with override_settings(MEDIA_ROOT=str(tmp_path)), client.login(user):
+        result = client.query(
+            document,
+            variables={"operations": None, "map": None},
+            files={
+                "operations": SimpleUploadedFile(
+                    "attachment.txt",
+                    b"text",
+                    content_type="text/plain",
+                ),
+                "map": SimpleUploadedFile("image.png", _png_bytes(), content_type="image/png"),
+            },
+            operation_name="UploadParts",
+        )
+    assert result.response.status_code == 200
+    payload = json_object(result.data, "createMediaSpecimen")
+    node = json_object(payload, "result")
+    assert payload["errors"] == []
+    assert json_str(node, "attachment", "name").endswith("attachment.txt")
+    assert json_at(node, "attachment", "size") == 4
+    assert json_str(node, "image", "name").endswith("image.png")
+    assert json_at(node, "image", "width") == _IMAGE_WIDTH
+    assert models.MediaSpecimen.objects.filter(label="reserved-paths").exists()
 
 
 @pytest.mark.django_db

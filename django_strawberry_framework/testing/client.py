@@ -254,10 +254,9 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
         Decision 9): the base cannot send ``operationName`` at all, and its
         ``_build_multipart_file_map`` folder heuristic returns an empty map
         for nested input-object uploads. Here the ``files=`` contract carries
-        each file's variable path explicitly, so the map is one uniform rule -
-        ``map[key] = ["variables." + key]`` - covering a top-level file
-        (``"file"``), a nested input-object field (``"data.image"``), and a
-        list index (``"tags.0"``) alike. ``operationName`` is injected before
+        each file's variable path explicitly (a variable, input field or list index).
+        The path is also the multipart part name unless it is an envelope key:
+        ``operations`` and ``map`` get a separate part name. ``operationName`` is injected before
         the ``operations`` JSON-encoding so a named upload operation lands in
         the right field.
         """
@@ -281,8 +280,14 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
         if not files:
             return body
 
-        file_map = {key: [f"variables.{key}"] for key in files}
-        return {"operations": json.dumps(body), "map": json.dumps(file_map), **files}
+        parts: dict[str, object] = {}
+        file_map: dict[str, list[str]] = {}
+        for path, upload in files.items():
+            # A colon cannot occur in a GraphQL variable path.
+            part = f"upload:{path}" if path in {"operations", "map"} else path
+            parts[part] = upload
+            file_map[part] = [f"variables.{path}"]
+        return {"operations": json.dumps(body), "map": json.dumps(file_map), **parts}
 
 
 class TestClient(_GraphQLTestClientBase[Client]):

@@ -568,8 +568,7 @@ Consumer-visible behavior:
 - **`files=` switches to multipart.** Each `files=` key is the variable path
   the file binds to (`"file"`, `"data.image"`, `"tags.0"`); `variables` holds a
   matching `None` placeholder at each path; the owned builder emits the
-  `operations` / `map` fields by one uniform `map[key] = ["variables." + key]`
-  rule (Decision 9).
+  `operations` / `map` fields, with one map entry for each file part (Decision 9).
 - **`login(user)`** wraps the block in `force_login` / `logout` (sync context
   manager on `TestClient`, async on `AsyncTestClient`); the logout runs even
   when the block raises.
@@ -915,10 +914,11 @@ a multipart body.
 to.** A key `"data.attachment"` means "the file at
 `variables.data.attachment`"; the builder emits a multipart part named
 `"data.attachment"` and a `map` entry `{"data.attachment":
-["variables.data.attachment"]}`. Every path is one uniform rule —
-`map[key] = ["variables." + key]` — covering a top-level file (`"file"`), a
-nested input-object field (`"data.image"`), and a list index (`"tags.0"`). The
-caller carries a matching `None` placeholder at each path inside `variables`.
+["variables.data.attachment"]}`. A part's map entry names the original variable
+path, covering a top-level file (`"file"`), a nested input-object field
+(`"data.image"`), and a list index (`"tags.0"`). A path equal to a multipart
+envelope key (`operations` or `map`) gets a separate part name. The caller
+carries a matching `None` placeholder at each path inside `variables`.
 
 **The multipart envelope is entered on truthiness.**
 `django_strawberry_framework/testing/client.py::_GraphQLTestClientBase._build_body`
