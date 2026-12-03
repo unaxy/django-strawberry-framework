@@ -1281,7 +1281,8 @@ Grounds:
    still-open operation context, before `on_operation` teardown, so without
    the `on_execute` stash a streaming transport could never carry
    `extensions["debug"]`; that seam publishes the payload the executing hook
-   saw (the transport masks each frame's `errors` itself). On pre-execution
+   saw (the error policy's `on_stream_result` masks each frame's `errors`
+   after this read). On pre-execution
    error paths the results are read before any teardown and no stash exists
    (→ `{}` → no `debug` key). Assembling in `get_results` instead would
    sometimes observe a half-open bracket.

@@ -970,7 +970,7 @@ def _type_system_directives(definition: Node) -> Iterator[DirectiveNode]:
 
 
 class _DocumentWalk:
-    """One request's walk over its document: both budgets, and the fragments it expanded.
+    """One request's walk over its document: its shape charges, value budget and expanded fragments.
 
     Each root - an operation, or a fragment definition no shape walk expanded - is
     walked with its own variable map and mutation-ness. ``variables`` is

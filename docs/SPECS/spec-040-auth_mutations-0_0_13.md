@@ -1113,16 +1113,16 @@ to `Register`** with:
   implicit closure**: `run_write_pipeline_sync` passes only the
   `decode_step`'s return into `write_step` ([`mutations/resolvers.py`][mutations-resolvers]
   `::run_write_pipeline_sync` #"write_step(instance, decoded) -> saved"), so the
-  `decode_step` captures `password` out of the model attrs and returns the extended
+  `decode_step` reads `password` from `excluded_values`, never the model attrs, and returns the extended
   tuple `(user, m2m_assignments, exclude, raw_password)` — mirroring
-  `_model_decode_step`'s `(target, m2m_assignments, exclude)` shape
+  `_model_decode_step`'s `(target, m2m_assignments, exclude, excluded_values)` shape
   ([`mutations/resolvers.py`][mutations-resolvers] `::_model_decode_step`) with the
-  raw password appended as a fourth element that never touches
+  raw password read out of `excluded_values` as the fourth element, which never touches
   `model(**scalar_and_fk_attrs)`. **The decode reuses the shared UNSET-strip walk, not
   a second copy** (Helper-reuse D6): the
   provided-field iteration goes through the ONE shared decode spine every write
   flavor rides — [`decode_provided_fields`][utils-write-values] — and the auth-specific
-  delta, capturing `password` out of the constructed model attrs, is a small reusable **exclusion
+  delta, routing `password` to `excluded_values` instead of the model attrs, is a small reusable **exclusion
   seam declared at bind, honoured by the shared walk**, **not** a fork of the decoder
   (a forked walk is the classic place the UNSET / raw-`None`-vs-omitted rule drifts).
   The seam is a **field kind**, not a per-request parameter: the rider's `build_input`
@@ -1796,7 +1796,7 @@ so each carries a source comment at its site.
 - [ ] **D6** — register declares `password` as an `EXCLUDED` field kind at bind (the
   rider's `build_input` seam stashes the specs) and reuses the ONE shared
   UNSET-strip decode spine — [`decode_provided_fields`][utils-write-values] under
-  `_model_decode_step` — to capture the value out of the constructed model attrs
+  `_model_decode_step` — to capture the value into `excluded_values`, never the model attrs,
   **with the provided-marker preserved** (the `_unprovided_exclude` calculation
   still counts `password` as provided), rather than forking a second decoder or
   threading a per-call exclusion parameter through the decode signature

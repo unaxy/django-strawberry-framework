@@ -1094,8 +1094,8 @@ def _register_decode_step(
     """Run the register ``decode_step``: the shared model decode + the password capture.
 
     Rides ``_model_decode_step``; bind stashes ``password`` as kind ``EXCLUDED``
-    (spec-040 Decision 6) so the ONE shared UNSET-strip walk captures it out of the
-    constructed model attrs (the raw value never touches
+    (spec-040 Decision 6) so the ONE shared UNSET-strip walk captures it into
+    ``excluded_values``, never the model attrs (the raw value never touches
     ``model(**scalar_and_fk_attrs)``) while the exclude calculation still
     counts it as provided. Returns the extended decoded tuple
     ``(user, m2m_assignments, exclude, raw_password)`` - the raw password travels

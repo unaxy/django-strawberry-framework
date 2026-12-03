@@ -127,7 +127,8 @@ From the full entries, 2026-10-21. Item numbers are that file's.
     `db_column=` text column), migration 0017, a list field and a live test in `test_library_shapes_api.py`. Size S
     (M with the `"__all__"` fix)
 - [ ] 31. Nothing signals a red `django.yml` run on main: the 3.14 job failed the 100% coverage gate from 2026-10-19
-  (`django_strawberry_framework/types/relay.py::_consumer_overrode_resolve_typename`) and every push from `d72fb5a1` to
+  (the `resolve_typename` override detection, `django_strawberry_framework/types/relay.py::install_globalid_typename_resolver`)
+  and every push from `d72fb5a1` to
   `b28c3f3f` failed tests, all unnoticed until fixed in `3432a4f5`; it recurred from `9bb9a42f` (a stale field
   annotation) until `47edeac0`
   - Cause: a commit runs only its targeted tests with `--no-cov`, so a stale test in another tree or a branch its change

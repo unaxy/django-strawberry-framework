@@ -137,9 +137,9 @@ Annotation dependencies as an optimizer input belong to `FieldSet`'s `Meta.depen
 second query, and a base that declares the field makes every connection pay for it. Every node type
 resolves through a generated concrete `<TypeName>Connection` subclass
 (`connection.py::_connection_type_for`); the opt-in decides only whether that subclass carries the
-member. The subclass is required: a bare generic alias loses the `resolve_connection` override at
-Strawberry's generic specialization. `aggregates` lands through the same mechanism for the same
-reason.
+member. A bare generic alias keeps the `first` + `last` guard and the same name but mints offset
+cursors and has no `totalCount`; the generated subclass is what carries a declared `cursor_field`'s
+keyset cursors and the opt-in. `aggregates` lands through the same mechanism.
 
 ## `### Layer 6: Filter system`
 

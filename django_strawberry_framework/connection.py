@@ -14,10 +14,11 @@ The connection-class surface (Decision 3 / Decision 4):
   class for a node type: always a generated concrete ``<TypeName>Connection``
   subclass of ``DjangoConnection[target_type]``; the ``totalCount`` opt-in only
   controls whether the ``total_count`` members are added (spec-032 -
-  a generic ALIAS handed to the schema loses the ``resolve_connection``
-  override at Strawberry's generic specialization, so the bare path must be
-  concrete too). The opt-in is read from ``definition.connection`` (the
-  ``Meta.connection`` value stored on ``DjangoTypeDefinition``), never
+  Strawberry specializes a generic ALIAS into a ``DjangoConnection`` subclass
+  that mints offset cursors, so the bare path is concrete too and mints the
+  node type's declared keyset cursors). The opt-in is read
+  from ``definition.connection`` (the ``Meta.connection`` value stored on
+  ``DjangoTypeDefinition``), never
   re-parsed from ``Meta``.
 
 The window-pagination surface (Decision 5 / Decision 6 / Decision 7 / Decision 10):
@@ -1481,12 +1482,11 @@ def _connection_type_for(
         connection_type = _build_total_count_connection(target_type, definition)
     else:
         # WHY concrete and not the ``DjangoConnection[target_type]`` alias:
-        # handing the schema a generic ALIAS loses the package's
-        # ``resolve_connection`` override - Strawberry's schema-build generic
-        # specialization copies the alias into a plain specialized class whose
-        # ``resolve_connection`` is ``ListConnection``'s, so the ``first`` +
-        # ``last`` guard would never run through-schema. A concrete class is used
-        # as-is by the schema build, so the override survives. The description is
+        # Strawberry specializes an alias into a ``DjangoConnection`` subclass of
+        # the same name that keeps ``resolve_connection`` but mints offset
+        # cursors; the generated class mints keyset cursors from the
+        # ``cursor_field`` in ``definition``, and an alias beside it in one
+        # schema collides (``DuplicatedTypeName``). The description is
         # read from the parent's strawberry definition (never copied as a package
         # literal), so the SDL is byte-for-byte the bare alias's.
         connection_type = _generate_connection_class(

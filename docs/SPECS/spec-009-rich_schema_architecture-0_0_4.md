@@ -477,7 +477,7 @@ class DjangoConnection(relay.ListConnection[NodeType]):
     """Generic base; the totalCount members live on the generated subclass."""
 ```
 
-The generated subclass is not a naming convenience — a bare generic alias loses the `resolve_connection` override at Strawberry's generic specialization, so the concrete subclass is what keeps package pagination dispatch reachable at all.
+Strawberry specializes a bare generic alias into a `DjangoConnection` subclass under the same `<TypeName>Connection` name that keeps the `first` + `last` guard but mints offset cursors and declares no `totalCount`; the generated subclass mints keyset cursors from the node type's `cursor_field` (`_dst_keyset_state`) and carries the `totalCount` opt-in, and for a type with neither it answers as the alias does.
 
 **`aggregates` is the Graphene reference's shape and is still owed.** It belongs on the connection, computed from the filtered, searched, ordered queryset before pagination. It is unbuilt: `TODO-BETA-064-0.1.3` owns it, and it lands through the same generated-subclass mechanism `totalCount` uses rather than by widening the generic base.
 

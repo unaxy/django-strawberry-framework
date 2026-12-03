@@ -16,17 +16,18 @@ dotted-path convenience surface for consumers that prefer
 
 Dependency direction: this subpackage consumes ``django_strawberry_framework
 .optimizer`` (FieldMeta, OptimizerHint, plan helpers, framework-wide
-logger).  The dependency is one-way at module-import time: the optimizer
-subpackage must not import from ``types/`` at the top of any module.  The
-single sanctioned exception is an in-function lazy read -
-``optimizer/walker.py``'s ``_relay_id_field`` imports ``types.definition``
-inside the function to dodge the package-init cycle - a
-leaf read that does not reintroduce module-load coupling.  Shared primitives
+logger), and the optimizer imports ``types.definition``
+(``optimizer/extension.py``) and ``types.relay`` (``optimizer/walker.py``) at
+module top, so the two subpackages load as one import cycle.  An import that
+would reach a module of that cycle before it finishes loading is an
+in-function lazy read instead - ``optimizer/walker.py``'s ``_relay_id_field``
+imports ``types.definition`` and the top-level
+``django_strawberry_framework.relay`` (``_node_id_slot``) inside the function.  Shared primitives
 otherwise belong in ``optimizer/`` or in a sibling utility module.  This
 subpackage also consumes leaf helpers from ``..utils`` (``pascal_case``,
 ``RelationKind``, ``instance_accessor``, ``is_many_side_relation_kind``,
-``is_single_column_foreign_key``); the inverse direction is bounded by the
-same rule.
+``is_single_column_foreign_key``), and ``utils/permissions.py`` imports
+``types.definition`` back at module top.
 """
 
 from django_strawberry_framework.utils.querysets import SyncMisuseError

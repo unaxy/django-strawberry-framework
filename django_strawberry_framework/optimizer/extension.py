@@ -958,7 +958,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
            re-executes that SQL - a doubled query invisible to the consumer.
            This extends queryset diffing's "respect what the consumer already did" posture
            from optimization state to execution state.
-        4. Trace the graphql-core return type to a Django ``(origin, model)``.
+        4. Trace the graphql-core return type to its registered ``DjangoTypeDefinition``.
         5. Delegate the plan-build-and-apply tail to :meth:`apply_to`, passing
            the resolved ``origin`` / ``model`` explicitly - the SAME helper
            the connection field's ``apply_connection_optimization`` calls, so

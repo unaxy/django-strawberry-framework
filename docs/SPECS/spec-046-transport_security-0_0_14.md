@@ -1010,8 +1010,8 @@ contract it depends on rather than spread across the two view classes.
 
 **An unmeasurable stream goes to the bounded read.** The size probe answers a count or
 nothing: a stream that declares itself unseekable, a `tell()` that raises
-`io.UnsupportedOperation` (a pipe-backed stream), a position or end that is not an `int`, or
-a probed count of zero or less sends the request to the bounded read. A count of zero or
+`io.UnsupportedOperation` (a pipe-backed stream), or a probed count of zero or less sends the
+request to the bounded read; a position or end that is not an `int` raises `TypeError`. A count of zero or
 less is a measurement failure, not an empty body: verifying a zero costs exactly one `read`,
 so the fail-safe direction is affordable, and a genuinely empty body is still allowed — by
 measurement rather than by assumption. The stream is Django's own (the ASGI spool or WSGI's

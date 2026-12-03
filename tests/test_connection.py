@@ -269,10 +269,9 @@ def test_generated_connection_name_follows_an_unnamed_underscore_class() -> None
 def test_connection_type_for_returns_concrete_subclass_without_opt_in() -> None:
     """A non-opted Relay-Node type yields a generated concrete subclass without ``total_count``.
 
-    Never the ``DjangoConnection[T]`` generic alias: a generic alias handed to
-    the schema loses the ``resolve_connection`` override (and with it the
-    ``first`` + ``last`` guard) at Strawberry's generic specialization
-    (spec-032). The non-opted path must be a concrete
+    Never the ``DjangoConnection[T]`` generic alias: Strawberry specializes an
+    alias into a subclass that mints offset cursors whatever the node type's
+    ``cursor_field`` (spec-032). The non-opted path is a concrete
     class too, just with no ``total_count`` members.
     """
     node_type = _make_node_type("BareNode", total_count=None)
