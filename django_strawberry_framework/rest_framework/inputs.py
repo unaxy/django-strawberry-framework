@@ -79,7 +79,6 @@ from django_strawberry_framework.utils.inputs import (
     is_input_attribute_name,
     iter_input_field_collisions,
     make_input_namespace,
-    make_shape_build_cache,
     normalize_field_name_sequence,
     optional_input_field,
     pascalize_token,
@@ -976,7 +975,7 @@ class SerializerInputShape:
     shape that differs from the default discovery takes a deterministic
     descriptor-derived name, never the canonical one - and a descriptor-derived name
     for any narrowed / ``optional_fields`` divergence). The frozen, hashable descriptor
-    is itself the ``make_shape_build_cache`` key the bind dedupes on.
+    is itself the ``_serializer_shape_build_cache`` key the bind dedupes on.
     """
 
     serializer_class: type[DRFBaseSerializer]
@@ -1777,9 +1776,8 @@ def build_serializer_input_class(
 _serializer_shape_build_cache: dict[
     SerializerInputShape,
     tuple[type[object], SerializerInputShape],
-]
-clear_serializer_shape_build_cache: Callable[[], None]
-_serializer_shape_build_cache, clear_serializer_shape_build_cache = make_shape_build_cache()
+] = {}
+clear_serializer_shape_build_cache: Callable[[], None] = _serializer_shape_build_cache.clear
 register_subsystem_clear(
     clear_serializer_shape_build_cache,
     owner="rest_framework.shape_cache",

@@ -10,10 +10,10 @@ the BFS collision check and the namespace-clear lifecycle have one definition.
 What lives here is mechanics only. Domain semantics stay at the call sites:
 ``filters/inputs.py`` keeps ``convert_filter_to_input_annotation`` /
 ``normalize_input_value`` and the operator-bag / logic-field builders;
-``orders/inputs.py`` keeps ``normalize_input_value`` and the ``Ordering`` enum. The two ``inputs`` modules
-re-export ``GeneratedInputFieldSpec`` / ``build_strawberry_input_class`` under their
-spec-named aliases (``FieldSpec`` / ``build_input_class``), so both names also import
-from the family module. A set's generated input name is
+``orders/inputs.py`` keeps ``normalize_input_value`` and the ``Ordering`` enum.
+``filters/inputs.py`` re-exports ``GeneratedInputFieldSpec`` /
+``build_strawberry_input_class`` under its spec-named aliases (``FieldSpec`` /
+``build_input_class``). A set's generated input name is
 ``sets_mixins.py::ClassBasedTypeNameMixin.type_name_for``, which the builders below
 call directly. Set-family Decision-9 ledgers ride ``make_set_input_namespace`` (heavy
 clear); write flavors ride
@@ -159,7 +159,7 @@ class GeneratedInputFieldSpec:
     only the ``check_<path>_permission`` gate path (a declared head's own name,
     else its filter's ``field_name``); filter form keys come from
     ``filters/inputs.py::filter_lookup_table``. Re-exported as ``FieldSpec`` by
-    both ``filters/inputs.py`` and ``orders/inputs.py``.
+    ``filters/inputs.py``.
     """
 
     python_attr: str
@@ -301,7 +301,7 @@ def emit_set_input_field_triples(
     module_path: str,
     field_specs: dict[tuple[type[object], str], GeneratedInputFieldSpec],
 ) -> list[tuple[str, object, dict[str, object]]]:
-    """Emit the per-field input triples + ``FieldSpec`` rows for one set class.
+    """Emit the per-field input triples + ``GeneratedInputFieldSpec`` rows for one set class.
 
     The triple-emission scaffold the filter and order ``_build_input_fields``
     share: for each ``(top_name, entry)`` pair derive the python attr
@@ -979,30 +979,6 @@ def read_set_meta_fields(source: object) -> object:
     """
     fields, _from_alias = resolve_set_meta_fields(source)
     return canonicalize_set_meta_fields(plain_set_meta_fields(fields))
-
-
-def make_shape_build_cache() -> tuple[dict[_KeyT, _ValueT], Callable[[], None]]:
-    """Return the ``(cache, clear_fn)`` pair for a per-shape build cache.
-
-    The plumbing the mutation + form + serializer bind caches share:
-    each consuming subsystem calls this factory for a fresh ``(cache, clear_fn)``
-    pair and registers ``clear_fn`` into ``registry.clear()``. This single-sites
-    that pair:
-
-    - ``cache`` - a fresh dict the bind keys on its shape identity
-      (``(declaration_class, operation_kind, effective field set)`` for the
-      forms / mutation flavors; the ``SerializerInputShape`` descriptor for the
-      serializer flavor) so identical shapes build once.
-    - ``clear_fn()`` - empties the cache (registered into ``registry.clear()`` via
-      ``register_subsystem_clear`` by the CONSUMING subsystem, not here).
-
-    Pure plumbing; no registration. This module owns the helper (and unit-tests
-    it). Each flavor still owns its cache dict and its key type. The get-or-store
-    walk those caches share is ``get_or_store_shape_build``. The key and value
-    types are the consuming module's own declaration of its cache variable.
-    """
-    cache: dict[_KeyT, _ValueT] = {}
-    return cache, cache.clear
 
 
 def get_or_store_shape_build(

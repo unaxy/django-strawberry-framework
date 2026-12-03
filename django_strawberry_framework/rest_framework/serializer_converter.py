@@ -514,23 +514,15 @@ def _finish_serializer_conversion(
     return conversion
 
 
-def convert_serializer_field(
-    field: DRFField,
-    *,
-    is_input: bool = True,
-) -> SerializerFieldConversion:
+def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
     """Map a DRF ``serializers.Field`` to its Strawberry annotation + decode kind.
 
     Returns a ``SerializerFieldConversion`` carrying the resolved scalar
     ``annotation`` (``None`` for the relation / file kinds, finalized at the
     build site), the decode ``kind``, and ``required`` from ``field.required``.
 
-    ``is_input`` is the graphene-django ``convert_serializer_field(field,
-    is_input=...)`` parity parameter - **accepted-and-ignored** (spec-039
-    Decision 7): the converter only ever runs on the input
-    side, so there is deliberately NO ``if not is_input:`` branch (a dead branch
-    would gate-fail ``fail_under=100``). It is threaded so a future read-side
-    caller does not have to widen the signature.
+    The converter only runs on the input side (spec-039 Decision 7), so graphene-django's
+    ``is_input`` flag has no counterpart here.
 
     Dispatch rides the shared ``utils/converters.py::convert_with_mro`` skeleton:
     the relation / file / list / multi-choice prechecks run
@@ -571,8 +563,6 @@ def convert_serializer_field(
     against an ``ArrayField``'s ``base_field`` and refused over a single-value choice column
     (``_multiple_choice_element_column``).
     """
-    del is_input  # graphene-parity, accepted-and-ignored.
-
     result = convert_with_mro(
         field,
         isinstance_prechecks=[

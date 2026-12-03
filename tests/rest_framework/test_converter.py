@@ -223,10 +223,10 @@ def test_email_field_maps_via_mro_under_charfield() -> None:
     )
 
 
-def test_is_input_parameter_is_accepted_and_ignored() -> None:
-    """``is_input`` is threaded for graphene-parity but does not branch (spec-039)."""
-    a = convert_serializer_field(bind_unparented(serializers.CharField(), "f"), is_input=True)
-    b = convert_serializer_field(bind_unparented(serializers.CharField(), "f"), is_input=False)
+def test_converting_one_field_twice_yields_the_same_scalar_conversion() -> None:
+    """The input-only converter takes the field alone and answers it the same way each call."""
+    a = convert_serializer_field(bind_unparented(serializers.CharField(), "f"))
+    b = convert_serializer_field(bind_unparented(serializers.CharField(), "f"))
     assert a.annotation is b.annotation is str
     assert a.kind == b.kind == SCALAR
 

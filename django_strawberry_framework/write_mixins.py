@@ -415,8 +415,8 @@ class DjangoMutationMetaclass(type):
 
     Each base supplies ``_register_declaration`` over its own disjoint ledger:
     ``DjangoMutation`` registers through ``register_mutation`` (``SerializerMutation`` /
-    ``DjangoModelFormMutation`` inherit it) and ``DjangoFormMutation`` through
-    ``register_form_mutation``. FilterSet / OrderSet metaclasses collect related
+    ``DjangoModelFormMutation`` inherit it) and ``DjangoFormMutation`` through its
+    own ledger's ``register``. FilterSet / OrderSet metaclasses collect related
     declarations and are a different contract.
 
     The metaclass also SEALS the class head: once a concrete subclass's validated

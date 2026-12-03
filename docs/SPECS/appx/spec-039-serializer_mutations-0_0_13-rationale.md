@@ -459,9 +459,8 @@ belongs to the joint cut, not to any one card's spec. `039` and `040` both shipp
   **input-directed**; the mutation output is the primary [`DjangoType`][glossary-djangotype]
   in the uniform `node` / `result` slot
   ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth)),
-  the same way `038` declines `Meta.return_field_name`. The `is_input` parameter is
-  accepted and ignored with no `if not is_input:` branch, so it adds no uncovered line
-  under `fail_under = 100`. A serializer-shaped output type would be a separate surface.
+  the same way `038` declines `Meta.return_field_name`, and `convert_serializer_field`
+  takes no `is_input` flag. A serializer-shaped output type would be a separate surface.
 - **DRF version floor.** The binding constraint is not serializer-API availability but
   that the dev-group DRF imports and runs **warning-free across the CI matrix**:
   [`django.yml`][django-workflow] runs the newest Python + Django cell under

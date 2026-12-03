@@ -60,7 +60,6 @@ from django_strawberry_framework.utils._narrowing import (
 )
 from django_strawberry_framework.utils.inputs import (
     get_or_store_shape_build,
-    make_shape_build_cache,
     reject_unknown_meta_keys,
 )
 from django_strawberry_framework.utils.typing import call_forwarded
@@ -138,15 +137,11 @@ _ABSENT = object()
 # (spec-038 Decision 13). A SECOND, disjoint ledger from the model-flavor registry in
 # ``mutations/sets.py`` - the dedup / post-finalize reject / clear mechanics are
 # single-sourced via ``make_declaration_registry``, the storage is separate.
-# ``register_form_mutation`` / ``clear_form_mutation_registry`` /
-# ``iter_form_mutations`` are the public names ``registry.py`` (the co-clear),
-# ``DjangoFormMutation._register_declaration``, ``bind_form_mutations``, and the tests
-# reference.
+# ``DjangoFormMutation._register_declaration`` binds its ``register``;
+# ``clear_form_mutation_registry`` / ``iter_form_mutations`` are the public names
+# ``registry.py`` (the co-clear), ``bind_form_mutations``, and the tests reference.
 _form_mutation_declaration_registry: DeclarationRegistry[type[DjangoFormMutation]] = (
     make_declaration_registry("DjangoFormMutation")
-)
-register_form_mutation: Callable[[type[DjangoFormMutation]], None] = (
-    _form_mutation_declaration_registry.register
 )
 clear_form_mutation_registry: Callable[[], None] = _form_mutation_declaration_registry.clear
 iter_form_mutations: Callable[[], tuple[type[DjangoFormMutation], ...]] = (
@@ -180,12 +175,10 @@ register_subsystem_clear(clear_form_mutation_registry, owner="forms.declarations
 # from a prior (failed or re-run) finalize never leaks. Both flavors' ``build_input``
 # consult it via ``_cached_build_form_input``.
 #
-# The ``(cache, clear)`` pair rides the shared ``utils/inputs.py::make_shape_build_cache``
-# plumbing, the SAME factory the serializer cache uses, so the
-# form + serializer + mutation caches share one dict-plus-clear shape while staying
-# disjoint (separate dicts, registered + cleared separately). ``clear_form_shape_build_cache``
-# is co-cleared from ``registry.clear()`` (a ``registry.clear()``-only reset, NOT a
-# pre-bind input clear - it is a per-pass build cache).
+# The form + serializer + mutation caches share one dict-plus-bound-``clear`` shape, each
+# registered + cleared separately. ``clear_form_shape_build_cache`` is co-cleared from
+# ``registry.clear()`` (a ``registry.clear()``-only reset, NOT a pre-bind input clear -
+# it is a per-pass build cache).
 _form_shape_build_cache: dict[
     tuple[
         FormClass,
@@ -194,9 +187,8 @@ _form_shape_build_cache: dict[
         tuple[tuple[str, type[forms.Field], bool, object, object], ...],
     ],
     tuple[type[object], list[InputFieldSpec]],
-]
-clear_form_shape_build_cache: Callable[[], None]
-_form_shape_build_cache, clear_form_shape_build_cache = make_shape_build_cache()
+] = {}
+clear_form_shape_build_cache: Callable[[], None] = _form_shape_build_cache.clear
 register_subsystem_clear(clear_form_shape_build_cache, owner="forms.shape_cache")
 
 
@@ -766,7 +758,7 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
 
     #: The plain-form ledger ``DjangoMutationMetaclass`` registers a concrete subclass in.
     _register_declaration: ClassVar[Callable[[type[DjangoFormMutation]], None]] = staticmethod(
-        register_form_mutation,
+        _form_mutation_declaration_registry.register,
     )
 
     # Bind outputs. ``_primary_type`` is

@@ -35,7 +35,6 @@ from tests._idioms import module_binding
 SHARED_BINDINGS = (
     (serializer_inputs, "InputFieldSpec", utils_inputs),
     (serializer_inputs, "make_input_namespace", utils_inputs),
-    (serializer_inputs, "make_shape_build_cache", utils_inputs),
     (serializer_inputs, "get_or_store_shape_build", utils_inputs),
     (serializer_inputs, "build_strawberry_input_class", utils_inputs),
     (serializer_inputs, "pascalize_token", utils_inputs),

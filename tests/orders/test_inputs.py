@@ -37,12 +37,10 @@ from django_strawberry_framework.orders import (
 from django_strawberry_framework.orders.factories import OrderArgumentsFactory
 from django_strawberry_framework.orders.inputs import (
     INPUTS_MODULE_PATH,
-    FieldSpec,
     _build_input_fields,
     _field_specs,
     _get_concrete_field_names_for_order,
     _materialized_names,
-    build_input_class,
     clear_order_input_namespace,
     materialize_input_class,
     normalize_input_value,
@@ -51,6 +49,10 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.finalizer import finalize_django_types
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.input_values import UNSET
+from django_strawberry_framework.utils.inputs import (
+    GeneratedInputFieldSpec,
+    build_strawberry_input_class,
+)
 from tests._definition import make_definition
 from tests._generated_inputs import keyword_constructor as _keyword_constructor
 from tests._idioms import RaisingRepr, consumer_module, consumer_query
@@ -340,22 +342,22 @@ def test_normalize_input_value_raw_dict_matches_dataclass_form() -> None:
 
 
 # ---------------------------------------------------------------------------
-# build_input_class
+# build_strawberry_input_class
 # ---------------------------------------------------------------------------
 
 
-def test_build_input_class_decorates_with_strawberry_input() -> None:
+def test_build_strawberry_input_class_decorates_with_strawberry_input() -> None:
     """The returned class carries Strawberry's ``__strawberry_definition__``."""
-    cls = build_input_class("FooOrderInputType", [("title", Ordering | None, None)])
+    cls = build_strawberry_input_class("FooOrderInputType", [("title", Ordering | None, None)])
     assert hasattr(cls, "__strawberry_definition__")
     # The annotation is preserved.
     fields = {f.python_name: f for f in cls.__strawberry_definition__.fields}
     assert "title" in fields
 
 
-def test_build_input_class_handles_python_attr_to_graphql_alias_mapping() -> None:
+def test_build_strawberry_input_class_handles_python_attr_to_graphql_alias_mapping() -> None:
     """``name=`` is preserved through the decorator so ``shelf_code`` -> ``shelfCode``."""
-    cls = build_input_class(
+    cls = build_strawberry_input_class(
         "AliasOrderInputType",
         [("shelf_code", Ordering | None, {"name": "shelfCode"})],
     )
@@ -369,7 +371,7 @@ def test_build_input_class_handles_python_attr_to_graphql_alias_mapping() -> Non
 
 
 def test_field_specs_populated_by_build_input_fields_for_leaf() -> None:
-    """Leaf field -> ``FieldSpec(python_attr, django_source_path, member)``."""
+    """Leaf field -> ``GeneratedInputFieldSpec(python_attr, django_source_path, member)``."""
 
     class BookOrderLeafSpec(OrderSet):
         class Meta:
@@ -378,7 +380,7 @@ def test_field_specs_populated_by_build_input_fields_for_leaf() -> None:
 
     _build_input_fields(BookOrderLeafSpec, None)
     spec = _field_specs[(BookOrderLeafSpec, "title")]
-    assert isinstance(spec, FieldSpec)
+    assert isinstance(spec, GeneratedInputFieldSpec)
     assert spec.python_attr == "title"
     assert spec.django_source_path == "title"
     assert spec.member == "title"
@@ -399,7 +401,7 @@ def test_field_specs_populated_by_build_input_fields_for_flat_shorthand() -> Non
 
 
 def test_field_specs_populated_by_build_input_fields_for_relatedorder() -> None:
-    """``RelatedOrder`` -> ``FieldSpec.django_source_path`` is the relation name."""
+    """``RelatedOrder`` -> ``GeneratedInputFieldSpec.django_source_path`` is the relation name."""
 
     class ShelfOrderRelSpec(OrderSet):
         class Meta:
@@ -816,7 +818,7 @@ def test_registry_clear_invokes_clear_order_input_namespace() -> None:
     materialize_input_class("LedgerStubOrderInputType", _LedgerStub)
     OrderArgumentsFactory.input_object_types["LedgerStubOrderInputType"] = _LedgerStub
     OrderArgumentsFactory._type_orderset_registry["LedgerStubOrderInputType"] = _LedgerOrder
-    _field_specs[(_LedgerOrder, "title")] = FieldSpec("title", "title", "title")
+    _field_specs[(_LedgerOrder, "title")] = GeneratedInputFieldSpec("title", "title", "title")
 
     registry.clear()
 
@@ -860,16 +862,15 @@ def test_registry_clear_works_without_orders_imported() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_build_input_class_threads_description_through_strawberry_field() -> None:
+def test_build_strawberry_input_class_threads_description_through_strawberry_field() -> None:
     """Covers the ``description`` kwarg threading through ``strawberry.field``.
 
-    ``build_input_class`` is the ``orders/inputs.py`` alias of
-    ``utils/inputs.py::build_strawberry_input_class``, which pops
+    ``utils/inputs.py::build_strawberry_input_class`` pops
     ``description`` from the field kwargs and forwards it to
     ``strawberry.field(description=...)`` so the GraphQL SDL carries the
     description.
     """
-    cls = build_input_class(
+    cls = build_strawberry_input_class(
         "DescribedOrderInputType",
         [("foo", Ordering | None, {"description": "the foo direction"})],
     )

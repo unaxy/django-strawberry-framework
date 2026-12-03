@@ -1673,12 +1673,10 @@ def test_model_flavor_resolve_seams_delegate_to_resolver_entry_points() -> None:
 
 
 def test_mutation_shape_build_cache_clears_via_registry_and_direct_clear() -> None:
-    """The model shape cache uses ``make_shape_build_cache`` and co-clears on ``registry.clear()``.
+    """The model shape cache co-clears on ``registry.clear()`` and the direct clear.
 
-    Forms and serializer already rode the factory + ``register_subsystem_clear``;
-    the model flavor kept a hand-rolled dict cleared only inside ``bind_mutations``.
-    A ``registry.clear()`` without a following bind then left stale shape entries.
-    Direct ``clear_mutation_shape_build_cache`` and ``registry.clear()`` both empty
+    A ``registry.clear()`` without a following bind leaves no stale shape entries:
+    direct ``clear_mutation_shape_build_cache`` and ``registry.clear()`` both empty
     the same dict.
     """
 

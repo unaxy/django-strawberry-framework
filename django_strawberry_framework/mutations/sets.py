@@ -61,7 +61,6 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils.inputs import (
     InputFieldSpec,
     get_or_store_shape_build,
-    make_shape_build_cache,
     reject_unknown_meta_keys,
 )
 from django_strawberry_framework.utils.relations import is_model_class
@@ -134,18 +133,15 @@ _ALLOWED_MUTATION_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | fro
 # effective shape reuse one class object so the materialize ledger dedupes
 # idempotently instead of seeing two distinct same-named classes.
 #
-# The ``(cache, clear)`` pair rides ``utils/inputs.py::make_shape_build_cache``,
-# the same factory forms + serializer use, so the three write
-# flavors share one dict-plus-clear shape while staying disjoint. Cleared at the
-# start of ``bind_mutations()`` AND co-cleared from ``registry.clear()`` so a
-# stale class from a prior (failed or re-run) finalize never leaks across a
-# clear that does not itself re-bind.
+# The forms and serializer caches take the same dict-plus-bound-``clear`` shape, each
+# its own dict. Cleared at the start of ``bind_mutations()`` AND co-cleared from
+# ``registry.clear()`` so a stale class from a prior (failed or re-run) finalize
+# never leaks across a clear that does not itself re-bind.
 _shape_build_cache: dict[
     tuple[type[models.Model], str, frozenset[str], type[object] | None],
     type[object],
-]
-clear_mutation_shape_build_cache: Callable[[], None]
-_shape_build_cache, clear_mutation_shape_build_cache = make_shape_build_cache()
+] = {}
+clear_mutation_shape_build_cache: Callable[[], None] = _shape_build_cache.clear
 register_subsystem_clear(clear_mutation_shape_build_cache, owner="mutations.shape_cache")
 
 

@@ -80,7 +80,6 @@ from django_strawberry_framework.forms.sets import (
     _FormConstructionHooks,
     clear_form_shape_build_cache,
     iter_form_mutations,
-    register_form_mutation,
 )
 from django_strawberry_framework.mutations.inputs import CREATE
 from django_strawberry_framework.mutations.inputs import (
@@ -745,7 +744,7 @@ def test_plain_form_registration_is_idempotent() -> None:
         class Meta:
             form_class = form_cls
 
-    register_form_mutation(Submit)
+    Submit._register_declaration(Submit)
     assert iter_form_mutations().count(Submit) == 1
 
 

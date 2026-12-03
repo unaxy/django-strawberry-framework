@@ -71,7 +71,6 @@ from django_strawberry_framework.utils.inputs import (
     iter_input_field_collisions,
     make_input_namespace,
     make_set_input_namespace,
-    make_shape_build_cache,
     materialize_generated_input_class,
     name_set_input_type_name,
     normalize_field_name_sequence,
@@ -205,15 +204,13 @@ def test_is_input_attribute_name(name: object, *, expected: bool) -> None:
 
 
 def test_filter_and_order_families_share_one_substrate() -> None:
-    """Both ``inputs`` modules re-export the SAME shared mechanics by identity.
+    """``filters/inputs.py`` binds the SAME shared field spec and builder by identity.
 
     This is the single-substrate contract guard: if a future change re-introduces a
     family-local copy of the builder or the field-spec, these identity assertions fail.
     """
     assert filter_inputs.FieldSpec is GeneratedInputFieldSpec
-    assert order_inputs.FieldSpec is GeneratedInputFieldSpec
     assert filter_inputs.build_input_class is build_strawberry_input_class
-    assert order_inputs.build_input_class is build_strawberry_input_class
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +296,7 @@ def test_set_input_namespace_clear_resets_each_diamond_subclass_once(
 
 
 # ---------------------------------------------------------------------------
-# spec-039 shared input primitives: InputFieldSpec / make_input_namespace / make_shape_build_cache
+# spec-039 shared input primitives: InputFieldSpec / make_input_namespace / shape-build caches
 # ---------------------------------------------------------------------------
 
 
@@ -1072,17 +1069,26 @@ def test_re_readable_gate_rejects_a_value_whose_class_claims_a_collection(claime
     assert is_re_readable_field_declaration(ClaimsClass(claimed)) is False
 
 
-def test_make_shape_build_cache_returns_dict_and_clear() -> None:
-    """``make_shape_build_cache`` returns a ``(dict, clear)`` pair; clear empties the dict."""
-    cache_pair: tuple[dict[tuple[str, str, frozenset[str]], object], Callable[[], None]] = (
-        make_shape_build_cache()
-    )
-    cache, clear = cache_pair
-    assert cache == {}
-    cache[("Model", "create", frozenset({"a"}))] = object()
-    assert len(cache) == 1
-    clear()
-    assert cache == {}
+def test_each_write_flavor_shape_build_cache_empties_on_its_clear_and_registry_clear() -> None:
+    """Each flavor's shape cache is its own dict, emptied by its clear and ``registry.clear()``."""
+    caches: list[dict[object, object]] = []
+    for module, cache_name, clear_name in (
+        (mutation_sets, "_shape_build_cache", "clear_mutation_shape_build_cache"),
+        (form_sets, "_form_shape_build_cache", "clear_form_shape_build_cache"),
+        (ser_inputs, "_serializer_shape_build_cache", "clear_serializer_shape_build_cache"),
+    ):
+        cache = module_binding(module, cache_name)
+        clear = module_binding(module, clear_name)
+        assert is_dict(cache)
+        assert callable(clear)
+        cache["probe"] = object()
+        _ = clear()
+        assert cache == {}
+        cache["probe"] = object()
+        caches.append(cache)
+    assert len({id(cache) for cache in caches}) == len(caches)
+    registry.clear()
+    assert all(cache == {} for cache in caches)
 
 
 def test_get_or_store_shape_build_stores_on_miss_and_reuses_on_hit() -> None:

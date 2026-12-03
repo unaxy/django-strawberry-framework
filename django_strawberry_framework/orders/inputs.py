@@ -7,7 +7,7 @@ pairs the constant (``INPUTS_MODULE_PATH``) and the public direction enum
 (``Ordering``) with the module-global materialization / ledger /
 namespace-clear trio (``materialize_input_class`` / ``_materialized_names`` /
 ``clear_order_input_namespace``), the input-data adapters
-(``_build_input_fields`` / ``normalize_input_value`` / ``build_input_class``), the
+(``_build_input_fields`` / ``normalize_input_value``), the
 ``Meta.fields = "__all__"`` helper (``_get_concrete_field_names_for_order``),
 and the per-(orderset, attr) provenance ledger (``_field_specs``).
 
@@ -34,7 +34,6 @@ from django_strawberry_framework.utils._narrowing import require_instance
 from django_strawberry_framework.utils.input_values import RELATED, iter_active_fields
 from django_strawberry_framework.utils.inputs import (
     GeneratedInputFieldSpec,
-    build_strawberry_input_class,
     emit_set_input_field_triples,
     make_set_input_namespace,
 )
@@ -55,13 +54,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.inputs import MaterializeFn, SetInputNamespace
 
     from .sets import OrderSet
-
-# Domain-local aliases for the shared generated-input substrate (the mechanics
-# are single-sited in ``utils/inputs.py``); the names stay addressable from this
-# module.
-FieldSpec = GeneratedInputFieldSpec
-build_input_class = build_strawberry_input_class
-
 
 # Module path the ``strawberry.lazy(...)`` marker references; pinned as a
 # single constant so the factory, every per-resolver
@@ -151,7 +143,7 @@ class Ordering(enum.Enum):
 # does NOT touch ``_helper_referenced_ordersets``, which clears through its own
 # ``register_subsystem_clear`` row (owner ``orders.helper_references``).
 _materialized_names: dict[str, type[object]]
-_field_specs: dict[tuple[type[object], str], FieldSpec]
+_field_specs: dict[tuple[type[object], str], GeneratedInputFieldSpec]
 materialize_input_class: MaterializeFn
 clear_order_input_namespace: Callable[[], None]
 _namespace: SetInputNamespace = make_set_input_namespace(INPUTS_MODULE_PATH, "OrderSet")
@@ -221,7 +213,7 @@ def _build_input_fields(
     del owner_definition  # every leaf is ``Ordering | None`` (spec-028 Decision 5)
     # The per-field emission scaffold (python-attr flatten ->
     # optional kwargs -> related lazy-ref with the ``RelatedOrder(None, ...)``
-    # placeholder skip vs leaf -> triple + ``FieldSpec``) is single-sited in
+    # placeholder skip vs leaf -> triple + ``GeneratedInputFieldSpec``) is single-sited in
     # ``utils/inputs.py::emit_set_input_field_triples``; the
     # closures carry the order-family semantics (fixed ``Ordering | None``
     # leaves, ``field_name or top_name`` related source paths).

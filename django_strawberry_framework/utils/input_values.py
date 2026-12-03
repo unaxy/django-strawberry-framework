@@ -2,7 +2,7 @@
 
 FilterSet and OrderSet run the SAME walk over a generated
 Strawberry input value: detect dict vs input-dataclass shape, decide which values
-are active (``None`` / ``strawberry.UNSET``), resolve the per-field ``FieldSpec``
+are active (``None`` / ``strawberry.UNSET``), resolve the per-field ``GeneratedInputFieldSpec``
 provenance, and classify each supplied top-level field as a leaf, a related
 branch, or a logical operator. That classification serves four
 correctness-sensitive call sites -- the filter normalizer
@@ -159,7 +159,7 @@ class SetInputTraversal:
 class ActiveField:
     """One supplied, active top-level input field, classified.
 
-    ``spec`` is the ``FieldSpec`` from ``config.field_specs`` (``None`` when the
+    ``spec`` is the ``GeneratedInputFieldSpec`` from ``config.field_specs`` (``None`` when the
     map has no entry -- a leaf consumer falls back to its own form-key rule, an
     order consumer skips defensively). ``related_obj`` is the declared
     ``RelatedFilter`` / ``RelatedOrder`` instance for a ``RELATED`` field and
@@ -228,7 +228,7 @@ def iter_active_fields(
     * the order side's top-level ``list[<T>]`` flattening
       (``handle_top_level_list``), recursing per element so each element's
       fields stream out in order;
-    * the per-field ``FieldSpec`` lookup;
+    * the per-field ``GeneratedInputFieldSpec`` lookup;
     * the leaf / related / logic classification.
 
     It does NOT recurse into child set inputs -- a ``RELATED`` field carries its

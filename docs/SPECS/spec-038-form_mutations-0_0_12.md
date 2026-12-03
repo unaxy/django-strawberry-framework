@@ -950,7 +950,7 @@ no model, so it cannot resolve a primary [`DjangoType`][glossary-djangotype] pay
 or inherit [`DjangoMutation`][glossary-djangomutation]'s resolvable-model contract.
 It is a lighter base on the shared `DjangoMutationMetaclass`
 [`write_mixins.py`][write-mixins] defines, whose register hook
-`_register_declaration = staticmethod(register_form_mutation)` binds it to the
+`_register_declaration = staticmethod(_form_mutation_declaration_registry.register)` binds it to the
 plain form's own disjoint declaration ledger — that shares the form pipeline
 (`is_valid()` → `form.errors` → `FieldError` → `perform_mutate`) and the converter,
 but its payload carries **no DjangoType object slot**. Because it is **not** a
@@ -2264,7 +2264,7 @@ the `registry.clear()` co-clear apply as for the model flavor.
 **The plain `DjangoFormMutation` is model-less and not a
 [`DjangoMutation`][glossary-djangomutation] subclass**, so `bind_mutations` never sees
 it. It has its **own** machinery: a `forms/sets.py` declaration registry
-(`register_form_mutation` / `iter_form_mutations` / `clear_form_mutation_registry`)
+(registered through `DjangoFormMutation._register_declaration`, read by `iter_form_mutations`, cleared by `clear_form_mutation_registry`)
 and a `bind_form_mutations()` entry point — one call to the shared
 `bind_write_declarations` — that materializes each plain form's model-less input +
 payload. **`registry.clear()` clears THREE form rows**, and it names none of them:

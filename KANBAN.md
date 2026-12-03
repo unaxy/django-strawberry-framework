@@ -2635,7 +2635,7 @@ Security-audit remediation program, card 1 of 4. Amends spec-041 (channels_route
 
 - [x] Add `docs/SPECS/spec-039-serializer_mutations-0_0_13.md`.
 - [x] Implement `django_strawberry_framework/rest_framework/` exposing [`SerializerMutation`](docs/GLOSSARY.md#serializermutation) (final name pinned during implementation) on the DRF-style Meta surface: `Meta.serializer_class`, `Meta.lookup_field`, `Meta.model_operations`, `Meta.optional_fields`.
-- [x] Serializer-field → Strawberry input mapping lives in `rest_framework/serializer_converter.py`, dual-purposed for inputs and outputs (mirroring graphene's `is_input=True` flag).
+- [x] Serializer-field → Strawberry input mapping lives in `rest_framework/serializer_converter.py`, input-directed (the mutation output is the primary [`DjangoType`](docs/GLOSSARY.md#djangotype), spec-039 Decision 7).
 - [x] `rest_framework` is a soft dependency: package import must succeed without DRF installed; the helper raises `ImportError` with an install hint when actually called.
 - [x] Validation errors surface through the shared `errors: list[FieldError]` envelope from `DONE-036-0.0.11`, populated from `serializer.errors`.
 - [x] Tests under `tests/rest_framework/`.
