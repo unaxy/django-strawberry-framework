@@ -1,5 +1,6 @@
 """Consumer filter declarations publish inputs and apply callbacks and postponed annotations over HTTP."""
 
+import asyncio
 import copy
 import datetime
 import decimal
@@ -13,7 +14,7 @@ from contextlib import contextmanager
 import pytest
 import strawberry
 from apps.library.models import Book, Branch, Shelf, Venue
-from apps.scalars.models import ScalarSpecimen
+from apps.scalars.models import NullableScalarSpecimen, ScalarSpecimen
 from django import forms
 from django.db import connection
 from django.db.models import F, Model, QuerySet, TextField
@@ -31,11 +32,12 @@ from django_filters import (
     DateRangeFilter,
     Filter,
     MultipleChoiceFilter,
+    NumberFilter,
     TypedChoiceFilter,
     TypedMultipleChoiceFilter,
 )
 from django_filters.fields import ChoiceField
-from graphql_client import JSONObject, SchemaMount
+from graphql_client import JSONObject, SchemaMount, response_json
 from strawberry import relay
 from strawberry.schema.name_converter import HasGraphQLName, NameConverter
 from typing_extensions import override
@@ -51,6 +53,7 @@ from django_strawberry_framework import (
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, RangeFilter, RelatedFilter
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.testing import AsyncTestClient
 from tests._idioms import (
     CountingFieldClassFilter,
     CountingFieldOverrideFilter,
@@ -64,7 +67,11 @@ from tests._idioms import (
 pytestmark = pytest.mark.usefixtures("private_registry")
 
 
-_MOUNT = SchemaMount(__name__, "graphql-filter-declarations/")
+_MOUNT = SchemaMount(
+    __name__,
+    "graphql-filter-declarations/",
+    async_route="graphql-filter-declarations-async/",
+)
 urlpatterns = _MOUNT.urlpatterns
 
 
@@ -1700,3 +1707,76 @@ def test_flat_copy_lookups_the_converter_names_alike_name_the_child_lookup_list(
         "FilterSet 'FlatBranchFilter' generates them from lookups 'gt' and 'gte'. Drop one "
         "from the Meta.fields lookup list of 'code' on FlatShelfFilter.",
     )
+
+
+def _post_declaration(schema: DjangoSchema, document: str, transport: str) -> JSONObject:
+    """Send a declaration's request through its selected GraphQL view."""
+    if transport == "sync":
+        return _post(schema, document)
+
+    async def send() -> JSONObject:
+        result = await AsyncTestClient(path="/graphql-filter-declarations-async/").query(document)
+        return response_json(result.response)
+
+    with _MOUNT.serving(schema):
+        return asyncio.run(send())
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_an_isnull_named_filter_override_receives_its_forms_number(transport: str) -> None:
+    """The lookup name labels the input, while the override owns the predicate."""
+    _ = NullableScalarSpecimen.objects.create(label="Five", signed_big=5)
+    _ = NullableScalarSpecimen.objects.create(label="Unset")
+    received: list[object] = []
+
+    class ByNumber(NumberFilter):
+        @override
+        def filter(self, qs: QuerySet[Model], value: object) -> QuerySet[Model]:
+            if value is None:
+                return qs
+            received.append(value)
+            return qs.filter(signed_big=value)
+
+    class Criteria(FilterSet):
+        numeric_test = ByNumber(field_name="signed_big", lookup_expr="isnull")
+
+        class Meta:
+            model = NullableScalarSpecimen
+            fields = {"signed_big": ["isnull"]}
+
+    class SpecimenNode(DjangoType):
+        class Meta:
+            model = NullableScalarSpecimen
+            fields = ("id", "label")
+            interfaces = (relay.Node,)
+            filterset_class = Criteria
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[SpecimenNode] = DjangoConnectionField(SpecimenNode)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    document = """
+    {
+      numeric: rows(filter: { numericTest: { isNull: "5" } }) {
+        edges { node { label } }
+      }
+      isMissing: rows(filter: { signedBig: { isNull: true } }) {
+        edges { node { label } }
+      }
+      isPresent: rows(filter: { signedBig: { isNull: false } }) {
+        edges { node { label } }
+      }
+    }
+    """
+    assert _post_declaration(schema, document, transport) == {
+        "data": {
+            "numeric": {"edges": [{"node": {"label": "Five"}}]},
+            "isMissing": {"edges": [{"node": {"label": "Unset"}}]},
+            "isPresent": {"edges": [{"node": {"label": "Five"}}]},
+        },
+    }
+    assert received == [decimal.Decimal(5)]
+    assert isinstance(received[0], decimal.Decimal)

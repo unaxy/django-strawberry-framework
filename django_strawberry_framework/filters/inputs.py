@@ -1814,8 +1814,8 @@ def _catchall_element(
     builds; one with no column whose ``field`` builds none on the unbound declaration raises
     (``_refuse_method_without_form_field``, spec-027 Decision 4). ``isnull`` is a boolean
     predicate regardless of the column type, past a transform too (``year__isnull``): the
-    value field is irrelevant there. A ``method=`` filter's method applies no lookup of the
-    filter's, so a form that cleans its own kind types it, whatever the column
+    value field is irrelevant there. A filter whose predicate belongs to consumer code
+    uses the type its form cleans, whatever the column
     (``NumberFilter(field_name="name", lookup_expr="isnull", method=...)`` takes a number);
     one passing any value through, or building none unbound, keeps ``Boolean``. Any other
     leaf's element is the field its form cleans a value of (``_form_cleaned_value_field``).
@@ -1824,7 +1824,7 @@ def _catchall_element(
     """
     _refuse_method_without_form_field(filter_instance, model_field, filterset_cls)
     if _filterset_lookup_operand(filterset_cls, filter_instance).null_test:
-        if read_attr(filter_instance, "method", None) is None or all(
+        if _runs_shipped_filter(filter_instance) or all(
             _passes_value_through(field) for field in _form_value_fields(filter_instance)
         ):
             return bool
