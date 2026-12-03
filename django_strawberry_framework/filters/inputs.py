@@ -49,6 +49,7 @@ from django_filters import (
     TypedChoiceFilter,
 )
 from django_filters import RangeFilter as _DjangoRangeFilter
+from django_filters.conf import settings as filter_settings
 from django_filters.fields import BaseCSVField
 from django_filters.filters import BaseCSVFilter, QuerySetRequestMixin
 from strawberry import relay
@@ -2315,10 +2316,25 @@ def normalize_input_value(
         return _unwrap_enum_member(raw_value)
 
     def _model_choice(matched: Filter) -> object:
-        # The consumer's model-choice form field cleans the raw value(s) itself.
+        # django-filter recognizes the form's null token before looking up a key.
+        extra = dict_of(matched.extra)
+        null_label = extra.get("null_label", read_attr(filter_settings, "NULL_CHOICE_LABEL"))
+        null_value = read_attr(matched, "null_value", None)
+
+        def each(item: object) -> object:
+            value = _unwrap_enum_member(item)
+            if (
+                type(value) is int
+                and null_label is not None
+                and isinstance(null_value, str)
+                and null_value in forms.Select().format_value(value)
+            ):
+                return null_value
+            return value
+
         if not _model_choice_takes_list(matched):
-            return _unwrap_enum_member(raw_value)
-        return _list_of("model-choice list")(matched)
+            return each(raw_value)
+        return _list_of("model-choice list", each)(matched)
 
     def _range(matched: Filter) -> object:
         return _normalize_range_value(matched, raw_value, field_name=field_name)

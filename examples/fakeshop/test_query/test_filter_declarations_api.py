@@ -32,6 +32,8 @@ from django_filters import (
     DateFromToRangeFilter,
     DateRangeFilter,
     Filter,
+    ModelChoiceFilter,
+    ModelMultipleChoiceFilter,
     MultipleChoiceFilter,
     NumberFilter,
     TypedChoiceFilter,
@@ -57,6 +59,7 @@ from django_strawberry_framework.filters import FilterSet, RangeFilter, RelatedF
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import read_attr
+from tests._cleaned_filter_sets import cleaned_specimen
 from tests._idioms import (
     CountingFieldClassFilter,
     CountingFieldOverrideFilter,
@@ -1845,3 +1848,73 @@ def test_a_callback_range_accepts_bounds_its_form_can_clean(
     assert _post_declaration(_callback_range_schema(probe), document, transport) == {
         "data": {"rows": {"edges": [{"node": {"title": "Two"}}]}},
     }
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_an_integer_model_choice_keeps_its_configured_form_null_option(transport: str) -> None:
+    """The same select option travels as Int in GraphQL and text in a raw form."""
+    parent = cleaned_specimen("Parent", kept=True)
+    zero = cleaned_specimen("Zero key", kept=False)
+    _ = ScalarSpecimen.objects.filter(pk=zero.pk).update(id=0)
+    _ = NullableScalarSpecimen.objects.create(label="Unset")
+    _ = NullableScalarSpecimen.objects.create(label="Linked", partner=parent)
+    _ = NullableScalarSpecimen.objects.create(
+        label="Zero",
+        partner=ScalarSpecimen.objects.get(pk=0),
+    )
+
+    class Criteria(FilterSet):
+        single = ModelChoiceFilter(
+            field_name="partner",
+            queryset=ScalarSpecimen.objects.all(),
+            null_label="No partner",
+            null_value="0",
+        )
+        multiple = ModelMultipleChoiceFilter(
+            field_name="partner",
+            queryset=ScalarSpecimen.objects.all(),
+            null_label="No partner",
+            null_value="0",
+        )
+        ordinary = ModelChoiceFilter(
+            field_name="partner",
+            queryset=ScalarSpecimen.objects.all(),
+            null_label=None,
+            null_value="0",
+        )
+
+        class Meta:
+            model = NullableScalarSpecimen
+            fields = []
+
+    class SpecimenNode(DjangoType):
+        class Meta:
+            model = NullableScalarSpecimen
+            fields = ("id", "label")
+            interfaces = (relay.Node,)
+            filterset_class = Criteria
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[SpecimenNode] = DjangoConnectionField(SpecimenNode)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    document = f"""
+    {{
+      empty: rows(filter: {{ single: {{ exact: 0 }} }}) {{ edges {{ node {{ label }} }} }}
+      mixed: rows(filter: {{ multiple: {{ exact: [0, {parent.pk}] }} }}) {{
+        edges {{ node {{ label }} }}
+      }}
+      realKey: rows(filter: {{ ordinary: {{ exact: 0 }} }}) {{ edges {{ node {{ label }} }} }}
+    }}
+    """
+    payload = _post_declaration(schema, document, transport)
+    assert payload == {
+        "data": {
+            "empty": {"edges": [{"node": {"label": "Unset"}}]},
+            "mixed": {"edges": [{"node": {"label": "Unset"}}, {"node": {"label": "Linked"}}]},
+            "realKey": {"edges": [{"node": {"label": "Zero"}}]},
+        },
+    }, payload
