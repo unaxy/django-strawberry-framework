@@ -87,8 +87,8 @@
 "django_strawberry_framework/types/finalizer.py::_synthesize_relation_connections" = { PLC0415 = 1 }
 "django_strawberry_framework/types/finalizer.py::finalize_django_types" = { PLC0415 = 3 }
 "django_strawberry_framework/types/relay.py::_node_values" = { PLC0415 = 1 }
-"django_strawberry_framework/types/relay.py::_resolve_globalid_strategy" = { PLC0415 = 1 }
 "django_strawberry_framework/types/relay.py::_validated_globalid_setting" = { PLC0415 = 1 }
+"django_strawberry_framework/types/relay.py::install_globalid_typename_resolver" = { PLC0415 = 1 }
 "django_strawberry_framework/types/resolvers.py::_build_fk_id_stub" = { BLE001 = 1 }
 "django_strawberry_framework/utils/connections.py::UnwindowableConnection" = { N818 = 1 }
 "django_strawberry_framework/utils/errors.py::_refused_read_back" = { S608 = 1 }

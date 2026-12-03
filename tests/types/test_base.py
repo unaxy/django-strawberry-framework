@@ -84,8 +84,8 @@ from django_strawberry_framework.types.converters import (
 )
 from django_strawberry_framework.types.relations import PendingRelationAnnotation
 from django_strawberry_framework.types.relay import (
-    _resolve_globalid_strategy,
     _validated_globalid_setting,
+    install_globalid_typename_resolver,
 )
 from django_strawberry_framework.utils._narrowing import read_attr
 from tests._idioms import (
@@ -1151,38 +1151,40 @@ def test_meta_globalid_strategy_absent_leaves_definition_none() -> None:
 
 
 def test_resolve_globalid_strategy_precedence(settings: pytest_django.Settings) -> None:
-    """``_resolve_globalid_strategy`` is pure precedence: Meta -> snapshot -> ``"model"``.
+    """``install_globalid_typename_resolver`` records Meta -> snapshot -> ``"model"`` precedence.
 
-    The resolver takes the pre-validated snapshot as an argument. ``_validated_globalid_setting`` owns
+    The install step takes the pre-validated snapshot as an argument. ``_validated_globalid_setting`` owns
     the read + validation, including the unknown-setting failure whose message
     names ``RELAY_GLOBALID_STRATEGY`` (the setting framing, distinct from the
     type-named ``Meta`` framing).
     """
 
-    class MetaWinsType(DjangoType):
+    class MetaWinsType(DjangoType, relay.Node):
         class Meta:
             model = Category
             fields = CATEGORY_SCALAR_FIELDS
-            interfaces = (relay.Node,)
             globalid_strategy = "type"
 
-    class NoMetaType(DjangoType):
+    class NoMetaType(DjangoType, relay.Node):
         class Meta:
             model = Item
             fields = ("id", "name")
-            interfaces = (relay.Node,)
 
     meta_def = MetaWinsType.__django_strawberry_definition__
     no_meta_def = NoMetaType.__django_strawberry_definition__
 
     # Tier 1: Meta override beats the snapshot.
-    assert _resolve_globalid_strategy(meta_def, "type+model") == "type"
+    install_globalid_typename_resolver(MetaWinsType, meta_def, "type+model")
+    assert meta_def.effective_globalid_strategy == "type"
 
     # Tier 2: the snapshot beats the package default.
-    assert _resolve_globalid_strategy(no_meta_def, "type") == "type"
+    install_globalid_typename_resolver(NoMetaType, no_meta_def, "type")
+    assert no_meta_def.effective_globalid_strategy == "type"
 
     # Tier 3: no Meta + no snapshot (None) -> the "model" package default.
-    assert _resolve_globalid_strategy(no_meta_def, None) == "model"
+    no_meta_def.effective_globalid_strategy = None
+    install_globalid_typename_resolver(NoMetaType, no_meta_def, None)
+    assert no_meta_def.effective_globalid_strategy == "model"
 
     # ``_validated_globalid_setting`` reads + validates the setting.
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {"RELAY_GLOBALID_STRATEGY": "type"}

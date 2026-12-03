@@ -232,7 +232,7 @@ close the connection. Idle timeout, maximum socket lifetime, and aggregate
 connection limits are transport-resource policy owned by the ASGI server, the
 reverse proxy, or a deliberately injected consumer (Decision 12).
 
-The class is built by ``routers.py::_build_router_class`` inside the same
+The class is built by ``routers.py::_build_router_class_uncached`` inside the same
 soft-``channels`` guard and the same ``_router_class`` cache the router itself
 lives in, so its lifetime is exactly the router class's; this module caches
 nothing. It is deliberately **not** exported, and unreachable by import rather

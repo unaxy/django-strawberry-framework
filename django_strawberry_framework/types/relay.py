@@ -408,40 +408,6 @@ def _validated_globalid_setting() -> GlobalIDStrategy | None:
     return _validate_globalid_strategy(None, setting, relay_shaped=True)
 
 
-def _resolve_globalid_strategy(
-    definition: DjangoTypeDefinition,
-    globalid_setting: GlobalIDStrategy | None,
-) -> GlobalIDStrategy:
-    """Resolve a type's effective raw GlobalID strategy by pure three-tier precedence.
-
-    Precedence (spec-031 Decision 5): the per-type ``Meta.globalid_strategy``
-    override (already validated at type creation) -> the pre-validated schema-wide
-    setting snapshot ``globalid_setting`` -> the ``DEFAULT_GLOBALID_STRATEGY``
-    (``"model"``) package default.
-
-    Pure precedence: this reads NO setting and validates NOTHING. The setting is
-    read and validated exactly once per finalization by ``_validated_globalid_setting``
-    and threaded in as ``globalid_setting`` (the finalizer's registry snapshot), so
-    the resolver cannot read the setting per type nor smuggle in a second
-    validation. ``globalid_setting`` is already a validated string /
-    validated callable / ``None`` (no override).
-
-    Returns the resolved raw strategy (a string in ``STRING_GLOBALID_STRATEGIES``
-    or a validated callable); never ``None``.
-
-    Called at finalization (``install_globalid_typename_resolver``)
-    for a type the Relay-shape gate already accepted.
-    """
-    from .base import DEFAULT_GLOBALID_STRATEGY  # noqa: PLC0415 - import cycle
-
-    strategy = definition.globalid_strategy
-    if strategy is not None:
-        return strategy
-    if globalid_setting is not None:
-        return globalid_setting
-    return DEFAULT_GLOBALID_STRATEGY
-
-
 # Single source of truth for the "strategy -> payload shape" mapping:
 # the payload-shape memberships read wherever a strategy's emitted
 # or accepted shape is decided, rather than re-typing ``{"model", "type+model"}``
@@ -740,10 +706,11 @@ def install_globalid_typename_resolver(
        ``RELAY_GLOBALID_STRATEGY`` setting is NOT a conflict - only the per-type
        ``Meta`` key collides); otherwise the effective strategy is ``custom``,
        install nothing (the override owns the slot).
-    2. **No override.** Resolve the raw strategy via
-       ``_resolve_globalid_strategy`` (pure precedence over the passed
-       ``globalid_setting`` - the finalizer's once-per-finalization validated
-       setting snapshot, never a per-type setting read); install the framework closure for
+    2. **No override.** Resolve the raw strategy by precedence (spec-031 Decision 5):
+       ``Meta.globalid_strategy``, else the passed ``globalid_setting`` (the
+       finalizer's once-per-finalization validated setting snapshot, never a
+       per-type setting read), else ``DEFAULT_GLOBALID_STRATEGY``; install the
+       framework closure for
        ``model`` / ``type+model`` / ``callable`` (the closure validates a
        non-empty ``str`` callable return); install NOTHING for ``type``
        (Strawberry's default returns ``info.path.typename``, the name the
@@ -787,7 +754,11 @@ def install_globalid_typename_resolver(
         definition.effective_globalid_strategy = "custom"
         return
 
-    strategy = _resolve_globalid_strategy(definition, globalid_setting)
+    from .base import DEFAULT_GLOBALID_STRATEGY  # noqa: PLC0415 - import cycle
+
+    strategy = definition.globalid_strategy
+    if strategy is None:
+        strategy = DEFAULT_GLOBALID_STRATEGY if globalid_setting is None else globalid_setting
     classification = "callable" if callable(strategy) else strategy
 
     if classification != "type" or inherits_closure:

@@ -3739,7 +3739,7 @@ async def test_an_injected_consumer_is_denied_by_both_handshake_boundaries() -> 
 # ``sys.modules``, because a retried import re-executes ``routers.py`` and rebinds
 # the attribute to a fresh module with its own empty ``_router_class`` cache).
 # Evicting ``django_strawberry_framework.routers`` drops that cache so the guard
-# actually re-fires (``routers.py::_build_router_class`` short-circuits on a warm
+# actually re-fires (``routers.py::__getattr__`` short-circuits on a warm
 # cache without calling ``require_channels``).
 # ---------------------------------------------------------------------------
 

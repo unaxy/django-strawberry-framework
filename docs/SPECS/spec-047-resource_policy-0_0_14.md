@@ -444,10 +444,9 @@ These consequences are contractual and are documented rather than hidden:
   document too large to parse safely never reaches the parser.
 - **`depth` is a running bracket balance**, so it is a true nesting depth for a balanced
   document. An unbalanced one is a syntax error by construction and is answered as one. The
-  three structural families the balance counts are single-sourced by
-  `extensions/resource_policy.py #"_STRUCTURAL_DELIMITER_PAIRS: tuple"`, and the open and
-  close token sets are derived from that one declaration — so an open bracket family cannot
-  be counted without its close.
+  three structural families the balance counts are declared side by side in
+  `extensions/resource_policy.py #"_OPEN_TOKEN_KINDS = frozenset"` and the
+  `_CLOSE_TOKEN_KINDS` line under it: braces, parentheses and brackets.
 - **A value that is not text at all is declined, not scanned.** Anything that is not a `str`
   carries no tokens to charge, and handing it to the lexer raises a raw `TypeError` /
   `AttributeError` / `KeyError` out of graphql-core. Both HTTP views

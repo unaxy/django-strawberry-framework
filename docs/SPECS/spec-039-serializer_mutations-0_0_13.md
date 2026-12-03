@@ -703,10 +703,10 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     decoded against the target type's **recorded** `effective_globalid_strategy`
     ([`types/relay.py`][types-relay] / [`types/definition.py`][types-definition], resolved
     once at finalization). A Slice 3 DoD check **greps [`rest_framework/resolvers.py`][rf-resolvers]
-    for `conf.settings` and `_resolve_globalid_strategy`**: **neither appears** on
+    for `conf.settings` and `install_globalid_typename_resolver`**: **neither appears** on
     the query path (no per-request setting re-read / re-validation), backed by the
     post-finalization monkeypatch test in the [Test plan](#test-plan) (fail
-    `_resolve_globalid_strategy`, assert serializer relation decode still resolves from
+    `install_globalid_typename_resolver`, assert serializer relation decode still resolves from
     recorded state).
 - [ ] Slice 4: doc updates (per [Doc updates](#doc-updates)).
   - [ ] [`docs/TREE.md`][tree] carries the `rest_framework/` /
@@ -1922,7 +1922,7 @@ The pipeline steps:
    `effective_globalid_strategy` ([`types/relay.py`][types-relay] /
    [`types/definition.py`][types-definition], resolved once at finalization), and the
    decoder must **not** read `conf.settings.RELAY_GLOBALID_STRATEGY` or call
-   `_resolve_globalid_strategy(...)` on the query path — that domain validation belongs to
+   `install_globalid_typename_resolver(...)` on the query path — that domain validation belongs to
    finalization, not request handling (no per-request re-read / re-validate). A
    `FileField` / `ImageField` value
    (an [`Upload`][glossary-upload-scalar]) lands in `provided_data` like any other
@@ -3334,7 +3334,7 @@ same transport, different app.
     `request_from_info(...)`, over any `request` the override supplied); plus the
     bare-`HttpRequest` `info.context` fallback of `request_from_info`; **the recorded
     GlobalID strategy is consumed, not the live setting (config assessment)** — monkeypatch
-    `types/relay.py::_resolve_globalid_strategy` to fail **after** finalization and assert a
+    `types/relay.py::install_globalid_typename_resolver` to fail **after** finalization and assert a
     serializer relation mutation still resolves through the recorded
     `effective_globalid_strategy`; **sync + async** (one `sync_to_async(thread_sensitive=True)`) and the
     [`SyncMisuseError`][glossary-syncmisuseerror] async-`get_queryset`-from-sync path.

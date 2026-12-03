@@ -218,7 +218,7 @@ _INVALID_WEBSOCKET_URL_PATTERN_HINT = (
     "WebSocket URLRouter branch; got "
 )
 
-# The built router class, cached by ``_build_router_class()``. A module global so
+# The built router class, cached by the module ``__getattr__``. A module global so
 # evicting this module from ``sys.modules`` drops the cache with it - the property
 # the eviction-simulated absence and degraded-install tests rely on.
 _router_class: type[ProtocolTypeRouter] | None = None
@@ -395,20 +395,6 @@ def _websocket_application(
     raise ConfigurationError(
         f"{_UNUSABLE_WEBSOCKET_CONSUMER_HINT} Got {introspection.describe(candidate)}.",
     )
-
-
-def _build_router_class() -> type[ProtocolTypeRouter]:
-    """Return the one lazily-built router class, serializing its first construction."""
-    # A local snapshot, so the re-check under the lock reads the global afresh.
-    cached = _router_class
-    if cached is not None:
-        return cached
-    with _ROUTER_CLASS_LOCK:
-        if _router_class is not None:
-            # Re-checked under the lock: another thread may have built the class while this one
-            # waited on the lock.
-            return _router_class
-        return _build_router_class_uncached()
 
 
 def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
@@ -608,7 +594,16 @@ def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
 
 
 def __getattr__(name: str) -> type[ProtocolTypeRouter]:
-    """Resolve ``DjangoGraphQLProtocolRouter`` lazily; unrelated misses stay normal misses."""
-    if name == "DjangoGraphQLProtocolRouter":
-        return _build_router_class()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    """Build ``DjangoGraphQLProtocolRouter`` lazily under a lock; other names miss normally."""
+    if name != "DjangoGraphQLProtocolRouter":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    # A local snapshot, so the re-check under the lock reads the global afresh.
+    cached = _router_class
+    if cached is not None:
+        return cached
+    with _ROUTER_CLASS_LOCK:
+        if _router_class is not None:
+            # Re-checked under the lock: another thread may have built the class while this one
+            # waited on the lock.
+            return _router_class
+        return _build_router_class_uncached()

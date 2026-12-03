@@ -197,24 +197,13 @@ if TYPE_CHECKING:
 __all__ = ("DjangoResourcePolicyExtension",)
 
 
-#: Structural delimiter families (opening token, closing token) that define
+#: Structural delimiter families (opening tokens, closing tokens) that define
 #: nesting levels. Counting all three bracket families - not just selection-set
 #: braces - is deliberate: the scan runs before the parse, where the only thing
 #: distinguishing an argument list from a selection set is the bracket itself,
 #: and the parser recurses on every one of them.
-_STRUCTURAL_DELIMITER_PAIRS: tuple[tuple[TokenKind, TokenKind], ...] = (
-    (TokenKind.BRACE_L, TokenKind.BRACE_R),
-    (TokenKind.PAREN_L, TokenKind.PAREN_R),
-    (TokenKind.BRACKET_L, TokenKind.BRACKET_R),
-)
-
-#: Opening and closing delimiter sets derived from ``_STRUCTURAL_DELIMITER_PAIRS``.
-_OPEN_TOKEN_KINDS: frozenset[TokenKind] = frozenset(
-    open_kind for open_kind, _ in _STRUCTURAL_DELIMITER_PAIRS
-)
-_CLOSE_TOKEN_KINDS: frozenset[TokenKind] = frozenset(
-    close_kind for _, close_kind in _STRUCTURAL_DELIMITER_PAIRS
-)
+_OPEN_TOKEN_KINDS = frozenset((TokenKind.BRACE_L, TokenKind.PAREN_L, TokenKind.BRACKET_L))
+_CLOSE_TOKEN_KINDS = frozenset((TokenKind.BRACE_R, TokenKind.PAREN_R, TokenKind.BRACKET_R))
 
 
 # The Relay names below are Python names, the ones Strawberry's declarations carry

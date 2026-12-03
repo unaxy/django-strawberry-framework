@@ -28,7 +28,7 @@ branch is earned LIVE; this file holds the genuinely-unreachable internals:
 - the `get_serializer_kwargs` / framework-merge / `partial` seams + the bare
   `HttpRequest` `request_from_info` fallback;
 - the config-assessment grep-guard + the post-finalization
-  `_resolve_globalid_strategy` monkeypatch (recorded strategy consumed, not the
+  `install_globalid_typename_resolver` monkeypatch (recorded strategy consumed, not the
   live setting);
 - the `SyncMisuseError` async-`get_queryset`-from-sync path; async create colour
   is live (`test_create_item_via_serializer_over_graphql_async`);
@@ -1664,7 +1664,7 @@ def test_serializer_kwargs_bare_httprequest_info_context_fallback() -> None:
 def test_resolvers_source_has_no_live_strategy_reads_grep_guard() -> None:
     """DoD grep-guard: `rest_framework/resolvers.py` reads no settings and no strategy resolver.
 
-    The module references neither `conf.settings` nor `_resolve_globalid_strategy`.
+    The module references neither `conf.settings` nor `install_globalid_typename_resolver`.
 
     A relation `GlobalID` is decoded against the target type's RECORDED
     `effective_globalid_strategy` via `decode_model_global_id` (resolved once at
@@ -1673,17 +1673,17 @@ def test_resolvers_source_has_no_live_strategy_reads_grep_guard() -> None:
     """
     source = inspect.getsource(serializer_resolvers)
     assert "conf.settings" not in source
-    assert "_resolve_globalid_strategy" not in source
+    assert "install_globalid_typename_resolver" not in source
 
 
 @pytest.mark.django_db
 def test_relation_decode_consumes_recorded_strategy_after_strategy_resolver_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After finalize, a serializer relation decode still resolves with `_resolve_globalid_strategy` broken.
+    """After finalize, a serializer relation decode still resolves with the strategy resolver broken.
 
     The behavioral backstop for the grep-guard: monkeypatch
-    `types/relay.py::_resolve_globalid_strategy` to RAISE (as if a per-request
+    `types/relay.py::install_globalid_typename_resolver` to RAISE (as if a per-request
     re-read were attempted), then drive the relation decode - it must still resolve
     through the target type's recorded `effective_globalid_strategy`, proving the
     query path never re-reads the live setting.
@@ -1701,9 +1701,9 @@ def test_relation_decode_consumes_recorded_strategy_after_strategy_resolver_fail
     gid = global_id_for(CategoryT, saved_pk(category))
 
     def _boom(*_args: object, **_kwargs: object) -> NoReturn:
-        raise AssertionError("_resolve_globalid_strategy must not run on the query path")
+        raise AssertionError("install_globalid_typename_resolver must not run on the query path")
 
-    monkeypatch.setattr(relay_module, "_resolve_globalid_strategy", _boom)
+    monkeypatch.setattr(relay_module, "install_globalid_typename_resolver", _boom)
 
     pk, error = serializer_resolvers._decode_relation_single(
         gid,

@@ -854,7 +854,7 @@ the same three-part architecture ([`spec-039`][spec-039] Decision 12, generalize
 2. **A lazy class, materialized on first access.** The class body subclasses
    `channels.routing.ProtocolTypeRouter`, so it **cannot** be defined at module
    import without paying the import. `routers.py` therefore defines the class
-   inside a builder (`_build_router_class()`) and caches the built class in the
+   inside a builder (`_build_router_class_uncached()`) and caches the built class in the
    module global **`_router_class`**, exposing it via a [PEP 562
    **module-level `__getattr__`**][glossary-pep-562-lazy-export]: accessing
    `routers.DjangoGraphQLProtocolRouter` runs
@@ -1175,7 +1175,7 @@ specified in the decisions cited; **no slice bumps the version** — the joint
 | --- | --- | --- |
 | [`pyproject.toml`][pyproject] + `uv.lock` | `channels[daphne]>=4.3.2` into `[dependency-groups].dev`; lock regenerated in the same commit | 1 |
 | [`utils/imports.py`][utils-imports] | `require_optional_module(module_name, *, install_hint)` added to the shared optional-import owner (no `feature_label`), + unit tests (Helper-reuse D-P1) | 1 |
-| `django_strawberry_framework/routers.py` | `__all__ = ("DjangoGraphQLProtocolRouter",)`; `_CHANNELS_INSTALL_HINT` + a separate builder-failure message per broken half, both interpolating the [`utils/imports.py`][utils-imports] floors / `require_channels()` (thin `require_optional_module` wrapper) / `_build_router_class()` caching in `_router_class` behind a module-global lock / PEP 562 `__getattr__` → `DjangoGraphQLProtocolRouter`; the composition of [Decision 6](#decision-6--constructor-and-composition) ([Decision 3](#decision-3--the-symbol-is-djangographqlprotocolrouter--distinctly-ours-pinned-now) / [5](#decision-5--soft-channels-dependency-a-lazy-module-__getattr__--one-require_channels-guard) / [7](#decision-7--the-consumers-come-from-strawberrychannels-engine-owned-not-package-owned)) | 1 |
+| `django_strawberry_framework/routers.py` | `__all__ = ("DjangoGraphQLProtocolRouter",)`; `_CHANNELS_INSTALL_HINT` + a separate builder-failure message per broken half, both interpolating the [`utils/imports.py`][utils-imports] floors / `require_channels()` (thin `require_optional_module` wrapper) / `_build_router_class_uncached()` caching in `_router_class`, which the PEP 562 `__getattr__` → `DjangoGraphQLProtocolRouter` serializes behind a module-global lock; the composition of [Decision 6](#decision-6--constructor-and-composition) ([Decision 3](#decision-3--the-symbol-is-djangographqlprotocolrouter--distinctly-ours-pinned-now) / [5](#decision-5--soft-channels-dependency-a-lazy-module-__getattr__--one-require_channels-guard) / [7](#decision-7--the-consumers-come-from-strawberrychannels-engine-owned-not-package-owned)) | 1 |
 | [`utils/permissions.py`][utils-permissions] | `request_from_info()` Channels-context branch + a wrapping adapter over both scope shapes (`.user` / `.session` / `.scope` explicit, `__getattr__` delegation) ([Decision 11](#decision-11--the-package-request-contract-works-under-channels-request_from_info-learns-the-channels-context-shape-reads-auth-mutations-stay-deferred)) | 1 |
 | `tests/test_routers.py` + helper unit tests | Tests 1–18 per the [Test plan](#test-plan) | 1 |
 | [`docs/GLOSSARY.md`][glossary] | Router entry body + [Auth mutations][glossary-auth-mutations] deferral rewrite; status flips deferred | 2 |

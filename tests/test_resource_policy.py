@@ -97,7 +97,6 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.extensions.resource_policy import (
     _CLOSE_TOKEN_KINDS,
     _OPEN_TOKEN_KINDS,
-    _STRUCTURAL_DELIMITER_PAIRS,
     DjangoResourcePolicyExtension,
     charge_document,
     scan_document_text,
@@ -2075,20 +2074,10 @@ def test_a_non_string_query_is_declined_not_scanned(hostile: object) -> None:
     scan_document_text(DEFAULT_RESOURCE_POLICY, hostile)  # pyright: ignore[reportArgumentType]
 
 
-def test_structural_delimiter_pairs_derivation() -> None:
-    """_OPEN_TOKEN_KINDS and _CLOSE_TOKEN_KINDS derive from _STRUCTURAL_DELIMITER_PAIRS."""
-    assert _STRUCTURAL_DELIMITER_PAIRS == (
-        (TokenKind.BRACE_L, TokenKind.BRACE_R),
-        (TokenKind.PAREN_L, TokenKind.PAREN_R),
-        (TokenKind.BRACKET_L, TokenKind.BRACKET_R),
-    )
-    assert (
-        frozenset(open_kind for open_kind, _ in _STRUCTURAL_DELIMITER_PAIRS) == _OPEN_TOKEN_KINDS
-    )
-    assert (
-        frozenset(close_kind for _, close_kind in _STRUCTURAL_DELIMITER_PAIRS)
-        == _CLOSE_TOKEN_KINDS
-    )
+def test_structural_delimiter_sets_name_all_three_bracket_families() -> None:
+    """_OPEN_TOKEN_KINDS and _CLOSE_TOKEN_KINDS hold the three bracket families, disjoint."""
+    assert {TokenKind.BRACE_L, TokenKind.PAREN_L, TokenKind.BRACKET_L} == _OPEN_TOKEN_KINDS
+    assert {TokenKind.BRACE_R, TokenKind.PAREN_R, TokenKind.BRACKET_R} == _CLOSE_TOKEN_KINDS
     assert not (_OPEN_TOKEN_KINDS & _CLOSE_TOKEN_KINDS)
 
 

@@ -168,8 +168,8 @@ class DjangoTypeDefinition:
           value (``"model"`` / ``"type"`` / ``"type+model"`` / a callable /
           ``None``) populated by ``DjangoType.__init_subclass__`` from the
           validated ``Meta`` (spec-031 Decision 6); ``None`` means the per-type
-          opt-in is absent and the precedence resolver
-          (``types/relay.py::_resolve_globalid_strategy``) falls through to the
+          opt-in is absent and the precedence step
+          (``types/relay.py::install_globalid_typename_resolver``) falls through to the
           ``RELAY_GLOBALID_STRATEGY`` setting then the ``"model"`` default.
         - ``effective_globalid_strategy`` is the finalization-time encode/decode
           classification string (``"model"`` / ``"type"`` / ``"type+model"`` /
