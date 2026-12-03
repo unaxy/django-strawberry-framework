@@ -884,7 +884,7 @@ def non_pk_relation_key_attname(field: object) -> str | None:
     return None if link is None else link.target_attnames[0]
 
 
-def order_column_paths(field_path: str, terminal: object) -> tuple[str, ...]:
+def order_column_paths(field_path: str, terminal: ModelField | None) -> tuple[str, ...]:
     """Return the column paths an ordering term over ``field_path`` orders by, in order.
 
     A path ending on a carrier-backed forward relation (:func:`carrier_backed_link`)
@@ -899,7 +899,8 @@ def order_column_paths(field_path: str, terminal: object) -> tuple[str, ...]:
     other path is returned unchanged: a ``ForeignKey`` / ``OneToOneField``
     leaf already names its own column. ``terminal`` is the field
     ``field_path`` ends on, the ``terminal`` of its :func:`classify_path`, which
-    the caller has already classified.
+    the caller has already classified, or ``None`` past a transform, which no carrier
+    spells.
     """
     link = carrier_backed_link(terminal)
     if link is None:

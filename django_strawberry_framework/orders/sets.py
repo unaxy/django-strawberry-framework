@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import TYPE_CHECKING, ClassVar, TypeVar
+from typing import TYPE_CHECKING, ClassVar, NamedTuple, TypeVar
 
 from asgiref.sync import sync_to_async
 from django.db import models
@@ -115,6 +115,21 @@ _ORDER_ASYNC_RECOURSE = (
     "OrderSet.apply_async from an async resolver instead, or redefine get_queryset "
     "as a sync method."
 )
+
+
+class _OrderTerm(NamedTuple):
+    """One active order term: its position, declared and resolved paths, direction and field.
+
+    ``resolved_path`` is ``declared_path`` continued through an inherited column's parent
+    link where only that spelling resolves; ``terminal`` is the field it ends on, the
+    ``terminal`` of the one ``classify_path`` that validates it.
+    """
+
+    position: int
+    declared_path: str
+    resolved_path: str
+    direction: Ordering
+    terminal: ModelField
 
 
 def _classify_declared_path(model: object, field_path: str) -> None:
@@ -560,15 +575,14 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         flat_orders: list[tuple[str, Ordering | None]],
         *,
         model: type[models.Model],
-    ) -> list[tuple[int, str, str, Ordering, object]]:
-        """Return the index, declared and resolved paths, direction, and field of each term.
+    ) -> list[_OrderTerm]:
+        """Return each term with a direction as an ``_OrderTerm``.
 
-        ``terminal`` is the path's last field, from the one ``classify_path``
-        that validates it. A ``None`` direction contributes no term. A path
+        A ``None`` direction contributes no term. A path
         ``classify_path`` cannot resolve against ``model`` raises ``ConfigurationError``
         naming the term.
         """
-        terms: list[tuple[int, str, str, Ordering, object]] = []
+        terms: list[_OrderTerm] = []
         for index, (field_path, direction) in enumerate(flat_orders):
             if direction is None:
                 continue
@@ -585,15 +599,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
                         f"OrderSet {cls.__qualname__} received invalid order path "
                         f"{field_path!r} for model {introspection.kind(model)}: {exc}",
                     ) from exc
-            terms.append(
-                (
-                    index,
-                    field_path,
-                    resolved_path,
-                    direction,
-                    terminal,
-                ),
-            )
+            terms.append(_OrderTerm(index, field_path, resolved_path, direction, terminal))
         return terms
 
     @classmethod
@@ -765,32 +771,29 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         """
         annotations: dict[str, models.Aggregate] = {}
         expressions: list[OrderBy] = []
-        for index, declared, field_path, direction, terminal in cls._active_order_terms(
-            flat_orders,
-            model=model,
-        ):
+        for term in cls._active_order_terms(flat_orders, model=model):
             tests = [
                 visible_row_exists(visible_rows(scope), joined, relation)
                 for joined, scope, relation in cls._scoped_hops(
                     model,
-                    field_path,
-                    declared_path=declared,
+                    term.resolved_path,
+                    declared_path=term.declared_path,
                 )
             ]
-            to_many = _path_traverses_to_many(model, field_path)
-            for column_path in order_column_paths(field_path, terminal):
+            to_many = _path_traverses_to_many(model, term.resolved_path)
+            for column_path in order_column_paths(term.resolved_path, term.terminal):
                 value = visible_value(column_path, tests) if tests else column_path
                 if to_many:
                     # ``flatten_lookup_path``: LOOKUP_SEP must never survive into a
                     # generated alias (one owner for the mangle).
-                    alias = f"_dst_order_{index}_{flatten_lookup_path(column_path)}"
+                    alias = f"_dst_order_{term.position}_{flatten_lookup_path(column_path)}"
                     # Ascending vs descending: ``Ordering.is_ascending`` (same rule
                     # ``Ordering.resolve`` uses) picks Min / Max for the aggregate.
-                    aggregate = models.Min if direction.is_ascending else models.Max
+                    aggregate = models.Min if term.direction.is_ascending else models.Max
                     annotations[alias] = aggregate(value)
-                    expressions.append(direction.resolve(alias))
+                    expressions.append(term.direction.resolve(alias))
                 else:
-                    expressions.append(direction.resolve(value))
+                    expressions.append(term.direction.resolve(value))
         return annotations, expressions
 
     @classmethod
@@ -831,11 +834,12 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         the order expressions are built synchronously and read only this map.
         """
         derived: dict[type[DjangoType], models.QuerySet[models.Model]] = {}
-        for _index, declared, field_path, _direction, _terminal in cls._active_order_terms(
-            flat_orders,
-            model=queryset.model,
-        ):
-            hops = cls._scoped_hops(queryset.model, field_path, declared_path=declared)
+        for term in cls._active_order_terms(flat_orders, model=queryset.model):
+            hops = cls._scoped_hops(
+                queryset.model,
+                term.resolved_path,
+                declared_path=term.declared_path,
+            )
             for _joined, scope, _relation in hops:
                 if scope not in derived:
                     seed = related_queryset(model_for(scope), using=queryset.db)

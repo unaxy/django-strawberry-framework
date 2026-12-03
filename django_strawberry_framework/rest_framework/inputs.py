@@ -57,7 +57,7 @@ import hashlib
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from types import GenericAlias, UnionType
-from typing import TYPE_CHECKING, get_args, get_origin
+from typing import TYPE_CHECKING, NamedTuple, get_args, get_origin
 
 from rest_framework import serializers
 from rest_framework.fields import empty
@@ -1249,6 +1249,31 @@ def guard_create_required_serializer_fields(
         )
 
 
+class _WalkedFields(NamedTuple):
+    """One serializer field walk: each emitted field's spec, and its input-class triple."""
+
+    field_specs: list[InputFieldSpec]
+    triples: list[tuple[str, object, dict[str, object]]]
+
+
+class _ShapeIdentity(NamedTuple):
+    """What the canonical input name is reserved by: each field's spec and emitted annotation.
+
+    The annotations are kept as built, never resolved, so a Strawberry lazy reference is
+    not evaluated before materialization; their native equality already keeps the scalar,
+    enum or input identity and the list / nullable structure.
+    """
+
+    field_specs: tuple[InputFieldSpec, ...]
+    annotations: tuple[object, ...]
+
+    @classmethod
+    def of(cls, walked: _WalkedFields) -> _ShapeIdentity:
+        """Return a walk's identity."""
+        annotations = tuple(annotation for _, annotation, _ in walked.triples)
+        return cls(tuple(walked.field_specs), annotations)
+
+
 def _walk_serializer_fields(
     effective: dict[str, DRFField],
     model: type[models.Model] | None,
@@ -1259,10 +1284,10 @@ def _walk_serializer_fields(
     optional_fields: frozenset[str],
     nested_configs: Mapping[str, NestedSerializerConfig] | None = None,
     nested_path: tuple[type[DRFBaseSerializer], ...] = (),
-) -> tuple[list[InputFieldSpec], list[tuple[str, object, dict[str, object]]]]:
+) -> _WalkedFields:
     """Resolve an effective field dict to the per-field build state.
 
-    Returns ``(field_specs, triples)``:
+    Returns a ``_WalkedFields``:
 
     - ``field_specs`` - the ordered reverse-map ``InputFieldSpec`` per emitted field,
       carrying each field's EMITTED (post-nullable-widening) ``annotation_repr`` (so the
@@ -1389,7 +1414,7 @@ def _walk_serializer_fields(
             f"SerializerMutation input for {serializer_class.__name__} has "
             f"{len(problems)} schema-time problem(s):\n{bullets}",
         )
-    return field_specs, triples
+    return _WalkedFields(field_specs, triples)
 
 
 def guard_nested_recursion(
@@ -1559,7 +1584,7 @@ def _default_full_shape_identity(
     *,
     is_partial: bool,
     operation_kind: str | None = None,
-) -> tuple[tuple[InputFieldSpec, ...], tuple[object, ...]] | None:
+) -> _ShapeIdentity | None:
     """Return the per-field identity of the DEFAULT full shape, or ``None``.
 
     The canonical ``<Serializer>Input`` / ``<Serializer>PartialInput`` name is reserved
@@ -1599,7 +1624,7 @@ def _default_full_shape_identity(
         # The probe's failure IS its answer: no constructible default shape.
         return None
     try:
-        field_specs, triples = _walk_serializer_fields(
+        walked = _walk_serializer_fields(
             default_effective,
             model,
             provisional_name,
@@ -1609,7 +1634,7 @@ def _default_full_shape_identity(
         )
     except ConfigurationError:
         return None
-    return tuple(field_specs), tuple(annotation for _, annotation, _ in triples)
+    return _ShapeIdentity.of(walked)
 
 
 def build_serializer_input_class(
@@ -1691,7 +1716,7 @@ def build_serializer_input_class(
     # and AGGREGATES every per-field conversion error + input-attr / GraphQL-name
     # / source collision into ONE ``ConfigurationError`` - the collision guard is
     # part of the walk.
-    field_specs, triples = _walk_serializer_fields(
+    walked = _walk_serializer_fields(
         effective,
         model,
         provisional_name,
@@ -1701,6 +1726,7 @@ def build_serializer_input_class(
         nested_configs=nested_configs,
         nested_path=(*_nested_path, serializer_class),
     )
+    field_specs, triples = walked
 
     # The canonical ``<Serializer>Input`` name is reserved for the DEFAULT full shape
     # ONLY: compare this shape's per-field identity against the identity the
@@ -1714,11 +1740,7 @@ def build_serializer_input_class(
     # override takes a divergent name even when it happens to reproduce the default
     # identity.) Each spec's ``description`` is part of the identity so a description-only
     # divergence diverges too.
-    # Keep actual annotations alongside the stable name text. Resolving them here would
-    # evaluate Strawberry lazy references before materialization; their native equality
-    # already retains the scalar / enum / input identity and list / nullable structure.
-    emitted_annotations = tuple(annotation for _, annotation, _ in triples)
-    current_identity = (tuple(field_specs), emitted_annotations)
+    current_identity = _ShapeIdentity.of(walked)
     default_identity = _default_full_shape_identity(
         serializer_class,
         model,
@@ -1737,7 +1759,7 @@ def build_serializer_input_class(
         serializer_class,
         operation_kind,
         is_full_shape=is_full_shape,
-        field_specs=tuple(field_specs),
+        field_specs=current_identity.field_specs,
     )
 
     # Rebuild the triples' aliases under the FINAL type name only matters for the
@@ -1758,8 +1780,8 @@ def build_serializer_input_class(
     shape = SerializerInputShape(
         serializer_class=serializer_class,
         operation_kind=operation_kind,
-        field_specs=tuple(field_specs),
-        emitted_annotations=emitted_annotations,
+        field_specs=current_identity.field_specs,
+        emitted_annotations=current_identity.annotations,
         optional_fields=effective_optional,
         type_name=type_name,
     )

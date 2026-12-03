@@ -1107,12 +1107,16 @@ def _register_decode_step(
     )
     if isinstance(decoded, resolvers.StepFailure):
         return decoded
-    user, m2m_assignments, exclude, excluded_values = decoded
     # The row is constructed from ``get_user_model()``, which Django admits without
     # requiring an ``AbstractBaseUser`` subclass, and the register bind refuses no
     # such model; the write step reads only the ``set_password`` / password-validator
     # surface of the stub's user type.
-    return cast("_User", user), m2m_assignments, exclude, excluded_values.get("password")
+    return (
+        cast("_User", decoded.target),
+        decoded.m2m_assignments,
+        decoded.exclude,
+        decoded.excluded_values.get("password"),
+    )
 
 
 def _register_write_step(
@@ -1176,12 +1180,7 @@ def _register_write_step(
     return resolvers._model_write_step(
         mutation_cls,
         instance,
-        (
-            user,
-            m2m_assignments,
-            exclude,
-            {},
-        ),
+        resolvers._ModelDecoded(user, m2m_assignments, exclude, {}),
         specs=specs,
     )
 

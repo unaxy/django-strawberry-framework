@@ -257,15 +257,6 @@ if TYPE_CHECKING:
     # The provided M2M replace-sets the model decode hands its write step, in
     # assignment order: ``(m2m field name, decoded key list)``.
     _M2MAssignments: TypeAlias = list[tuple[str, object]]
-    # The model ``decode_step`` product: ``(target, m2m_assignments, exclude, excluded_values)``,
-    # the last the values captured for the bind's ``EXCLUDED`` specs (empty when it stashed none).
-    _ModelDecoded: TypeAlias = tuple[
-        models.Model,
-        _M2MAssignments,
-        "CleanExcludes",
-        dict[str, object],
-    ]
-
     # A flavor's ``decode_step`` product and ``write_step`` product, threaded through
     # the shared skeleton unchanged.
     _DecodedT = TypeVar("_DecodedT")
@@ -335,6 +326,19 @@ class StepFailure:
     """
 
     errors: list[FieldError]
+
+
+class _ModelDecoded(NamedTuple):
+    """The model ``decode_step`` product its write step reads.
+
+    ``exclude`` is the row's ``CleanExcludes`` pair; ``excluded_values`` holds the values
+    captured for the bind's ``EXCLUDED`` specs, empty when it stashed none.
+    """
+
+    target: models.Model
+    m2m_assignments: _M2MAssignments
+    exclude: CleanExcludes
+    excluded_values: dict[str, object]
 
 
 class _WriteTarget(NamedTuple):
@@ -1222,10 +1226,9 @@ def _model_decode_step(
     Decodes the input via ``_decode_relations`` (the ``036`` contract: type-check
     + visibility on every relation branch, riding ``decode_provided_fields``),
     then either CONSTRUCTS a fresh ``model(**attrs)`` (create, ``instance is
-    None``) or sets the provided attrs on the located row (update). Returns
-    ``(constructed_instance, m2m_assignments, exclude, excluded_values)`` for the write step, or a
-    ``StepFailure`` on a decode failure (the skeleton maps it to a
-    null-object payload). ``exclude`` is the ``CleanExcludes`` pair for BOTH create
+    None``) or sets the provided attrs on the located row (update). Returns the
+    ``_ModelDecoded`` the write step reads, or a ``StepFailure`` on a decode failure
+    (the skeleton maps it to a null-object payload). ``exclude`` is the ``CleanExcludes`` pair for BOTH create
     and update - create excludes unprovided fields so their model defaults are not
     validated (mirroring ``Model.objects.create()``), update excludes unprovided fields
     so an unsent column keeps its stored value, both keep running every uniqueness and
@@ -1268,7 +1271,7 @@ def _model_decode_step(
         fields=sorted(_column_field_names(model) - provided),
         checks=_unprovided_exclude(model, provided),
     )
-    return target, m2m_assignments, exclude, excluded_values
+    return _ModelDecoded(target, m2m_assignments, exclude, excluded_values)
 
 
 def _model_write_step(
@@ -1296,14 +1299,14 @@ def _model_write_step(
     row a concurrent transaction deleted is the ``conflict`` envelope, never
     re-INSERTed).
 
-    ``decoded`` is read as ``(target, m2m_assignments, exclude)``: an excluded value
+    ``decoded``'s ``excluded_values`` are never read: an excluded value
     (spec-040 Decision 6) is by definition one this generic tail cannot write - only a
     flavor that knows what the value MEANS can. The register flavor hashes its
     ``password`` and calls this with no excluded values left
     (``auth/mutations.py::_register_write_step``); the model flavor's bind stashes no
     ``EXCLUDED`` spec.
     """
-    target, m2m_assignments, exclude, *_ = decoded
+    target, m2m_assignments, exclude = decoded.target, decoded.m2m_assignments, decoded.exclude
 
     # ``full_clean`` and a save-time ``ValidationError`` key through one map, built
     # only on a failure path. Django keys an error by model field name (or, for a

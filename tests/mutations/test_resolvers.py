@@ -140,10 +140,6 @@ from tests.optimizer import _link_models
 if TYPE_CHECKING:
     from django.db.models.expressions import Combinable
 
-    from django_strawberry_framework.mutations.resolvers import (
-        _ModelDecoded,
-    )
-
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them.
     _Bool: TypeAlias = models.BooleanField[bool | Combinable, bool]
@@ -3017,7 +3013,7 @@ def test_assign_m2m_integrity_error_contained_in_envelope() -> None:
         "django_strawberry_framework.mutations.resolvers._assign_m2m",
         side_effect=IntegrityError("constraint failed"),
     ):
-        decoded: _ModelDecoded = (
+        decoded = resolvers._ModelDecoded(
             cat,
             [("fake_m2m", [1, 2])],
             resolvers.CleanExcludes([], []),

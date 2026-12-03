@@ -666,7 +666,7 @@ def _expanded_order_name(
     related_opts = resolved.related_opts
     if related_opts is None or ordering is None:
         # A transform left over is never spelled by carriers either.
-        terminal: object = None if resolved.lookups else resolved.final_field
+        terminal: ModelField | None = None if resolved.lookups else resolved.final_field
         sign = "-" if descending else ""
         # ``"pk"`` inside a related ordering is never expanded there; spelled from the
         # outer query it must name the key column, or a relation key would expand.
