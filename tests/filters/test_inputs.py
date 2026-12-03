@@ -136,12 +136,11 @@ from django_strawberry_framework.filters.inputs import (
     RangeInput,
     _build_input_fields,
     _build_logic_fields,
+    _dispatch_filter_kind,
     _field_specs,
-    _filter_input_prechecks,
     _scalar_from_form_field,
     _scalar_from_model_field,
     _served_reach,
-    _unexpected_filter_dispatch,
     build_input_class,
     clear_filter_input_namespace,
     construct_search,
@@ -3164,19 +3163,15 @@ def test_filter_convert_and_normalize_ride_shared_kind_table(
     """Convert and normalize walk one most-specific-first filter-class table.
 
     Two independent ``isinstance`` chains could drift apart (spec-055 C3), so
-    both zip ``_FILTER_INPUT_KIND_TYPES`` into ``convert_with_mro`` prechecks;
-    ``object`` is last (the catch-all arm).
+    both pass their handlers to ``_dispatch_filter_kind``, which zips them with
+    ``_FILTER_INPUT_KIND_TYPES``; ``object`` is last (the catch-all arm).
     """
     names = function.__code__.co_names
-    assert "convert_with_mro" in names
-    assert "_filter_input_prechecks" in names
+    assert "_dispatch_filter_kind" in names
     assert _FILTER_INPUT_KIND_TYPES[-1] is object
     assert _FILTER_INPUT_KIND_TYPES[-4] is TypedFilter
     with pytest.raises(ValueError, match="argument"):
-        _filter_input_prechecks(lambda _f: None)
-    exc = _unexpected_filter_dispatch(object())
-    assert isinstance(exc, ConfigurationError)
-    assert "internal: filter input dispatch" in str(exc)
+        _dispatch_filter_kind(Filter(), lambda _f: None)
 
 
 def test_convert_raw_pk_relation_filters_type_from_the_target_key_column() -> None:

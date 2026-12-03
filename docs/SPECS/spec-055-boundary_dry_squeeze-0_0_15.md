@@ -54,8 +54,8 @@ the truth). Built: C1 (`_run_delete` via the `tail_step` seam), C2 (the
 plain-form flavor rides the skeleton through
 `forms/resolvers.py::_run_form_pipeline_sync`, so Decision 6's alias guard
 applies; its live-coverage obligation remains to verify), C3 (the filter
-convert/normalize pair walks one `convert_with_mro` table in
-`filters/inputs.py`), C5 (`bind_write_declarations`), C6
+convert/normalize pair walks one kind table through
+`filters/inputs.py::_dispatch_filter_kind`), C5 (`bind_write_declarations`), C6
 (`_consume_fallback`), C11 (the orphan formatter's family words passed per
 `types/finalizer.py::_SidecarBindingSpec`), C13 (`editable_input_fields` on
 `resolve_effective_fields`), C12 (no underscore alias re-exports in
@@ -337,8 +337,8 @@ duplication that makes every cross-cutting change cost more than it should.
   permission-classes machinery already matches DRF's
   `APIView.check_permissions` shape; the one genuinely DRF-shaped remaining
   move is the dispatch-table style (`@convert.register`, already in-house as
-  `utils/converters.py::convert_with_mro`) that C3/C8 extend to the filter
-  ladders.
+  `utils/converters.py::convert_with_mro` for the write converters and as
+  `filters/inputs.py::_dispatch_filter_kind` for the filter ladders, C3/C8).
 
 ## User-facing API
 

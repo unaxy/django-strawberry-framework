@@ -84,7 +84,6 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
-from django_strawberry_framework.utils.converters import convert_with_mro
 from django_strawberry_framework.utils.input_values import (
     is_inactive_value,
     iter_input_items,
@@ -1895,24 +1894,20 @@ def _json_publication(filter_instance: Filter, filterset_cls: type[FilterSet]) -
             ),
         )
 
-    published = convert_with_mro(
+    published = _dispatch_filter_kind(
         filter_instance,
-        isinstance_prechecks=_filter_input_prechecks(
-            _no_json,
-            _no_json,
-            _no_json,
-            _no_json,
-            _model_choice,
-            _csv,
-            _no_json,
-            _no_json,
-            _typed,
-            _no_json,
-            _no_json,
-            _catchall,
-        ),
-        scalar_registry={},
-        fallthrough_error_factory=_unexpected_filter_dispatch,
+        _no_json,
+        _no_json,
+        _no_json,
+        _no_json,
+        _model_choice,
+        _csv,
+        _no_json,
+        _no_json,
+        _typed,
+        _no_json,
+        _no_json,
+        _catchall,
     )
     return published if isinstance(published, str) else None
 
@@ -1928,7 +1923,7 @@ def _json_value_of(scalar: object) -> str | None:
 
 
 # Most-specific-first filter-class order. Convert and normalize both walk this
-# via ``convert_with_mro`` so a new primitive cannot be typed on one ladder and
+# via ``_dispatch_filter_kind`` so a new primitive cannot be typed on one ladder and
 # coerced on the other (spec-055 C3). The consumer model-choice pair sits after
 # the package relation primitives and before ``BaseCSVFilter`` (its ``in``
 # wrapper is both) and ``ChoiceFilter`` (which ``ModelChoiceFilter``
@@ -1961,24 +1956,15 @@ _FILTER_INPUT_KIND_TYPES: tuple[type[object] | tuple[type[object], ...], ...] = 
 )
 
 
-def _filter_input_prechecks(
-    *handlers: Callable[[Filter], object],
-) -> list[tuple[type[object] | tuple[type[object], ...], Callable[[Filter], object]]]:
-    """Zip the shared kind order with per-pass handlers.
+def _dispatch_filter_kind(target: Filter, *handlers: Callable[[Filter], object]) -> object:
+    """Call ``target``'s handler: the one paired with its first ``_FILTER_INPUT_KIND_TYPES`` kind.
 
-    ``zip(..., strict=True)`` fails loud if convert or normalize forgets a
-    handler when the kind table grows.
+    ``zip(..., strict=True)`` fails loud if convert or normalize forgets a handler when
+    the kind table grows; the last kind is ``object``, so one always matches.
     """
-    return list(zip(_FILTER_INPUT_KIND_TYPES, handlers, strict=True))
-
-
-def _unexpected_filter_dispatch(obj: object) -> ConfigurationError:
-    """Fallthrough factory for the filter-input ``convert_with_mro`` riders.
-
-    Last precheck is ``object`` (the catch-all), so a real dispatch
-    never reaches here. The factory keeps ``convert_with_mro``'s raising contract all the same.
-    """
-    return ConfigurationError(f"internal: filter input dispatch reached fallthrough for {obj!r}")
+    pairs = list(zip(_FILTER_INPUT_KIND_TYPES, handlers, strict=True))
+    chosen = next(handler for types, handler in pairs if isinstance(target, types))
+    return chosen(target)
 
 
 def _refuse_method_without_form_field(
@@ -2094,8 +2080,8 @@ def convert_filter_to_input_annotation(
     ``_unscalared_field_refusal``, through ``_scalar_from_model_field`` on every arm that
     reads a column's scalar).
 
-    Dispatch rides ``utils/converters.py::convert_with_mro`` with the same
-    kind table ``normalize_input_value`` uses.
+    Dispatch walks ``_dispatch_filter_kind`` over the same kind table
+    ``normalize_input_value`` uses.
 
     ``filterset_cls`` (the ``FilterSet`` whose leaf this is) names a choice enum when no
     type owns the set (``_enum_prefix``); a range is ``RangeInput[<axis scalar>]``, which
@@ -2230,24 +2216,20 @@ def convert_filter_to_input_annotation(
 
         return _checked
 
-    annotation = convert_with_mro(
+    annotation = _dispatch_filter_kind(
         filter_instance,
-        isinstance_prechecks=_filter_input_prechecks(
-            _one_key(lambda _filter: list[str]),
-            _one_key(lambda _filter: str),
-            _one_key(_pk_multi),
-            _one_key(_pk),
-            _one_key(_model_choice),
-            _one_key(_csv),
-            _range,
-            _one_key(_list),
-            _one_key(_typed),
-            _one_key(_choice),
-            _one_key(_multiple_choice),
-            _one_key(_catchall),
-        ),
-        scalar_registry={},
-        fallthrough_error_factory=_unexpected_filter_dispatch,
+        _one_key(lambda _filter: list[str]),
+        _one_key(lambda _filter: str),
+        _one_key(_pk_multi),
+        _one_key(_pk),
+        _one_key(_model_choice),
+        _one_key(_csv),
+        _range,
+        _one_key(_list),
+        _one_key(_typed),
+        _one_key(_choice),
+        _one_key(_multiple_choice),
+        _one_key(_catchall),
     )
     if not required:
         annotation = optional_annotation(annotation)
@@ -2323,24 +2305,20 @@ def normalize_input_value(
             return EnumMemberValue(enum_value(raw_value))
         return _unwrap_enum_member(raw_value)
 
-    return convert_with_mro(
+    return _dispatch_filter_kind(
         filter_instance,
-        isinstance_prechecks=_filter_input_prechecks(
-            _list_of("GlobalID list", _encode_global_id_input),
-            _gid,
-            _list_of("primary-key list"),
-            _pk,
-            _model_choice,
-            _list_of("CSV membership list"),
-            _range,
-            _list_of("list input"),
-            _scalar,
-            _scalar,
-            _list_of("multiple-choice list"),
-            _scalar,
-        ),
-        scalar_registry={},
-        fallthrough_error_factory=_unexpected_filter_dispatch,
+        _list_of("GlobalID list", _encode_global_id_input),
+        _gid,
+        _list_of("primary-key list"),
+        _pk,
+        _model_choice,
+        _list_of("CSV membership list"),
+        _range,
+        _list_of("list input"),
+        _scalar,
+        _scalar,
+        _list_of("multiple-choice list"),
+        _scalar,
     )
 
 

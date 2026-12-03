@@ -1,20 +1,18 @@
-"""Fail-loud converter-dispatch skeleton shared by write-field and filter-input converters.
+"""Fail-loud converter-dispatch skeleton shared by the write-field converters.
 
 The single owner of the ordered-precheck -> MRO-walk -> raising-fallthrough
-control flow ``forms/converter.py::convert_form_field``,
-``rest_framework/serializer_converter.py::convert_serializer_field``, and
-the filter convert / normalize pair in ``filters/inputs.py`` run, so the
+control flow ``forms/converter.py::convert_form_field`` and
+``rest_framework/serializer_converter.py::convert_serializer_field`` run, so the
 GOAL-mandated "unmapped field RAISES, never silently becomes ``String``"
-contract is written once (spec-039 Decision 4). Filter convert/normalize share the same walk so
-their kind order cannot drift (spec-055 C3).
+contract is written once (spec-039 Decision 4).
 
 What lives here is mechanics only. Each caller supplies its own flavor-specific
 prechecks (the ``isinstance`` kind detections a relation / file / multi-choice
 field must win on BEFORE the scalar walk reaches a parent class), its own scalar
 registry (``forms.Field`` vs DRF ``serializers.Field`` keys - the two key spaces
 stay strictly separate; this module imports neither ``django.forms`` nor
-``rest_framework``; filter-input riders pass an empty registry), and its own
-fallthrough error factory (the package's ``ConfigurationError`` either way).
+``rest_framework``), and its own fallthrough error factory (the package's
+``ConfigurationError`` either way).
 
 The scalar-table VALUE shape is also single-sited here, without merging those
 key spaces: ``make_kind_converter`` builds the ``FieldConversionBase``
@@ -64,10 +62,9 @@ def convert_with_mro(
 ) -> _ResultT | _EntryT:
     """Dispatch ``field`` to a conversion via ordered prechecks, an MRO walk, then a raise.
 
-    The flavor-agnostic body of ``forms/converter.py::convert_form_field``,
-    ``rest_framework/serializer_converter.py::convert_serializer_field``, and
-    the filter convert / normalize pair, single-sited so the no-silent-catch-all
-    contract (and the filter kind order) lands once.
+    The flavor-agnostic body of ``forms/converter.py::convert_form_field`` and
+    ``rest_framework/serializer_converter.py::convert_serializer_field``, single-sited so
+    the no-silent-catch-all contract lands once.
 
     Control flow, in order:
 

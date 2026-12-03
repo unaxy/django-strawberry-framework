@@ -9139,25 +9139,6 @@ def test_run_permission_checks_short_circuits_on_none_and_unset(input_value: obj
     assert fired == []
 
 
-@pytest.mark.django_db
-def test_check_permissions_walks_explicit_requested_fields() -> None:
-    """The explicit-``requested_fields`` path fires each named gate directly."""
-    fired: list[str] = []
-
-    class CategoryFilter(FilterSet):
-        class Meta:
-            model = Category
-            fields = {"name": ["exact"]}
-
-        def check_name_permission(self, _request: object) -> None:
-            fired.append("name")
-
-    instance = CategoryFilter(data={}, queryset=Category.objects.all())
-    instance.check_permissions(HttpRequest(), requested_fields={"name", "unknown_field"})
-    # Only the declared gate fires; the unknown field has no ``check_*`` method.
-    assert fired == ["name"]
-
-
 def test_filter_queryset_caps_logic_recursion_depth() -> None:
     """``filter_queryset`` raises past ``_MAX_LOGIC_DEPTH`` before composing an arm.
 
@@ -10080,11 +10061,11 @@ def test_normalize_input_direct_mapping_without_a_built_input_class(
         pytest.param({"name": None}, [], id="inactive"),
     ],
 )
-def test_check_permissions_falls_back_to_active_input_when_no_requested_fields(
+def test_run_permission_checks_dispatches_only_the_active_form_field(
     data: dict[str, object],
     expected: list[str],
 ) -> None:
-    """Without explicit requested fields, only the active form field dispatches its gate."""
+    """Only an active form field dispatches its gate, with the request passed through."""
     fired: list[str] = []
     request = HttpRequest()
 
@@ -10097,8 +10078,7 @@ def test_check_permissions_falls_back_to_active_input_when_no_requested_fields(
             assert actual_request is request
             fired.append("name")
 
-    instance = BranchFilter(data=data, queryset=library_models.Branch.objects.none())
-    instance.check_permissions(request)
+    BranchFilter._run_permission_checks(data, request)
     assert fired == expected
 
 

@@ -174,7 +174,6 @@ from django_strawberry_framework.utils.permissions import (
     _set_model,
     descendant_relation_path_of,
     extract_branch_value,
-    invoke_permission_method,
     relation_path_gates,
     set_bound_definition,
     set_bound_type,
@@ -6741,25 +6740,6 @@ class FilterSet(
                     _bare=_bare,
                     _depth=_depth + 1,
                 )
-
-    def check_permissions(self, request: object, requested_fields: set[str] | None = None) -> None:
-        """Thin public delegate to `_run_permission_checks`.
-
-        Cookbook callers reach for the bound-method form; the active-input
-        normalization happens in `_run_permission_checks` so both entry
-        points share one source of truth.
-        """
-        # When the cookbook caller has already normalized to a set of
-        # field-path strings, walk it directly so behavior matches the
-        # cookbook's contract for explicit callers.
-        if requested_fields:
-            for field_path in requested_fields:
-                invoke_permission_method(self, field_path, request)
-            return
-        # No explicit set supplied - fall through to the active-input
-        # variant. `_run_permission_checks` is a classmethod; route the
-        # currently-bound form data (already a dict) through it.
-        type(self)._run_permission_checks(self.data or {}, request)
 
     @classmethod
     def _validate_form_or_raise(cls, filterset_instance: FilterSet) -> None:

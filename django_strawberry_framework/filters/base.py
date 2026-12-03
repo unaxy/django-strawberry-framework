@@ -257,11 +257,11 @@ def _applied_filter_method(
     return method(qs, field_name, value)
 
 
-class _EmptyListAwareFilterMethod(FilterMethod):
+class ArrayFilterMethod(FilterMethod):
     """``FilterMethod`` that treats an empty list as a real value.
 
-    Shared base for `ArrayFilterMethod` / `ListFilterMethod` (single-sited):
-    a consumer-supplied `method=` callable must run for
+    The `method_class` of `ArrayFilter` and `ListFilter` (`ListFilterMethod` names
+    this class too): a consumer-supplied `method=` callable must run for
     `[]` -- the empty list is a valid filter value for array / list-shaped
     filters -- unlike the default `FilterMethod`, which short-circuits the whole
     `EMPTY_VALUES` set. Only `None` short-circuits to the unfiltered queryset
@@ -1539,8 +1539,8 @@ class _ElementCleanedFilter(_ColumnCleanedFilter):
     def method(self, value: object) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
         """Swap in the filter's empty-list-aware ``method_class`` when a ``method=`` is set.
 
-        django-filter's default ``FilterMethod`` treats ``[]`` as empty; the named
-        ``*FilterMethod`` subclass stays a per-filter type identity (graphene-parity names).
+        django-filter's default ``FilterMethod`` treats ``[]`` as empty; ``method_class``
+        (``ArrayFilterMethod``) does not, so the ``method=`` callable runs for it.
         django-filter's own ``method`` setter shadows ``filter`` in the instance dict the
         same way.
         """
@@ -1588,10 +1588,6 @@ class _ElementCleanedFilter(_ColumnCleanedFilter):
                 return _match_none_queryset(self, qs)
             return super().filter(qs, kept)
         return super().filter(qs, value)
-
-
-class ArrayFilterMethod(_EmptyListAwareFilterMethod):
-    """Empty-list-aware `FilterMethod` for `ArrayFilter` (see the shared base)."""
 
 
 class ArrayFilter(_ElementCleanedFilter):
@@ -2099,8 +2095,7 @@ def _identifying_members(
     ]
 
 
-class ListFilterMethod(_EmptyListAwareFilterMethod):
-    """Empty-list-aware `FilterMethod` for `ListFilter` (see the shared base)."""
+ListFilterMethod = ArrayFilterMethod
 
 
 class ListFilter(_ElementCleanedFilter):

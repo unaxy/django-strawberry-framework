@@ -302,7 +302,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── canonical.py              # Primitives for canonically reading consumer-controlled containers.
     ├── connections.py            # Shared connection contracts for sidecars, fetch modes, offset cursors, windows, and page bounds.
     ├── context.py                # Shape-agnostic read / write / delete helpers for Strawberry's ``info.context``.
-    ├── converters.py             # Fail-loud converter-dispatch skeleton shared by write-field and filter-input converters.
+    ├── converters.py             # Fail-loud converter-dispatch skeleton shared by the write-field converters.
     ├── directives.py             # Construction-time validation for the consumer-supplied ``directives=`` forward.
     ├── errors.py                 # The ``FieldError`` envelope type and the write-error constructors shared by every write flavor.
     ├── execution_mode.py         # Which GraphQL executor is driving this resolver, as a fact rather than a guess.
@@ -445,7 +445,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── canonical.py              # Primitives for canonically reading consumer-controlled containers.
     ├── connections.py            # Shared connection contracts for sidecars, fetch modes, offset cursors, windows, and page bounds.
     ├── context.py                # Shape-agnostic read / write / delete helpers for Strawberry's ``info.context``.
-    ├── converters.py             # Fail-loud converter-dispatch skeleton shared by write-field and filter-input converters.
+    ├── converters.py             # Fail-loud converter-dispatch skeleton shared by the write-field converters.
     ├── directives.py             # Construction-time validation for the consumer-supplied ``directives=`` forward.
     ├── errors.py                 # The ``FieldError`` envelope type and the write-error constructors shared by every write flavor.
     ├── execution_mode.py         # Which GraphQL executor is driving this resolver, as a fact rather than a guess.
