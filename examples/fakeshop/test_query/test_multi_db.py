@@ -24,8 +24,10 @@ row-preserving relational leaf predicate executing wholly on ``shard_b``, a
 ``GenericRelation`` branch filter matching ``shard_b``'s own content-type pk, a
 ``RelatedFilter`` ``queryset=`` pinned by ``.using`` (admitted on the alias the request
 reads, refused on another, under a router reading ``shard_b`` too, where an unpinned one
-follows the request), the write alias for generated and serializer mutations, and
-the post-``OrderSet`` routing attestation. Four routing rows mount a consumer override
+follows the request), the write alias for generated and serializer mutations, the
+primary/replica router rows (Django's own validation read routed to the replica refuses a
+model or ``ModelForm`` write; a ``UniqueConstraint`` and every serializer write land on
+the write alias), and the post-``OrderSet`` routing attestation. Four routing rows mount a consumer override
 on a ``.using("shard_b")`` list field and cover an alias change, a hints change, an
 in-place rewrite of the queryset the override was handed, and an equal-but-distinct hint
 token under a router that tells hint objects apart by identity; each must fail before
@@ -93,6 +95,7 @@ if os.environ.get("FAKESHOP_SHARDED") != "1":
 
 import strawberry
 from apps.library import models
+from django import forms as django_forms
 from django.db import connections
 from django.db.models import Model, QuerySet
 from django.test import Client, override_settings
@@ -120,11 +123,13 @@ from django_strawberry_framework import (
     DjangoConnection,
     DjangoConnectionField,
     DjangoListField,
+    DjangoModelFormMutation,
     DjangoMutation,
     DjangoMutationField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
+    SerializerMutation,
     apply_cascade_permissions,
     finalize_django_types,
     strawberry_config,
@@ -135,7 +140,7 @@ from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import instance_state
 from django_strawberry_framework.utils._queryset_private import set_queryset_hints
-from tests._idioms import PingQuery
+from tests._idioms import ModelSerializerBase, PingQuery
 
 _UPDATE_BOOK_TITLE_VALIDATOR_MUTATION = """
 mutation($id: ID!, $d: AliasValidatedBookSerializerPartialInput!) {
@@ -1534,12 +1539,16 @@ def test_a_raw_head_choice_follows_its_parents_pinned_alias_under_a_read_router(
 # default twin never is.
 
 
-class _ProductsWriteToShardBRouter:
-    """Route products reads to ``default`` and products writes to ``shard_b``.
+class _ProductsSplitRouter:
+    """Route products reads to ``read`` and products writes to ``write``.
 
-    Only the products app is routed; auth/session/user machinery stays on
-    ``default`` so login and permissions behave normally.
+    The defaults read ``default`` and write ``shard_b``. Only the products app is routed;
+    auth/session/user machinery stays on ``default`` so login and permissions behave normally.
     """
+
+    def __init__(self, *, read: str = "default", write: str = "shard_b") -> None:
+        self.read: str = read
+        self.write: str = write
 
     def db_for_read(self, model: type[Model], **hints: object) -> str | None:
         if model._meta.app_label != "products":
@@ -1553,11 +1562,11 @@ class _ProductsWriteToShardBRouter:
         instance_db = getattr(getattr(instance, "_state", None), "db", None)
         if isinstance(instance_db, str):
             return instance_db
-        return "default"
+        return self.read
 
     def db_for_write(self, model: type[Model], **_hints: object) -> str | None:
         if model._meta.app_label == "products":
-            return "shard_b"
+            return self.write
         return None
 
     def allow_relation(self, _obj1: Model, _obj2: Model, **_hints: object) -> bool | None:
@@ -1652,7 +1661,7 @@ def test_mutation_write_pins_locate_write_and_refetch_to_the_write_alias() -> No
     client = _login_products_writer("change_item", "view_category")
     with override_settings(
         ROOT_URLCONF=__name__,
-        DATABASE_ROUTERS=[_ProductsWriteToShardBRouter()],
+        DATABASE_ROUTERS=[_ProductsSplitRouter()],
     ):
         payload, statements = _capture_payload(
             _UPDATE_ITEM_MUTATION,
@@ -1749,7 +1758,7 @@ def test_custom_nodeid_mutation_resolves_real_pk_on_write_alias() -> None:
     try:
         with override_settings(
             ROOT_URLCONF=__name__,
-            DATABASE_ROUTERS=[_ProductsWriteToShardBRouter()],
+            DATABASE_ROUTERS=[_ProductsSplitRouter()],
         ):
             clear_url_caches()
             try:
@@ -1816,7 +1825,7 @@ def test_model_uniqueness_validation_uses_write_alias_without_changing_either_tw
     client = _login_products_writer("change_item", "view_category")
     with override_settings(
         ROOT_URLCONF=__name__,
-        DATABASE_ROUTERS=[_ProductsWriteToShardBRouter()],
+        DATABASE_ROUTERS=[_ProductsSplitRouter()],
     ):
         payload, statements = _capture_payload(
             _UPDATE_ITEM_MUTATION,
@@ -2335,3 +2344,208 @@ def test_planned_prefetch_child_cascade_subquery_follows_a_routed_parent_onto_it
     assert len(book_sql["shard_b"]) == 1, book_sql
     assert "IN (SELECT" in book_sql["shard_b"][0]
     assert 'FROM "library_shelf"' in book_sql["shard_b"][0]
+
+
+class _ReplicaCategoryForm(django_forms.ModelForm[product_models.Category]):
+    class Meta:
+        model = product_models.Category
+        fields = ("name", "description")
+
+
+class _ReplicaItemForm(django_forms.ModelForm[product_models.Item]):
+    class Meta:
+        model = product_models.Item
+        fields = ("name", "category")
+
+
+class _ReplicaCategorySerializer(ModelSerializerBase[product_models.Category]):
+    class Meta:
+        model = product_models.Category
+        fields = ("id", "name", "description")
+
+
+class _ReplicaItemSerializer(ModelSerializerBase[product_models.Item]):
+    class Meta:
+        model = product_models.Item
+        fields = ("id", "name", "category")
+
+
+@pytest.fixture
+def _replica_write_schema(private_registry: None) -> Iterator[None]:
+    """Mount one create / update per write flavor over ``Category`` and ``Item``."""
+    _ = private_registry
+
+    class ReplicaCategoryType(DjangoType):
+        class Meta:
+            model = product_models.Category
+            fields = ("id", "name", "description")
+            primary = True
+
+    class ReplicaItemType(DjangoType):
+        class Meta:
+            model = product_models.Item
+            fields = ("id", "name", "category")
+            primary = True
+
+    class CreateCategory(DjangoMutation):
+        class Meta:
+            model = product_models.Category
+            operation = "create"
+
+    class UpdateCategory(DjangoMutation):
+        class Meta:
+            model = product_models.Category
+            operation = "update"
+
+    class CreateItem(DjangoMutation):
+        class Meta:
+            model = product_models.Item
+            operation = "create"
+
+    class UpdateItem(DjangoMutation):
+        class Meta:
+            model = product_models.Item
+            operation = "update"
+
+    class CreateCategoryViaForm(DjangoModelFormMutation):
+        class Meta:
+            form_class = _ReplicaCategoryForm
+            operation = "create"
+
+    class UpdateCategoryViaForm(DjangoModelFormMutation):
+        class Meta:
+            form_class = _ReplicaCategoryForm
+            operation = "update"
+
+    class CreateItemViaForm(DjangoModelFormMutation):
+        class Meta:
+            form_class = _ReplicaItemForm
+            operation = "create"
+
+    class CreateCategoryViaSerializer(SerializerMutation):
+        class Meta:
+            serializer_class = _ReplicaCategorySerializer
+            operation = "create"
+
+    class UpdateCategoryViaSerializer(SerializerMutation):
+        class Meta:
+            serializer_class = _ReplicaCategorySerializer
+            operation = "update"
+
+    class CreateItemViaSerializer(SerializerMutation):
+        class Meta:
+            serializer_class = _ReplicaItemSerializer
+            operation = "create"
+
+    @strawberry.type
+    class Mutation:
+        create_category = DjangoMutationField(CreateCategory)
+        update_category = DjangoMutationField(UpdateCategory)
+        create_item = DjangoMutationField(CreateItem)
+        update_item = DjangoMutationField(UpdateItem)
+        create_category_via_form = DjangoMutationField(CreateCategoryViaForm)
+        update_category_via_form = DjangoMutationField(UpdateCategoryViaForm)
+        create_item_via_form = DjangoMutationField(CreateItemViaForm)
+        create_category_via_serializer = DjangoMutationField(CreateCategoryViaSerializer)
+        update_category_via_serializer = DjangoMutationField(UpdateCategoryViaSerializer)
+        create_item_via_serializer = DjangoMutationField(CreateItemViaSerializer)
+
+    finalize_django_types()
+    _MOUNT.schema = DjangoSchema(
+        query=PingQuery,
+        mutation=Mutation,
+        types=(ReplicaCategoryType, ReplicaItemType),
+        config=strawberry_config(),
+        extensions=[],
+    )
+    yield
+    _MOUNT.schema = None
+
+
+# Each row: the mutation field, its arguments (``{category}`` / ``{item}`` name the seeded
+# rows), and whether Django's own validation reads the row through ``db_for_read``.
+_REPLICA_WRITE_ROWS = (
+    ("createCategory", '(data: {name: "replica-c"})', True),
+    ("updateCategory", '(id: "{category}", data: {name: "replica-u"})', True),
+    ("createItem", '(data: {name: "replica-i", categoryId: {category}})', True),
+    ("updateItem", '(id: "{item}", data: {name: "replica-iu"})', False),
+    ("createCategoryViaForm", '(data: {name: "replica-fc"})', True),
+    ("updateCategoryViaForm", '(id: "{category}", data: {name: "replica-fu"})', True),
+    ("createItemViaForm", '(data: {name: "replica-fi", categoryId: {category}})', True),
+    ("createCategoryViaSerializer", '(data: {name: "replica-sc"})', False),
+    ("updateCategoryViaSerializer", '(id: "{category}", data: {name: "replica-su"})', False),
+    ("createItemViaSerializer", '(data: {name: "replica-si", categoryId: {category}})', False),
+)
+
+
+@pytest.mark.parametrize(
+    ("field", "arguments", "router_read"),
+    _REPLICA_WRITE_ROWS,
+    ids=[row[0] for row in _REPLICA_WRITE_ROWS],
+)
+@pytest.mark.usefixtures("_replica_write_schema")
+@pytest.mark.django_db(databases=["default", "shard_b"], transaction=True)
+def test_a_primary_replica_router_refuses_only_the_validation_django_routes_to_the_replica(
+    *,
+    field: str,
+    arguments: str,
+    router_read: bool,
+) -> None:
+    """Django's own validation read routed to the replica is refused; every other write lands.
+
+    A ``unique=True`` field's check, a foreign key's existence check and a ``ModelForm``
+    model-choice lookup read through ``db_for_read``, the replica here, so the model and
+    ``ModelForm`` flavors refuse the write with the masked ``ConfigurationError``, whose
+    unmasked ``DEBUG`` message names the replica and the write alias. A
+    ``UniqueConstraint`` validates on ``db_for_write`` and the serializer flavor pins its
+    validator and relation querysets, so those writes land on ``default`` alone.
+    """
+    seed_data(1, db_alias="default")
+    seed_data(1, db_alias="shard_b")
+    client = _login_products_writer("add_category", "change_category", "add_item", "change_item")
+    category = product_models.Category.objects.using("default").order_by("pk").first()
+    item = product_models.Item.objects.using("default").order_by("pk").first()
+    assert category is not None
+    assert item is not None
+    keys = {"{category}": str(category.pk), "{item}": str(item.pk)}
+    for key, value in keys.items():
+        arguments = arguments.replace(key, value)
+    document = f"mutation {{ {field}{arguments} {{ errors {{ field }} }} }}"
+    router = _ProductsSplitRouter(read="shard_b", write="default")
+    unmasked: JSONObject = {}
+    with override_settings(ROOT_URLCONF=__name__, DATABASE_ROUTERS=[router]):
+        clear_url_caches()
+        try:
+            payload, statements = _capture_payload(document, client=client)
+            if router_read:
+                # A fresh client on the same session loads the toolbar-free middleware.
+                debug_client = Client()
+                debug_client.cookies = client.cookies
+                with override_settings(DEBUG=True, MIDDLEWARE=middleware_without_debug_toolbar()):
+                    unmasked, _ = _capture_payload(document, client=debug_client)
+        finally:
+            clear_url_caches()
+    written = [
+        sql
+        for sql in _touching_tables(statements["default"], "products_category", "products_item")
+        if sql.startswith(("INSERT", "UPDATE"))
+    ]
+    if router_read:
+        _assert_one_refusal(payload, message="An unexpected error occurred.", field=field)
+        assert written == [], statements
+        assert unmasked["data"] is None, unmasked
+        assert json_str(unmasked, "errors", 0, "message").startswith(
+            f"{field[0].upper()}{field[1:]}: a SQL statement was issued on database alias "
+            "'shard_b' during the mutation pipeline, but the mutation's transaction is pinned "
+            "to 'default'.",
+        ), unmasked
+    else:
+        assert payload == {"data": {field: {"errors": []}}}
+        assert len(written) == 1, statements
+        assert _touching_tables(statements["shard_b"], "products_category", "products_item") == []
+        if field == "updateItem":
+            # ``unique_item_per_category`` validates through ``db_for_write``.
+            assert any(
+                sql.startswith('SELECT 1 AS "a" FROM "products_item"')
+                for sql in statements["default"]
+            ), statements
