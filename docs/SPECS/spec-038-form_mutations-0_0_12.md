@@ -1689,10 +1689,10 @@ write flavor rides.
        `Meta.fields` / `Meta.exclude` keeps out of the `model_to_dict` initial, with no
        initial of its own or the consumer's, gets the column's stored value as
        `model_to_dict` reads it. Each initial the resolver sets (that stored value, a single
-       relation's key under `to_field_name`) drops the bound field's cached
-       `BoundField.initial`, the value Django's disabled-field cleaning reads, so one a hook
-       or `__init__` read before is read again
-       (`django_strawberry_framework/forms/resolvers.py::_put_initial`).
+       relation's key under `to_field_name`) is reflected in the cached
+       `BoundField.initial` that Django's disabled-field cleaning reads. The resolver
+       refreshes an injected column's initial and updates a projected relation's
+       already-resolved bound value.
      - **A file field is never disabled.** A file field is Decision 7's upload kind
        (`django_strawberry_framework/forms/converter.py::form_field_kind`: a `FileField` /
        `ImageField`, or any field whose widget is a `forms.FileInput`). Django cleans a
@@ -1782,12 +1782,14 @@ write flavor rides.
      field is the consumer's and is written, as is anything a consumer `save()` writes
      after; a value equal to the form field's own cleaning of the stored value cannot
      be told from that cleaning and keeps the stored value, so a consumer `save()` is
-     where such a value is written. The initial is read through the form's own
-     `get_initial_for_field`, asked of a copy of the field whose widget keeps microseconds
-     (`django_strawberry_framework/forms/resolvers.py::_set_initial`), so an initial
+     where such a value is written. The resolver records the argument and result of the
+     field's native cleaning inside Django's validation, copying mutable containers before
+     subsequent hooks can change them. It compares the consumed initial to the stored
+     value, asking Django's base form for the widget's presentation when necessary
+     (`django_strawberry_framework/forms/resolvers.py::_is_stored_initial`). An initial
      consumer code sets (a `get_form_kwargs` `initial=`, an `__init__`, a
-     `get_initial_for_field` override) is the consumer's and is written as the form
-     cleans it. Under a `get_form` hook that hands the form another instance (a fresh
+     `get_initial_for_field` override) is written as the form cleans it when distinguishable
+     from the stored initial. Under a `get_form` hook that hands the form another instance (a fresh
      copy of the row), the value that instance holds for the omitted column is the one
      kept. It
      matches the `036` model-driven `PartialInput` contract (consistent partial-update

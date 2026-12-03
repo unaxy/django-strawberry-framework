@@ -33,7 +33,7 @@ from django_strawberry_framework import (
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils._narrowing import dict_of
+from django_strawberry_framework.utils._narrowing import dict_of, is_dict
 from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
 from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from tests._catalog_data import categories_from_seed, items_from_seed
@@ -1194,3 +1194,74 @@ def test_omitted_callable_initial_is_resolved_once() -> None:
     branch.refresh_from_db()
     assert (branch.name, branch.city) == ("Initial 1", "New")
     assert reads == ["Initial 1"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("source", ["omitted", "consumer-edit", "provided"])
+def test_json_field_cleaning_runs_once_and_preserves_an_omitted_value(source: str) -> None:
+    """Field normalization alone keeps stored JSON; an explicit hook edit is saved."""
+    row = scalar_models.NullableScalarSpecimen.objects.create(
+        label="Before",
+        payload={"flag": "original"},
+    )
+    cleaned_inputs: list[dict[object, object]] = []
+
+    class NormalizingJson(forms.JSONField):
+        @override
+        def clean(self, value: object) -> object:
+            cleaned = object_result(super().clean, value)
+            if is_dict(cleaned):
+                cleaned_inputs.append(dict(cleaned))
+                cleaned["normalized"] = True
+            return cleaned
+
+    class SpecimenType(DjangoType):
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label",)
+
+    class SpecimenForm(forms.ModelForm[scalar_models.NullableScalarSpecimen]):
+        payload = NormalizingJson(required=False)
+
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label", "payload")
+
+        def clean_payload(self) -> object:
+            payload = dict_of(self.cleaned_data)["payload"]
+            if source == "consumer-edit" and is_dict(payload):
+                payload["consumer"] = True
+            return payload
+
+    class Update(DjangoModelFormMutation):
+        class Meta:
+            form_class = SpecimenForm
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update = DjangoMutationField(Update)
+
+    finalize_django_types()
+    assert registry.get(scalar_models.NullableScalarSpecimen) is SpecimenType
+    data: dict[str, object] = {"label": "After"}
+    if source == "provided":
+        data["payload"] = {"flag": "replacement"}
+    payload = _post(
+        _schema(Mutation),
+        "mutation($id:ID!, $input:SpecimenFormPartialInput!) { update(id:$id,data:$input) "
+        "{ result{ label } errors{ field } } }",
+        {"id": str(row.pk), "input": data},
+    )
+    assert payload == {"data": {"update": {"result": {"label": "After"}, "errors": []}}}
+    row.refresh_from_db()
+    assert row.label == "After"
+    flag = "replacement" if source == "provided" else "original"
+    assert cleaned_inputs == [{"flag": flag}]
+    expected: dict[str, object] = {"flag": flag}
+    if source != "omitted":
+        expected["normalized"] = True
+    if source == "consumer-edit":
+        expected["consumer"] = True
+    assert row.payload == expected

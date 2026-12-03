@@ -220,10 +220,11 @@ from django_strawberry_framework.mutations.resolvers import (
 from django_strawberry_framework.types.converters import _HSTORE_FIELD_CLS
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
-    call_method,
     dict_items,
     instance_state,
+    is_dict,
     is_instance,
+    is_list,
     is_real_instance,
     list_of,
     read_attr,
@@ -245,7 +246,7 @@ from django_strawberry_framework.utils.relations import (
     is_model_class,
     is_single_column_foreign_key,
 )
-from django_strawberry_framework.utils.typing import _FieldAny, object_result
+from django_strawberry_framework.utils.typing import _FieldAny, call_forwarded, object_result
 from django_strawberry_framework.utils.widgets import bound_value as _bound_value
 from django_strawberry_framework.utils.widgets import reads_json_text, widget_entries, widget_keys
 from django_strawberry_framework.utils.write_transaction import (
@@ -301,6 +302,7 @@ if TYPE_CHECKING:
     # The form ``decode_step`` product: the form-keyed bound ``(data, files)`` pair and
     # the names of the declared fields an update's input omitted.
     _DecodedForm: TypeAlias = tuple[dict[str, object], dict[str, object], frozenset[str]]
+    _FieldCleaning: TypeAlias = dict[str, tuple[object, object]]
 
     _FormT = TypeVar("_FormT", bound=forms.BaseForm)
     _FormT_co = TypeVar("_FormT_co", bound=forms.BaseForm, covariant=True)
@@ -1083,6 +1085,7 @@ def _bound_form_or_field_errors(
     instance: models.Model | None,
     specs: Sequence[InputFieldSpec],
     disabled: list[forms.Field] | None = None,
+    field_cleaning: _FieldCleaning | None = None,
 ) -> tuple[_FormT, None] | tuple[None, list[FieldError]]:
     """Construct the bound form and run ``is_valid()`` once (both form flavors).
 
@@ -1178,11 +1181,16 @@ def _bound_form_or_field_errors(
     # Django's ``changed_data`` is a ``cached_property``: a list read before the bind and
     # disabling above is dropped, so ``clean()`` reads one computed from the form it validates.
     _ = instance_state(form).pop("changed_data", None)
-    with checks:
+    if model_form:
+        observed = {} if field_cleaning is None else field_cleaning
+        with checks, _observe_field_cleaning(form, stored, observed):
+            valid = form.is_valid()
+        if valid:
+            _keep_disabled_columns(form, stored, observed)
+    else:
         valid = form.is_valid()
     if not valid:
         return None, _form_errors_to_field_errors(form.errors.as_data(), specs)
-    _keep_disabled_columns(form, stored)
     return form, None
 
 
@@ -1399,7 +1407,7 @@ def _disabled_column_values(
     instance = model_form.instance
     options = model_form._meta
     return {
-        field: field.value_from_object(instance)
+        field: _form_value_snapshot(object_result(field.value_from_object, instance))
         for field in instance._meta.concrete_fields
         if field.name in form.fields
         and (
@@ -1416,7 +1424,65 @@ def _disabled_column_values(
     }
 
 
-def _keep_disabled_columns(form: forms.BaseForm, stored: Mapping[_FieldAny, object]) -> None:
+def _form_value_snapshot(value: object) -> object:
+    """Keep the contents native form cleaning can mutate on a list or JSON object."""
+    return copy.deepcopy(value) if is_list(value) or is_dict(value) else value
+
+
+@contextmanager
+def _observe_field_cleaning(
+    form: forms.BaseForm,
+    stored: Mapping[_FieldAny, object],
+    observed: _FieldCleaning,
+) -> Generator[None]:
+    """Observe the public ``Field.clean()`` calls Django makes during this form's validation.
+
+    Only values whose origin matters later are observed: kept columns and columns
+    whose omitted or null input may need a null correction. Capture the input before a
+    cleaner mutates it and the result before the form's own ``clean_<field>()`` or
+    ``clean()`` can change it. The per-form field hooks are restored on every exit.
+    """
+    names = {field.name for field in stored}
+    names.update(
+        name
+        for name in form.fields
+        if (value := _bound_form_value(form, name)) is None or value is _UNBOUND
+    )
+
+    def observe(
+        name: str,
+        clean: Callable[..., object],
+        *args: object,
+        **kwargs: object,
+    ) -> object:
+        if name in observed:
+            return call_forwarded(clean, args, kwargs)
+        value = _form_value_snapshot(args[0] if args else kwargs.get("value"))
+        result = call_forwarded(clean, args, kwargs)
+        observed[name] = (value, _form_value_snapshot(result))
+        return result
+
+    methods: list[tuple[dict[str, object], object]] = []
+    try:
+        for name in names:
+            field = form.fields[name]
+            state = instance_state(field)
+            methods.append((state, state.get("clean", _UNBOUND)))
+            state["clean"] = partial(observe, name, require(read_attr(field, "clean"), callable))
+        yield
+    finally:
+        for state, method in reversed(methods):
+            if method is _UNBOUND:
+                del state["clean"]
+            else:
+                state["clean"] = method
+
+
+def _keep_disabled_columns(
+    form: forms.BaseForm,
+    stored: Mapping[_FieldAny, object],
+    observed: _FieldCleaning,
+) -> None:
     """Write each kept column's ``stored`` value back where the form field's cleaning made it.
 
     Django cleans a disabled field's initial, which ``ModelForm`` builds from
@@ -1444,49 +1510,49 @@ def _keep_disabled_columns(form: forms.BaseForm, stored: Mapping[_FieldAny, obje
             held: object = field.value_from_object(instance)
             if form.cleaned_data.get(field.name) in empty and held in empty:
                 setattr(instance, field.attname, value)
-        elif _holds_own_cleaning(form, instance, field, value):
-            field.save_form_data(instance, value)
+        elif (native := observed.get(field.name)) is not None:
+            source, cleaned = native
+            if _is_stored_initial(
+                form,
+                form_field,
+                field.name,
+                value,
+                source,
+            ) and _holds_own_cleaning(form, instance, field, cleaned):
+                field.save_form_data(instance, value)
+
+
+def _is_stored_initial(
+    form: forms.BaseForm,
+    form_field: forms.Field,
+    name: str,
+    stored: object,
+    bound: object,
+) -> bool:
+    """Ask Django how the widget presents the stored initial when precision differs."""
+    if bound == stored:
+        return True
+    widget = require_instance(read_attr(form_field, "widget"), forms.Widget)
+    if widget.supports_microseconds or form.initial.get(name, stored) != stored:
+        return False
+    stock = forms.Form(initial={name: stored})
+    return bound == object_result(stock.get_initial_for_field, form_field, name)
 
 
 def _holds_own_cleaning(
     form: forms.BaseForm,
     instance: models.Model,
     field: _FieldAny,
-    source: object,
+    native: object,
 ) -> bool:
-    """Whether ``instance`` holds only the form field's own cleaning of ``source``.
+    """Tell whether the row still holds only the field's observed cleaning.
 
-    ``source`` is the value ``form.instance`` held for a ``disabled`` field's column, an
-    update's omitted field included (``_keep_disabled_columns``), or the bound ``None`` of
-    an explicit ``null`` or the ``_UNBOUND`` of a create's omission on a ``null=True``
-    column (``_coerced_null_fields``). Three readings agree: the field read ``source``
-    (``_bound_form_value``; a ``disabled`` field reads the initial set for it,
-    ``_set_initial``), so no ``get_form`` hook bound its own
-    and no consumer code set the initial; the cleaned value is what the field's
-    ``_clean_bound_field`` makes of it, the value ``Form._clean_fields`` stores before a
-    ``clean_<field>``, so no ``clean_<field>`` or form ``clean()`` set its own; and the
-    instance holds that cleaned value, as ``construct_instance`` wrote it or as
-    ``Model.clean_fields`` converted it (``Field.to_python``), so no model ``clean()`` set
-    its own. A value any of them set is the consumer's and is written, except one equal to
-    the form field's own cleaning of the stored value, which cannot be told from it and
-    keeps the stored value: a consumer ``save()``, which runs after, is where such a value
-    is written.
-
-    ``Model.clean_fields`` converts no empty value (it skips a ``blank=True`` column's, and
-    ``ModelForm`` excludes a ``blank=False`` column whose form field is not required and
-    cleaned empty), so an instance holding anything but an empty cleaned value holds a model
-    ``clean()``'s. Any other cleaned value of a column ``construct_instance`` writes already
-    passed that column's ``to_python`` in the same ``_post_clean``, or the form is invalid,
-    so the conversion repeated here is one Django made and cannot raise.
+    The form's cleaned value still matches what the field returned, and the row
+    still holds that value or the conversion Django's model validation made.
+    A value the consumer changes at either stage is written as given.
     """
-    name = field.name
-    bound_field = form[name]
-    form_field = bound_field.field
-    read = _set_initial(form, name) if form_field.disabled else _bound_form_value(form, name)
-    if read != source:
-        return False
-    cleaned: object = form.cleaned_data.get(name)
-    if cleaned != call_method(form_field, "_clean_bound_field", bound_field):
+    cleaned: object = form.cleaned_data.get(field.name)
+    if cleaned != native:
         return False
     held: object = field.value_from_object(instance)
     if held == cleaned:
@@ -1494,27 +1560,6 @@ def _holds_own_cleaning(
     if cleaned in field.empty_values:
         return False
     return held == object_result(field.to_python, cleaned)
-
-
-def _set_initial(form: forms.BaseForm, name: str) -> object:
-    """Return the initial set for the form's field ``name``, microseconds kept.
-
-    The form's own ``get_initial_for_field`` answers it (``form.initial``, else the field's
-    ``initial``, a callable called, or what a consumer override of the method answers), asked
-    of a copy of the field whose widget keeps microseconds: Django's answer for a ``datetime``
-    / ``time`` under a widget whose ``supports_microseconds`` is false (``DateTimeInput``,
-    ``TimeInput``, ``SplitDateTimeWidget``) replaces the microseconds with zero, the form's
-    presentation of the value rather than the value set (django-trac 22502).
-    """
-    form_field = form.fields[name]
-    widget = require_instance(read_attr(form_field, "widget"), forms.Widget)
-    if widget.supports_microseconds:
-        return read_attr(form[name], "initial")
-    stand_in = copy.copy(form_field)
-    stand_in_widget = copy.copy(widget)
-    stand_in_widget.supports_microseconds = True
-    stand_in.widget = stand_in_widget
-    return call_method(form, "get_initial_for_field", stand_in, name)
 
 
 def _unstorable_cleaned_fields(
@@ -1651,7 +1696,12 @@ def _binds_nothing(form: forms.BaseForm, name: str, *, ignored: Container[str] =
     return not any(key in form.data or key in form.files for key in keys if key not in ignored)
 
 
-def _coerced_null_fields(form: _ModelFormAny, *, creating: bool) -> list[_FieldAny]:
+def _coerced_null_fields(
+    form: _ModelFormAny,
+    observed: _FieldCleaning,
+    *,
+    creating: bool,
+) -> list[_FieldAny]:
     """Return the columns whose bound ``None`` or omitted key their form field cleaned to a value.
 
     ``form.data`` is what ``get_form`` bound (after any override of the hook), read under
@@ -1719,12 +1769,14 @@ def _coerced_null_fields(form: _ModelFormAny, *, creating: bool) -> list[_FieldA
             continue
         if field.null and field.empty_strings_allowed and value == "":
             continue
+        native = observed.get(name)
+        if native is None:
+            continue
         if field.null:
-            if _holds_own_cleaning(form, instance, field, bound):
+            if _holds_own_cleaning(form, instance, field, native[1]):
                 coerced_fields.append(field)
             continue
-        own_cleaning = call_method(form_field, "clean", read_attr(form[name], "data"))
-        if cleaned_data.get(name) == own_cleaning:
+        if cleaned_data.get(name) == native[1]:
             coerced_fields.append(field)
     return coerced_fields
 
@@ -1970,6 +2022,7 @@ def _modelform_write_step(
     # Enabled again however the write ends: a field object a ``get_form`` hook shares across
     # forms is never left disabled for a later request.
     disabled: list[forms.Field] = []
+    field_cleaning: _FieldCleaning = {}
     try:
         bound = _bound_form_or_field_errors(
             mutation_cls,
@@ -1979,6 +2032,7 @@ def _modelform_write_step(
             instance=instance,
             specs=specs,
             disabled=disabled,
+            field_cleaning=field_cleaning,
         )
         if bound[1] is not None:
             return StepFailure(bound[1])
@@ -1986,7 +2040,7 @@ def _modelform_write_step(
         kept_files = _required_file_clears(form)
         if kept_files:
             return StepFailure(_form_errors_to_field_errors(kept_files, specs))
-        coerced_fields = _coerced_null_fields(form, creating=instance is None)
+        coerced_fields = _coerced_null_fields(form, field_cleaning, creating=instance is None)
         refused_fields = [field for field in coerced_fields if not field.null]
         if refused_fields:
             return StepFailure(
