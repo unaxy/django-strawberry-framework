@@ -89,7 +89,7 @@ responsibility must attach to it. This package's public API is `class Meta`, so 
 generation and each responsibility lives at its own seam: annotation in
 `types/converters.py::resolved_relation_annotation`, access in
 `types/resolvers.py::_make_relation_resolver`, visibility at the queryset-owning seams, and
-arguments through the synthesized resolver `__signature__` on `connection.py::DjangoConnectionField`.
+arguments through the field's argument table on `connection.py::DjangoConnectionField`.
 The class would close no consumer-visible gap: `StrawberryDjangoField` is upstream plumbing and
 graphene-django has no analogue. The risk a field class usually prevents, metadata scattered across
 annotations, class attributes, closures and optimizer maps, is answered by `DjangoTypeDefinition`

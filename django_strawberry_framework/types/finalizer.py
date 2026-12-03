@@ -523,8 +523,8 @@ def _synthesize_relation_connections() -> None:
     The synthesized field reuses the spec-030 machinery wholesale:
     ``_connection_type_for`` (per-target connection class + ``totalCount``
     opt-in), ``_build_relation_connection_resolver`` (the relation-manager-
-    seeded pipeline carrying the target's ``_synthesized_signature``
-    ``filter:`` / ``order_by:`` arguments).
+    seeded pipeline) and ``_connection_arguments`` (the target's ``filter:`` /
+    ``order_by:`` arguments).
 
     A non-Node target degrades silently to list-only under the implicit
     default (existing valid schemas keep building) but raises
@@ -550,6 +550,7 @@ def _synthesize_relation_connections() -> None:
     # try/except here.
     from django_strawberry_framework.connection import (  # noqa: PLC0415 - import cycle
         _build_relation_connection_resolver,
+        _connection_arguments,
         _connection_type_for,
     )
 
@@ -594,8 +595,8 @@ def _synthesize_relation_connections() -> None:
                 continue
             # ONE definition read for the whole synthesized field, taken from
             # the REGISTRY rather than from the target class: the connection
-            # class this field publishes, the sidecar arguments its signature
-            # carries, and the model its pipeline seeds and seals against all
+            # class this field publishes, the sidecar arguments it
+            # publishes, and the model its pipeline seeds and seals against all
             # come from that one object, and the target class is never asked.
             target_definition = _definition_or_raise(target_type)
             generated = f"{name}_connection"
@@ -662,6 +663,7 @@ def _synthesize_relation_connections() -> None:
                 ),
             )
             field_obj = require_instance(connection_field, StrawberryField)
+            field_obj.arguments = _connection_arguments(target_definition)
             setattr(field_obj, _SYNTHESIZED_RELATION_CONNECTION_MARKER, True)
             setattr(type_cls, generated, field_obj)
             _register_relation_connection_teardown(
@@ -842,7 +844,7 @@ def finalize_django_types() -> None:
     # Relation-as-Connection synthesis (spec-032 Decision 6): after
     # ``install_globalid_typename_resolver``, before Phase 3 freezes the
     # annotation set - and before ``_bind_filtersets`` / ``_bind_ordersets``,
-    # so the sidecar registrations made by ``_synthesized_signature`` are
+    # so the sidecar registrations made by ``_connection_arguments`` are
     # orphan-validated and materialized in the same finalize.
     _synthesize_relation_connections()
 

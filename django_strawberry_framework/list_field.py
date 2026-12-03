@@ -7,14 +7,16 @@ Extension spec: ``docs/SPECS/spec-050-list_field_arguments-0_0_15.md``.
 from __future__ import annotations
 
 import functools
-import inspect
 from dataclasses import dataclass
 from types import GenericAlias
 from typing import TYPE_CHECKING, ClassVar, Literal, TypeVar, cast, get_args
 
 import strawberry
 from graphql import GraphQLError
+from strawberry.annotation import StrawberryAnnotation
 from strawberry.types import Info
+from strawberry.types.arguments import StrawberryArgument
+from strawberry.types.field import StrawberryField
 
 from .exceptions import ConfigurationError, DjangoStrawberryFrameworkError, _PickledByArguments
 from .optimizer.plans import has_random_term
@@ -31,7 +33,7 @@ from .resource_policy import (
 from .types import DjangoType
 from .types.base import _is_relay_shaped
 from .utils import introspection
-from .utils._narrowing import is_class, is_str
+from .utils._narrowing import is_class, is_str, require_instance
 from .utils.connections import is_supplied, published_page_argument_name
 from .utils.directives import validated_field_directives
 from .utils.errors import coded_error_extensions
@@ -356,70 +358,32 @@ def _normalize_list_arguments(
     )
 
 
-def _synthesized_list_signature(
-    orderset_class: type[OrderSet] | None,
-) -> tuple[inspect.Signature, dict[str, object]]:
-    """Build the resolver ``__signature__`` and ``__annotations__`` for DjangoListField.
+def _optional_arguments(annotations: dict[str, object]) -> list[StrawberryArgument]:
+    """Return the field's GraphQL arguments, in order, each optional and defaulting to ``None``.
 
-    Carries ``offset`` and ``limit`` arguments, plus conditional ``order_by`` when
-    the field captured an ``OrderSet`` for its target. The return annotation is left empty
-    (``inspect.Signature.empty``) and omitted from annotations so the outer class attribute
-    annotation retains sole ownership of outer nullability (``list[T]`` vs ``list[T] | None``).
-
-    ``orderset_class`` is the field's ONE selected class, read from the single
-    definition the target validator returned; the SDL published here and the
-    class the resolver dispatches through are therefore the same object by
-    construction.
+    The list and connection fields publish their sidecar arguments straight into
+    Strawberry's ``StrawberryField.arguments`` table; each resolver keeps its own
+    signature and receives the values as keywords.
     """
-    params: list[inspect.Parameter] = [
-        *_RESERVED_RESOLVER_PARAMETERS,
-        inspect.Parameter(
-            "offset",
-            inspect.Parameter.KEYWORD_ONLY,
+    return [
+        StrawberryArgument(
+            python_name=name,
+            graphql_name=None,
+            type_annotation=StrawberryAnnotation(annotation),
             default=None,
-            annotation=int | None,
-        ),
-        inspect.Parameter(
-            "limit",
-            inspect.Parameter.KEYWORD_ONLY,
-            default=None,
-            annotation=int | None,
-        ),
+        )
+        for name, annotation in annotations.items()
     ]
-    annotations: dict[str, object] = {"info": Info, "offset": int | None, "limit": int | None}
-
-    if orderset_class is not None:
-        order_parameter, annotations["order_by"] = _order_by_parameter(orderset_class)
-        params.append(order_parameter)
-
-    return inspect.Signature(params, return_annotation=inspect.Signature.empty), annotations
 
 
-#: The ``root`` / ``info`` parameters every synthesized field resolver opens with.
-#: Strawberry binds the source value to ``root`` and the resolver ``Info`` to ``info``
-#: without publishing either as a GraphQL argument.
-_RESERVED_RESOLVER_PARAMETERS: tuple[inspect.Parameter, ...] = (
-    inspect.Parameter("root", inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None),
-    inspect.Parameter("info", inspect.Parameter.KEYWORD_ONLY, annotation=Info),
-)
+def _order_by_annotation(orderset_class: type[OrderSet]) -> object:
+    """Return the one ``orderBy:`` argument type, ``list[<OrderSet input>] | None``.
 
-
-def _order_by_parameter(orderset_class: type[OrderSet]) -> tuple[inspect.Parameter, object]:
-    """Return the optional ``order_by`` resolver parameter and its annotation.
-
-    The one ``orderBy:`` argument shape, ``list[<OrderSet input>] | None``, the list and
-    connection fields publish for a target declaring ``Meta.orderset_class``.
+    The list and connection fields publish it for a target declaring ``Meta.orderset_class``.
     """
     from .orders import order_input_type  # noqa: PLC0415 - keeps orders/filters out of the root graph
 
-    annotation = GenericAlias(list, (order_input_type(orderset_class),)) | None
-    parameter = inspect.Parameter(
-        "order_by",
-        inspect.Parameter.KEYWORD_ONLY,
-        default=None,
-        annotation=annotation,
-    )
-    return parameter, annotation
+    return GenericAlias(list, (order_input_type(orderset_class),)) | None
 
 
 def _order_required_error(
@@ -684,7 +648,7 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
         validate_collection_bound(max_rows, field="DjangoListField max_rows")
     validate_trusted_flag(trusted_max_rows, field="DjangoListField trusted_max_rows")
     # ONE definition read for the whole field: the validator's read is what the
-    # signature, the SDL, the default seed, both visibility seals, and every
+    # argument table, the SDL, the default seed, both visibility seals, and every
     # resolver dispatch below run on.
     definition = _validate_djangotype_target(target_type, resolver, field="DjangoListField")
     # The registry keys each definition by its own class, so ``origin`` is ``target_type``.
@@ -761,7 +725,7 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
             info: Info[object, object],
             **arguments: object,
         ) -> object:
-            # The published signature carries ``root``; the default reads the model instead.
+            # The wrapper's signature carries ``root``; the default reads the model instead.
             del root
             args_record = normalize(info, arguments)
             return _run_pipeline(base_queryset(target_model), info, args_record)
@@ -858,17 +822,17 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
 
         wrapped = _async_wrap(user_resolver) if is_async_callable(user_resolver) else _sync_wrap()
 
-    signature, annotations = _synthesized_list_signature(orderset_class)
-    wrapped.__signature__ = signature
-    wrapped.__annotations__ = annotations
-
-    # The field object stands in for the value it resolves to (see the docstring).
-    return cast(
-        "list[_TargetT]",
-        strawberry.field(
-            resolver=wrapped,
-            description=description,
-            deprecation_reason=deprecation_reason,
-            directives=directives,
-        ),
+    # The class attribute annotation alone owns the field type and its outer nullability.
+    del wrapped.__annotations__["return"]
+    field = strawberry.field(
+        resolver=wrapped,
+        description=description,
+        deprecation_reason=deprecation_reason,
+        directives=directives,
     )
+    arguments: dict[str, object] = {"offset": int | None, "limit": int | None}
+    if orderset_class is not None:
+        arguments["order_by"] = _order_by_annotation(orderset_class)
+    require_instance(field, StrawberryField).arguments = _optional_arguments(arguments)
+    # The field object stands in for the value it resolves to (see the docstring).
+    return cast("list[_TargetT]", field)

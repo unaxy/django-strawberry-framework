@@ -25,11 +25,9 @@ The window-pagination surface (Decision 5 / Decision 6 / Decision 7 / Decision 1
 
 - ``DjangoConnectionField(target_type, *, resolver=None, ...)`` - the PascalCase
   factory: validates the target (the four ``DjangoListField``-style guards plus
-  a Relay-Node guard), synthesizes a resolver whose ``__signature__`` carries
-  the ``filter`` / ``order_by`` parameters derived from the type's sidecars
-  (so Strawberry's native resolver-argument derivation emits ``filter:`` /
-  ``orderBy:``), and returns ``relay.connection(_connection_type_for(target_type, definition),
-  resolver=<synthesized>, ...)``.
+  a Relay-Node guard), builds ``relay.connection(_connection_type_for(target_type,
+  definition), resolver=<synthesized>, ...)`` and sets its ``arguments`` to the
+  ``filter`` / ``order_by`` arguments derived from the type's sidecars.
 - The synthesized resolver runs the composition pipeline
   (visibility -> filter -> orderBy -> default-order -> optimizer-plan) before
   ``ConnectionExtension`` slices the queryset, with the ``Manager`` / ``QuerySet``
@@ -71,6 +69,7 @@ from graphql import GraphQLError
 from strawberry import relay
 from strawberry.relay.types import NodeIterableType
 from strawberry.types import Info, get_object_definition
+from strawberry.types.arguments import StrawberryArgument
 from strawberry.types.field import StrawberryField
 from strawberry.utils.await_maybe import AwaitableOrValue, await_maybe
 from strawberry.utils.inspect import in_async_context
@@ -86,8 +85,8 @@ from .keyset import (
     keyset_contract_error,
 )
 from .list_field import (
-    _RESERVED_RESOLVER_PARAMETERS,
-    _order_by_parameter,
+    _optional_arguments,
+    _order_by_annotation,
     _validate_relay_djangotype_target,
 )
 from .optimizer._context import planned_window
@@ -1500,7 +1499,7 @@ def _connection_type_for(
 
 
 # =============================================================================
-# DjangoConnectionField - factory, synthesized-signature resolver, pipeline
+# DjangoConnectionField - factory, sidecar arguments, resolver, pipeline
 # =============================================================================
 
 
@@ -1935,60 +1934,37 @@ def _pipeline_for_executor(
     )
 
 
-def _synthesized_signature(
-    target_type: type[DjangoType],
-    definition: DjangoTypeDefinition,
-) -> tuple[inspect.Signature, dict[str, object]]:
-    """Build the resolver ``__signature__`` + ``__annotations__`` carrying the sidecar args.
+def _connection_arguments(definition: DjangoTypeDefinition) -> list[StrawberryArgument]:
+    """Return the connection field's sidecar arguments for its ``StrawberryField.arguments``.
 
-    spec-030 Decision 6: the resolver's signature is the SDL contract. The return
-    annotation is ``Iterable[target_type]`` (which ``ConnectionExtension.apply``
-    requires); ``info`` is included so the resolver receives it; ``filter`` /
-    ``order_by`` are added only for the sidecars the type declares, with the
-    SAME ``filter_input_type(FS)`` / ``list[order_input_type(OS)]`` lazy
-    ``LazyType`` shapes a hand-written filter/order resolver uses. Calling
-    those helpers ALSO registers the FilterSet / OrderSet against the
-    ``_helper_referenced_filtersets`` / ``_helper_referenced_ordersets`` orphan
-    ledgers, so ``finalize_django_types`` orphan validation stays honest - no
-    separate ``.add(...)`` is needed or wanted. The
-    ``search:`` argument is NOT generated (search is the planned spec-062 surface).
+    spec-030 Decision 6: ``filter`` / ``order_by`` are published only for the
+    sidecars the type declares, with the SAME ``filter_input_type(FS)`` /
+    ``list[order_input_type(OS)]`` lazy ``LazyType`` shapes a hand-written
+    filter/order resolver uses; ``ConnectionExtension.apply`` appends the
+    pagination arguments after them. Calling those helpers ALSO registers the
+    FilterSet / OrderSet against the ``_helper_referenced_filtersets`` /
+    ``_helper_referenced_ordersets`` orphan ledgers, so ``finalize_django_types``
+    orphan validation stays honest - no separate ``.add(...)`` is needed or
+    wanted. The ``search:`` argument is NOT generated (search is the planned
+    spec-062 surface).
     """
     # Imported at call time (schema build), not module scope: a module-level
     # import would make bare ``import django_strawberry_framework`` (which pulls
     # in ``connection`` via ``__init__``) eagerly import the ``filters`` /
     # ``orders`` subpackages, breaking the lazy-subpackage contract pinned by
     # ``tests/filters/test_finalizer.py`` and ``tests/orders/test_inputs.py``.
-    # These helpers are only needed when building a field's synthesized
-    # signature, so a function-local import keeps the top-level package import
-    # lazy while preserving the generated ``filter:`` / ``orderBy:`` arguments.
     from .filters import filter_input_type  # noqa: PLC0415 - keeps orders/filters out of the root graph
 
-    # Strawberry passes the reserved ``root`` / ``info`` at call time (so the
-    # consumer-``resolver=`` path gets both) while only the sidecar params below
-    # become real arguments.
-    params: list[inspect.Parameter] = [*_RESERVED_RESOLVER_PARAMETERS]
-    annotations: dict[str, object] = {"info": Info}
+    arguments: dict[str, object] = {}
     if definition.filterset_class is not None:
         # ``filter_input_type`` returns a ``strawberry.LazyType``, whose ``__or__`` widens
         # with ``| None``
-        filter_ann = optional_annotation(filter_input_type(definition.filterset_class))
-        params.append(
-            inspect.Parameter(
-                CONNECTION_FILTER_KWARG,
-                inspect.Parameter.KEYWORD_ONLY,
-                default=None,
-                annotation=filter_ann,
-            ),
+        arguments[CONNECTION_FILTER_KWARG] = optional_annotation(
+            filter_input_type(definition.filterset_class),
         )
-        annotations[CONNECTION_FILTER_KWARG] = filter_ann
     if definition.orderset_class is not None:
-        order_parameter, annotations[CONNECTION_ORDER_KWARG] = _order_by_parameter(
-            definition.orderset_class,
-        )
-        params.append(order_parameter)
-    return_annotation = GenericAlias(Iterable, (target_type,))
-    annotations["return"] = return_annotation
-    return inspect.Signature(params, return_annotation=return_annotation), annotations
+        arguments[CONNECTION_ORDER_KWARG] = _order_by_annotation(definition.orderset_class)
+    return _optional_arguments(arguments)
 
 
 def _async_connection_resolver(
@@ -2064,7 +2040,7 @@ def _build_connection_resolver(
     resolver: Callable[..., object] | None,
     definition: DjangoTypeDefinition,
 ) -> Callable[..., object]:
-    """Build the field resolver: the pipeline body plus the synthesized signature.
+    """Build the field resolver: the pipeline body plus its ``Iterable[target_type]`` return.
 
     The body pops ``filter`` / ``order_by`` (forwarded by ``ConnectionExtension``
     as ``**kwargs``) and runs the composition pipeline (spec-030 Decision 10).
@@ -2099,9 +2075,8 @@ def _build_connection_resolver(
         _resolve = _async_connection_resolver(target_type, resolver, definition)
     else:
         _resolve = _sync_connection_resolver(target_type, resolver, definition)
-    signature, annotations = _synthesized_signature(target_type, definition)
-    _resolve.__signature__ = signature
-    _resolve.__annotations__ = annotations
+    # ``ConnectionExtension.apply`` reads the node type off the resolver's return annotation.
+    _resolve.__annotations__["return"] = GenericAlias(Iterable, (target_type,))
     return _resolve
 
 
@@ -2174,7 +2149,7 @@ def _build_relation_connection_resolver(
 
     ``definition`` is the TARGET's definition, resolved once by the finalizer
     from the registry and handed in. The connection class the generated field
-    publishes, the sidecar arguments this resolver's signature carries, the ones
+    publishes, the sidecar arguments the field publishes beside it, the ones
     its pipeline applies, and the model its visibility seals validate against
     all come from that one object; the resolver never reads
     ``__django_strawberry_definition__`` off the target class at all.
@@ -2277,9 +2252,7 @@ def _build_relation_connection_resolver(
             order_by_input=order_by_input,
         )
 
-    signature, annotations = _synthesized_signature(target_type, definition)
-    _resolve.__signature__ = signature
-    _resolve.__annotations__ = annotations
+    _resolve.__annotations__["return"] = GenericAlias(Iterable, (target_type,))
     return _resolve
 
 
@@ -2335,16 +2308,16 @@ def DjangoConnectionField(  # noqa: N802 - PascalCase for graphene-django parity
     # The registry keys each definition by its own class, so ``origin`` is ``target_type``.
     node_type = definition.origin
     # The field object stands in for the value it resolves to (see the docstring).
-    return cast(
-        "DjangoConnection[NodeType]",
-        relay.connection(
-            _connection_type_for(node_type, definition),
-            resolver=_build_connection_resolver(node_type, resolver, definition),
-            description=description,
-            deprecation_reason=deprecation_reason,
-            # One shared gate for every field factory (list, mutation, node, auth,
-            # connection): a bare string would iterate char-wise into Strawberry;
-            # see ``utils/directives.py``.
-            directives=validated_field_directives("DjangoConnectionField", directives),
-        ),
+    field = object_result(
+        relay.connection,
+        _connection_type_for(node_type, definition),
+        resolver=_build_connection_resolver(node_type, resolver, definition),
+        description=description,
+        deprecation_reason=deprecation_reason,
+        # One shared gate for every field factory (list, mutation, node, auth,
+        # connection): a bare string would iterate char-wise into Strawberry;
+        # see ``utils/directives.py``.
+        directives=validated_field_directives("DjangoConnectionField", directives),
     )
+    require_instance(field, StrawberryField).arguments = _connection_arguments(definition)
+    return cast("DjangoConnection[NodeType]", field)

@@ -21,8 +21,8 @@ Meta.optimizer_hints,metaoptimizer_hints,Typo-guard precedent for Meta.relation_
 Meta.fields_class,metafields_class,Named in Non-goals as a later-version surface
 FilterSet,filterset,Filter sidecar; its FILTER_INVALID GraphQLError precedent shapes GLOBALID_INVALID
 OrderSet,orderset,Ordering sidecar carried onto synthesized relation connections
-filter_input_type,filter_input_type,Lazy annotation helper the synthesized signature reuses
-order_input_type,order_input_type,Lazy annotation helper the synthesized signature reuses
+filter_input_type,filter_input_type,Lazy annotation helper the connection argument table reuses
+order_input_type,order_input_type,Lazy annotation helper the connection argument table reuses
 finalize_django_types,finalize_django_types,Phase 2.5 hosts the relation-as-Connection synthesis and the no-Node-types ledger check
 ConfigurationError,configurationerror,Diagnostics + relation_shapes validation failure type; converted to GraphQLError at root-field boundary
 SyncMisuseError,syncmisuseerror,Sync-context async-get_queryset marker inherited unchanged by root fields and relation connections

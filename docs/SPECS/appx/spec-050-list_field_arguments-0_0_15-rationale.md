@@ -10,8 +10,9 @@ derivations that do not change how a decision is implemented.
   decision's own heading and anchor, so a citation such as "Decision 1's rejected alternatives"
   resolves to exactly one place. A decision with neither has no entry.
 - **Load-bearing carve-outs.** Two things stay in the spec even though they read like
-  deliberation: the parallel signature builder in [Decision 1][spec-050-d1] (importing the
-  connection's builder would close a module cycle, because `connection.py` imports `list_field.py`),
+  deliberation: the argument helpers living in the list-field module in [Decision 1][spec-050-d1]
+  (housing them in the connection module would close a module cycle, because `connection.py`
+  imports `list_field.py`),
   and the strict pipeline ordering with mechanical validation in [Decision 5][spec-050-d5]
   (visibility precedes ordering, which precedes slicing). When it is unclear whether a sentence is
   deliberation or instruction, it stays in the spec.
@@ -77,7 +78,7 @@ appear, are:
 
 ## Decision entries
 
-### Decision 1 — synthesize one resolver signature; do not widen consumer resolvers
+### Decision 1 — publish one argument table; do not widen consumer resolvers
 
 Spec: [Decision 1][spec-050-d1].
 
@@ -504,7 +505,7 @@ carries the reasons.
 [spec-030]: ../spec-030-connection_field-0_0_9.md
 [spec-047]: ../spec-047-resource_policy-0_0_14.md
 [spec-050]: ../spec-050-list_field_arguments-0_0_15.md
-[spec-050-d1]: ../spec-050-list_field_arguments-0_0_15.md#decision-1--synthesize-one-resolver-signature-do-not-widen-consumer-resolvers
+[spec-050-d1]: ../spec-050-list_field_arguments-0_0_15.md#decision-1--publish-one-argument-table-do-not-widen-consumer-resolvers
 [spec-050-d10]: ../spec-050-list_field_arguments-0_0_15.md#decision-10--coercion-errors-stay-graphql-owned-runtime-domain-errors-are-package-owned
 [spec-050-d12]: ../spec-050-list_field_arguments-0_0_15.md#decision-12--graphql-core-workarounds-have-a-dependency-owned-lifecycle
 [spec-050-d13]: ../spec-050-list_field_arguments-0_0_15.md#decision-13--configuration-authority-is-schema-state-everything-per-request-is-operation-state

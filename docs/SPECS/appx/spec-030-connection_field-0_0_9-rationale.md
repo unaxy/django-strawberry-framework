@@ -72,19 +72,20 @@ Spec: [Decision 5 — Factory-function mechanism, Meta-only derivation][spec-030
 - **Keep `filters=` / `order=` / `total_count=` overrides.** Rejected: they leave the API undecided and force per-field connection-type variants (naming/caching cost); `Meta`-driven is the borrow and the primary surface. An override would be additive, with its own validation / precedence / naming rules.
 - **A `DjangoConnectionField` class (descriptor).** Rejected: diverges from the shipped `DjangoListField` factory shape for no gain.
 
-## Decision 6 — Sidecar-derived arguments via a synthesized resolver signature
+## Decision 6 — Sidecar-derived arguments via the field's argument table
 
-Spec: [Decision 6 — Sidecar-derived arguments via a synthesized resolver signature][spec-030-d6].
+Spec: [Decision 6 — Sidecar-derived arguments via the field's argument table][spec-030-d6].
 
 ### Justification
 
-- It reuses Strawberry's native resolver-argument derivation and the exact `filter_input_type` / `order_input_type` shapes the hand-written resolvers use, so a connection field and a hand-written resolver on the same type resolve to the *same* `<Type>FilterInputType` (Apollo-cache friendly) and inherit active-input gating, `check_*_permission` propagation, and [`RelatedFilter`][glossary-relatedfilter] / [`RelatedOrder`][glossary-relatedorder] visibility scoping unchanged.
-- It needs no custom field-extension class for the common path — the resolver signature *is* the SDL contract.
+- It uses Strawberry's public `StrawberryField.arguments` table and the exact `filter_input_type` / `order_input_type` shapes the hand-written resolvers use, so a connection field and a hand-written resolver on the same type resolve to the *same* `<Type>FilterInputType` (Apollo-cache friendly) and inherit active-input gating, `check_*_permission` propagation, and [`RelatedFilter`][glossary-relatedfilter] / [`RelatedOrder`][glossary-relatedorder] visibility scoping unchanged.
+- It needs no custom field-extension class for the common path — the field's argument table *is* the SDL contract, and the resolver keeps its own Python signature.
 
 ### Alternatives considered (and rejected)
 
 - **Rely on the helpers alone.** Rejected: they return annotations and write ledgers; nothing adds the arguments to the field.
-- **A custom `FieldExtension.apply(...)` appending `StrawberryArgument`s.** Not needed: signature derivation composes with `relay.connection()`'s `ConnectionExtension`, which merges the resolver-signature arguments with its pagination arguments and forwards the non-pagination kwargs to the resolver. An extension that appends `filter` / `order_by` before field build and pops them in `resolve` would produce the same SDL through a second mechanism.
+- **A custom `FieldExtension.apply(...)` appending `StrawberryArgument`s.** Not needed: the argument table set at field construction composes with `relay.connection()`'s `ConnectionExtension`, which appends its pagination arguments to the same table and forwards the non-pagination kwargs to the resolver. An extension that appends `filter` / `order_by` and pops them in `resolve` would produce the same SDL through a second mechanism.
+- **A synthesized resolver `__signature__` (and parallel `__annotations__`).** Rejected: Strawberry would derive the same arguments from it, but the field would carry a hand-built `inspect.Signature` beside the Python signature the resolver really has, a second description of one contract.
 - **Generate fresh per-connection-field input types.** Rejected: duplicate GraphQL input types per field, breaking Apollo cache reuse and the stable-name contract.
 
 ## Decision 7 — Composition pipeline: visibility→filter→order→default-order→optimizer
@@ -224,7 +225,7 @@ A flat module matches `list_field.py`; exporting in the slice that proves the ex
 [spec-030-d3]: ../spec-030-connection_field-0_0_9.md#decision-3--build-on-strawberrys-native-relay-machinery-but-own-the-first--last-guard
 [spec-030-d4]: ../spec-030-connection_field-0_0_9.md#decision-4--djangoconnectiont-base-plus-per-target-concrete-connection-classes
 [spec-030-d5]: ../spec-030-connection_field-0_0_9.md#decision-5--factory-function-mechanism-meta-only-derivation
-[spec-030-d6]: ../spec-030-connection_field-0_0_9.md#decision-6--sidecar-derived-arguments-via-a-synthesized-resolver-signature
+[spec-030-d6]: ../spec-030-connection_field-0_0_9.md#decision-6--sidecar-derived-arguments-via-the-fields-argument-table
 [spec-030-d7]: ../spec-030-connection_field-0_0_9.md#decision-7--composition-pipeline-visibilityfilterorderdefault-orderoptimizer
 [spec-030-d8]: ../spec-030-connection_field-0_0_9.md#decision-8--metaconnection-opt-in-key-stored-on-the-definition
 [spec-030-d9]: ../spec-030-connection_field-0_0_9.md#decision-9--cursor-encoding-delegated-to-strawberry-keyset-cursors-are-a-separate-opt-in

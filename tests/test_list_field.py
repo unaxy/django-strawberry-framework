@@ -45,7 +45,7 @@ import gc
 import inspect
 import warnings
 from collections.abc import Callable, Generator
-from types import SimpleNamespace
+from types import GenericAlias, SimpleNamespace
 from typing import NoReturn, TypeVar
 
 import pytest
@@ -63,6 +63,7 @@ from strawberry.schema_directive import Location as _DirectiveLocation
 from strawberry.schema_directive import schema_directive as _schema_directive
 from strawberry.types import Info
 from strawberry.types.arguments import StrawberryArgument
+from strawberry.types.field import StrawberryField
 from typing_extensions import Self, override
 
 import django_strawberry_framework.resource_policy as rp
@@ -87,7 +88,6 @@ from django_strawberry_framework.list_field import (
     _handle_non_queryset_rejections_async,
     _ListArguments,
     _normalize_list_arguments,
-    _synthesized_list_signature,
     _validate_djangotype_target,
 )
 from django_strawberry_framework.orders import (
@@ -100,7 +100,7 @@ from django_strawberry_framework.resource_policy import (
     ResourcePolicy,
     _windowed_rows,
 )
-from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils._narrowing import read_attr, require_instance
 from django_strawberry_framework.utils._queryset_private import (
     set_queryset_hints,
 )
@@ -639,7 +639,7 @@ def test_normalize_list_arguments_names_offset_before_limit_on_direct_call_non_i
 
 
 def test_list_field_signature_without_orderset() -> None:
-    """Target without Meta.orderset_class generates signature with info, offset, limit, and empty return."""
+    """Target without Meta.orderset_class publishes offset and limit; the resolver has no return."""
 
     class NoOrderType(DjangoType):
         class Meta:
@@ -649,23 +649,18 @@ def test_list_field_signature_without_orderset() -> None:
     assert registry.get(Item) is NoOrderType
 
     finalize_django_types()
-    sig, ann = _synthesized_list_signature(None)
+    field = require_instance(DjangoListField(NoOrderType), StrawberryField)
 
-    assert sig.parameters["info"].kind == inspect.Parameter.KEYWORD_ONLY
-    assert sig.parameters["offset"].kind == inspect.Parameter.KEYWORD_ONLY
-    assert read_attr(sig.parameters["offset"], "default") is None
-    assert read_attr(sig.parameters["offset"], "annotation") == int | None
-    assert sig.parameters["limit"].kind == inspect.Parameter.KEYWORD_ONLY
-    assert read_attr(sig.parameters["limit"], "default") is None
-    assert read_attr(sig.parameters["limit"], "annotation") == int | None
-    assert "order_by" not in sig.parameters
-    assert "orderBy" not in sig.parameters
-    assert read_attr(sig, "return_annotation") is inspect.Signature.empty
-    assert "return" not in ann
+    assert [
+        (argument.python_name, argument.type_annotation.annotation, argument.default)
+        for argument in field.arguments
+    ] == [("offset", int | None, None), ("limit", int | None, None)]
+    signature = read_attr(read_attr(field, "base_resolver"), "signature")
+    assert read_attr(signature, "return_annotation") is inspect.Signature.empty
 
 
 def test_list_field_signature_with_orderset() -> None:
-    """Target with Meta.orderset_class adds order_by parameter registered in orphan ledger."""
+    """Target with Meta.orderset_class adds an order_by argument registered in the orphan ledger."""
 
     class ItemOrder(OrderSet):
         class Meta:
@@ -681,17 +676,20 @@ def test_list_field_signature_with_orderset() -> None:
     assert registry.get(Item) is WithOrderType
 
     finalize_django_types()
-    sig, ann = _synthesized_list_signature(ItemOrder)
+    field = require_instance(DjangoListField(WithOrderType), StrawberryField)
 
-    assert "order_by" in sig.parameters
-    assert sig.parameters["order_by"].kind == inspect.Parameter.KEYWORD_ONLY
-    assert read_attr(sig.parameters["order_by"], "default") is None
-    assert read_attr(sig.parameters["order_by"], "annotation") == ann["order_by"]
-
-    order_input_type(ItemOrder)
+    order_annotation = GenericAlias(list, (order_input_type(ItemOrder),)) | None
+    assert [
+        (argument.python_name, argument.type_annotation.annotation, argument.default)
+        for argument in field.arguments
+    ] == [
+        ("offset", int | None, None),
+        ("limit", int | None, None),
+        ("order_by", order_annotation, None),
+    ]
     assert ItemOrder in _helper_referenced_ordersets
-    assert read_attr(sig, "return_annotation") is inspect.Signature.empty
-    assert "return" not in ann
+    signature = read_attr(read_attr(field, "base_resolver"), "signature")
+    assert read_attr(signature, "return_annotation") is inspect.Signature.empty
 
 
 @pytest.mark.django_db

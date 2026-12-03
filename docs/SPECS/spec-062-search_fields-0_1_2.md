@@ -33,8 +33,8 @@ Filtering, `DONE-030-0.0.9` `DjangoConnectionField`) and the landing seams
 already exist in the tree: `filters/inputs.py::LOOKUP_PREFIXES` +
 `construct_search` (landed by spec-027 Decision 2 under a broad
 future-search reservation that Slice 1 retargets to card 063) and the
-`connection.py::_synthesized_signature` docstring's "The `search:` argument
-is NOT generated (search is `0.1.2`)" reservation.
+`connection.py::_connection_arguments` docstring's "The ``search:`` argument
+is NOT generated" reservation.
 
 Status: **PLANNED — no slice built yet.**
 Five slices: Slice 1 (**`filters/search.py` core** — the runtime search
@@ -139,8 +139,8 @@ is the audit ledger. Load-bearing entries:
   `DEFERRED_META_KEYS` to `ALLOWED_META_KEYS`
   ([Decision 8](#decision-8--metasearch_fields-promotes-in-this-card)).
 - [ ] **Slice 3 — connection wiring.** `CONNECTION_SEARCH_KWARG` in
-  `utils/connections.py`, the synthesized nullable `search: String`
-  argument in `connection.py::_synthesized_signature`, the sync/async
+  `utils/connections.py`, the nullable `search: String` argument in
+  `connection.py::_connection_arguments`, the sync/async
   search steps in `_pipeline_sync` / `_pipeline_async` (visibility-aware
   and permission-gated), row-preserving relational compilation through
   `optimizer/predicates.py::related_rows_exist`
@@ -214,9 +214,9 @@ viewer cannot see.
   there. This spec supersedes that placement
   ([Decision 1](#decision-1--search-support-lives-in-filterssearchpy-not-inside-filterset));
   Slice 1 removes the TODO.
-- `connection.py::_synthesized_signature` generates `filter:` / `orderBy:`
-  keyword-only params from the type's declared sidecars and explicitly
-  documents "The `search:` argument is NOT generated (search is `0.1.2`)".
+- `connection.py::_connection_arguments` generates the `filter:` / `orderBy:`
+  field arguments from the type's declared sidecars and explicitly
+  documents "The ``search:`` argument is NOT generated".
   `_pipeline_sync` / `_pipeline_async` run visibility → filter → orderBy →
   `_finalize_queryset` (deterministic total order + optimizer plan).
 - `utils/connections.py` pins `CONNECTION_FILTER_KWARG = "filter"` /
@@ -381,9 +381,9 @@ Element classification:
   the sole lookup; the Django `__` spelling of relation paths (their
   compilation is diverged, below).
 - **Engine-adapted**: argument generation moves from graphene's
-  `Field.args` property merge to this package's synthesized-resolver
-  signature (`connection.py::_synthesized_signature`, spec-030 Decision 6:
-  the resolver signature IS the SDL contract); application moves from the
+  `Field.args` property merge to this package's field argument table
+  (`connection.py::_connection_arguments`, spec-030 Decision 6: the
+  argument table IS the SDL contract); application moves from the
   filterset's `qs` property to dedicated sync/async pipeline steps
   ([Decision 1](#decision-1--search-support-lives-in-filterssearchpy-not-inside-filterset)),
   because this package's `FilterSet.apply_sync` / `apply_async` entry
@@ -587,14 +587,14 @@ guarantee the filter converter already relies on.
 ### Decision 3 — The argument is synthesized, nullable, and gated on the declaration
 
 `utils/connections.py` gains `CONNECTION_SEARCH_KWARG = "search"`.
-`connection.py::_synthesized_signature`
-appends a keyword-only `search: str | None = None` parameter exactly when
+`connection.py::_connection_arguments`
+appends an optional `search: str | None = None` argument exactly when
 `definition.search_fields` is non-`None` — the same
 declared-sidecar-only discipline `filter:` / `orderBy:` follow (spec-030
-Decision 6: the synthesized resolver signature is the SDL contract). No
+Decision 6: the field's argument table is the SDL contract). No
 declaration → no argument in SDL, matching upstream's `search_args`
-property gate. The stale "`search:` is NOT generated (search is `0.1.2`)"
-docstring sentence is replaced by the real wiring.
+property gate. The "``search:`` argument is NOT generated" docstring
+sentence is replaced by the real wiring.
 
 The non-queryset-source guard does NOT extend automatically — the guard
 chain names `filter` / `order_by` explicitly (see Current state).
@@ -617,7 +617,7 @@ The predicate's canonical definition CANNOT live in `filters/search.py`:
 `filters/__init__.py`'s full filter-subsystem imports — violating the
 documented lazy-subpackage invariant (bare
 `import django_strawberry_framework` must leave `filters` / `orders`
-absent from `sys.modules`; `connection.py::_synthesized_signature`'s
+absent from `sys.modules`; `connection.py::_connection_arguments`'s
 function-local sidecar imports exist to preserve exactly this, and
 `tests/filters/test_finalizer.py::test_registry_clear_works_without_filters_imported`
 pins it in a subprocess). The canonical `active_search` therefore lives

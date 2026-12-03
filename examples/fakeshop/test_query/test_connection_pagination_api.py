@@ -833,7 +833,7 @@ def _async_genre_connection_schema() -> DjangoSchema:
     types the current reload registered.
     """
     # The composed project schema is imported first so the sidecar input
-    # classes this field's synthesized signature forward-references have
+    # classes this field's argument table forward-references have
     # been materialized by ``finalize_django_types``.
     importlib.import_module("config.schema")
 

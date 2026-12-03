@@ -40,7 +40,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
   - [ ] Flat module `django_strawberry_framework/list_field.py` (placement decision: see [Decision 1](#decision-1--module-location-mechanism--public-export)) houses the `DjangoListField` symbol.
   - [ ] `DjangoListField` is a **factory function**. The factory returns `strawberry.field(resolver=<wrapped>, description=..., deprecation_reason=..., directives=...)`. Consumer usage is `all_branches: list[BranchType] = DjangoListField(BranchType)` — Strawberry reads the consumer's class-attribute annotation for the outer GraphQL list shape (`list[BranchType]` → `[BranchType!]!`, `list[BranchType] | None` → `[BranchType!]`), so the factory does NOT need to override the annotation.
   - [ ] `ruff` rule **N802** is suppressed on the `def DjangoListField(...)` line with a per-line `# noqa: N802` naming graphene-django parity: the PascalCase shape is intentional, and a per-file ignore would hide future violations.
-  - [ ] `target_type` is captured via closure; it is never a first positional resolver argument. The wrapper's published signature is synthesized by `_synthesized_list_signature` as `(root, info: strawberry.types.Info)` plus the list arguments [`spec-050`][spec-050] owns, because Strawberry treats every signature parameter as a GraphQL argument.
+  - [ ] `target_type` is captured via closure; it is never a first positional resolver argument. The wrapper's own signature is `(root=None, *, info, **arguments)`; the field's `StrawberryField.arguments` table, built by `django_strawberry_framework/list_field.py::_optional_arguments`, publishes the list arguments [`spec-050`][spec-050] owns, and the wrapper receives them through `**arguments`.
   - [ ] Default resolver body: `base_queryset(target_model)` (`django_strawberry_framework/utils/querysets.py::base_queryset`, the `model._default_manager.all()` seed), then `django_strawberry_framework/list_field.py::_execute_queryset_pipeline_sync` or `::_execute_queryset_pipeline_async` — the visibility hook first (`apply_type_visibility_sync` / `apply_type_visibility_async`; an async `get_queryset` met on the sync path is rejected with `SyncMisuseError` per [Decision 3](#decision-3--get_queryset-and-async-symmetry)), then any ordering and offset guard, then the row bound LAST through `django_strawberry_framework/resource_policy.py::_windowed_rows`, after the visibility hook has composed onto the unsliced source.
   - [ ] Async detection uses the same `django_strawberry_framework/utils/execution_mode.py::async_execution` predicate the Relay defaults use (`django_strawberry_framework/types/relay.py #"from django_strawberry_framework.utils.execution_mode import async_execution"`).
   - [ ] Optional `resolver=` constructor argument that overrides the default body. The consumer resolver is wrapped so a `Manager`/`QuerySet` return value is fed through `target_type.get_queryset(qs, info)` (graphene-django parity). The wrapper itself does the `Manager → QuerySet` coercion (`django_strawberry_framework/utils/querysets.py::prepared_resolver_source`) BEFORE applying `get_queryset` (the optimizer's downstream normalization is a safety net, not a substitute). **Two arms, chosen at construction time**: an async callable (`django_strawberry_framework/utils/typing.py::is_async_callable` — the wrapper-aware superset of `inspect.iscoroutinefunction`, which also sees an `async def __call__` instance, a `functools.partial`, a raw `staticmethod` descriptor, and a class whose metaclass carries `async def __call__`), or any other callable, an async generator function included. The async-callable arm builds an `async def` wrapper that `await`s the consumer's coroutine BEFORE the isinstance check, so an async resolver returning a `QuerySet` still gets `get_queryset` applied. The sync arm additionally detects an async-only iterable return at call time and rejects it with `SyncMisuseError` when execution is synchronous. Python `list` returns from either arm pass through unchanged apart from the row window (offset, limit, row bound). There is no runtime-coroutine fallback and none is needed: a sync resolver that returns a coroutine, a custom awaitable, or a `Future` is rejected loudly (see [Edge cases and constraints](#edge-cases-and-constraints)). Optimizer cooperation still applies because the extension is root-gated against `info.path.prev is None` (`django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension.resolve #"Only root-level resolvers"`); a consumer resolver returning a `QuerySet` is planned exactly like the default.
@@ -277,7 +277,7 @@ The rejected placement alternatives (inlining into `__init__.py`, a `fields/` su
 
 ### Decision 2 — Default resolver shape
 
-The factory function captures `target_type` via closure and builds a wrapped resolver whose published signature matches Strawberry's contract: `_synthesized_list_signature` sets the wrapper's `__signature__` / `__annotations__` to `(root, info: strawberry.types.Info)` plus the published list arguments, because Strawberry treats every signature parameter as a GraphQL argument. Sketch of the shape (the module is authoritative):
+The factory function captures `target_type` via closure and builds a wrapped resolver with the signature `(root=None, *, info, **arguments)`: Strawberry binds `root` and `info` without publishing either, and the field's `StrawberryField.arguments` table, set from `django_strawberry_framework/list_field.py::_optional_arguments`, publishes the list arguments the wrapper receives through `**arguments`. The wrapper's `return` annotation is deleted so the class-attribute annotation alone owns the field type. Sketch of the shape (the module is authoritative):
 
 ```python path=null start=null
 # django_strawberry_framework/list_field.py
@@ -287,8 +287,8 @@ def DjangoListField(  # noqa: N802  # PascalCase for graphene-django parity.
 ):
     # max_rows / trusted_max_rows validation and the shared target guards (Decision 5).
     if resolver is None:
-        def _default(root=None, *, info, offset=None, limit=None, order_by=strawberry.UNSET):
-            args_record = normalize(info.field_name, info, offset=offset, ...)
+        def _default(root=None, *, info, **arguments):
+            args_record = normalize(info, arguments)
             # _run_pipeline: _execute_queryset_pipeline_async under async_execution(),
             # else _execute_queryset_pipeline_sync, each bound once with functools.partial.
             return _run_pipeline(base_queryset(target_model), info, args_record)
@@ -303,15 +303,18 @@ def DjangoListField(  # noqa: N802  # PascalCase for graphene-django parity.
         # A QuerySet source runs the queryset pipeline; any other iterable is windowed
         # by resource_policy.py::_windowed_rows and passes through otherwise unchanged.
         wrapped = _async_wrap() if is_async_callable(user_resolver) else _sync_wrap()
-    signature, annotations = _synthesized_list_signature(orderset_class)
-    wrapped.__signature__ = signature
-    wrapped.__annotations__ = annotations
-    return strawberry.field(
+    del wrapped.__annotations__["return"]
+    field = strawberry.field(
         resolver=wrapped,
         description=description,
         deprecation_reason=deprecation_reason,
         directives=directives,
     )
+    arguments = {"offset": int | None, "limit": int | None}
+    if orderset_class is not None:
+        arguments["order_by"] = _order_by_annotation(orderset_class)
+    require_instance(field, StrawberryField).arguments = _optional_arguments(arguments)
+    return field
 ```
 
 The queryset pipeline (`django_strawberry_framework/list_field.py::_execute_queryset_pipeline_sync` / `::_execute_queryset_pipeline_async`) applies the visibility hook first (`apply_type_visibility_sync` / `apply_type_visibility_async` from `django_strawberry_framework/utils/querysets.py`, see [Decision 3](#decision-3--get_queryset-and-async-symmetry)), then any supplied ordering and offset guard, then the row bound through `_windowed_rows`. `prepared_resolver_source` is `django_strawberry_framework/utils/querysets.py::prepared_resolver_source`: it refuses the wrong async shape first, coerces a `Manager` to a `QuerySet`, and reports which branch the value landed in.

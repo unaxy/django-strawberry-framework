@@ -192,8 +192,8 @@ windowed relation pagination in
 This package keeps the `list[T]` response and adds bounded list arguments; nested pagination
 is a connection concern.
 
-Pagination and ordering share one wrapper seam: one signature builder and one pipeline carry
-both, using the signature-synthesis approach `DjangoConnectionField` uses for Meta-derived
+Pagination and ordering share one wrapper seam: one argument table and one pipeline carry
+both, using the argument-table approach `DjangoConnectionField` uses for Meta-derived
 sidecars.
 
 ## Goals
@@ -333,11 +333,11 @@ result envelope, decorator surface, and nested raw-list window are refused (*why
 declined: see the [rationale][rationale-borrowing]*). This package has a fail-closed resource
 policy, a Meta-class public API, and connections for nested windows.
 
-### From this package - reuse the connection signature proof, not its page rules
+### From this package - reuse the connection argument table, not its page rules
 
-[`django_strawberry_framework/connection.py::_synthesized_signature`][connection] proves
-that Strawberry publishes Meta-derived lazy sidecar inputs from a wrapper's assigned
-`__signature__` and `__annotations__`. The list field uses that mechanism and the
+[`django_strawberry_framework/connection.py::_connection_arguments`][connection] proves
+that Strawberry publishes Meta-derived lazy sidecar inputs from a field's assigned
+`StrawberryField.arguments`. The list field uses that mechanism and the
 `order_input_type` call. It does not use the connection's filter input, total-order
 tiebreaker, cursor codec, Strawberry's `ConnectionExtension`, or page-size rules (*see the
 [rationale][rationale-borrowing]*).
@@ -540,26 +540,24 @@ package code would change the SDL and is rejected.
 
 ## Architectural decisions
 
-### Decision 1 — synthesize one resolver signature; do not widen consumer resolvers
+### Decision 1 — publish one argument table; do not widen consumer resolvers
 
-`DjangoListField` builds its resolver signature with a private builder,
-`django_strawberry_framework/list_field.py::_synthesized_list_signature`, parallel in mechanism
-to [`django_strawberry_framework/connection.py::_synthesized_signature`][connection]. It
-starts with a `root` positional-or-keyword parameter defaulting to `None` and a keyword-only
-`info: Info`, then always adds keyword-only `offset: int | None = None` and
-`limit: int | None = None`. It adds `order_by: list[order_input_type(...)] | None = None` only
+`DjangoListField` publishes its arguments by setting the field's `StrawberryField.arguments`
+from `django_strawberry_framework/list_field.py::_optional_arguments`, the helper
+[`django_strawberry_framework/connection.py::_connection_arguments`][connection] also returns
+through. The table always holds optional `offset: int | None = None` and
+`limit: int | None = None`, and adds `order_by: list[order_input_type(...)] | None = None` only
 when the target definition has `orderset_class`. Strawberry's active schema converter maps those
 Python names to wire names; the default converter produces `offset`, `limit`, and `orderBy`,
 `auto_camel_case=False` produces `order_by`, and a custom converter may rename any argument.
-The factory assigns both `__signature__` and `__annotations__`, because Strawberry inspects the
-callable once during schema construction. The executable wrapper takes `offset`, `limit` and
-`order_by` as its own keyword parameters and calls a consumer resolver with only
-`(root, info)`; `__signature__` alone does not change Python's call acceptance.
+The executable wrapper's own signature is `(root=None, *, info, **arguments)`: Strawberry binds
+`root` and `info` without publishing them, passes the published arguments as keywords, and the
+wrapper calls a consumer resolver with only `(root, info)`.
 
-Unlike the connection builder, the list signature installs no return annotation: the
-synthesized signature keeps `inspect.Signature.empty` and the annotation map omits `return`. The
-consumer's class-attribute annotation is the single owner of `list[T]` versus
-`list[T] | None`; synthesizing `list[target_type]` here would erase the nullable-outer spelling.
+Unlike the connection resolver, the list wrapper carries no return annotation: the factory
+deletes the wrapper's `return` annotation. The consumer's class-attribute annotation is the
+single owner of `list[T]` versus `list[T] | None`; a `list[target_type]` return here would
+erase the nullable-outer spelling.
 
 The wrapper, not the consumer resolver, consumes all three arguments. Consumers implement
 `resolver(root, info)`. *Alternatives rejected: see the [rationale][rationale-d1] (forwarding
@@ -574,7 +572,7 @@ and returns it; the factory captures the target's model (`definition.model`) and
 `initial_queryset`), what both visibility seals and the post-sidecar seal validate against
 (the visibility seals through the captured-model seam, the `model=` parameter of
 `django_strawberry_framework/utils/querysets.py::apply_type_visibility_sync`, which type-keyed callers
-omit; the post-sidecar seal through its required `model=`), what the signature builder
+omit; the post-sidecar seal through its required `model=`), what the argument table
 publishes, and what every resolver dispatch runs through. The validator rejects anything that
 is not the registry's own definition. A
 second read is where a reassigned definition attribute could move the query to another table,
@@ -586,7 +584,7 @@ validator. `DjangoConnectionField` threads its captured definition into the gene
 connection class (`django_strawberry_framework/connection.py::_generate_connection_class`, and
 through it `django_strawberry_framework/connection.py::_connection_type_for` and
 `django_strawberry_framework/connection.py::_build_total_count_connection`), into its
-synthesized signature, into both pipelines, and into the resolve-time total order
+argument table, into both pipelines, and into the resolve-time total order
 (`django_strawberry_framework/connection.py::_finalize_queryset`, whose model and `cursor_field`
 both come from it). The keyset vocabulary is fixed at class generation from that definition
 (`django_strawberry_framework/keyset.py::declared_cursor_state_for_definition`), so the class
@@ -629,24 +627,22 @@ resolver as already-scoped rows
 answered the hook question from a second read and got the wrong answer would build the window
 from the unscoped default manager and the resolver would serve it unfiltered.
 
-The signature builder calls
+`django_strawberry_framework/list_field.py::_order_by_annotation` calls
 [`django_strawberry_framework/orders/__init__.py::order_input_type`][orders-init] with
 that captured class rather than constructing an annotation itself. That call is
 load-bearing: it registers the helper reference in the orphan ledger and ensures
 [finalization][glossary-finalize_django_types] materializes the same input class a
 hand-written resolver or connection uses.
-The import stays inside the signature builder, as in the connection implementation;
+The import stays inside `_order_by_annotation`, as in the connection implementation;
 the list-field module is imported from the package root, so a module-level `.orders` import
 would break the [lazy-subpackage contract][glossary-pep-562-lazy-export] even for consumers that
 never construct an order-capable field.
 
-The builder is parallel code, not an import from
-[`django_strawberry_framework/connection.py::_synthesized_signature`][connection]: the
-connection module imports the shared DjangoType target guards from
-[`django_strawberry_framework/list_field.py::_validate_relay_djangotype_target`][list-field], so
-reversing that edge would close a module cycle. A neutral parameter-construction helper is
-extractable only if it is genuinely smaller and lives below both modules; the list field
-never imports the connection module merely to avoid a few `inspect.Parameter` calls.
+The shared helpers live in the list-field module, not in
+[`django_strawberry_framework/connection.py`][connection]: the connection module imports
+`_optional_arguments`, `_order_by_annotation` and the shared DjangoType target guards from
+[`django_strawberry_framework/list_field.py::_validate_relay_djangotype_target`][list-field]'s
+module, so the reverse edge would close a module cycle.
 
 ### Decision 2 — sidecar-conditional `orderBy` is the only truthful Meta-first surface
 
@@ -676,7 +672,7 @@ requires an EXACT `int` (which rejects `bool` and every other subclass, so no co
 the cap checks in the table above. Every numeric value the rejection wording interpolates
 renders through `truth.render`, so an integer CPython refuses to stringify cannot replace the
 typed error with a raw `ValueError`. It validates `offset` before `limit`, matching the
-synthesized signature and SDL order, so a direct call with both values invalid has one
+argument table and SDL order, so a direct call with both values invalid has one
 deterministic first failure.
 
 The record answers distinct questions with distinct fields, and no consumer of one reads
@@ -1593,7 +1589,7 @@ Where each part of the surface lives, keyed to the slice checklist:
 
 | Slice | Files | Carries |
 |---|---|---|
-| 1 | [`django_strawberry_framework/list_field.py`][list-field], [`django_strawberry_framework/resource_policy.py`][resource-policy], [`django_strawberry_framework/__init__.py`][package-init] | `list_field.py`: the synthesized list signature (`_synthesized_list_signature`), argument normalization into `_ListArguments` with independent supplied/window/order fields and the no-argument fast path (`_normalize_list_arguments`), wire names read from the executable schema only on the error path (`utils/connections.py::published_page_argument_name` over `utils/typing.py::published_argument`), and `ListArgumentError`. `resource_policy.py`: the package-private window seams `_windowed_rows` / `_windowed_rows_async` beneath the exported coordinate-free `bounded_rows` / `bounded_rows_async`, and the shared async-iterator cleanup (`_cleanup_rejected_async_iterable` over `_close_async_iterator`). `__init__.py`: the root `ListArgumentError` export. |
+| 1 | [`django_strawberry_framework/list_field.py`][list-field], [`django_strawberry_framework/resource_policy.py`][resource-policy], [`django_strawberry_framework/__init__.py`][package-init] | `list_field.py`: the list argument table (`_optional_arguments`, `_order_by_annotation`), argument normalization into `_ListArguments` with independent supplied/window/order fields and the no-argument fast path (`_normalize_list_arguments`), wire names read from the executable schema only on the error path (`utils/connections.py::published_page_argument_name` over `utils/typing.py::published_argument`), and `ListArgumentError`. `resource_policy.py`: the package-private window seams `_windowed_rows` / `_windowed_rows_async` beneath the exported coordinate-free `bounded_rows` / `bounded_rows_async`, and the shared async-iterator cleanup (`_cleanup_rejected_async_iterable` over `_close_async_iterator`). `__init__.py`: the root `ListArgumentError` export. |
 | 2 | [`django_strawberry_framework/list_field.py`][list-field], [`django_strawberry_framework/orders/sets.py`][orders-sets], [`django_strawberry_framework/utils/querysets.py`][querysets] | `list_field.py`: the sync/async queryset pipelines, the positive-offset guard. `orders/sets.py`: `OrderSet._input_has_active_terms`. `utils/querysets.py`: `apply_sidecar_sync` / `apply_sidecar_async`, the post-apply seal under `_SIDECAR_RESULT_POLICY`, and `selected_order`. |
 | 3 | [`tests/test_list_field.py`][test-list-field], [`tests/test_resource_policy.py`][test-resource-policy], [`tests/orders/test_sets.py`][test-orders-sets], [`tests/base/test_init.py`][test-base-init] | Package-tier rows HTTP cannot isolate: construction/direct-call mechanics, naming fallback, the `ListArgumentError` pickle round trip, post-apply validator arms, exact iterator consumption and cleanup precedence, model-order state, query low/high marks, and the root export. |
 | 4 | `examples/fakeshop/test_query/test_list_field_api.py`, [`examples/fakeshop/test_query/test_list_field_async_api.py`][fakeshop-test-list-field-async], [`examples/fakeshop/test_query/test_resource_policy_api.py`][fakeshop-test-resource-policy], [`examples/fakeshop/test_query/test_multi_db.py`][fakeshop-test-multi-db], [`examples/fakeshop/apps/kanban/constants.py`][fakeshop-kanban-constants] | Live rows over the library schema's three Branch list fields (`allLibraryBranchesViaListField` and its nullable and manager-resolver variants), with exceptional fields mounted only in test-local schemas: ordered pages, visibility, caps, errors, naming, sync/async shapes, routing, and SQL. The kanban constants module carries both list-field suites' tracked paths. |
@@ -1668,10 +1664,10 @@ Where each part of the surface lives, keyed to the slice checklist:
   plus a surface-specific `ConfigurationError` renderer; visibility runs the default policy at
   both source and result seals in every argument mode, and list code never reads hostile
   queryset state itself.
-- The list-field signature builder,
-  `django_strawberry_framework/list_field.py::_synthesized_list_signature`, owns list
-  arguments and builds its own parameters; the connection's filter argument and return
-  annotation do not reach the list field.
+- The list-field argument table, built by
+  `django_strawberry_framework/list_field.py::_optional_arguments`, owns list
+  arguments; the connection's filter argument and return annotation do not reach the
+  list field.
 - One `ListArgumentError` constructor owns every runtime domain rejection and extension
   payload.
 
@@ -2810,7 +2806,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 <!-- docs/SPECS/ -->
 [rationale]: appx/spec-050-list_field_arguments-0_0_15-rationale.md
 [rationale-borrowing]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#borrowing-posture--what-was-deliberately-not-borrowed-and-why
-[rationale-d1]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-1--synthesize-one-resolver-signature-do-not-widen-consumer-resolvers
+[rationale-d1]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-1--publish-one-argument-table-do-not-widen-consumer-resolvers
 [rationale-d10]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-10--coercion-errors-stay-graphql-owned-runtime-domain-errors-are-package-owned
 [rationale-d12]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-12--graphql-core-workarounds-have-a-dependency-owned-lifecycle
 [rationale-d13]: appx/spec-050-list_field_arguments-0_0_15-rationale.md#decision-13--configuration-authority-is-schema-state-everything-per-request-is-operation-state
