@@ -196,6 +196,7 @@ fields its input omitted.
 from __future__ import annotations
 
 import copy
+import json
 from contextlib import contextmanager, nullcontext
 from functools import partial
 from typing import TYPE_CHECKING, Literal
@@ -715,43 +716,41 @@ def _assert_bound_choice_agreement(
             )
 
 
+def _json_value_signature(value: object) -> str | None:
+    """Identify a wire JSON value by content, including its JSON scalar types."""
+    try:
+        return json.dumps(value, sort_keys=True)
+    except (TypeError, ValueError):
+        # A consumer may bind a Python value that was never on the wire.
+        return None
+
+
 def _bind_provided_presentations(
     form: forms.BaseForm,
-    provided: Mapping[str, object],
-    specs: Sequence[InputFieldSpec],
+    provided: Mapping[str, str | None],
 ) -> dict[str, list[ValidationError]]:
-    """Bind each provided value a field parsing JSON text reads as the field's presentation of it.
+    """Present supplied JSON to a field that parses JSON text, leaving consumer changes alone.
 
-    A spec recording ``binds_json_text`` (``utils/inputs.py::InputFieldSpec``: a
-    ``forms.JSONField`` whose input hands it a JSON value, not ``String`` text) names a field
-    whose ``to_python`` parses a string as JSON text, so the decoded value bound as is would be
-    read as the text a JSON string spells (``"hi"`` refused, ``'{"a": 1}'`` read as the
-    object, ``"null"`` and ``""`` as empty) and ``{}`` / ``[]`` as empty. Each is bound as
-    what an HTML form posts for it: the bound field's ``prepare_value`` of it (``json.dumps``
-    with the field's encoder), which the field parses back with its decoder, under the key
-    its widget reads (``_bind_form_values``). An explicit ``null`` stays ``None``. The bound
-    form's own field decides, since an ``__init__`` or ``get_form`` may rebuild it: one that
-    no longer parses JSON text under one key (``utils/widgets.py::reads_json_text``) and a
-    ``disabled`` one, which reads no data, are left as bound, and so is a value a ``get_form``
-    hook replaced, in a copy of the mapping or in place (``provided`` is read before
-    ``get_form``, and the bound form no longer holds that value itself under
-    ``form.add_prefix(name)``): the hook's value is the consumer's. Returns the values that
-    cannot be bound, as ``_bind_form_values`` does.
+    The input specs identify fields accepting typed JSON. Django reads a string as JSON
+    text and an empty list or object as empty, so present the original value as the actual
+    bound field's ``prepare_value`` returns it. Compare JSON content with the snapshot from
+    before ``get_form``: a copy keeps the value, while an edited mapping gives the consumer's
+    value directly to the form. An explicit null and fields that read no JSON text stay
+    as bound.
     """
-    presenting = {spec.target_name for spec in specs if spec.binds_json_text}
     bindings: dict[str, object] = {}
-    for name, value in provided.items():
+    for name, signature in provided.items():
         form_field = form.fields.get(name)
         if (
-            name not in presenting
-            or value is None
+            signature is None
             or form_field is None
             or form_field.disabled
             or not reads_json_text(form_field)
-            or _bound_form_value(form, name) is not value
         ):
             continue
-        bindings[name] = form_field.prepare_value(value)
+        value = _bound_form_value(form, name)
+        if _json_value_signature(value) == signature:
+            bindings[name] = form_field.prepare_value(value)
     return _bind_form_values(form, bindings)
 
 
@@ -1120,8 +1119,12 @@ def _bound_form_or_field_errors(
     """
     form_data, provided_files, omitted = decoded
     # Read before ``get_form``: a hook may set a field in the mapping it is handed.
-    sent = dict(form_data)
-    sent_names = [*sent, *provided_files]
+    sent_names = [*form_data, *provided_files]
+    provided_json = {
+        spec.target_name: _json_value_signature(value)
+        for spec in specs
+        if spec.binds_json_text and (value := form_data.get(spec.target_name)) is not None
+    }
     form = holder.get_form(info, data=form_data, files=provided_files, instance=instance)
     # Django's ``full_clean()`` sets ``cleaned_data`` on a bound form and caches its result.
     if hasattr(form, "cleaned_data"):
@@ -1156,7 +1159,7 @@ def _bound_form_or_field_errors(
         if disabled is not None:
             disabled.append(form.fields[name])
         unbindable |= _disable_omitted(form, name)
-    unbindable |= _bind_provided_presentations(form, sent, specs)
+    unbindable |= _bind_provided_presentations(form, provided_json)
     _assert_bound_choice_agreement(mutation_cls, form, [*form_data, *omitted])
     if unbindable:
         return None, _form_errors_to_field_errors(unbindable, specs)

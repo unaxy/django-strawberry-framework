@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 import strawberry
 from apps.library import models as library_models
@@ -1013,3 +1015,69 @@ def test_a_form_its_get_form_hook_validated_is_refused(
     ], payload
     assert (stored, performed) == (False, [])
     assert (branch.name, branch.city) == ("Kept branch", "Before")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "case",
+    [
+        "object",
+        "list",
+        "string",
+        "consumer-value",
+    ],
+)
+def test_json_input_survives_a_copied_form_mapping(case: str) -> None:
+    """A form may copy data without changing how a typed JSON value is presented."""
+    seen: list[object] = []
+
+    class PayloadForm(forms.Form):
+        payload = forms.JSONField(required=False)
+
+    class Submit(DjangoFormMutation):
+        class Meta:
+            form_class = PayloadForm
+            permission_classes = []
+
+        @override
+        def get_form_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> dict[str, object]:
+            copied = copy.deepcopy(data)
+            if case == "consumer-value":
+                copied["payload"] = '{"source":"consumer"}'
+            return super().get_form_kwargs(info, data=copied, files=files, instance=instance)
+
+        @override
+        def perform_mutate(
+            self,
+            form: forms.BaseForm,
+            info: strawberry.Info[object, object],
+        ) -> None:
+            del info
+            seen.append(dict_of(form.cleaned_data)["payload"])
+
+    @strawberry.type
+    class Mutation:
+        submit = DjangoMutationField(Submit)
+
+    finalize_django_types()
+    values: dict[str, object] = {
+        "object": {},
+        "list": [],
+        "string": "unquoted",
+        "consumer-value": {},
+    }
+    value = values[case]
+    payload = _post(
+        _schema(Mutation),
+        "mutation($value: JSON) { submit(data:{payload:$value}){ ok errors{ field } } }",
+        {"value": value},
+    )
+    assert payload == {"data": {"submit": {"ok": True, "errors": []}}}
+    assert seen == ([{"source": "consumer"}] if case == "consumer-value" else [value])
