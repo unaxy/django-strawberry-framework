@@ -16,7 +16,7 @@ import re
 import string
 import sys
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 import django
@@ -54,6 +54,7 @@ from django_filters import (
     TypedChoiceFilter,
     TypedMultipleChoiceFilter,
 )
+from graphql import parse
 from graphql_client import (
     CONFLICT_ERRORS,
     DeleteAfterAuthorization,
@@ -83,6 +84,7 @@ from graphql_client import assert_graphql_success as _assert_graphql_success
 from graphql_client import graphql_payload as _graphql_payload
 from graphql_client import post_graphql as _post_graphql
 from strawberry import relay
+from strawberry.extensions import SchemaExtension
 from strawberry.schema.name_converter import HasGraphQLName, NameConverter
 from strawberry.types import Info
 from strawberry.types.arguments import StrawberryArgument
@@ -2055,6 +2057,78 @@ def test_library_optimizer_plan_cache_is_reused_across_http_requests() -> None:
 
     assert second_data == first_data
     assert _library_sql(second_capture) == _library_sql(first_capture)
+
+
+class _NoSourceLocations(SchemaExtension):
+    """A consumer ``on_parse`` that parses the request with graphql-core's ``no_location=True``."""
+
+    @override
+    def on_parse(self) -> Iterator[None]:
+        """Replace Strawberry's parsed document with a location-free parse of the same text."""
+        context = self.execution_context
+        context.graphql_document = parse(context.query or "", no_location=True)
+        yield
+
+
+def _genre_list_holder(*, no_locations: bool) -> tuple[DjangoSchema, DjangoOptimizerExtension]:
+    """A ``genres`` list holder with its own optimizer, optionally behind ``_NoSourceLocations``."""
+    importlib.import_module("config.schema")
+
+    @strawberry.type
+    class Query:
+        genres: list[library_schema.GenreType] = DjangoListField(library_schema.GenreType)
+
+    optimizer = DjangoOptimizerExtension()
+    extensions = [_NoSourceLocations] if no_locations else []
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[*extensions, lambda: optimizer],
+    )
+    return schema, optimizer
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("no_locations", [True, False], ids=["no-location", "stock-parser"])
+def test_location_free_document_answers_and_reuses_its_plan_over_http(
+    *,
+    no_locations: bool,
+) -> None:
+    """A document parsed without source locations is optimized and reuses its cached plan.
+
+    A consumer ``on_parse`` may assign ``graphql.parse(query, no_location=True)``,
+    leaving every node's ``loc`` unset: the document-key memo has no source text
+    to key on, and the plan cache keys the printed document, so the second
+    identical request is a hit exactly as under Strawberry's own parser.
+    """
+    models.Genre.objects.create(name="Speculative")
+    schema, optimizer = _genre_list_holder(no_locations=no_locations)
+
+    for _ in range(2):
+        payload = response_json(_post_holder(schema, "{ genres { name } }"))
+        assert payload == {"data": {"genres": [{"name": "Speculative"}]}}, payload
+
+    assert optimizer.cache_info().misses == 1
+    assert optimizer.cache_info().hits == 1
+    assert optimizer.cache_info().size == 1
+
+
+@pytest.mark.django_db
+def test_two_location_free_documents_keep_separate_plans_over_http() -> None:
+    """Two different location-free documents never share a plan-cache entry."""
+    models.Genre.objects.create(name="Speculative")
+    schema, optimizer = _genre_list_holder(no_locations=True)
+
+    first = response_json(_post_holder(schema, "{ genres { name } }"))
+    second = response_json(_post_holder(schema, "{ genres { id name } }"))
+
+    assert first == {"data": {"genres": [{"name": "Speculative"}]}}, first
+    assert len(json_list(second, "data", "genres")) == 1, second
+    assert json_str(second, "data", "genres", 0, "name") == "Speculative"
+    assert json_str(second, "data", "genres", 0, "id"), second
+    assert optimizer.cache_info().misses == 2
+    assert optimizer.cache_info().hits == 0
+    assert optimizer.cache_info().size == 2
 
 
 @pytest.mark.django_db

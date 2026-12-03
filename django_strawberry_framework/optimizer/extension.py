@@ -42,7 +42,6 @@ from graphql.language.ast import (
     DocumentNode,
     FieldNode,
     FragmentSpreadNode,
-    Location,
     VariableNode,
 )
 from graphql.language.printer import print_ast
@@ -307,8 +306,8 @@ def _walk_cache_relevant_vars(
     optimizer runs, and a defensive cycle that does not cross a field node keeps
     depth constant, so ``(name, depth)`` repeats and the descent stops.
 
-    One walker for both families rather than a directive walker and a
-    pagination-variable walker: the two collection RULES differ but the
+    One walker for all three families rather than a directive walker and a
+    pagination / sidecar walker: the collection RULES differ but the
     child-traversal, fragment-spread descent, and cycle-guard plumbing are
     identical, and keeping them apart would risk a future fragment-depth or cycle
     fix landing on only one path.
@@ -456,13 +455,13 @@ def _print_operation_with_reachable_fragments(
 
 _MAX_DOC_KEY_CACHE_SIZE = 256
 
-# Cross-request memo for the two document-derived cache-key ingredients - the
-# rendered document key AND the cache-relevant variable-NAME frozenset - keyed by
-# the operation's raw source text, its name, and the executing schema's pagination
-# and sidecar wire names (``_SchemaCacheRecord``). Both values are pure
-# functions of those: two requests with byte-identical document text parse to
-# structurally identical ASTs, so the printed key and the ``@skip``/``@include``
-# plus nested-pagination name set are identical under one wire vocabulary. Caching them together means a
+# Cross-request memo for the three document-derived cache-key ingredients - the
+# rendered document key, the cache-relevant variable-NAME frozenset and the nested
+# sidecar variable names - keyed by the operation's raw source text, its name, and
+# the executing schema's pagination and sidecar wire names (``_SchemaCacheRecord``).
+# All three are pure functions of those: two requests with byte-identical document
+# text parse to structurally identical ASTs, so the printed key and both name sets
+# are identical under one wire vocabulary. Caching them together means a
 # hot query neither ``print_ast``s NOR re-walks its full operation AST
 # (``_collect_cache_relevant_var_names`` is a full AST descent) after first sight.
 # The per-execution cache-key-parts memo only dedupes within ONE request (keyed on
@@ -500,23 +499,29 @@ def _doc_cache_entry(
     definition), so any difference in a reachable fragment body is already
     reflected in it, the operation name disambiguates the operations of a
     multi-operation document (which share one body), and the wire names keep
-    one document executed against two schemas' vocabularies apart. Strawberry
-    parses every executed document from its source text, so the operation always
-    carries its ``loc``.
+    one document executed against two schemas' vocabularies apart. A document
+    parsed without locations (``graphql.parse(..., no_location=True)`` in a
+    consumer extension's ``on_parse``) carries no source text, so its entry is
+    computed every request and never memoized; the plan cache still keys it by
+    the printed document.
 
     ``_collect_cache_relevant_var_names`` is called through the module global
     (not captured) so a test spy patched onto the module still intercepts the
     miss-path collection.
     """
     name = operation.name.value if operation.name is not None else None
+    loc = operation.loc
     key = (
-        require_instance(operation.loc, Location).source.body,
-        name,
-        pagination_wire_names,
-        sidecar_wire_names,
+        None
+        if loc is None
+        else (
+            loc.source.body,
+            name,
+            pagination_wire_names,
+            sidecar_wire_names,
+        )
     )
-    cached = _doc_key_cache.get(key)
-    if cached is not None:
+    if key is not None and (cached := _doc_key_cache.get(key)) is not None:
         # ``move_to_end`` is the LRU promotion; guard the concurrent-eviction
         # race the same way the plan cache does (one module cache is shared
         # across all extension instances and threads).
@@ -532,6 +537,8 @@ def _doc_cache_entry(
             sidecar_wire_names,
         ),
     )
+    if key is None:
+        return entry
     _doc_key_cache[key] = entry
     if len(_doc_key_cache) > _MAX_DOC_KEY_CACHE_SIZE:
         with suppress(KeyError):
