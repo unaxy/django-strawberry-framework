@@ -15,6 +15,7 @@ from django.db.models.signals import m2m_changed, pre_save
 from django.test.utils import CaptureQueriesContext
 from graphql_client import JSONObject, SchemaMount, json_at, json_list
 from strawberry import relay
+from strawberry.scalars import JSON
 from strawberry.schema.config import StrawberryConfig
 from strawberry.schema.name_converter import NameConverter
 from typing_extensions import override
@@ -245,6 +246,7 @@ def _book_schema(
     *,
     operation: str = "create",
     raw_genres: bool = False,
+    partial_input_override: type[object] | None = None,
     register_targets: bool = True,
     hide_secret: bool = False,
 ) -> tuple[DjangoSchema, type[DjangoType], type[DjangoType] | None, type[DjangoType] | None]:
@@ -288,6 +290,8 @@ def _book_schema(
             model = library_models.Book
             operation = selected_operation
             permission_classes = []
+            if partial_input_override is not None:
+                partial_input_class = partial_input_override
             if register_targets and not raw_genres:
                 fields = ("title", "shelf", "genres")
 
@@ -764,6 +768,60 @@ def test_raw_pk_m2m_missing_member_preserves_the_stored_set() -> None:
     book.refresh_from_db()
     assert book.title == "Seeded"
     assert list(book.genres.values_list("pk", flat=True)) == [existing.pk]
+
+
+@strawberry.input
+class _JsonGenres:
+    genres: JSON | None = strawberry.field(default=UNSET)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "number",
+        "string",
+        "object",
+        "list",
+        "empty-list",
+    ],
+)
+def test_raw_pk_m2m_custom_input_requires_a_list(shape: str) -> None:
+    """An overridden JSON field still binds an M2M list and refuses atoms before saving."""
+    book = library_models.Book.objects.create(title="Before", shelf=_shelf())
+    existing = library_models.Genre.objects.create(name="Stored")
+    other = library_models.Genre.objects.create(name="Replacement")
+    book.genres.set([existing])
+    schema, book_type, _, _ = _book_schema(
+        operation="update",
+        raw_genres=True,
+        partial_input_override=_JsonGenres,
+    )
+    value: object = {
+        "number": other.pk,
+        "string": str(other.pk),
+        "object": {str(other.pk): True},
+        "list": [other.pk],
+        "empty-list": [],
+    }[shape]
+    payload = _post(
+        schema,
+        "mutation($id: ID!, $d: BookPartialInput!){ write(id:$id,data:$d){ node{ title } "
+        "errors{ field messages codes path } } }",
+        {"id": global_id_for(book_type, book.pk), "d": {"title": "After", "genres": value}},
+    )
+    accepted = shape in {"list", "empty-list"}
+    expected: JSONObject = (
+        {"node": {"title": "After"}, "errors": []}
+        if accepted
+        else {"node": None, "errors": [_error("genres")]}
+    )
+    assert payload == {"data": {"write": expected}}
+    book.refresh_from_db()
+    assert book.title == ("After" if accepted else "Before")
+    assert list(book.genres.values_list("pk", flat=True)) == (
+        ([other.pk] if shape == "list" else []) if accepted else [existing.pk]
+    )
 
 
 @pytest.mark.django_db

@@ -56,7 +56,6 @@ from ._narrowing import (
     enum_value,
     is_class,
     is_list,
-    list_of,
     read_attr,
 )
 from .errors import (
@@ -391,6 +390,9 @@ def decode_visible_relation_ids(
     The batched compose the model FK / M2M set decoder and the serializer
     ``RELATION_MULTI`` decoder share:
 
+    The container must be a list even when a consumer input override publishes a
+    wider scalar.
+
     (i) every element is type-checked query-free first, by the target's id kind
     (``relation_takes_global_id``) - a raw pk through the target pk field, a Relay
     target's ``ID`` string through the shared decode/coerce half (a malformed string, a
@@ -433,11 +435,12 @@ def decode_visible_relation_ids(
         _resolve_real_pks_batched,
     )
 
-    members = list_of(values)
+    if not is_list(values):
+        return None, relation_field_error(graphql_name)
     takes_global_id = relation_takes_global_id(registry.get(related_model))
-    pks: list[object] = [None] * len(members)
+    pks: list[object] = [None] * len(values)
     pending: list[tuple[int, type[_RelayDjangoType], object]] = []
-    for position, value in enumerate(members):
+    for position, value in enumerate(values):
         index = None if single else position
         if takes_global_id:
             # Only a Relay target reads ``info`` (for the executing schema); raw pks never do.
