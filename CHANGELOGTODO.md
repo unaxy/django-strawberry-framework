@@ -6,9 +6,10 @@ Every [`CHANGELOG.md`][changelog] entry still to write, moved here from the trac
 N" inside an entry, and a "CHANGELOG: item N" note left in the source, mean that tracker's item N. The
 dry-upstream-0_0_15 tracker files no entries of its own, so its entries are numbered from 101, clear of its items.
 The test-compliance-review entries have no tracker in the repository; they continue from 106, clear of every other
-section's numbers. Tick an entry once it is written into `CHANGELOG.md`.
+section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
+into `CHANGELOG.md`.
 
-Progress: 0 done, 244 to do.
+Progress: 0 done, 247 to do.
 
 ## From dry-0_0_15_3
 
@@ -660,10 +661,9 @@ Progress: 0 done, 244 to do.
 - [ ] 715. CHANGELOG entry for item 624: a package `RangeFilter` whose `lookup_expr` ends on a transform (`"date"`,
   `"year"`, `"month"`, `"time"`, `"hour"`, a consumer-registered one) applies a lone `start` / `end` through it, so
   an end date keeps that day's later rows and a lone `year` bound filters instead of answering `FILTER_INVALID`; its
-  range input type is named by what it compares (`<Set>OccurredAtDateRangeInputType`, was
-  `<Set>OccurredAtRangeInputType`), so a `range` and a `date` `RangeFilter` over one column no longer collide with a
-  `ConfigurationError`; a lone bound under a `lookup_expr` Django cannot walk is refused instead of filtering the
-  column
+  range input type is the shared one for what it compares (`DateRangeInput` for a `"date"` bound, see entry 113), so
+  a `range` and a `date` `RangeFilter` over one column no longer collide with a `ConfigurationError`; a lone bound
+  under a `lookup_expr` Django cannot walk is refused instead of filtering the column
 - [ ] 718. CHANGELOG entry for item 524: a `DjangoModelFormMutation` partial update no longer rewrites a column the
   input omitted with the form field's cleaning of its stored value (a `CharField` stripped stored text, turned a
   stored JSON object or list into its Python text and wrote `""` over a stored `NULL`; a `DateField` subclass over a
@@ -1259,6 +1259,22 @@ Progress: 0 done, 244 to do.
   publishes its filters (at schema build for a served set, at first use for one applied unbound), where it used to
   build and then answer every filtered request with the masked error of the `FieldError` Django raises filtering
   through it; a GlobalID filter through a `GenericRelation` is unchanged
+
+## From the 2026-12-03 audit of main
+
+- [ ] 112. CHANGELOG entry: a `DjangoListField` page at `offset > 0` is served over any order that comes from a visible
+  source (the active `orderBy` terms or the model's still-effective `Meta.ordering`) and has no random term: a project
+  `Func`, a custom transform or lookup, `RawSQL`, raw `extra`, a window, a `Subquery` or an unlisted aggregate, which
+  0.0.15 refused as `order_required`; an order Django cannot compile fails with Django's own error, as at offset 0
+- [ ] 113. CHANGELOG entry (breaking): a range filter's argument type is a shared `RangeInput[T]` specialisation
+  named by its axis (`IntRangeInput`, `DateRangeInput`, `DecimalRangeInput`, ...) instead of a per-set
+  `<Set><Stem>RangeInputType`; field, argument and member names are unchanged, a client document naming the old type
+  in a variable declaration must use the new one, and a consumer input type of the same name is a duplicate type at
+  schema build
+- [ ] 114. CHANGELOG entry (breaking): `FilterSet.check_permissions`, `RelatedFilter.bind_filterset`,
+  `RelatedOrder.bind_orderset`, `ListFilterMethod` (use `ArrayFilterMethod`) and the `prefix` parameter of
+  `OrderSet.get_flat_orders` are removed; the `check_<field>_permission` gates still run, and the metaclass binds each
+  related declaration as before
 
 <!-- LINK DEFINITIONS -->
 

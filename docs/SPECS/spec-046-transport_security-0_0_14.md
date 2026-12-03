@@ -2117,8 +2117,8 @@ The exemption is stamped by the package, once, on the callback `as_view()` retur
 view's `as_view` hands upstream's callback to the one private `views.py::_boundary_view`, so
 both views get it and a URLconf author cannot forget it. That callback is a `functools.wraps`
 wrapper whose async arm is a real coroutine function, so `AsyncDjangoGraphQLView` keeps being
-dispatched on the event loop (its `as_view` refuses, with a `ConfigurationError`, an upstream
-callback that is not marked a coroutine function); when the chain prepared the
+dispatched on the event loop (its `as_view` refuses, with a `TypeError`, an upstream callback
+that is not marked a coroutine function); when the chain prepared the
 mount's view instance, the wrapper dispatches on that instance instead of building a second
 one.
 

@@ -7739,6 +7739,7 @@ def test_update_omitting_a_json_text_field_cleans_its_initial(
         pytest.param("copy", {"payload": '{"n": 2}'}, {"n": 2}, id="hook-bound"),
         pytest.param("copy", {"payload": "null"}, None, id="hook-bound-null"),
         pytest.param("in-place", {"payload": "[3]"}, [3], id="hook-in-place"),
+        pytest.param("initial", {"payload": '{"n": 3}'}, {"n": 3}, id="hook-initial-text"),
     ],
 )
 @pytest.mark.django_db(transaction=True)
@@ -7747,11 +7748,12 @@ def test_update_omitting_a_json_text_field_writes_the_consumers_value(
     bind: dict[str, object],
     written: object,
 ) -> None:
-    """A value a hook binds for the omitted JSON text field is written.
+    """A value a hook binds, or JSON text it sets as initial, for the omitted JSON text field is written.
 
     A ``get_form_kwargs`` binding the field's text, in a copy of the mapping it is handed or
     in that mapping in place, keeps it: the field is disabled only where the form holds
-    nothing for it.
+    nothing for it. An ``initial=`` of JSON text for it is what the disabled field cleans, so
+    its parsed value replaces the stored one.
     """
     row = _update_omitting(
         _NullJsonRow,
