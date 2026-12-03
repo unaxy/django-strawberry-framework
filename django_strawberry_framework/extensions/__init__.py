@@ -19,7 +19,7 @@ opt-in, and the explicit imports exist only for a consumer assembling a plain
 ``strawberry.Schema``.
 
 Eager re-export (docstring + explicit re-export + ``__all__``, the
-``utils/__init__.py`` / ``testing/__init__.py`` shape): every import below is
+``testing/__init__.py`` shape): every import below is
 a hard dependency, so there is no soft-dependency boundary to defend and no
 lazy-export machinery.
 """

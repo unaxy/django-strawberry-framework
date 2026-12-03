@@ -155,7 +155,7 @@ from typing import TYPE_CHECKING, TypeGuard, TypeVar, cast
 
 from django.db import transaction
 from django.db.models import QuerySet
-from django.db.models.signals import post_save, pre_save
+from django.db.models.signals import post_save
 from rest_framework import serializers
 from rest_framework.exceptions import ErrorDetail
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -221,7 +221,6 @@ from django_strawberry_framework.utils.typing import _FieldAny, call_forwarded
 from django_strawberry_framework.utils.write_transaction import (
     base_locked_queryset,
     conflict_error,
-    make_cross_alias_save_guard,
     pin_write_queryset,
     pinned_write_alias,
     pipeline_write_phase,
@@ -1092,26 +1091,15 @@ class _Witness:
 
 
 @contextmanager
-def _write_witness(
-    mutation_cls: type[SerializerMutation],
-    model: type[models.Model],
-    alias: str,
-) -> Generator[_Witness, None, None]:
-    """Observe + police the ORM writes of the consumer-controlled write phase.
+def _write_witness(model: type[models.Model]) -> Generator[_Witness, None, None]:
+    """Observe the ORM writes of the consumer-controlled write phase.
 
-    Three receivers scoped to the write phase (hooks, validation, and ``serializer.save()``),
+    Two receivers scoped to the write phase (hooks, validation, and ``serializer.save()``),
     on THIS thread only (concurrent requests in other threads are untouched - each request
-    installs its own witness):
+    installs its own witness). Cross-alias enforcement is the pipeline skeleton's
+    ``pipeline_alias_guard`` (``utils/write_transaction.py``), whose ``pre_save`` guard
+    connects before this witness, so a save it refuses is never recorded as attempted:
 
-    - a ``pre_save`` guard over EVERY model: a cross-alias ``Model.save()`` gets a clear,
-      early, serializer-specific error naming ``context['write_alias']`` (before Django
-      even opens the cross-alias connection). The COMPLETE cross-alias enforcement is the
-      pipeline skeleton's ``pipeline_alias_guard`` (``utils/write_transaction.py``): it
-      spans every consumer-reachable phase - not just the write step - and rejects EVERY
-      statement on a non-pinned connection without attempting to classify reads vs writes
-      (lexical classification is bypassable via comments, ``EXPLAIN ANALYZE``, and
-      write-capable functions), so signal-less paths (``QuerySet.update()``,
-      ``bulk_create``, raw cursor SQL) are covered there;
     - a ``pre_save`` recorder for the mutation's backing model
       (``utils/write_values.py::attempted_saves``): the yielded witness's ``attempted``
       list holds every instance whose save started and has not completed, with that
@@ -1142,15 +1130,6 @@ def _write_witness(
     owner = threading.get_ident()
     written: list[_WrittenRow] = []
 
-    # The cross-alias ``pre_save`` blocker is the shared
-    # ``write_transaction.py::make_cross_alias_save_guard`` body; only the
-    # actor / recourse message halves are serializer-specific.
-    _block_cross_alias = make_cross_alias_save_guard(
-        alias,
-        actor=(f"SerializerMutation {mutation_cls.__name__}: the serializer write phase"),
-        recourse="context['write_alias']",
-    )
-
     def _record(
         sender: object,
         instance: models.Model,
@@ -1171,16 +1150,12 @@ def _write_witness(
             ),
         )
 
-    # The cross-alias blocker connects first, so a save it refuses is never recorded
-    # as attempted.
-    pre_save.connect(_block_cross_alias, weak=False)
     post_save.connect(_record, weak=False)
     try:
         with attempted_saves(model) as attempted:
             yield _Witness(written=written, attempted=attempted)
     finally:
         _ = post_save.disconnect(_record)
-        _ = pre_save.disconnect(_block_cross_alias)
 
 
 def _saved(serializer: _Saving, save_kwargs: Mapping[str, object]) -> object:
@@ -1287,14 +1262,12 @@ def _serializer_write_step(
         instance_pk=authorized_pk,
     )
     # The witness wraps the ENTIRE consumer-controlled phase (the data/kwargs hooks,
-    # ``is_valid()`` with its author validators, the save-kwargs hook, and ``save()``):
-    # a cross-alias ``Model.save()`` is blocked at ``pre_save`` with a serializer-specific
-    # error, and every actual write of the backing model is recorded for the update
-    # conflict check and the integrity diagnosis. The statement-level cross-alias net
-    # (signal-less paths included) is the pipeline skeleton's ``pipeline_alias_guard``,
-    # which spans this step and every other consumer-reachable phase.
+    # ``is_valid()`` with its author validators, the save-kwargs hook, and ``save()``): every
+    # actual write of the backing model is recorded for the update conflict check and the
+    # integrity diagnosis. Cross-alias writes (signal-less paths included) are the pipeline
+    # skeleton's ``pipeline_alias_guard``, which spans this step and every other phase.
     model = backing_model_of(mutation_cls._mutation_meta)
-    with _write_witness(mutation_cls, model, alias) as witness:
+    with _write_witness(model) as witness:
         return _guarded_serializer_write(
             mutation,
             info,

@@ -691,7 +691,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
     ├── test_query_bind.py        # The PostgreSQL integer bind rules a DRF uniqueness validator's guarded query applies.
     ├── test_querysets.py         # Tests for the shared query-source / visibility substrate (``utils/querysets.py``).
     ├── test_related_declaration_keys.py  # The permission walk's related-declaration read holds a collection to attribute-name keys.
-    ├── test_relations.py         # Relation utility tests for kinds, many-side detection, instance accessors, and package re-exports.
+    ├── test_relations.py         # Relation utility tests for kinds, many-side detection, and instance accessors.
     ├── test_sessions.py          # Behavioral tests for the session-engine resolver and connection actor lease.
     ├── test_strings.py           # String utility tests for Pascal case conversion and Django lookup-path flattening.
     ├── test_typing.py            # Typing utility tests for async-callable detection and Strawberry and GraphQL unwrapping.
@@ -1094,7 +1094,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
     ├── test_query_bind.py        # The PostgreSQL integer bind rules a DRF uniqueness validator's guarded query applies.
     ├── test_querysets.py         # Tests for the shared query-source / visibility substrate (``utils/querysets.py``).
     ├── test_related_declaration_keys.py  # The permission walk's related-declaration read holds a collection to attribute-name keys.
-    ├── test_relations.py         # Relation utility tests for kinds, many-side detection, instance accessors, and package re-exports.
+    ├── test_relations.py         # Relation utility tests for kinds, many-side detection, and instance accessors.
     ├── test_sessions.py          # Behavioral tests for the session-engine resolver and connection actor lease.
     ├── test_strings.py           # String utility tests for Pascal case conversion and Django lookup-path flattening.
     ├── test_typing.py            # Typing utility tests for async-callable detection and Strawberry and GraphQL unwrapping.

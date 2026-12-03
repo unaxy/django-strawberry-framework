@@ -1,4 +1,4 @@
-"""Relation utility tests for kinds, many-side detection, instance accessors, and package re-exports.
+"""Relation utility tests for kinds, many-side detection, and instance accessors.
 
 ``classify_path`` / ``_walk_lookup_expr`` are construction-time taxonomy.
 Traversal on the wire is ``examples/fakeshop/test_query/test_library_api.py``.

@@ -191,7 +191,7 @@ class OperationState:
         registrar = _RESUME_REGISTRARS.get()
         if registrar is None:
             return False
-        registrar.append(functools.partial(_reset_adopted_binding, variable, token))
+        _ = registrar.callback(_reset_adopted_binding, variable, token)
         return True
 
     def resumed_bindings(self) -> tuple[Callable[[], _Binding], ...]:
@@ -261,7 +261,7 @@ _RUNNER_SCOPES: ContextVar[_RunnerScope | None] = ContextVar(
 #: The registrar is how it finds out: an extension arming such a value while
 #: this is set hands over the token, and the resume takes the value back on its
 #: way out along with everything it bound itself.
-_RESUME_REGISTRARS: ContextVar[list[_Binding] | None] = ContextVar(
+_RESUME_REGISTRARS: ContextVar[contextlib.ExitStack | None] = ContextVar(
     "django_strawberry_framework_resume_registrar",
     default=None,
 )
@@ -428,8 +428,8 @@ def _bind(
     states: _OperationStates,
     *,
     registrar: bool = False,
-) -> list[_Binding]:
-    """Bind the runner scope and every state.
+) -> contextlib.ExitStack:
+    """Bind the runner scope and every state; exiting the stack resets them, last first.
 
     Nothing is bound when ``scope`` is already the live scope here, which is the
     runner meeting its own bindings: the stream resume holds them while the
@@ -443,35 +443,30 @@ def _bind(
     which only a resume needs: it is the one scope whose body arms
     whole-operation state the scope did not bind itself. It is set last, so the
     handed-over bindings sit after everything bound here and come off first.
+
+    The reset is what gives THIS context its enclosing operation back. A reset that
+    cannot run here is a bookkeeping defect Python's own ``ValueError`` /
+    ``RuntimeError`` answers; the remaining resets still run and the last failure
+    propagates.
     """
+    stack = contextlib.ExitStack()
     # Identity, not equality: one runner has one scope object.
     if _RUNNER_SCOPES.get() is scope:
-        return []
-    bindings: list[_Binding] = [_bind_resumed(_RUNNER_SCOPES, scope)]
+        return stack
+    _ = stack.callback(_bind_resumed(_RUNNER_SCOPES, scope))
     if scope.mode is not None:
         mode_variable, mode_token = bind_operation_mode(scope.mode)
-        bindings.append(functools.partial(mode_variable.reset, mode_token))
+        _ = stack.callback(mode_variable.reset, mode_token)
     for extension, state in states:
-        bindings.append(_bind_resumed(extension._operation_carrier, ref(state)))
-        bindings.extend(rebind() for rebind in state.resumed_bindings())
+        _ = stack.callback(_bind_resumed(extension._operation_carrier, ref(state)))
+        for rebind in state.resumed_bindings():
+            _ = stack.callback(rebind())
     if registrar or _RESUME_REGISTRARS.get() is not None:
         # A different runner owns its registrations. In particular, a nested
         # operation in a copied context must not hand its tokens to the outer
         # resume's mutable registrar, whose context cannot reset them.
-        value = bindings if registrar else None
-        bindings.append(_bind_resumed(_RESUME_REGISTRARS, value))
-    return bindings
-
-
-def _unbind(bindings: list[_Binding]) -> None:
-    """Reset every binding this scope made, last first.
-
-    The reset is what gives THIS context its enclosing operation back. A reset that
-    cannot run here is a bookkeeping defect Python's own ``ValueError`` /
-    ``RuntimeError`` answers.
-    """
-    for reset in reversed(bindings):
-        reset()
+        _ = stack.callback(_bind_resumed(_RESUME_REGISTRARS, stack if registrar else None))
+    return stack
 
 
 def _reset_adopted_binding(variable: ContextVar[_ValueT], token: Token[_ValueT]) -> None:
@@ -490,21 +485,6 @@ def _reset_adopted_binding(variable: ContextVar[_ValueT], token: Token[_ValueT])
     # RuntimeError: the arming scope ended inside this one and reset it already.
     with contextlib.suppress(RuntimeError):
         variable.reset(token)
-
-
-@contextlib.contextmanager
-def _bound(
-    scope: _RunnerScope,
-    states: _OperationStates,
-    *,
-    registrar: bool = False,
-) -> Generator[None, None, None]:
-    """Hold ``scope`` and ``states`` bound for the body."""
-    bindings = _bind(scope, states, registrar=registrar)
-    try:
-        yield
-    finally:
-        _unbind(bindings)
 
 
 @final
@@ -531,7 +511,7 @@ class _BoundScope:
 
     def __enter__(self) -> None:
         with contextlib.ExitStack() as stack:
-            _ = stack.callback(_unbind, _bind(self._runner_scope, self._states))
+            _ = stack.enter_context(_bind(self._runner_scope, self._states))
             stack.enter_context(self._scope)
             self._exit = stack.pop_all()
 
@@ -545,7 +525,7 @@ class _BoundScope:
 
     async def __aenter__(self) -> None:
         async with contextlib.AsyncExitStack() as stack:
-            _ = stack.callback(_unbind, _bind(self._runner_scope, self._states))
+            _ = stack.enter_context(_bind(self._runner_scope, self._states))
             await stack.enter_async_context(self._scope)
             self._aexit = stack.pop_all()
 
@@ -705,7 +685,7 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
         stream, or closes it is the transport's, and every binding the previous
         frame made lives in a context that task does not have.
         """
-        with _bound(self._scope(), self._operation_states, registrar=True):
+        with _bind(self._scope(), self._operation_states, registrar=True):
             yield
 
     def resumed_stream(self, source: AsyncGenerator[_FrameT, None]) -> _ResumedStream[_FrameT]:
@@ -722,11 +702,11 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
         from that is to leave the payload on the shared extension, which is the
         stale-payload disclosure itself.
         """
-        with _bound(self._scope(), self._operation_states):
+        with _bind(self._scope(), self._operation_states):
             return super().get_extensions_results_sync()
 
     @override
     async def get_extensions_results(self, ctx: ExecutionContext) -> dict[str, object]:
         """Collect results with the operation's bindings in force, on the async path."""
-        with _bound(self._scope(), self._operation_states):
+        with _bind(self._scope(), self._operation_states):
             return await super().get_extensions_results(ctx)

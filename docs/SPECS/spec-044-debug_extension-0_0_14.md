@@ -1151,7 +1151,7 @@ Grounds:
    [PEP 562 lazy export][glossary-pep-562-lazy-export] would be ceremony
    without a payer. The file mirrors the package's eager-subpackage export
    shape — docstring + explicit re-export + `__all__`, as
-   `utils/__init__.py` and `testing/__init__.py` do; no wildcard, no
+   `testing/__init__.py` does; no wildcard, no
    `__getattr__`. (`middleware/__init__.py`'s deliberate *no*-re-export
    marker is the soft-dependency contrast, not the precedent here — its
    emptiness exists to keep an optional import boundary this subpackage
@@ -1655,7 +1655,7 @@ down (D-N2–D-N8).
   `utils/typing.py` waits until a **fourth** chain-peel appears (rule of
   three). `extensions/__init__.py` mirrors the eager-subpackage export
   shape — docstring + explicit re-export + `__all__`, as
-  `utils/__init__.py` and `testing/__init__.py` do
+  `testing/__init__.py` does
   ([Decision 5](#decision-5--symbol-and-home-djangodebugextension-in-extensionsdebugpy-exported-from-the-extensions-subpackage--never-the-package-root)).
   And helper docstrings say "database connection", never bare
   "connection" — the D-N5 disambiguation made structural, so a grep across

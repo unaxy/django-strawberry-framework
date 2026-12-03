@@ -89,7 +89,7 @@ From the full entries, 2026-10-21. Item numbers are that file's.
     `django_strawberry_framework/utils/relations.py::_classify_path_cached`, `_path_traverses_to_many_cached` and
     `django_strawberry_framework/permissions.py::_edge_plan`. Fix instead of documenting: `register_subsystem_clear`
     for `_edge_plan`; the relations clear must register lazily or from `filters` / `orders` (import cycle through
-    `utils/__init__.py`). Update the `tests/conftest.py` caveat. Size S
+    the package root `__init__.py`). Update the `tests/conftest.py` caveat. Size S
 
 ## To do: CI and test gaps
 

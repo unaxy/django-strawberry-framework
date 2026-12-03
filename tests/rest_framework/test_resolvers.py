@@ -1498,11 +1498,7 @@ def test_save_time_diagnosis_never_loads_a_deferred_column_the_save_left_out() -
     first, second = product_models.Category.objects.order_by("pk")[:2]
     loaded = product_models.Category.objects.defer("description").get(pk=first.pk)
     key_map: ErrorKeyMap = {"name": ("name", None), "description": ("description", None)}
-    with serializer_resolvers._write_witness(
-        _as_serializer_mutation(type("DeferredWitnessMut", (), {})),
-        product_models.Category,
-        "default",
-    ) as witness:
+    with serializer_resolvers._write_witness(product_models.Category) as witness:
         loaded.name = second.name
         with pytest.raises(IntegrityError) as excinfo, transaction.atomic():
             loaded.save()
@@ -2492,29 +2488,15 @@ def test_saved_result_spoofed_pk_on_never_persisted_instance_is_configuration_er
         )
 
 
-def test_write_witness_blocks_cross_alias_pre_save() -> None:
-    """The witness's ``pre_save`` guard rejects a cross-alias write BEFORE it executes.
+def test_write_witness_records_only_its_own_threads_saves() -> None:
+    """The witness records this thread's saves; other threads are untouched.
 
-    The post-hoc alias check on the returned row could only detect an escaped write after
-    it was already committed outside the pinned transaction; the guard fires at the signal,
-    so the query never runs. Same-alias writes pass; other threads are untouched (each
-    request installs its own thread-scoped witness): another thread's save is neither
+    Each request installs its own thread-scoped witness: another thread's save is neither
     recorded as written nor as attempted on this one, and a save that completes is no
     longer an attempt.
     """
-    fake = type("WitnessMut", (), {})
-    with serializer_resolvers._write_witness(
-        _as_serializer_mutation(fake),
-        product_models.Item,
-        "default",
-    ) as witness:
-        with pytest.raises(ConfigurationError, match="attempted to save"):
-            pre_save.send(
-                sender=product_models.Item,
-                instance=product_models.Item(name="x"),
-                using="other",
-            )
-        # Same-alias writes pass through the guard untouched, and are this thread's attempts.
+    with serializer_resolvers._write_witness(product_models.Item) as witness:
+        # A save started on this thread is this thread's attempt.
         own_attempt = product_models.Item(name="x")
         pre_save.send(
             sender=product_models.Item,
@@ -2527,8 +2509,7 @@ def test_write_witness_blocks_cross_alias_pre_save() -> None:
         # The record names the call that sent ``pre_save``: this test's own frame.
         assert sender is inspect.currentframe()
 
-        # A DIFFERENT thread's cross-alias save is not this request's to police - and its
-        # writes are not recorded on this request's witness either.
+        # A DIFFERENT thread's writes are not recorded on this request's witness.
 
         errors: list[BaseException] = []
 
@@ -2562,6 +2543,21 @@ def test_write_witness_blocks_cross_alias_pre_save() -> None:
             using="default",
         )
         assert [row for row, *_ in witness.written] == [own_attempt]
+        assert witness.attempted == []
+
+
+def test_pipeline_guard_refuses_a_cross_alias_save_before_the_witness_records_it() -> None:
+    """The pipeline guard connects before the witness, so a refused save is never an attempt."""
+    with (
+        pipeline_alias_guard("G", "default"),
+        serializer_resolvers._write_witness(product_models.Item) as witness,
+    ):
+        with pytest.raises(ConfigurationError, match="G: the mutation pipeline attempted to save"):
+            pre_save.send(
+                sender=product_models.Item,
+                instance=product_models.Item(name="x"),
+                using="other",
+            )
         assert witness.attempted == []
 
 

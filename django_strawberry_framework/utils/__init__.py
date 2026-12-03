@@ -4,14 +4,12 @@ Subpackage structure follows the convention both `graphene_django/utils/`
 and `strawberry_django/utils/` converge on: focused submodules per
 concern rather than a single 500-line `utils.py`.
 
-This leaf re-exports a small, PINNED set of names (``__all__`` below) - the
-four held for the short spelling, pinned by ``tests/utils/test_init.py``.
-It is deliberately not the union of the submodules' surfaces: the
-architecture notes below name what the architecturally notable submodules
-OWN, and for a submodule's full public surface you read its own ``__all__``
-where it defines one. Production code inside the package keeps importing
-submodules directly (``from ..utils.querysets import ...``) so the layering
-stays legible at every call site.
+This leaf re-exports nothing (``__all__`` below is empty, pinned by
+``tests/utils/test_init.py``): the architecture notes below name what the
+architecturally notable submodules OWN, and for a submodule's full public
+surface you read its own ``__all__`` where it defines one. Every caller
+imports the submodule directly (``from ..utils.querysets import ...``) so
+the layering stays legible at every call site.
 
 - ``relations`` - Django relation-shape classification
   (``relation_kind``, ``RelationKind``, ``is_many_side_relation_kind``).
@@ -42,12 +40,4 @@ stays legible at every call site.
   own).
 """
 
-from .relations import RelationKind, is_many_side_relation_kind, relation_kind
-from .strings import pascal_case
-
-__all__ = (
-    "RelationKind",
-    "is_many_side_relation_kind",
-    "pascal_case",
-    "relation_kind",
-)
+__all__ = ()

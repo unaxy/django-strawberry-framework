@@ -491,14 +491,12 @@ def is_read_only_sql(sql: object) -> bool:
 def make_cross_alias_save_guard(alias: str, *, actor: str, recourse: str) -> Callable[..., None]:
     """Build the thread-scoped ``pre_save`` receiver rejecting a cross-alias save.
 
-    The one body behind the two ``pre_save`` cross-alias blockers: the
-    pipeline-wide guard (``pipeline_alias_guard``) and the serializer write
-    witness (``rest_framework/resolvers.py``). ``Model.save()`` on a non-pinned
-    alias would escape the mutation's transaction (it could not be rolled back
-    with it), so both connect this receiver to give the save path a clearer,
-    earlier error than the connection-level statement guard. ``actor`` and
-    ``recourse`` are the per-site message halves (who attempted the save; where
-    to route it); the sentence between them is spelled once here. The receiver
+    The ``pre_save`` cross-alias blocker of the pipeline-wide guard
+    (``pipeline_alias_guard``). ``Model.save()`` on a non-pinned alias would
+    escape the mutation's transaction (it could not be rolled back with it), so
+    the guard connects this receiver to give the save path a clearer, earlier
+    error than the connection-level statement guard. ``actor`` and ``recourse``
+    are the message halves (who attempted the save; where to route it). The receiver
     is thread-scoped explicitly (``pre_save`` is a global signal) - scoped to
     the creating thread.
     """

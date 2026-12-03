@@ -2102,10 +2102,11 @@ The pipeline steps:
    assignment internally (DRF's `ModelSerializer.save()` writes the instance + its
    relations). Three guards bracket the write, in order:
    - **A thread-scoped write witness** (`_write_witness`) records the backing model's
-     actual writes through `post_save`, with the pk at the signal; a `pre_save`
-     arm blocks cross-alias writes, and a second records each backing-model save that
-     started and has not completed, with that save's `update_fields`: the row a refused
-     save leaves for the `IntegrityError` diagnosis, and the columns it wrote. Django
+     actual writes through `post_save`, with the pk at the signal, and through a `pre_save`
+     arm each backing-model save that started and has not completed, with that save's
+     `update_fields`: the row a refused save leaves for the `IntegrityError` diagnosis,
+     and the columns it wrote. The alias guard's `pre_save` receiver connects first, so
+     a cross-alias save is refused before the arm records it. Django
      sends `pre_save` / `post_save` with the saved row's own class, so both recorders
      hear a save of the model, a proxy of it or a multi-table child (and their proxies
      and children), the classes the saved-result check accepts a returned row of
