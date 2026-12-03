@@ -1251,7 +1251,9 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     no_initial = name not in form.initial and read_attr(form_field, "initial") is None
     if column is not None and column.editable and no_initial:
         _put_initial(form, name, object_result(column.value_from_object, instance))
-    initial = call_method(form, "get_initial_for_field", form_field, name)
+    # Django validates a disabled field with this same cached BoundField.initial.
+    bound = form[name]
+    initial = read_attr(bound, "initial")
     try:
         _ = widget_entries(read_attr(form_field, "widget"), form.add_prefix(name), initial)
     except ValidationError as error:
@@ -1264,7 +1266,12 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
         return {}
     link = column if column is not None and is_single_column_foreign_key(column) else None
     stored_key = None if link is None else read_attr(instance, link.attname, None)
-    if link is None or stored_key is None or form.initial.get(name) != stored_key:
+    if (
+        link is None
+        or stored_key is None
+        or initial != stored_key
+        or form.initial.get(name) != stored_key
+    ):
         return {}
     form_key: object = stored_key
     if not _stored_key_is_form_key(link, form_field):
@@ -1273,7 +1280,8 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
         except ObjectDoesNotExist:
             related = None
         form_key = None if related is None else form_field.prepare_value(related)
-        _put_initial(form, name, form_key)
+        form.initial[name] = form_key
+        instance_state(bound)["initial"] = form_key
     choice_error = _unrepresentable_choice(form_field, form_key, value=stored_key)
     return {} if choice_error is None else {name: [choice_error]}
 

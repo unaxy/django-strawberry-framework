@@ -35,7 +35,7 @@ from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import dict_of
 from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
-from django_strawberry_framework.utils.typing import call_forwarded
+from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._idioms import PingQuery, saved_pk
 
@@ -1081,3 +1081,116 @@ def test_json_input_survives_a_copied_form_mapping(case: str) -> None:
     )
     assert payload == {"data": {"submit": {"ok": True, "errors": []}}}
     assert seen == ([{"source": "consumer"}] if case == "consumer-value" else [value])
+
+
+@pytest.mark.django_db
+def test_omitted_relation_uses_the_value_from_djangos_initial_hook() -> None:
+    """The actual initial can name a replacement even if the stored choice key is empty."""
+    old = library_models.Branch.objects.create(name="")
+    replacement = library_models.Branch.objects.create(name="Replacement")
+    shelf = library_models.Shelf.objects.create(code="Before", branch=old)
+    reads: list[str] = []
+
+    class ShelfType(DjangoType):
+        class Meta:
+            model = library_models.Shelf
+            fields = ("code",)
+
+    class ShelfForm(forms.ModelForm[library_models.Shelf]):
+        branch = forms.ModelChoiceField(
+            queryset=library_models.Branch.objects.all(),
+            to_field_name="name",
+        )
+
+        class Meta:
+            model = library_models.Shelf
+            fields = ("code", "branch")
+
+        @override
+        def get_initial_for_field(self, field: forms.Field, field_name: str) -> object:
+            if field_name == "branch":
+                reads.append(field_name)
+                return replacement.name
+            return object_result(super().get_initial_for_field, field, field_name)
+
+    class UpdateShelf(DjangoModelFormMutation):
+        class Meta:
+            form_class = ShelfForm
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update_shelf = DjangoMutationField(UpdateShelf)
+
+    finalize_django_types()
+    assert registry.get(library_models.Shelf) is ShelfType
+    result = _post(
+        _schema(Mutation),
+        'mutation($id: ID!) { updateShelf(id:$id,data:{code:"After"}) '
+        "{ result{ code } errors{ field codes } } }",
+        {"id": str(shelf.pk)},
+    )
+    assert result == {"data": {"updateShelf": {"result": {"code": "After"}, "errors": []}}}
+    shelf.refresh_from_db()
+    assert shelf.branch_id == replacement.pk
+    assert reads == ["branch"]
+
+
+@pytest.mark.django_db
+def test_omitted_callable_initial_is_resolved_once() -> None:
+    """The widget check and Django's disabled field see the same resolved initial."""
+    branch = library_models.Branch.objects.create(name="Before", city="Old")
+    reads: list[str] = []
+
+    def initial() -> str:
+        name = f"Initial {len(reads) + 1}"
+        reads.append(name)
+        return name
+
+    class BranchType(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+    class BranchForm(forms.ModelForm[library_models.Branch]):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+    class UpdateBranch(DjangoModelFormMutation):
+        class Meta:
+            form_class = BranchForm
+            operation = "update"
+            permission_classes = []
+
+        @override
+        def get_form_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> dict[str, object]:
+            kwargs = super().get_form_kwargs(info, data=data, files=files, instance=instance)
+            return {**kwargs, "initial": {"name": initial}}
+
+    @strawberry.type
+    class Mutation:
+        update_branch = DjangoMutationField(UpdateBranch)
+
+    finalize_django_types()
+    assert registry.get(library_models.Branch) is BranchType
+    result = _post(
+        _schema(Mutation),
+        'mutation($id: ID!) { updateBranch(id:$id,data:{city:"New"}) '
+        "{ result{ name city } errors{ field codes } } }",
+        {"id": str(branch.pk)},
+    )
+    assert result == {
+        "data": {"updateBranch": {"result": {"name": "Initial 1", "city": "New"}, "errors": []}},
+    }
+    branch.refresh_from_db()
+    assert (branch.name, branch.city) == ("Initial 1", "New")
+    assert reads == ["Initial 1"]
