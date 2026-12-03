@@ -113,6 +113,7 @@ from django.db.models import (
     Prefetch,
     Q,
     QuerySet,
+    Subquery,
     TextChoices,
     Value,
     When,
@@ -1315,6 +1316,28 @@ def test_string_literal_in_a_book_order_condition_keeps_genre_books_connection_w
 
     assert [len(served_sql), "OVER (" in served_sql[0]] == [1, True], served_sql
     assert served == planned
+
+
+@pytest.mark.parametrize("window", ["first", "first-after"])
+@pytest.mark.django_db
+def test_empty_subquery_book_order_serves_genre_books_connection_no_rows(
+    window: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child order holding a term that can match nothing answers what Django answers.
+
+    Django compiles ``Subquery(<.none()>)`` to ``EmptyResultSet`` and evaluates the
+    statement as no rows, so every genre's page is empty and no error is raised,
+    whichever nested strategy serves the window.
+    """
+    titles = _seed_shuffled_genres()
+    empty = Subquery(models.Genre.objects.none().values("pk")[:1])
+    _order_books_by(monkeypatch, lambda books: books.order_by(empty, "pk"))
+
+    served, _ = _shuffled_books_pages(window)
+
+    assert set(served) == set(titles)
+    assert all(json_list(page, "edges") == [] for page in served.values()), served
 
 
 #: Opens the error policy's pass-through gate so a refused order's ``FieldError`` reaches

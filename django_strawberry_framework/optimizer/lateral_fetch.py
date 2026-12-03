@@ -1214,14 +1214,20 @@ def _order_columns(
     body it mirrors renders a valid orderless window for the same request. A
     relation name arrives as the planner expanded it
     (``utils/querysets.py::expand_relation_order``); an order the compiler
-    refuses raises Django's own error here. A random order never arrives: the
+    refuses raises Django's own error here, and one holding a term that can match
+    nothing (``EmptyResultSet``) downgrades. A random order never arrives: the
     planner leaves it to the per-parent pipeline
     (``optimizer/plans.py::has_random_term``).
     """
     probe = queryset.query.clone()
     probe.clear_ordering(force=True)
     probe.order_by = order_by
-    compiled = _query_compiler(probe, queryset.db).get_order_by()
+    try:
+        compiled = _query_compiler(probe, queryset.db).get_order_by()
+    except EmptyResultSet:
+        # A term that can match nothing (a subquery over ``.none()``) is no column;
+        # the windowed body compiles the statement as no rows, as Django does.
+        return None
     base_alias = probe.get_initial_alias()
     columns: list[tuple[str, bool]] = []
     for term, _sql in compiled:

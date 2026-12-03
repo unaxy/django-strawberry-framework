@@ -975,7 +975,10 @@ def coerce_field_value_or_none(field: ModelField | None, value: object, *, alias
     ``inet`` adapter rejects) names no row there, and only there. PostgreSQL's
     server refuses one value its adapters pass, an aware datetime or time whose UTC
     offset it cannot hold, so ``errors.py::refuses_utc_offset`` answers that past
-    the bind. ``alias`` is the database the lookup reads: the filtered queryset's
+    the bind. On PostgreSQL a project integer field naming an internal type Django's
+    psycopg adapter does not know raises Django's own ``KeyError`` from the bind
+    (``adapt_integerfield_value``), as a Django filter on it does. ``alias`` is the
+    database the lookup reads: the filtered queryset's
     ``db``, or ``lookup_read_alias`` (the pinned write-pipeline alias, else the
     router's read database for the queried model).
 

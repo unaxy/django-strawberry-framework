@@ -45,7 +45,7 @@ from collections.abc import MutableSequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
-from django.core.exceptions import FieldDoesNotExist, FieldError
+from django.core.exceptions import EmptyResultSet, FieldDoesNotExist, FieldError
 from django.db.models import Count, F, OrderBy, Prefetch, Q, QuerySet, Value, Window, sql
 from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import BaseExpression
@@ -1257,7 +1257,9 @@ def has_random_term(order_by: Sequence[str | Combinable] | None, queryset: Query
     ``FieldError``; a related ``Meta.ordering`` item with no direction method,
     the ``AttributeError`` its missing ``asc()`` raises) is not certified
     random: every statement compiling it raises that same error, the window's
-    as the per-parent pipeline's.
+    as the per-parent pipeline's. Neither is an order holding a term that can
+    match nothing (a subquery over ``.none()``): its ``EmptyResultSet`` makes
+    Django answer the whole statement as no rows, without a query.
 
     The nested window evaluates its order more than once per statement: the
     ``RowNumber`` window, the reversed window a ``last:`` page adds, and the
@@ -1279,7 +1281,7 @@ def has_random_term(order_by: Sequence[str | Combinable] | None, queryset: Query
         probe.order_by = tuple(order_by)
     try:
         compiled = _query_compiler(probe, queryset.db).get_order_by()
-    except (FieldError, AttributeError):
+    except (FieldError, AttributeError, EmptyResultSet):
         return False
     return any(_draws_at_random(resolved) for resolved, _sql in compiled)
 

@@ -560,6 +560,30 @@ def test_shipped_branches_offset_accepts_a_stable_model_default(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("offset", [0, 1])
+def test_shipped_branches_offset_serves_an_order_over_an_empty_subquery_as_django_does(
+    monkeypatch: pytest.MonkeyPatch,
+    offset: int,
+) -> None:
+    """An order term over a subquery that can match nothing answers what Django answers.
+
+    Django compiles such a term to ``EmptyResultSet`` and evaluates the statement as
+    no rows, without a query. The guard's compile of the same order is no
+    different from the page's: a positive offset is served as ``offset: 0`` is.
+    """
+    _seed_three_branches()
+    empty = models.Subquery(library_models.Shelf.objects.none().values("pk")[:1])
+    monkeypatch.setattr(library_models.Branch._meta, "ordering", (empty,))
+
+    payload, branch_sql = _branch_offset_page(
+        f"query {{ allLibraryBranchesViaListField(offset: {offset}) {{ name }} }}",
+    )
+
+    assert payload == {"data": {"allLibraryBranchesViaListField": []}}, payload
+    assert branch_sql == []
+
+
+@pytest.mark.django_db
 def test_shipped_branches_offset_accepts_an_explicit_order_over_a_dormant_random_model_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

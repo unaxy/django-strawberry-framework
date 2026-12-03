@@ -413,6 +413,16 @@ def test_order_columns_reject_random_and_raise_on_unresolvable_names() -> None:
         _ = _order_columns(("no_such_field",), Book.objects.all())
 
 
+def test_order_columns_downgrade_an_order_over_an_empty_subquery() -> None:
+    """A term that can match nothing compiles to ``EmptyResultSet``, which downgrades.
+
+    The windowed body answers it as Django does, no rows, so the lateral branch
+    never raises it on PostgreSQL where SQLite would answer an empty page.
+    """
+    empty = models.Subquery(Genre.objects.none().values("pk")[:1])
+    assert _order_columns((empty.asc(), "pk"), Book.objects.all()) is None
+
+
 def test_order_columns_reject_an_empty_order() -> None:
     """An empty order downgrades: the lateral branch cannot render ``OVER (ORDER BY )``.
 

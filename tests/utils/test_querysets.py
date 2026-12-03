@@ -664,14 +664,14 @@ def test_coerce_field_value_or_none_holds_a_type_without_a_stated_range_to_none(
 ) -> None:
     """A column type the ``alias`` database states no range for holds its value to none.
 
-    A second alias reads Django's default ranges (PostgreSQL's), whose
-    ``integer_field_range`` raises ``KeyError`` for an internal type absent from them, so
-    that column keeps ``2**70`` there, while an ``IntegerField`` is still held to its
-    32 bits.
+    A second alias, a never-opened SQLite connection whatever the default backend, reads
+    Django's default ranges (PostgreSQL's), whose ``integer_field_range`` raises
+    ``KeyError`` for an internal type absent from them, so that column keeps ``2**70``
+    there, while an ``IntegerField`` is still held to its 32 bits. It is SQLite because
+    PostgreSQL's own psycopg 3 adapter (``adapt_integerfield_value``) refuses such a
+    type before any range is read.
     """
-    alias = "default_range_alias"
-    connections.databases[alias] = {**connections.databases["default"], "NAME": ":memory:"}
-    try:
+    with _unopened_alias(_sqlite_wrapper) as alias:
         operations = connections[alias].ops
         monkeypatch.setattr(
             operations,
@@ -683,10 +683,6 @@ def test_coerce_field_value_or_none_holds_a_type_without_a_stated_range_to_none(
         assert (
             coerce_field_value_or_none(models.IntegerField(), 2**31 - 1, alias=alias) == 2**31 - 1
         )
-    finally:
-        connections[alias].close()
-        del connections[alias]
-        del connections.databases[alias]
 
 
 def test_coerce_field_value_or_none_drops_overflowing_duration() -> None:
