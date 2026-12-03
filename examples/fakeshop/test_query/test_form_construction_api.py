@@ -7,10 +7,14 @@ import strawberry
 from apps.library import models as library_models
 from apps.products import models as product_models
 from apps.products.services import seed_data
+from apps.scalars import models as scalar_models
+from apps.scalars.forms import ScalarSpecimenSplitStampForm
 from django import forms
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection, models
 from django.test.utils import CaptureQueriesContext
-from graphql_client import SchemaMount, json_list, json_object
+from django.urls import path
+from graphql_client import SchemaMount, json_list, json_object, response_json, schema_view
 from strawberry import relay
 from typing_extensions import override
 
@@ -25,6 +29,7 @@ from django_strawberry_framework import (
     finalize_django_types,
 )
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import dict_of
 from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
@@ -36,7 +41,19 @@ pytestmark = pytest.mark.usefixtures("private_registry")
 
 
 _MOUNT = SchemaMount(__name__, "graphql-form-construction/")
-urlpatterns = _MOUNT.urlpatterns
+#: The mount's schema behind a view reading GraphQL multipart uploads.
+_UPLOAD_ROUTE = "graphql-form-construction-uploads/"
+
+
+def _mounted_schema() -> strawberry.Schema:
+    assert _MOUNT.schema is not None
+    return _MOUNT.schema
+
+
+urlpatterns = [
+    *_MOUNT.urlpatterns,
+    path(_UPLOAD_ROUTE, schema_view(_mounted_schema, multipart_uploads_enabled=True)),
+]
 
 
 def _schema(mutation: type) -> DjangoSchema:
@@ -779,3 +796,277 @@ def test_narrowed_update_preserves_excluded_required_fk_and_validates_constraint
     item.refresh_from_db()
     assert item.name == ("Before" if collision else "After")
     assert item.category_id == saved_pk(cat)
+
+
+def _validate_early(form: forms.BaseForm, how: str | None) -> None:
+    """Validate or render ``form`` the way a ``get_form`` hook could before returning it."""
+    if how == "is_valid":
+        _ = form.is_valid()
+    elif how == "errors":
+        _ = form.errors
+    elif how == "add_error":
+        form.add_error(None, "Vetoed in the hook.")
+    elif how == "render":
+        _ = str(form["city"])
+
+
+def _early_validation_refusal(mutation: str) -> str:
+    """The refusal of a form ``mutation``'s ``get_form`` returned already validated."""
+    return (
+        f"{mutation}: the form get_form() returned was already validated; validation and a "
+        "veto belong in the form's clean() or clean_<field>(), raising ValidationError."
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("how", "sent"),
+    [
+        pytest.param(None, {"city": "After"}, id="unvalidated"),
+        pytest.param("is_valid", {"city": "After"}, id="is-valid"),
+        pytest.param("errors", {"city": "After"}, id="errors-read"),
+        pytest.param("add_error", {"city": "After"}, id="add-error"),
+        pytest.param("render", {"city": "After"}, id="render"),
+        pytest.param("errors", {"name": "Renamed", "city": "After"}, id="errors-read-every-field"),
+    ],
+)
+def test_update_refuses_a_form_its_get_form_hook_validated(
+    *,
+    how: str | None,
+    sent: dict[str, object],
+) -> None:
+    """An update whose ``get_form`` returns a form whose validation already ran is refused.
+
+    Django caches the first validation, run while the omitted ``name`` was still unbound, so
+    the package's binding of the stored value would never reach ``is_valid()``. Each early
+    call is a top-level ``ConfigurationError`` with the row unchanged, and so is one on an
+    update sending every field: any update refuses it. The unvalidated row is the control, a
+    city-only update that saves.
+    """
+    branch = library_models.Branch.objects.create(name="Kept branch", city="Before")
+
+    class BranchForm(forms.ModelForm[library_models.Branch]):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+    class BranchNode(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("id", "name", "city")
+            interfaces = (relay.Node,)
+
+    class UpdateBranch(DjangoModelFormMutation):
+        class Meta:
+            form_class = BranchForm
+            operation = "update"
+            permission_classes = []
+
+        @override
+        def get_form(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> forms.ModelForm[library_models.Branch]:
+            form = super().get_form(info, data=data, files=files, instance=instance)
+            _validate_early(form, how)
+            return form
+
+    @strawberry.type
+    class Mutation:
+        update_branch = DjangoMutationField(UpdateBranch)
+
+    finalize_django_types()
+    result = _post(
+        _schema(Mutation),
+        "mutation($id: ID!, $d: BranchFormPartialInput!){ updateBranch(id:$id, data:$d){ "
+        "node{ name city } errors{ field codes } } }",
+        variables={"id": global_id_for(BranchNode, saved_pk(branch)), "d": sent},
+    )
+    branch.refresh_from_db()
+    if how is None:
+        assert result == {
+            "data": {
+                "updateBranch": {"node": {"name": "Kept branch", "city": "After"}, "errors": []},
+            },
+        }
+        assert (branch.name, branch.city) == ("Kept branch", "After")
+        return
+    assert result["data"] is None, result
+    assert [json_object(error)["message"] for error in json_list(result, "errors")] == [
+        _early_validation_refusal("UpdateBranch"),
+    ], result
+    assert (branch.name, branch.city) == ("Kept branch", "Before")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "shape",
+        "form_prefix",
+        "how",
+        "outcome",
+    ),
+    [
+        pytest.param("create", "b", "errors", "refused", id="create-prefixed-errors-read"),
+        pytest.param("plain", "n", "errors", "refused", id="plain-prefixed-errors-read"),
+        pytest.param("create-split", None, "errors", "refused", id="create-split-errors-read"),
+        pytest.param("plain-json", None, "errors", "refused", id="plain-json-errors-read"),
+        pytest.param("plain-file", "n", "errors", "refused", id="plain-prefixed-file-errors-read"),
+        pytest.param("create", None, "errors", "saved", id="create-errors-read"),
+        pytest.param("plain", None, "add_error", "vetoed", id="plain-add-error"),
+    ],
+)
+def test_form_a_get_form_hook_validated_is_refused_only_where_the_package_binds_again(
+    *,
+    shape: str,
+    form_prefix: str | None,
+    how: str,
+    outcome: str,
+) -> None:
+    """A create or plain form validated in ``get_form`` is refused once the package binds again.
+
+    The package binds the client's field-keyed values again under a form prefix (the upload
+    alone, too, when it is all the input sends), under each key a split date-time's widget
+    reads, and as a JSON field's text, so a validation that already ran answered for data the
+    form does not hold: a ``ConfigurationError``, nothing written. An unprefixed form of
+    one-key fields is bound as built, so its early result stands: the create saves and a
+    plain form's ``add_error`` veto answers not-ok without ``perform_mutate``.
+    """
+    performed: list[object] = []
+
+    class BranchForm(forms.ModelForm[library_models.Branch]):
+        prefix = form_prefix
+
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+    class NoteForm(forms.Form):
+        prefix = form_prefix
+        city = forms.CharField()
+
+    class PayloadForm(forms.Form):
+        payload = forms.JSONField()
+
+    class DocumentForm(forms.Form):
+        prefix = form_prefix
+        document = forms.FileField()
+
+    class BranchNode(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("id", "name", "city")
+            interfaces = (relay.Node,)
+
+    class SpecimenNode(DjangoType):
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = ("id", "label")
+            interfaces = (relay.Node,)
+
+    assert registry.get(library_models.Branch) is BranchNode
+    assert registry.get(scalar_models.ScalarSpecimen) is SpecimenNode
+    create_form = BranchForm if shape == "create" else ScalarSpecimenSplitStampForm
+    plain_form = {"plain-json": PayloadForm, "plain-file": DocumentForm}.get(shape, NoteForm)
+
+    class CreateRow(DjangoModelFormMutation):
+        class Meta:
+            form_class = create_form
+            operation = "create"
+            permission_classes = []
+
+        @override
+        def get_form(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> forms.ModelForm[models.Model]:
+            form = super().get_form(info, data=data, files=files, instance=instance)
+            _validate_early(form, how)
+            return form
+
+    class SubmitNote(DjangoFormMutation):
+        class Meta:
+            form_class = plain_form
+            permission_classes = []
+
+        @override
+        def get_form(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> forms.BaseForm:
+            form = super().get_form(info, data=data, files=files, instance=instance)
+            _validate_early(form, how)
+            return form
+
+        @override
+        def perform_mutate(
+            self,
+            form: forms.BaseForm,
+            info: strawberry.Info[object, object],
+        ) -> None:
+            performed.append(dict_of(form.cleaned_data))
+
+    @strawberry.type
+    class Mutation:
+        create_row = DjangoMutationField(CreateRow)
+        submit_note = DjangoMutationField(SubmitNote)
+
+    finalize_django_types()
+    schema = _schema(Mutation)
+    field = "createRow" if shape.startswith("create") else "submitNote"
+    selection = "node{ __typename }" if field == "createRow" else "ok"
+    data = {
+        "create": '{name:"Early", city:"Town"}',
+        "create-split": (
+            '{label:"Early", occurredOn:"2024-01-02", occurredAt:"2024-01-02T03:04:05+00:00", '
+            'occurredTime:"03:04:05", externalId:"7f3c8a52-1c1e-4c55-9d3e-2b6f0f1d5e01"}'
+        ),
+        "plain": '{city:"Town"}',
+        "plain-json": "{payload:{a:1}}",
+        "plain-file": "{document:$f}",
+    }[shape]
+    document = (
+        f"mutation{'($f: Upload!)' if shape == 'plain-file' else ''}{{ {field}(data:{data})"
+        f"{{ {selection} errors{{ field codes }} }} }}"
+    )
+    if shape == "plain-file":
+        with _MOUNT.serving(schema):
+            result = TestClient().query(
+                document,
+                variables={"f": None},
+                files={"f": SimpleUploadedFile("early.txt", b"early", content_type="text/plain")},
+                assert_no_errors=False,
+                url=f"/{_UPLOAD_ROUTE}",
+            )
+        payload = response_json(result.response)
+    else:
+        payload = _post(schema, document)
+    stored = (
+        library_models.Branch.objects.filter(name="Early").exists()
+        or scalar_models.ScalarSpecimen.objects.filter(label="Early").exists()
+    )
+    if outcome == "refused":
+        assert payload["data"] is None, payload
+        assert [json_object(error)["message"] for error in json_list(payload, "errors")] == [
+            _early_validation_refusal("CreateRow" if field == "createRow" else "SubmitNote"),
+        ], payload
+        assert (stored, performed) == (False, [])
+    elif outcome == "saved":
+        assert payload == {"data": {field: {"node": {"__typename": "BranchNode"}, "errors": []}}}
+        assert (stored, performed) == (True, [])
+    else:
+        vetoed: dict[str, object] = {"ok": False, "errors": [{"field": "__all__", "codes": []}]}
+        assert payload == {"data": {field: vetoed}}
+        assert (stored, performed) == (False, [])
