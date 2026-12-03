@@ -3,7 +3,8 @@
 Ordinary resolvers call ``OrderSet.apply_sync`` on sets no type is wired to, so no
 finalize audit reads them: a ``RelatedOrder`` whose target set is bound to a type of a
 model the relation does not reach is refused when a term crosses it, naming the
-declaration, whether the set declares that model or no model at all. A target bound to a
+declaration, whether the set declares that model or no model at all, and one whose
+``field_name`` names a column is refused naming the path. A target bound to a
 multi-table-inheritance parent or child of the reached model, keyed by the same column,
 scopes the hop: a related row its type hides from the anonymous actor orders its parent
 as a missing one, and staff sees it.
@@ -15,8 +16,10 @@ from apps.library import models
 from apps.products.services import create_users
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AbstractUser
+from django.db import connection
 from django.db.models import QuerySet
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list, json_str
 from strawberry.types import Info
 from typing_extensions import override
@@ -87,6 +90,13 @@ def _schema() -> DjangoSchema:
 
     class TicketOrder(OrderSet):
         venue = RelatedOrder(DeskScopeOrder, field_name="venue")
+
+        class Meta:
+            model = models.RepairTicket
+            fields = ["code"]
+
+    class TicketColumnOrder(OrderSet):
+        venue = RelatedOrder(DeskScopeOrder, field_name="code")
 
         class Meta:
             model = models.RepairTicket
@@ -188,6 +198,16 @@ def _schema() -> DjangoSchema:
                 info,
             )
 
+        def _refused_column(
+            self,
+            info: strawberry.Info[object, object],
+        ) -> QuerySet[models.RepairTicket]:
+            return TicketColumnOrder.apply_sync(
+                [{"venue": {"name": Ordering.ASC}}],
+                models.RepairTicket.objects.all(),
+                info,
+            )
+
         refused_forward: QuerySet[models.Book] = strawberry.field(
             resolver=_refused_forward,
             graphql_type=list[BookOutput],
@@ -195,6 +215,10 @@ def _schema() -> DjangoSchema:
         refused_model_less: QuerySet[models.Book] = strawberry.field(
             resolver=_refused_model_less,
             graphql_type=list[BookOutput],
+        )
+        refused_column: QuerySet[models.RepairTicket] = strawberry.field(
+            resolver=_refused_column,
+            graphql_type=list[TicketOutput],
         )
         venues: QuerySet[models.Venue] = strawberry.field(
             resolver=_venues,
@@ -252,6 +276,30 @@ def test_a_direct_order_whose_target_type_is_unrelated_is_refused_naming_the_dec
         "multi-table-inheritance parent or child of it keyed by the same column."
     )
     assert [json_str(error, "message") for error in json_list(payload, "errors")] == [expected]
+
+
+@pytest.mark.django_db
+def test_a_direct_order_whose_field_name_is_a_column_is_refused_before_any_query() -> None:
+    """A ``RelatedOrder`` whose ``field_name`` names a column cannot be joined.
+
+    No finalize audit reads a set no type is wired to, so the term crossing it is refused
+    at apply naming the path, and no ticket query runs.
+    """
+    create_users(1)
+    _seed_venues()
+    schema = _schema()
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, "{ refusedColumn { code } }")
+    assert payload["data"] is None
+    expected = (
+        "OrderSet _schema.<locals>.TicketColumnOrder received invalid order path 'code__name' "
+        "for model RepairTicket: Cannot classify path 'code__name' on model "
+        "library.RepairTicket: segment 'code' is not a traversable model-field relation."
+    )
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [expected]
+    assert not [
+        query for query in captured.captured_queries if "library_repairticket" in query["sql"]
+    ]
 
 
 def _seed_venues() -> None:

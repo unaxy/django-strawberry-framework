@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import datetime
 
 import pytest
 import strawberry
@@ -1026,10 +1027,16 @@ def test_a_form_its_get_form_hook_validated_is_refused(
         "list",
         "string",
         "consumer-value",
+        "consumer-python-value",
+        "consumer-dropped",
     ],
 )
 def test_json_input_survives_a_copied_form_mapping(case: str) -> None:
-    """A form may copy data without changing how a typed JSON value is presented."""
+    """A form may copy data without changing how a typed JSON value is presented.
+
+    A value the hook binds that JSON cannot encode (a ``date``), or a key it drops, is
+    the consumer's and reaches the form as bound.
+    """
     seen: list[object] = []
 
     class PayloadForm(forms.Form):
@@ -1052,6 +1059,10 @@ def test_json_input_survives_a_copied_form_mapping(case: str) -> None:
             copied = copy.deepcopy(data)
             if case == "consumer-value":
                 copied["payload"] = '{"source":"consumer"}'
+            elif case == "consumer-python-value":
+                copied["payload"] = {"on": datetime.date(2026, 1, 2)}
+            elif case == "consumer-dropped":
+                del copied["payload"]
             return super().get_form_kwargs(info, data=copied, files=files, instance=instance)
 
         @override
@@ -1073,6 +1084,8 @@ def test_json_input_survives_a_copied_form_mapping(case: str) -> None:
         "list": [],
         "string": "unquoted",
         "consumer-value": {},
+        "consumer-python-value": {},
+        "consumer-dropped": {},
     }
     value = values[case]
     payload = _post(
@@ -1081,7 +1094,12 @@ def test_json_input_survives_a_copied_form_mapping(case: str) -> None:
         {"value": value},
     )
     assert payload == {"data": {"submit": {"ok": True, "errors": []}}}
-    assert seen == ([{"source": "consumer"}] if case == "consumer-value" else [value])
+    expected: dict[str, object] = {
+        "consumer-value": {"source": "consumer"},
+        "consumer-python-value": {"on": datetime.date(2026, 1, 2)},
+        "consumer-dropped": None,
+    }
+    assert seen == [expected.get(case, value)]
 
 
 @pytest.mark.django_db
@@ -1340,3 +1358,198 @@ def test_json_field_cleaning_runs_once_and_preserves_an_omitted_value(source: st
     if source == "consumer-edit":
         expected["consumer"] = True
     assert row.payload == expected
+
+
+@pytest.mark.django_db
+def test_a_hook_cleaning_another_value_with_the_field_keeps_the_omitted_value() -> None:
+    """A ``clean_<field>`` running the field's ``clean()`` on another value keeps the stored one.
+
+    Django's own cleaning of the omitted column is what is compared with the stored value;
+    the hook's second ``clean()`` call cleans a value of its own.
+    """
+    row = scalar_models.NullableScalarSpecimen.objects.create(
+        label="Before",
+        payload={"flag": "original"},
+    )
+    cleaned_inputs: list[dict[object, object]] = []
+
+    class NormalizingJson(forms.JSONField):
+        @override
+        def clean(self, value: object) -> object:
+            cleaned = object_result(super().clean, value)
+            if is_dict(cleaned):
+                cleaned_inputs.append(dict(cleaned))
+                cleaned["normalized"] = True
+            return cleaned
+
+    class SpecimenType(DjangoType):
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label",)
+
+    class SpecimenForm(forms.ModelForm[scalar_models.NullableScalarSpecimen]):
+        payload = NormalizingJson(required=False)
+
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label", "payload")
+
+        def clean_payload(self) -> object:
+            _ = object_result(self.fields["payload"].clean, {"probe": True})
+            return dict_of(self.cleaned_data)["payload"]
+
+    class Update(DjangoModelFormMutation):
+        class Meta:
+            form_class = SpecimenForm
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update = DjangoMutationField(Update)
+
+    finalize_django_types()
+    assert registry.get(scalar_models.NullableScalarSpecimen) is SpecimenType
+    payload = _post(
+        _schema(Mutation),
+        "mutation($id:ID!, $input:SpecimenFormPartialInput!) { update(id:$id,data:$input) "
+        "{ result{ label } errors{ field } } }",
+        {"id": str(row.pk), "input": {"label": "After"}},
+    )
+    assert payload == {"data": {"update": {"result": {"label": "After"}, "errors": []}}}
+    row.refresh_from_db()
+    assert (row.label, row.payload) == ("After", {"flag": "original"})
+    assert cleaned_inputs == [{"flag": "original"}, {"probe": True}]
+
+
+@pytest.mark.django_db
+def test_a_clean_the_form_sets_on_its_field_is_the_fields_clean_after_the_request() -> None:
+    """A ``clean`` consumer code sets on a form's field object is that field's ``clean`` again.
+
+    The package observes the omitted column's cleaning through the field object and
+    leaves the form's own ``clean`` in place once validation ends. The ``get_form`` hook
+    sets it here as a form ``__init__`` would, on the built form's field.
+    """
+    row = scalar_models.NullableScalarSpecimen.objects.create(
+        label="Before",
+        payload={"flag": "original"},
+    )
+    cleaned: list[object] = []
+    built: list[forms.ModelForm[scalar_models.NullableScalarSpecimen]] = []
+
+    def consumer_clean(value: object) -> object:
+        cleaned.append(value)
+        return object_result(forms.JSONField.clean, built[0].fields["payload"], value)
+
+    class SpecimenType(DjangoType):
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label",)
+
+    class SpecimenForm(forms.ModelForm[scalar_models.NullableScalarSpecimen]):
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label", "payload")
+
+    class Update(DjangoModelFormMutation):
+        class Meta:
+            form_class = SpecimenForm
+            operation = "update"
+            permission_classes = []
+
+        @override
+        def get_form(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> forms.ModelForm[scalar_models.NullableScalarSpecimen]:
+            form = super().get_form(info, data=data, files=files, instance=instance)
+            form.fields["payload"].clean = consumer_clean
+            built.append(form)
+            return form
+
+    @strawberry.type
+    class Mutation:
+        update = DjangoMutationField(Update)
+
+    finalize_django_types()
+    assert registry.get(scalar_models.NullableScalarSpecimen) is SpecimenType
+    payload = _post(
+        _schema(Mutation),
+        "mutation($id:ID!, $input:SpecimenFormPartialInput!) { update(id:$id,data:$input) "
+        "{ result{ label } errors{ field } } }",
+        {"id": str(row.pk), "input": {"label": "After"}},
+    )
+    assert payload == {"data": {"update": {"result": {"label": "After"}, "errors": []}}}
+    row.refresh_from_db()
+    assert (row.label, row.payload) == ("After", {"flag": "original"})
+    assert cleaned == [{"flag": "original"}]
+    assert len(built) == 1
+    assert vars(built[0].fields["payload"])["clean"] is consumer_clean
+
+
+@pytest.mark.django_db
+def test_an_unchanged_empty_permitted_form_leaves_an_explicit_null_column_stored() -> None:
+    """An ``empty_permitted`` form whose data matches its initial cleans no field.
+
+    Django's ``full_clean`` returns before any field cleaning, so an explicit ``null``
+    the hook's ``initial`` already matches writes nothing: the row keeps its value.
+    """
+    row = scalar_models.NullableScalarSpecimen.objects.create(label="Kept", score=1.5)
+
+    class SpecimenType(DjangoType):
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label",)
+
+    class SpecimenForm(forms.ModelForm[scalar_models.NullableScalarSpecimen]):
+        class Meta:
+            model = scalar_models.NullableScalarSpecimen
+            fields = ("label", "score")
+
+    class Update(DjangoModelFormMutation):
+        class Meta:
+            form_class = SpecimenForm
+            operation = "update"
+            permission_classes = []
+
+        @override
+        def get_form_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> dict[str, object]:
+            kwargs = super().get_form_kwargs(info, data=data, files=files, instance=instance)
+            kwargs.update(
+                empty_permitted=True,
+                use_required_attribute=False,
+                initial={"score": None},
+            )
+            return kwargs
+
+    @strawberry.type
+    class Mutation:
+        update = DjangoMutationField(Update)
+
+    finalize_django_types()
+    assert registry.get(scalar_models.NullableScalarSpecimen) is SpecimenType
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(
+            _schema(Mutation),
+            "mutation($id:ID!, $input:SpecimenFormPartialInput!) { update(id:$id,data:$input) "
+            "{ result{ label } errors{ field } } }",
+            {"id": str(row.pk), "input": {"score": None}},
+        )
+    assert payload == {"data": {"update": {"result": {"label": "Kept"}, "errors": []}}}
+    row.refresh_from_db()
+    assert (row.label, row.score) == ("Kept", 1.5)
+    updates = [query["sql"] for query in captured.captured_queries if "UPDATE" in query["sql"]]
+    # The one row write stores the score the row held.
+    assert len(updates) == 1
+    assert '"score" = 1.5,' in updates[0]
