@@ -1226,7 +1226,7 @@ def _run_register_pipeline_sync(
             instance,
             specs=specs,
         ),
-        write_step=lambda instance, decoded: _register_write_step(
+        write_step=lambda _mutation, instance, decoded: _register_write_step(
             mutation_cls,
             instance,
             decoded,

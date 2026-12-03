@@ -766,7 +766,7 @@ def test_serializer_save_is_called_exactly_once_and_refetch_uses_returned_object
     # The write-pipeline context stands in for the shared skeleton the direct call bypasses.
     with write_pipeline("default", lock=False):
         saved = write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             provided,
@@ -798,7 +798,7 @@ def test_serializer_write_step_refuses_a_snapshot_with_no_serializer_class() -> 
         ),
     )
     with pytest.raises(TypeError, match="expected the type the source guarantees, got NoneType"):
-        serializer_resolvers._serializer_write_step(stand_in, unread_info(), None, {}, specs=())
+        serializer_resolvers._serializer_write_step(stand_in(), unread_info(), None, {}, specs=())
 
 
 @pytest.mark.django_db
@@ -832,7 +832,7 @@ def test_save_time_django_validation_error_keys_a_serializer_only_field_to_its_i
 
     with write_pipeline("default", lock=False):
         result = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             {"name": "OK", "category": saved_pk(category), "review_note": "n"},
@@ -891,7 +891,7 @@ def test_save_time_django_validation_error_reads_its_names_as_backing_model_fiel
 
     with write_pipeline("default", lock=False):
         result = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             {"title": "BackingReadCat", "items": [{"name": "BackingReadItem"}]},
@@ -931,7 +931,7 @@ def test_save_time_django_validation_error_rekeys_model_name_to_wire_name() -> N
 
     with write_pipeline("default", lock=False):
         result = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             {"name": "OK", "category": saved_pk(category)},
@@ -966,7 +966,7 @@ def test_save_time_django_validation_error_uses_source_aware_wire_name() -> None
 
     with write_pipeline("default", lock=False):
         result = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             {"display_name": "OK", "category_pk": saved_pk(category)},
@@ -1008,7 +1008,7 @@ def test_save_time_django_validation_error_on_the_key_keys_to_a_field_declared_p
 
     with write_pipeline("default", lock=False):
         result = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             {"pk": 4242, "name": "OK", "category": saved_pk(category)},
@@ -1042,7 +1042,7 @@ def test_save_time_integrity_error_maps_to_all_sentinel_envelope() -> None:
 
     with write_pipeline("default", lock=False):
         result = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             {"name": "OK", "category": saved_pk(category)},
@@ -1470,7 +1470,7 @@ def test_save_time_null_inside_update_fields_by_name_or_attname_is_field_keyed(
     mutation_cls = _bind_item_serializer_mutation(NarrowedUpdateSerializer, operation="update")
     with write_pipeline("default", lock=False):
         result = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             _info(),
             item,
             {"category": None},
@@ -1551,7 +1551,7 @@ def test_serializer_kwargs_injects_partial_true_on_update_never_create() -> None
     info = make_info(context=SimpleNamespace(request=request))
 
     create_kwargs = serializer_resolvers._serializer_kwargs(
-        mutation_cls,
+        mutation_cls(),
         info,
         final_data={"name": "X"},
         instance=None,
@@ -1562,7 +1562,7 @@ def test_serializer_kwargs_injects_partial_true_on_update_never_create() -> None
 
     instance = product_models.Category(pk=1)
     update_kwargs = serializer_resolvers._serializer_kwargs(
-        mutation_cls,
+        mutation_cls(),
         info,
         final_data={"name": "X"},
         instance=instance,
@@ -1581,7 +1581,7 @@ def test_serializer_kwargs_sets_framework_request_unconditionally() -> None:
     info = make_info(context=SimpleNamespace(request=request))
 
     kwargs = serializer_resolvers._serializer_kwargs(
-        mutation_cls,
+        mutation_cls(),
         info,
         final_data={"name": "X"},
         instance=None,
@@ -1626,7 +1626,7 @@ def test_serializer_kwargs_merges_override_context_keys_keeping_framework_reques
     request.user = User(username="u")
     info = make_info(context=SimpleNamespace(request=request))
     kwargs = serializer_resolvers._serializer_kwargs(
-        OverridingMutation,
+        OverridingMutation(),
         info,
         final_data={"name": "X"},
         instance=None,
@@ -1646,7 +1646,7 @@ def test_serializer_kwargs_bare_httprequest_info_context_fallback() -> None:
     # `info.context` IS the HttpRequest (no `.request` attribute layer).
     info = make_info(context=bare_request)
     kwargs = serializer_resolvers._serializer_kwargs(
-        mutation_cls,
+        mutation_cls(),
         info,
         final_data={"name": "X"},
         instance=None,
@@ -2006,7 +2006,7 @@ def test_runtime_relation_over_another_model_is_refused_before_any_write() -> No
         write_pipeline("default", lock=False),
     ):
         serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             {"name": "SwappedItem", "category": saved_pk(category)},
@@ -2398,7 +2398,7 @@ def test_save_kwargs_hook_validation_error_maps_to_field_error_envelope() -> Non
 
     with write_pipeline("default", lock=False):
         result = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             {"name": "OK", "category": saved_pk(category)},
@@ -2426,7 +2426,7 @@ def test_serializer_kwargs_sets_write_alias_in_context() -> None:
     """The framework sets ``context['write_alias']`` to the pipeline's pinned alias."""
     mutation_cls = _bind_item_serializer_mutation(_basic_item_serializer())
     kwargs = serializer_resolvers._serializer_kwargs(
-        mutation_cls,
+        mutation_cls(),
         _info_with_request(),
         final_data={"name": "X"},
         instance=None,
@@ -2835,7 +2835,7 @@ def test_validator_pinning_leaves_a_read_only_base_serializer_field_alone() -> N
     with write_pipeline("default", lock=False):
         assert category is not None
         saved = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             info,
             None,
             {"name": "Summarized", "category": saved_pk(category)},
@@ -3155,7 +3155,7 @@ def test_supplied_m2m_duplicates_collapse_and_an_explicit_empty_list_clears() ->
 
     with write_pipeline("default", lock=False):
         saved = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             _info(),
             book,
             {"genres": [saved_pk(genre), saved_pk(genre)]},
@@ -3166,7 +3166,7 @@ def test_supplied_m2m_duplicates_collapse_and_an_explicit_empty_list_clears() ->
 
     with write_pipeline("default", lock=False):
         saved = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             _info(),
             book,
             {"genres": []},
@@ -3200,7 +3200,7 @@ def test_save_failure_after_partial_writes_rolls_back_to_the_savepoint() -> None
     mutation_cls = _bind_item_serializer_mutation(PartialWritingSerializer)
     with write_pipeline("default", lock=False):
         result = serializer_resolvers._serializer_write_step(
-            mutation_cls,
+            mutation_cls(),
             _info(),
             None,
             {"name": "SavepointItem", "category": saved_pk(category)},
@@ -3258,7 +3258,7 @@ def test_serializer_kwargs_preserves_custom_context_keys() -> None:
     hook_ctx = _hook_ctx(operation="create", alias="default", instance_pk=None)
 
     kwargs = serializer_resolvers._serializer_kwargs(
-        CustomContextMutation,
+        CustomContextMutation(),
         info,
         final_data={"name": "test"},
         instance=None,

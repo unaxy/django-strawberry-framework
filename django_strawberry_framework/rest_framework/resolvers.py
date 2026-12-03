@@ -653,7 +653,7 @@ def _error_detail_codes(errors: object) -> list[str]:
 
 
 def _serializer_kwargs(
-    mutation_cls: type[SerializerMutation],
+    mutation: SerializerMutation,
     info: Info[object, object],
     *,
     final_data: dict[str, object],
@@ -677,7 +677,7 @@ def _serializer_kwargs(
       alias.
     """
     data = dict(final_data)
-    kwargs = dict(mutation_cls().get_serializer_kwargs(info, data=data, hook_context=hook_context))
+    kwargs = dict(mutation.get_serializer_kwargs(info, data=data, hook_context=hook_context))
     kwargs["data"] = final_data
     if instance is not None:
         kwargs["instance"] = instance
@@ -1232,7 +1232,7 @@ def _checked_saved_result(mutation_cls: type[SerializerMutation], saved: object)
 
 
 def _serializer_write_step(
-    mutation_cls: type[SerializerMutation],
+    mutation: SerializerMutation,
     info: Info[object, object],
     instance: models.Model | None,
     provided_data: dict[str, object],
@@ -1264,6 +1264,7 @@ def _serializer_write_step(
     as the executing schema published them, which ``_run_serializer_pipeline_sync``
     reads once per request and hands to the decode step too.
     """
+    mutation_cls = type(mutation)
     # Class validation gated ``Meta.serializer_class`` to a ``ModelSerializer`` subclass.
     serializer_class = require(mutation_cls._mutation_meta.serializer_class, _is_serializer_class)
     pipeline = require_write_pipeline()
@@ -1295,7 +1296,7 @@ def _serializer_write_step(
     model = backing_model_of(mutation_cls._mutation_meta)
     with _write_witness(mutation_cls, model, alias) as witness:
         return _guarded_serializer_write(
-            mutation_cls,
+            mutation,
             info,
             instance,
             provided_data,
@@ -1390,7 +1391,7 @@ def _attempted_row_integrity_errors(
 
 
 def _guarded_serializer_write(
-    mutation_cls: type[SerializerMutation],
+    mutation: SerializerMutation,
     info: Info[object, object],
     instance: models.Model | None,
     provided_data: dict[str, object],
@@ -1423,19 +1424,20 @@ def _guarded_serializer_write(
     # ``get_serializer_kwargs`` override cannot replace or extend it. The hook gets a
     # shallow copy of the decoded data, never the live instance; class validation keeps an
     # injected field out of the input, so the merge never overwrites a client value.
-    injected = mutation_cls().get_serializer_injected_data(
+    injected = mutation.get_serializer_injected_data(
         info,
         data=dict(provided_data),
         hook_context=hook_context,
     )
     final_data = {**provided_data, **dict(injected)}
+    mutation_cls = type(mutation)
     model = backing_model_of(mutation_cls._mutation_meta)
 
     def _rejected(errors: object) -> StepFailure:
         return StepFailure(serializer_errors_to_field_errors(errors, build_error_key_map(specs)))
 
     kwargs = _serializer_kwargs(
-        mutation_cls,
+        mutation,
         info,
         final_data=final_data,
         instance=instance,
@@ -1486,7 +1488,7 @@ def _guarded_serializer_write(
         # top-level ``GraphQLError``.
         nonlocal saved
         save_kwargs = dict(
-            mutation_cls().get_serializer_save_kwargs(
+            mutation.get_serializer_save_kwargs(
                 info,
                 data=dict(provided_data),
                 hook_context=hook_context,
@@ -1592,8 +1594,8 @@ def _run_serializer_pipeline_sync(
         data,
         id_,
         decode_step=lambda _instance: _serializer_decode_step(data, info, specs=specs),
-        write_step=lambda instance, decoded: _serializer_write_step(
-            mutation_cls,
+        write_step=lambda mutation, instance, decoded: _serializer_write_step(
+            mutation,
             info,
             instance,
             decoded,

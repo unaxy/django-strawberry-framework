@@ -229,6 +229,7 @@ if TYPE_CHECKING:
     from strawberry.types import Info
 
     from django_strawberry_framework.auth.mutations import _SealedAuthHolderMeta
+    from django_strawberry_framework.forms.sets import DjangoFormMutation
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.utils.errors import ErrorKeyMap
     from django_strawberry_framework.utils.inputs import InputFieldSpec
@@ -269,6 +270,7 @@ if TYPE_CHECKING:
     # the shared skeleton unchanged.
     _DecodedT = TypeVar("_DecodedT")
     _SavedT = TypeVar("_SavedT")
+    _WriteMutationT = TypeVar("_WriteMutationT", bound="DjangoMutation | DjangoFormMutation")
     # The mutation class a flavor's sync pipeline body is written against.
     _MutationClassT = TypeVar("_MutationClassT")
     _MutationClassT_contra = TypeVar("_MutationClassT_contra", contravariant=True)
@@ -347,13 +349,13 @@ class _WriteTarget(NamedTuple):
 
 
 def run_write_pipeline_sync(
-    mutation_cls: WriteMutationClass,
+    mutation_cls: type[_WriteMutationT],
     info: Info[object, object],
     data: object,
     id_: object,
     *,
     decode_step: Callable[[models.Model | None], _DecodedT | StepFailure],
-    write_step: Callable[[models.Model | None, _DecodedT], _SavedT | StepFailure],
+    write_step: Callable[[_WriteMutationT, models.Model | None, _DecodedT], _SavedT | StepFailure],
     tail_step: Callable[[_SavedT], object] | None = None,
 ) -> object:
     """Run the shared write orchestration every mutation flavor rides.
@@ -381,7 +383,7 @@ def run_write_pipeline_sync(
     4. ``decode_step(instance) -> decoded | StepFailure`` - the flavor's
        relation-decode + payload build (returns a ``StepFailure`` on a decode
        failure, mapped to the error envelope here);
-    5. ``write_step(instance, decoded) -> saved | StepFailure`` - the flavor's
+    5. ``write_step(mutation, instance, decoded) -> saved | StepFailure`` - the flavor's
        construct / validate / ``save()`` (M2M assignment etc.), returning the saved
        object or a ``StepFailure`` on a validation / write failure;
     6. success tail - ``tail_step(saved)`` when supplied (delete's snapshot
@@ -502,12 +504,14 @@ def run_write_pipeline_sync(
             # reach the auth alias, and resolving permissions here fills the
             # per-user cache so later ``has_perm`` reads stay cache-only.
             with authorization_phase(auth_aliases):
+                mutation = mutation_cls()
                 authorize_or_raise(
                     mutation_cls,
                     info,
                     meta.operation,
                     data,
                     instance=instance,
+                    mutation=mutation,
                 )
                 if (
                     locate_target is not None
@@ -533,7 +537,9 @@ def run_write_pipeline_sync(
             try:
                 decoded = decode_step(instance)
                 saved = (
-                    decoded if isinstance(decoded, StepFailure) else write_step(instance, decoded)
+                    decoded
+                    if isinstance(decoded, StepFailure)
+                    else write_step(mutation, instance, decoded)
                 )
             except ObjectDoesNotExist:
                 if instance is None or not located_row_vanished(
@@ -1193,7 +1199,7 @@ def _run_pipeline_sync(
             specs=specs,
             model_fields=_bound_model_fields(mutation_cls),
         ),
-        write_step=lambda instance, decoded: _model_write_step(
+        write_step=lambda _mutation, instance, decoded: _model_write_step(
             mutation_cls,
             instance,
             decoded,
@@ -1550,7 +1556,7 @@ def _run_delete(
         decode_step=lambda _instance: None,
         # A delete always locates: a missing row returned the not-found envelope
         # before the write step, so the step receives the located row.
-        write_step=lambda instance, _decoded: _delete_write_step(
+        write_step=lambda _mutation, instance, _decoded: _delete_write_step(
             mutation_cls,
             info,
             require_instance(instance, Model),
@@ -1675,6 +1681,7 @@ def authorize_or_raise(
     data: object,
     *,
     instance: models.Model | None,
+    mutation: DjangoMutation | DjangoFormMutation | None = None,
 ) -> None:
     """Run ``check_permission``; a ``False`` return raises a top-level ``GraphQLError``.
 
@@ -1694,8 +1701,9 @@ def authorize_or_raise(
     async-``has_permission`` case is rejected one level down, in
     ``check_permission`` itself.
     """
+    holder = mutation_cls() if mutation is None else mutation
     allowed = _require_sync_bool_auth_result(
-        mutation_cls().check_permission(info, operation, data, instance),
+        holder.check_permission(info, operation, data, instance),
         owner=mutation_cls.__name__,
         method="check_permission",
     )

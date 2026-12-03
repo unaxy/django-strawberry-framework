@@ -1,6 +1,9 @@
-"""Live HTTP tests for model-mutation identities, relation decoding and write-error names."""
+"""Live HTTP tests for mutation identities, relation decoding, hook state and write errors."""
 
-from collections.abc import Generator
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 
 import pytest
@@ -8,12 +11,13 @@ import strawberry
 from apps.library import models as library_models
 from apps.products import models as product_models
 from apps.products.services import seed_data
+from django import forms
 from django.core.exceptions import ValidationError
 from django.db import connection
 from django.db.models import Model, QuerySet
 from django.db.models.signals import m2m_changed, pre_save
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount, json_at, json_list
+from graphql_client import JSONObject, SchemaMount, json_at, json_list, response_json
 from strawberry import relay
 from strawberry.scalars import JSON
 from strawberry.schema.config import StrawberryConfig
@@ -21,25 +25,30 @@ from strawberry.schema.name_converter import NameConverter
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoFormMutation,
+    DjangoModelFormMutation,
     DjangoMutation,
     DjangoMutationField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
     ResourcePolicy,
+    SerializerHookContext,
+    SerializerMutation,
     finalize_django_types,
 )
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.input_values import UNSET
 from tests._catalog_data import categories_from_seed
-from tests._idioms import PingQuery
+from tests._idioms import ModelSerializerBase, PingQuery
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
 
-_MOUNT = SchemaMount(__name__, "graphql-model-flows/")
+_MOUNT = SchemaMount(__name__, "graphql-model-flows/", async_route="graphql-model-flows-async/")
 urlpatterns = _MOUNT.urlpatterns
 
 
@@ -1126,3 +1135,172 @@ def test_update_locks_its_located_row_only_when_select_for_update_is_on(
     assert bool(locked_reads) is (
         select_for_update and connection.features.has_select_for_update
     ), locked_reads
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_permission_and_write_hooks_share_the_request_mutation_instance(transport: str) -> None:
+    """Public hooks can retain state on the mutation from authorization through saving."""
+    calls: list[tuple[str, object]] = []
+
+    class RequestState:
+        city = "No request state"
+
+        def check_permission(
+            self,
+            info: strawberry.Info[object, object],
+            operation: str,
+            data: object,
+            instance: Model | None = None,
+        ) -> bool:
+            del info, operation, data, instance
+            self.city = "Boston"
+            calls.append(("permission", self))
+            return True
+
+    class BranchType(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+    class BranchForm(forms.ModelForm[library_models.Branch]):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+    class PlainForm(forms.Form):
+        name = forms.CharField()
+
+    class BranchSerializer(ModelSerializerBase[library_models.Branch]):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name", "city")
+
+    class ModelFormWrite(RequestState, DjangoModelFormMutation):
+        class Meta:
+            form_class = BranchForm
+            operation = "create"
+            permission_classes = []
+
+        @override
+        def get_form_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: Model | None = None,
+        ) -> dict[str, object]:
+            calls.append(("get_form_kwargs", self))
+            return super().get_form_kwargs(
+                info,
+                data={**data, "city": self.city},
+                files=files,
+                instance=instance,
+            )
+
+    class PlainFormWrite(RequestState, DjangoFormMutation):
+        class Meta:
+            form_class = PlainForm
+            permission_classes = []
+
+        @override
+        def perform_mutate(
+            self,
+            form: forms.BaseForm,
+            info: strawberry.Info[object, object],
+        ) -> None:
+            del info
+            calls.append(("perform_mutate", self))
+            _ = library_models.Branch.objects.create(
+                name=form.cleaned_data["name"],
+                city=self.city,
+            )
+
+    class SerializerWrite(RequestState, SerializerMutation):
+        class Meta:
+            serializer_class = BranchSerializer
+            operation = "create"
+            permission_classes = []
+
+        @override
+        def get_serializer_injected_data(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: Mapping[str, object],
+            hook_context: SerializerHookContext,
+        ) -> dict[str, object]:
+            calls.append(("get_serializer_injected_data", self))
+            return super().get_serializer_injected_data(info, data=data, hook_context=hook_context)
+
+        @override
+        def get_serializer_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: Mapping[str, object],
+            hook_context: SerializerHookContext,
+        ) -> dict[str, object]:
+            calls.append(("get_serializer_kwargs", self))
+            return super().get_serializer_kwargs(info, data=data, hook_context=hook_context)
+
+        @override
+        def get_serializer_save_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: Mapping[str, object],
+            hook_context: SerializerHookContext,
+        ) -> dict[str, object]:
+            del info, data, hook_context
+            calls.append(("get_serializer_save_kwargs", self))
+            return {"city": self.city}
+
+    @strawberry.type
+    class Mutation:
+        modelform = DjangoMutationField(ModelFormWrite)
+        plain = DjangoMutationField(PlainFormWrite)
+        serializer = DjangoMutationField(SerializerWrite)
+
+    finalize_django_types()
+    assert registry.get(library_models.Branch) is BranchType
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation)
+    document = """
+        mutation {
+          modelform(data:{name:"ModelForm"}){ result{ city } errors{ field } }
+          plain(data:{name:"Plain"}){ ok errors{ field } }
+          serializer(data:{name:"Serializer"}){ result{ city } errors{ field } }
+        }
+    """
+
+    async def post_async() -> object:
+        with _MOUNT.serving(schema):
+            result = await AsyncTestClient().query(document, url="/graphql-model-flows-async/")
+        return response_json(result.response)
+
+    payload = (
+        asyncio.run(post_async()) if transport == "async" else _MOUNT.payload(schema, document)
+    )
+    assert payload == {
+        "data": {
+            "modelform": {"result": {"city": "Boston"}, "errors": []},
+            "plain": {"ok": True, "errors": []},
+            "serializer": {"result": {"city": "Boston"}, "errors": []},
+        },
+    }
+    cities = library_models.Branch.objects.order_by("name").values_list("city", flat=True)
+    assert list(cities) == ["Boston"] * 3
+    assert [name for name, _ in calls] == [
+        "permission",
+        "get_form_kwargs",
+        "permission",
+        "perform_mutate",
+        "permission",
+        "get_serializer_injected_data",
+        "get_serializer_kwargs",
+        "get_serializer_save_kwargs",
+    ]
+    for start, end in ((0, 2), (2, 4), (4, 8)):
+        assert all(holder is calls[start][1] for _, holder in calls[start:end])
+    assert len({id(holder) for _, holder in calls}) == 3

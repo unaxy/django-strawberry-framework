@@ -267,7 +267,7 @@ from .inputs import (
     _MODEL_MULTIPLE_CHOICE_FIELD,
     relation_target_model,
 )
-from .sets import _is_form_class
+from .sets import DjangoFormMutation, DjangoModelFormMutation, _is_form_class
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -294,7 +294,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.write_values import AttemptedSave
 
     from .inputs import _ModelChoiceFieldAny
-    from .sets import DjangoFormMutation, DjangoModelFormMutation
 
     # A form-flavor mutation class: the ``ModelForm`` or the model-less plain base.
     _FormMutationClass: TypeAlias = type[DjangoModelFormMutation | DjangoFormMutation]
@@ -1919,7 +1918,7 @@ def _modelform_save_or_field_errors(
 
 
 def _modelform_write_step(
-    mutation_cls: type[DjangoModelFormMutation],
+    mutation: DjangoModelFormMutation,
     info: Info[object, object],
     instance: models.Model | None,
     decoded: _DecodedForm,
@@ -1954,6 +1953,7 @@ def _modelform_write_step(
     a row of the mutation's model: a ``save()`` that swapped ``form.instance`` is a
     ``ConfigurationError`` raised inside the pipeline transaction, so its write rolls back.
     """
+    mutation_cls = type(mutation)
     if instance is not None:
         decoded = (decoded[0], _file_clears(decoded[1]), decoded[2])
     # Enabled again however the write ends: a field object a ``get_form`` hook shares across
@@ -1962,7 +1962,7 @@ def _modelform_write_step(
     try:
         bound = _bound_form_or_field_errors(
             mutation_cls,
-            mutation_cls(),
+            mutation,
             info,
             decoded,
             instance=instance,
@@ -2013,7 +2013,7 @@ def _modelform_write_step(
 
 
 def _plain_form_write_step(
-    mutation_cls: type[DjangoFormMutation],
+    mutation: DjangoFormMutation,
     info: Info[object, object],
     decoded: _DecodedForm,
     *,
@@ -2028,10 +2028,9 @@ def _plain_form_write_step(
     same map ``_form_errors_to_field_errors`` uses. Returns ``True`` on success so
     the skeleton's model-less tail builds ``{ ok: true }``.
     """
-    holder = mutation_cls()
     bound = _bound_form_or_field_errors(
-        mutation_cls,
-        holder,
+        type(mutation),
+        mutation,
         info,
         decoded,
         instance=None,
@@ -2045,7 +2044,7 @@ def _plain_form_write_step(
     # ``serializer.save`` / ``instance.delete`` on the other flavors).
     with pipeline_write_phase():
         write_error = save_or_field_errors(
-            lambda: holder.perform_mutate(form, info),
+            lambda: mutation.perform_mutate(form, info),
             error_key_map=lambda: build_error_key_map(specs),
         )
     if write_error is not None:
@@ -2080,27 +2079,15 @@ def _run_form_pipeline_sync(
     """
     # Every error of the request is keyed through the names the executing schema published.
     specs = published_input_specs(info, mutation_cls._input_field_specs)
-    # ``_primary_type is None`` IS the plain-vs-``ModelForm`` flavor split; each arm
-    # names its own differently-shaped step and binds it to the one declared name.
-    write_step: Callable[[models.Model | None, _DecodedForm], object]
-    if mutation_cls._primary_type is None:
 
-        def plain_write_step(
-            _instance: models.Model | None,
-            decoded: _DecodedForm,
-        ) -> Literal[True] | StepFailure:
-            return _plain_form_write_step(mutation_cls, info, decoded, specs=specs)
-
-        write_step = plain_write_step
-    else:
-
-        def modelform_write_step(
-            instance: models.Model | None,
-            decoded: _DecodedForm,
-        ) -> models.Model | StepFailure:
-            return _modelform_write_step(mutation_cls, info, instance, decoded, specs=specs)
-
-        write_step = modelform_write_step
+    def write_step(
+        mutation: DjangoModelFormMutation | DjangoFormMutation,
+        instance: models.Model | None,
+        decoded: _DecodedForm,
+    ) -> models.Model | Literal[True] | StepFailure:
+        if isinstance(mutation, DjangoFormMutation):
+            return _plain_form_write_step(mutation, info, decoded, specs=specs)
+        return _modelform_write_step(mutation, info, instance, decoded, specs=specs)
 
     return run_write_pipeline_sync(
         mutation_cls,

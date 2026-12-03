@@ -2473,7 +2473,11 @@ def _decode_marker(_instance: Model | None) -> tuple[str]:
     return ("decoded",)
 
 
-def _write_located(instance: Model | None, _decoded: object) -> Model | None:
+def _write_located(
+    _mutation: DjangoMutation,
+    instance: Model | None,
+    _decoded: object,
+) -> Model | None:
     return instance
 
 
@@ -2571,7 +2575,7 @@ def test_write_pipeline_opens_atomic_on_managed_write_alias(
             data=None,
             id_=None,
             decode_step=lambda _instance: ("decoded",),
-            write_step=lambda _instance, _decoded: product_models.Item(pk=7),
+            write_step=lambda _mutation, _instance, _decoded: product_models.Item(pk=7),
         )
 
     assert result == "ok"
@@ -2646,7 +2650,7 @@ def test_write_pipeline_resolves_auth_aliases_only_for_declared_permission_class
             data=None,
             id_=None,
             decode_step=lambda _instance: ("decoded",),
-            write_step=lambda _instance, _decoded: product_models.Item(pk=7),
+            write_step=lambda _mutation, _instance, _decoded: product_models.Item(pk=7),
         )
 
     assert result == "ok"

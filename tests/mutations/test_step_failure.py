@@ -61,7 +61,11 @@ def test_list_decode_product_reaches_the_write_step(create_item: type[DjangoMuta
     assert row is not None
     written: list[list[str]] = []
 
-    def write_step(_instance: models.Model | None, decoded: list[str]) -> models.Model:
+    def write_step(
+        _mutation: DjangoMutation,
+        _instance: models.Model | None,
+        decoded: list[str],
+    ) -> models.Model:
         written.append(decoded)
         return row
 
@@ -87,7 +91,11 @@ def test_step_failure_short_circuits_to_the_error_envelope(
     error = field_error("name", "Bad name.")
     written: list[object] = []
 
-    def write_step(_instance: models.Model | None, decoded: object) -> models.Model:
+    def write_step(
+        _mutation: DjangoMutation,
+        _instance: models.Model | None,
+        decoded: object,
+    ) -> models.Model:
         written.append(decoded)
         raise AssertionError("the write step ran after a failed decode")
 
@@ -125,5 +133,5 @@ def test_model_backed_write_step_answering_a_non_model_raises(
             data=None,
             id_=None,
             decode_step=lambda _instance: ["product"],
-            write_step=lambda _instance, _decoded: "not a row",
+            write_step=lambda _mutation, _instance, _decoded: "not a row",
         )
