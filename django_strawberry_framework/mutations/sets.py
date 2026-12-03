@@ -595,6 +595,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         cls._input_field_specs, cls._model_fields_by_attr = mutation_input_field_specs(
             model,
             input_cls,
+            shape.selected,
         )
         return input_cls
 

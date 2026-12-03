@@ -82,7 +82,8 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations import resolvers
 from django_strawberry_framework.mutations import resolvers as mutation_resolvers
 from django_strawberry_framework.mutations.inputs import (
-    _relation_field_index,
+    CREATE,
+    editable_input_fields,
     mutation_input_field_specs,
 )
 from django_strawberry_framework.registry import registry
@@ -1964,8 +1965,8 @@ def test_raw_pk_m2m_existence_check_coerces_out_of_range_pk_no_overflow() -> Non
 # emitted by the input generator) AND a ``GenericForeignKey`` ``content_object``.
 # The decode index / provided-name mapping must NOT reverse ``object_id`` to a
 # relation field by a blind ``_id`` suffix strip, and must NOT index the
-# GFK as a decode-able FK. Both are reasoned from the relation field index,
-# not a string heuristic.
+# GFK as a decode-able FK. The reverse map is built from the shape's selected
+# columns, not a string heuristic.
 # ---------------------------------------------------------------------------
 
 
@@ -1987,7 +1988,11 @@ def test_model_decode_step_keeps_scalar_id_suffix_field_provided() -> None:
     content_type = ContentType.objects.get_for_model(library_models.TaggedItem)
     data = Probe(object_id=5, tag="x", content_type_id=saved_pk(content_type))
     assert has_object_definition(Probe)
-    specs, model_fields = mutation_input_field_specs(library_models.TaggedItem, Probe)
+    specs, model_fields = mutation_input_field_specs(
+        library_models.TaggedItem,
+        Probe,
+        editable_input_fields(library_models.TaggedItem, operation_kind=CREATE),
+    )
     decoded = resolvers._model_decode_step(
         library_models.TaggedItem,
         data,
@@ -1999,19 +2004,6 @@ def test_model_decode_step_keeps_scalar_id_suffix_field_provided() -> None:
     assert isinstance(decoded, tuple)
     assert "id" in decoded[2].fields
     assert {"object_id", "tag", "content_type"}.isdisjoint(decoded[2].fields)
-
-
-def test_relation_field_index_excludes_generic_foreign_key() -> None:
-    """``_relation_field_index`` does not index a ``GenericForeignKey`` as a FK (spec-036).
-
-    A GFK reports ``is_relation=True`` but ``column=None`` / ``related_model=None``,
-    so it must never enter ``fk_by_attr`` (where ``decode_visible_relation_ids``
-    would later compare a decoded model against ``related_model=None``). The real
-    ``content_type`` FK is still indexed.
-    """
-    fk_by_attr, _m2m_by_name = _relation_field_index(library_models.TaggedItem)
-    assert "content_object_id" not in fk_by_attr
-    assert "content_type_id" in fk_by_attr
 
 
 def test_validation_error_to_field_errors_non_dict_uses_all_key() -> None:

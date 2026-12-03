@@ -41,7 +41,6 @@ from types import GenericAlias
 from typing import TYPE_CHECKING, NamedTuple
 
 import strawberry
-from django.core.exceptions import FieldDoesNotExist
 from django.db import models
 from strawberry.types import get_object_definition
 from strawberry.types.base import has_object_definition
@@ -442,22 +441,22 @@ def annotate_queryset_relation(
     return python_attr, annotation, related_model
 
 
-def relation_input_python_attr(field: ModelField) -> str:
-    """Return the generated input attr for a relation field (the 036 naming scheme).
+def model_column_input_attr(field: ModelField) -> str:
+    """Return the generated input attr for a model column (the 036 naming scheme).
 
-    A single-valued relation (forward FK / OneToOne) -> ``<field.name>_id``; a
-    collection-valued one -> the plain field name. Which side is a collection
-    is ``model_column_write_kind``'s rule (``relation_multi``), read here rather than
-    restated. Single-sourced so the generator (``relation_input_annotation``) and the
-    bind-time reverse index (``_relation_field_index``) spell the scheme once: the
-    class-creation validator (``mutations/sets.py::_validate_input_class``)
-    and the relation-override lock already compose the generator by name, and the
-    index is the reverse half of the same grammar. A scheme change moves this one
-    body; both halves follow.
+    A single-valued relation (forward FK / OneToOne) -> ``<field.name>_id``; a scalar,
+    a file or a collection-valued relation -> the plain field name. Which relation is
+    single-valued is ``model_column_write_kind``'s ``relation_single`` rule, read here
+    rather than restated. Single-sourced so the generator
+    (``model_column_input_annotation``) and the bind-time reverse map
+    (``mutation_input_field_specs``) spell the scheme once: the class-creation
+    validator (``mutations/sets.py::_validate_input_class``) and the relation-override
+    lock already compose the generator by name, and the reverse map is the other half
+    of the same grammar. A scheme change moves this one body; both halves follow.
     """
-    if model_column_write_kind(field) == RELATION_MULTI:
-        return field.name
-    return f"{field.name}_id"
+    if model_column_write_kind(field) == RELATION_SINGLE:
+        return f"{field.name}_id"
+    return field.name
 
 
 def relation_input_annotation(
@@ -491,7 +490,7 @@ def relation_input_annotation(
         related_primary_type,
         many=many,
     )
-    return relation_input_python_attr(field), annotation
+    return model_column_input_attr(field), annotation
 
 
 def model_column_write_kind(field: ModelField) -> str:
@@ -519,81 +518,45 @@ def model_column_write_kind(field: ModelField) -> str:
     return SCALAR
 
 
-def _relation_field_index(
-    model: type[models.Model],
-) -> tuple[ModelFieldIndex, ModelFieldIndex]:
-    """Index a model's forward FK/OneToOne (by ``<field>_id`` attr) and M2M (by name).
-
-    Bind-time helper: the same input-attr-to-relation-field mapping the generator's
-    naming scheme implies (``<field>_id`` for forward FK / OneToOne, the plain
-    field name for M2M - ``relation_input_annotation``), so spec synthesis reads
-    the same scheme the input was built from. The request-time decode does not
-    rebuild this index; it rides the stashed specs + the Django-field map.
-
-    A forward FK / OneToOne is keyed by its ``<field>_id`` input attr (via
-    ``relation_input_python_attr``, the same body the generator composes). The guard
-    requires a **stored DB column** (``is_stored_column``: Django's ``concrete_fields``)
-    so a *virtual* relation - a ``GenericForeignKey`` reports ``is_relation=True``
-    with ``column=None`` - is never indexed as a decode-able FK. The generator already
-    excludes virtual relations from the input, so this only hardens the index
-    against ever mis-mapping one.
-    """
-    fk_by_attr: ModelFieldIndex = {}
-    m2m_by_name: ModelFieldIndex = {}
-    for field in model._meta.get_fields():
-        if is_forward_many_to_many(field):
-            m2m_by_name[relation_input_python_attr(field)] = field
-        elif is_stored_column(field) and relation_bool(field, "is_relation"):
-            fk_by_attr[relation_input_python_attr(field)] = field
-    return fk_by_attr, m2m_by_name
-
-
 def mutation_input_field_specs(
     model: type[models.Model],
     input_cls: type[object],
+    selected: Iterable[ConcreteField],
     *,
     excluded_attrs: Collection[str] = (),
 ) -> tuple[list[InputFieldSpec], ModelFieldIndex]:
     """Build total-coverage reverse-map specs + the Django-field index for ``input_cls``.
 
-    Walks every field of the (possibly merged) input dataclass so
+    ``selected`` is the shape's selected columns (``MutationInputShape.selected``), the
+    set the input was generated from and the class-creation validator holds a consumer
+    ``input_class`` to. Walks every field of the (possibly merged) input dataclass so
     ``decode_provided_fields``'s ``spec_by_attr[python_name]`` lookup cannot
-    ``KeyError``. Each attr must resolve to a concrete column or a concrete
-    forward relation under the generated naming scheme; an unresolvable attr
-    (a non-column override, a ``GenericForeignKey``) is a ``ConfigurationError``
-    at bind, never a request-time ``FieldDoesNotExist``.
+    ``KeyError``. Each attr maps back to its column through ``model_column_input_attr``;
+    an attr no selected column generates (a non-column attr, a ``GenericForeignKey``)
+    is a ``ConfigurationError`` at bind, never a request-time ``KeyError``.
 
     ``excluded_attrs`` is the spec-040 Decision 6 exclusion seam: those python attrs are
     recorded with kind ``EXCLUDED`` so the decode capture handler runs instead of
     the column/relation handler. Kind classification is the shared
-    ``model_column_write_kind``: the resolution above leaves ``django_field``
-    either an indexed forward relation or a non-relation concrete column, so the
-    classifier is total here (no per-index kind branches). ``target_name`` is
+    ``model_column_write_kind``. ``target_name`` is
     the model attr the decode writes (``category_id`` for a forward FK /
     OneToOne, the field name for a scalar / M2M). ``graphql_name`` is the
     field's explicit ``name=`` or ``utils/inputs.py::predicted_input_field_name``'s
     bind-time prediction, which a request replaces with the executing schema's name
     (``utils/inputs.py::published_input_specs``).
     """
-    fk_by_attr, m2m_by_name = _relation_field_index(model)
+    field_by_attr: ModelFieldIndex = {model_column_input_attr(field): field for field in selected}
     specs: list[InputFieldSpec] = []
     model_fields: ModelFieldIndex = {}
     for field in get_object_definition(input_cls, strict=True).fields:
         python_name = field.python_name
         graphql_name = field.graphql_name or predicted_input_field_name(python_name)
-        django_field = fk_by_attr.get(python_name) or m2m_by_name.get(python_name)
+        django_field = field_by_attr.get(python_name)
         if django_field is None:
-            try:
-                django_field = model._meta.get_field(python_name)
-            except FieldDoesNotExist:
-                django_field = None
-            if django_field is None or getattr(django_field, "is_relation", False):
-                raise ConfigurationError(
-                    f"DjangoMutation input field {python_name!r} does not map to a "
-                    f"concrete column of {model.__name__}.",
-                )
-        # Past the guard above, a non-indexed attr resolved to a concrete non-relation
-        # column, i.e. a ``Field`` (every reverse ``*Rel`` is a relation).
+            raise ConfigurationError(
+                f"DjangoMutation input field {python_name!r} does not map to a "
+                f"concrete column of {model.__name__}.",
+            )
         kind = EXCLUDED if python_name in excluded_attrs else model_column_write_kind(django_field)
         related_model = (
             django_field.related_model if kind in (RELATION_SINGLE, RELATION_MULTI) else None
@@ -663,9 +626,7 @@ def model_column_input_annotation(
     ``resolve_serializer_field``.
     """
     annotation = model_column_write_annotation(field, type_name, primary_of=primary_of)
-    if model_column_write_kind(field) in (RELATION_SINGLE, RELATION_MULTI):
-        return relation_input_python_attr(field), annotation
-    return field.name, annotation
+    return model_column_input_attr(field), annotation
 
 
 class MutationInputShape(NamedTuple):

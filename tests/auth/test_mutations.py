@@ -100,8 +100,10 @@ from django_strawberry_framework.auth.sessions import _SCOPE_LOCK_KEY
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations import resolvers as mutation_resolvers
 from django_strawberry_framework.mutations.inputs import (
+    CREATE,
     EXCLUDED,
     _materialized_names,
+    editable_input_fields,
     mutation_input_field_specs,
 )
 from django_strawberry_framework.mutations.resolvers import (
@@ -1512,6 +1514,7 @@ def test_exclusion_seam_captures_password_and_preserves_the_provided_marker() ->
     specs, model_fields = mutation_input_field_specs(
         User,
         ProbeRegisterInput,
+        editable_input_fields(User, operation_kind=CREATE),
         excluded_attrs={"password"},
     )
     assert {spec.input_attr: spec.kind for spec in specs}["password"] == EXCLUDED
@@ -1551,7 +1554,11 @@ def test_model_decode_step_without_exclusion_captures_no_excluded_values() -> No
 
     input_cls = ProbeInput
     assert has_object_definition(input_cls)
-    specs, model_fields = mutation_input_field_specs(User, input_cls)
+    specs, model_fields = mutation_input_field_specs(
+        User,
+        input_cls,
+        editable_input_fields(User, operation_kind=CREATE),
+    )
     decoded = _model_decode_step(
         User,
         ProbeInput(username="plain"),

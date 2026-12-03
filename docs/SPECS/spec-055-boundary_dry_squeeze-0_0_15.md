@@ -688,10 +688,10 @@ referenced symbols. Key parameterize-don't-average obligations, restated:
   null-reject → `decode_scalar_leaf` → `_make_aware_if_naive`. The handler map
   is composed directly from the `*_into` primitives (`decode_field_handlers`
   stays form + serializer: the model replaces every default but
-  `RELATION_SINGLE`, so the factory adds nothing). `_relation_field_index`
-  is the bind-time helper in `mutations/inputs.py`
-  (`mutation_input_field_specs` calls it). Non-column override attrs fail
-  loud at spec synthesis.
+  `RELATION_SINGLE`, so the factory adds nothing). `mutation_input_field_specs`
+  maps each input attr back to the shape's selected columns through
+  `model_column_input_attr`, the generator's own naming. An attr no selected
+  column generates fails loud at spec synthesis.
 
 ## Helper-reuse obligations (DRY)
 

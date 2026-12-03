@@ -89,6 +89,7 @@ from django_strawberry_framework.mutations.inputs import (
     input_field_required,
     materialize_mutation_input_class,
     model_column_input_annotation,
+    model_column_input_attr,
     model_column_write_annotation,
     model_column_write_kind,
     mutation_input_field_specs,
@@ -96,7 +97,6 @@ from django_strawberry_framework.mutations.inputs import (
     relation_id_annotation,
     relation_id_scalar,
     relation_input_annotation,
-    relation_input_python_attr,
 )
 from django_strawberry_framework.rest_framework.inputs import (
     build_serializer_input_class,
@@ -756,7 +756,7 @@ def test_relation_input_shape_follows_the_write_kind_collection_rule(
     assert model_column_write_kind(field) == kind
     multi = kind == RELATION_MULTI
     expected_attr = name if multi else f"{name}_id"
-    assert relation_input_python_attr(field) == expected_attr
+    assert model_column_input_attr(field) == expected_attr
     if isinstance(field, models.Field):
         python_attr, annotation = relation_input_annotation(
             field,
@@ -1676,7 +1676,11 @@ def test_generated_input_over_a_foreign_object_model_binds_its_carriers() -> Non
         operation_kind=CREATE,
     )
     assert list(field_map(input_cls)) == ["p_tenant", "p_code", "name"]
-    specs, _model_fields = mutation_input_field_specs(_link_models.LnkPairChild, input_cls)
+    specs, _model_fields = mutation_input_field_specs(
+        _link_models.LnkPairChild,
+        input_cls,
+        editable_input_fields(_link_models.LnkPairChild, operation_kind=CREATE),
+    )
     assert {spec.input_attr: spec.kind for spec in specs} == dict.fromkeys(
         ("p_tenant", "p_code", "name"),
         SCALAR,
@@ -1694,7 +1698,11 @@ def test_mutation_input_field_specs_covers_generated_input() -> None:
         product_models.Item,
         operation_kind=CREATE,
     )
-    specs, model_fields = mutation_input_field_specs(product_models.Item, input_cls)
+    specs, model_fields = mutation_input_field_specs(
+        product_models.Item,
+        input_cls,
+        editable_input_fields(product_models.Item, operation_kind=CREATE),
+    )
     by_attr = {spec.input_attr: spec for spec in specs}
     assert set(by_attr) == set(field_map(input_cls))
     assert by_attr["name"].kind == SCALAR
@@ -1728,7 +1736,11 @@ def test_mutation_input_field_specs_record_the_bind_time_wire_name() -> None:
     )
     merged = strawberry.input(type("BindNameItemInput", (ConsumerInput, remainder), {}))
 
-    specs, _model_fields = mutation_input_field_specs(product_models.Item, merged)
+    specs, _model_fields = mutation_input_field_specs(
+        product_models.Item,
+        merged,
+        editable_input_fields(product_models.Item, operation_kind=CREATE),
+    )
     by_attr = {spec.input_attr: spec for spec in specs}
     assert by_attr["name"].graphql_name == "title"
     assert by_attr["category_id"].graphql_name == "categoryId"
@@ -1748,7 +1760,11 @@ def test_mutation_input_field_specs_record_the_column_a_to_field_relation_stores
         address_2: str
 
     assert has_object_definition(ProfileInput)
-    specs, _model_fields = mutation_input_field_specs(library_models.PatronProfile, ProfileInput)
+    specs, _model_fields = mutation_input_field_specs(
+        library_models.PatronProfile,
+        ProfileInput,
+        editable_input_fields(library_models.PatronProfile, operation_kind=CREATE),
+    )
 
     assert {spec.input_attr: spec.key_attname for spec in specs} == {
         "patron_id": None,
@@ -1758,7 +1774,7 @@ def test_mutation_input_field_specs_record_the_column_a_to_field_relation_stores
 
 
 def test_mutation_input_field_specs_rejects_non_column_attr() -> None:
-    """A merged-input attr that is not a concrete column fails at spec synthesis."""
+    """A merged-input attr no selected column generates fails at spec synthesis."""
 
     @strawberry.input
     class Rogue:
@@ -1766,19 +1782,40 @@ def test_mutation_input_field_specs_rejects_non_column_attr() -> None:
 
     assert has_object_definition(Rogue)
     with pytest.raises(ConfigurationError, match="not_a_column"):
-        mutation_input_field_specs(product_models.Item, Rogue)
+        mutation_input_field_specs(
+            product_models.Item,
+            Rogue,
+            editable_input_fields(product_models.Item, operation_kind=CREATE),
+        )
+
+
+def test_mutation_input_field_specs_rejects_a_column_outside_the_selection() -> None:
+    """A real column the shape did not select has no entry in the reverse map."""
+
+    @strawberry.input
+    class Narrowed:
+        category_id: int
+
+    assert has_object_definition(Narrowed)
+    selected = editable_input_fields(product_models.Item, fields=("name",), operation_kind=CREATE)
+    with pytest.raises(ConfigurationError, match="category_id"):
+        mutation_input_field_specs(product_models.Item, Narrowed, selected)
 
 
 def test_mutation_input_field_specs_rejects_generic_foreign_key_attr() -> None:
-    """A virtual relation (GFK) is not a concrete column, even if ``get_field`` finds it."""
+    """A virtual relation (GFK) is not a concrete column, so no selected column generates it."""
 
     @strawberry.input
     class Rogue:
-        content_object: str
+        content_object_id: int
 
     assert has_object_definition(Rogue)
-    with pytest.raises(ConfigurationError, match="content_object"):
-        mutation_input_field_specs(library_models.TaggedItem, Rogue)
+    with pytest.raises(ConfigurationError, match="content_object_id"):
+        mutation_input_field_specs(
+            library_models.TaggedItem,
+            Rogue,
+            editable_input_fields(library_models.TaggedItem, operation_kind=CREATE),
+        )
 
 
 def test_mutation_input_field_specs_classifies_m2m() -> None:
@@ -1789,7 +1826,11 @@ def test_mutation_input_field_specs_classifies_m2m() -> None:
         genres: list[int]
 
     assert has_object_definition(Probe)
-    specs, model_fields = mutation_input_field_specs(library_models.Book, Probe)
+    specs, model_fields = mutation_input_field_specs(
+        library_models.Book,
+        Probe,
+        editable_input_fields(library_models.Book, operation_kind=CREATE),
+    )
     assert specs[0].kind == RELATION_MULTI
     assert specs[0].target_name == "genres"
     assert model_fields["genres"] is library_models.Book._meta.get_field("genres")
@@ -1806,6 +1847,7 @@ def test_mutation_input_field_specs_marks_excluded_kind() -> None:
     specs, _model_fields = mutation_input_field_specs(
         product_models.Item,
         Probe,
+        editable_input_fields(product_models.Item, operation_kind=CREATE),
         excluded_attrs={"name"},
     )
     assert specs[0].kind == EXCLUDED
