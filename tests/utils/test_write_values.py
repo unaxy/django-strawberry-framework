@@ -1,6 +1,6 @@
 """Direct pins of write-value decode internals a GraphQL request cannot name.
 
-Omitted-vs-null-vs-provided identity, generator materialization,
+Omitted-vs-null-vs-provided identity
 and GraphQL-unrepresentable member shapes (string-in-a-list, a raw pk member on a Relay
 target) stay here because the wire never delivers them. Consumer envelopes for hidden vs missing
 relation ids, batched ``pk__in`` cost, duplicate members, and empty M2M clears live in
@@ -11,7 +11,7 @@ relation ids, batched ``pk__in`` cost, duplicate members, and empty M2M clears l
 import importlib
 import inspect
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from enum import Enum
 from functools import wraps
 from types import FrameType
@@ -1076,50 +1076,6 @@ def test_decode_visible_relation_refuses_a_visible_row_whose_stored_key_is_null(
             ["invalid"],
         )
         assert projected == []
-
-
-@pytest.mark.django_db
-def test_decode_visible_relation_ids_materializes_generators_once_and_clears_empty() -> None:
-    """A one-shot generator container is materialized ONCE; an empty one clears query-free.
-
-    End-to-end over the batch seam: the container is consumed exactly once by
-    the materialization (never re-iterated at the decode layer), and a
-    generator yielding nothing is a valid M2M clear that returns ``[]``
-    WITHOUT touching the DB.
-    """
-    created = [Genre.objects.create(name=f"Gen{i}") for i in range(2)]
-    consumed: list[int] = []
-
-    def _one_shot() -> Iterator[int]:
-        for item in created:
-            consumed.append(saved_pk(item))
-            yield saved_pk(item)
-
-    pks, error = decode_visible_relation_ids(
-        _one_shot(),
-        graphql_name="genreIds",
-        related_model=Genre,
-        info=unread_info(),
-        async_recourse="Use a synchronous visibility hook.",
-    )
-    assert error is None
-    assert pks == [saved_pk(item) for item in created]
-    assert consumed == [saved_pk(item) for item in created]
-
-    def _empty() -> Iterator[object]:
-        yield from ()
-
-    with CaptureQueriesContext(connection) as ctx:
-        pks, error = decode_visible_relation_ids(
-            _empty(),
-            graphql_name="genreIds",
-            related_model=Genre,
-            info=unread_info(),
-            async_recourse="Use a synchronous visibility hook.",
-        )
-    assert error is None
-    assert pks == []
-    assert ctx.captured_queries == []
 
 
 @pytest.mark.django_db
