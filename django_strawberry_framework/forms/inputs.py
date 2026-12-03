@@ -399,7 +399,7 @@ def form_input_type_name(
     operation_kind: str,
     effective_field_names: tuple[str, ...],
     *,
-    full_field_names: tuple[str, ...],
+    form_fields: Mapping[str, forms.Field] | None,
 ) -> str:
     """Return the generated input-class name for a form shape (spec-038 Decision 7).
 
@@ -419,13 +419,22 @@ def form_input_type_name(
     ``utils/inputs.py::name_set_input_type_name`` (the name-set owner shared
     with model ``mutation_input_shape``). This wrapper supplies the
     form-class base name and the create-vs-partial decision
-    (``operation_kind == PARTIAL``; a ``FORM`` sentinel is create-shaped).
+    (``operation_kind == PARTIAL``; a ``FORM`` sentinel is create-shaped). The
+    comparison basis is the un-narrowed shape of the same operation (``form_fields``
+    through ``resolve_effective_form_fields`` with no narrowing), so an update input
+    that drops only the row identity keeps the canonical name.
     """
     return name_set_input_type_name(
         form_class.__name__,
         is_partial=operation_kind == PARTIAL,
         effective_field_names=effective_field_names,
-        full_field_names=full_field_names,
+        full_field_names=tuple(
+            resolve_effective_form_fields(
+                form_class,
+                form_fields=form_fields,
+                operation_kind=operation_kind,
+            ),
+        ),
     )
 
 
@@ -1224,20 +1233,11 @@ def build_form_input_class(
     require_column_kind_agreement(form_class, bound_fields)
     require_readable_choice_keys(form_class, bound_fields)
     _advise_shape_disagreement(form_class, bound_fields, is_update=operation_kind == PARTIAL)
-    # The un-narrowed shape of the same operation: the canonical-name comparison basis,
-    # so an update input that drops only the row identity keeps the canonical name.
-    full_field_names = tuple(
-        resolve_effective_form_fields(
-            form_class,
-            form_fields=form_fields,
-            operation_kind=operation_kind,
-        ),
-    )
     type_name = form_input_type_name(
         form_class,
         operation_kind,
         tuple(effective),
-        full_field_names=full_field_names,
+        form_fields=form_fields,
     )
     is_partial = operation_kind == PARTIAL
 

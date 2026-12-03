@@ -2460,12 +2460,11 @@ def test_excluded_unsupported_field_is_never_converted() -> None:
 def test_narrowed_shapes_get_distinct_names() -> None:
     """Two different narrowings of one form produce distinct shape-derived names."""
     form_cls = _item_model_form()
-    full = tuple(get_form_fields(form_cls))
-    n1 = form_input_type_name(form_cls, CREATE, ("name", "category"), full_field_names=full)
-    n2 = form_input_type_name(form_cls, CREATE, ("name", "is_private"), full_field_names=full)
+    n1 = form_input_type_name(form_cls, CREATE, ("name", "category"), form_fields=None)
+    n2 = form_input_type_name(form_cls, CREATE, ("name", "is_private"), form_fields=None)
     assert n1 != n2
     # Two narrowings to the SAME effective set produce the SAME name (dedupe basis).
-    n3 = form_input_type_name(form_cls, CREATE, ("category", "name"), full_field_names=full)
+    n3 = form_input_type_name(form_cls, CREATE, ("category", "name"), form_fields=None)
     assert n1 == n3
 
 
@@ -2473,11 +2472,9 @@ def test_canonical_name_for_full_shape() -> None:
     """The full effective shape takes the stable ``<FormClass>Input`` / ``PartialInput`` name."""
     form_cls = _item_model_form()
     full = tuple(get_form_fields(form_cls))
+    assert form_input_type_name(form_cls, CREATE, full, form_fields=None) == "ItemModelFormInput"
     assert (
-        form_input_type_name(form_cls, CREATE, full, full_field_names=full) == "ItemModelFormInput"
-    )
-    assert (
-        form_input_type_name(form_cls, PARTIAL, full, full_field_names=full)
+        form_input_type_name(form_cls, PARTIAL, full, form_fields=None)
         == "ItemModelFormPartialInput"
     )
 

@@ -156,7 +156,6 @@ if TYPE_CHECKING:
     from strawberry.types import ExecutionContext
 
     from django_strawberry_framework.optimizer._context import PlanCacheKey
-    from django_strawberry_framework.optimizer.selections import FragmentVisitKey
 
 #: The optimizer's document-key memo shape, for a test that swaps in an empty one.
 _DocKeyCache = OrderedDict[tuple[str, str | None, frozenset[str]], tuple[str, frozenset[str]]]
@@ -1643,7 +1642,7 @@ def test_walk_cache_relevant_vars_visits_each_fragment_once_across_sibling_sprea
     operation = doc.definitions[0]
     fragments = _fragments_by_name(doc.definitions[1:])
     names: set[str] = set()
-    visited: set[FragmentVisitKey] = set()
+    visited: set[tuple[str, int]] = set()
     _walk_cache_relevant_vars(
         operation,
         fragments,

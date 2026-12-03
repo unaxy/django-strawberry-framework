@@ -5232,10 +5232,7 @@ class FilterSet(
         if framework_added_distinct or effective_origin == "framework_default":
             default.distinct = requires_distinct
 
-        def _stamp(instance: object, origin: FilterOrigin) -> None:
-            setattr(instance, _GENERATION_PROVENANCE_ATTR, origin)
-
-        _stamp(default, effective_origin)
+        setattr(default, _GENERATION_PROVENANCE_ATTR, effective_origin)
         if (
             not generation_shape_capable
             or effective_origin != "framework_default"
@@ -5252,7 +5249,7 @@ class FilterSet(
         # (field, lookup) pair (the own primary key under a Relay owner, or a relation key),
         # and ``super().filter_for_field`` built ``default`` from it with ``distinct``
         # already settled above.
-        _stamp(default, "package_replacement")
+        setattr(default, _GENERATION_PROVENANCE_ATTR, "package_replacement")
         if not getattr(field, "is_relation", False):
             return default
         # A relation whose link onto the target reads NON-pk columns (a ``to_field``

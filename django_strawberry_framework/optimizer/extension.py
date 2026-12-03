@@ -149,7 +149,7 @@ if TYPE_CHECKING:
 
     from ._context import FrozenVariableValue, PlanCacheKey
     from .plans import OptimizationPlan
-    from .selections import ConvertedSelection, FragmentVisitKey
+    from .selections import ConvertedSelection
 
     #: One ``_doc_key_cache`` key: source body, operation name, pagination wire names.
     _DocCacheKey: TypeAlias = tuple[str, str | None, frozenset[str]]
@@ -247,7 +247,7 @@ __all__ = (
 def _walk_cache_relevant_vars(
     node: "Node",
     fragments: "Mapping[str, FragmentDefinitionNode]",
-    visited_fragments: "set[FragmentVisitKey]",
+    visited_fragments: "set[tuple[str, int]]",
     depth: int,
     names: set[str],
     pagination_wire_names: frozenset[str],

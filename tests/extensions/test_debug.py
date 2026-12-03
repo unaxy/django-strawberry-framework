@@ -273,7 +273,7 @@ def test_sql_row_serializer_slow_threshold_and_executemany_form(
 
 
 def test_exception_collector_guards_filter_order_and_no_dedup() -> None:
-    # The two None guards (the sync pre-execution teardown shapes).
+    # A result's ``errors`` of ``None`` is no errors, and a ``None`` result reads the same.
     assert _collect_exceptions(None) == []
     assert _collect_exceptions(SimpleNamespace(errors=None)) == []
 

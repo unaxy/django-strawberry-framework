@@ -355,16 +355,13 @@ def _terminal_original_error(original: Exception) -> BaseException:
 def _collect_exceptions(execution_result: object) -> "list[_DebugExceptionRow]":
     """Serialize the execution exceptions represented by ``execution_result``'s errors.
 
-    The single owner of the ``result is None`` / ``errors is None`` guards
-    (on the sync parse/validation paths teardown runs before any result
-    exists) and the filter that keeps a ``GraphQLError`` whose ``original_error``
+    Reads the result's ``errors``, where ``None`` (a ``None`` result reads the
+    same) is no errors, and owns the filter that keeps a ``GraphQLError`` whose ``original_error``
     is not ``None`` (graphql-core's marker distinguishing an execution exception
     from a pure parse/validation error; a result's errors are always
     ``GraphQLError`` instances). Result-error order is preserved and distinct outer errors are
     never speculatively deduplicated.
     """
-    if execution_result is None:
-        return []
     errors = read_attr(execution_result, "errors", None)
     if errors is None:
         return []

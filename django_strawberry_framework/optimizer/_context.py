@@ -530,7 +530,5 @@ def clear_optimizer_context(context: object) -> None:
     whose dispatch mirrors ``stash_on_context``; missing keys and read-only
     contexts are silently skipped there.
     """
-    if context is None:
-        return
     for key in DST_OPTIMIZER_KEYS:
         clear_context_key(context, key)

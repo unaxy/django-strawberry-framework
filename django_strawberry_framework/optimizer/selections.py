@@ -78,8 +78,6 @@ if TYPE_CHECKING:
     #: A converted FIELD selection (never a fragment): Strawberry's
     #: ``SelectedField`` or the walker's field-shaped ``SimpleNamespace`` clone.
     FieldSelection: TypeAlias = SelectedField | SimpleNamespace
-    #: A ``_walk_cache_relevant_vars`` fragment visit key: ``(fragment name, spread-site depth)``.
-    FragmentVisitKey: TypeAlias = tuple[str, int]
 
 # ---------------------------------------------------------------------------
 # AST -> converted-selection adapter - Strawberry's ``convert_selections``, stamped

@@ -411,17 +411,10 @@ def related_queryset(
     return rows
 
 
-#: Which collection ``SQLCompiler._order_by_pairs`` selects as the ordering it emits.
-ORDER_FROM_EXTRA = "extra"
-ORDER_FROM_EXPLICIT = "explicit"
-ORDER_FROM_MODEL_DEFAULT = "model_default"
-ORDER_FROM_NOTHING = "nothing"
-
-
 def selected_order(
     query: sql.Query,
     model: type[models.Model],
-) -> tuple[str, tuple[str | Combinable, ...]]:
+) -> tuple[Literal["extra", "explicit", "model_default", "nothing"], tuple[str | Combinable, ...]]:
     """Return the ordering collection Django compiles for ``query``, as ``(source, terms)``.
 
     ``django/db/models/sql/compiler.py::SQLCompiler._order_by_pairs`` picks ONE
@@ -430,8 +423,8 @@ def selected_order(
     ``Meta.ordering`` is reached only when nothing explicit was set and
     ``query.default_ordering`` stands (a bare ``.order_by()`` clears it). They
     are alternatives, never a union, so a term left in a collection Django did
-    not pick is dormant and reaches no SQL. ``source`` is one of the
-    ``ORDER_FROM_*`` names. Django reads the ordering option by truthiness, so
+    not pick is dormant and reaches no SQL. ``source`` names the collection
+    picked. Django reads the ordering option by truthiness, so
     ``Meta.ordering = None`` - the idiom for clearing an abstract parent's
     ordering - is no default order, never an iterable. ``model`` is the
     caller's model rather than ``query.get_meta()``, so a connection's
@@ -441,12 +434,12 @@ def selected_order(
     False) compiles each of these terms flipped.
     """
     if query.extra_order_by:
-        return ORDER_FROM_EXTRA, tuple(query.extra_order_by)
+        return "extra", tuple(query.extra_order_by)
     if query.order_by:
-        return ORDER_FROM_EXPLICIT, tuple(query.order_by)
+        return "explicit", tuple(query.order_by)
     if query.default_ordering and model._meta.ordering:
-        return ORDER_FROM_MODEL_DEFAULT, tuple(model._meta.ordering)
-    return ORDER_FROM_NOTHING, ()
+        return "model_default", tuple(model._meta.ordering)
+    return "nothing", ()
 
 
 class _UnexpandableOrderError(Exception):

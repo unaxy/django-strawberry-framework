@@ -38,7 +38,6 @@ from .utils.errors import coded_error_extensions
 from .utils.execution_mode import async_execution, operation_is_async
 from .utils.input_values import UNSET
 from .utils.querysets import (
-    ORDER_FROM_MODEL_DEFAULT,
     apply_sidecar_async,
     apply_sidecar_sync,
     apply_type_visibility_async,
@@ -520,7 +519,7 @@ def _check_nonzero_offset_guard(
     source = selected_order(queryset.query, queryset.model)[0]
     # Grouping suppresses the model default as it suppresses ``QuerySet.ordered``: an
     # aggregate query does not carry the model's row order.
-    model_default = source == ORDER_FROM_MODEL_DEFAULT and not queryset.query.group_by
+    model_default = source == "model_default" and not queryset.query.group_by
     if (not has_active_input and not model_default) or has_random_term(None, queryset):
         raise _order_required_error(info, args_record.offset, orderset_class)
 

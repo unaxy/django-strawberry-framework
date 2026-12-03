@@ -1599,7 +1599,7 @@ down (D-N2–D-N8).
 - [ ] **D5** — every remaining debug rule is **single-sited inside
   `extensions/debug.py`**: one `None`-guarded exception collector
   (`django_strawberry_framework/extensions/debug.py::_collect_exceptions`)
-  owns the `result is None` / `errors is None` guards, the
+  owns the `errors is None` guard (a `None` result reads as no errors), the
   `original_error is not None` filter, and the chain-walk + serialize
   compose — preserving result-error order and emitting one row per
   qualifying outer error with **no speculative deduplication**; the hooks and

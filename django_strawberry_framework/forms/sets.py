@@ -418,16 +418,7 @@ def _form_input_type_name_for(
             operation_kind=operation_kind,
         ),
     )
-    full = tuple(
-        resolve_effective_form_fields(
-            form_class,
-            fields=None,
-            exclude=None,
-            form_fields=form_fields,
-            operation_kind=operation_kind,
-        ),
-    )
-    return form_input_type_name(form_class, operation_kind, effective, full_field_names=full)
+    return form_input_type_name(form_class, operation_kind, effective, form_fields=form_fields)
 
 
 class _FormConstructionHooks:

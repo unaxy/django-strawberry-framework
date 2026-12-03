@@ -617,7 +617,6 @@ def _make_relation_resolver(
     # Absence containment for every single-valued descriptor read: the target's
     # ``DoesNotExist`` is the whole catch - never a bare ``AttributeError``, which
     # would swallow a consumer's own bug; a relation with no target model catches nothing.
-    related_model = field_meta.related_model
     does_not_exist = () if related_model is None else (related_model.DoesNotExist,)
 
     def visible(related: object, info: Info[object, object], key: str | None) -> object:

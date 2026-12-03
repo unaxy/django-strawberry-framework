@@ -1186,6 +1186,12 @@ class _StopAwareSchema:
     ``__slots__`` holds the two fields, so any other read - an upstream name this
     wrapper does not cover, or a misspelled internal one - is an ``AttributeError``
     rather than a delegation to the real schema.
+
+    Both result-source names' signatures are deliberately positional-and-keyword
+    pass-through: the arguments are upstream's, and re-spelling them here would be a
+    second declaration of two upstream parameter lists to keep in step. Neither call
+    awaits anything before returning its generator, so the ``await`` in each adds no
+    suspension point to an operation's start.
     """
 
     __slots__: tuple[str, ...] = ("_consumer", "_schema")
@@ -1200,7 +1206,10 @@ class _StopAwareSchema:
         The seam the legacy ``graphql-ws`` handler reads. Forwarded verbatim, so
         a parameter an uncapped Strawberry adds passes through.
         """
-        return self._stoppable(await call_forwarded(self._schema.subscribe, args, kwargs))
+        return _stop_aware_results(
+            await call_forwarded(self._schema.subscribe, args, kwargs),
+            self._consumer,
+        )
 
     async def stream(self, *args: object, **kwargs: object) -> AsyncGenerator[object, None]:
         """Return the real schema's streamed results, wrapped so they can stop.
@@ -1208,21 +1217,10 @@ class _StopAwareSchema:
         The seam ``graphql-transport-ws`` reads, for EVERY operation type rather
         than subscriptions alone. Forwarded verbatim, as ``subscribe`` is.
         """
-        return self._stoppable(await call_forwarded(self._schema.stream, args, kwargs))
-
-    def _stoppable(self, source: AsyncGenerator[object, None]) -> AsyncGenerator[object, None]:
-        """Wrap one upstream result source in the connection's stop seam.
-
-        Shared by both entry points so the two cannot diverge on what a result
-        source is wrapped WITH.
-
-        Both callers' signatures are deliberately positional-and-keyword
-        pass-through: the arguments are upstream's, and re-spelling them here would
-        be a second declaration of two upstream parameter lists to keep in step.
-        Neither call awaits anything before returning its generator, so the ``await``
-        in each adds no suspension point to an operation's start.
-        """
-        return _stop_aware_results(source, self._consumer)
+        return _stop_aware_results(
+            await call_forwarded(self._schema.stream, args, kwargs),
+            self._consumer,
+        )
 
 
 def _install_stop_aware_schema(handler: _HandlerShape) -> None:
