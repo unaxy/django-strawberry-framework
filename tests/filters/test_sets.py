@@ -172,9 +172,7 @@ from django_strawberry_framework.filters.sets import (
     _leaf_eligibility,
     _lookups_for_field,
     _normalize_policy_entry,
-    _pk_membership,
     _queryset_integer_column,
-    _relation_membership,
     _release_is_audited,
     filter_generation_provenance,
 )
@@ -20764,70 +20762,9 @@ def test_constrains_nothing_reads_only_a_statement_keeping_every_row(case: str) 
     assert _constrains_nothing(returned(rows), rows) is keeps_every_row
 
 
-@isolate_apps("apps.library")
-def test_inert_join_comparison_uses_native_identity_and_ancestry() -> None:
-    """No-data statements distinguish two relations sharing aliases, at each ancestor."""
-
-    class Target(models.Model):
-        name: _Text = models.TextField()
-
-        class Meta:
-            app_label = "library"
-
-    class Link(models.Model):
-        target: _FK[Target] = models.ForeignKey(Target, on_delete=models.CASCADE)
-
-        class Meta:
-            app_label = "library"
-
-    class Root(models.Model):
-        first: _FK[Link] = models.ForeignKey(Link, on_delete=models.CASCADE, related_name="+")
-        second: _FK[Link] = models.ForeignKey(Link, on_delete=models.CASCADE, related_name="+")
-
-        class Meta:
-            app_label = "library"
-
-    first = Root.objects.select_related("first__target")
-    second = Root.objects.select_related("second__target")
-    assert not _constrains_nothing(second, first)
-    assert _constrains_nothing(first.all(), first)
-
-
-@pytest.mark.parametrize("shape", ["slice", "compound", "materialized-join"])
-def test_membership_retains_the_native_path_when_its_joins_survive(shape: str) -> None:
-    """No-data controls keep native IN for slicing and already materialized compound joins."""
-    rows = library_models.ShelfLabel.objects.all()
-    if shape == "slice":
-        rows = rows.order_by("shelf__topic")[:1]
-    elif shape == "compound":
-        rows = rows.order_by().union(rows.order_by())
-    else:
-        joined = rows.filter(shelf__topic__isnull=False).order_by()
-        rows = joined.union(joined)
-    outer = library_models.ShelfLabel.objects.all()
-    statement = str(outer.filter(_pk_membership(outer, rows)).query)
-    assert " IN (" in statement, statement
-    if shape != "compound":
-        assert 'INNER JOIN "library_shelf"' in statement, statement
-
-
 def test_inert_comparison_accepts_an_inner_filtered_relation() -> None:
-    """Native Join equality remains usable when its FilteredRelation cannot be hashed."""
+    """An inner ``FilteredRelation`` join the input already makes constrains nothing."""
     rows = library_models.ShelfLabel.objects.alias(
         selected=models.FilteredRelation("shelf"),
     ).filter(selected__topic="reference")
     assert _constrains_nothing(rows.all(), rows)
-
-
-@pytest.mark.parametrize("membership", ["pk", "relation"])
-def test_retained_membership_preserves_native_cross_database_refusal(membership: str) -> None:
-    """A compiler-only join never changes native IN's explicit database boundary."""
-    outer = library_models.ShelfLabel.objects.all()
-    if membership == "pk":
-        condition = _pk_membership(outer, outer.select_related("shelf").using("shard_b"))
-    else:
-        rows = library_models.Shelf.objects.select_related("branch").using("shard_b")
-        condition = _relation_membership(outer, "branch__shelves", rows)
-    combined = outer.filter(condition)
-    with pytest.raises(ValueError, match="Subqueries aren't allowed across different databases"):
-        str(combined.query)

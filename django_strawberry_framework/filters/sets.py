@@ -50,6 +50,7 @@ from django.db.models import lookups as model_lookups
 from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import BaseExpression
 from django.db.models.query_utils import check_rel_lookup_compatibility
+from django.db.models.sql.constants import INNER
 from django.db.models.sql.query import Query
 from django.db.models.sql.where import WhereNode
 from django.utils.functional import Promise
@@ -85,12 +86,9 @@ from django_strawberry_framework.optimizer.predicates import (
     _enforces_reference,
     correlated_inner_root,
     correlates_related_rows,
-    inner_join_chains,
     refuse_rebound_annotations,
     related_rows_exist,
     resolving_filtered_relations,
-    rowset_exists,
-    validate_retained_rowset,
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.sets_mixins import (
@@ -1832,14 +1830,7 @@ def _reaches_related(
     each intermediate model of a ``relation`` spanning several relations may pass
     through (``FilterSet._via_rows``).
     """
-    return related_rows_exist(
-        queryset.model,
-        relation,
-        related_rows,
-        using=queryset.db,
-        via=via,
-        preserve_rows=True,
-    )
+    return related_rows_exist(queryset.model, relation, related_rows, using=queryset.db, via=via)
 
 
 def _check_related_queryset_alias(
@@ -1939,7 +1930,7 @@ def _admitted_rows(
             "the target filterset's own, so proxy and "
             "multi-table-inheritance children are NOT accepted.",
         )
-    return child_rows.filter(_pk_membership(child_rows, explicit))
+    return child_rows.filter(pk__in=explicit.values("pk"))
 
 
 def _model_choice_members(value: object) -> list[models.Model] | None:
@@ -2036,20 +2027,8 @@ def _visible_join_condition(
     targets = lookup_target_fields(Query(model), segment)
     if len(targets) == 1:
         column = require_instance(read_attr(targets[0], "attname"), str)
-    else:
-        column = "pk"
-        segment = f"{segment}{LOOKUP_SEP}pk"
-        relation_name = f"{relation_name}{LOOKUP_SEP}pk"
-    return Q(
-        **{
-            f"{relation_name}{LOOKUP_SEP}in": _visible_membership_rows(
-                model,
-                segment,
-                rows,
-                column,
-            ),
-        },
-    )
+        return Q(**{f"{relation_name}{LOOKUP_SEP}in": Subquery(rows.values(column))})
+    return Q(**{f"{relation_name}{LOOKUP_SEP}pk{LOOKUP_SEP}in": Subquery(rows.values("pk"))})
 
 
 def _names_every_through(model: type[models.Model], hops: tuple[RelationHop, ...]) -> bool:
@@ -2072,78 +2051,22 @@ def _names_every_through(model: type[models.Model], hops: tuple[RelationHop, ...
     return True
 
 
-def _native_membership_query(
-    outer: Query,
-    relation: str,
-    rows: models.QuerySet[models.Model, object] | Subquery,
-) -> Query:
-    """Ask the actual native IN lookup how it prepares this membership's right side."""
-    condition, _ = outer.clone().build_filter((f"{relation}{LOOKUP_SEP}in", rows))
-    lookup = require_instance(condition, WhereNode).children[0]
-    rhs = read_attr(lookup, "rhs")
-    return rhs.query if isinstance(rhs, Subquery) else require_instance(rhs, Query)
+def _inner_joins(queryset: models.QuerySet[models.Model, object]) -> set[str]:
+    """Return the aliases of the inner joins Django's compiler makes for ``queryset``'s rows.
 
-
-def _visible_membership_rows(
-    model: type[models.Model],
-    relation: str,
-    rows: models.QuerySet[models.Model, object],
-    column: str,
-) -> Subquery:
-    """Project an ON condition's native column without dropping target-row constraints.
-
-    Keep the native Subquery/IN path unless its actual preparation loses an INNER
-    join. Then select the same column from fresh target rows whose own pk reaches
-    the retained rowset. The correlation stays inside that projection, never in
-    the FilteredRelation alias Django is still resolving.
+    The joins of every clause the statement holds, read once the compiler has set the
+    query up (``SQLCompiler.pre_sql_setup``, on a clone): a filter's, an annotation's, and
+    the ones ``select_related`` and an ordering add only while compiling. A join no clause
+    references (``Query.alias_refcount``) is not in the statement, and a base table
+    (``BaseTable``, whose ``join_type`` Django sets to ``None``) is no inner join.
     """
-    native = Subquery(rows.values(column))
-    narrowed = _native_membership_query(Query(model), relation, native)
-    if not validate_retained_rowset(rows, narrowed):
-        return native
-    retained = related_queryset(rows.model, using=rows.db).filter(
-        rowset_exists(rows.filter(pk=OuterRef("pk")), retain=True),
-    )
-    return Subquery(retained.values(column))
-
-
-def _pk_membership(
-    outer: models.QuerySet[models.Model, object],
-    rows: models.QuerySet[models.Model, object],
-) -> Q:
-    """Compose returned model rows, retaining compiler-only constraints where equivalent."""
-    keys = rows.values("pk")
-    native = Q(pk__in=keys)
-    if queryset_db(rows) not in (None, outer.db):
-        return native
-    narrowed = _native_membership_query(outer.query, "pk", keys)
-    if validate_retained_rowset(rows, narrowed, using=outer.db):
-        return Q(rowset_exists(rows.filter(pk=OuterRef("pk")), retain=True))
-    return native
-
-
-def _relation_membership(
-    outer: models.QuerySet[models.Model, object],
-    relation: str,
-    rows: models.QuerySet[models.Model, object],
-) -> Q:
-    """Read a relation's native target columns, including a non-primary or composite key."""
-    native = Q(**{f"{relation}{LOOKUP_SEP}in": rows})
-    if queryset_db(rows) not in (None, outer.db):
-        return native
-    narrowed = _native_membership_query(outer.query, relation, rows)
-    if not validate_retained_rowset(rows, narrowed, using=outer.db):
-        return native
-    columns = [
-        require_instance(read_attr(field, "attname"), str)
-        for field in lookup_target_fields(outer.query, relation)
-    ]
-    return Q(
-        rowset_exists(
-            rows.filter(**{name: OuterRef(f"{relation}{LOOKUP_SEP}{name}") for name in columns}),
-            retain=True,
-        ),
-    )
+    query = queryset.query.clone()
+    _ = call_method(call_method(query, "get_compiler", queryset.db), "pre_sql_setup")
+    return {
+        alias
+        for alias, join in query.alias_map.items()
+        if query.alias_refcount[alias] and join.join_type == INNER
+    }
 
 
 def _constrains_nothing(
@@ -2157,7 +2080,7 @@ def _constrains_nothing(
     equality of ``Query.where``): the same model on the same database, the same
     ``Query.where`` (which also holds the ``HAVING`` and ``QUALIFY`` predicates), no
     slice, no set operation, the same extra tables, the same ``DISTINCT ON`` fields,
-    and no inner join ``rows`` does not make (``inner_join_chains``: an inner join drops a
+    and no inner join ``rows`` does not make (``_inner_joins``: an inner join drops a
     row whose related row does not exist). ``qs.distinct()``, ``qs.all()``,
     ``qs.filter()``, ``qs.filter(Q())``, ``qs.exclude(Q())``, ``qs.order_by()`` and
     ``qs.select_related(None)`` keep every row, as ``rows`` itself does. A predicate
@@ -2180,8 +2103,7 @@ def _constrains_nothing(
     ):
         return False
     try:
-        existing = inner_join_chains(rows.query, rows.db)
-        return all(chain in existing for chain in inner_join_chains(result.query, result.db))
+        return _inner_joins(result) <= _inner_joins(rows)
     except FieldError:
         return False
 
@@ -7964,9 +7886,7 @@ class FilterSet(
                         target = require(read_attr(field, "target_field"), is_concrete_field)
                         source = require_instance(read_attr(field, "attname"), str)
                         identity &= Q(
-                            rowset_exists(
-                                condition_rows.filter(**{target.attname: OuterRef(source)}),
-                            ),
+                            Exists(condition_rows.filter(**{target.attname: OuterRef(source)})),
                         )
                     names_back = alias(f"{segment}_round", turn, identity)
                     relation_name = f"{names_back}{LOOKUP_SEP}{segment}"
@@ -7999,11 +7919,8 @@ class FilterSet(
                         if condition_rows is None
                         else Q(
                             **{
-                                f"{link_name}{LOOKUP_SEP}{onto}{LOOKUP_SEP}in": _visible_membership_rows(
-                                    model,
-                                    segment,
-                                    condition_rows,
-                                    column,
+                                f"{link_name}{LOOKUP_SEP}{onto}{LOOKUP_SEP}in": Subquery(
+                                    condition_rows.values(column),
                                 ),
                             },
                         )
@@ -8062,21 +7979,16 @@ class FilterSet(
         crosses before that (``UndeclaredHop.via``) joins a row its target type lets the
         request see, in one ``filter`` call, so each names the join the alias crosses.
         """
-        inner = correlated_inner_root(outer)
-        conditions = {f"{hop.alias}{LOOKUP_SEP}in": rows}
+        conditions: dict[str, object] = {f"{hop.alias}{LOOKUP_SEP}in": rows}
         for via in hop.via:
             if via.scope is not None:
                 conditions[f"{via.declared_attr}{LOOKUP_SEP}in"] = self._hop_visible_rows(
                     via,
                     outer.db,
                 )
-        # Match Q(**conditions)'s native keyword ordering, including replacements
-        # retaining a relation's compiler-only joins.
-        condition = Q()
-        for lookup, candidates in sorted(conditions.items()):
-            relation = lookup.removesuffix(f"{LOOKUP_SEP}in")
-            condition &= _relation_membership(inner, relation, candidates)
-        return rowset_exists(refuse_rebound_annotations(inner.filter(condition), outer))
+        return Exists(
+            refuse_rebound_annotations(correlated_inner_root(outer).filter(**conditions), outer),
+        )
 
     def _alias_joins(self, outer: models.QuerySet[_M], hop: RelationHop) -> Q:
         """Return "Django's own join of the alias ``hop`` crosses keeps the ``outer`` row", else ``Q()``.
@@ -8642,8 +8554,7 @@ class FilterSet(
                 if not chain.view:
                     inner = inner.filter(self._reaches_key(inner, chain, key_hop, named, using))
                 return queryset.filter(
-                    ~rowset_exists(inner)
-                    & self._alias_joins(queryset, (*chain.key_via, key_hop)[0]),
+                    ~Exists(inner) & self._alias_joins(queryset, (*chain.key_via, key_hop)[0]),
                 )
             # The parent's own rows: the filter's original invocation, consumer
             # ``distinct`` included, as for a leaf walking no hop.
@@ -9229,7 +9140,7 @@ class FilterSet(
         if introspection.overrides(type(child_set), filterset.BaseFilterSet, "qs"):
             # A consumer ``qs`` override (django-filter's seam) runs inside the arm as it
             # does at the top level; its rows compose as ``pk__in`` like any other arm.
-            return _pk_membership(queryset, child_set.qs)
+            return models.Q(pk__in=child_set.qs.values("pk"))
         child_qs = child_set.filter_queryset(constrained)
         if _constrains_nothing(child_qs, queryset):
             # The arm applied no constraint at all (no active leaf, branch or nested
@@ -9239,7 +9150,7 @@ class FilterSet(
             # ``exclude()`` / ``~Q()`` read it -- never ``pk__in=<every visible row>``,
             # which ``not`` would invert to no rows and ``or`` would widen to every row.
             return models.Q()
-        return _pk_membership(queryset, child_qs)
+        return models.Q(pk__in=child_qs.values("pk"))
 
     @classmethod
     def _apply_related_constraints(

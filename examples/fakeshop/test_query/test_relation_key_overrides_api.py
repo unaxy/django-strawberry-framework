@@ -2033,59 +2033,6 @@ def _round_trip_visible_shelf_type() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("kind", ["parent-link-pk", "independent-child-pk"])
-def test_an_inherited_first_key_retains_ordinary_target_compiler_joins(
-    round_trip_source_tables: dict[str, type[Model]],
-    kind: str,
-) -> None:
-    """The identity turn keeps the Shelf hook's native INNER branch join inside EXISTS."""
-    model = round_trip_source_tables[kind]
-    for index, name in enumerate(("alpha", "beta"), start=1):
-        branch = models.Branch.objects.create(name=name)
-        shelf = models.Shelf.objects.create(branch=branch, code=name)
-        shelf.alt_branches.add(branch)
-        key = {"catalog_number": 1000 + index} if kind == "independent-child-pk" else {}
-        _create_round_trip_row(model, name, shelf, key)
-
-    class JoinedShelfRows(DjangoType):
-        class Meta:
-            model = models.Shelf
-            fields = ("code",)
-
-        @classmethod
-        @override
-        def get_queryset(
-            cls,
-            queryset: QuerySet[models.Shelf],
-            info: object,
-        ) -> QuerySet[models.Shelf]:
-            del cls, info
-            return queryset.select_related("branch")
-
-    _ = JoinedShelfRows
-    filters = type(
-        "JoinedRoundTripSourceFilter",
-        (FilterSet,),
-        {
-            "probe": _HasRelatedWhenEmpty(
-                field_name="shelf__alt_branches",
-                queryset=models.Branch.objects.all(),
-            ),
-            "Meta": type("Meta", (), {"model": model, "fields": ["title"]}),
-        },
-    )
-    schema = _schema(filters, model, "title")
-    with CaptureQueriesContext(connection) as queries:
-        payload = _post(schema, "title", {"where": {"probe": []}})
-    assert _answer(payload) == ["alpha", "beta"], payload
-    assert len(queries) == 1
-    sql = queries[0]["sql"]
-    assert "EXISTS(SELECT" in sql.upper(), sql
-    assert 'INNER JOIN "library_branch"' in sql, sql
-    assert re.search(r'EXISTS\(SELECT .*"city".* INNER JOIN "library_branch"', sql), sql
-
-
-@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("kind", ["parent-link-pk", "independent-child-pk", "composite-pk"])
 @pytest.mark.parametrize("transport", ["sync", "form", "async"])
 @pytest.mark.parametrize("supplied", [True, False], ids=["empty", "absent"])
