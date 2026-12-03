@@ -8046,20 +8046,6 @@ class FilterSet(
             if hop.alias is not None:
                 return self._reaches_alias(outer, hop, rows)
             return _reaches_related(outer, hop.declared_attr, rows)
-        relation, admitted, via = self._declared_reach(hop, rows, outer.db)
-        return _reaches_related(outer, relation, admitted, via)
-
-    def _declared_reach(
-        self,
-        hop: DeclaredHop,
-        rows: models.QuerySet[models.Model],
-        using: str,
-    ) -> tuple[
-        str,
-        models.QuerySet[models.Model],
-        tuple[models.QuerySet[models.Model] | None, ...],
-    ]:
-        """Read the rows and intermediate scopes a declared hop admits."""
         owner, related_filter = _filter_declaration(hop)
         admitted = _admitted_rows(
             owner,
@@ -8067,51 +8053,10 @@ class FilterSet(
             related_filter,
             rows,
             self.request,
-            using,
+            outer.db,
         )
-        via = owner._via_rows(related_filter, self._apply_info, self._hop_visibility(), using)
-        return _declared_field_name(related_filter), admitted, via
-
-    def _joined_leaf_matches(
-        self,
-        queryset: models.QuerySet[_M],
-        hops: tuple[RelationHop, ...],
-        visible: Sequence[models.QuerySet[models.Model]],
-        matched: models.QuerySet[models.Model],
-    ) -> models.QuerySet[_M]:
-        """Join the same visible path as the terminal match, keeping each occurrence.
-
-        Each restriction is part of one Django filter call, so the intermediate scopes
-        constrain the very same joins that reach the matching terminal rows.
-        """
-        prefix: tuple[str, ...] = ()
-        memberships: dict[str, models.QuerySet[models.Model]] = {}
-        for index, (hop, visible_rows) in enumerate(zip(hops, visible, strict=True)):
-            rows = matched if index == len(hops) - 1 else visible_rows
-            if isinstance(hop, DeclaredHop):
-                _relation, rows, via = self._declared_reach(hop, rows, queryset.db)
-                parts = tuple(_hop_relation(hop).split(LOOKUP_SEP))
-                for length, via_rows in enumerate(via, 1):
-                    if via_rows is not None:
-                        memberships[LOOKUP_SEP.join((*prefix, *parts[:length]))] = via_rows
-            else:
-                parts = (hop.alias or hop.declared_attr,)
-                for via_hop in hop.via:
-                    if via_hop.scope is not None:
-                        memberships[LOOKUP_SEP.join((*prefix, via_hop.declared_attr))] = (
-                            self._hop_visible_rows(via_hop, queryset.db)
-                        )
-            prefix = (*prefix, *parts)
-            memberships[LOOKUP_SEP.join(prefix)] = rows
-        return queryset.filter(
-            reduce(
-                Q.__and__,
-                (
-                    _relation_membership(queryset, relation, rows)
-                    for relation, rows in sorted(memberships.items())
-                ),
-            ),
-        )
+        via = owner._via_rows(related_filter, self._apply_info, self._hop_visibility(), outer.db)
+        return _reaches_related(outer, _declared_field_name(related_filter), admitted, via)
 
     def _reaches_alias(
         self,
@@ -8594,15 +8539,12 @@ class FilterSet(
         its ``distinct`` included; with ``exclude`` it returns ``queryset``, whose
         repeated rows stay. Restricting either to parents reaching ANY visible row
         would turn "no constraint" into "has a visible related row". Each
-        hop of an active terminal normally folds outward with ``_reaches_hop``, the
+        hop of an active terminal folds outward with ``_reaches_hop``, the
         correlated ``EXISTS`` every declared branch restricts through, onto the
         previous hop's visible rows, then onto ``queryset``:
 
         - a positive lookup keeps a parent with a visible chain whose terminal
-          matches (the nested twin's answer: ``shelfTopic`` as ``shelf: {topic}``).
-          Declared native non-null tests and non-conjoined multiple-choice filters
-          with ``distinct=False`` keep Django's to-many join occurrences
-          (``_joined_leaf_matches``);
+          matches (the nested twin's answer: ``shelfTopic`` as ``shelf: {topic}``);
         - an ``isnull=True`` lookup also keeps a parent with no visible related
           row at some hop (Django's ``LEFT JOIN`` null extension over the visible
           rows: a ``NULL`` key or a hidden target alike), where the nested twin
@@ -8748,29 +8690,6 @@ class FilterSet(
         rows = self._filter_child_rows(terminal, source, value)
         if _constrains_nothing(rows, source):
             return queryset
-        # Declared positive native predicates with distinct=False keep the JOIN
-        # occurrences Django returns, even when a visibility boundary scopes the join.
-        if (
-            not negate
-            and not terminal.distinct
-            and runs is None
-            and chain.key_hop is None
-            and filter_generation_provenance(terminal) == "declared"
-            and _runs_shipped_filter(terminal)
-            and (
-                (
-                    isinstance(terminal, BooleanFilter)
-                    and terminal.lookup_expr == "isnull"
-                    and value is False
-                )
-                or (isinstance(terminal, MultipleChoiceFilter) and not terminal.conjoined)
-            )
-            and any(
-                path_traverses_to_many(_hop_source_model(chain.hops, index), _hop_relation(hop))
-                for index, hop in enumerate(chain.hops)
-            )
-        ):
-            return self._joined_leaf_matches(queryset, chain.hops, visible, rows)
         row_sets = (
             [rows]
             if reading is None

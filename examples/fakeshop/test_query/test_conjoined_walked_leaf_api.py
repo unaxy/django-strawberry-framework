@@ -861,12 +861,12 @@ def test_a_conjoined_method_filter_copied_from_a_child_set_receives_the_whole_va
 @pytest.mark.parametrize("transport", ["sync", "async"])
 @pytest.mark.parametrize("scope", ["declared", "hook"])
 @pytest.mark.parametrize("kind", ["nonnull", "choice", "two-hops"])
-def test_declared_flat_filter_keeps_occurrences_from_visible_joins(
+def test_walked_flat_filter_answers_each_parent_once(
     transport: str,
     scope: str,
     kind: str,
 ) -> None:
-    """Walked leaves preserve Django's join multiplicity for visible matches."""
+    """A walked leaf answers each parent once where Django's plain join repeats it."""
     east = models.Branch.objects.create(name="East")
     west = models.Branch.objects.create(name="West")
     _ = models.Branch.objects.create(name="Empty")
@@ -954,7 +954,7 @@ def test_declared_flat_filter_keeps_occurrences_from_visible_joins(
     assert names == ["East", "East", "West"]
     assert payload == {
         "data": {
-            "many": {"edges": [{"node": {"name": name}} for name in names]},
+            "many": {"edges": [{"node": {"name": name}} for name in ("East", "West")]},
             "once": {"edges": [{"node": {"name": name}} for name in ("East", "West")]},
         },
     }, payload
