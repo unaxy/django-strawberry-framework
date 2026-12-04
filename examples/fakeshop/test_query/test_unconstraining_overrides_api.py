@@ -9,7 +9,9 @@ through a to-many hop, walked through a declared ``RelatedFilter`` or through a 
 target type's ``get_queryset`` hides rows, every parent is kept, a ``NULL`` key, a hidden
 related row and no related row at all included, as unwalked; with ``exclude=True`` too. A
 logical arm holding only such a leaf is Django's ``Q()`` identity: ``or: [{leaf}, real]`` is
-the real arm and ``not: {leaf}`` keeps every row, walked and unwalked. Each request reaches the
+the real arm and ``not: {leaf}`` keeps every row, walked and unwalked, as it does for a
+``method=`` differing from its rows only by a ``select_related`` join, whatever relation that
+joins, since the ``pk__in`` membership drops it. Each request reaches the
 leaf over HTTP through ``FilterSet.apply_sync`` / ``apply_async`` or the set's own form, and
 runs one statement.
 """
@@ -630,6 +632,75 @@ def test_an_override_dropping_the_resolvers_own_join_keeps_every_parent(
     with CaptureQueriesContext(connection) as queries:
         names = _names(schema, shape, request)
     assert sorted(names) == sorted(shape.rows)
+    assert len(queries.captured_queries) == 1, queries.captured_queries
+
+
+class _JoinByMethod(FilterSet):
+    """A ``method=`` reselecting through the relation its value names, or restricting.
+
+    ``"all"`` hands back ``qs.all()``, ``"open-book"`` keeps that book alone, and any other
+    value is the relation path ``select_related`` joins in place of the rows' own.
+    """
+
+    choose = CharFilter(field_name="title", method="choose_rows")
+    named = CharFilter(field_name="title")
+
+    class Meta:
+        model = models.Book
+        fields: ClassVar[list[str]] = []
+
+    def choose_rows(
+        self,
+        queryset: QuerySet[_M],
+        name: str,
+        value: object,
+    ) -> QuerySet[_M]:
+        if value == "all":
+            return queryset.all()
+        if value == "open-book":
+            return queryset.filter(**{name: value})
+        return queryset.select_related(None).select_related(str(value))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("arm", ["or", "not"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "shelf",
+        "shelf__branch",
+        "all",
+        "open-book",
+    ],
+)
+def test_a_method_joining_only_for_select_related_is_the_identity_whatever_it_joins(
+    value: str,
+    arm: str,
+) -> None:
+    """A ``select_related`` join the ``pk__in`` membership drops constrains nothing.
+
+    The resolver orders across ``shelf`` (an inner join); the ``method=`` reselects through
+    ``shelf`` or ``shelf__branch``, whose join the pk projection drops either way, so both
+    compose as ``Q()``, as ``qs.all()`` does: ``not: {choose}`` keeps every book and
+    ``or: [{choose}, real]`` is the real arm. A method keeping one book restricts: ``not``
+    keeps the other book through the SQL membership, ``or`` both.
+    """
+    _world()
+    shape = _SHAPES["forward-key"]
+    schema = _schema(_JoinByMethod, shape, across="shelf__code")
+    where: JSONObject = (
+        {"or_": [{"choose": value}, {"named": "secret-book"}]}
+        if arm == "or"
+        else {"not_": {"choose": value}}
+    )
+    with CaptureQueriesContext(connection) as queries:
+        names = _names(schema, shape, where)
+    if value == "open-book":
+        expected = ["open-book", "secret-book"] if arm == "or" else ["secret-book"]
+        assert " IN (SELECT " in queries.captured_queries[0]["sql"]
+    else:
+        expected = ["secret-book"] if arm == "or" else ["open-book", "secret-book"]
+    assert names == expected
     assert len(queries.captured_queries) == 1, queries.captured_queries
 
 

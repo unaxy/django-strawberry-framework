@@ -20703,6 +20703,14 @@ def _profiles() -> QuerySet[library_models.PatronProfile]:
     return library_models.PatronProfile.objects.all()
 
 
+def _card_references() -> QuerySet[kanban_models.CardReference]:
+    return kanban_models.CardReference.objects.all()
+
+
+def _lending_desks() -> QuerySet[library_models.LendingDesk]:
+    return library_models.LendingDesk.objects.all()
+
+
 def _shelves_not_the(_rows: QuerySet[models.Model]) -> QuerySet[models.Model]:
     """The rows of another model, whatever the filter was given."""
     return library_models.Shelf.objects.all()
@@ -20718,7 +20726,7 @@ _CONSTRAINS_NOTHING_CASES: dict[
     str,
     tuple[
         Callable[[], QuerySet[models.Model]],
-        Callable[[QuerySet[models.Model]], QuerySet[models.Model]],
+        Callable[[QuerySet[models.Model]], QuerySet[models.Model, object]],
         bool,
     ],
 ] = {
@@ -20740,22 +20748,100 @@ _CONSTRAINS_NOTHING_CASES: dict[
     "a-slice": (_books, lambda rows: rows[:1], False),
     "an-extra-table": (_books, lambda rows: rows.extra(tables=["library_shelf"]), False),
     "distinct-on": (_books, lambda rows: rows.distinct("title"), False),
+    "distinct-on-reordered": (
+        lambda: _books().distinct("title").order_by("title"),
+        lambda rows: rows.order_by("title", "-pk"),
+        False,
+    ),
+    "distinct-on-kept": (
+        lambda: _books().distinct("title").order_by("title"),
+        lambda rows: rows.all(),
+        True,
+    ),
     "a-new-outer-join": (_profiles, lambda rows: rows.select_related("favorite_genre"), True),
-    "a-new-inner-join": (_books, lambda rows: rows.order_by("shelf__code"), False),
-    "a-join-the-compiler-refuses": (_books, lambda rows: rows.select_related("bogus"), False),
+    "a-new-ordering-inner-join": (_books, lambda rows: rows.order_by("shelf__code"), True),
+    "a-new-select-related-inner-join": (_books, lambda rows: rows.select_related("shelf"), True),
+    "another-select-related-inner-join": (
+        lambda: _ordered_books().select_related("shelf"),
+        lambda rows: rows.select_related(None).select_related("shelf__branch"),
+        True,
+    ),
+    "a-locked-ordering-across-a-relation": (
+        _books,
+        lambda rows: rows.select_for_update().order_by("shelf__code"),
+        False,
+    ),
+    "a-lock": (_books, lambda rows: rows.select_for_update(), True),
+    "a-locked-ordering-the-input-makes": (
+        _ordered_books,
+        lambda rows: rows.select_for_update(),
+        True,
+    ),
+    "a-child-model-parent-column-alias": (
+        _lending_desks,
+        lambda rows: rows.alias(venue_name=models.F("name")),
+        True,
+    ),
+    "a-child-model-count": (
+        _lending_desks,
+        lambda rows: rows.annotate(tickets=models.Count("repairticket")),
+        True,
+    ),
+    "a-child-model-parent-column-values": (_lending_desks, lambda rows: rows.values("name"), True),
+    "a-locked-ordering-across-another-key-onto-the-same-table": (
+        lambda: _card_references().select_for_update().order_by("source_card__title"),
+        lambda rows: rows.order_by("target_card__title"),
+        False,
+    ),
+    "an-annotation-across-another-key-onto-the-same-table": (
+        lambda: _card_references().annotate(title=models.F("source_card__title")),
+        lambda _rows: _card_references().annotate(title=models.F("target_card__title")),
+        False,
+    ),
+    "a-join-the-compiler-refuses-on-the-input": (
+        lambda: _books().select_related("bogus"),
+        lambda rows: rows.all(),
+        False,
+    ),
+    "a-select-related-the-pk-projection-drops": (
+        _books,
+        lambda rows: rows.select_related("bogus"),
+        True,
+    ),
+    "a-new-annotation-inner-join": (
+        _books,
+        lambda rows: rows.alias(branch_name=models.F("shelf__branch__name")),
+        False,
+    ),
+    "a-new-filtered-relation-inner-join": (
+        _books,
+        lambda rows: rows.annotate(
+            open_shelf=models.FilteredRelation("shelf", condition=models.Q(shelf__topic="open")),
+        ).annotate(open_code=models.F("open_shelf__code")),
+        False,
+    ),
+    "the-input-own-annotation-inner-join": (
+        lambda: _books().alias(branch_name=models.F("shelf__branch__name")),
+        lambda rows: rows.distinct(),
+        True,
+    ),
 }
 
 
 @pytest.mark.parametrize("case", list(_CONSTRAINS_NOTHING_CASES))
 def test_constrains_nothing_reads_only_a_statement_keeping_every_row(case: str) -> None:
-    """A filter's result keeps every row only on the input's model, database, ``WHERE`` and joins.
+    """A result keeps every row when ``pk__in=<result>.values("pk")`` holds every input row.
 
     Read off the statement Django would build, without running it: anything that may drop a
-    row (a predicate, another model or database, a set operation on either side, a slice, an
-    extra table, ``DISTINCT ON``, an inner join the input does not make, a join the compiler
-    refuses) reads as constraining; a join Django trims (``order_by("shelf")`` orders on the
-    key column) does not, nor does dropping an inner join the input makes (its ordering or
-    ``select_related`` across a forward key), which only keeps rows.
+    row from that membership (a predicate, another model or database, a set operation on
+    either side, a slice, an extra table, ``DISTINCT ON`` or a reordering under it, an inner
+    join of an annotation, an ``alias()`` or a ``FilteredRelation`` the input does not make)
+    reads as constraining, and so does an ordering across a relation the subquery keeps
+    (under ``select_for_update()``) and a join the compiler refuses; a ``select_related``
+    or an unsliced, unlocked ordering across a relation, added or dropped, does not,
+    whatever join it makes and whatever alias Django gives that join, nor does the parent
+    join a multi-table-inheritance child's statement makes. Joins compare by the relations
+    they follow, so another key onto a table the input joins under that alias constrains.
     """
     given, returned, keeps_every_row = _CONSTRAINS_NOTHING_CASES[case]
     rows = given()

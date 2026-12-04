@@ -51,6 +51,7 @@ from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import BaseExpression
 from django.db.models.query_utils import check_rel_lookup_compatibility
 from django.db.models.sql.constants import INNER
+from django.db.models.sql.datastructures import Join
 from django.db.models.sql.query import Query
 from django.db.models.sql.where import WhereNode
 from django.utils.functional import Promise
@@ -2051,42 +2052,75 @@ def _names_every_through(model: type[models.Model], hops: tuple[RelationHop, ...
     return True
 
 
-def _inner_joins(queryset: models.QuerySet[models.Model, object]) -> set[str]:
-    """Return the aliases of the inner joins Django's compiler makes for ``queryset``'s rows.
+def _join_path(query: Query, alias: str) -> tuple[object, ...]:
+    """Return ``alias``'s join in ``query`` as the chain of joins leading to it from the base table.
 
-    The joins of every clause the statement holds, read once the compiler has set the
-    query up (``SQLCompiler.pre_sql_setup``, on a clone): a filter's, an annotation's, and
-    the ones ``select_related`` and an ordering add only while compiling. A join no clause
-    references (``Query.alias_refcount``) is not in the statement, and a base table
-    (``BaseTable``, whose ``join_type`` Django sets to ``None``) is no inner join.
+    ``Join.identity`` with its parent alias read the same way, so a join compares by what it
+    joins, never by the alias Django gave it: a relation joined first to its table takes the
+    table's name in one statement and ``T<n>`` in another.
+    """
+    join = query.alias_map[alias]
+    if not isinstance(join, Join):
+        return (join.table_name,)
+    return (
+        *_join_path(query, join.parent_alias),
+        join.table_name,
+        join.join_field,
+        join.filtered_relation,
+    )
+
+
+def _inner_joins(
+    queryset: models.QuerySet[models.Model, object],
+    *,
+    projected: bool,
+) -> list[tuple[object, ...]]:
+    """Return the inner joins Django's compiler makes for ``queryset``, each as ``_join_path``.
+
+    ``projected`` reads the subquery a ``pk__in`` membership composes instead of the
+    statement itself: ``<queryset>.values("pk")`` (which drops ``select_related``) with the
+    ordering cleared as ``django.db.models.lookups.In.get_prep_lookup`` clears it, unforced,
+    so a sliced, ``DISTINCT ON`` or ``select_for_update`` statement keeps its ordering's
+    joins, as the database then runs them. Read once the compiler has set the query up
+    (``SQLCompiler.pre_sql_setup``, on a clone): a filter's, an annotation's or an
+    ``alias()``'s join, a multi-table-inheritance parent's, and the ones ``select_related``
+    and an ordering add only while compiling. A join no clause references
+    (``Query.alias_refcount``) is not in the statement, and a base table is no inner join.
     """
     query = queryset.query.clone()
+    if projected:
+        query = queryset.values("pk").query
+        query.clear_ordering(clear_default=True)
     _ = call_method(call_method(query, "get_compiler", queryset.db), "pre_sql_setup")
-    return {
-        alias
+    return [
+        _join_path(query, alias)
         for alias, join in query.alias_map.items()
-        if query.alias_refcount[alias] and join.join_type == INNER
-    }
+        if query.alias_refcount[alias] and isinstance(join, Join) and join.join_type == INNER
+    ]
 
 
 def _constrains_nothing(
     result: models.QuerySet[models.Model, object],
     rows: models.QuerySet[models.Model, object],
 ) -> bool:
-    """Whether ``result``, which a filter returned for ``rows``, keeps every row ``rows`` holds.
+    """Whether ``rows.filter(pk__in=result.values("pk"))`` holds every row ``rows`` holds.
 
-    Read off the statement Django builds for each, as strawberry-django's
+    The membership the callers compose (``pk__in``, or ``Exists``, which clears every
+    ordering), read off the statements Django builds, as strawberry-django's
     ``PrefetchInspector.merge`` tells two filtered querysets apart (``tree.Node``
     equality of ``Query.where``): the same model on the same database, the same
     ``Query.where`` (which also holds the ``HAVING`` and ``QUALIFY`` predicates), no
-    slice, no set operation, the same extra tables, the same ``DISTINCT ON`` fields,
-    and no inner join ``rows`` does not make (``_inner_joins``: an inner join drops a
-    row whose related row does not exist). ``qs.distinct()``, ``qs.all()``,
-    ``qs.filter()``, ``qs.filter(Q())``, ``qs.exclude(Q())``, ``qs.order_by()`` and
-    ``qs.select_related(None)`` keep every row, as ``rows`` itself does. A predicate
-    rebuilt equal (a tautology, a fresh subquery) or a join the compiler refuses
-    (``FieldError``) reads as constraining, which only keeps the answer a constraint
-    gets.
+    slice, no set operation, the same extra tables, the same ``DISTINCT ON`` fields (and,
+    with them, the same ordering, which picks the row each keeps), and no inner join in
+    the membership's subquery that ``rows``' own statement does not make
+    (``_inner_joins``: an inner join drops a row whose related row does not exist).
+    ``qs.distinct()``, ``qs.all()``, ``qs.filter()``, ``qs.filter(Q())``,
+    ``qs.exclude(Q())``, ``qs.order_by()`` and ``qs.select_related(None)`` keep every
+    row, as ``rows`` itself does, and so do a ``select_related`` and an unsliced ordering
+    across a relation, whose joins the subquery drops; ``select_for_update()`` keeps the
+    ordering, and an ordering across a relation then constrains. A predicate rebuilt
+    equal (a tautology, a fresh subquery) or a join the compiler refuses (``FieldError``)
+    reads as constraining, which only keeps the answer a constraint gets.
     """
     if result is rows:
         return True
@@ -2100,10 +2134,15 @@ def _constrains_nothing(
         or (query.low_mark, query.high_mark) != (base.low_mark, base.high_mark)
         or query.extra_tables != base.extra_tables
         or query.distinct_fields != base.distinct_fields
+        or (
+            query.distinct_fields
+            and (query.order_by, query.default_ordering) != (base.order_by, base.default_ordering)
+        )
     ):
         return False
     try:
-        return _inner_joins(result) <= _inner_joins(rows)
+        joins = _inner_joins(rows, projected=False)
+        return all(join in joins for join in _inner_joins(result, projected=True))
     except FieldError:
         return False
 
