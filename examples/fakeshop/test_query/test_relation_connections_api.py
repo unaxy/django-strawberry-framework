@@ -22,11 +22,12 @@ from django.db.models import ForeignObjectRel
 from django.db.models.expressions import Combinable
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
-from graphql import GraphQLObjectType, GraphQLSchema
+from graphql import GraphQLInputObjectType, GraphQLObjectType, GraphQLSchema, get_named_type
 from graphql_client import RecordCompiledSql, SchemaMount, middleware_without_debug_toolbar
 from strategy_schemas import make_django_type
 from strategy_schemas import make_django_type as _make_type
 from strawberry import relay
+from strawberry.extensions import DisableValidation, SchemaExtension
 from strawberry.schema.name_converter import NameConverter
 from strawberry.test.client import Response as GraphQLResponse
 from typing_extensions import override
@@ -48,7 +49,11 @@ from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of
+from django_strawberry_framework.utils.typing import (
+    graphql_fields,
+    graphql_input_fields,
+    graphql_type_of,
+)
 from tests._idioms import declare_django_type, json_at, json_list
 from tests._relation_connection_schemas import (
     _genres_distinct_book_schema,
@@ -1772,6 +1777,335 @@ def test_a_variable_inside_a_nested_filter_literal_shares_one_plan() -> None:
         (misses, size),
     ] * 2
     assert infos[0][0] < infos[1][0] < infos[2][0]
+
+
+def _ordered_books(
+    _root: object,
+    _info: strawberry.Info[object, object],
+) -> djmodels.QuerySet[Book]:
+    """Order the root books so every request reads the parents in one order."""
+    return Book.objects.order_by("pk")
+
+
+def _ordered_branches(
+    _root: object,
+    _info: strawberry.Info[object, object],
+) -> djmodels.QuerySet[Branch]:
+    """Order the root branches so every request reads the parents in one order."""
+    return Branch.objects.order_by("pk")
+
+
+def _aliased_shelf_schema(
+    strictness: str,
+    *extensions: type[SchemaExtension],
+) -> tuple[DjangoOptimizerExtension, strawberry.Schema]:
+    """Root books and branches over filterable, orderable reverse books connections.
+
+    A book reaches ``booksConnection`` through its forward ``shelf`` and through
+    its ``genres`` list; a branch reaches it through the shelves' nodes.
+    """
+    book_type = make_django_type(
+        "BookType",
+        Book,
+        (
+            "id",
+            "title",
+            "shelf",
+            "genres",
+        ),
+        meta_extra={
+            "filterset_class": _BookSidecarFilter,
+            "orderset_class": _BookSidecarOrder,
+            "relation_shapes": {"genres": "list"},
+        },
+    )
+    _make_type("ShelfType", Shelf, ("id", "code", "books"))
+    _make_type("GenreType", Genre, ("id", "name", "books"))
+    branch_type = _make_type("BranchType", Branch, ("id", "name", "shelves"))
+    finalize_django_types()
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"objs": list[book_type], "branches": list[branch_type]},
+                "objs": DjangoListField(book_type, resolver=_ordered_books),
+                "branches": DjangoListField(branch_type, resolver=_ordered_branches),
+            },
+        ),
+    )
+    optimizer = DjangoOptimizerExtension(strictness=strictness)
+    schema = DjangoSchema(
+        error_policy={"enabled": False},
+        query=query_cls,
+        extensions=[lambda: optimizer, *extensions],
+    )
+    return optimizer, schema
+
+
+def _typed_document(schema: strawberry.Schema, template: str) -> str:
+    """``template`` with ``<F>`` / ``<O>`` / ``<D>`` as the filter, order and direction types."""
+    graphql_schema: GraphQLSchema = schema._schema
+    order = _argument_type(schema, "ShelfType", "booksConnection", "orderBy")
+    order_input = graphql_schema.get_type(order.strip("[]!"))
+    assert isinstance(order_input, GraphQLInputObjectType)
+    direction = graphql_type_of(graphql_input_fields(order_input)["title"])
+    return (
+        template.replace("<F>", _argument_type(schema, "ShelfType", "booksConnection", "filter"))
+        .replace("<O>", order)
+        .replace("<D>", str(get_named_type(direction)))
+    )
+
+
+def _aliased_shelf_answer(
+    schema: strawberry.Schema,
+    document: str,
+    variables: dict[str, object],
+) -> tuple[object, int, int]:
+    """One request's response, its book statement count and its window count."""
+    with CaptureQueriesContext(db_connection) as captured, _MOUNT.serving(schema):
+        result = TestClient().query(
+            document,
+            variables,
+            assert_no_errors=False,
+            url="/graphql-relation-connections/",
+        )
+    book_sql = _table_selects(captured, "library_book")
+    windows = sum("ROW_NUMBER() OVER" in sql.upper() for sql in book_sql)
+    if result.errors is not None:
+        response: object = [(error.get("message"), error.get("path")) for error in result.errors]
+    else:
+        response = result.data
+    return response, len(book_sql), windows
+
+
+def _seed_two_shelves() -> None:
+    """Two shelves of books in two genres, so a per-parent read shows in the statement count."""
+    branch = Branch.objects.create(name="central")
+    genres = [Genre.objects.create(name=name) for name in ("fiction", "poetry")]
+    for code, titles in (("A1", ("apple", "banana")), ("B2", ("avocado", "cherry"))):
+        shelf = Shelf.objects.create(code=code, branch=branch)
+        for title in titles:
+            Book.objects.create(title=title, shelf=shelf).genres.set(genres)
+
+
+_PAGE = "{ edges { node { title } } }"
+_PLAIN = f"plain: booksConnection(first: 1) {_PAGE}"
+
+
+def _obs(argument: str) -> str:
+    """The ``obs`` page of ``booksConnection`` taking ``argument``."""
+    return f"obs: booksConnection(first: 1, {argument}) {_PAGE}"
+
+
+def _two(
+    relation: str,
+    first: str,
+    second: str,
+    variables: str,
+) -> str:
+    """Two aliases ``a`` / ``b`` of ``relation`` on each root book, selecting ``first`` / ``second``."""
+    return (
+        f"query Q({variables}) {{ objs {{ a: {relation} {{ {first} }} "
+        f"b: {relation} {{ {second} }} }} }}"
+    )
+
+
+def _filters(first: str, second: str) -> dict[str, object]:
+    """``$v`` / ``$w`` as title filters."""
+    return {"v": {"title": {"exact": first}}, "w": {"title": {"exact": second}}}
+
+
+_APPLE = 'filter: { title: { exact: "apple" } }'
+_DESC = [{"title": "DESC"}]
+_ASC = [{"title": "ASC"}]
+_VARIABLE_PAIR = _two(
+    "shelf",
+    f"{_PLAIN} {_obs('filter: $v')}",
+    f"{_PLAIN} {_obs('filter: $w')}",
+    "$v: <F>, $w: <F>",
+)
+_LITERAL_PAIR = _two(
+    "shelf",
+    f"{_PLAIN} {_obs('filter: { title: { exact: $v } }')}",
+    f"{_PLAIN} {_obs('filter: { title: { exact: $w } }')}",
+    "$v: String, $w: String",
+)
+_NODE_PAIR = (
+    "query Q($v: <F>, $w: <F>) { branches { "
+    + " ".join(
+        f"{alias}: shelvesConnection(first: 1) {{ edges {{ node {{ "
+        f"{_PLAIN} {_obs(f'filter: {variable}')} }} }} }}"
+        for alias, variable in (("x", "$v"), ("y", "$w"))
+    )
+    + " } }"
+)
+
+#: ``(document template, variables per request)``: each pair of requests answers
+#: differently on a cold cache, and only a plan built for its own request answers it.
+_WARM_COLD_CASES: dict[str, tuple[str, tuple[dict[str, object], ...]]] = {
+    "variable-equal-first": (
+        _VARIABLE_PAIR,
+        (_filters("apple", "apple"), _filters("apple", "cherry")),
+    ),
+    "variable-unequal-first": (
+        _VARIABLE_PAIR,
+        (_filters("apple", "cherry"), _filters("apple", "apple")),
+    ),
+    "literal-equal-first": (
+        _LITERAL_PAIR,
+        ({"v": "apple", "w": "apple"}, {"v": "apple", "w": "cherry"}),
+    ),
+    "literal-unequal-first": (
+        _LITERAL_PAIR,
+        ({"v": "apple", "w": "cherry"}, {"v": "apple", "w": "apple"}),
+    ),
+    "order-variable": (
+        _two(
+            "shelf",
+            f"{_PLAIN} {_obs('orderBy: $d')}",
+            f"{_PLAIN} {_obs('orderBy: $e')}",
+            "$d: <O>, $e: <O>",
+        ),
+        ({"d": _DESC, "e": _DESC}, {"d": _DESC, "e": _ASC}),
+    ),
+    "order-list-literal": (
+        _two(
+            "shelf",
+            f"{_PLAIN} {_obs('orderBy: [{ title: $d }]')}",
+            f"{_PLAIN} {_obs('orderBy: [{ title: $e }]')}",
+            "$d: <D>, $e: <D>",
+        ),
+        ({"d": "DESC", "e": "DESC"}, {"d": "DESC", "e": "ASC"}),
+    ),
+    "node-level": (_NODE_PAIR, (_filters("apple", "apple"), _filters("apple", "cherry"))),
+    "variable-then-literal": (
+        _two(
+            "shelf",
+            f"{_obs('filter: $v')} {_PLAIN}",
+            f"{_obs(_APPLE)} {_PLAIN}",
+            "$v: <F>",
+        ),
+        ({"v": {"title": {"exact": "apple"}}}, {"v": {"title": {"exact": "cherry"}}}),
+    ),
+    "literal-then-variable": (
+        _two(
+            "shelf",
+            f"{_obs(_APPLE)} {_PLAIN}",
+            f"{_obs('filter: $v')} {_PLAIN}",
+            "$v: <F>",
+        ),
+        ({"v": {"title": {"exact": "apple"}}}, {"v": {"title": {"exact": "cherry"}}}),
+    ),
+    "prefetch-list": (
+        _two(
+            "genres",
+            f"{_PLAIN} {_obs('filter: $v')}",
+            f"{_PLAIN} {_obs('filter: $w')}",
+            "$v: <F>, $w: <F>",
+        ),
+        (_filters("apple", "apple"), _filters("apple", "cherry")),
+    ),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("strictness", ["raise", "off"])
+@pytest.mark.parametrize("case", list(_WARM_COLD_CASES))
+def test_a_warm_plan_cache_answers_repeated_sidecar_keys_as_a_cold_one(
+    strictness: str,
+    case: str,
+) -> None:
+    """Each request answers as on a cold cache, whatever request warmed it.
+
+    One response key arrives twice under two parent aliases (``shelf``, a
+    ``genres`` list, or two ``shelvesConnection`` nodes), with differing
+    ``filter`` / ``orderBy`` text that reads a variable. Equal values plan
+    ``plain`` as one window and flag ``obs``; unequal ones leave the whole
+    relation per parent (spec-033 Decision 6). The plan cache never keys the
+    values (spec-033 Decision 7), so such a plan serves its own request alone:
+    the error path under ``"raise"``, and the rows and the window count under
+    ``"off"``, match the cold answer.
+    """
+    _seed_two_shelves()
+    optimizer, schema = _aliased_shelf_schema(strictness)
+    template, values = _WARM_COLD_CASES[case]
+    document = _typed_document(schema, template)
+    cold: list[tuple[object, int, int]] = []
+    for variables in values:
+        optimizer.cache_clear()
+        cold.append(_aliased_shelf_answer(schema, document, variables))
+    optimizer.cache_clear()
+    warm = [_aliased_shelf_answer(schema, document, variables) for variables in values]
+    assert warm == cold
+    # The two cold answers differ, so a warm request served the other's plan would fail.
+    assert cold[0] != cold[1]
+
+
+#: ``(document template, variables per request)`` whose plans no variable value decides.
+_CACHED_SIDECAR_CASES: dict[str, tuple[str, tuple[dict[str, object], ...]]] = {
+    "single-occurrence-variable": (
+        f"query Q($v: <F>) {{ objs {{ shelf {{ {_obs('filter: $v')} }} }} }}",
+        ({"v": {"title": {"exact": "apple"}}}, {"v": {"title": {"exact": "cherry"}}}),
+    ),
+    "aliased-literal": (_two("shelf", _obs(_APPLE), _obs(_APPLE), ""), ({}, {})),
+    "aliased-same-variable": (
+        _two(
+            "shelf",
+            f"{_PLAIN} {_obs('filter: $v')}",
+            f"{_PLAIN} {_obs('filter: $v')}",
+            "$v: <F>",
+        ),
+        ({"v": {"title": {"exact": "apple"}}}, {"v": {"title": {"exact": "cherry"}}}),
+    ),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("case", list(_CACHED_SIDECAR_CASES))
+def test_sidecar_plans_no_variable_value_decides_stay_cached(case: str) -> None:
+    """A sidecar compared across no aliases, as literals, or as one variable reuses its plan.
+
+    The second request (another ``$v`` value, or the same literal document)
+    builds nothing, and each request answers as on a cold cache.
+    """
+    _seed_two_shelves()
+    optimizer, schema = _aliased_shelf_schema("off")
+    template, values = _CACHED_SIDECAR_CASES[case]
+    document = _typed_document(schema, template).replace("query Q()", "query Q")
+    cold: list[tuple[object, int, int]] = []
+    for variables in values:
+        optimizer.cache_clear()
+        cold.append(_aliased_shelf_answer(schema, document, variables))
+    optimizer.cache_clear()
+    warm: list[tuple[object, int, int]] = []
+    infos: list[tuple[int, int, int]] = []
+    for variables in values:
+        warm.append(_aliased_shelf_answer(schema, document, variables))
+        infos.append(optimizer.cache_info())
+    assert warm == cold
+    (first_hits, first_misses, first_size), (second_hits, second_misses, second_size) = infos
+    assert first_misses == first_size >= 1
+    assert (second_misses, second_size) == (first_misses, first_size)
+    assert second_hits > first_hits
+
+
+@pytest.mark.django_db
+def test_an_undeclared_nested_argument_is_ignored_without_validation() -> None:
+    """With ``DisableValidation`` an argument the connection does not declare plans nothing.
+
+    The sidecar reader skips it, so the request answers its rows.
+    """
+    _seed_two_shelves()
+    _, schema = _aliased_shelf_schema("off", DisableValidation)
+    result = _aliased_shelf_answer(
+        schema,
+        f"{{ objs {{ shelf {{ booksConnection(first: 1, bogus: 1) {_PAGE} }} }} }}",
+        {},
+    )
+    page = {"booksConnection": {"edges": [{"node": {"title": "apple"}}]}}
+    other = {"booksConnection": {"edges": [{"node": {"title": "avocado"}}]}}
+    assert result[0] == {"objs": [{"shelf": page}] * 2 + [{"shelf": other}] * 2}
 
 
 @pytest.mark.django_db

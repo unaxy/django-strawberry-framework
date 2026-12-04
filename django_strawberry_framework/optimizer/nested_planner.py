@@ -1095,6 +1095,12 @@ def plan_connection_relation(
     if hint_is_skip(hints_map.get(relation_field_name)):
         return plan
     # (b) Refusal arms detectable before any queryset is built -> UNPLANNED.
+    if getattr(sel, "_optimizer_response_key_compares_variables", False):
+        # The conflict verdict below compared differing sidecar text read from
+        # variables, whose values the plan cache never keys (spec-033 Decision 7): an
+        # equal pair plans a window that an unequal pair must not be served. This
+        # plan serves this request alone.
+        plan.cacheable = False
     if getattr(sel, "_optimizer_response_key_argument_conflict", False):
         fallback(response_keys(sel), "conflicting arguments for one response key")
         # ONE response key carries two different argument payloads - reachable

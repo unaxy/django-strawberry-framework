@@ -74,6 +74,7 @@ from .selections import (
     python_arguments,
     response_key,
     selection_python_name,
+    sidecar_variable_text,
 )
 
 if TYPE_CHECKING:
@@ -1171,6 +1172,7 @@ class _MergedSelection(SimpleNamespace):
     """A field selection merged across duplicate response names, carrying per-key payloads."""
 
     _optimizer_response_key_arguments: dict[str, Mapping[str, object]]
+    _optimizer_response_key_sidecar_texts: dict[str, str | None]
 
 
 def _merge_aliased_selections(selections: Sequence[FieldSelection]) -> Sequence[FieldSelection]:
@@ -1239,6 +1241,9 @@ def _merge_aliased_selections(selections: Sequence[FieldSelection]) -> Sequence[
                 # Python name; see the merge branch above and
                 # ``_aliased_arguments_diverge``.
                 _optimizer_response_key_arguments={response_key(sel): python_arguments(sel)},
+                _optimizer_response_key_sidecar_texts={
+                    response_key(sel): sidecar_variable_text(sel),
+                },
             )
             seen[key] = merged
             result.append(merged)
@@ -1266,6 +1271,14 @@ def _record_response_key_arguments(merged: _MergedSelection, selection: FieldSel
     alias a wrong page). ``_plan_connection_relation`` treats the flag as a
     fully-unplanned fallback. Payloads are graphql-core-coerced, so an inline
     literal and an equal resolved variable compare equal.
+
+    A response key that repeats with differing ``filter`` / ``order_by`` text, at
+    least one occurrence reading a variable (``selections.py::sidecar_variable_text``),
+    is flagged too (``_optimizer_response_key_compares_variables``): the conflict
+    verdict then depends on the variables' values, which the plan cache never
+    keys (spec-033 Decision 7), so ``plan_connection_relation`` leaves that plan
+    out of the shared cache. Equal text means equal values, and entirely literal
+    payloads decide from the document text, so both stay cacheable.
     """
     key = response_key(selection)
     payload = python_arguments(selection)
@@ -1273,6 +1286,9 @@ def _record_response_key_arguments(merged: _MergedSelection, selection: FieldSel
     if key in per_key and per_key[key] != payload:
         merged._optimizer_response_key_argument_conflict = True
     per_key[key] = payload
+    text = sidecar_variable_text(selection)
+    if merged._optimizer_response_key_sidecar_texts.setdefault(key, text) != text:
+        merged._optimizer_response_key_compares_variables = True
 
 
 def _merge_runtime_prefixes(merged: SimpleNamespace, selection: FieldSelection) -> None:

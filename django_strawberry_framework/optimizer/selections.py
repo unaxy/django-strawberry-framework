@@ -31,8 +31,9 @@ contracts cannot drift:
 Cycle-safe: ``walker.py`` and ``extension.py`` both import from here; this
 module imports neither. Beyond graphql-core and the stdlib it reaches
 ``utils/typing.py`` for the published-name reads the converter stamps
-(``published_python_name``), and ``_context.py`` for the execution frame its
-converted-selection memo lives on - both below it in the dependency order.
+(``published_python_name``), ``utils/connections.py`` for the sidecar argument
+names, and ``_context.py`` for the execution frame its converted-selection memo
+lives on - all below it in the dependency order.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 
-from graphql import GraphQLError, get_named_type, is_composite_type
+from graphql import GraphQLError, get_named_type, is_composite_type, print_ast
 from graphql.execution.values import VariableValues, get_argument_values
 from graphql.language.ast import FieldNode, FragmentSpreadNode, InlineFragmentNode
 
@@ -56,6 +57,10 @@ from django_strawberry_framework.utils._narrowing import (
     is_str,
     read_attr,
     require_instance,
+)
+from django_strawberry_framework.utils.connections import (
+    CONNECTION_FILTER_KWARG,
+    CONNECTION_ORDER_KWARG,
 )
 from django_strawberry_framework.utils.typing import graphql_type_of, published_python_name
 
@@ -99,6 +104,16 @@ PYTHON_ARGUMENTS_ATTR = "_optimizer_python_arguments"
 #: ``selection_python_name`` reads it.
 PYTHON_NAME_ATTR = "_optimizer_python_name"
 
+#: The marker a converted field selection carries the printed document text of
+#: its ``filter`` / ``order_by`` arguments under when that text reads a variable
+#: (as the whole value or inside a literal), else ``None``. The plan cache keys
+#: such a variable by whether it is supplied, never by its value (spec-033
+#: Decision 7), so two occurrences of one response key with differing text
+#: compare payloads the key does not decide, while equal text means equal values.
+#: ``ast_to_converted_selections`` writes it, ``with_runtime_prefix`` copies it,
+#: and ``sidecar_variable_text`` reads it.
+SIDECAR_TEXT_ATTR = "_optimizer_sidecar_variable_text"
+
 
 def selection_python_name(selection: object) -> str | None:
     """Return the Python name of the field a converted field selection selects.
@@ -113,6 +128,12 @@ def selection_python_name(selection: object) -> str | None:
     """
     name = read_attr(selection, PYTHON_NAME_ATTR, None)
     return name if is_str(name) else None
+
+
+def sidecar_variable_text(selection: object) -> str | None:
+    """Return a converted field selection's sidecar text when it reads a variable."""
+    text = read_attr(selection, SIDECAR_TEXT_ATTR, None)
+    return text if is_str(text) else None
 
 
 def python_arguments(selection: object) -> Mapping[str, object]:
@@ -201,8 +222,10 @@ def ast_to_converted_selections(
     it, a fragment's type condition inside it), and gives each field selection the
     schema publishes the Python name of its field (``PYTHON_NAME_ATTR``, read through
     ``selection_python_name``) and its arguments by Python name, coerced by graphql-core
-    (``PYTHON_ARGUMENTS_ATTR``, read through ``python_arguments``). Both markers sit
-    beside the dataclass fields, so what Strawberry's own readers see is unchanged.
+    (``PYTHON_ARGUMENTS_ATTR``, read through ``python_arguments``), plus its sidecar
+    arguments' text when that reads a variable (``SIDECAR_TEXT_ATTR``, read through
+    ``sidecar_variable_text``). The markers sit beside the dataclass fields, so what
+    Strawberry's own readers see is unchanged.
 
     Memoized per execution on the execution frame (see the comment above):
     within one ``on_execute`` lifecycle the same field-node group converts once,
@@ -275,6 +298,17 @@ def _stamp(
                             get_variable_values(info),
                         ),
                     )
+                    # An undeclared argument (validation disabled) is no sidecar; a ``$``
+                    # inside a string literal only leaves a plan uncached.
+                    sidecar_text = " ".join(
+                        print_ast(argument)
+                        for argument in field_node.arguments or ()
+                        if (declared := field_def.args.get(argument.name.value)) is not None
+                        and published_python_name(declared)
+                        in (CONNECTION_FILTER_KWARG, CONNECTION_ORDER_KWARG)
+                    )
+                    if "$" in sidecar_text:
+                        setattr(selection, SIDECAR_TEXT_ATTR, sidecar_text)
                 below = get_named_type(graphql_type_of(field_def))
             _stamp(info, selection.selections, ast_child_selections(field_node), below)
 
@@ -454,6 +488,7 @@ def with_runtime_prefix(
             RUNTIME_PREFIXES_ATTR: list(runtime_prefixes),
             PYTHON_NAME_ATTR: selection_python_name(selection),
             PYTHON_ARGUMENTS_ATTR: python_arguments(selection),
+            SIDECAR_TEXT_ATTR: sidecar_variable_text(selection),
         },
     )
 

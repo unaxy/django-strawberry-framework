@@ -287,7 +287,9 @@ def _walk_cache_relevant_vars(
     * **Nested sidecar variables** - into ``sidecar_names``, a variable that IS a
       ``sidecar_wire_names`` argument's value on a ``FieldNode`` at depth >= 1: the
       planner reads only whether sidecar input is supplied
-      (``utils/connections.py::has_connection_sidecar_kwargs``), so that alone keys.
+      (``utils/connections.py::has_connection_sidecar_kwargs``), so that alone keys;
+      a plan whose repeated response key carries differing sidecar text, one
+      reading a variable, is not cached (spec-033 Decision 6).
 
     Depth increments only when descending into a **field** node's selection set;
     descending into a resolved fragment definition keeps the SPREAD-SITE depth (a
@@ -1445,7 +1447,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
            pagination variables stay out -- root slicing is post-plan),
            plus ``(var_name, supplied)`` for a variable that is a non-root
            ``filter`` / ``order_by`` argument (supplied sidecar input leaves
-           that response key unwindowed; its payload never changes the plan).
+           that response key unwindowed; a plan whose repeated response key
+           carries differing sidecar text, one reading a variable, is not
+           cached, spec-033 Decision 6).
         3. The target Django model class (different root fields in the
            same operation can return different models).
         4. The root response path, so multiple root fields returning the
