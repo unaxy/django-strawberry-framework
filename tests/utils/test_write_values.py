@@ -1,8 +1,8 @@
 """Direct pins of write-value decode internals a GraphQL request cannot name.
 
-Omitted-vs-null-vs-provided identity
-and GraphQL-unrepresentable member shapes (string-in-a-list, a raw pk member on a Relay
-target) stay here because the wire never delivers them. Consumer envelopes for hidden vs missing
+Omitted-vs-null-vs-provided identity and GraphQL-unrepresentable member shapes
+(string-in-a-list, a raw pk member on a Relay target) stay here because the wire never
+delivers them. Consumer envelopes for hidden vs missing
 relation ids, batched ``pk__in`` cost, duplicate members, and empty M2M clears live in
 ``examples/fakeshop/test_query/test_products_api.py`` and
 ``examples/fakeshop/test_query/test_library_api.py``.

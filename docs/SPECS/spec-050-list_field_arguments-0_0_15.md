@@ -847,8 +847,8 @@ For a request carrying any non-null list argument, the color-specific queryset p
    `django_strawberry_framework/utils/querysets.py::_snapshot_routing_intent` freezes a routing
    record carrying the sealed source's `_db`, its `_hints` (copied for an exact `dict`,
    otherwise held by identity), and the EFFECTIVE ALIAS that state answers to: the source's
-   own `_db` when it is set, otherwise the answer of the same `ConnectionRouter` method
-   Django's own `QuerySet.db` property would use. The accepted
+   own `_db` when it is set (an empty string included), otherwise the answer of Django's own
+   `QuerySet.db` property. The accepted
    result's clone is then PINNED to that frozen alias. Hint comparison remains part of the
    seal (`django_strawberry_framework/utils/querysets.py::_seal_or_defect`: the candidate's
    `_db` must equal the snapshot's, `None` included, and the two hints must be the same
@@ -1794,8 +1794,8 @@ Where each part of the surface lives, keyed to the slice checklist:
   this seam.
 - A retained sync generator truncated by a client window stays SUSPENDED; its `finally` does
   not run. Early-exit cleanup is promised for async-only sources only (Decision 8).
-- Rejected async-only sources are not advanced and are closed when possible; the domain
-  error stays primary if cleanup fails.
+- Rejected async-only sources are not advanced and are closed when possible; an exception
+  that close raises propagates in place of the rejection error.
 - Async consumer results are awaited once. Sync-path awaitables and residual async-path
   awaitables are disposed and rejected before visibility/order/window handling.
 - A nullable outer list keeps its consumer annotation; arguments do not alter nullability.

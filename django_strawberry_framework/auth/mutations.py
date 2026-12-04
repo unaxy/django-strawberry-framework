@@ -424,8 +424,9 @@ def _make_auth_field(
     The ONE auth field-construction helper the three fixed factories share: the
     dispatcher resolves sync-vs-async per call via ``async_execution()`` (the
     ``DjangoMutationField`` runtime dispatch). The sync path calls ``sync_body``
-    directly; the async path calls ``async_body`` - a real coroutine function whose
-    returned coroutine Strawberry awaits - so no native async work is hidden behind
+    directly; the async path calls ``async_body`` - a coroutine function or an
+    ``asgiref`` ``sync_to_async`` callable built at field declaration (``current_user``),
+    whose returned awaitable Strawberry awaits - so no native async work is hidden behind
     a nested ``async_to_sync`` inside a sync body. ``sync_body`` and ``async_body``
     are the per-surface injection points later stages specialize per transport; the
     dispatch seam itself does not change. The injected ``__signature__``
@@ -440,7 +441,8 @@ def _make_auth_field(
     here, ahead of the dispatch, so it runs once per call in both execution modes
     and before either body resolves the request, forces ``request.user``,
     authenticates, or touches the session. It is pure, so the async path runs it
-    on the event loop before any ``sync_to_async`` boundary is built.
+    on the event loop before ``async_body`` runs or invokes any ``sync_to_async``
+    bridge.
     """
     # The directives iterable is validated by the shared
     # ``utils/directives.py::validated_field_directives`` (single-sited for every field

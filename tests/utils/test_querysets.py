@@ -3605,16 +3605,36 @@ def test_validate_post_orderset_result_routing_hints_hostile_repr() -> None:
 def test_validate_post_orderset_result_routing_hints_none_vs_empty() -> None:
     """_validate_post_orderset_result preserves distinction between absent (None) and empty ({}) hints."""
     source_qs = Category.objects.all()
-    # basedpyright: plants a ``None`` ``_hints``, which Django never stores (it writes ``{}``)
-    set_queryset_hints(source_qs, None)  # pyright: ignore[reportArgumentType]
+    set_queryset_hints(source_qs, {})
 
     cand_qs = Category.objects.all()
-    set_queryset_hints(cand_qs, {})
+    # basedpyright: plants a ``None`` ``_hints``, which Django never stores (it writes ``{}``)
+    set_queryset_hints(cand_qs, None)  # pyright: ignore[reportArgumentType]
 
     with pytest.raises(
         ConfigurationError,
-        match=r"expected db=None, hints=None, got db=None, hints=\{\}",
+        match=r"expected db=None, hints=\{\}, got db=None, hints=None",
     ):
+        _validate_post_orderset_result(
+            _snapshot_routing_intent(source_qs),
+            cand_qs,
+            "MyOrderSet.apply_sync",
+            model=Category,
+        )
+
+
+def test_validate_post_orderset_result_refuses_an_exact_dict_equal_to_subclass_hints() -> None:
+    """A source holding a ``dict`` subclass is not matched by an equal exact ``dict``."""
+
+    class HintsSubclass(dict[str, object]):
+        pass
+
+    source_qs = Category.objects.all()
+    set_queryset_hints(source_qs, HintsSubclass({"tag": "a"}))
+    cand_qs = Category.objects.all()
+    set_queryset_hints(cand_qs, {"tag": "a"})
+
+    with pytest.raises(ConfigurationError, match=r"expected db=None, hints="):
         _validate_post_orderset_result(
             _snapshot_routing_intent(source_qs),
             cand_qs,

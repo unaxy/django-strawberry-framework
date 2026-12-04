@@ -1412,19 +1412,21 @@ def _snapshot_routing_intent(queryset: models.QuerySet[models.Model]) -> _Routin
     every value is the same object (``_routing_hints_equal``), keeping absent
     (``None``) apart from empty (``{}``).
 
-    The effective alias is then RESOLVED here, through the same
-    ``ConnectionRouter`` method Django's own ``QuerySet.db`` property would use
-    (``db_for_write`` for a write-marked queryset, ``db_for_read`` otherwise),
-    and the seal pins the accepted result onto it. Django's router always
+    The effective alias of an unrouted source is then RESOLVED here, through
+    Django's own ``QuerySet.db`` property (``db_for_write`` for a write-marked
+    queryset, ``db_for_read`` otherwise), and the seal pins the accepted result
+    onto it. An explicit alias, the empty string included, is taken as it
+    stands without asking the router. Django's router always
     answers with a concrete alias, falling back to ``DEFAULT_DB_ALIAS``, so an
     unrouted source resolves just as it would at execution - only earlier, while
     the hint values still hold the state the source intended. A ``TextChoices`` /
     ``StrEnum`` alias a router answers is frozen as its exact text
     (``utils/introspection.py::text``), the alias the seal pins.
 
-    Routing reads come from the instance ``__dict__``; the model is the
-    queryset's own, because the source reaching this seam is already a sealed
-    queryset whose ``model`` the visibility boundary checked. The router is the deployment's own
+    The raw ``_db`` / ``_hints`` reads come from the instance ``__dict__``; the
+    model ``QuerySet.db`` routes is the queryset's own, because the source reaching
+    this seam is already a sealed queryset whose ``model`` the visibility boundary
+    checked. The router is the deployment's own
     code and is trusted: whatever it raises propagates.
     """
     state: dict[str, object] = instance_state(queryset)
@@ -1433,15 +1435,11 @@ def _snapshot_routing_intent(queryset: models.QuerySet[models.Model]) -> _Routin
     # ``_hints`` a str-keyed dict.
     db = cast("str | None", state.get("_db"))
     hints = cast("dict[str, object] | None", state.get("_hints"))
-    model = queryset.model
-    for_write = state.get("_for_write") is True
     if type(hints) is dict:
         hints = dict(hints)
     if db is not None:
         return _RoutingIntent(db=db, hints=hints, effective_alias=db)
-    resolve = router.db_for_write if for_write else router.db_for_read
-    alias = resolve(model, **(hints if hints is not None else {}))
-    return _RoutingIntent(db=None, hints=hints, effective_alias=introspection.text(alias))
+    return _RoutingIntent(db=None, hints=hints, effective_alias=introspection.text(queryset.db))
 
 
 _ROUTING_SCALAR_TYPES: frozenset[type[object]] = frozenset(
