@@ -319,7 +319,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── sessions.py               # The session-engine resolver and the connection actor lease, shared across the opt-in boundary.
     ├── strings.py                # GraphQL/Django naming helpers for case conversion and lookup-path flattening.
     ├── typing.py                 # Async-callable detection and type-unwrapping helpers for Strawberry and GraphQL types.
-    ├── widgets.py                # The form-data keys a Django widget reads, and the entries that bind a value under them.
+    ├── widgets.py                # The form-data keys a Django widget reads, the entries binding a value, and what it reads back.
     ├── write_transaction.py      # Write-transaction plumbing: the managed alias, alias pinning, row locks, and conflicts.
     └── write_values.py           # Neutral write-value primitives shared by the model, form, and serializer flavors.
 ```
@@ -463,7 +463,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
     ├── sessions.py               # The session-engine resolver and the connection actor lease, shared across the opt-in boundary.
     ├── strings.py                # GraphQL/Django naming helpers for case conversion and lookup-path flattening.
     ├── typing.py                 # Async-callable detection and type-unwrapping helpers for Strawberry and GraphQL types.
-    ├── widgets.py                # The form-data keys a Django widget reads, and the entries that bind a value under them.
+    ├── widgets.py                # The form-data keys a Django widget reads, the entries binding a value, and what it reads back.
     ├── write_transaction.py      # Write-transaction plumbing: the managed alias, alias pinning, row locks, and conflicts.
     └── write_values.py           # Neutral write-value primitives shared by the model, form, and serializer flavors.
 ```

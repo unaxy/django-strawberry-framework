@@ -1647,7 +1647,12 @@ write flavor rides.
      (`django_strawberry_framework/forms/resolvers.py::_disable_omitted`). Django cleans a
      `disabled` field's initial, never bound data, and `ModelForm` builds that initial from
      the located row through `model_to_dict`, so the form validates the whole row in one
-     pass, exactly as Django validates a complete form.
+     pass, exactly as Django validates a complete form. Django hands the field's `clean()`
+     the initial as is, except under a `SplitArrayWidget`: `SplitArrayField.clean` indexes
+     `size` elements and never pads, so the omitted field cleans the list the widget reads
+     back for the initial, one element per index padded with `None`
+     (`django_strawberry_framework/utils/widgets.py::split_array_reading`), the list it
+     cleans when the same value is sent.
      - **The omitted set is the form's FULL declared field set** (`get_form_fields()`)
        minus the provided names, not the narrowed input: a `Meta.fields` /
        `Meta.exclude` narrowing drops fields from the GraphQL input, but the bound
@@ -1785,8 +1790,11 @@ write flavor rides.
      where such a value is written. The resolver records the argument and result of the
      field's native cleaning inside Django's validation, copying mutable containers before
      subsequent hooks can change them. It compares the consumed initial to the stored
-     value, asking Django's base form for the widget's presentation when necessary
-     (`django_strawberry_framework/forms/resolvers.py::_is_stored_initial`). An initial
+     value, or to the list a `SplitArrayWidget` reads back for it, asking Django's base
+     form for the widget's presentation when necessary
+     (`django_strawberry_framework/forms/resolvers.py::_is_stored_initial`), so an omitted
+     `SplitArrayField` keeping trailing nulls keeps a stored list shorter than `size`, or a
+     stored `NULL`, as stored. An initial
      consumer code sets (a `get_form_kwargs` `initial=`, an `__init__`, a
      `get_initial_for_field` override) is written as the form cleans it when distinguishable
      from the stored initial. Under a `get_form` hook that hands the form another instance (a fresh

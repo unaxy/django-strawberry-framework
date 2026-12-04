@@ -62,7 +62,8 @@ and the form-specific invariants this module owns:
   after ``get_form`` (``_disable_omitted``), unless a hook bound a value for it or it is a
   file field, which stays enabled (``_omitted_unbound``): Django
   then cleans the field's initial, the stored value ``ModelForm`` builds through
-  ``model_to_dict`` or a consumer's ``initial``, never bound data, and the whole form
+  ``model_to_dict`` or a consumer's ``initial`` (under a ``SplitArrayWidget``, the list the
+  widget reads back for it, padded to its ``size``), never bound data, and the whole form
   validates in one pass. A ``forms.JSONField`` sent a JSON value binds its
   ``prepare_value`` of it, the JSON text an HTML form posts
   (``_bind_provided_presentations``). An omitted value that no longer satisfies the
@@ -249,7 +250,12 @@ from django_strawberry_framework.utils.relations import (
 )
 from django_strawberry_framework.utils.typing import _FieldAny, call_forwarded, object_result
 from django_strawberry_framework.utils.widgets import bound_value as _bound_value
-from django_strawberry_framework.utils.widgets import reads_json_text, widget_entries, widget_keys
+from django_strawberry_framework.utils.widgets import (
+    reads_json_text,
+    split_array_reading,
+    widget_entries,
+    widget_keys,
+)
 from django_strawberry_framework.utils.write_transaction import (
     pinned_write_alias,
     pipeline_write_phase,
@@ -1207,7 +1213,10 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     object a ``get_form`` hook shares across forms is never left disabled. Django hands a
     disabled field's ``clean()`` its initial as the Python value, never the text
     ``prepare_value`` presents, so the field must clean that value (Django's own fields do:
-    ``forms.JSONField`` and ``MultiValueField`` return it as is). A single
+    ``forms.JSONField`` and ``MultiValueField`` return it as is), except under a
+    ``SplitArrayWidget``: ``SplitArrayField.clean`` indexes ``size`` elements and never
+    pads, so its ``BoundField.initial`` is the list the widget reads back for the initial
+    (``utils/widgets.py::split_array_reading``), ``form.initial`` keeping the value. A single
     ``ModelChoiceField`` over a stored foreign key passes the check a sent key passes
     (``_unrepresentable_choice``): its form key is the stored key when the field resolves
     its choice by the column the key is stored in, else the related row's
@@ -1243,11 +1252,13 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     # Django validates a disabled field with this same cached BoundField.initial.
     bound = form[name]
     initial = read_attr(bound, "initial")
+    widget = read_attr(form_field, "widget")
     try:
-        _ = widget_entries(read_attr(form_field, "widget"), form.add_prefix(name), initial)
+        _ = widget_entries(widget, form.add_prefix(name), initial)
     except ValidationError as error:
         return {name: [error]}
     form_field.disabled = True
+    instance_state(bound)["initial"] = split_array_reading(widget, form.add_prefix(name), initial)
     if not is_instance(form_field, _MODEL_CHOICE_FIELD) or is_instance(
         form_field,
         _MODEL_MULTIPLE_CHOICE_FIELD,
@@ -1510,14 +1521,25 @@ def _is_stored_initial(
     stored: object,
     bound: object,
 ) -> bool:
-    """Ask Django how the widget presents the stored initial when precision differs."""
+    """Tell whether ``bound``, the value the disabled field cleaned, is how the widget presents ``stored``.
+
+    The stored value itself; under a ``SplitArrayWidget``, the list it reads back for it
+    (``utils/widgets.py::split_array_reading``, the presentation ``_disable_omitted``
+    cleans); else, when the widget drops microseconds, Django's own presentation of it. A
+    consumer initial other than ``stored`` is the consumer's value, never a presentation.
+    """
     if bound == stored:
         return True
     widget = require_instance(read_attr(form_field, "widget"), forms.Widget)
-    if widget.supports_microseconds or form.initial.get(name, stored) != stored:
+    if form.initial.get(name, stored) != stored:
         return False
-    stock = forms.Form(initial={name: stored})
-    return bound == object_result(stock.get_initial_for_field, form_field, name)
+    if bound == split_array_reading(widget, form.add_prefix(name), stored):
+        return True
+    return not widget.supports_microseconds and bound == object_result(
+        forms.Form(initial={name: stored}).get_initial_for_field,
+        form_field,
+        name,
+    )
 
 
 def _holds_own_cleaning(

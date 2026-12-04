@@ -4178,6 +4178,22 @@ _NULLABLE_ARRAY_WRITES = [
         [None, None, None],
         id="split-keep-nulls-empty-list",
     ),
+    pytest.param(
+        "split-keep-nulls",
+        "update",
+        {},
+        [5],
+        [5],
+        id="split-keep-nulls-omitted-over-short-list",
+    ),
+    pytest.param(
+        "split-keep-nulls",
+        "update",
+        {},
+        [],
+        [],
+        id="split-keep-nulls-omitted-over-empty-list",
+    ),
 ]
 
 
@@ -4210,7 +4226,8 @@ def test_modelform_null_on_a_nullable_array_column_stores_null(
     omitting the field over ``NULL`` and a create omitting it.
     An empty list sent is a value (``SplitArrayField`` keeping trailing nulls cleans it to
     ``size`` nulls, Django's own answer), and an update omitting the field over a list
-    keeps the list.
+    keeps the list, one shorter than ``size`` or empty included, even where the field keeps
+    trailing nulls.
     """
     column, form_field = _nullable_array_column(shape)
     _assert_nullable_write(
@@ -5947,6 +5964,7 @@ def test_modelform_split_array_field_writes_the_list_sent(
         pytest.param("text-optional-drop-nulls", ["x"], None, id="text-opt"),
         pytest.param("integer-required-drop-nulls", [1, 2, 3], None, id="int-req"),
         pytest.param("integer-nullable-elements", [1, None, 3], None, id="int-null"),
+        pytest.param("integer-nullable-elements", [1], None, id="int-null-short"),
         pytest.param("text-column-default", ["x", "y"], ["d"], id="default"),
     ],
 )
@@ -6245,6 +6263,53 @@ def test_modelform_disabled_split_array_field_keeps_a_stored_list_past_size(
                 ],
             ),
         ]
+
+
+def _full_size_initial(form: forms.BaseForm, field: forms.Field, field_name: str) -> object:
+    """A ``get_initial_for_field`` override answering ``["a", "b", "c"]`` for ``tags``."""
+    if field_name == "tags":
+        return ["a", "b", "c"]
+    return object_result(forms.BaseForm.get_initial_for_field, form, field, field_name)
+
+
+@pytest.mark.pg
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_modelform_split_array_initial_override_over_a_stored_list_past_size_is_written(
+    mode: str,
+) -> None:
+    """A ``get_initial_for_field`` initial is written over a stored list longer than ``size``.
+
+    The omitted field cleans the override's full-size list; the stored list, which the
+    widget cannot present, is never taken for that list's presentation, so the override's
+    cleaning is written and nothing raises.
+    """
+    column, form_field = _array_column_and_field("text-optional-drop-nulls")
+    model_class = _keyed_row_model("SplitTagsRow", tags=column)
+    with model_tables(model_class):
+        payload = _write_keyed_row(
+            model_class,
+            _keyed_row_form(
+                model_class,
+                "tags",
+                form_field,
+                attrs={"get_initial_for_field": _full_size_initial},
+            ),
+            operation="update",
+            data={"title": "New"},
+            stored={
+                "tags": [
+                    "w",
+                    "x",
+                    "y",
+                    "z",
+                ],
+            },
+            mode=mode,
+        )
+        assert payload == {"result": {"title": "New"}, "errors": []}
+        rows = list(model_class._base_manager.values_list("title", "tags"))
+        assert rows == [("New", ["a", "b", "c"])]
 
 
 class _PairField(forms.MultiValueField):

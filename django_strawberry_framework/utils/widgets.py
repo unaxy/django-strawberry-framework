@@ -1,4 +1,4 @@
-"""The form-data keys a Django widget reads, and the entries that bind a value under them.
+"""The form-data keys a Django widget reads, the entries binding a value, and what it reads back.
 
 The one owner of "which keys a widget reads", shared by the filter and form subsystems,
 neither of which owns a widget:
@@ -17,7 +17,11 @@ neither of which owns a widget:
   key as JSON (a ``forms.JSONField``), so a JSON value is bound as the field's
   ``prepare_value`` of it, the text an HTML form posts: the form flavors through
   ``forms/resolvers.py::_bind_provided_presentations``, the filter side through
-  ``filters/inputs.py::FilterLookupTable``'s ``json_text_fields``.
+  ``filters/inputs.py::FilterLookupTable``'s ``json_text_fields``;
+- ``split_array_reading`` - the list a ``SplitArrayWidget`` reads back for a value bound
+  under its keys, the one ``SplitArrayField.clean`` takes: the form flavors clean an
+  omitted field's initial and compare a stored value through it
+  (``forms/resolvers.py::_disable_omitted``, ``forms/resolvers.py::_is_stored_initial``).
 """
 
 from __future__ import annotations
@@ -54,6 +58,7 @@ __all__ = (
     "bound_value",
     "multi_widget_keys",
     "reads_json_text",
+    "split_array_reading",
     "widget_entries",
     "widget_keys",
 )
@@ -188,6 +193,25 @@ def widget_entries(widget: object, key: str, value: object) -> dict[str, object]
         part = parts[index] if index < len(parts) else None
         entries.update(widget_entries(sub_widget, sub_key, part))
     return entries
+
+
+def split_array_reading(widget: object, key: str, value: object) -> object:
+    """Return ``value`` as a ``SplitArrayWidget`` reads it back once bound under ``key``.
+
+    The widget's own ``value_from_datadict`` of the entries ``widget_entries`` binds
+    ``value`` under: one element per index below ``size``, padded with ``None`` (``None``
+    and ``[]`` read as ``size`` of them), the list ``SplitArrayField.clean`` indexes and
+    never decompresses itself. ``value`` as is for any other widget, and for a list longer
+    than ``size``, which the widget cannot bind (``widget_entries`` refuses it).
+    """
+    if _SPLIT_ARRAY_WIDGET is None or not isinstance(widget, _SPLIT_ARRAY_WIDGET):
+        return value
+    try:
+        entries = widget_entries(widget, key, value)
+    except ValidationError:
+        return value
+    no_files: dict[str, object] = {}
+    return call_method(widget, "value_from_datadict", entries, no_files, key)
 
 
 def _decompressed(

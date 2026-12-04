@@ -6,9 +6,9 @@ entries binding a value under them; the form flavors bind through them
 ``SplitArrayField``). These rows pin the recursion, the ``decompress`` split (an answer
 that is no list or tuple is a ``ConfigurationError``, any other exception it raises kept, its
 ``OverflowError`` the value's ``invalid`` ``ValidationError`` only when native current-zone
-presentation also overflows), the padding and the
-``size`` refusal on their own, PostgreSQL's ``SplitArrayWidget`` through its
-driver-free double (``tests/_postgres_fields.py::FakeSplitArrayWidget``) and, on the
+presentation also overflows), the padding, the ``size`` refusal and the padded list
+``split_array_reading`` reads back on their own, PostgreSQL's ``SplitArrayWidget`` through
+its driver-free double (``tests/_postgres_fields.py::FakeSplitArrayWidget``) and, on the
 Postgres tier, as itself. ``multi_widget_keys`` is pinned by the filter rows that read it
 (``tests/filters/test_sets.py``).
 """
@@ -27,7 +27,11 @@ from typing_extensions import override
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import widgets
-from django_strawberry_framework.utils.widgets import widget_entries, widget_keys
+from django_strawberry_framework.utils.widgets import (
+    split_array_reading,
+    widget_entries,
+    widget_keys,
+)
 from tests._idioms import PairWidget
 from tests._postgres_fields import FakeSplitArrayWidget
 
@@ -284,6 +288,52 @@ def test_a_list_longer_than_the_split_array_size_is_refused(
     assert caught.value.messages == ["List contains 4 items, it should contain no more than 3."]
 
 
+@pytest.mark.parametrize(
+    ("value", "reading"),
+    [
+        pytest.param(["a"], ["a", None, None], id="shorter"),
+        pytest.param(["a", "b", "c"], ["a", "b", "c"], id="full"),
+        pytest.param([], [None, None, None], id="empty"),
+        pytest.param(None, [None, None, None], id="none"),
+        pytest.param(
+            [
+                "a",
+                "b",
+                "c",
+                "d",
+            ],
+            [
+                "a",
+                "b",
+                "c",
+                "d",
+            ],
+            id="past-size-as-is",
+        ),
+    ],
+)
+def test_a_split_array_widget_reads_back_the_padded_list(
+    value: object,
+    reading: list[object],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The list ``SplitArrayField.clean`` takes: the widget's own reading of the bound entries.
+
+    A list longer than ``size``, which the widget cannot bind, reads back as is.
+    """
+    monkeypatch.setattr(widgets, "_SPLIT_ARRAY_WIDGET", FakeSplitArrayWidget)
+    widget = FakeSplitArrayWidget(forms.TextInput(), size=3)
+
+    assert split_array_reading(widget, "t", value) == reading
+
+
+def test_any_other_widget_reads_back_the_value_as_is() -> None:
+    """Only a ``SplitArrayWidget`` presents a value as another: any other widget keeps it."""
+    value = ["a"]
+
+    assert split_array_reading(forms.TextInput(), "t", value) is value
+
+
 @pytest.mark.pg
 def test_the_postgres_split_array_widget_reads_one_key_per_index() -> None:
     """PostgreSQL's own ``SplitArrayWidget`` is the sentinel and binds as its double does."""
@@ -293,3 +343,4 @@ def test_the_postgres_split_array_widget_reads_one_key_per_index() -> None:
     widget = SplitArrayWidget(forms.NumberInput, size=2)
     assert widget_keys(widget, "n") == ["n_0", "n_1"]
     assert widget_entries(widget, "n", [7]) == {"n_0": 7, "n_1": None}
+    assert split_array_reading(widget, "n", [7]) == [7, None]
