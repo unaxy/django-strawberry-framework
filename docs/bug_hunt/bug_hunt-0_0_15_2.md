@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 534 done, 122 to do. The CHANGELOG entries filed here moved to
+Progress: 535 done, 122 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3274,6 +3274,25 @@ Progress: 534 done, 122 to do. The CHANGELOG entries filed here moved to
   receiver rows, a strict pairing fails the 6 never-raised-cause rows. README, spec-036, spec-038, spec-039. Not run:
   coverage, the 3.10 floor, Postgres. The unlanded `refs/work/fix-i969-save-r2/save-1` holds the same rule with the
   strict pairing and needs the same correction. Filed 981; CHANGELOG 980
+- [x] 971. fixed: a `DjangoModelFormMutation` over a nullable foreign key stores `NULL` for an explicit `null`, or a
+  create's omission of a column with no default, where the form field's own cleaning turns `null` into a saved row
+  (an integer-keyed target raised a top-level `ValidationError`, a `to_field` target and a OneToOne stored the
+  fallback row), and an update's omitted or `disabled` foreign key keeps its stored value, `NULL` included, where the
+  field's own cleaning would rewrite it (a stored `NULL` was overwritten by the cleaned row). A row a `clean_<field>`,
+  the form's `clean()` or the model's `clean()` sets is still written. `forms/resolvers.py::_holds_own_cleaning`
+  compares a cleaned row with the instance by the key the column stores (`field.target_field.attname`),
+  `::_disabled_column_values` admits relations, `::_keep_disabled_columns` restores a stored key through the column's
+  `attname` and `NULL` through `save_form_data(None)`, `::_form_value_snapshot` copies a saved row so an in-place edit
+  by the form's `clean()` is seen. Two answers moved with it: a consumer field that maps every value to one row no
+  longer overwrites a stored row through an omitted or disabled field, and one that cleans a stored `NULL` to an
+  unsaved row answers ok keeping `NULL` where Django's "save() prohibited" error escaped. Pinned by
+  `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_a_nullable_fk_field_default_cannot_replace_explicit_null`,
+  `::test_nullable_fk_cleaning_keeps_distinct_storage_authority`,
+  `::test_nullable_fk_cleaning_keeps_a_stored_null_and_a_supplied_key`,
+  `::test_a_remapping_fk_field_keeps_the_stored_row_it_would_rewrite`,
+  `::test_an_omitted_fk_field_cleaning_a_stored_null_to_an_unsaved_row_keeps_the_null` and
+  `::test_an_omitted_stock_fk_field_keeps_a_stored_null`; six failability proofs pinned. README, GLOSSARY, spec-038.
+  Not run: coverage, the 3.10 floor, Django 5.2, Postgres. Filed 982; CHANGELOG 983
 
 ## To do: found along the way
 
@@ -3440,10 +3459,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 971. A ModelForm mutation over a nullable foreign key: an explicit `null` stores the field's fallback row, a
-  disabled FK field overwrites a stored `NULL`, and the primary-key shape crashes in
-  `forms/resolvers.py::_holds_own_cleaning`. Reference `3393a326`; test
-  `test_form_relation_binding_api.py::test_a_nullable_fk_field_default_cannot_replace_explicit_null`
 - [ ] 972. Three filter name-collision errors name the wrong remedy: members built by a `get_filters` override, a
   rekeyed flat copy (the remedy must follow the child's own table), and a mixed head (every emitted contributor).
   Reference `3b1d84f7`; tests `test_filter_declarations_api.py::test_override_constructed_members_name_the_actual_get_filters_remedy`,
@@ -3475,6 +3490,11 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
+- [ ] 982. Decide: should an update that omits a foreign key whose consumer form field maps every value to one row,
+  and whose `to_field_name` differs from the key the column stores, keep the stored row? It still writes the mapped
+  row, as before item 971: `forms/resolvers.py::_disable_omitted` seeds the field's initial with the form key, which
+  `::_is_stored_initial` then reads as the consumer's own initial. The same field with a matching `to_field_name`
+  keeps the stored row since 971. (Found fixing 971)
 - [ ] 981. Decide: should the traceback-walking layer of `utils/write_values.py::refused_save` (which recorded save
   a caught save-time error propagated out of) move to the `defensive-hardening` branch? About -95 +20 package lines; a
   few edge cases (a swallowed refused save followed by another write's failure, a failure one of the save's own

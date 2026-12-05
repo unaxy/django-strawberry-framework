@@ -1383,15 +1383,15 @@ def _disabled_column_values(
     updating: bool,
     unbound_files: Container[str],
 ) -> dict[_FieldAny, object]:
-    """Read the value ``form.instance`` holds in each scalar column a kept field writes.
+    """Read the value ``form.instance`` holds in each column a kept field writes.
 
     Read before ``is_valid()``, whose ``construct_instance`` overwrites the instance in
-    place: the value the instance held when ``get_form`` built the form. Only a concrete,
-    editable, non-relation column inside ``Meta.fields`` and outside ``Meta.exclude`` on an
-    ``updating`` form, whose form field is ``disabled`` (by the consumer, or because an
-    update's input omitted it: ``_disable_omitted``) and no ``FileField``, or is a file
-    field other than a ``FileField`` the input omitted and nothing bound (``unbound_files``,
-    ``_omitted_unbound``).
+    place: the value the instance held when ``get_form`` built the form (a foreign key's
+    stored key). Only a concrete, editable column inside ``Meta.fields`` and outside
+    ``Meta.exclude`` on an ``updating`` form, whose form field is ``disabled`` (by the
+    consumer, or because an update's input omitted it: ``_disable_omitted``) and no
+    ``FileField``, or is a file field other than a ``FileField`` the input omitted and
+    nothing bound (``unbound_files``, ``_omitted_unbound``).
     """
     if not updating:
         return {}
@@ -1410,14 +1410,19 @@ def _disabled_column_values(
             )
         )
         and field.editable
-        and not field.is_relation
         and (options.fields is None or field.name in options.fields)
         and (options.exclude is None or field.name not in options.exclude)
     }
 
 
 def _form_value_snapshot(value: object) -> object:
-    """Keep the contents native form cleaning can mutate on a list or JSON object."""
+    """Keep the contents native form cleaning can mutate on a list, JSON object or saved row.
+
+    A row is copied only once saved: ``Model.__eq__`` holds an unsaved row equal to itself
+    alone, never to a copy.
+    """
+    if isinstance(value, models.Model) and read_attr(value, "pk") is not None:
+        return copy.copy(value)
     return copy.deepcopy(value) if is_list(value) or is_dict(value) else value
 
 
@@ -1480,8 +1485,10 @@ def _keep_disabled_columns(
     Django cleans a disabled field's initial, which ``ModelForm`` builds from
     ``form.instance``, and ``construct_instance`` writes the form field's cleaning of it (a
     ``CharField``'s ``strip``, its ``""`` for ``NULL``, a ``DateTimeInput``'s zeroed
-    microseconds). The instance gets the stored value back through ``Field.save_form_data``;
-    an initial consumer code sets is the consumer's value. An omitted file field other than
+    microseconds, a consumer ``ModelChoiceField``'s row for a stored ``NULL``). The instance
+    gets the stored value back through ``Field.save_form_data``, a foreign key's non-null
+    stored key through its ``attname`` (``ForeignKey.save_form_data`` takes a row); an
+    initial consumer code sets is the consumer's value. An omitted file field other than
     a ``FileField``, nothing bound, is enabled and cleans the omitted upload's ``None``:
     where its cleaned value is empty (a ``CharField`` with a ``FileInput`` cleans ``""``,
     which ``FileField.save_form_data`` stores as a clear) and the instance still holds that
@@ -1511,7 +1518,10 @@ def _keep_disabled_columns(
                 value,
                 source,
             ) and _holds_own_cleaning(form, instance, field, cleaned):
-                field.save_form_data(instance, value)
+                if field.is_relation and value is not None:
+                    setattr(instance, field.attname, value)
+                else:
+                    field.save_form_data(instance, value)
 
 
 def _is_stored_initial(
@@ -1552,11 +1562,15 @@ def _holds_own_cleaning(
 
     The form's cleaned value still matches what the field returned, and the row
     still holds that value or the conversion Django's model validation made.
-    A value the consumer changes at either stage is written as given.
+    A value the consumer changes at either stage is written as given. A foreign
+    key's cleaned row is held as the key the forward descriptor writes for it, its
+    ``target_field`` value, read off the row as the field returned it.
     """
     cleaned: object = form.cleaned_data.get(field.name)
     if cleaned != native:
         return False
+    if is_single_column_foreign_key(field) and isinstance(native, models.Model):
+        cleaned = read_attr(native, field.target_field.attname)
     held: object = field.value_from_object(instance)
     if held == cleaned:
         return True

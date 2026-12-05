@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 248 to do.
+Progress: 0 done, 249 to do.
 
 ## From dry-0_0_15_3
 
@@ -1191,6 +1191,13 @@ Progress: 0 done, 248 to do.
   write that fails before it, answers the `"__all__"` `constraint` envelope for an `IntegrityError`, the field-error
   envelope for a `ValidationError`, and propagates any other exception as raised, on `DjangoMutation` creates,
   `DjangoModelFormMutation` and `SerializerMutation`
+- [ ] 983. CHANGELOG entry for item 971: `DjangoModelFormMutation`: a nullable foreign key whose form field's own
+  cleaning turns `null` into a row now stores `NULL` for an explicit `null` or a create's omission, comparing the row
+  by the key the column stores (an integer-keyed target raised a top-level `ValidationError`, a `to_field` target
+  stored the fallback row); an update's omitted or `disabled` foreign key keeps its stored value, `NULL` included,
+  where the field's own cleaning would rewrite it, so a consumer field that maps every value to one row no longer
+  overwrites a stored row through an omitted or disabled field, and one that cleans a stored `NULL` to an unsaved row
+  answers ok keeping `NULL` where Django's "save() prohibited" error escaped
 
 ## From dry-upstream-0_0_15
 

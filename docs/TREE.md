@@ -789,7 +789,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_filter_widget_binding_api.py  # Native filter widgets read supplied values through their bound forms over HTTP.
 ├── test_flat_copy_binding_api.py # A walked flat copy filters as a filter of the hop's target set, model included.
 ├── test_form_construction_api.py # Live HTTP form construction, validation and narrowed-update contracts.
-├── test_form_relation_binding_api.py  # Live HTTP form tests for omitted and supplied relation keys, replacement and decode refusals.
+├── test_form_relation_binding_api.py  # Live HTTP form tests: omitted, supplied, replaced and null-cleaned relation keys, refusals.
 ├── test_generated_relation_filters_api.py  # Native HTTP generated relation filters over Relay keys, ForeignObject and to_field links.
 ├── test_generated_reverse_filters_api.py  # Generated reverse relation predicates through native sync and async HTTP.
 ├── test_generic_connection_api.py  # Live HTTP tests for generic-connection content types, projection and pagination.

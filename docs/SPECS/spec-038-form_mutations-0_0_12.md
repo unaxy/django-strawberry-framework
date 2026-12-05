@@ -356,11 +356,13 @@ package-internal; Slice 4 is the live consumer surface.
     text-choice column's `""`) → that column's field-keyed `null` error, nothing
     written; the same cleaning on a `null=True` column (a checkbox's `False`, an
     `ArrayField`'s `[]`, a consumer `CharField`'s `""` over a numeric, temporal or UUID
-    column; a text column keeps a `""`) of an explicit `null`, or of a create's omission
+    column, a consumer `ModelChoiceField`'s row over a foreign key; a text column keeps
+    a `""`) of an explicit `null`, or of a create's omission
     of a column with no `default` (nothing bound under any key the field's widget reads),
     → `NULL` stored, a model `clean()`'s value written;
-    an update omitting a column keeps its stored value (`NULL` included) where
-    the form field's own cleaning of it would rewrite it, as does a `disabled` field's
+    an update omitting a column, a foreign key's included, keeps its stored value
+    (`NULL` included) where the form field's own cleaning of it would rewrite it, as
+    does a `disabled` field's
     column, sent or omitted (the microseconds its `DateTimeInput` / `TimeInput` initial
     zeroes included), while a value a `get_form` /
     `get_form_kwargs` hook binds, a `clean_<field>` / form `clean()` sets or a model
@@ -1773,13 +1775,16 @@ write flavor rides.
      `validate_unique()` with its `Meta.error_messages`. The
      form validates each omitted field's cleaning of its stored value, so a field or
      uniqueness refusal of that cleaned value still blocks the update; once the form
-     is valid, each disabled non-relation, non-file column `construct_instance` writes,
-     an omitted field's or one the consumer declared `disabled`, sent or omitted, gets its
-     stored value back on the instance (`Field.save_form_data`) where the form field's
-     own cleaning rewrote it (a `CharField`'s `strip` of a text column, its text of a
-     `JSONField` value, its `""` for a stored `NULL`, a date a `DateField` subclass reads
-     off a `DateTimeField`, the zeroed microseconds a `DateTimeInput`, `TimeInput` or
-     `SplitDateTimeWidget` presents a stored `datetime` / `time` with)
+     is valid, each disabled non-file column `construct_instance` writes, an omitted
+     field's or one the consumer declared `disabled`, sent or omitted, gets its stored
+     value back on the instance (`Field.save_form_data`; a foreign key's non-null stored
+     key through its `attname`, since `ForeignKey.save_form_data` takes a row) where the
+     form field's own cleaning rewrote it (a `CharField`'s `strip` of a text column, its
+     text of a `JSONField` value, its `""` for a stored `NULL`, a date a `DateField`
+     subclass reads off a `DateTimeField`, the zeroed microseconds a `DateTimeInput`,
+     `TimeInput` or `SplitDateTimeWidget` presents a stored `datetime` / `time` with, a
+     consumer `ModelChoiceField`'s row for a stored `NULL` or another row for a stored
+     one)
      (`django_strawberry_framework/forms/resolvers.py::_keep_disabled_columns`). A value a
      `get_form` / `get_form_kwargs` hook binds for an omitted field (in a copy of the data
      or set in place in the mapping it is handed), a
@@ -1905,7 +1910,9 @@ write flavor rides.
    `ChoiceField` or `TypedChoiceField` over a numeric, temporal or UUID `null=True`
    column cleans it to a `""` that column cannot store), and PostgreSQL's
    `SimpleArrayField` / `SplitArrayField` and `HStoreField` form fields clean it to `[]`
-   (a `SplitArrayField` keeping trailing nulls to `size` `None` elements) and `{}`. A
+   (a `SplitArrayField` keeping trailing nulls to `size` `None` elements) and `{}`; a
+   consumer `ModelChoiceField` over a foreign key may clean it to a row, compared by the
+   key the forward descriptor writes for it (its `ForeignKey.target_field` value). A
    `null=False` such column is the field-keyed error with the
    field, code `null` and path the model flavor answers the same input with, and the
    column's Django `error_messages["null"]` as the message, and nothing is written.
@@ -2368,7 +2375,8 @@ Rationale companion: [Decision 14][rationale-d14].
   whose `clean()` cannot take its Python initial raises. An omitted column keeps
   its stored value even where the form field's own cleaning would rewrite it (a
   stripped `"  padded  "`, a `JSONField` value's text, `""` for a stored `NULL`, a
-  lossy `DateField` subclass's midnight): the form validates the cleaned value, so its
+  lossy `DateField` subclass's midnight, a consumer `ModelChoiceField`'s row for a
+  stored `NULL`): the form validates the cleaned value, so its
   refusal still blocks the update, and the instance gets the stored value back before
   the save. A `disabled` field's column keeps its stored value the same way, sent or
   omitted, the microseconds a `DateTimeInput`, `TimeInput` or `SplitDateTimeWidget`
@@ -2669,7 +2677,8 @@ Rationale companion: [Decision 14][rationale-d14].
   `SimpleArrayField`'s `[]`, `SplitArrayField`'s `[]` or, keeping trailing nulls, `size`
   `None` elements, an `HStoreField` form field's `{}`, and a consumer `CharField`'s,
   `ChoiceField`'s or `TypedChoiceField`'s `""` over a numeric, temporal or UUID column,
-  which that column cannot store), or on a text column any cleaning
+  which that column cannot store, and a consumer `ModelChoiceField`'s row over a foreign
+  key), or on a text column any cleaning
   but `""` (a `CharField(empty_value="n/a")`), of an explicit `null` stores `NULL`, on
   create and update alike, as the model and serializer flavors store it on a
   `blank=True` column and Django's own form field cleans to there, never the column's
@@ -3133,6 +3142,18 @@ behavior reachable through `/graphql/`, package tests own internals.
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_char_field_over_a_nullable_float_column_stores_null_for_null`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_async_char_field_over_a_nullable_float_column_stores_null_for_null`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_text_column_under_the_flag_form_keeps_the_empty_string_for_null`);
+    a consumer `ModelChoiceField` whose `clean()` returns a row for `None`, over the
+    integer-keyed `Edition.publisher_2` and the `to_field` `InterlibraryLoan.lender`,
+    stores `NULL` for a `null` sent on create and update, keeps a stored `NULL` through a
+    `disabled` or omitted field, writes a sent key and a form `clean()` or model
+    `clean()` row, one remapping every key keeps a stored row through a `disabled` or
+    omitted field, and an omitted one cleaning a stored `NULL` to an unsaved row keeps
+    the `NULL`
+    (`examples/fakeshop/test_query/test_form_relation_binding_api.py::test_a_nullable_fk_field_default_cannot_replace_explicit_null`,
+    `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_nullable_fk_cleaning_keeps_distinct_storage_authority`,
+    `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_nullable_fk_cleaning_keeps_a_stored_null_and_a_supplied_key`,
+    `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_a_remapping_fk_field_keeps_the_stored_row_it_would_rewrite`,
+    `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_an_omitted_fk_field_cleaning_a_stored_null_to_an_unsaved_row_keeps_the_null`);
     an update omitting `label` and `payload` keeps a stored
     `"  padded  "`, `NULL`, JSON object and JSON list as stored, sync and async
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_update_omitting_a_column_keeps_its_stored_value`,
@@ -3504,12 +3525,13 @@ The completion contract.
    field-keyed `null` error, as does, before the save, an explicit `null` its own form
    field cleaned to a value such a `null=False` column stores (`False`, `""`), while the
    same cleaning on a `null=True` column (a text column's `""` kept, a numeric, temporal
-   or UUID column's `""` included) of an explicit `null`, or of a create's omission of a
+   or UUID column's `""` and a consumer `ModelChoiceField`'s row over a foreign key
+   included) of an explicit `null`, or of a create's omission of a
    column with no `default` (nothing bound under any key the field's widget reads), stores
    `NULL` (a model `clean()`'s value written), a `""`
    consumer code sets on such a column answering the column's own `to_python` refusal
-   (code `invalid`) where it raises one, and an update omitting a column keeps its stored value, `NULL`
-   included, where the form field's own cleaning would rewrite it (as does a `disabled`
+   (code `invalid`) where it raises one, and an update omitting a column (a foreign key's
+   included) keeps its stored value, `NULL` included, where the form field's own cleaning would rewrite it (as does a `disabled`
    field's column, sent or omitted, microseconds included; a consumer hook's,
    `clean_<field>`'s, form `clean()`'s or model `clean()`'s value written, except one
    equal to that cleaning, which keeps the stored value, and a hook's rebound

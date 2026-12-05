@@ -1,4 +1,4 @@
-"""Live HTTP form tests for omitted and supplied relation keys, replacement and decode refusals."""
+"""Live HTTP form tests: omitted, supplied, replaced and null-cleaned relation keys, refusals."""
 
 import pytest
 import strawberry
@@ -7,7 +7,7 @@ from apps.products import models as product_models
 from apps.products.services import seed_data
 from django import forms
 from django.db import connection
-from django.db.models import Model, QuerySet
+from django.db.models import ForeignKey, Model, QuerySet
 from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
@@ -30,7 +30,14 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.utils._narrowing import dict_of, read_attr
+from django_strawberry_framework.utils._narrowing import (
+    call_method,
+    dict_of,
+    get_item,
+    read_attr,
+    require_instance,
+)
+from django_strawberry_framework.utils.typing import object_result
 from tests._catalog_data import categories_from_seed
 from tests._idioms import PingQuery
 
@@ -674,3 +681,483 @@ def test_form_raw_text_m2m_members_are_decoded_even_when_the_key_is_empty(member
             if query["sql"].lstrip().upper().startswith("INSERT")
             and '"library_printing"' in query["sql"]
         ]
+
+
+def _nullable_relation_cleaning(
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    operation: str,
+    *,
+    authority: str = "field",
+    mode: str = "null",
+) -> None:
+    """Exercise a real native form, then the same declared behavior over HTTP once."""
+    # A remapping field cleans every value, the stored row's key included, to ``first``.
+    remap = mode in {"disabled-remap", "omitted-remap"}
+    if shape == "pk":
+        first = models.Publisher.objects.create(name="Relation A", house_code="relation-a")
+        other = models.Publisher.objects.create(name="Relation B", house_code="relation-b")
+        row_model = models.Edition
+        target = models.Publisher
+        field_name = "publisher_2"
+        wire_name = "publisher2Id"
+        to_field_name = None
+        form_fields = ("isbn_13", "publisher", "publisher_2")
+        target_fields = ("id", "name", "house_code")
+        result_fields = ("isbn_13",)
+        ordinary_data: dict[str, object] = {
+            "isbn_13": "relation-created",
+            "publisher": first.pk,
+            "publisher_2": None,
+        }
+        sent: dict[str, object] = {
+            "isbn13": "relation-created",
+            "publisherId": first.pk,
+            wire_name: None,
+        }
+        row = (
+            models.Edition.objects.create(
+                isbn_13="relation-existing",
+                publisher=first,
+                publisher_2=None if mode in {"disabled-null", "omitted-null"} else other,
+            )
+            if operation == "update"
+            else None
+        )
+        if row is not None:
+            ordinary_data["isbn_13"] = row.pk
+    else:
+        first = models.Branch.objects.create(name="Relation A", isil="RELATION-A")
+        other = models.Branch.objects.create(name="Relation B", isil="RELATION-B")
+        row_model = models.InterlibraryLoan
+        target = models.Branch
+        field_name = "lender"
+        wire_name = "lenderId"
+        to_field_name = "isil"
+        form_fields = ("title", "lender")
+        target_fields = ("id", "name", "isil")
+        result_fields = ("id", "title")
+        ordinary_data = {form_fields[0]: "Relation created", field_name: None}
+        sent = {form_fields[0]: "Relation created", wire_name: None}
+        row = (
+            models.InterlibraryLoan.objects.create(
+                title="Relation existing",
+                lender=None if mode in {"disabled-null", "omitted-null"} else other,
+            )
+            if operation == "update"
+            else None
+        )
+    fk = row_model._meta.get_field(field_name)
+    assert isinstance(fk, ForeignKey)
+    first_key = get_item(call_method(fk, "get_foreign_related_value", first), 0)
+    other_key = get_item(call_method(fk, "get_foreign_related_value", other), 0)
+    calls: list[object] = []
+    returned_keys: list[object] = []
+    returned_models: list[Model] = []
+    seen: list[forms.ModelForm[Model]] = []
+
+    class DefaultRelatedField(forms.ModelChoiceField[Model]):
+        @override
+        def clean(self, value: object) -> Model:
+            calls.append(value)
+            parsed = object_result(super().clean, value)
+            answer = (
+                type(first).objects.get(pk=first.pk)
+                if parsed is None or remap
+                else require_instance(parsed, Model)
+            )
+            returned_keys.append(get_item(call_method(fk, "get_foreign_related_value", answer), 0))
+            returned_models.append(answer)
+            return answer
+
+    def related_field() -> forms.ModelChoiceField[Model]:
+        selected = (
+            forms.ModelChoiceField[Model](
+                queryset=target.objects.all(),
+                to_field_name=to_field_name,
+                required=False,
+            )
+            if mode == "ordinary"
+            else DefaultRelatedField(
+                queryset=target.objects.all(),
+                to_field_name=to_field_name,
+                required=False,
+            )
+        )
+        selected.disabled = mode in {"disabled-null", "disabled-remap"}
+        return selected
+
+    selected_model = row_model
+    selected_fields = form_fields
+
+    class RelationForm(forms.ModelForm[Model]):
+        @override
+        def clean(self) -> dict[str, object]:
+            cleaned: dict[str, object] = {}
+            for name, value in dict_of(object_result(super().clean)).items():
+                assert isinstance(name, str)
+                cleaned[name] = value
+            seen.append(self)
+            if authority == "form-distinct":
+                cleaned[field_name] = other
+            elif authority == "form-same":
+                cleaned[field_name] = target.objects.get(pk=first.pk)
+            elif authority == "form-mutated-key":
+                related = require_instance(cleaned[field_name], models.Branch)
+                related.isil = require_instance(other, models.Branch).isil
+            return cleaned
+
+    if shape == "pk":
+
+        class PublisherRelationForm(RelationForm):
+            publisher_2 = related_field()
+
+            class Meta:
+                model = models.Edition
+                fields = selected_fields
+
+        selected_form = PublisherRelationForm
+    else:
+
+        class LenderRelationForm(RelationForm):
+            lender = related_field()
+
+            class Meta:
+                model = models.InterlibraryLoan
+                fields = selected_fields
+
+        selected_form = LenderRelationForm
+
+    if authority == "model-distinct":
+        original_clean = row_model.clean
+
+        def model_clean(instance: Model) -> None:
+            _ = object_result(original_clean, instance)
+            setattr(instance, field_name, other)
+
+        monkeypatch.setattr(row_model, "clean", model_clean)
+
+    if operation == "update":
+        sent = {wire_name: first.pk if mode == "provided" else None}
+    if mode in {"omitted-null", "omitted-remap"}:
+        # The input omits the relation; an update sends another field in its place.
+        del sent[wire_name]
+        if operation == "update":
+            sent = {"publisherId": first.pk} if shape == "pk" else {"title": "Relation existing"}
+    if mode == "provided":
+        ordinary_data[field_name] = first_key
+
+    native = selected_form(
+        data=ordinary_data,
+        instance=row_model.objects.get(pk=row.pk) if row is not None else None,
+    )
+    assert native.is_valid(), native.errors
+    native_saved = native.save(commit=False)
+    distinct = authority in {"form-distinct", "model-distinct", "form-mutated-key"}
+    assert object_result(fk.value_from_object, native_saved) == (
+        other_key if distinct else None if mode == "ordinary" else first_key
+    )
+    if mode != "ordinary":
+        assert len(calls) == 1
+        assert returned_keys == [first_key]
+    calls.clear()
+    returned_keys.clear()
+    returned_models.clear()
+    seen.clear()
+
+    class RelationTarget(DjangoType):
+        class Meta:
+            model = target
+            fields = target_fields
+            primary = True
+
+    class RelationRow(DjangoType):
+        class Meta:
+            model = selected_model
+            fields = result_fields
+            primary = True
+
+    _ = RelationTarget, RelationRow
+
+    class CreateRelation(DjangoModelFormMutation):
+        class Meta:
+            form_class = selected_form
+            operation = "create"
+            permission_classes = []
+
+    class UpdateRelation(DjangoModelFormMutation):
+        class Meta:
+            form_class = selected_form
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        create_relation = DjangoMutationField(CreateRelation)
+        update_relation = DjangoMutationField(UpdateRelation)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy={"enabled": False})
+    input_name = selected_form.__name__ + ("PartialInput" if operation == "update" else "Input")
+    inspected = _post(
+        schema,
+        '{ __type(name: "' + input_name + '") { inputFields { name type { kind name } } } }',
+        {},
+    )
+    exposed = next(
+        field
+        for field in json_list(inspected, "data", "__type", "inputFields")
+        if json_at(field, "name") == wire_name
+    )
+    assert json_at(exposed, "type", "kind") == "SCALAR"
+    assert json_at(exposed, "type", "name") == "Int"
+    mutation_name = "updateRelation" if operation == "update" else "createRelation"
+    identifier = "$id: ID!, " if operation == "update" else ""
+    located = "id: $id, " if operation == "update" else ""
+    document = (
+        "mutation("
+        + identifier
+        + "$data: "
+        + input_name
+        + "!) { "
+        + mutation_name
+        + "("
+        + located
+        + "data: $data) { result { __typename } errors { field codes messages } } }"
+    )
+    variables: dict[str, object] = {"data": sent}
+    if row is not None:
+        variables["id"] = str(row.pk)
+    before = row_model.objects.count()
+    payload = _post(schema, document, variables)
+    assert len(seen) == 1
+    actual = seen[0]
+    if mode != "provided":
+        assert actual.data.get(field_name) is None
+    if mode != "ordinary":
+        assert len(calls) == 1
+        if mode != "provided":
+            # Django cleans a disabled or omitted field's initial: the stored key.
+            assert calls == [other_key if remap else None]
+        assert returned_keys == [first_key]
+    if authority == "form-same":
+        assert actual.cleaned_data[field_name] is not returned_models[0]
+        assert (
+            read_attr(require_instance(get_item(actual.cleaned_data, field_name), Model), "pk")
+            == first.pk
+        )
+    assert "errors" not in payload, payload
+    assert json_at(payload, "data", mutation_name, "errors") == []
+    assert json_at(payload, "data", mutation_name, "result") is not None
+    if row is None:
+        saved = row_model.objects.get()
+        assert row_model.objects.count() == before + 1
+    else:
+        row.refresh_from_db()
+        saved = row
+        assert row_model.objects.count() == before
+    assert object_result(fk.value_from_object, saved) == (
+        other_key if distinct or remap else first_key if mode == "provided" else None
+    )
+    assert (
+        get_item(
+            call_method(fk, "get_foreign_related_value", target.objects.get(pk=first.pk)),
+            0,
+        )
+        == first_key
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", ["pk", "to-field"])
+@pytest.mark.parametrize(
+    ("operation", "mode"),
+    [
+        pytest.param("create", "null", id="create"),
+        pytest.param("update", "null", id="update"),
+        pytest.param("create", "omitted-null", id="create-omitted"),
+    ],
+)
+def test_a_nullable_fk_field_default_cannot_replace_explicit_null(
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    operation: str,
+    mode: str,
+) -> None:
+    """Both FK storage keys store NULL for a null, or a create's omission, one field cleans."""
+    _nullable_relation_cleaning(monkeypatch, shape, operation, mode=mode)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("shape", "authority"),
+    [
+        pytest.param("to-field", "form-distinct", id="form-distinct"),
+        pytest.param("to-field", "model-distinct", id="model-distinct"),
+        pytest.param("pk", "form-same", id="same-pk"),
+        pytest.param("to-field", "form-same", id="same-to-field"),
+        pytest.param("to-field", "form-mutated-key", id="mutated-to-field"),
+    ],
+)
+def test_nullable_fk_cleaning_keeps_distinct_storage_authority(
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    authority: str,
+) -> None:
+    """Subsequent cleaning owns a distinct stored key, including an in-place to_field change."""
+    _nullable_relation_cleaning(monkeypatch, shape, "update", authority=authority)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("shape", "mode"),
+    [
+        pytest.param("pk", "disabled-null", id="disabled-pk"),
+        pytest.param("to-field", "disabled-null", id="disabled-to-field"),
+        pytest.param("pk", "omitted-null", id="omitted-pk"),
+        pytest.param("to-field", "omitted-null", id="omitted-to-field"),
+        pytest.param("pk", "provided", id="provided-pk"),
+        pytest.param("to-field", "provided", id="provided-to-field"),
+        pytest.param("to-field", "ordinary", id="ordinary"),
+    ],
+)
+def test_nullable_fk_cleaning_keeps_a_stored_null_and_a_supplied_key(
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    mode: str,
+) -> None:
+    """A disabled or omitted field keeps a stored NULL; a sent key and a stock field are written."""
+    _nullable_relation_cleaning(monkeypatch, shape, "update", mode=mode)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("shape", "mode"),
+    [
+        pytest.param("pk", "disabled-remap", id="disabled-pk"),
+        pytest.param("to-field", "omitted-remap", id="omitted-to-field"),
+    ],
+)
+def test_a_remapping_fk_field_keeps_the_stored_row_it_would_rewrite(
+    monkeypatch: pytest.MonkeyPatch,
+    shape: str,
+    mode: str,
+) -> None:
+    """A disabled or omitted field whose own cleaning rewrites a stored row keeps that row."""
+    _nullable_relation_cleaning(monkeypatch, shape, "update", mode=mode)
+
+
+@pytest.mark.django_db
+def test_an_omitted_fk_field_cleaning_a_stored_null_to_an_unsaved_row_keeps_the_null() -> None:
+    """An unsaved row is the field's own cleaning only as the object it returned, never a copy."""
+    publisher = models.Publisher.objects.create(name="Relation A", house_code="relation-a")
+    edition = models.Edition.objects.create(isbn_13="unsaved-relation", publisher=publisher)
+
+    class UnsavedRelatedField(forms.ModelChoiceField[models.Publisher]):
+        @override
+        def clean(self, value: object) -> models.Publisher:
+            parsed = object_result(super().clean, value)
+            if parsed is None:
+                return models.Publisher(name="Unsaved", house_code="unsaved")
+            return require_instance(parsed, models.Publisher)
+
+    class UnsavedRelationForm(forms.ModelForm[models.Edition]):
+        publisher_2 = UnsavedRelatedField(
+            queryset=models.Publisher.objects.all(),
+            required=False,
+        )
+
+        class Meta:
+            model = models.Edition
+            fields = ("isbn_13", "publisher", "publisher_2")
+
+    class UnsavedRelationTarget(DjangoType):
+        class Meta:
+            model = models.Publisher
+            fields = ("id", "name")
+            primary = True
+
+    class UnsavedRelationRow(DjangoType):
+        class Meta:
+            model = models.Edition
+            fields = ("isbn_13",)
+            primary = True
+
+    _ = UnsavedRelationTarget, UnsavedRelationRow
+
+    class UpdateUnsavedRelation(DjangoModelFormMutation):
+        class Meta:
+            form_class = UnsavedRelationForm
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update_unsaved_relation = DjangoMutationField(UpdateUnsavedRelation)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy={"enabled": False})
+    payload = _post(
+        schema,
+        "mutation($id: ID!, $data: UnsavedRelationFormPartialInput!) { "
+        "updateUnsavedRelation(id: $id, data: $data) { result { __typename } errors { field } } }",
+        {"id": edition.pk, "data": {"publisherId": publisher.pk}},
+    )
+    assert "errors" not in payload, payload
+    assert json_at(payload, "data", "updateUnsavedRelation", "errors") == []
+    edition.refresh_from_db()
+    assert read_attr(edition, "publisher_2_id") is None
+    assert not models.Publisher.objects.filter(house_code="unsaved").exists()
+
+
+@pytest.mark.django_db
+def test_an_omitted_stock_fk_field_keeps_a_stored_null() -> None:
+    """A stock field cleans an omitted foreign key's stored NULL to None, and NULL is kept."""
+    publisher = models.Publisher.objects.create(name="Relation A", house_code="relation-a")
+    edition = models.Edition.objects.create(isbn_13="stock-relation", publisher=publisher)
+
+    class StockRelationForm(forms.ModelForm[models.Edition]):
+        class Meta:
+            model = models.Edition
+            fields = ("isbn_13", "publisher", "publisher_2")
+
+    class StockRelationTarget(DjangoType):
+        class Meta:
+            model = models.Publisher
+            fields = ("id", "name")
+            primary = True
+
+    class StockRelationRow(DjangoType):
+        class Meta:
+            model = models.Edition
+            fields = ("isbn_13",)
+            primary = True
+
+    _ = StockRelationTarget, StockRelationRow
+
+    class UpdateStockRelation(DjangoModelFormMutation):
+        class Meta:
+            form_class = StockRelationForm
+            operation = "update"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        update_stock_relation = DjangoMutationField(UpdateStockRelation)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, error_policy={"enabled": False})
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(
+            schema,
+            "mutation($id: ID!, $data: StockRelationFormPartialInput!) { "
+            "updateStockRelation(id: $id, data: $data) { result { __typename } errors { field } } }",
+            {"id": edition.pk, "data": {"publisherId": publisher.pk}},
+        )
+    assert "errors" not in payload, payload
+    assert json_at(payload, "data", "updateStockRelation", "errors") == []
+    assert len(captured.captured_queries) == 12, [
+        query["sql"] for query in captured.captured_queries
+    ]
+    edition.refresh_from_db()
+    assert read_attr(edition, "publisher_2_id") is None
