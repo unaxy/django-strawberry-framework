@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 559 done, 100 to do. The CHANGELOG entries filed here moved to
+Progress: 560 done, 99 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3455,6 +3455,16 @@ Progress: 559 done, 100 to do. The CHANGELOG entries filed here moved to
   `TypedChoiceField._coerce` raises, the same answer stock django-filter gives; no crash, no empty result, no masked
   error. Evidence (2026-12-05, main `42676733`): the ported test fails with "DID NOT RAISE"; a 14-shape wire grid
   matches plain django-filter on every row. The reference `e3664d50` was written the day after 823 closed
+- [x] 974. not a defect, no change (robustness): every failing row needs a hand-written model field or transform
+  output whose `get_lookup` refuses `range` while answering `gte` / `lte`, or the reverse. No Django or contrib field
+  has either shape (a scan of 55 field and 72 transform classes; relations, the one built-in case without `range`,
+  are already asked `gte`), `IntegerRangeFilter` is not exported or named in README or GLOSSARY, and the documented
+  spelling `Meta.fields = {"col": ["range"]}` over a column without `range` is refused by django-filter's own
+  `resolve_field` before the package sees it. On such a field a declared `IntegerRangeFilter` ending in `range` is
+  refused at build with the unresolvable-lookup `ConfigurationError`; one whose field lacks `gte` or `lte` builds and
+  answers each request with the masked error Django's `FieldError` becomes. Evidence (2026-12-05, main `845f5f63`):
+  the ported test fails 18 of 24 rows, all on the hand-written `ComparisonField` / `Magnitude` classes; ordinary
+  integer columns, a `year` transform and relation paths build and answer in one statement. Same grade as 823 and 973
 
 ## To do: found along the way
 
@@ -3554,9 +3564,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 974. `IntegerRangeFilter` publication asks the column for `range` where the filter applies `gte` / `lte`, so the
-  published pair and its refusals follow the wrong lookup (`filters/base.py`). Reference `acd7f866`; test
-  `test_list_filter_range_bounds_api.py::test_integer_range_publishes_its_actual_pair_without_a_range_lookup` (18 rows)
 - [ ] 975. A relation key over an array-valued column is not cleaned member by member: raw strings reach the query
   where the qualified key cleans to `Decimal` (`filters/base.py`). Postgres only. Reference `321ef993`; test
   `test_raw_filter_forms_api.py::test_array_relation_members_clean_like_the_qualified_key_over_http`
