@@ -1014,6 +1014,10 @@ class ExpansionSnapshot:
       graphene-django publishes as a non-null argument): fields of every form the
       request pipeline binds for this set, so the set has no form a request that
       supplies no filter input may skip (``FilterSet._requires_bound_form``).
+    - ``override_published`` -- the names a ``get_filters()`` override published: the
+      object it returned under the name is not the expansion's under it (added, replaced,
+      re-keyed), compared before ``_declared_as_text`` copies a lazily named filter. A set
+      with no override reshapes its expansion to the same objects, so it holds none.
 
     The read-only view and frozen sets keep a snapshot HOLDER from rewriting the published
     classification; they are not a claim that the filter objects themselves are frozen.
@@ -1034,6 +1038,7 @@ class ExpansionSnapshot:
     deferred_copies: frozenset[str]
     copy_keys: Mapping[str, frozenset[str]]
     required_own: frozenset[str]
+    override_published: frozenset[str]
 
 
 def _widget_keys(filter_instance: Filter, name: str) -> list[str]:
@@ -4548,10 +4553,8 @@ class FilterSet(
         request. A read of the set's table while it publishes answers the table being
         published.
         """
-        table = OrderedDict(
-            (name, _declared_as_text(filter_instance))
-            for name, filter_instance in cls._reshape(expansion).items()
-        )
+        reshaped = cls._reshape(expansion)
+        table = OrderedDict((name, _declared_as_text(f)) for name, f in reshaped.items())
         # A set whose instances edit their filters or build their own form can supply a
         # model-choice queryset per request: trusted, not judged.
         builds_own_form = cls._customizes_instances() or introspection.overrides(
@@ -4630,6 +4633,9 @@ class FilterSet(
             deferred_copies=deferred,
             copy_keys=copy_keys,
             required_own=required_own,
+            override_published=frozenset(
+                n for n, f in reshaped.items() if expansion.get(n) is not f
+            ),
         )
         cls.base_filters = table
 
@@ -4819,6 +4825,12 @@ class FilterSet(
             return cls.get_filters()
         finally:
             _reshape_var.reset(token)
+
+    @classmethod
+    def _override_published(cls, name: str) -> bool:
+        """Whether the set's ``get_filters()`` override published ``name`` (``ExpansionSnapshot``)."""
+        snapshot = cls._expansion_snapshot()
+        return snapshot is not None and name in snapshot.override_published
 
     @classmethod
     def _requires_bound_form(cls) -> bool:

@@ -79,5 +79,5 @@ class FilterArgumentsFactory(GeneratedInputArgumentsFactory[FilterSet]):
 
     @override
     def _member_lever(self, set_cls: type[FilterSet], member: str) -> MemberLever:
-        """Tell a declared filter from a ``RelatedFilter`` flat copy and a ``Meta.fields`` entry."""
+        """Name each source of the member: declaration, flat copy, override, ``Meta.fields``."""
         return filter_member_lever(set_cls, member)

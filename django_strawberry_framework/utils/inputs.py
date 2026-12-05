@@ -223,18 +223,25 @@ class MemberLever:
     ``LISTED_MEMBER`` (a ``Meta.fields`` entry: ``Meta.fields`` / ``Meta.exclude``
     drops it), ``LISTED_LOOKUP`` (an operator-bag lookup: the ``Meta.fields`` lookup
     list ``via`` names drops it), ``EXPANDED_MEMBER`` (a ``RelatedFilter`` expansion's flat copy:
-    ``via`` names the branch) or ``RESERVED_KEY`` (a filter logic key, which no
-    declaration changes).
+    ``via`` names the branch), ``CONSTRUCTED_MEMBER`` (a filter the set's ``get_filters()``
+    override publishes: ``via`` names the set) or ``RESERVED_KEY`` (a filter logic key, which
+    no declaration changes). ``member`` names what the change names when the input field's
+    own member does not (the key an override returns, a lookup under a declared head);
+    ``also`` holds the levers of the other sources one input field is emitted from, every
+    one of which must change to remove it.
     """
 
     kind: str
     via: str = ""
+    member: str = ""
+    also: tuple[MemberLever, ...] = ()
 
 
 DECLARED_MEMBER = "declared"
 LISTED_MEMBER = "listed"
 LISTED_LOOKUP = "lookup"
 EXPANDED_MEMBER = "expanded"
+CONSTRUCTED_MEMBER = "constructed"
 RESERVED_KEY = "reserved"
 
 
@@ -1520,9 +1527,11 @@ def _set_member_remedy(first: tuple[str, MemberLever], second: tuple[str, Member
     Each member's change follows its kind (``MemberLever``): an exclude cannot remove
     a declaration (``sets_mixins.py::reject_unknown_exclude_names``) and drops a whole
     field, never one of its lookups. A logic key is reserved, so only the other
-    member's change is named; two members of one kind share one sentence.
+    member's change is named; two members of one kind share one sentence. A member
+    several sources emit (``MemberLever.also``) names each source's change, joined by
+    "and".
     """
-    if first[1] == second[1] and first[1].kind in _SHARED_MEMBER_REMEDIES:
+    if first[1] == second[1] and not first[1].also and first[1].kind in _SHARED_MEMBER_REMEDIES:
         return _SHARED_MEMBER_REMEDIES[first[1].kind].format(via=first[1].via)
     reserved = "".join(
         f"{member!r} is a reserved logic key: "
@@ -1530,12 +1539,18 @@ def _set_member_remedy(first: tuple[str, MemberLever], second: tuple[str, Member
         if lever.kind == RESERVED_KEY
     )
     clause = ", or ".join(
-        _MEMBER_LEVER_CLAUSES[lever.kind].format(member=member, via=lever.via)
+        " and ".join(
+            ("({})" if lever.also else "{}").format(
+                _MEMBER_LEVER_CLAUSES[p.kind].format(member=p.member or member, via=p.via),
+            )
+            for p in (lever, *lever.also)
+        )
         for member, lever in (first, second)
         if lever.kind != RESERVED_KEY
     )
     if not reserved:
-        clause = f"{clause[0].upper()}{clause[1:]}"
+        lead = len(clause) - len(clause.lstrip("("))
+        clause = f"{clause[:lead]}{clause[lead].upper()}{clause[lead + 1 :]}"
     return f"{reserved}{clause}."
 
 
@@ -1551,6 +1566,7 @@ _MEMBER_LEVER_CLAUSES: dict[str, str] = {
         "rename the RelatedFilter {via!r} that {member!r} is the flat copy of, or hide "
         "flat copies with the HIDE_FLAT_FILTERS setting"
     ),
+    CONSTRUCTED_MEMBER: "rename or remove {member!r} in what {via}.get_filters() returns",
 }
 
 # The remedy two members of one kind share (``_set_member_remedy``).
@@ -2191,9 +2207,9 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
     def _member_lever(self, _set_cls: type[_FactorySetT], _member: str, /) -> MemberLever:
         """Return the kind of member ``_member`` is on ``_set_cls`` (family hook).
 
-        The filter family tells a declared filter or ``RelatedFilter`` from a
-        ``RelatedFilter`` expansion's flat copy and a ``Meta.fields`` entry; the order
-        family a declared ``RelatedOrder`` from a ``Meta.fields`` entry.
+        The filter family names each source the member's lookups come from (a
+        declaration, a flat copy, a ``get_filters()`` override, a ``Meta.fields`` entry);
+        the order family tells a declared ``RelatedOrder`` from a ``Meta.fields`` entry.
         """
         raise NotImplementedError  # family hook
 

@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 557 done, 101 to do. The CHANGELOG entries filed here moved to
+Progress: 558 done, 101 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3430,6 +3430,23 @@ Progress: 557 done, 101 to do. The CHANGELOG entries filed here moved to
   choice, each under `not`), at HEAD and at item 14's own commit `88025961`; item 14's two cells were never written
   down. The contract is pinned by `examples/fakeshop/test_query/test_raw_relation_key_forms_api.py`,
   `test_library_api.py` (the mixed case) and `test_scalars_filter_api.py`. Closed by the 2026-12-05 regrade
+- [x] 972. fixed: a filter set's name-collision refusal names a change that removes each member. A filter a
+  `get_filters()` override adds, replaces or re-keys is named as the key to rename or remove in what that override
+  returns (it was told to use `Meta.fields` / `Meta.exclude`, which cannot remove it); a flat copy's operator-bag
+  lookup names the child set's own lookup list however the parent keys the copy and however deep it is (a re-keyed
+  copy named the parent's key, or a sibling list); a head several sources emit (own lookups beside flat copies, or a
+  declaration with generated lookups under it) names every source's change joined by "and", and with
+  `HIDE_FLAT_FILTERS` on no longer offers that setting. `filters/sets.py::ExpansionSnapshot` records
+  `override_published`, decided in `FilterSet._publish_filters` before a lazy name is copied;
+  `filters/inputs.py::filter_member_lever` and `::_lookup_lever` (follows `ChildProjection.name`) build one lever per
+  emitted lookup through `::_emitted_lookups`, which the input build reads too; `utils/inputs.py::MemberLever` gains
+  `member`, `also` and the override kind, rendered by `::_set_member_remedy`. No sentence that was correct moved, order
+  sets and the bind-time refusals included. Pinned by
+  `examples/fakeshop/test_query/test_filter_declarations_api.py::test_override_constructed_members_name_the_actual_get_filters_remedy`,
+  `::test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table`,
+  `::test_mixed_head_remedy_accounts_for_every_emitted_contributor` and
+  `::test_a_collision_remedy_names_what_removes_each_emitted_source` (10); eight failability proofs pinned. spec-051,
+  GLOSSARY. Not run: coverage, the 3.10 floor, Postgres. Filed 985; CHANGELOG 986
 
 ## To do: found along the way
 
@@ -3529,11 +3546,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 972. Three filter name-collision errors name the wrong remedy: members built by a `get_filters` override, a
-  rekeyed flat copy (the remedy must follow the child's own table), and a mixed head (every emitted contributor).
-  Reference `3b1d84f7`; tests `test_filter_declarations_api.py::test_override_constructed_members_name_the_actual_get_filters_remedy`,
-  `::test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table`,
-  `::test_mixed_head_remedy_accounts_for_every_emitted_contributor`
 - [ ] 973. A `TypedChoiceFilter` whose `coerce` rejects every choice builds its input instead of being refused as a
   filter that can answer no value. Reference `e3664d50`; test
   `tests/filters/test_inputs.py::test_a_typed_choice_with_matching_keys_but_no_cleanable_member_is_refused`
@@ -3564,6 +3576,10 @@ reference only: main has been refactored since.
   `tests/forms/test_resolvers.py::test_update_omitting_a_field_whose_clean_refuses_its_python_initial_raises` uses the
   README's own `json.dumps` example and passes at HEAD (the omitted field raises), failing at `b48a7181^` (the update
   succeeded). Rewrite the sentence to the GLOSSARY wording. Found regrading 937
+- [ ] 985. An operator-bag name collision between a declared filter and a generated lookup under its head (declared
+  `name` beside `Meta.fields = {"name": ["icontains"]}`, a converter naming `exact` and `i_contains` alike) names the
+  head's `Meta.fields` lookup list for the declared lookup, which no `Meta.fields` edit removes:
+  `filters/inputs.py::_lookup_lever` answers the listed-lookup lever for a declared filter. (Found fixing 972)
 
 ## To do: holes found re-checking the fixes
 

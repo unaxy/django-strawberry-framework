@@ -23,6 +23,7 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils.choices import CallableChoiceIterator
 from django.utils.functional import SimpleLazyObject, lazy
+from django.utils.translation import gettext_lazy
 from django_filters import (
     BaseInFilter,
     BaseRangeFilter,
@@ -41,9 +42,13 @@ from django_filters import (
 )
 from django_filters import RangeFilter as NativeRangeFilter
 from django_filters.fields import ChoiceField
+from graphql import GraphQLInputObjectType, get_named_type
 from graphql_client import JSONObject, SchemaMount, response_json
 from strawberry import relay
 from strawberry.schema.name_converter import HasGraphQLName, NameConverter
+from strawberry.types import get_object_definition
+from strawberry.types.base import StrawberryOptional
+from strawberry.types.field import StrawberryField
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -55,10 +60,17 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.filters import FilterSet, RangeFilter, RelatedFilter
+from django_strawberry_framework.filters import (
+    FilterSet,
+    RangeFilter,
+    RelatedFilter,
+    filter_input_type,
+)
+from django_strawberry_framework.filters.inputs import filter_lookup_table, lookup_leaf_names
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils.typing import graphql_input_fields, graphql_type_of
 from tests._cleaned_filter_sets import cleaned_specimen
 from tests._idioms import (
     CountingFieldClassFilter,
@@ -68,6 +80,7 @@ from tests._idioms import (
     consumer_query,
     counted_choices,
     no_value_refusal,
+    respelled_filter,
 )
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -1918,3 +1931,582 @@ def test_an_integer_model_choice_keeps_its_configured_form_null_option(transport
             "realKey": {"edges": [{"node": {"label": "Zero"}}]},
         },
     }, payload
+
+
+@pytest.mark.parametrize("construction", ["added", "replaced", "rekeyed"])
+def test_override_constructed_members_name_the_actual_get_filters_remedy(
+    construction: str,
+) -> None:
+    """A published addition, replacement or rekey is owned by the actual override."""
+    exclusions: list[list[str]] = [[], ["name"]] if construction != "rekeyed" else [[]]
+    for excluded in exclusions:
+        registry.clear()
+
+        class ConstructedBranchFilter(FilterSet):
+            @classmethod
+            @override
+            def get_filters(cls) -> OrderedDict[str, Filter]:
+                filters = super().get_filters()
+                if construction == "rekeyed":
+                    for name in ("name", "city"):
+                        if name in filters:
+                            filters[f"borrowed_{name}"] = filters.pop(name)
+                else:
+                    for name in ("name", "city"):
+                        filters[name] = CharFilter(field_name=name, lookup_expr="exact")
+                return filters
+
+            class Meta:
+                model = Branch
+                fields = [] if construction == "added" else ["name", "city"]
+                exclude = excluded
+
+        members = (
+            ("borrowed_name", "borrowed_city") if construction == "rekeyed" else ("name", "city")
+        )
+
+        class SameMemberNames(NameConverter):
+            member_names = members
+
+            @override
+            def get_graphql_name(self, obj: HasGraphQLName) -> str:
+                name = super().get_graphql_name(obj)
+                return (
+                    "sameMember"
+                    if name in {self.apply_naming_config(n) for n in self.member_names}
+                    else name
+                )
+
+        with pytest.raises(ConfigurationError) as error:
+            _converter_schema(ConstructedBranchFilter, SameMemberNames())
+        message = str(error.value)
+        assert all(repr(name) in message for name in members)
+        assert ".get_filters()" in message
+        assert "Meta.fields / Meta.exclude" not in message
+
+
+def test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table() -> None:
+    """A parent's spelling cannot change which child's lookup list generated the copies."""
+    lookup_attrs = tuple(lookup_leaf_names(lookup)[0] for lookup in ("exact", "icontains"))
+
+    def shape(lookups: list[str]) -> tuple[type[FilterSet], NameConverter, str]:
+        registry.clear()
+
+        class SourceShelfFilter(FilterSet):
+            class Meta:
+                model = Shelf
+                fields = {"code": lookups}
+
+        class RekeyBranchFilter(FilterSet):
+            shelves = RelatedFilter(SourceShelfFilter, field_name="shelves")
+
+            @classmethod
+            @override
+            def get_filters(cls) -> OrderedDict[str, Filter]:
+                filters = super().get_filters()
+                for old, new in (
+                    ("shelves__code", "borrowed"),
+                    ("shelves__code__icontains", "borrowed__icontains"),
+                ):
+                    if old in filters:
+                        filters[new] = filters.pop(old)
+                return filters
+
+            class Meta:
+                model = Branch
+                fields = ["name"]
+
+        class SourceShelfNode(DjangoType):
+            class Meta:
+                model = Shelf
+                fields = ("id", "code")
+
+        assert SourceShelfNode in registry.types_for(Shelf)
+        lazy_input = filter_input_type(RekeyBranchFilter)
+        target = RekeyBranchFilter.type_name_for("borrowed")
+
+        class BagNames(NameConverter):
+            @override
+            def from_field(self, field: StrawberryField) -> str:
+                assert isinstance(lazy_input, strawberry.LazyType)
+                definition = get_object_definition(lazy_input.resolve_type(), strict=True)
+                borrowed = next(f for f in definition.fields if f.python_name == "borrowed")
+                assert isinstance(borrowed.type, StrawberryOptional)
+                bag = get_object_definition(borrowed.type.of_type, strict=True)
+                assert bag.name == target
+                name = super().from_field(field)
+                if (
+                    any(field is expected for expected in bag.fields)
+                    and field.python_name in lookup_attrs
+                ):
+                    return "sameLookup"
+                return name
+
+        return RekeyBranchFilter, BagNames(), target
+
+    parent, converter, target = shape(["exact", "icontains"])
+    with pytest.raises(ConfigurationError) as error:
+        _converter_schema(parent, converter)
+    message = str(error.value)
+    assert message.startswith(f"{target}: fields {lookup_attrs[0]!r} and {lookup_attrs[1]!r}")
+    assert "Meta.fields lookup list of 'code' on " in message
+    assert "SourceShelfFilter" in message
+    assert set(filter_lookup_table(parent).heads["borrowed"]) == {"exact", "icontains"}
+
+    repaired, converter, target = shape(["exact"])
+    assert target in str(_converter_schema(repaired, converter))
+
+
+@pytest.mark.parametrize("hide_copies", [False, True])
+def test_mixed_head_remedy_accounts_for_every_emitted_contributor(*, hide_copies: bool) -> None:
+    """Removing a whole mixed head requires its own path and every visible flat copy."""
+
+    def shape(*, own_lookup: bool) -> type[FilterSet]:
+        registry.clear()
+
+        class MixedShelfFilter(FilterSet):
+            class Meta:
+                model = Shelf
+                fields = {"code": ["exact"]}
+
+        class MixedBranchFilter(FilterSet):
+            shelves = RelatedFilter(MixedShelfFilter, field_name="shelves")
+
+            class Meta:
+                model = Branch
+                fields: dict[str, list[str]] = (
+                    {"shelves__code": ["istartswith"]} if own_lookup else {}
+                )
+
+        colliding_filter = type(
+            "MixedBranchFilter",
+            (MixedBranchFilter,),
+            {"shelvesCode": CharFilter(field_name="name", lookup_expr="exact")},
+        )
+
+        class MixedShelfNode(DjangoType):
+            class Meta:
+                model = Shelf
+                fields = ("id", "code")
+
+        assert MixedShelfNode in registry.types_for(Shelf)
+        assert issubclass(colliding_filter, FilterSet)
+        return colliding_filter
+
+    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"HIDE_FLAT_FILTERS": hide_copies}):
+        parent = shape(own_lookup=True)
+        with pytest.raises(ConfigurationError) as error:
+            _converter_schema(parent, NameConverter())
+        message = str(error.value)
+        assert "'shelves_code'" in message
+        assert "'shelvesCode'" in message
+        assert "Meta.fields / Meta.exclude" in message
+        if hide_copies:
+            assert "HIDE_FLAT_FILTERS" not in message
+        else:
+            assert "HIDE_FLAT_FILTERS" in message
+            assert ") and (" in message
+
+        parent = shape(own_lookup=True)
+        schema = _converter_schema(parent, NameConverter(auto_camel_case=False))
+        root = schema._schema.get_type(parent.type_name_for())
+        assert isinstance(root, GraphQLInputObjectType)
+        bag = get_named_type(graphql_type_of(graphql_input_fields(root)["shelves_code"]))
+        assert isinstance(bag, GraphQLInputObjectType)
+        expected = [lookup_leaf_names("istartswith")[0]]
+        if not hide_copies:
+            expected.append(lookup_leaf_names("exact")[0])
+        assert set(graphql_input_fields(bag)) == set(expected)
+
+    # Follow both parts of the visible remedy, or just the remaining own path when hidden.
+    with override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"HIDE_FLAT_FILTERS": True}):
+        repaired = shape(own_lookup=False)
+        assert repaired.type_name_for() in str(_converter_schema(repaired, NameConverter()))
+
+
+class _MembersAlike(NameConverter):
+    """Name the root members ``members`` alike, as a project converter may."""
+
+    def __init__(self, *members: str) -> None:
+        super().__init__()
+        self.members = members
+
+    @override
+    def get_graphql_name(self, obj: HasGraphQLName) -> str:
+        name = super().get_graphql_name(obj)
+        applied = {self.apply_naming_config(member) for member in self.members}
+        return "sameMember" if name in applied else name
+
+
+class _BagLookupsAlike(NameConverter):
+    """Name the lookups ``tokens`` alike inside the operator-bag input type ``bag`` alone."""
+
+    def __init__(self, bag: str, *tokens: str) -> None:
+        super().__init__()
+        self.bag = bag
+        self.attrs = {lookup_leaf_names(token)[0] for token in tokens}
+
+    @override
+    def from_field(self, field: StrawberryField) -> str:
+        name = super().from_field(field)
+        origin: object = getattr(field, "origin", None)
+        in_bag = read_attr(origin, "__name__", None) == self.bag
+        return "sameLookup" if in_bag and field.python_name in self.attrs else name
+
+
+def _remedy_child_nodes() -> None:
+    """Register the shelf and book types a ``RelatedFilter`` target's input reads."""
+
+    class RemedyShelfNode(DjangoType):
+        class Meta:
+            model = Shelf
+            fields = ("id", "code")
+
+    class RemedyBookNode(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", "title")
+
+    assert RemedyShelfNode in registry.types_for(Shelf)
+    assert RemedyBookNode in registry.types_for(Book)
+
+
+_RemedyShape = tuple[type[FilterSet], NameConverter, str]
+
+
+def _override_added_beside_listed(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+
+    class AddingBranchFilter(FilterSet):
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            filters["city"] = CharFilter(field_name="city", lookup_expr="exact")
+            return filters
+
+        class Meta:
+            model = Branch
+            fields = [] if repaired else ["name"]
+
+    return (
+        AddingBranchFilter,
+        _MembersAlike("name", "city"),
+        (
+            "generates them from members 'name' and 'city'. Drop 'name' via Meta.fields / "
+            f"Meta.exclude, or rename or remove 'city' in what "
+            f"{AddingBranchFilter.__qualname__}.get_filters() returns."
+        ),
+    )
+
+
+def _override_replacing_a_flat_key(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    _remedy_child_nodes()
+
+    class ReplacedShelfFilter(FilterSet):
+        class Meta:
+            model = Shelf
+            fields = {"code": ["exact"]}
+
+    class ReplacingBranchFilter(FilterSet):
+        shelves = RelatedFilter(ReplacedShelfFilter, field_name="shelves")
+
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            if repaired:
+                _ = filters.pop("shelves__code", None)
+            else:
+                filters["shelves__code"] = CharFilter(field_name="shelves__code")
+            return filters
+
+        class Meta:
+            model = Branch
+            fields = ["name"]
+
+    colliding = type(
+        "CollidingBranchFilter",
+        (ReplacingBranchFilter,),
+        {"shelvesCode": CharFilter(field_name="name", lookup_expr="exact")},
+    )
+    assert issubclass(colliding, FilterSet)
+    return (
+        colliding,
+        NameConverter(),
+        (
+            "generates them from members 'shelvesCode' and 'shelves__code'. Rename or remove the "
+            "declaration 'shelvesCode' (disable an inherited one with `shelvesCode = None`), or "
+            "rename or remove 'shelves__code' in what CollidingBranchFilter.get_filters() returns."
+        ),
+    )
+
+
+def _mixed_operator_bag(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    _remedy_child_nodes()
+
+    class MixedBagShelfFilter(FilterSet):
+        class Meta:
+            model = Shelf
+            fields = {"code": ["exact"]}
+
+    class MixedBagBranchFilter(FilterSet):
+        shelves = RelatedFilter(MixedBagShelfFilter, field_name="shelves")
+
+        class Meta:
+            model = Branch
+            fields: dict[str, list[str]] = {} if repaired else {"shelves__code": ["istartswith"]}
+
+    bag = MixedBagBranchFilter.type_name_for("shelves_code")
+    return (
+        MixedBagBranchFilter,
+        _BagLookupsAlike(bag, "exact", "istartswith"),
+        (
+            "generates them from lookups 'istartswith' and 'exact'. Drop 'istartswith' from the "
+            "Meta.fields lookup list of 'shelves__code', or drop 'exact' from the Meta.fields "
+            f"lookup list of 'code' on {MixedBagShelfFilter.__qualname__}."
+        ),
+    )
+
+
+def _declared_head_with_generated_lookups(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+
+    class DeclaredHeadBranchFilter(FilterSet):
+        class Meta:
+            model = Branch
+            fields: dict[str, list[str]] = (
+                {"city": ["exact"]} if repaired else {"name": ["icontains"], "city": ["exact"]}
+            )
+
+    declarations = {} if repaired else {"name": CharFilter(field_name="name")}
+    declared_head = type("DeclaredHeadFilter", (DeclaredHeadBranchFilter,), declarations)
+    assert issubclass(declared_head, FilterSet)
+    return (
+        declared_head,
+        _MembersAlike("name", "city"),
+        (
+            "generates them from members 'name' and 'city'. (Drop 'icontains' from the "
+            "Meta.fields lookup list of 'name') and (rename or remove the declaration 'name' "
+            "(disable an inherited one with `name = None`)), or drop 'city' via Meta.fields / "
+            "Meta.exclude."
+        ),
+    )
+
+
+def _override_returning_its_super(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+
+    class UnchangedBranchFilter(FilterSet):
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            return super().get_filters()
+
+        class Meta:
+            model = Branch
+            fields = ["name", "city"]
+            exclude = ["name"] if repaired else []
+
+    return (
+        UnchangedBranchFilter,
+        _MembersAlike("name", "city"),
+        "generates them from members 'name' and 'city'. Drop one via Meta.fields / Meta.exclude.",
+    )
+
+
+def _child_override_building_the_copied_key(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    _remedy_child_nodes()
+
+    class BuildingShelfFilter(FilterSet):
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            if not repaired:
+                filters["code__gte"] = CharFilter(field_name="code", lookup_expr="gte")
+            return filters
+
+        class Meta:
+            model = Shelf
+            fields = {"code": ["gt"]}
+
+    class ChildBuiltBranchFilter(FilterSet):
+        shelves = RelatedFilter(BuildingShelfFilter, field_name="shelves")
+
+        class Meta:
+            model = Branch
+            fields = ["name"]
+
+    child = BuildingShelfFilter.__qualname__
+    return (
+        ChildBuiltBranchFilter,
+        _BagLookupsAlike(ChildBuiltBranchFilter.type_name_for("shelves_code"), "gt", "gte"),
+        (
+            "generates them from lookups 'gt' and 'gte'. Drop 'gt' from the Meta.fields lookup "
+            f"list of 'code' on {child}, or rename or remove 'code__gte' in what "
+            f"{child}.get_filters() returns."
+        ),
+    )
+
+
+def _grandchild_flat_copy(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    _remedy_child_nodes()
+
+    class GrandBookFilter(FilterSet):
+        class Meta:
+            model = Book
+            fields = {"title": ["gt"] if repaired else ["gt", "gte"]}
+
+    class GrandShelfFilter(FilterSet):
+        books = RelatedFilter(GrandBookFilter, field_name="books")
+
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    class GrandBranchFilter(FilterSet):
+        shelves = RelatedFilter(GrandShelfFilter, field_name="shelves")
+
+        class Meta:
+            model = Branch
+            fields = ["name"]
+
+    bag = GrandBranchFilter.type_name_for("shelves_books_title")
+    return (
+        GrandBranchFilter,
+        _BagLookupsAlike(bag, "gt", "gte"),
+        (
+            "generates them from lookups 'gt' and 'gte'. Drop one from the Meta.fields lookup list "
+            f"of 'title' on {GrandBookFilter.__qualname__}."
+        ),
+    )
+
+
+def _two_mixed_heads(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    _remedy_child_nodes()
+
+    class TwoHeadShelfFilter(FilterSet):
+        class Meta:
+            model = Shelf
+            fields = {"code": ["exact"], "topic": ["exact"]}
+
+    own: dict[str, list[str]] = {} if repaired else {"shelves__code": ["istartswith"]}
+    own["shelves__topic"] = ["istartswith"]
+    two_heads = type(
+        "TwoHeadBranchFilter",
+        (FilterSet,),
+        {
+            "racks" if repaired else "shelves": RelatedFilter(
+                TwoHeadShelfFilter,
+                field_name="shelves",
+            ),
+            "Meta": type("Meta", (), {"model": Branch, "fields": own}),
+        },
+    )
+    assert issubclass(two_heads, FilterSet)
+    copy = (
+        "rename the RelatedFilter 'shelves' that {0!r} is the flat copy of, or hide flat copies "
+        "with the HIDE_FLAT_FILTERS setting"
+    )
+    return (
+        two_heads,
+        _MembersAlike("shelves_code", "shelves_topic"),
+        (
+            "generates them from members 'shelves__code' and 'shelves__topic'. (Drop "
+            f"'shelves__code' via Meta.fields / Meta.exclude) and ({copy.format('shelves__code')}"
+            "), or (drop 'shelves__topic' via Meta.fields / Meta.exclude) and "
+            f"({copy.format('shelves__topic')})."
+        ),
+    )
+
+
+def _lazy_declaration_shape(*, repaired: bool, overrides: bool) -> _RemedyShape:
+    registry.clear()
+
+    class LazyNameBranchFilter(FilterSet):
+        class Meta:
+            model = Branch
+            fields = [] if repaired else ["city"]
+
+    class UnchangedLazyNameFilter(LazyNameBranchFilter):
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            return super().get_filters()
+
+    lazy_name = type(
+        "LazyDeclarationFilter",
+        (UnchangedLazyNameFilter if overrides else LazyNameBranchFilter,),
+        {"name": respelled_filter(CharFilter(), field_name=gettext_lazy("name"))},
+    )
+    assert issubclass(lazy_name, FilterSet)
+    return (
+        lazy_name,
+        _MembersAlike("name", "city"),
+        (
+            "generates them from members 'city' and 'name'. Drop 'city' via Meta.fields / "
+            "Meta.exclude, or rename or remove the declaration 'name' (disable an inherited one "
+            "with `name = None`)."
+        ),
+    )
+
+
+def _lazy_declaration(*, repaired: bool) -> _RemedyShape:
+    return _lazy_declaration_shape(repaired=repaired, overrides=False)
+
+
+def _lazy_declaration_under_an_override_returning_its_super(*, repaired: bool) -> _RemedyShape:
+    return _lazy_declaration_shape(repaired=repaired, overrides=True)
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        _override_added_beside_listed,
+        _override_replacing_a_flat_key,
+        _mixed_operator_bag,
+        _declared_head_with_generated_lookups,
+        _override_returning_its_super,
+        _child_override_building_the_copied_key,
+        _grandchild_flat_copy,
+        _two_mixed_heads,
+        _lazy_declaration,
+        _lazy_declaration_under_an_override_returning_its_super,
+    ],
+    ids=[
+        "override-added-beside-listed",
+        "override-replacing-a-flat-key",
+        "mixed-operator-bag",
+        "declared-head-with-generated-lookups",
+        "override-returning-its-super",
+        "child-override-building-the-copied-key",
+        "grandchild-flat-copy",
+        "two-mixed-heads",
+        "lazy-declaration",
+        "lazy-declaration-under-an-override-returning-its-super",
+    ],
+)
+def test_a_collision_remedy_names_what_removes_each_emitted_source(
+    shape: Callable[..., _RemedyShape],
+) -> None:
+    """Each source a colliding input field is emitted from names the change that removes it.
+
+    A filter a ``get_filters()`` override publishes names that override and the key it
+    returns, a flat copy's lookup the child set's own lever however deep, a generated
+    lookup under a declared head its ``Meta.fields`` lookup list, a head several sources
+    emit every one of them; an override returning ``super().get_filters()`` unchanged keeps
+    the ``Meta.fields`` sentence. Following the remedy builds the schema.
+    """
+    filterset_cls, converter, remedy = shape(repaired=False)
+    with pytest.raises(ConfigurationError) as error:
+        _ = _converter_schema(filterset_cls, converter)
+    assert str(error.value).endswith(f"{filterset_cls.__qualname__!r} {remedy}")
+
+    repaired, converter, _remedy = shape(repaired=True)
+    assert repaired.type_name_for() in str(_converter_schema(repaired, converter))

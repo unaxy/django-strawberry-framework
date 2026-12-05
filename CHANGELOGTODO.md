@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 249 to do.
+Progress: 0 done, 250 to do.
 
 ## From dry-0_0_15_3
 
@@ -1198,6 +1198,12 @@ Progress: 0 done, 249 to do.
   where the field's own cleaning would rewrite it, so a consumer field that maps every value to one row no longer
   overwrites a stored row through an omitted or disabled field, and one that cleans a stored `NULL` to an unsaved row
   answers ok keeping `NULL` where Django's "save() prohibited" error escaped
+- [ ] 986. CHANGELOG entry for item 972: a filter set's name-collision refusal names a change that removes the
+  member: a filter a `get_filters()` override publishes names the key to rename or remove in what that override
+  returns; a flat copy's lookup names the child set's lookup list however the parent keys it and however deep the
+  copy; a generated lookup under a declared head names that head's `Meta.fields` lookup list; a head several sources
+  emit (own lookups beside flat copies) names every source's change, and with `HIDE_FLAT_FILTERS` on it no longer
+  offers that setting
 
 ## From dry-upstream-0_0_15
 
@@ -1239,7 +1245,8 @@ Progress: 0 done, 249 to do.
   setting; a converter overriding `get_graphql_name` respells them. Two generated fields the converter names alike
   (`field_2` beside `field2` by default) are refused when the `DjangoSchema` is built, naming the set, model, form or
   serializer and the two members they are generated from and, for a filter or order set, each member's own lever (a
-  declaration is renamed or removed, a `Meta.fields` entry dropped, a lookup dropped from its lookup list); a plain
+  declaration is renamed or removed, a `Meta.fields` entry dropped, a lookup dropped from its lookup list, a filter a
+  `get_filters()` override publishes renamed or removed there, every source of a head that several emit changed); a plain
   `strawberry.Schema` publishes one of the two and drops the other, and a mutation writing through the dropped field
   refuses before any write, naming it. A model column named a Python keyword (`from`) is refused with a
   `ConfigurationError` naming it instead of a raw `SyntaxError`. The helpers `django_strawberry_framework.utils.snake_case` and

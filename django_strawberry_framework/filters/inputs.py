@@ -25,7 +25,7 @@ import keyword
 import uuid
 import warnings
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import takewhile
 from types import GenericAlias, MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Generic, TypeVar
@@ -90,6 +90,7 @@ from django_strawberry_framework.utils.input_values import (
     iter_input_items,
 )
 from django_strawberry_framework.utils.inputs import (
+    CONSTRUCTED_MEMBER,
     DECLARED_MEMBER,
     EXPANDED_MEMBER,
     LISTED_LOOKUP,
@@ -2863,48 +2864,98 @@ def _json_text_fields(
 
 
 def filter_member_lever(filterset_cls: type[FilterSet], head: str) -> MemberLever:
-    """Return the kind of member input head ``head`` of ``filterset_cls`` is.
+    """Return what removes input head ``head`` of ``filterset_cls``: each emitted source's lever.
 
-    A filter or ``RelatedFilter`` the set declares or inherits is a declaration;
-    a head a ``RelatedFilter`` expansion copies in is that branch's flat copy
-    (``_flat_copy_record``); any other head is a ``Meta.fields`` entry.
+    Every lookup the input emits under the head (``_emitted_lookups``) names its source: a
+    ``RelatedFilter`` expansion's flat copy (``_flat_copy_record``) its branch, a filter the
+    set's ``get_filters()`` override publishes (``FilterSet._override_published``) that
+    override and the key it returns, a declaration itself, a generated lookup under a
+    declared head its ``Meta.fields`` lookup list (``Meta.exclude`` refuses a declared
+    name), any other lookup its ``Meta.fields`` entry. A head several sources emit needs
+    each of their changes (``MemberLever.also``). ``HIDE_FLAT_FILTERS`` is read only for
+    a head holding a flat copy.
     """
-    if head in filterset_cls.declared_filters:
-        return MemberLever(DECLARED_MEMBER)
-    record = _flat_copy_record(filterset_cls, head)
+    levers: list[MemberLever] = []
+    bag = filter_lookup_table(filterset_cls).heads[head]
+    if any(_flat_copy_record(filterset_cls, entry[1]) for entry in bag.values()):
+        bag = _emitted_lookups(filterset_cls, bag, hide_flat=bool(hide_flat_filters_setting()))
+    for token, (form_key, head_filter) in bag.items():
+        record = _flat_copy_record(filterset_cls, head_filter)
+        if record is not None:
+            lever = MemberLever(EXPANDED_MEMBER, via=record.branch)
+        elif filterset_cls._override_published(form_key):
+            lever = MemberLever(CONSTRUCTED_MEMBER, filterset_cls.__qualname__, form_key)
+        elif form_key in filterset_cls.declared_filters:
+            lever = MemberLever(DECLARED_MEMBER)
+        elif head in filterset_cls.declared_filters:
+            lever = MemberLever(LISTED_LOOKUP, repr(head), token)
+        else:
+            lever = MemberLever(LISTED_MEMBER)
+        if lever not in levers:
+            levers.append(lever)
+    return replace(levers[0], also=tuple(levers[1:]))
+
+
+def _flat_copy_record(filterset_cls: type[FilterSet], leaf: Filter) -> ChildProjection | None:
+    """Return ``leaf``'s expansion record when it is a flat copy of ``filterset_cls``, else ``None``.
+
+    ``filters/sets.py::_is_flat_copy`` decides, under whatever key the set's table holds it.
+    """
+    from .sets import _expansion_record, _is_flat_copy  # noqa: PLC0415 - import cycle
+
+    return _expansion_record(leaf) if _is_flat_copy(filterset_cls, leaf) else None
+
+
+def _emitted_lookups(
+    filterset_cls: type[FilterSet],
+    bag: Mapping[str, FormKeyedFilter],
+    *,
+    hide_flat: bool,
+) -> dict[str, FormKeyedFilter]:
+    """Return the lookups of operator bag ``bag`` that ``filterset_cls``'s input emits.
+
+    Under ``HIDE_FLAT_FILTERS`` (``hide_flat``, read once per walk) each flat copy
+    (``_flat_copy_record``: its nested twin answers it through its branch) leaves the bag,
+    and a head left with no lookup is not emitted; every other lookup (the set's own
+    filter, a ``Meta.fields`` traversal under a ``RelatedFilter``'s name included) stays,
+    so nothing the set filters on becomes unreachable. The input build and the collision
+    remedy (``filter_member_lever``) read this one bag.
+    """
+    return {
+        token: entry
+        for token, entry in bag.items()
+        if not (hide_flat and _flat_copy_record(filterset_cls, entry[1]))
+    }
+
+
+def _lookup_lever(
+    filterset_cls: type[FilterSet],
+    head: str,
+    entry: FormKeyedFilter,
+    on: str = "",
+) -> MemberLever:
+    """Return what removes operator-bag lookup ``entry`` of input head ``head``.
+
+    A flat copy follows its record (``ChildProjection.name``, the child table's own key,
+    whatever key this set holds the copy under) to the lookup it copies and names that
+    lookup's lever on the child set; a lookup the set's ``get_filters()`` override
+    publishes names that override and the key it returns; any other lookup its head's
+    ``Meta.fields`` lookup list.
+    """
+    form_key, lookup_filter = entry
+    record = _flat_copy_record(filterset_cls, lookup_filter)
     if record is not None:
-        return MemberLever(EXPANDED_MEMBER, via=record.branch)
-    return MemberLever(LISTED_MEMBER)
-
-
-def _flat_copy_record(filterset_cls: type[FilterSet], head: str) -> ChildProjection | None:
-    """Return the expansion record of input head ``head``'s flat copies, else ``None``.
-
-    A head a ``RelatedFilter`` expansion copies in holds the copies of one child
-    head's lookups (``filters/sets.py::_is_flat_copy``); any other head holds none.
-    """
-    from .sets import _expansion_record  # noqa: PLC0415 - import cycle
-
-    for _form_key, head_filter in filter_lookup_table(filterset_cls).heads.get(head, {}).values():
-        record = _expansion_record(head_filter)
-        if record is not None and record.holds_in(filterset_cls):
-            return record
-    return None
-
-
-def _lookup_lever(filterset_cls: type[FilterSet], head: str) -> MemberLever:
-    """Return the lever of an operator-bag lookup of input head ``head``.
-
-    The lookups come from a ``Meta.fields`` lookup list: the head's own on
-    ``filterset_cls``, or, for a ``RelatedFilter`` expansion's flat copy, the child
-    head's on the child set (``shelves__code`` copies ``code`` of the shelf set).
-    A declared filter is a head of its own, with its one lookup.
-    """
-    record = _flat_copy_record(filterset_cls, head)
-    if record is None:
-        return MemberLever(LISTED_LOOKUP, via=repr(head))
-    child_head = head.removeprefix(f"{record.branch}{LOOKUP_SEP}")
-    return MemberLever(LISTED_LOOKUP, via=f"{child_head!r} on {record.filterset.__qualname__}")
+        child = record.filterset
+        child_head, child_entry = next(
+            (child_head, child_entry)
+            for child_head, child_bag in filter_lookup_table(child).heads.items()
+            for child_entry in child_bag.values()
+            if child_entry[0] == record.name
+        )
+        return _lookup_lever(child, child_head, child_entry, f" on {child.__qualname__}")
+    if filterset_cls._override_published(form_key):
+        return MemberLever(CONSTRUCTED_MEMBER, filterset_cls.__qualname__, form_key)
+    return MemberLever(LISTED_LOOKUP, via=f"{head!r}{on}")
 
 
 def _build_input_fields(
@@ -2919,8 +2970,6 @@ def _build_input_fields(
     paths, one bag attr per lookup the table holds. Populates ``_field_specs``
     for the active-field walk and the permission gates.
     """
-    from .sets import _is_flat_copy  # noqa: PLC0415 - import cycle
-
     related_filters = filterset_cls.related_filters
     lookup_table = filter_lookup_table(filterset_cls)
 
@@ -2937,33 +2986,10 @@ def _build_input_fields(
     # ``RelatedFilter``'s name through the ``is_expanded_child`` test in
     # ``django_graphene_filters/connection_field.py::_get_trimmed_filterset_class``).
     # A copy is named by the record its expansion stamped, never by its key
-    # (``_visible_entries``), so a copy a ``get_filters()`` override re-keys is
+    # (``_emitted_lookups``), so a copy a ``get_filters()`` override re-keys is
     # hidden and the set's own filter spelled under a branch's name is not; the
     # hidden operator-bag lookups are never built in the first place.
     hide_flat = bool(hide_flat_filters_setting())
-
-    def _visible_entries() -> Iterator[tuple[str, Mapping[str, FormKeyedFilter]]]:
-        """Yield the grouped entries minus the ``HIDE_FLAT_FILTERS`` expanded copies.
-
-        An expanded copy is a lookup ``filters/sets.py::_is_flat_copy`` names:
-        it carries the ``ChildProjection`` of a ``RelatedFilter`` this set
-        declares, under whatever key the set's filter table holds it, so its
-        nested twin answers it through that branch. When ``HIDE_FLAT_FILTERS``
-        is set, each copy leaves its head's operator bag, and a head left with
-        no lookup is not emitted; every other lookup (the set's own filter,
-        a ``Meta.fields`` traversal under a ``RelatedFilter``'s name included)
-        stays, so nothing the set filters on becomes unreachable. This
-        pre-filter stays filter-family semantics, BEFORE the shared emission
-        scaffold.
-        """
-        for top_name, lookup_bag in lookup_table.heads.items():
-            own_lookups = {
-                token: entry
-                for token, entry in lookup_bag.items()
-                if not _is_flat_copy(filterset_cls, entry[1])
-            }
-            if own_lookups:
-                yield top_name, own_lookups
 
     def _related_of(
         top_name: str,
@@ -3002,7 +3028,6 @@ def _build_input_fields(
             bag_specs.append(
                 (lookup_python_attr, annotation, optional_field_kwargs(lookup_wire_name)),
             )
-        lookup_lever = _lookup_lever(filterset_cls, top_name)
         bag_class = build_input_class(
             bag_name,
             bag_specs,
@@ -3011,7 +3036,10 @@ def _build_input_fields(
                 field_noun="lookups",
                 rename_clause="Rename one lookup",
                 members={lookup_leaf_names(lookup)[0]: lookup for lookup in lookup_bag},
-                levers={lookup_leaf_names(lookup)[0]: lookup_lever for lookup in lookup_bag},
+                levers={
+                    lookup_leaf_names(lookup)[0]: _lookup_lever(filterset_cls, top_name, entry)
+                    for lookup, entry in lookup_bag.items()
+                },
             ),
         )
         # The ``FieldSpec`` source path is the head's permission gate path;
@@ -3024,7 +3052,11 @@ def _build_input_fields(
     # closures above carry the filter-family semantics.
     return emit_set_input_field_triples(
         filterset_cls,
-        _visible_entries() if hide_flat else lookup_table.heads.items(),
+        (
+            (head, bag)
+            for head, lookups in lookup_table.heads.items()
+            if (bag := _emitted_lookups(filterset_cls, lookups, hide_flat=hide_flat))
+        ),
         related_of=_related_of,
         leaf_of=_leaf_of,
         module_path=INPUTS_MODULE_PATH,

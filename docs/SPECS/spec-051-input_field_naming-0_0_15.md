@@ -210,7 +210,19 @@ renamed or removed (an inherited one disabled with `name = None`), a `Meta.field
 dropped through `Meta.fields` / `Meta.exclude`, a `RelatedFilter` flat copy goes through its
 `RelatedFilter` or `HIDE_FLAT_FILTERS`, an operator-bag lookup is dropped from its
 `Meta.fields` lookup list, and a logic key (`and_`, `or_`, `not_`) is named as reserved, so
-only the other member's lever is offered. For a generated field beside a declared one, the
+only the other member's lever is offered. A filter a `get_filters()` override adds, replaces or
+re-keys is renamed or removed in what that override returns: the published table is the
+override's result, and an entry is the override's when the object it returned under a key is
+not the expansion's under that key, compared as the set publishes, before a lazily named filter
+is copied, so a set with no override, or one returning `super().get_filters()` unchanged, names
+none (`django_strawberry_framework/filters/sets.py::ExpansionSnapshot`).
+A flat copy's operator-bag lookup names the lookup it copies on the child set, followed through
+the child key its expansion recorded (`ChildProjection.name`) however the parent keys it and
+however many sets deep. A generated lookup under a declared head is dropped from that head's
+`Meta.fields` lookup list. A head several sources emit names each source's change, joined by
+"and"; under `HIDE_FLAT_FILTERS` the hidden copies are no source
+(`django_strawberry_framework/filters/inputs.py::_emitted_lookups`, which the input build reads
+too). For a generated field beside a declared one, the
 declared field's `name=` or the member to drop; for two declared fields, Strawberry's own
 levers. The check is the schema's: `field_2` beside `field2` is refused under the default
 config and served as two fields under `auto_camel_case=False`.
@@ -266,8 +278,15 @@ triplet, the release-status flips and the `CHANGELOG.md` entry. This card's chan
   the same way, and order apart under `auto_camel_case=False`.
 - **Operator-bag lookups** carry `GeneratedFieldSources` too: only a converter that names two
   lookups alike reaches them (`gt` / `gte` under one that drops a trailing `e`), and the
-  refusal names the head's `Meta.fields` lookup list (the child set's, for a flat copy).
-  Range inputs carry none; their bounds are the package's own names.
+  refusal names the head's `Meta.fields` lookup list (the child set's, for a flat copy,
+  however the parent keys it). Range inputs carry none; their bounds are the package's own names.
+- **A filter a `get_filters()` override publishes** is refused naming the key to rename or
+  remove in what that override returns, never `Meta.fields` / `Meta.exclude`; an override
+  returning `super().get_filters()` unchanged keeps the declaration's and `Meta.fields`
+  sentences, a lazily named declaration included.
+- **A head several sources emit** (its own lookups beside flat copies, a declared head with
+  generated lookups under it) names every source's change; with `HIDE_FLAT_FILTERS` on, the
+  hidden copies are not named.
 - **A logic key.** A member the converter names like `and` / `or` / `not` is refused, naming
   the key reserved and the member's own lever.
 - **A Python-keyword column.** A model field named `from` is no dataclass attribute; the
@@ -301,6 +320,10 @@ Live tier (`/graphql/` over HTTP):
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_flat_copy_lookups_the_converter_names_alike_name_the_child_lookup_list`
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_filter_members_the_default_converter_names_alike_refuse_the_schema`
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_path_member_beside_a_declared_filter_the_converter_names_alike_names_the_path`
+- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_override_constructed_members_name_the_actual_get_filters_remedy`
+- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table`
+- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_mixed_head_remedy_accounts_for_every_emitted_contributor`
+- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_collision_remedy_names_what_removes_each_emitted_source`
 - `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_consumer_and_generated_fields_key_each_refusal_to_the_executing_schema`
 - `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_unnamed_raw_relation_list_is_charged_before_any_write`
 
@@ -349,8 +372,8 @@ Package tier (lines no real query reaches):
 - [ ] A custom `NameConverter` names generated input fields as it names output fields.
 - [ ] Write-error keys and the resource budget agree with the published names under every
       config.
-- [ ] `DjangoSchema` refuses a pair its converter names alike, naming the declaration and the
-      members; a plain `strawberry.Schema` publishes one, documented.
+- [ ] `DjangoSchema` refuses a pair its converter names alike, naming the declaration, the
+      members and each emitted source's lever; a plain `strawberry.Schema` publishes one, documented.
 
 <!-- LINK DEFINITIONS -->
 

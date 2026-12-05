@@ -27,7 +27,6 @@
 "django_strawberry_framework/filters/base.py::_global_id_from_filter_text" = { TRY004 = 1 }
 "django_strawberry_framework/filters/base.py::_refuses_deep_copy" = { BLE001 = 1 }
 "django_strawberry_framework/filters/inputs.py::_answers_sample" = { PLC0415 = 1 }
-"django_strawberry_framework/filters/inputs.py::_build_input_fields" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_declaration_of" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_flat_copy_record" = { PLC0415 = 1 }
 "django_strawberry_framework/filters/inputs.py::_is_declared_head" = { PLC0415 = 1 }
