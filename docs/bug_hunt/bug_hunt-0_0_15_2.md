@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 558 done, 101 to do. The CHANGELOG entries filed here moved to
+Progress: 559 done, 100 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3447,6 +3447,14 @@ Progress: 558 done, 101 to do. The CHANGELOG entries filed here moved to
   `::test_mixed_head_remedy_accounts_for_every_emitted_contributor` and
   `::test_a_collision_remedy_names_what_removes_each_emitted_source` (10); eight failability proofs pinned. spec-051,
   GLOSSARY. Not run: coverage, the 3.10 floor, Postgres. Filed 985; CHANGELOG 986
+- [x] 973. not a defect, no change: the same shape as item 823, which the maintainer closed with no change on
+  2026-11-11 as consumer misconfiguration (the build-time no-value check is best effort). A `TypedChoiceFilter` or
+  `TypedMultipleChoiceFilter` on a choice column whose class `coerce` rejects every key (`coerce=int` over
+  `Shelf.Condition.choices`) builds, as spec-027 Decision 4's `ChoiceFilter` / `TypedChoiceFilter` row says of a form
+  accepting any member, and every member answers the field-keyed `FILTER_INVALID` `invalid_choice` that Django's
+  `TypedChoiceField._coerce` raises, the same answer stock django-filter gives; no crash, no empty result, no masked
+  error. Evidence (2026-12-05, main `42676733`): the ported test fails with "DID NOT RAISE"; a 14-shape wire grid
+  matches plain django-filter on every row. The reference `e3664d50` was written the day after 823 closed
 
 ## To do: found along the way
 
@@ -3546,9 +3554,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 973. A `TypedChoiceFilter` whose `coerce` rejects every choice builds its input instead of being refused as a
-  filter that can answer no value. Reference `e3664d50`; test
-  `tests/filters/test_inputs.py::test_a_typed_choice_with_matching_keys_but_no_cleanable_member_is_refused`
 - [ ] 974. `IntegerRangeFilter` publication asks the column for `range` where the filter applies `gte` / `lte`, so the
   published pair and its refusals follow the wrong lookup (`filters/base.py`). Reference `acd7f866`; test
   `test_list_filter_range_bounds_api.py::test_integer_range_publishes_its_actual_pair_without_a_range_lookup` (18 rows)
