@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 555 done, 103 to do. The CHANGELOG entries filed here moved to
+Progress: 557 done, 101 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3418,6 +3418,18 @@ Progress: 555 done, 103 to do. The CHANGELOG entries filed here moved to
   (56 commits on `scripts/workspace.py` / `tests/test_workspace.py` after `e0fa4091`), and the precedence mutants graded
   the unlanded admission rewrite (item 114); a new adequacy check would be a fresh `prove_failability.py` run on current
   code. Closed by the 2026-12-05 regrade
+- [x] 946. Not reproducible: no `IndexError` across 280 build-and-request shapes at the 832 landing (`85c670f3`), its
+  parent and HEAD (both meeting spellings, both orders, plain and overridden children, colliding flat names); the item's
+  literal shape builds and serves at all three, and the one place the spellings truly meet (`venue` into a
+  `SelfServeDesk` set beside `venue__lendingdesk__selfservedesk`) is refused with a typed `ConfigurationError` by
+  `91042a2c`, pinned by
+  `tests/test_sets_mixins.py::test_related_filters_on_one_resolved_descendant_relation_are_refused`. The original
+  harness was never committed; a recurrence is a new item with its repro. Closed by the 2026-12-05 regrade
+- [x] 200. Not reproducible: one valid member answers that member's rows, as Django's `filter(x__in=[...])` does, in
+  every family probed (flat Int / BigInt, to-many and FK-id paths, GlobalID, nested branch, nested connection argument,
+  choice, each under `not`), at HEAD and at item 14's own commit `88025961`; item 14's two cells were never written
+  down. The contract is pinned by `examples/fakeshop/test_query/test_raw_relation_key_forms_api.py`,
+  `test_library_api.py` (the mixed case) and `test_scalars_filter_api.py`. Closed by the 2026-12-05 regrade
 
 ## To do: found along the way
 
@@ -3500,15 +3512,6 @@ Progress: 555 done, 103 to do. The CHANGELOG entries filed here moved to
   `MultipleChoiceFilter` subclass, `conjoined=True`, positive) still runs once over the visible target rows as its
   documented override contract says, so one related row must meet every value (`children__label` `r1`+`r2`: walked
   `[]`, unwalked `['Pa']`). Linked to 799. Found fixing 789
-- [ ] 946. (robustness, lead) Two `RelatedFilter` declarations on one set whose spellings meet once one is continued
-  down the parent links (`venue` into a `LendingDesk` set beside `venue__lendingdesk__selfservedesk` into a
-  `SelfServeDesk` set) fail the schema build with an `IndexError`, identically before and after 832; cause not traced.
-  Found verifying 832
-  - Regraded 2026-12-05: not reproducible. No `IndexError` across 280 build-and-request shapes at `85c670f3`, its parent
-    and HEAD (both meeting spellings, both orders, plain and overridden children, colliding flat names); every meeting
-    now fails with a typed `ConfigurationError` (the equal resolved path by `91042a2c`, pinned by
-    `tests/test_sets_mixins.py::test_related_filters_on_one_resolved_descendant_relation_are_refused`). The original
-    harness was never committed. Close as not reproducible, or keep?
 - [ ] 956. A GlobalID decoded on the write side or in a filter may disagree with `node(id:)` on an id matched only
   through the key column's collation: `get(pk=...)` and `_resolve_real_pk`'s `.filter(...).first()` find the row
   through the collation, `_resolve_real_pks_batched` compares in Python and does not, and `node` / `nodes` answer null
@@ -3886,12 +3889,6 @@ reference only: main has been refactored since.
   instead of the keyset error; decide and state it in spec-033 and GLOSSARY
 - [ ] 199. A nested keyset window given a cursor minted under a third order calls the target `get_queryset` hook one extra
   time on the error path (same query count and error as before); accept or fix
-- [ ] 200. After item 14, a list with one valid member gives the wrong answer in two grid cells; pin the contract, then fix or
-  record it
-  - Regraded 2026-12-05: not reproducible. One valid member answers that member's rows, as Django's
-    `filter(x__in=[...])` does, in every family probed (flat Int / BigInt, to-many and FK-id paths, GlobalID, nested
-    branch, nested connection argument, choice, each under `not`), at HEAD and at item 14's own commit `88025961`; item
-    14's two cells were never written down. Close as not reproducible, or keep?
 - [ ] 201. Item 116 (`e05b2436`) choices awaiting your ruling: `schema=` stays optional; under a swap converter four
   cross-schema cells stay wrong (documented); an ambiguous unpublished plain type name now refuses where it was
   accepted. Accept or change
