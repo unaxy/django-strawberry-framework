@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 560 done, 99 to do. The CHANGELOG entries filed here moved to
+Progress: 561 done, 99 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3465,6 +3465,17 @@ Progress: 560 done, 99 to do. The CHANGELOG entries filed here moved to
   answers each request with the masked error Django's `FieldError` becomes. Evidence (2026-12-05, main `845f5f63`):
   the ported test fails 18 of 24 rows, all on the hand-written `ComparisonField` / `Magnitude` classes; ordinary
   integer columns, a `year` transform and relation paths build and answer in one statement. Same grade as 823 and 973
+- [x] 975. not a defect, no change (robustness); the contract question is filed as 987. The shape is a
+  `ForeignKey(to_field=<a unique ArrayField>)` under a hand-declared `ListFilter` / `ArrayFilter(field_name=<relation>,
+  lookup_expr="in")` on a raw filter form. Django's checks accept the models, but no README, GLOSSARY, fakeshop model
+  or test on main has a relation keyed on an array column (the reference builds them with `isolate_apps` and a helper
+  written for its test), Django's own `prefetch_related` cannot hash such a key, a querystring cannot spell a
+  whole-array member, and the GraphQL build refuses a declared list filter over a relation by default. On main the
+  relation spelling keeps each member's raw strings where `<relation>__<key>` cleans them (`filters/base.py::_column_form_field`
+  unwraps the array before `_compared_value_column` resolves the key column): integer and decimal keys bind the same
+  typed values either way (`ArrayField.get_db_prep_value`), junk is a form error under the package parent with another
+  message, and a padded text member is not stripped. Evidence (2026-12-05, main `4ae01bab`): read and compiled on the
+  PostgreSQL backend with no connection; the test needs only the `pg` driver, not a server
 
 ## To do: found along the way
 
@@ -3564,9 +3575,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 975. A relation key over an array-valued column is not cleaned member by member: raw strings reach the query
-  where the qualified key cleans to `Decimal` (`filters/base.py`). Postgres only. Reference `321ef993`; test
-  `test_raw_filter_forms_api.py::test_array_relation_members_clean_like_the_qualified_key_over_http`
 - [ ] 976. A filter form whose `clean()` sets a value for a field its `__init__` deleted raises `KeyError` in
   `filters/sets.py::_leaf_absent`. Reference `446a334f` scope 07 (60 rows)
 - [ ] 977. A walked relation whose target is reached through an exotic shape (a custom through model, a
@@ -3598,6 +3606,13 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
+- [ ] 987. Decide: spec-027 Decision 4's `ListFilter` / `ArrayFilter` row says a relation's elements "are cleaned as
+  the target column the relation compares on (its `to_field`, else the primary key), as `<relation>__<that column>`
+  cleans it", with no carve-out. For a relation keyed on a unique `ArrayField` that is false today (item 975): members
+  pass as sent. Either narrow the sentence (an array-valued key's members pass through as sent), or make it true by
+  resolving `filters/base.py::_compared_value_column` before the array unwrap in `::_column_form_field`,
+  `::_ElementCleanedFilter._hand_column_field` and `filters/sets.py::_install_source_comparison` (about 25 package
+  lines, the reference `321ef993`). (Found grading 975)
 - [ ] 982. Decide: should an update that omits a foreign key whose consumer form field maps every value to one row,
   and whose `to_field_name` differs from the key the column stores, keep the stored row? It still writes the mapped
   row, as before item 971: `forms/resolvers.py::_disable_omitted` seeds the field's initial with the form key, which
