@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 533 done, 112 to do. The CHANGELOG entries filed here moved to
+Progress: 533 done, 122 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3418,6 +3418,44 @@ Progress: 533 done, 112 to do. The CHANGELOG entries filed here moved to
 - [ ] 968. The serializer flavor answers a `unique_for_date` / `unique_for_year` year the active time zone cannot
   bound with "Enter a value the database can represent." where the model and ModelForm flavors (964) say "Enter a date
   whose whole year the current time zone can represent."; share the message. Found verifying 964
+
+Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fleet worktree and never pushed
+(tip `4e851c84`, pinned `refs/work/spike-review-unpushed/start`). Each one's test was ported onto main without its fix
+and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
+reference only: main has been refactored since.
+
+- [ ] 970. A model or ModelForm write whose `post_save` receiver, connected at startup, raises a database error
+  answers a null item code instead of the constraint envelope: the save-time diagnosis reads more than the attempt
+  that failed (`utils/write_values.py`). Reference `be07c2e2`; test
+  `test_save_time_refused_row_api.py::test_startup_post_save_failure_reads_only_the_attempt_that_failed` (4 of 8 rows)
+- [ ] 971. A ModelForm mutation over a nullable foreign key: an explicit `null` stores the field's fallback row, a
+  disabled FK field overwrites a stored `NULL`, and the primary-key shape crashes in
+  `forms/resolvers.py::_holds_own_cleaning`. Reference `3393a326`; test
+  `test_form_relation_binding_api.py::test_a_nullable_fk_field_default_cannot_replace_explicit_null`
+- [ ] 972. Three filter name-collision errors name the wrong remedy: members built by a `get_filters` override, a
+  rekeyed flat copy (the remedy must follow the child's own table), and a mixed head (every emitted contributor).
+  Reference `3b1d84f7`; tests `test_filter_declarations_api.py::test_override_constructed_members_name_the_actual_get_filters_remedy`,
+  `::test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table`,
+  `::test_mixed_head_remedy_accounts_for_every_emitted_contributor`
+- [ ] 973. A `TypedChoiceFilter` whose `coerce` rejects every choice builds its input instead of being refused as a
+  filter that can answer no value. Reference `e3664d50`; test
+  `tests/filters/test_inputs.py::test_a_typed_choice_with_matching_keys_but_no_cleanable_member_is_refused`
+- [ ] 974. `IntegerRangeFilter` publication asks the column for `range` where the filter applies `gte` / `lte`, so the
+  published pair and its refusals follow the wrong lookup (`filters/base.py`). Reference `acd7f866`; test
+  `test_list_filter_range_bounds_api.py::test_integer_range_publishes_its_actual_pair_without_a_range_lookup` (18 rows)
+- [ ] 975. A relation key over an array-valued column is not cleaned member by member: raw strings reach the query
+  where the qualified key cleans to `Decimal` (`filters/base.py`). Postgres only. Reference `321ef993`; test
+  `test_raw_filter_forms_api.py::test_array_relation_members_clean_like_the_qualified_key_over_http`
+- [ ] 976. A filter form whose `clean()` sets a value for a field its `__init__` deleted raises `KeyError` in
+  `filters/sets.py::_leaf_absent`. Reference `446a334f` scope 07 (60 rows)
+- [ ] 977. A walked relation whose target is reached through an exotic shape (a custom through model, a
+  `ForeignObject`, a windowed target) crashes in `FilteredRelation` or in the `in` lookup. Reference `446a334f`
+  scope 08, findings F01, F02, F04, F05, F06 (136 rows)
+- [ ] 978. `FilterSet.apply_async` flat hops ignore the shard the constructor's queryset selected. Reference
+  `446a334f` scope 09 F09-01 (8 async rows)
+- [ ] 979. A filter instance of a parent model class raises `AttributeError` on a non-pk column, and a stock
+  `ModelMultipleChoiceFilter`'s `to_field_name` is ignored on a to-many relation (see 870 for the same filter's
+  robustness row). Reference `446a334f` scope 11, F11-01 and F11-V3
 
 
 ## To do: holes found re-checking the fixes
