@@ -159,10 +159,10 @@ Each top-level item maps to one commit / PR.
         that asymmetry
         ([Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).
   - [ ] `_RequestBodyBoundaryMixin.decode_json` and the package consumer's `decode_json`
-        re-raise the interpreter's integer digit-limit `ValueError` out of upstream's
-        `BaseView.decode_json` as `json.JSONDecodeError` through
-        `_json_decode.py::decode_json` (exact type, no message match), so upstream's `parse_json` and `iter_json` answer it, independent of
-        `APPLY_UPSTREAM_PATCHES`
+        use `_json_decode.py::decode_json` to re-raise an exception of exactly `ValueError`
+        from the decode chain as `json.JSONDecodeError`, with the original error as `__cause__`.
+        Subclasses pass through as raised. Upstream's `parse_json` and `iter_json` answer the
+        translated error independently of `APPLY_UPSTREAM_PATCHES`
         ([Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).
   - [ ] `_RequestBodyBoundaryMixin._enforce_body_charset_declaration` refuses a non-multipart
         body whose declared `charset` this endpoint will not honour, with the same controlled
@@ -1200,17 +1200,17 @@ conversion limit (`sys.get_int_max_str_digits`, 4,300 digits by default, present
 `json.JSONDecodeError`, wherever the literal sits in a document. Strawberry decodes every
 JSON document a request carries through one method, `BaseView.decode_json` (`json.loads` in
 every supported release): `parse_json` reaches it for the body, the GET `variables` /
-`extensions` parameters and the multipart `operations` / `map` fields, and every Channels
-WebSocket frame reaches it through the adapter's `iter_json`. Both callers answer a
-`JSONDecodeError` and nothing else. So `views.py::_RequestBodyBoundaryMixin.decode_json`
+`extensions` parameters and the multipart `operations` / `map` fields, and the Channels
+adapter's `iter_json` reaches it for incoming WebSocket text messages. Both callers answer a
+`JSONDecodeError` and nothing else. `views.py::_RequestBodyBoundaryMixin.decode_json`
 (both views) and the package consumer's `decode_json`
-(`consumers.py::build_revalidating_consumer_class`) delegate with `super()` and re-raise
-exactly that refusal as a `JSONDecodeError` through one shared helper,
-`_json_decode.py::decode_json`, and upstream's own callers answer it: `parse_json` with its
-own `400` and literal, `iter_json` with `NonJsonMessageReceived`. The translation is scoped
-by type, never by message (CPython's text differs between 3.10 and 3.11+, and a configured
-limit changes its number): only an exception of exactly `ValueError`, so the
-`UnicodeDecodeError` subclass passes through as raised.
+(`consumers.py::build_revalidating_consumer_class`) delegate with `super()` through
+`_json_decode.py::decode_json`. The helper re-raises an exception of exactly `ValueError`
+from the decode chain as `json.JSONDecodeError` and preserves the original on `__cause__`.
+This includes a cooperating consumer decoder's own plain `ValueError`. Subclasses such as
+`JSONDecodeError` and `UnicodeDecodeError` pass through as raised. Upstream answers the
+translated error as unparseable JSON. HTTP uses its own `400` and literal.
+`graphql-transport-ws` closes with `4400`, and legacy `graphql-ws` drops the message.
 It is answered in the decode seam rather than in `parse_json` for two reasons: the
 package's resource policy names this limit as what bounds an integer a request carries and
 says such a request is refused as malformed input (spec-047 Decision 13), on every transport;
@@ -2540,11 +2540,11 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   It must not be written as a `bytes` decode, because there are no bytes left to decode.
 - **An over-long integer literal is valid JSON the interpreter refuses.** RFC 8259 sets no
   bound on a number's digits; CPython's integer string conversion limit does, and raises a
-  plain `ValueError` that neither upstream caller catches. It is answered as unparseable
-  JSON at the decode seam, by exact type, never by matching CPython's message
-  (it differs between 3.10 and 3.11+, and a configured limit changes it). A float literal of any length
-  parses, and a literal in the GraphQL document rather than in JSON is graphql-core's
-  coercion, not this seam
+  plain `ValueError` that neither upstream caller catches. The decode seam translates
+  any exact `ValueError` from the cooperating decode chain, including this refusal and a
+  consumer decoder's own plain `ValueError`, so upstream answers it as unparseable JSON.
+  The original error is `__cause__`, and subclasses pass through as raised. A float literal
+  parses independently of this limit. GraphQL-document literals use graphql-core's coercion
   ([Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).
 - **GET requests carry no body.** The cap is a no-op on GET; the `variables` /
   `extensions` query-param size is a `DONE-047-0.0.14` concern, and
@@ -2779,8 +2779,9 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     control one digit shorter that executes;
     over WebSocket the package consumer closes `4400` / `"WebSocket message must be valid
     JSON"` on `graphql-transport-ws` and drops the frame on legacy `graphql-ws`, with no
-    server-side failure logged; package rows pin the translated error's `__cause__`, the
-    untouched `UnicodeDecodeError` subclass and a consumer `decode_json`'s own `ValueError`.
+    server-side failure logged. Package rows pin the translated error's `__cause__`, the
+    untouched `UnicodeDecodeError` subclass, and that a delegating consumer `decode_json`
+    still gets the translation.
 
 **Actor revalidation** (package, communicator-driven):
 
@@ -3191,8 +3192,10 @@ Every generated doc is regenerated from its source, never hand-edited.
       (`_RawBodyRequestAdapter`, installed as `request_adapter_class`) feeding one strict
       decode — and no part of it is gated by `APPLY_UPSTREAM_PATCHES`.
 - [ ] An integer literal past the interpreter's digit limit, in any JSON document a package
-      view parses or any frame the package consumer reads, gets upstream's own refusal
-      (`400` and literal; `4400` non-JSON close, or the legacy drop), and a consumer `decode_json`'s own `ValueError` is not reported as the client's.
+      view parses or any text message the package consumer decodes, gets upstream's own
+      refusal (`400` and its literal, `4400` non-JSON close, or the legacy drop). An exception
+      of exactly `ValueError` from the decode chain is that refusal. A subclass passes
+      through as raised.
 - [ ] A WebSocket consumer-class/factory injection seam exists; an injected factory's calling
       convention and returned application are validated at construction; the injected class
       still sits inside all three router-applied wrappers —
