@@ -2020,7 +2020,8 @@ write flavor rides.
    re-raises inside the instance's handler (`raise err`, `async_to_sync`) does too, as at
    the parent; a non-database exception raised outside the handler's frame
    without `from` is not followed. The
-   innermost such save wins when saves nest,
+   innermost such save wins when saves nest, never a save the exception left through one
+   of its own `pre_save` / `post_save` receivers, whatever order it was connected in,
    `django_strawberry_framework/utils/write_values.py::refused_save`), is reported
    (`django_strawberry_framework/forms/resolvers.py::_unstorable_cleaned_fields`) as the
    field-keyed error with the same field, code `null` and path the model flavor answers
@@ -2638,8 +2639,11 @@ Rationale companion: [Decision 14][rationale-d14].
   exception consumer code raises over the instance's own refusal (`from` it, or without
   `from` / `from None` in the handler, or a database error from a helper or a class
   `__exit__`) keeps that column's `null` error, while a non-database exception a helper
-  raises over it without `from`, a fallback write refused through a helper and a delete
-  the collector refuses (`ProtectedError`, `RestrictedError`) do not
+  raises over it without `from`, a fallback write refused through a helper, a delete
+  the collector refuses (`ProtectedError`, `RestrictedError`) and a failure the
+  instance's own `pre_save` / `post_save` receiver raises, whatever order it was
+  connected in (a startup `post_save` receiver's `IntegrityError` is the envelope, its
+  `DataError` / `ValueError` propagates, its `ValidationError` maps as raised), do not
   ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)
   step 5).
 - **Explicit `null` coerced to a storable value on a `null=False` column.** A
@@ -3091,7 +3095,12 @@ behavior reachable through `/graphql/`, package tests own internals.
     lets another model's `ValueError` propagate (a fallback refused through a helper
     and a delete the collector refuses too), and one that raises over the instance's
     refusal (`from` it, without `from` or `from None` in the handler, a helper or a class
-    `__exit__`) keeps its `null` error, on create and update
+    `__exit__`) keeps its `null` error, on create and update, and a receiver of the
+    instance failing (a startup `post_save` one after the save completed, or a `pre_save`
+    one the `save()` connects) is never its `null`
+    (`::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
+    `::test_a_startup_post_save_receiver_failure_answers_as_raised`,
+    `::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`)
     ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]);
     **explicit `null` coerced to a storable value** — `isPrivate: null` on create and on
     update over a `True` row, a `blank=True` text choice column sent `null` on create

@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 247 to do.
+Progress: 0 done, 248 to do.
 
 ## From dry-0_0_15_3
 
@@ -1185,6 +1185,12 @@ Progress: 0 done, 247 to do.
 - [ ] 967. CHANGELOG entry for item 965: model mutations over a `DurationField` mapped to a text scalar answer text
   past `timedelta`'s range with Django's `overflow` field error, as the form and serializer flavors do, instead of a
   masked server error
+- [ ] 980. CHANGELOG entry for item 970: a failure raised by one of a written row's own `pre_save` / `post_save`
+  receivers is no longer reported as that row's field-keyed `null` error: a `post_save` receiver connected at startup
+  (in `AppConfig.ready()`) that fails after the row's INSERT completed, or a `pre_save` receiver connected during the
+  write that fails before it, answers the `"__all__"` `constraint` envelope for an `IntegrityError`, the field-error
+  envelope for a `ValidationError`, and propagates any other exception as raised, on `DjangoMutation` creates,
+  `DjangoModelFormMutation` and `SerializerMutation`
 
 ## From dry-upstream-0_0_15
 

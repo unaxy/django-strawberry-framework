@@ -1574,10 +1574,11 @@ def _unstorable_cleaned_fields(
 
     ``attempted`` is the ``utils/write_values.py::attempted_saves`` record of the saves
     of the mutation's model's rows (its own, a proxy's or a multi-table child's) that
-    started and did not complete, and ``error`` the caught exception; the refused save is
-    the recorded save that raised it (``utils/write_values.py::refused_save``), read only
-    when it is a save of ``form.instance``, whatever row a consumer ``save()`` bound there
-    before saving it. Only a column that save writes
+    started and whose ``post_save`` it has not received, and ``error`` the caught
+    exception; the refused save is the recorded save that raised it
+    (``utils/write_values.py::refused_save``), read only when it is a save of
+    ``form.instance``, whatever row a consumer ``save()`` bound there before saving it.
+    Only a column that save writes
     counts: a save with ``update_fields`` (a model ``save()`` narrowing its write, or a
     deferred-load row's loaded fields) leaves every column outside it untouched, so its
     value cannot be what the database refused, and it is never read (a deferred column is

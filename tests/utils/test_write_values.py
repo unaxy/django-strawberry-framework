@@ -1277,6 +1277,16 @@ def test_refused_save_follows_a_cause_or_the_handlers_reraise_never_another_fram
     assert refused_save(attempted, error) == expected
 
 
+def test_a_cause_never_raised_names_no_save() -> None:
+    """A cause built but never raised has no traceback to walk: no recorded save raised it."""
+    cause = ValueError("never raised")
+    msg = "wrapped"
+    with pytest.raises(IntegrityError) as excinfo:
+        raise IntegrityError(msg) from cause
+    assert cause.__traceback__ is None
+    assert refused_save([], excinfo.value) is None
+
+
 #: Every ``django.db.Error`` subclass Django defines, audited on Django 5.2.16 and 6.1.2
 #: for a causeless ``raise`` a write flavor catches (``IntegrityError``, ``DataError``):
 #: of these only ``ProtectedError`` / ``RestrictedError`` are, the set

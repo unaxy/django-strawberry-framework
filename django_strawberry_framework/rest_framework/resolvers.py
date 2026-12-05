@@ -1078,11 +1078,12 @@ class _Witness:
 
     ``written`` holds one ``(instance, pk_at_write, created, using)`` record per
     completed save (its ``post_save``); ``attempted`` is the
-    ``utils/write_values.py::attempted_saves`` record of the saves that started and have
-    not completed, so after a failed ``serializer.save()`` it holds the row whose save
-    raised the caught exception, if a backing-model save raised it, and the columns that
-    save wrote (``_attempted_row_integrity_errors``). A backing-model save is one of a row
-    of the model, a proxy of it or a multi-table child
+    ``utils/write_values.py::attempted_saves`` record of the saves that started and whose
+    ``post_save`` it has not received (a save that completed but an earlier ``post_save``
+    receiver failed among them), so after a failed ``serializer.save()`` it holds the row
+    whose save raised the caught exception, if a backing-model save raised it, and the
+    columns that save wrote (``_attempted_row_integrity_errors``). A backing-model save is
+    one of a row of the model, a proxy of it or a multi-table child
     (``utils/write_values.py::saves_rows_of``).
     """
 
@@ -1102,11 +1103,11 @@ def _write_witness(model: type[models.Model]) -> Generator[_Witness, None, None]
 
     - a ``pre_save`` recorder for the mutation's backing model
       (``utils/write_values.py::attempted_saves``): the yielded witness's ``attempted``
-      list holds every instance whose save started and has not completed, with that
-      save's ``update_fields`` and the call that sent its ``pre_save`` (``post_save``
-      takes it back out), so the save-time ``IntegrityError`` diagnosis reads the row
-      whose save raised the caught exception and the columns it wrote
-      (``utils/write_values.py::refused_save``);
+      list holds every instance whose save started and whose ``post_save`` it has not
+      received, with that save's ``update_fields`` and the call that sent its
+      ``pre_save`` (``post_save`` takes it back out), so the save-time
+      ``IntegrityError`` diagnosis reads the row whose save raised the caught exception
+      and the columns it wrote (``utils/write_values.py::refused_save``);
     - a ``post_save`` recorder for the mutation's backing model: the yielded witness's
       ``written`` list collects
       ``(instance, pk_at_write, created, using)`` for every row the ORM actually wrote.
@@ -1342,9 +1343,9 @@ def _attempted_row_integrity_errors(
     """Map a failed ``serializer.save()``'s ``IntegrityError``, naming each input column left null.
 
     ``attempted`` is the write witness's record of the saves of backing-model rows (the
-    model's own, a proxy's or a multi-table child's) that started and never completed,
-    and ``error`` the caught exception: the row read is the one whose
-    save raised it (``utils/write_values.py::refused_save``), never a save the consumer's
+    model's own, a proxy's or a multi-table child's) that started and whose ``post_save`` it
+    has not received, and ``error`` the caught exception: the row read is the one whose save
+    raised it (``utils/write_values.py::refused_save``), never a save the consumer's
     ``create()`` / ``update()`` caught and swallowed before another write raised. A
     ``blank=True, null=False`` column with no default skips ``Model.clean_fields`` on an
     empty value, so a ``ModelSerializer`` field DRF generates ``required=False`` over it,

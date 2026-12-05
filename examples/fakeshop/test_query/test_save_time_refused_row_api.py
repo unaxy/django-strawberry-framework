@@ -36,6 +36,16 @@ grandchild's or a proxy of a child's row names its ``None`` column, a parent-tab
 and on a form first bound to a ``LendingDesk``; the concrete base under a proxy model,
 a multi-table parent, a sibling and an unrelated ``Genre`` are the envelope, and so is a
 failure a receiver raises after a family row's save completed.
+
+A failure one of the row's own ``pre_save`` / ``post_save`` receivers raises is not that
+row's refusal, whatever order the receiver was connected in. A ``post_save`` receiver
+connected before the request's save recorders (at startup) that fails after the row's
+INSERT, by another write refused or an ``IntegrityError`` it raises (also after a
+refused nested save of the row it swallowed in a savepoint), is the envelope; its
+``DataError`` / ``ValueError`` propagates and its ``ValidationError`` is the field-error
+envelope. A ``pre_save`` receiver consumer code connects during the write, after the
+recorder, that fails before the write is the envelope. A nested save of the row such a
+receiver runs that the database refuses is that save's ``null``.
 """
 
 from __future__ import annotations
@@ -53,8 +63,11 @@ from apps.products.serializers import ItemHoldSerializer
 from apps.products.services import seed_data
 from asgiref.sync import sync_to_async
 from django import forms
-from django.db import IntegrityError, connection, transaction
+from django.core.exceptions import ValidationError
+from django.db import DataError, IntegrityError, connection, transaction
+from django.db.models import ForeignKey
 from django.db.models.signals import post_save, pre_save
+from django.test.utils import CaptureQueriesContext
 from graphql_client import (
     JSONObject,
     SchemaMount,
@@ -100,6 +113,9 @@ _ENVELOPE = [
         "codes": ["constraint"],
     },
 ]
+#: What a startup ``post_save`` receiver raises after the row's INSERT completed.
+_AUDIT_FAILED = "The saved hold could not be audited."
+_REJECTED = "The saved hold was rejected."
 
 
 _MOUNT = SchemaMount(__name__, "graphql-refused-row/", async_route="graphql-refused-row-async/")
@@ -159,6 +175,13 @@ class _TranslateRefusal:
 def _consumer_write(row: product_models.ItemHold) -> None:
     """The consumer code a flavor runs around the row's own save, holding ``item=None``."""
     swallow = _SCENARIO.get("swallow", "none")
+    if "late_pre_save" in _SCENARIO:
+        pre_save.connect(
+            _late_pre_save,
+            sender=product_models.ItemHold,
+            weak=False,
+            dispatch_uid="test_save_time_refused_row_api.late_pre_save",
+        )
     _BUSY["busy"] = True
     try:
         if swallow == "savepoint":
@@ -209,6 +232,11 @@ def _consumer_write(row: product_models.ItemHold) -> None:
                     row.save()
             except IntegrityError:
                 product_models.Category(name=first.name).save()
+        elif swallow == "unraised_cause":
+            # Before the row's save: a cause built but never raised has no traceback.
+            msg = "The hold could not be written."
+            cause = ValueError("The audit failed elsewhere.")
+            raise IntegrityError(msg) from cause
         elif swallow == "stale_valueerror":
             # The row's own save dies before any statement and is swallowed.
             vars(row)["item_id"] = "not-a-key"
@@ -221,6 +249,25 @@ def _consumer_write(row: product_models.ItemHold) -> None:
         _escape()
     finally:
         _BUSY["busy"] = False
+
+
+def _clear_item(instance: Model) -> None:
+    """Leave the hold's ``item`` ``None`` in memory, as a form field's ``save_form_data`` does."""
+    column = product_models.ItemHold._meta.get_field("item")
+    assert isinstance(column, ForeignKey)
+    column.save_form_data(instance, None)
+
+
+def _late_pre_save(instance: Model, **_kwargs: object) -> None:
+    """A ``pre_save`` receiver consumer code connects during the write: nulls, then fails."""
+    if _BUSY["busy"]:
+        return
+    _clear_item(instance)
+    if _SCENARIO["late_pre_save"] == "other-write":
+        taken = product_models.Category.objects.earliest("pk")
+        product_models.Category(name=taken.name).save()
+    msg = "The hold could not be audited."
+    raise IntegrityError(msg)
 
 
 def _hold_pre_save(instance: Model, **_kwargs: object) -> None:
@@ -261,6 +308,10 @@ def _consumer_receivers() -> Generator[None, None, None]:
     try:
         yield
     finally:
+        _ = pre_save.disconnect(
+            sender=product_models.ItemHold,
+            dispatch_uid="test_save_time_refused_row_api.late_pre_save",
+        )
         _ = post_save.disconnect(
             sender=product_models.ItemHold,
             dispatch_uid="test_save_time_refused_row_api.post_save",
@@ -569,6 +620,22 @@ def test_a_fallback_write_refused_in_the_handler_is_the_envelope(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("flavor", _FLAVORS)
+def test_an_integrity_error_from_a_cause_never_raised_is_the_envelope(flavor: str) -> None:
+    """Consumer code raises ``from`` an exception it built but never raised: the envelope.
+
+    The cause has no traceback, so it names no save; the row's own save never ran.
+    """
+    seed_data(1)
+    variables = _variables(flavor)
+    before = _held_rows()
+    _SCENARIO.update(swallow="unraised_cause")
+    answer = _post(flavor, variables)
+    assert answer == {"answer": {"result": None, "errors": _ENVELOPE}}
+    assert _held_rows() == before
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("flavor", ["modelform-create", "modelform-update"])
 @pytest.mark.parametrize(
     ("swallow", "escape", "expected"),
@@ -646,6 +713,199 @@ def test_a_sibling_hold_refused_inside_the_rows_save(
     item = product_models.Item.objects.earliest("pk")
     answer = _post(flavor, _variables(flavor, item=item.pk))
     assert answer == {"answer": {"result": None, "errors": expected}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("flavor", "failure", "expected"),
+    [
+        pytest.param("model-create", "other-write", _ENVELOPE, id="model-other-write"),
+        pytest.param("modelform-create", "other-write", _ENVELOPE, id="form-other-write"),
+        pytest.param("serializer-create", "other-write", _ENVELOPE, id="serializer-other-write"),
+        pytest.param("model-create", "manual", _ENVELOPE, id="manual-receiver-error"),
+        pytest.param("model-create", "unchanged", _ENVELOPE, id="unchanged-row-control"),
+        pytest.param("model-create", "same-row", _NULL_ITEM, id="model-nested-refusal"),
+        pytest.param("modelform-create", "same-row", _NULL_ITEM, id="form-nested-refusal"),
+        pytest.param("serializer-create", "same-row", _NULL_ITEM, id="serializer-nested-refusal"),
+    ],
+)
+def test_startup_post_save_failure_reads_only_the_attempt_that_failed(
+    flavor: str,
+    failure: str,
+    expected: list[dict[str, object]],
+) -> None:
+    """An earlier receiver cannot turn a completed INSERT into its transient null refusal."""
+    seed_data(1)
+    item = product_models.Item.objects.earliest("pk")
+    variables = _variables(flavor, item=item.pk)
+    before = _held_rows()
+    categories = list(
+        product_models.Category.objects.order_by("pk").values_list("name", flat=True),
+    )
+    events: list[str] = []
+    column = product_models.ItemHold._meta.get_field("item")
+    assert isinstance(column, ForeignKey)
+
+    def startup_receiver(instance: Model, *, created: bool, **kwargs: object) -> None:
+        del kwargs
+        assert isinstance(instance, product_models.ItemHold)
+        events.append("startup")
+        assert created
+        assert vars(instance)["item_id"] == item.pk
+        assert (
+            product_models.ItemHold.objects.values_list("item_id", flat=True).get(pk=instance.pk)
+            == item.pk
+        )
+        if failure != "unchanged":
+            column.save_form_data(instance, None)
+        if failure == "same-row":
+            instance.save()
+        elif failure == "manual":
+            msg = "The saved hold could not be audited."
+            raise IntegrityError(msg)
+        else:
+            taken = product_models.Category.objects.earliest("pk")
+            product_models.Category(name=taken.name).save()
+
+    def later_receiver(**kwargs: object) -> None:
+        del kwargs
+        events.append("later")
+
+    # Both project receivers precede the request's save recorders, as at startup.
+    post_save.connect(startup_receiver, sender=product_models.ItemHold, weak=False)
+    post_save.connect(later_receiver, sender=product_models.ItemHold, weak=False)
+    try:
+        with CaptureQueriesContext(connection) as queries:
+            answer = _post(flavor, variables)
+    finally:
+        _ = post_save.disconnect(later_receiver, sender=product_models.ItemHold)
+        _ = post_save.disconnect(startup_receiver, sender=product_models.ItemHold)
+    assert events == ["startup"]
+    assert answer == {"answer": {"result": None, "errors": expected}}
+    assert _held_rows() == before
+    assert list(product_models.Category.objects.order_by("pk").values_list("name", flat=True)) == (
+        categories
+    )
+    inserts = [
+        query["sql"]
+        for query in queries.captured_queries
+        if query["sql"].lstrip().upper().startswith("INSERT")
+    ]
+    assert any("products_itemhold" in statement for statement in inserts)
+    if failure in {"other-write", "unchanged"}:
+        assert any("products_category" in statement for statement in inserts)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("failure", ["other-write", "manual"])
+@pytest.mark.parametrize(
+    "flavor",
+    [
+        "modelform-create",
+        "modelform-update",
+        "serializer-create",
+        "serializer-update",
+    ],
+)
+def test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope(
+    flavor: str,
+    failure: str,
+) -> None:
+    """A ``pre_save`` receiver connected after the save recorder fails before the write.
+
+    The consumer's ``save()`` / ``create()`` / ``update()`` connects it, so it runs after
+    the row's save was recorded: it clears ``item`` and fails (another write refused, or
+    an ``IntegrityError`` it raises). The row's own write never ran, so it is the envelope.
+    """
+    seed_data(1)
+    item = product_models.Item.objects.earliest("pk")
+    variables = _variables(flavor, item=item.pk)
+    before = _held_rows()
+    _SCENARIO.update(late_pre_save=failure)
+    answer = _post(flavor, variables)
+    assert answer == {"answer": {"result": None, "errors": _ENVELOPE}}
+    assert _held_rows() == before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("flavor", "failure", "expected"),
+    [
+        pytest.param("modelform-create", "data-error", None, id="form-data-error"),
+        pytest.param("modelform-create", "value-error", None, id="form-value-error"),
+        pytest.param(
+            "modelform-create",
+            "validation-error",
+            [{"field": "__all__", "messages": [_REJECTED], "codes": ["rejected"]}],
+            id="form-validation-error",
+        ),
+        pytest.param(
+            "model-create",
+            "swallowed-refusal",
+            _ENVELOPE,
+            id="model-swallowed-refusal",
+        ),
+        pytest.param(
+            "modelform-create",
+            "swallowed-refusal",
+            _ENVELOPE,
+            id="form-swallowed-refusal",
+        ),
+        pytest.param(
+            "serializer-create",
+            "swallowed-refusal",
+            _ENVELOPE,
+            id="serializer-swallowed-refusal",
+        ),
+    ],
+)
+def test_a_startup_post_save_receiver_failure_answers_as_raised(
+    flavor: str,
+    failure: str,
+    expected: list[dict[str, object]] | None,
+) -> None:
+    """A receiver connected at startup fails after the row's INSERT: never the row's ``null``.
+
+    It runs before the request's save recorders, clears ``item`` in memory and fails: a
+    ``DataError`` or ``ValueError`` propagates, a ``ValidationError`` is the field-error
+    envelope, and an ``IntegrityError`` raised after a nested save of the row refused and
+    swallowed in a savepoint is the ``"__all__"`` ``constraint`` envelope.
+    """
+    seed_data(1)
+    item = product_models.Item.objects.earliest("pk")
+    variables = _variables(flavor, item=item.pk)
+    before = _held_rows()
+
+    def startup_receiver(instance: Model, **kwargs: object) -> None:
+        del kwargs
+        _clear_item(instance)
+        if failure == "data-error":
+            raise DataError(_AUDIT_FAILED)
+        if failure == "value-error":
+            raise ValueError(_AUDIT_FAILED)
+        if failure == "validation-error":
+            raise ValidationError(_REJECTED, code="rejected")
+        try:
+            with transaction.atomic():
+                instance.save()
+        except IntegrityError:
+            pass
+        raise IntegrityError(_AUDIT_FAILED)
+
+    post_save.connect(startup_receiver, sender=product_models.ItemHold, weak=False)
+    root, document = _DOCUMENTS[flavor]
+    try:
+        with _MOUNT.serving(_schema()):
+            payload = graphql_payload(document, variables=variables, url="/graphql-refused-row/")
+    finally:
+        _ = post_save.disconnect(startup_receiver, sender=product_models.ItemHold)
+    if expected is None:
+        assert json_at(payload, "data") is None
+        [error] = json_list(payload, "errors")
+        assert json_at(error, "message") == _AUDIT_FAILED
+    else:
+        assert payload == {"data": {root: {"result": None, "errors": expected}}}
+    assert _held_rows() == before
 
 
 @pytest.mark.django_db(transaction=True)

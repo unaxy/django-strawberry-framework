@@ -24,12 +24,13 @@ runs at decode time:
   model (the model, a proxy of it or a multi-table child), the one predicate every
   save recorder filters by;
 - ``attempted_saves`` - the thread-scoped ``pre_save`` / ``post_save`` record of the
-  saves that started and have not completed, each with its ``update_fields`` and the
-  call that sent its ``pre_save``;
+  saves that started and whose ``post_save`` it has not received (a save that completed
+  but an earlier ``post_save`` receiver failed among them), each with its
+  ``update_fields`` and the call that sent its ``pre_save``;
 - ``refused_save`` - the one rule every flavor reads that record by: the innermost
   recorded save the caught exception (or the refusal it was raised from, or re-raised
-  by that refusal's handler) propagated out of, the row that diagnosis reads and the
-  columns its save wrote.
+  by that refusal's handler) propagated out of, never out of one of its ``pre_save`` /
+  ``post_save`` receivers, the row that diagnosis reads and the columns its save wrote.
 """
 
 from __future__ import annotations
@@ -681,8 +682,8 @@ def unstorable_columns(
     return columns
 
 
-# The code of the dispatch every ``pre_save`` receiver runs under: the frame above it
-# is the save call that sent the signal.
+# The code of the dispatch every ``pre_save`` / ``post_save`` receiver runs under: the
+# frame above it is the save call that sent the signal.
 _SIGNAL_SEND_CODE = Signal.send.__code__
 
 
@@ -731,7 +732,8 @@ def attempted_saves(model: type[models.Model]) -> Generator[list[AttemptedSave],
     (``_signal_sender_frame``);
     its ``post_save`` takes the record back out, by identity, never ``==`` (two saved
     instances of one row compare equal). Django sends no signal for a failed save, so a
-    refused save's record stays, a save the consumer caught and swallowed among them:
+    refused save's record stays, a save the consumer caught and swallowed among them, and
+    so does a completed save whose ``post_save`` dispatch an earlier receiver aborted:
     ``refused_save`` names the one a given exception propagated out of. ``pre_save`` and
     ``post_save`` are global signals, so a save on another thread (a concurrent request)
     is never recorded. A save of ``model``'s rows is one whose sender (the class of the
@@ -816,15 +818,27 @@ def refused_save(
     exception raised over the refusal outside the handler's frame without ``from`` is not
     followed; ``raise ... from`` names it. A save that failed and was caught, a save that
     completed, and a write that sends no ``pre_save`` (``bulk_create``,
-    ``QuerySet.update()``, raw SQL, another model's save) are on no such traceback, so a
-    failure they did not raise is never pinned on them; ``None`` when no recorded save
-    raised ``error``.
+    ``QuerySet.update()``, raw SQL, another model's save) are on no such traceback, apart
+    from a save the exception left through one of its own receivers, which is not counted
+    (below), so a failure they did not raise is never pinned on them; ``None`` when no
+    recorded save raised ``error``.
+
+    A save the exception left through one of its own ``pre_save`` / ``post_save``
+    receivers was not refused: ``Model.save_base`` sends both signals itself, so the frame
+    below its sending frame is then ``Signal.send``, not the write (``_save_parents`` /
+    ``_save_table``), and is not counted, whatever order the receivers were connected in
+    (one connected at startup runs before the record's own ``post_save`` receiver). A save
+    such a receiver runs that the database refuses keeps its own write frame.
     """
     frames: set[FrameType] = set()
     cause: BaseException | None = error
     while cause is not None:
         chain = [frame for frame, _ in walk_tb(cause.__traceback__)]
-        frames.update(chain)
+        frames.update(
+            frame
+            for frame, below in zip(chain, [*chain[1:], None], strict=False)
+            if below is None or below.f_code is not _SIGNAL_SEND_CODE
+        )
         raised_in = chain[-1] if chain else None
         context = cause.__context__
         if (

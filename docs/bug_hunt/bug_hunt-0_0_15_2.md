@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 533 done, 122 to do. The CHANGELOG entries filed here moved to
+Progress: 534 done, 122 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3259,6 +3259,22 @@ Progress: 533 done, 122 to do. The CHANGELOG entries filed here moved to
   `::test_span_at_the_64_bit_edge`, `::test_span_null_is_written`, `::test_async_write_answers_the_same_errors`.
   spec-036, README. CHANGELOG 967
 
+- [x] 970. fixed: a save the exception left through one of its own `pre_save` / `post_save` receivers is never the
+  refused save, whatever order the receivers were connected in, so a `post_save` receiver connected at startup that
+  fails after the row's INSERT completed, or a `pre_save` receiver connected during the write that fails before it,
+  answers the `"__all__"` `constraint` envelope (or the error as raised, a ModelForm's `DataError` / `ValueError` /
+  `ValidationError` included) on the model create, the ModelForm and the serializer, where it was the row's field-keyed
+  `null`: `utils/write_values.py::refused_save` no longer counts a recorded save whose `save_base` frame has
+  `Signal.send` directly below it on the traceback, and a cause that was never raised (no traceback) still names no
+  save. Pinned by `examples/fakeshop/test_query/test_save_time_refused_row_api.py::test_startup_post_save_failure_reads_only_the_attempt_that_failed`
+  (8), `::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope` (8),
+  `::test_a_startup_post_save_receiver_failure_answers_as_raised` (6),
+  `::test_an_integrity_error_from_a_cause_never_raised_is_the_envelope` (5) and
+  `tests/utils/test_write_values.py::test_a_cause_never_raised_names_no_save`; reverting the rule fails 18 of the 22
+  receiver rows, a strict pairing fails the 6 never-raised-cause rows. README, spec-036, spec-038, spec-039. Not run:
+  coverage, the 3.10 floor, Postgres. The unlanded `refs/work/fix-i969-save-r2/save-1` holds the same rule with the
+  strict pairing and needs the same correction. Filed 981; CHANGELOG 980
+
 ## To do: found along the way
 
 - [ ] 867. (robustness) A wired `OrderSet` whose `RelatedOrder` two sets down names a lazy target that cannot import
@@ -3424,10 +3440,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 970. A model or ModelForm write whose `post_save` receiver, connected at startup, raises a database error
-  answers a null item code instead of the constraint envelope: the save-time diagnosis reads more than the attempt
-  that failed (`utils/write_values.py`). Reference `be07c2e2`; test
-  `test_save_time_refused_row_api.py::test_startup_post_save_failure_reads_only_the_attempt_that_failed` (4 of 8 rows)
 - [ ] 971. A ModelForm mutation over a nullable foreign key: an explicit `null` stores the field's fallback row, a
   disabled FK field overwrites a stored `NULL`, and the primary-key shape crashes in
   `forms/resolvers.py::_holds_own_cleaning`. Reference `3393a326`; test
@@ -3463,6 +3475,11 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
+- [ ] 981. Decide: should the traceback-walking layer of `utils/write_values.py::refused_save` (which recorded save
+  a caught save-time error propagated out of) move to the `defensive-hardening` branch? About -95 +20 package lines; a
+  few edge cases (a swallowed refused save followed by another write's failure, a failure one of the save's own
+  receivers raises) would then answer the row's `null` where they answer the `"__all__"` `constraint` envelope today,
+  against spec-036 Decision 8 step 5. Raised by the 2026-12-05 review of the unlanded i969 work. (Found fixing 970)
 - [ ] 945. Decide: should a flat copy of a descendant column (`venueWindowCount`, `RelatedFilter` into a set over a
   multi-table-inheritance child) publish the column's `Int` like its nested twin instead of the `Decimal` the
   declaration spelling types (832 kept `Decimal`: `FilterSet._published_filter`)? It narrows wire inputs that answer

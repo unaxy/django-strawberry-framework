@@ -2093,7 +2093,8 @@ The pipeline steps:
    failure consumer code re-raises inside the row's handler (`raise err`,
    `async_to_sync`) does too, as at the parent; a non-database exception raised
    outside the handler's frame without `from` is not followed. The innermost such save
-   wins when saves nest,
+   wins when saves nest, never a save the exception left through one of its own
+   `pre_save` / `post_save` receivers, whatever order it was connected in,
    `django_strawberry_framework/utils/write_values.py::refused_save`), left out of a generated `required=False`
    field or sent `null` through a declared `allow_null=True` field, is that column's
    field-keyed `null` error, as in the model and `ModelForm` flavors:
@@ -2102,10 +2103,11 @@ The pipeline steps:
    relations). Three guards bracket the write, in order:
    - **A thread-scoped write witness** (`_write_witness`) records the backing model's
      actual writes through `post_save`, with the pk at the signal, and through a `pre_save`
-     arm each backing-model save that started and has not completed, with that save's
-     `update_fields`: the row a refused save leaves for the `IntegrityError` diagnosis,
-     and the columns it wrote. The alias guard's `pre_save` receiver connects first, so
-     a cross-alias save is refused before the arm records it. Django
+     arm each backing-model save that started and whose `post_save` it has not received,
+     with that save's `update_fields`: the row a refused save leaves for the
+     `IntegrityError` diagnosis, and the columns it wrote. The alias guard's `pre_save`
+     receiver connects first, so a cross-alias save is refused before the arm records
+     it. Django
      sends `pre_save` / `post_save` with the saved row's own class, so both recorders
      hear a save of the model, a proxy of it or a multi-table child (and their proxies
      and children), the classes the saved-result check accepts a returned row of
@@ -2903,7 +2905,10 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   and a delete the collector refuses in the handler (`ProtectedError`,
   `RestrictedError`) included; an exception consumer code raises over the row's own
   refusal (`from` it, or without `from` / `from None` in the handler, or a database error
-  from a helper or a class `__exit__`) keeps that column's `null`.
+  from a helper or a class `__exit__`) keeps that column's `null`. A failure the row's
+  own `pre_save` / `post_save` receiver raises is never its `null`, whatever order the
+  receiver was connected in (a startup `post_save` receiver's `IntegrityError` after the
+  save completed is the envelope).
 - **Write-time disappearing row.** An update whose located row a concurrent transaction
   deleted after the locate (reachable under `Meta.select_for_update = False` or on a
   backend without `FOR UPDATE`) is re-inserted by DRF's update-else-insert save; the
@@ -3124,8 +3129,13 @@ same transport, different app.
   refused save, or fails another write (directly, through a helper, or a delete the
   collector refuses), answers the
   envelope, one that raises over the row's refusal (`from` it, without `from` or `from
-  None` in the handler, a helper or a class `__exit__`) keeps its `null`, and a second
-  hold refused inside the write is named by its own `itemId`
+  None` in the handler, a helper or a class `__exit__`) keeps its `null`, a second
+  hold refused inside the write is named by its own `itemId`, and a receiver of the row
+  failing (a startup `post_save` one after the save completed, or a `pre_save` one the
+  `create()` / `update()` connects) is never its `null`
+  (`::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
+  `::test_a_startup_post_save_receiver_failure_answers_as_raised`,
+  `::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`)
   ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]).
 - **Package-internal** ([`tests/rest_framework/`][test-rest-framework]):
   - `tests/rest_framework/test_resolvers.py::test_serializer_write_refuses_a_decimal_past_postgresql_numeric`
