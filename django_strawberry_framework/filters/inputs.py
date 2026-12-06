@@ -392,9 +392,10 @@ def refuse_joinless_relation(filterset_cls: type[FilterSet], filter_instance: Fi
     filter as the set declaring it holds it. The relation's content type and object id
     columns, and a ``GenericRelation`` reversing it, are joined as any relation is and are
     not refused. A path continuing past one (``content_object__name``), or a ``lookup_expr``
-    carrying the path onto one, is the queryset's to hold (an annotation named by the path,
-    which Django reads before it walks a field): ``refuse_unannotated_joinless_relation``
-    answers it when the leaf applies.
+    carrying a relation's path onto one, is the queryset's to hold (an annotation named by the
+    path, which Django reads before it walks a field): ``refuse_unannotated_joinless_relation``
+    answers it when the leaf applies; a ``field_name`` naming the key refuses any
+    ``lookup_expr``, over rows annotating the whole argument (``content_object__name``) too.
     """
     field = _filterset_model_field(filterset_cls, filter_instance)
     if field is not None and not _compared_columns(filter_instance, field):

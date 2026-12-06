@@ -3863,10 +3863,12 @@ def refuse_unresolvable_lookup(
     ``AppConfig.ready``) is not seen by it.
 
     Not judged: a first name the model does not carry (a queryset annotation, a
-    ``FilteredRelation`` alias, which only the queryset a filter runs on holds: Django's
-    ``FieldError`` at the split), and a name past a relation the related model does not
-    carry (a walked hop reads it on rows a type's ``get_queryset`` shapes,
-    ``filters/sets.py::FilterSet._leaf_chain``). A name past a ``GenericForeignKey``
+    ``FilteredRelation`` alias: Django's ``FieldError`` at the split), and a ``field_name``
+    name past a relation the related model does not carry (a walked hop reads it on rows a
+    type's ``get_queryset`` shapes, ``filters/sets.py::FilterSet._leaf_chain``). The split
+    reads no annotation, so a ``lookup_expr``, or a ``field_name`` name past a column, only an
+    annotation of the whole argument holds is refused (``tag`` with ``bogus``, ``tag__bogus``,
+    over ``annotate(tag__bogus=...)``). A name past a ``GenericForeignKey``
     (``content_object__name``) is one only a queryset holds, an annotation named by the
     path, which Django reads before it walks a field: where the queryset a leaf applies to
     holds none, ``filters/inputs.py::refuse_unannotated_joinless_relation`` restates

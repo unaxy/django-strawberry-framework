@@ -14,6 +14,11 @@ lookup_expr="exact")`` over a shelf column ``exact``, either relation direction)
 column, as Django reads it: it publishes, answers the column's rows and fires that
 column's gate. A transform registered on a column keeps Django's implicit ``exact``
 under every spelling, under the package's and django-filter's ``FilterSet``.
+
+A ``lookup_expr`` naming what only a queryset annotation holds (``lookup_expr="held"`` past
+``shelf`` over rows annotating ``shelf__held``) is refused when the package's set publishes;
+under a plain django-filter parent nothing publishes, so that spelling gets no cleaner and a
+junk member answers the masked error, while ``field_name="shelf__held"`` cleans it.
 """
 
 from collections.abc import Generator, Iterator
@@ -26,7 +31,7 @@ from apps.products.services import create_users
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.db import models as db_models
-from django.db.models import Model, QuerySet
+from django.db.models import Model, QuerySet, Value
 from django.db.models.functions import Length
 from django.http import QueryDict
 from django.test import Client
@@ -54,7 +59,8 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.filters import FilterSet, ListFilter, RelatedFilter
+from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.filters import ArrayFilter, FilterSet, ListFilter, RelatedFilter
 from django_strawberry_framework.utils._narrowing import call_method
 
 if TYPE_CHECKING:
@@ -835,3 +841,147 @@ def test_registered_transforms_keep_their_native_implicit_exact(
     finally:
         # Django has no public undo for an instance's ``register_lookup``; this is its own.
         call_method(field, "_unregister_instance_lookup", Length)
+
+
+def _annotated_rows_schema(parent: type[BaseFilterSet]) -> DjangoSchema:
+    """A ``rows`` field filtering books annotated ``shelf__held`` through a raw ``parent``.
+
+    It answers the matched titles, or the form's errors where ``is_valid()`` refuses.
+    """
+
+    def resolve_rows(root: object, where: JSON) -> dict[str, object]:
+        del root
+        rows = models.Book.objects.annotate(
+            shelf__held=Value(7, output_field=db_models.IntegerField()),
+        )
+        bound = parent(data=json_object(where), queryset=rows)
+        if not bound.is_valid():
+            return {"errors": bound.form.errors.get_json_data()}
+        return {"rows": list(bound.qs.values_list("title", flat=True))}
+
+    @strawberry.type
+    class Query:
+        rows: dict[str, object] = strawberry.field(resolver=resolve_rows, graphql_type=JSON)
+
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+def _annotated_world() -> None:
+    shelf = models.Shelf.objects.create(
+        branch=models.Branch.objects.create(name="open"),
+        code="V",
+    )
+    models.Book.objects.create(shelf=shelf, title="kept")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", [ListFilter, ArrayFilter])
+@pytest.mark.parametrize("lookup_expr", ["held", "held__in"])
+def test_a_lookup_expr_naming_a_queryset_annotation_is_refused_when_its_set_publishes(
+    kind: type[ListFilter | ArrayFilter],
+    lookup_expr: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``lookup_expr="held"`` past ``shelf`` is refused though the rows annotate ``shelf__held``.
+
+    A ``lookup_expr`` is asked of where the ``field_name`` path ends, the ``shelf`` key, on a
+    fresh query, so the queryset's annotation of the whole argument is not read: the raw
+    construction, ``get_filters()`` and a served request all raise the refusal.
+    """
+    _annotated_world()
+
+    class Parent(FilterSet):
+        held = kind(field_name="shelf", lookup_expr=lookup_expr)
+
+        class Meta:
+            model = models.Book
+            fields = ()
+
+    rows = models.Book.objects.annotate(
+        shelf__held=Value(7, output_field=db_models.IntegerField()),
+    )
+    message = (
+        f"FilterSet {Parent.__qualname__}: {kind.__name__} 'held' has field_name 'shelf' and "
+        f"lookup_expr {lookup_expr!r}, but Django resolves no transform or lookup 'held' on "
+        "Book.shelf (ForeignKey), so every request naming the filter would be refused. Spell "
+        "the transforms and lookup the field registers (a column's lookups belong in "
+        "lookup_expr, not field_name (a relation's related column is named past it: "
+        "field_name 'shelf__id')), register a project lookup at startup "
+        "(Field.register_lookup in AppConfig.ready), or read the value in `method=`."
+    )
+    with pytest.raises(ConfigurationError) as first:
+        Parent(data={"held": ["7"]}, queryset=rows)
+    assert str(first.value) == message
+    with pytest.raises(ConfigurationError) as again:
+        Parent.get_filters()
+    assert str(again.value) == message
+    assert Parent.base_filters["held"].field_name == "shelf"
+    assert Parent.base_filters["held"].lookup_expr == lookup_expr
+
+    payload = _post(
+        _annotated_rows_schema(Parent),
+        "query($where: JSON!) { rows(where: $where) }",
+        {"where": {"held": ["7"]}},
+        Client(),
+    )
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+        "An unexpected error occurred.",
+    ]
+    assert {
+        str(record.exc_info[1])
+        for record in caplog.records
+        if record.exc_info is not None and isinstance(record.exc_info[1], ConfigurationError)
+    } == {message}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", [ListFilter, ArrayFilter])
+@pytest.mark.parametrize(
+    ("field_name", "lookup_expr", "answer"),
+    [
+        pytest.param("shelf", "held__in", None, id="lookup_expr"),
+        pytest.param(
+            "shelf__held",
+            "in",
+            {"rows": {"errors": {"held": [{"message": "Enter a number.", "code": "invalid"}]}}},
+            id="field_name",
+        ),
+    ],
+)
+def test_a_stock_parent_cleans_a_queryset_annotation_only_its_field_name_names(
+    kind: type[ListFilter | ArrayFilter],
+    field_name: str,
+    lookup_expr: str,
+    answer: JSONObject | None,
+) -> None:
+    """Under a plain django-filter parent nothing publishes, so nothing refuses either spelling.
+
+    ``field_name="shelf__held"`` names the annotation, whose output field cleans a member it
+    cannot hold into the form's error; ``lookup_expr="held__in"`` past ``shelf`` gets no
+    cleaner, so the junk member reaches Django and the request answers the masked error.
+    """
+    _annotated_world()
+    parent = type(
+        "Parent",
+        (StockFilterSet,),
+        {
+            "held": kind(field_name=field_name, lookup_expr=lookup_expr),
+            "Meta": type("Meta", (), {"model": models.Book, "fields": ()}),
+        },
+    )
+    assert issubclass(parent, BaseFilterSet)
+
+    payload = _post(
+        _annotated_rows_schema(parent),
+        "query($where: JSON!) { rows(where: $where) }",
+        {"where": {"held": ["junk"]}},
+        Client(),
+    )
+    if answer is None:
+        assert payload["data"] is None
+        assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+            "An unexpected error occurred.",
+        ]
+    else:
+        assert payload == {"data": answer}

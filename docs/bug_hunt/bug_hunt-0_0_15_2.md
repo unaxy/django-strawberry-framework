@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 570 done, 99 to do. The CHANGELOG entries filed here moved to
+Progress: 571 done, 98 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3624,6 +3624,19 @@ Progress: 570 done, 99 to do. The CHANGELOG entries filed here moved to
   at the parent); the verifier's 87-row probe equals stock on every walked row (77 failed at the parent); 5 mutants
   plus 2 verifier mutants pinned; two verifier rounds. Package +11 lines. Consumer overrides are item 1002. Not run:
   coverage, the 3.10 floor, Postgres
+- [x] 921. settled as documented, no behaviour change (package code AST-identical apart from two docstrings).
+  `filters/base.py::refuse_unresolvable_lookup` asks a fresh query of the model, so a `lookup_expr` (and a
+  `field_name` name past a column, `tag__bogus`) that only an annotation of the whole argument holds is refused when
+  the package's `FilterSet` publishes. Left to the queryset, by measurement: a `field_name` first name the model
+  lacks, a name past a relation, a path past a `GenericForeignKey`, and a `lookup_expr` crossing a relation onto a
+  `GenericForeignKey` (`desk` + `content_object__name`); a `field_name` naming a `GenericForeignKey` is refused
+  whatever its `lookup_expr`. Under a plain django-filter parent nothing publishes: the `lookup_expr` spelling of a
+  handed annotation is not refused and gets no cleaner (junk reaches Django, masked over GraphQL), the `field_name`
+  spelling cleans under both parents. Restated in both docstrings, spec-027 (slice checklist, Decision 4, Edge cases,
+  Test plan, DoD 3 and 23), docs/README.md and GLOSSARY `FilterSet` (pk 463). Pinned by
+  `test_crossing_lookup_filters_api.py::test_a_lookup_expr_naming_a_queryset_annotation_is_refused_when_its_set_publishes`
+  (4) and `::test_a_stock_parent_cleans_a_queryset_annotation_only_its_field_name_names` (4); 3 mutants pinned.
+  Docs-only, checked by the coordinator, no verifier round. Package +3 docstring lines
 
 ## To do: found along the way
 
@@ -3649,14 +3662,6 @@ Progress: 570 done, 99 to do. The CHANGELOG entries filed here moved to
   under any django-filter `FilterSet` parent (it holds for a handed annotation). The stock parent has no
   `_apply_flat_leaves` / `is_valid` seam, so the fix site is the filter (`RangeFilter.filter` / `ListFilter.filter`
   cleaning over `qs.query`). Found fixing 847
-- [ ] 921. (robustness) `filters/base.py::refuse_unresolvable_lookup` and `filters/inputs.py::refuse_joinless_relation`
-  refuse, when the set publishes, an argument an annotation named for the lookup could hold:
-  `CharFilter(field_name="content_object", lookup_expr="name")` over `annotate(content_object__name=...)` and
-  `CharFilter(field_name="tag", lookup_expr="bogus")` over `annotate(tag__bogus=...)` (Django reads the annotation
-  first, `Query.solve_lookup_type`). The `field_name` spelling of the first (`content_object__name`) is already left to
-  the queryset (`4326d61a`); the `lookup_expr` spelling and the `field_name="tag__bogus"` spelling are still refused at
-  publish, though `refuse_joinless_relation`'s docstring says a `lookup_expr` carrying the path is the queryset's to
-  hold. Same before 881. Found fixing the review of 881 (regraded 2026-12-05)
 - [ ] 922. (robustness) A consumer `filter` override that translates its value on a to-many walked relation key keeps
   parents by the key rows the shipped comparison reads the untranslated value as: a narrowing (a code spelled as
   another key) and a hidden-row leak (a code meaning a hidden row keeps its parent), at 2b286a09^ and after 881. The
