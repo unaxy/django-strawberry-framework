@@ -203,6 +203,7 @@ from django_strawberry_framework.utils.relations import (
     path_traverses_to_many,
     relation_kind,
     require_relation_path,
+    stored_value_link,
 )
 from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.utils.widgets import widget_keys
@@ -248,7 +249,9 @@ from .base import (
     _own_filter,
     _query_aliases,
     _query_lookup_operand,
+    _related_column_path,
     _relation_key_target,
+    _RelationNullTest,
     _RelationView,
     _runs_shipped_filter,
     _shipped_mro_method,
@@ -762,6 +765,38 @@ def filter_generation_provenance(filter_instance: object) -> FilterOrigin | None
 _FRAMEWORK_GENERATED_ORIGINS: frozenset[FilterOrigin] = frozenset(
     {"framework_default", "package_replacement"},
 )
+
+
+def _generated_null_test(filter_instance: Filter) -> bool:
+    """Whether ``filter_instance`` is a generated ``isnull`` leaf: on a relation, its null test.
+
+    A ``Meta.filter_overrides`` class running the shipped ``filter`` counts. Walked as declared
+    (``filters/base.py::_filterset_walked_lookup``), flat as its link column's
+    (``_link_null_test``), so a related column named ``isnull`` reads in neither.
+    """
+    origin = filter_generation_provenance(filter_instance)
+    return filter_instance.lookup_expr == "isnull" and (
+        origin in _FRAMEWORK_GENERATED_ORIGINS
+        or (origin == "override_generated" and _runs_shipped_filter(filter_instance))
+    )
+
+
+def _link_null_test(filter_instance: Filter, model: type[models.Model]) -> Filter:
+    """Return the leaf a flat run applies: ``filter_instance``, or its relation's link null test.
+
+    A generated relation ``isnull`` runs as a copy naming the column the relation's link
+    compares (``filters/base.py::_related_column_path``): ``shelf__id__isnull`` is the SQL of
+    ``shelf__isnull``, which Django reads as a related column named ``isnull`` if one exists.
+    """
+    if not _generated_null_test(filter_instance):
+        return filter_instance
+    field_name = _declared_field_name(filter_instance)
+    column = _related_column_path(get_model_field(model, field_name), field_name, through=True)
+    if column is None:
+        return filter_instance
+    link_test = copy.copy(filter_instance)
+    link_test.field_name = column
+    return link_test
 
 
 # ======================================================================
@@ -1498,9 +1533,10 @@ def _new_projected(filter_cls: type[Filter]) -> ProjectedChildFilter:
 
 #: The shipped comparisons that read a null sentinel, by the class defining each, to whether
 #: it reads the value's members one at a time: django-filter's ``ChoiceFilter.filter``
-#: compares the whole value with ``null_value`` (``ModelChoiceFilter`` and ``RelatedFilter``
-#: keep it), and ``MultipleChoiceFilter.filter`` each member (``ModelMultipleChoiceFilter``
-#: keeps it); a value or member equal to it is sent to the lookup as ``None``.
+#: compares the whole value with ``null_value`` (``ModelChoiceFilter`` keeps it,
+#: ``RelatedFilter`` adapts it), and ``MultipleChoiceFilter.filter`` each member
+#: (``ModelMultipleChoiceFilter`` keeps it); a value or member equal to it is sent to the
+#: lookup as ``None``.
 _NULL_SENTINEL_COMPARISONS: Mapping[type[Filter], bool] = MappingProxyType(
     {ChoiceFilter: False, MultipleChoiceFilter: True},
 )
@@ -1629,7 +1665,7 @@ def _null_sentinel_reading(
         for lookup in tested
     ):
         return None
-    null_test = Filter(field_name=filter_instance.field_name, lookup_expr="isnull")
+    null_test = _RelationNullTest(field_name=filter_instance.field_name, lookup_expr="isnull")
     null_test.exclude = filter_instance.exclude
     _bind_filter(
         null_test,
@@ -5249,8 +5285,7 @@ class FilterSet(
         # ``_expand_related_filter``'s deepcopy + ``field_name`` rebase, so an expanded
         # leaf compiles against the rebased relation path instead of a stale absolute
         # ``"<relation>__pk"``. The common FK-to-pk / M2M-to-pk / reverse case is not
-        # marked and keeps the raw ``{field_name__lookup_expr: node_id}`` predicate
-        # byte-identical.
+        # marked and compares the relation itself.
         link_field = m2m_through_link_fields(field)[1] if relation_kind(field) == "many" else field
         if non_pk_forward_link(link_field) is not None:
             setattr(default, _GLOBALID_RELATION_PK_ATTR, True)
@@ -7641,8 +7676,8 @@ class FilterSet(
         and undeclared) and runs, as a filter of the last hop's target set (or of the face an
         undeclared hop's rows offer, ``_UndeclaredHopSet``), over the path left on that target.
         A relation-key leaf compares the last hop's key, re-read so the comparison sees only
-        rows the hop shows: an ``isnull`` leaf tests the target's primary key (a visible row's
-        key is never ``NULL``, so only "no visible related row" matches ``True``); a GlobalID
+        rows the hop shows: an ``isnull`` leaf tests the column the target's key stores (never
+        ``NULL`` on a visible row, so only "no visible related row" matches ``True``); a GlobalID
         leaf decoding its value as shipped (``_decodes_before_binding``) whose target's id an
         annotation of the target type's ``get_queryset`` holds
         (``filters/base.py::_compares_target_annotation``) runs as its trailing-pk twin does,
@@ -7769,7 +7804,10 @@ class FilterSet(
                 setattr(terminal, _KEY_LEAF_ATTR, _KeyLeaf(filter_instance, aliases))
             return _LeafChain(hops, terminal)
         if _filterset_walked_lookup(cls, filter_instance)[1] == "isnull":
-            return _LeafChain(hops, bind(filter_instance, last, target_pk.name))
+            # The column the key stores: a key that is itself a relation (a multi-table parent
+            # link, a one-to-one primary key) would read a linked model's column ``isnull``.
+            stored = LOOKUP_SEP.join((target_pk.name, *stored_value_link(target_pk)[1]))
+            return _LeafChain(hops, bind(filter_instance, last, stored))
         if _decodes_before_binding(filter_instance) and _compares_target_annotation(
             filter_instance,
             aliases,
@@ -8058,11 +8096,14 @@ class FilterSet(
     def _alias_probe(outer: models.QuerySet[_M], hop: UndeclaredHop, *, null: bool) -> Exists:
         """Return "Django reads the alias ``hop`` crosses as ``NULL`` on the ``outer`` row" (``null``).
 
-        Otherwise "the alias joins some row to the ``outer`` row", every row read.
+        Otherwise "the alias joins some row to the ``outer`` row", every row read. The bare
+        alias compared with ``None`` is the relation's null test, which a related column
+        named ``isnull`` cannot shadow as it shadows ``<alias>__isnull``.
         """
+        joins_none = Q(**{require_instance(hop.alias, str): None})
         return Exists(
             refuse_rebound_annotations(
-                correlated_inner_root(outer).filter(**{f"{hop.alias}{LOOKUP_SEP}isnull": null}),
+                correlated_inner_root(outer).filter(joins_none if null else ~joins_none),
                 outer,
             ),
         )
@@ -8875,6 +8916,9 @@ class FilterSet(
         rather than smuggling consumer semantics into the correlated subquery: the
         failure mode is a declined optimization, never a changed result set.
 
+        A framework-generated relation ``isnull``, routed or not, runs as its link column's
+        null test (``_link_null_test``), which a related column named ``isnull`` cannot shadow.
+
         A routed framework-generated to-many leaf is invoked against
         ``correlated_inner_root(queryset)`` through the distinct-suppressing
         helper (``_invoke_suppressing_framework_distinct``) and the outer queryset is
@@ -8949,6 +8993,7 @@ class FilterSet(
                     name=name,
                 )
                 continue
+            filter_instance = _link_null_test(filter_instance, queryset.model)
             if name not in routed_names:
                 with _joinless_restated(type(self), filter_instance, queryset):
                     queryset = filter_instance.filter(queryset, value)

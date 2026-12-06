@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 257 to do.
+Progress: 0 done, 258 to do.
 
 ## From dry-0_0_15_3
 
@@ -1247,6 +1247,14 @@ Progress: 0 done, 257 to do.
   rows walked or not, among the visible ones. A `to_field_name="pk"` on a many-to-many keyed on a `to_field` moves the
   same way, and a column named like a method of the value it holds (`title`) no longer raises when walked. The
   documented column-path idiom (`field_name="branch__name", to_field_name="name"`) is unchanged
+- [ ] 1005. CHANGELOG entry for item 1000: beside a related model column literally named `exact` or `isnull`, a
+  relation compare read that column instead of the relation. The generated relation key, GlobalID and raw-key
+  relation filters, a raw-form `RelatedFilter` head, a framework-generated relation `isNull` (forward, reverse,
+  many-to-many, onto a multi-table child or a one-to-one-keyed target, walked or flat, under a `Meta.filter_overrides`
+  class running the shipped `filter` too), a walked `null_label` sentinel, a negated `FilteredRelation` alias leaf
+  and `apply_cascade_permissions`' nullable-edge disjunct (which leaked rows of a hidden target and dropped unlinked
+  rows) now compare the related row or the link columns' null test. A declared `ModelChoiceFilter` still runs
+  django-filter's `Filter.filter` and answers what stock django-filter answers, a documented limit
 
 ## From dry-upstream-0_0_15
 

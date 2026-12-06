@@ -301,7 +301,7 @@ def _apply_lookup_predicate(
     *,
     field_name: str | None = None,
 ) -> models.QuerySet[_M]:
-    """Apply ``distinct`` + ONE ``<field>__<lookup>`` predicate carrying ``value``.
+    """Apply ``distinct`` + ONE ``<field>__<lookup>`` predicate (bare ``<field>`` for ``exact``).
 
     The whole-value-in-one-predicate form (never upstream's per-element OR
     delegation): for a list-shaped ``value`` under ``lookup_expr="in"``,
@@ -318,9 +318,13 @@ def _apply_lookup_predicate(
     consumer ``relay.NodeID[...]`` names, or the pk-qualified relation path
     ``f"{live_field_name}__pk"`` for a forward relation stored on a non-pk
     ``to_field``, so the predicate never compares the raw FK-stored column.
+    ``exact`` is the bare path, as ``MultipleChoiceFilter.get_filter_predicate`` spells it:
+    Django reads ``shelf__exact`` as a related column named ``exact`` where the target has
+    one (``Query.names_to_path`` tries a name as a field first), never the bare ``shelf``.
     """
     field = _bound_field_name(filter_instance) if field_name is None else field_name
-    lookup = f"{field}__{_bound_lookup_expr(filter_instance)}"
+    lookup_expr = _bound_lookup_expr(filter_instance)
+    lookup = field if lookup_expr == "exact" else f"{field}{LOOKUP_SEP}{lookup_expr}"
     return _apply_lookups(filter_instance, qs, {lookup: value})
 
 
@@ -374,8 +378,8 @@ def _match_none_queryset(filter_instance: Filter, qs: models.QuerySet[_M]) -> mo
 # ``field_name`` to ``"<relation>__<child_field>"``, and a boolean survives that
 # rebase while a saved absolute string (e.g. ``"target__pk"``) would go stale and
 # compile against the wrong relation (a ``FieldError`` on the parent model). Absent
-# / falsy (the common FK-to-pk / M2M-to-pk / reverse / own-PK case) the predicate stays
-# byte-identical to upstream's ``{field_name__lookup_expr: node_id}`` - a raw key,
+# / falsy (the common FK-to-pk / M2M-to-pk / reverse / own-PK case) the predicate compares
+# the relation itself (``{field_name: node_id}`` for ``exact``) - a raw key,
 # and a Relay GlobalID of a target whose id is its primary key, carry the target
 # PK, which Django already resolves to the local FK column for an FK-to-pk, so only
 # the genuine non-pk-``to_field`` case needs the ``__pk`` qualification. A GlobalID
@@ -459,9 +463,9 @@ def _marked_pk_field_name(filter_instance: Filter) -> str | None:
     filter (a relation whose link onto its target reads non-pk columns) compiles against
     ``f"{self.field_name}__pk"`` DERIVED from the LIVE ``field_name`` at filter time
     (immune to ``_expand_related_filter`` rebasing, per ``_GLOBALID_RELATION_PK_ATTR``);
-    every other target keeps the raw ``{field_name__lookup_expr: node_id}`` predicate
-    (``None``). Sharing the derivation keeps marked filters from drifting apart: a
-    per-method copy would let the empty-``node_id`` guard reach only one of them.
+    every other target compares the relation itself (``None``). Sharing the derivation
+    keeps marked filters from drifting apart: a per-method copy would let the
+    empty-``node_id`` guard reach only one of them.
     A GlobalID filter reads it through ``_globalid_predicate_path``, which puts a
     target whose id is not its primary key first.
     """
@@ -1703,9 +1707,9 @@ class _EnumMemberFieldMixin(Field):
 class _EnumMemberFilterMixin(Filter):
     """Filter half of the enum-member filters: an ``EnumMemberValue`` is always a predicate.
 
-    The marker's value is applied as ``<field>__<lookup>`` whatever it is, so no empty-value
-    skip or ``null_value`` branch can reinterpret an enum member; every other value goes to
-    the concrete filter's own ``filter`` unchanged.
+    The marker's value is applied in one predicate (``_apply_lookup_predicate``) whatever it
+    is, so no empty-value skip or ``null_value`` branch can reinterpret an enum member; every
+    other value goes to the concrete filter's own ``filter`` unchanged.
     """
 
     @override
@@ -3015,7 +3019,7 @@ def _globalid_predicate_path(
 
 
 class GlobalIDFilter(Filter):
-    """Filter that decodes a Relay GlobalID before delegating to `Filter`.
+    """Filter that decodes a Relay GlobalID and compares the decoded id.
 
     Same contract as `graphene_django/filter/filters/global_id_filter.py::GlobalIDFilter`
     with the decode substituted to `strawberry.relay.GlobalID.from_id(value)`
@@ -3038,7 +3042,7 @@ class GlobalIDFilter(Filter):
 
     @override
     def filter(self, qs: models.QuerySet[_M], value: object) -> models.QuerySet[_M]:
-        """Decode + validate the GlobalID; delegate to `Filter.filter` with `node_id`.
+        """Decode + validate the GlobalID; compare its ``node_id`` in one predicate.
 
         A ``None`` value is omission and short-circuits to the unfiltered queryset.
         Every other value is decoded and validated by
@@ -3056,8 +3060,8 @@ class GlobalIDFilter(Filter):
         boolean ``_GLOBALID_RELATION_PK_ATTR``) into a target whose id is its
         primary key compiles on ``f"{self.field_name}__pk"``, so the decoded key
         never compares the raw FK-stored ``to_field`` column. Every other case
-        delegates to ``Filter.filter`` with the unchanged
-        ``{field_name__lookup_expr: node_id}`` predicate.
+        compares the filter's own walked path; each applies one predicate
+        (``_apply_lookup_predicate``, which spells ``exact`` as the bare path).
         """
         if value is None:
             return super().filter(qs, None)
@@ -3069,10 +3073,12 @@ class GlobalIDFilter(Filter):
             alias=qs.db,
             query=qs.query,
         )
-        path = _globalid_predicate_path(self, target)
-        if path is not None:
-            return _apply_lookup_predicate(self, qs, node_id, field_name=path)
-        return super().filter(qs, node_id)
+        return _apply_lookup_predicate(
+            self,
+            qs,
+            node_id,
+            field_name=_globalid_predicate_path(self, target),
+        )
 
 
 class _AbsentGlobalIDMultipleChoiceWidget(SelectMultiple):
@@ -3658,6 +3664,10 @@ class RelationPkMultipleFilter(Filter):
         return _apply_lookups(self, qs, {f"{path}{LOOKUP_SEP}in": kept})
 
 
+class _RelationNullTest(Filter):
+    """The relation null test a null sentinel runs (``filters/sets.py::_null_sentinel_reading``)."""
+
+
 # The package primitives a relation key in ``Meta.fields`` is converted to (the GlobalID pair
 # for a Relay-node target, the raw-primary-key pair otherwise); a relation leaf whose generated
 # filter is one is stamped ``package_replacement`` by ``FilterSet.filter_for_field``.
@@ -4016,9 +4026,10 @@ def _filterset_walked_lookup(
     model, a ``ProjectedChildFilter`` (its child filter walks in the child set), and a
     filter holding a ``filter`` of its own (``_own_filter``: the
     ``FilterMethod`` a ``method=`` installs, or a callable stored on the instance, which
-    receives the pair as declared), and a related row's filter (relation identity or model
-    choice) whose ``lookup_expr`` the walk reads as a related column so named (``shelf`` +
-    ``exact``). A class-level ``filter`` override walks, as
+    receives the pair as declared), a relation's null test (``_RelationNullTest``, and a
+    generated ``isnull`` leaf, ``filters/sets.py::_generated_null_test``) and a related row's
+    filter (relation identity or model choice) whose ``lookup_expr`` the walk reads as a
+    related column so named (``shelf`` + ``exact``). A class-level ``filter`` override walks, as
     ``filters/sets.py::FilterSet._flat_leaf_walk`` walks it: it reads its pair off the
     per-request copy the walk binds; so does a ``RelatedFilter`` head.
     """
@@ -4034,11 +4045,12 @@ def _filterset_walked_lookup(
         if query is not None:
             walked = _query_walked_lookup(query, field_name, lookup_expr)
     # ``filters/sets.py`` imports this module, so the projected-child class is read here.
-    from .sets import ProjectedChildFilter  # noqa: PLC0415 - import cycle
+    from .sets import ProjectedChildFilter, _generated_null_test  # noqa: PLC0415 - import cycle
 
     row_valued = (*_RELATION_IDENTITY_FILTER_CLASSES, QuerySetRequestMixin)
     if (
-        isinstance(filter_instance, ProjectedChildFilter)
+        isinstance(filter_instance, (ProjectedChildFilter, _RelationNullTest))
+        or _generated_null_test(filter_instance)
         or _own_filter(filter_instance) is not None
         or (walked[1] == lookup_expr and isinstance(filter_instance, row_valued))
     ):
@@ -4078,14 +4090,16 @@ def _query_walked_lookup(query: Query, field_name: str, lookup_expr: str) -> tup
     return LOOKUP_SEP.join(head), LOOKUP_SEP.join(leftover) or "exact"
 
 
-def _related_column_path(field: ModelField, path: str) -> str | None:
+def _related_column_path(field: ModelField, path: str, *, through: bool = False) -> str | None:
     """Return ``path`` continued to the related column a relation ``field`` compares; ``None``.
 
     A relation applies only its own lookups (``RelatedExact``, ``RelatedIn``, ...) to the
     column its last join compares (``path_infos[-1].target_fields``); that column's own
     lookups are reached by naming it past the relation (``children__id``), which Django
     answers alike whether or not a hop is walked. ``None`` for a column, and for a relation
-    compared on more than one column or on a column that is itself a relation.
+    compared on more than one column or, unless ``through``, on a column that is itself a
+    key (a multi-table parent link, a one-to-one primary key), which ``through`` follows to
+    the column it stores (``utils/relations.py::stored_value_link``).
     """
     if not isinstance(
         field,
@@ -4093,9 +4107,9 @@ def _related_column_path(field: ModelField, path: str) -> str | None:
     ):
         return None
     targets = field.path_infos[-1].target_fields
-    if len(targets) != 1 or targets[0].is_relation:
+    if len(targets) != 1 or (targets[0].is_relation and not through):
         return None
-    return LOOKUP_SEP.join((path, targets[0].name))
+    return LOOKUP_SEP.join((path, targets[0].name, *stored_value_link(targets[0])[1]))
 
 
 def _related_column_hint(field: ModelField, path: str) -> str:
@@ -4285,6 +4299,21 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
     def flat(self) -> bool:
         """Whether the parent's expansion copies this declaration's target filters flat."""
         return self._flat
+
+    @override
+    def filter(self, qs: models.QuerySet[_M], value: object) -> models.QuerySet[_M]:
+        """Compare the related row the head's form cleaned as the relation key does.
+
+        django-filter's ``ChoiceFilter.filter`` (adapted, LICENSE.django-filter): an empty
+        value applies nothing and the ``null_value`` compares ``None``; the predicate is
+        ``_apply_lookup_predicate``'s, so ``exact`` is the bare relation, which a related
+        column named ``exact`` cannot shadow (``shelf=None`` is Django's null test too).
+        """
+        if value == read_attr(self, "null_value", None):
+            value = None
+        elif value in EMPTY_VALUES:
+            return qs
+        return _apply_lookup_predicate(self, qs, value)
 
     @override
     def _family_class(self) -> type[FilterSet]:

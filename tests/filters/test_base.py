@@ -232,7 +232,7 @@ def test_typed_filter_does_not_carry_graphene_input_type_attribute() -> None:
 
 
 def test_array_filter_treats_empty_list_as_value() -> None:
-    """The primitive forwards the actual empty list to the exact lookup keyword.
+    """The primitive forwards the actual empty list to the bare field keyword (``exact``).
 
     The recording queryset observes the Python call, not array equality. Real
     empty-array predicates live in
@@ -243,7 +243,7 @@ def test_array_filter_treats_empty_list_as_value() -> None:
     f = ArrayFilter(field_name="tags", lookup_expr="exact")
     result = f.filter(qs, [])
     assert result is qs
-    assert qs.captured == {"tags__exact": []}
+    assert qs.captured == {"tags": []}
 
 
 def test_array_filter_passes_through_none() -> None:
@@ -2158,7 +2158,7 @@ def test_a_driver_free_array_member_keeps_upstreams_error_dict(
 
 
 def test_global_id_filter_decodes_via_strawberry_relay() -> None:
-    """An unbound primitive forwards the decoded Python text key to the exact keyword.
+    """An unbound primitive forwards the decoded Python text key to the bare path (``exact``).
 
     The returned Python type stays private. Native unbound acceptance lives in
     ``test_library_api.py::test_an_unwired_filter_subclass_answers_like_an_unrelated_unwired_set_over_http``.
@@ -2168,7 +2168,7 @@ def test_global_id_filter_decodes_via_strawberry_relay() -> None:
     encoded = relay.to_base64("BookType", "42")
     f = GlobalIDFilter(field_name="id", lookup_expr="exact")
     f.filter(qs, encoded)
-    assert qs.captured == {"id__exact": "42"}
+    assert qs.captured == {"id": "42"}
 
 
 def test_global_id_filter_passes_through_none() -> None:
@@ -2377,7 +2377,7 @@ def test_filterset_model_field_walks_related_path() -> None:
 
 
 def test_global_id_filter_fk_to_pk_predicate_is_byte_identical() -> None:
-    """An unmarked primitive forwards its stored text key without adding a pk segment.
+    """An unmarked primitive forwards its stored text key to the bare relation, no pk segment.
 
     Exact kwargs and marker absence stay private. Real target-key comparisons live in
     ``test_library_api.py::test_global_id_filter_over_a_non_pk_to_field_compares_the_target_key_over_http``.
@@ -2388,7 +2388,7 @@ def test_global_id_filter_fk_to_pk_predicate_is_byte_identical() -> None:
     f = GlobalIDFilter(field_name="shelf", lookup_expr="exact")
     assert getattr(f, _GLOBALID_RELATION_PK_ATTR, False) is not True
     f.filter(qs, encoded)
-    assert qs.captured == {"shelf__exact": "7"}
+    assert qs.captured == {"shelf": "7"}
 
 
 def test_global_id_multiple_choice_filter_in_predicate_is_byte_identical() -> None:

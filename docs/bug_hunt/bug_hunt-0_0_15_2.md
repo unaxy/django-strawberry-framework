@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 571 done, 98 to do. The CHANGELOG entries filed here moved to
+Progress: 572 done, 98 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3637,6 +3637,28 @@ Progress: 571 done, 98 to do. The CHANGELOG entries filed here moved to
   `test_crossing_lookup_filters_api.py::test_a_lookup_expr_naming_a_queryset_annotation_is_refused_when_its_set_publishes`
   (4) and `::test_a_stock_parent_cleans_a_queryset_annotation_only_its_field_name_names` (4); 3 mutants pinned.
   Docs-only, checked by the coordinator, no verifier round. Package +3 docstring lines
+- [x] 1000. Beside a related model column literally named `exact` or `isnull` (legal: `Model.check()` passes), a
+  relation compare now reads the relation, not that column. `filters/base.py::_apply_lookup_predicate` spells `exact`
+  as the bare relation (django-filter's own `get_filter_predicate` convention), and `GlobalIDFilter.filter` and an
+  adapted `RelatedFilter.filter` (django-filter's `ChoiceFilter.filter`, null value as `<relation>=None`) route
+  through it. A framework-generated relation `isnull` (and a `Meta.filter_overrides` class running the shipped
+  `filter`; `filters/sets.py::_generated_null_test`) keeps its declared pair in the walk, whose terminal binds the
+  column the target's key stores (`FilterSet._routed_leaf_chain`, past a multi-table parent link or one-to-one pk),
+  and runs flat on the link column (`FilterSet._apply_flat_leaves` via `_related_column_path(..., through=True)`,
+  `utils/relations.py::stored_value_link`); 1616 of 1620 compiles over every fakeshop relation are byte-identical, the
+  other 4 (one MTI reverse one-to-one) differ only by a join alias. The walked `null_label` sentinel
+  (`_RelationNullTest`), the negated `FilteredRelation` alias probe (`Q(alias=None)`) and
+  `permissions.py::apply_cascade_permissions`' nullable-edge disjunct (`Q(<edge>=None)`; byte-identical SQL on all 48
+  nullable fakeshop edges) keep the relation's null test; the cascade leaked rows of a hidden target and dropped
+  unlinked rows beside a target column `isnull`. Grid: relay `exact` 14 to 2 and `isnull` 14 to 0 wrong cells, sync,
+  async and under visibility hooks; every cell right at the parent unchanged in rows and WHERE text. Limit,
+  documented in spec-027: a declared stock `ModelChoiceFilter` runs django-filter's `Filter.filter` and answers what
+  stock answers. Three `tests/filters/test_base.py` kwargs pins moved to the bare spelling (`id`, `shelf`, `tags`).
+  Docs: spec-027 (Decision 8, Edge case, slice checklist, Test plan, DoD 41), spec-034 (five homes, Borrowing
+  posture), GLOSSARY `apply_cascade_permissions` (pk 440), docstrings. Live: 13 new tests in
+  `test_crossing_lookup_filters_api.py` (module 91 rows) on test-local models; 12 failability mutants pinned; two
+  verifier rounds plus a tests-and-docs round checked by the coordinator. Package +75 lines. A column named `in` is
+  item 1004. Not run: coverage, the 3.10 floor, Postgres
 
 ## To do: found along the way
 
@@ -3757,12 +3779,6 @@ reference only: main has been refactored since.
   `exact`) over a field without `range` leaks a raw `FieldError: Unsupported lookup 'range'` from the served schema
   build (`filters/inputs.py::_refuse_form_serving_no_value`'s sample probe; `_PREPARATION_REFUSALS` does not catch
   `FieldError`). Measured verifying 974 (`.work/evidence/fix-i974-bounds/verify/width.json`), 2026-12-06
-- [ ] 1000. Not gated yet: a filter whose value is a related row (the generated relation filter, a GlobalID or raw-key
-  relation filter, `ModelChoiceFilter`, the `RelatedFilter` head) over a relation whose related model has a column
-  literally named `exact` hands Django `<relation>__exact=<value>`, which Django reads as that column: on main a
-  GlobalID for shelf 1 matches the book on the shelf whose `exact` column holds "1". Wrong rows, but only beside a
-  column named `exact`; the root fix is an unambiguous relation spelling in those filters' own `filter`. Measured
-  verifying 996 (`.work/evidence/fix-i996-exactcol/verify/`), 2026-12-06, unchanged by 996
 - [ ] 1002. (robustness) Two consumer-override shapes of item 870 still answer one way unwalked and another walked,
   left as they are when 870 was fixed: a `ModelMultipleChoiceFilter` subclass whose `filter` calls `super()`, on a
   to-many key with a non-pk `to_field_name`, answers stock's rows unwalked and `[]` walked
@@ -3771,6 +3787,11 @@ reference only: main has been refactored since.
   self-referential many-to-many answers the cleaned rows' own keys walked. Both are consumer code whose meaning the
   package cannot tell; a fix is a refusal or running the override twice. Measured fixing and verifying 870
   (`.work/evidence/fix-i870-tofield/`), 2026-12-06
+- [ ] 1004. (robustness) A related model column named `in` (reachable only through `type()` or `add_to_class`, since
+  `in` is a Python keyword) still shadows a relation `in` filter: Django reads `<relation>__in` as that column and
+  answers wrong rows (7 relay cells; the raw tier refuses at build). Item 996's `exact` guard stays as it is, since a
+  generalized guard flips a coincidentally right cell. Measured fixing item 1000
+  (`.work/evidence/spike-i1000-repro/`), 2026-12-06
 
 ## To do: holes found re-checking the fixes
 

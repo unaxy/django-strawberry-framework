@@ -83,8 +83,9 @@ depends on:
   selected explicitly; ``object_id`` is a scalar and never an edge. Reverse FK / reverse OneToOne,
   M2M, and ``GenericRelation`` stay outside parent-row cascade semantics and
   are skipped.
-- **Nullable edges only get the ``__isnull`` disjunct.** ``| Q(<edge>__isnull
-  =True)`` is added only when the Django field is nullable; a non-nullable
+- **Nullable edges only get the null disjunct.** ``| Q(<edge>=None)`` (Django's null
+  test of the link, which a target column named ``isnull`` cannot shadow as it shadows
+  ``<edge>__isnull``) is added only when the Django field is nullable; a non-nullable
   edge composes the bare membership test.
 
 The per-edge target-hook invocation is delegated to
@@ -571,7 +572,7 @@ def apply_cascade_permissions(
     target model row, the ones the edge's descriptor loads (seeded on the root
     call's explicit DB alias, or unrouted under an unrouted root -- identity
     hooks included), and intersects ``Q(<edge>__in=<visible>)`` (plus
-    ``| Q(<edge>__isnull=True)`` when the edge is nullable) into ``queryset``.
+    ``| Q(<edge>=None)`` when the edge is nullable) into ``queryset``.
     Edges whose target model has no registered type are skipped -- there is no
     visibility policy to apply. Returns a fresh instance of ``queryset``'s own
     class, same model and row type (a project ``QuerySet`` subclass in, that
@@ -730,7 +731,7 @@ def _walk(
         subquery = _validated_target_subquery(target_type, target_qs, field)
         condition = Q(**{f"{field.name}__in": subquery})
         if field.null:
-            condition |= Q(**{f"{field.name}__isnull": True})
+            condition |= Q(**{field.name: None})
         conditions.append(condition)
     # One `.filter` call: a per-edge call would re-clone the earlier edges'
     # subqueries on every iteration, so compose once after the walk.
