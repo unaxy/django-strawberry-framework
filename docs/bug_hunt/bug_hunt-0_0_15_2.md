@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 562 done, 98 to do. The CHANGELOG entries filed here moved to
+Progress: 563 done, 99 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3492,6 +3492,24 @@ Progress: 562 done, 98 to do. The CHANGELOG entries filed here moved to
   `::test_a_consumer_form_editing_its_fields_answers_as_django_filter` (18) and
   `::test_a_head_value_clean_supplies_runs_as_declared_whether_or_not_its_field_remains` (6); six failability proofs.
   spec-027, README, GLOSSARY. Not run: coverage, the 3.10 floor, Postgres. CHANGELOG 988
+- [x] 989. fixed: a visibility result that keeps rows by comparing a window function (a `get_queryset` return, a
+  `FilterSet.apply_*` / `OrderSet.apply_*` override result, a consumer `resolver=` source, an
+  `apply_cascade_permissions` root or edge, a hook's `Prefetch` child at any depth) raises `ConfigurationError` on
+  every surface, sync and async, optimizer on or off, naming the query's window annotations and the remedy
+  (`queryset.filter(pk__in=<Model.objects ranked>.values("pk"))`), where `node` / `nodes`, a connection `filter:`,
+  relation keys, a `RelatedFilter` branch and the cascade root served rows the hook hides and nested connections,
+  keyset page 2 and exclude / `not` arms lost rows it shows. `utils/querysets.py::_seal_or_defect` returns a
+  `windowed` defect for an uncombined query whose `where.contains_over_clause` holds, after the combinator branch (a
+  `union()` with a windowed branch is still served as its primary-key set; `sliced` wins where slices are refused);
+  `::_with_prefetch_children_served` refuses a windowed `Prefetch` child as `prefetch`; `::_WINDOWED_WHAT` /
+  `::_window_filter_detail` give one clause at `::_visibility_result_error`, `::_prepared_visibility_source`,
+  `::_validate_post_orderset_result` and `permissions.py`'s root and edge renderers. A window that is selected but
+  never compared, `Exists` over a windowed subquery and the `pk__in` remedy are served. This changes the answer for
+  a hook that fed only root lists, offset pages, `totalCount`, to-one relations, unoptimized nested lists or
+  default-locked mutations, where it answered correctly: the maintainer approved that on 2026-12-06. Pinned by
+  `examples/fakeshop/test_query/test_window_visibility_api.py` (73 live rows). Read over Django 5.2.16 to 5.2.19,
+  6.0 to 6.0.10 and 6.1 to 6.1.3; 5.2.20, 6.0.11 and 6.1.4 not read. Not run: coverage, the 3.10 floor, Postgres.
+  CHANGELOG entry: 990
 
 ## To do: found along the way
 
@@ -3594,6 +3612,7 @@ reference only: main has been refactored since.
 - [ ] 977. A walked relation whose target is reached through an exotic shape (a custom through model, a
   `ForeignObject`, a windowed target) crashes in `FilteredRelation` or in the `in` lookup. Reference `446a334f`
   scope 08, findings F01, F02, F04, F05, F06 (136 rows)
+  - In progress (Documentation review): FIX phase 3 (clone spike-i977-repro). F06 (the windowed target) is split out as 989.
 - [ ] 978. `FilterSet.apply_async` flat hops ignore the shard the constructor's queryset selected: they are preawaited
   through `_derive_flat_hop_visibility_async` on the input's alias, not the alias the constructed instance's queryset
   selected, so an async-only target hook raises `SyncMisuseError` under `FAKESHOP_SHARDED=1`. Reference `446a334f` scope
@@ -3614,6 +3633,11 @@ reference only: main has been refactored since.
   `name` beside `Meta.fields = {"name": ["icontains"]}`, a converter naming `exact` and `i_contains` alike) names the
   head's `Meta.fields` lookup list for the declared lookup, which no `Meta.fields` edit removes:
   `filters/inputs.py::_lookup_lever` answers the listed-lookup lever for a declared filter. (Found fixing 972)
+- [ ] 991. Not gated yet: a `get_queryset` whose `prefetch_related` carries Django's own sliced child
+  (`Prefetch("books", queryset=rows[:2])`) answers Django's raw `TypeError` "Cannot filter a query once a slice has
+  been taken." with the optimizer on, where the seal's other refusals are a `ConfigurationError` naming the remedy
+  (`utils/querysets.py::_with_prefetch_children_served`). Same on the parent of item 989's fix; seen by its
+  verifier, 2026-12-06
 
 ## To do: holes found re-checking the fixes
 

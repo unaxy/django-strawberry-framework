@@ -972,7 +972,7 @@ def _scoped_hint_prefetch(
     (``_build_child_queryset``), so the relation's resolver keys, which the hint
     records as optimizer-planned, are as scoped as a planned relation's. That
     seal also serves a combined hinted queryset as its primary-key set and fails
-    a sliced one closed, because the hook narrows what it is handed. Any other
+    a sliced or windowed one closed, because the hook narrows what it is handed. Any other
     target keeps the hinted queryset, rewritten only when it is combined:
     Django's reverse-FK prefetch adds the parent-batch predicate to the child
     queryset with ``query.add_q()``, which the combinator compiler drops, so a

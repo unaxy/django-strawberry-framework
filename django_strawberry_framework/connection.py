@@ -1789,7 +1789,7 @@ def _pipeline_sync(
     its ordering step
     (``django_strawberry_framework/utils/querysets.py::apply_sidecar_sync``):
     routing intent is frozen before the override is handed the queryset, and
-    the value it returns must still be a lazy, unsliced queryset of the
+    the value it returns must still be a lazy, unsliced, unwindowed queryset of the
     captured model's rows on the captured connection,
     because every later step here (the next sidecar, default ordering,
     optimizer, the Relay window) can only NARROW it. The visibility seal runs

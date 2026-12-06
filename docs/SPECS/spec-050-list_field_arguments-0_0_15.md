@@ -88,8 +88,8 @@ Release: [`django_strawberry_framework.__version__`][package-init] reads `"0.0.1
   - [ ] Sync and async paths run visibility, then `OrderSet`, then the offset/order guard,
         then the one raw-list slice.
   - [ ] The result of a public `OrderSet.apply_*` override is validated as an unevaluated,
-        unsliced, non-projection model queryset, a combinator served as its primary-key set,
-        before the final window; the seal's `require_unevaluated` option carries the
+        unsliced, unwindowed, non-projection model queryset, a combinator served as its
+        primary-key set, before the final window; the seal's `require_unevaluated` option carries the
         `evaluated` defect, and the post-sidecar message site arms every code it can reach.
   - [ ] Nonzero offset requires a materially active `orderBy` or still-effective model
         `Meta.ordering` on the post-visibility queryset; no pk tiebreaker and no `DISTINCT`
@@ -781,7 +781,9 @@ For a request carrying any non-null list argument, the color-specific queryset p
 3. Apply the target's `get_queryset` visibility hook through the shared sealed boundary,
    under `_DEFAULT_SEAL_POLICY` whether or not arguments are supplied. Its source seal
    rejects an already-sliced queryset before the consumer hook runs, and its result seal
-   rejects a hook-returned sliced queryset before later ordering or pagination. A combined
+   rejects a hook-returned sliced queryset before later ordering or pagination. Both seals
+   reject a queryset that filters by a window function's value (the `windowed` defect,
+   naming the remedy: rank `<Model>.objects` in a `pk__in` subquery). A combined
    queryset (`union`, `intersection`, or `difference`) is served at both seals as the set of
    primary keys it selects (built by
    `django_strawberry_framework/utils/querysets.py::_pk_membership_query_or_defect`), so the
@@ -801,10 +803,11 @@ For a request carrying any non-null list argument, the color-specific queryset p
    policy that sets `require_unevaluated`. The requirement is on the shape, never on the
    candidate's class: a custom `OrderSet.apply_*` returning a project's own `QuerySet`
    subclass is accepted, and what the pipeline carries forward is the seal's clone of it, of
-   that same class. That sealed output is unevaluated, unsliced, non-projection, and over the
-   same model and concrete table, with the input's effective database routing; a combined
-   result is served as its primary-key set, as a combined source is. A `Manager`, list,
-   `None`, wrong-model queryset, values/values-list queryset or populated `_result_cache` is a
+   that same class. That sealed output is unevaluated, unsliced, unwindowed, non-projection,
+   and over the same model and concrete table, with the input's effective database routing; a
+   combined result is served as its primary-key set, as a combined source is. A `Manager`,
+   list, `None`, wrong-model queryset, values/values-list queryset, populated `_result_cache`
+   or a filter on a window function's value (`windowed`, naming the remedy) is a
    schema-author defect and raises an actionable `ConfigurationError` naming the public apply
    method. A pending `_deferred_filter` is not a failure on any class: the clone's `query`
    read bakes it, as Django's own does. A sync-path awaitable is disposed and rejected under
@@ -818,13 +821,13 @@ For a request carrying any non-null list argument, the color-specific queryset p
 
    The seal's defect codes have one canonical ordering every message site shares and the
    checks run in: `type`, `table`, `routing` (only under a frozen routing record),
-   `evaluated`, `sliced`, `projection`, `combined`, `alias`. Routing is therefore compared
-   before the clone. Each message-building site renders only the subset it can reach: the
-   post-sidecar site,
+   `evaluated`, `sliced`, `projection`, `combined`, `windowed`, `alias`. Routing is therefore
+   compared before the clone. Each message-building site renders only the subset it can
+   reach: the post-sidecar site,
    `django_strawberry_framework/utils/querysets.py::_validate_post_orderset_result`, renders
-   `routing` and `combined` in their own wording and `type`, `table`, `evaluated`, `sliced`
-   and `projection` under one shape wording, with no `alias` arm because the routing check
-   subsumes it there; the two visibility sites,
+   `routing`, `combined` and `windowed` in their own wording and `type`, `table`,
+   `evaluated`, `sliced` and `projection` under one shape wording, with no `alias` arm
+   because the routing check subsumes it there; the two visibility sites,
    [`django_strawberry_framework/utils/querysets.py::_visibility_result_error`][querysets] and
    [`django_strawberry_framework/utils/querysets.py::_prepared_visibility_source`][querysets],
    reach neither `evaluated` nor `routing`, because no `get_queryset` seal sets
@@ -1773,7 +1776,7 @@ Where each part of the surface lives, keyed to the slice checklist:
 - A combined queryset is served as its primary-key set under every argument shape, omitted
   and all-null included; a combined shape that rewrite would change (`union(all=True)`, for
   one) fails closed with the `combined` defect.
-- A custom `OrderSet.apply_*` result must SEAL to a lazy, unsliced, model-row-shaped,
+- A custom `OrderSet.apply_*` result must SEAL to a lazy, unsliced, unwindowed, model-row-shaped,
   same-model, same-route queryset, a combinator served as its primary-key set. A `QuerySet`
   SUBCLASS is accepted and handed on as a clone of its own class. Same-route is a claim about
   the CONNECTION: the candidate's `_db` must equal the sealed source's (`None` included) and
@@ -2296,7 +2299,9 @@ routes through:
   ordered through a hiding type, projection, `_db` and `_hints` routing mismatch, a hint with a
   hostile `__eq__` / `__repr__`, `None` versus empty hints, and zero consumer dispatch on
   `__getattribute__` (`test_validate_post_orderset_result_*`); the evaluated and combined arms
-  assert the message text, not only the exception class;
+  assert the message text, not only the exception class; the `windowed` arm is pinned live
+  through a `GenreFilter.apply_sync` override in
+  `examples/fakeshop/test_query/test_window_visibility_api.py`;
 - routing intent as a frozen RECORD - `_db`, `_hints` (copied for an exact `dict`, otherwise
   held by identity), and the effective alias resolved through `ConnectionRouter` - taken
   before the public apply call: the accepted result is pinned to the alias resolved before
@@ -2671,12 +2676,12 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
 - [ ] Visibility runs before order; order runs before one combined slice; order permission
       failures occur before slicing.
 - [ ] Public `OrderSet.apply_*` results are mechanically validated as unevaluated, unsliced,
-      non-projection, same-model/same-route plain querysets, a combinator served as its
+      unwindowed, non-projection, same-model/same-route plain querysets, a combinator served as its
       primary-key set, with the accepted result pinned to the effective alias frozen before
       the override ran; custom overrides are documented as trusted to preserve the sealed
       input's predicates.
-- [ ] The shared visibility boundary rejects a pre-sliced source before the hook and a sliced
-      hook result afterward for both active and omitted arguments and in both execution
+- [ ] The shared visibility boundary rejects a pre-sliced or windowed source before the hook
+      and a sliced or windowed hook result afterward for both active and omitted arguments and in both execution
       colors, before any ordering runs; the list field adds no parallel query-state
       classifier. Non-queryset/`None` sources follow the explicit limit/order contracts and
       never silently ignore `orderBy`.

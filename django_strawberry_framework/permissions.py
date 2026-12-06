@@ -41,7 +41,8 @@ depends on:
 - **Hook returns are validated, then normalized.** A target hook must return
   a ``QuerySet`` over the edge target's concrete table (proxy / concrete
   siblings are compatible; unrelated models and MTI child querysets are not),
-  unsliced (a ``union()`` etc. arrives as its primary-key set), ungrouped (no aggregate
+  unsliced and unwindowed (a ``union()`` etc. arrives as its primary-key set; a filter on
+  a window function's value is refused, naming the ``pk__in`` remedy), ungrouped (no aggregate
   ``annotate`` / ``values()`` grouping), without field-specific
   ``distinct(...)``, and without an ``annotate(...)`` or ``extra(select=...)``
   alias shadowing the target column, and on the root alias -- re-projection is
@@ -131,6 +132,7 @@ from .utils.lazy import unwrap_lazy_object
 from .utils.querysets import (
     _CASCADE_SEAL_POLICY,
     _COMBINED_WHAT,
+    _WINDOWED_WHAT,
     SyncMisuseError,
     _defect_message,
     _prepared_visibility_source,
@@ -340,7 +342,8 @@ def _root_error_renderer(
     leak a raw ``TypeError`` mid-walk instead of the fail-closed configuration
     error); a combinator is walked as its primary-key set, which takes
     ``.filter(...)``, and a combinator that set would change fails closed. The
-    reachable codes are therefore ``type``, ``table``, ``sliced`` and ``combined``.
+    reachable codes are therefore ``type``, ``table``, ``sliced``, ``windowed`` and
+    ``combined``.
     """
 
     def _render(code: str, detail: str) -> str:
@@ -366,6 +369,8 @@ def _root_error_renderer(
                     f"apply_cascade_permissions for {name} got a combined root queryset; "
                     + _COMBINED_WHAT.format(model=introspection.name(model), detail=detail)
                 ),
+                "windowed": f"apply_cascade_permissions for {name} got a root queryset that "
+                + _WINDOWED_WHAT.format(model=introspection.name(model), detail=detail),
             },
             (code, detail),
             f"The apply_cascade_permissions root for {name}",
@@ -385,8 +390,8 @@ def _edge_error_renderer(
     composability checks (``utils/querysets.py::_normalized_visibility_result``);
     this seam keeps the cascade's path-rich per-edge prose on those failures.
     The ``type`` / ``table`` / ``alias`` / ``sliced`` wordings are the
-    cascade's established strings, ``combined`` shares the boundary's
-    combined-queryset text (``_COMBINED_WHAT``). The cascade runs
+    cascade's established strings, ``combined`` and ``windowed`` share the
+    boundary's texts (``_COMBINED_WHAT`` / ``_WINDOWED_WHAT``). The cascade runs
     under ``_CASCADE_SEAL_POLICY``, whose ``require_model_rows=False`` means the
     boundary never raises the ``projection`` code here - a ``.values()`` return
     is the cascade's supported input, not a defect - while its
@@ -427,6 +432,12 @@ def _edge_error_renderer(
                         detail=detail,
                     )
                 ),
+                "windowed": f"{name}.get_queryset returned a queryset for the cascade subquery on "
+                f"{edge} that "
+                + _WINDOWED_WHAT.format(
+                    model=introspection.name(field.related_model),
+                    detail=detail,
+                ),
                 "alias": (
                     f"{name}.get_queryset returned a queryset on alias "
                     f"{detail!r} for the cascade subquery on "
@@ -458,8 +469,8 @@ def _validated_target_subquery(
     re-projection-specific (``sliced`` refused; a combinator rewritten to its
     primary-key set, or refused as ``combined`` when that set would change its
     rows): by the time a return reaches this function it is a real ``QuerySet``
-    on the target's concrete table, on the root's explicit alias, unsliced, and
-    never a combinator. What stays
+    on the target's concrete table, on the root's explicit alias, unsliced,
+    unwindowed and never a combinator. What stays
     cascade-local is the RE-PROJECTION battery, the rejections with no boundary
     analogue because they exist only because this function calls
     ``.values(...)``. The accepted queryset is re-projected to
@@ -595,7 +606,7 @@ def apply_cascade_permissions(
             unrouted root (an unrouted hook return under a pinned root is
             repinned onto it -- the shared visibility boundary's alias
             contract); a hook return that is not
-            an unsliced, ungrouped, non-``distinct(...)``,
+            an unsliced, unwindowed, ungrouped, non-``distinct(...)``,
             non-column-shadowing queryset (a ``Manager`` is coerced through
             ``.all()``) over the edge target's concrete table.
         SyncMisuseError: a target type's ``get_queryset`` is ``async def``. The

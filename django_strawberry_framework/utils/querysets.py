@@ -29,8 +29,9 @@ related manager's pending filter, so a surface never windows stale or shared
 rows and never composes onto the hook's own object. The checks refuse a value
 that is not a ``QuerySet``, a queryset over another table, a sliced query a
 surface would recompose onto, a projection where model rows are required, a
-queryset routed off the resolution's alias, and a ``Prefetch`` child, at any
-depth, over a model its relation does not target or routed off that alias. A
+queryset routed off the resolution's alias, a query that filters by a window
+function's value, and a ``Prefetch`` child, at any depth, over a model its
+relation does not target, routed off that alias or filtering by a window. A
 ``union()`` / ``intersection()`` / ``difference()`` is served as the set of
 primary keys it selects, rewritten as a ``pk__in`` membership test the
 recomposing surfaces can narrow; a combinator with a branch over another model,
@@ -1349,7 +1350,7 @@ _PREFETCH_CHILD_POLICY: _SealPolicy[models.Model] = _SealPolicy(
 # contract every other bad-hook shape answers to.
 _LIST_RELATION_CHILD_POLICY: _SealPolicy[models.Model] = _SealPolicy(require_shared_alias=True)
 # Post-sidecar result policy, one for both public ``FilterSet.apply_*`` and
-# ``OrderSet.apply_*`` returns: model rows, unevaluated, unsliced, a combinator
+# ``OrderSet.apply_*`` returns: model rows, unevaluated, unsliced, unwindowed, a combinator
 # served as its primary-key set. The two sidecars hand back the same kind of object
 # to the same downstream steps, so they answer to one policy (Decision 8: a second
 # constant would differ on nothing).
@@ -1517,9 +1518,10 @@ def _validate_post_orderset_result(
         # rejection actionable. ``routing`` is the one defect that is not a shape
         # problem, so it keeps its own arm, and ``combined`` keeps the shared
         # combined-queryset text (``_COMBINED_WHAT``) because a combinator is served
-        # here unless it is a shape the primary-key rewrite would change. Spelled as
-        # an explicit per-code map rather than a ``_defect_message`` default so a code
-        # added to the seal without an arm here still self-names as a framework defect.
+        # here unless it is a shape the primary-key rewrite would change; ``windowed``
+        # keeps the shared window text (``_WINDOWED_WHAT``), which names the remedy.
+        # Spelled as an explicit per-code map rather than a ``_defect_message`` default so a
+        # code added to the seal without an arm here still self-names as a framework defect.
         #
         # ``alias`` is the one canonical code with no arm, because ``routing``
         # subsumes it at THIS site and nowhere else: the seal reaches the alias
@@ -1548,6 +1550,9 @@ def _validate_post_orderset_result(
         )
         messages["combined"] = f"{method_name} returned a combined queryset; " + (
             _COMBINED_WHAT.format(model=model_name, detail=defect[1])
+        )
+        messages["windowed"] = f"{method_name} returned a queryset that " + (
+            _WINDOWED_WHAT.format(model=model_name, detail=defect[1])
         )
         messages["routing"] = f"{method_name} changed database routing intent; {defect[1]}."
         raise ConfigurationError(_defect_message(messages, defect, method_name))
@@ -1594,7 +1599,7 @@ def apply_sidecar_sync(
     routing intent is frozen before the consumer override receives the
     queryset, and the value it hands back is validated against
     ``_SIDECAR_RESULT_POLICY`` (lazy, model rows of the captured model,
-    unsliced, a combinator served as its primary-key set, same routing)
+    unsliced, unwindowed, a combinator served as its primary-key set, same routing)
     before any later step sees it. Every
     step after a sidecar can only NARROW the sealed queryset (spec-030
     Decision 7), so an override that widens, re-routes, re-tables or
@@ -1719,7 +1724,11 @@ def _rewrite_order_term(entry: str | Combinable, model: type[models.Model]) -> s
 # compiler copies into every branch without a ``values()`` of its own (so the
 # combinator is computed over those columns); ``reverse()`` after a combinator
 # flips the outer ``standard_ordering``; an outer ``select_for_update()`` never
-# emits ``FOR UPDATE`` (``SQLCompiler.as_sql``), so it is no lost property.
+# emits ``FOR UPDATE`` (``SQLCompiler.as_sql``), so it is no lost property. ``windowed``
+# reads ``WhereNode.contains_over_clause``, ``sql.Query.annotations`` and each value's
+# ``BaseExpression.contains_over_clause``, the same in 5.2.16 .. 5.2.19, 6.0 .. 6.0.10 and
+# 6.1 .. 6.1.3; ``SQLCompiler.pre_sql_setup`` splits the ``where`` by the first before
+# ``get_qualify_sql`` nests the other conditions inside the window's subquery.
 
 
 def _combined_lost_property(
@@ -1882,7 +1891,8 @@ def _with_prefetch_children_served(
     lookups into the outer prefetch, whose relation predicate a combinator's compiler
     ignores; so a ``Prefetch(..., queryset=a.union(b))`` child is rewritten the way a
     combined hook result is, however deep it sits. A child over another model's table
-    is the ``table`` defect and a shape the rewrite would change is ``combined``.
+    is the ``table`` defect and a shape the rewrite would change is ``combined``; an
+    uncombined child that filters by a window function's value is ``prefetch`` too.
     ``queryset`` is returned as it is when no child below it changed.
     """
     rewritten: list[PrefetchLookup] = []
@@ -1921,6 +1931,15 @@ def _with_prefetch_children_served(
                     f"{child_db!r}, but this resolution reads alias {alias!r}; one "
                     "resolution never spans two database connections"
                 ),
+            )
+        if not child.query.combinator and child.query.where.contains_over_clause:
+            return None, (
+                "prefetch",
+                f"{introspection.name(parent)} prefetch {path!r} queryset "
+                + _WINDOWED_WHAT.format(
+                    model=introspection.name(child.model),
+                    detail=_window_filter_detail(child.query),
+                ).removesuffix("."),
             )
         served = _served_prefetch_child(child, alias)
         if served[1] is not None:
@@ -1984,10 +2003,10 @@ def _seal_or_defect(
     checks catch the shapes a surface cannot compose onto.
 
     The codes ``type`` / ``table`` / ``routing`` / ``evaluated`` / ``sliced`` /
-    ``projection`` / ``combined`` / ``prefetch`` / ``alias`` are the one vocabulary
-    every message-building site shares (a new code owes an arm at every site that can
-    reach it; ``prefetch`` carries its whole clause and ``_defect_message`` renders it
-    for every site). The checks run in this order:
+    ``projection`` / ``combined`` / ``windowed`` / ``prefetch`` / ``alias`` are the one
+    vocabulary every message-building site shares (a new code owes an arm at every site
+    that can reach it; ``prefetch`` carries its whole clause and ``_defect_message``
+    renders it for every site). The checks run in this order:
 
     - ``type`` -- not a ``QuerySet`` at all.
     - ``table`` -- the queryset's model, or a combinator branch's, is not the
@@ -2024,6 +2043,14 @@ def _seal_or_defect(
       ``.filter()`` / ``.only()`` after a combinator and silently drops a
       reverse-FK ``Prefetch``'s parent predicate from one. A branch over another
       model is the ``table`` defect.
+    - ``windowed`` -- on every surface, an uncombined query that filters by a
+      window function's value (its ``where`` ``contains_over_clause``): Django
+      evaluates that filter over the rows the query's other filters keep, so a
+      surface's own filter would recompute the window. A window's membership
+      depends on its source rows, which differ by surface, so it is refused, not
+      served as a primary-key set. A combinator's outer ``where`` is an unread copy
+      of its first branch's, so a windowed branch is served with the combinator; a
+      sliced windowed query is ``sliced`` where that check runs.
     - ``alias`` -- a queryset explicitly routed off ``required_alias``. For a
       top-level source an UNROUTED queryset (``_db is None``) is never an alias
       defect; the seal pins it with ``.using(required_alias)``. For a prefetch
@@ -2075,6 +2102,8 @@ def _seal_or_defect(
         if rewritten[1] is not None:
             return None, rewritten[1]
         queryset.query = rewritten[0]
+    elif query.where.contains_over_clause:
+        return None, ("windowed", _window_filter_detail(query))
     if policy.require_shared_alias:
         # A prefetch child: its explicit ``_db`` must EQUAL the outer effective alias,
         # INCLUDING when that alias is ``None`` (an unrouted parent forces an unrouted
@@ -2119,6 +2148,22 @@ _COMBINED_WHAT = (
     "rows: {detail}. Return an uncombined QuerySet (compose the branches with Q objects or "
     "pk__in subqueries) or drop that property from the branches."
 )
+# The clause every site renders for the ``windowed`` defect.
+_WINDOWED_WHAT = (
+    "filters by a window function's value ({detail}), which Django evaluates over the rows "
+    "the query's other filters keep, so each filter the surface adds (a Relay id, a filter "
+    "argument, a cursor, a relation) would recompute the window and serve other rows. "
+    "Rank {model}.objects in a subquery instead: return queryset.filter(pk__in=<{model}"
+    '.objects ranked>.values("pk")), whose ranks no row a surface hands the hook can change.'
+)
+
+
+def _window_filter_detail(query: sql.Query) -> str:
+    """Name the window annotations ``query`` carries (compared or not), for ``windowed``."""
+    names = [repr(name) for name, value in query.annotations.items() if value.contains_over_clause]
+    return (
+        f"its window annotations: {', '.join(names)}" if names else "an inline Window expression"
+    )
 
 
 def _coerced_manager_queryset(
@@ -2222,6 +2267,8 @@ def _visibility_result_error(
                     f"{name}.get_queryset returned a combined queryset; "
                     + _COMBINED_WHAT.format(model=model_name, detail=detail)
                 ),
+                "windowed": f"{name}.get_queryset returned a queryset that "
+                + _WINDOWED_WHAT.format(model=model_name, detail=detail),
                 "projection": (
                     f"{name}.get_queryset returned a {detail} projection; the "
                     f"visibility contract composes over {model_name} model rows, not a "
@@ -2347,6 +2394,8 @@ def _prepared_visibility_source(
                         f"apply_type_visibility for {name} got a combined source queryset; "
                         + _COMBINED_WHAT.format(model=model_name, detail=detail)
                     ),
+                    "windowed": f"apply_type_visibility for {name} got a source queryset that "
+                    + _WINDOWED_WHAT.format(model=model_name, detail=detail),
                     "projection": (
                         f"apply_type_visibility for {name} got a {detail} projection "
                         f"source; the visibility contract composes over {model_name} model "

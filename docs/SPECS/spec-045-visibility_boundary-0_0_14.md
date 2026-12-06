@@ -43,8 +43,8 @@ A single documentation slice.
 - [ ] **Slice 1 — Policy artifacts for the sealed boundary**
   - [ ] Numbered security decisions (below) covering the contract: the clone of
         the hook's source and result, the shape check, no identity fast path,
-        alias threading, queryset-shape rejections, the typed error contract, and
-        the threat model.
+        alias threading, queryset-shape rejections (a window comparison
+        included), the typed error contract, and the threat model.
   - [ ] This spec `docs/SPECS/spec-045-visibility_boundary-0_0_14.md` and its
         companions `*-terms.csv` and `*-rationale.md`.
   - [ ] The new glossary entries imported via the fakeshop glossary DB and
@@ -238,9 +238,11 @@ slice rejection. A consumer `OptimizerHint.prefetch(Prefetch(...))` on a relatio
 whose target overrides `get_queryset` takes the plain-list path with the hinted
 queryset as the seed the hook narrows
 (`django_strawberry_framework/optimizer/walker.py::_scoped_hint_prefetch`); it
-serves a combined seed as its primary-key set and refuses a sliced one. A hinted
-seed on a `Prefetch` without `to_attr` whose model is neither the lookup's
-target nor a proxy of it is refused at type build
+serves a combined seed as its primary-key set and refuses a sliced or windowed one
+(the windowed one with the source seal's text); on a target with no hook the hinted
+queryset is installed unscoped (a combined one is still served as its primary-key set,
+or refused at plan time when that set would change its rows). A hinted seed on a
+`Prefetch` without `to_attr` whose model is neither the lookup's target nor a proxy of it is refused at type build
 (`django_strawberry_framework/types/base.py::_validate_optimizer_hints`), hooked
 target or not, since Django builds the prefetched rows from the seed's model. A
 consumer `Prefetch(queryset=...)` in a root or hook `prefetch_related` that wins
@@ -282,11 +284,25 @@ table is the `table` defect, since the rewrite would match this model's rows by
 another table's primary keys; a shape the rewrite would serve different rows for
 (`union(all=True)`; a branch's annotations, `extra(select=...)`, `.values()` or
 `select_for_update`; an outer `.values()`, an ordering by a lookup, transform or
-other expression, or a slice) fails closed (`combined` defect).
+other expression, or a slice) fails closed (`combined` defect). On every surface
+an uncombined query whose `where` `contains_over_clause` (a filter on an annotated,
+aliased or inline `Window`) fails closed (`windowed` defect), naming the window
+annotations and the remedy (rank the model's own rows in a subquery:
+`queryset.filter(pk__in=<Model.objects ranked>.values("pk"))`): Django evaluates a window
+comparison over the rows the query's other conditions keep, so a surface's own
+narrowing would recompute the window, and since a window's membership depends on
+its source rows, which differ by surface, it is refused rather than rewritten. A
+combinator is checked as a combinator (its outer `where` is an unread copy of
+branch 0's), so a windowed branch is served with the union; a sliced windowed query
+is `sliced` where that check runs; a windowed `Prefetch` child is the `prefetch`
+defect; a window annotation the query selects but never compares is served.
 
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets] #"is_sliced" (slice /
 projection rejections);
+[`::_seal_or_defect`][querysets] #"contains_over_clause",
+[`::_window_filter_detail`][querysets] and
+[`::_with_prefetch_children_served`][querysets] (the window rejection);
 [`::_foreign_combined_model`][querysets] (the branch-table check);
 [`::_pk_membership_query_or_defect`][querysets] and
 [`::_combined_lost_property`][querysets] (the combinator rewrite and its refusals);
@@ -303,7 +319,9 @@ and the nested-connection gate
 `test_values_projection_result_fails_closed_on_read_surface`,
 `test_combined_query_branch_over_another_model_fails_closed`;
 [`examples/fakeshop/test_query/test_combined_visibility_api.py`][combined-visibility-tests]
-for every combinator shape over HTTP.
+for every combinator shape over HTTP;
+[`examples/fakeshop/test_query/test_window_visibility_api.py`][window-visibility-tests]
+for the window rejection on every surface and its remedy.
 
 **Deliberation.** The rejected copy-through of a combinator and the reason a
 cross-model branch is refused rather than rewritten are recorded in the
@@ -315,10 +333,10 @@ cross-model branch is refused rather than rewritten are recorded in the
 [`ConfigurationError`][glossary-configurationerror] (never a raw backend
 `OperationalError`, `TypeError`, `AttributeError`, or unclosed coroutine). The
 seal's defect codes are `type`, `table`, `routing`, `evaluated`, `sliced`,
-`projection`, `combined` and `alias`, checked in that order. `routing` and
-`evaluated` are reached only by the post-sidecar result seal (spec-050's
-surface); the `get_queryset` surfaces render the other six codes, each with
-bespoke consumer-facing wording. Each message-building site dispatches
+`projection`, `combined`, `windowed` and `alias`, checked in that order (`prefetch`
+last). `routing` and `evaluated` are reached only by the post-sidecar result seal
+(spec-050's surface); the `get_queryset` surfaces render the other seven codes, each
+with bespoke consumer-facing wording. Each message-building site dispatches
 exhaustively through `_defect_message`, so a code with no arm at a site
 self-names as a framework defect rather than borrowing another code's wording. A
 caller-supplied `render_error` seam lets the cascade keep its path-rich per-edge
@@ -387,7 +405,8 @@ post-sidecar result seal.
 | `sliced` | sliced query on a recomposing read surface | "Django forbids refiltering or reordering a sliced query" |
 | `projection` | non-`ModelIterable` row iterable on a model-row surface | "composes over `<Model>` model rows, not a `.values()` / `.values_list()` (or custom-iterable) projection" |
 | `combined` | a combinator whose primary-key set cannot represent its rows (duplicates, branch annotations / `extra(select=...)` / `.values()` / `select_for_update`, outer `.values()` / ordering by a lookup, transform or other expression / slice) | "serves a combined queryset as the set of `<Model>` primary keys it selects ... cannot be reduced to that set without changing its rows" |
-| `prefetch` | a `Prefetch` child over a model its relation does not target, or routed off the effective alias | "prefetch `'<path>'` queryset is over `<Model>` rows, but the `'<path>'` relation targets `<Model>` rows" / "is routed to alias" |
+| `windowed` | an uncombined query whose `where` compares a window function (an annotated, aliased or inline `Window`) | "filters by a window function's value (its window annotations: `'<annotation>'` / an inline Window expression) ... Rank `<Model>`.objects in a subquery instead: return queryset.filter(pk__in=<`<Model>`.objects ranked>.values("pk"))" |
+| `prefetch` | a `Prefetch` child over a model its relation does not target, routed off the effective alias, or comparing a window function | "prefetch `'<path>'` queryset is over `<Model>` rows, but the `'<path>'` relation targets `<Model>` rows" / "is routed to alias" |
 | `alias` | a return routed off an alias that differs from the pinned resolution | "cannot re-route a pinned resolution. Remove the `.using(...)` call." |
 
 ## Test plan
@@ -406,6 +425,10 @@ The seal / row-survival matrix (maintainer-invoked gates only, per `AGENTS.md`):
   path and its class-preserving narrowing.
 - `tests/optimizer/test_walker.py` — the walker's plain-list-relation and
   nested-connection child policies.
+- [`examples/fakeshop/test_query/test_window_visibility_api.py`][window-visibility-tests]
+  — the `windowed` refusal on every read and write surface (optimizer on and off,
+  async), at every message site, a sliced windowed hook, the served controls (a
+  windowed `union()` branch, a selected but uncompared window) and the remedy.
 - `django_strawberry_framework/utils/querysets.py` sits inside the repository's
   `fail_under = 100` coverage gate, so every branch the decisions above add is
   covered or the gate fails.
@@ -434,6 +457,10 @@ These are deliberate constraints of the contract above, not defects:
 - **A combined return is served as its primary-key set.** A shape that set
   cannot represent fails closed (Decision 5); compose the branches with `Q`
   objects or `pk__in` subqueries instead.
+- **A window comparison is refused, not served.** A return whose `where` compares
+  a window function fails closed on every surface (Decision 5); rank the model's
+  own rows (`Model.objects`) in a `pk__in` subquery instead, so the rank does not
+  depend on the rows a surface hands the hook.
 - **A hook's return keeps nothing it fetched.** The clone reads its rows again,
   so a hook that evaluates its return pays for the discarded rows in one extra
   query (Decision 3).
@@ -446,8 +473,8 @@ These are deliberate constraints of the contract above, not defects:
 
 - [ ] Numbered security decisions authored (above) covering the contract: the
       clone of the hook's source and result, the shape check, no identity fast
-      path, alias threading, queryset-shape rejections, the typed error contract,
-      and the threat model.
+      path, alias threading, queryset-shape rejections (a window comparison
+      included), the typed error contract, and the threat model.
 - [ ] Spec `docs/SPECS/spec-045-visibility_boundary-0_0_14.md` authored with its
       companions `*-terms.csv` and `*-rationale.md`.
 - [ ] The new glossary entries imported via the fakeshop glossary DB and
@@ -495,6 +522,7 @@ These are deliberate constraints of the contract above, not defects:
 <!-- examples/ -->
 
 [combined-visibility-tests]: ../../examples/fakeshop/test_query/test_combined_visibility_api.py
+[window-visibility-tests]: ../../examples/fakeshop/test_query/test_window_visibility_api.py
 
 <!-- scripts/ -->
 

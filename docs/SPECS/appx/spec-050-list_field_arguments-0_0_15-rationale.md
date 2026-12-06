@@ -450,7 +450,7 @@ So both fields' sidecar returns run one seal.
 [`::apply_sidecar_async`][utils-querysets] under the one `_SIDECAR_RESULT_POLICY`. Both fields
 therefore freeze the same routing intent before the consumer override receives the queryset and
 validate what it hands back on the same result axes - lazy, model rows of the captured model,
-unsliced, a combinator served as its primary-key set, same routing - before any later step,
+unsliced, unwindowed, a combinator served as its primary-key set, same routing - before any later step,
 including the Relay window, sees it.
 
 *Rejected:* Requiring an unevaluated `get_queryset` result on the list field when list arguments

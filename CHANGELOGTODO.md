@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 251 to do.
+Progress: 0 done, 252 to do.
 
 ## From dry-0_0_15_3
 
@@ -1208,6 +1208,15 @@ Progress: 0 done, 251 to do.
   its `clean` (or code after `super().full_clean()`) supplies that name's value now filters as django-filter does, in
   every logical arm and nested set, instead of failing the request with an unexpected error; a value the database
   cannot bind for such a name is refused under `__all__` and leaves `cleaned_data`
+- [ ] 990. CHANGELOG entry for item 989: a `get_queryset` hook (or a `FilterSet.apply_*` / `OrderSet.apply_*`
+  override, a consumer `resolver=` source, an `apply_cascade_permissions` root, or a hook's `Prefetch` child) that
+  keeps rows by comparing a window function now raises `ConfigurationError` on every surface, naming the window and
+  the remedy (`queryset.filter(pk__in=<Model.objects ranked>.values("pk"))`). Such hooks were silently wrong on most
+  surfaces: `node` / `nodes`, a connection `filter:`, relation keys, related filters, the cascade root, nested
+  connections and keyset page 2 exposed hidden rows or dropped visible ones. Answer change: a project whose window
+  hook fed only root lists, offset pages, `totalCount`, to-one relations, unoptimized nested lists or default-locked
+  mutations, where it answered correctly, now gets the error. A window the hook selects but never compares, and a
+  windowed branch of a `union()`, are still served
 
 ## From dry-upstream-0_0_15
 
