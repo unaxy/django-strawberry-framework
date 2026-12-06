@@ -30,6 +30,10 @@ correlates or joins its through rows. A declared model-choice filter whose ``que
 multi-table ancestor's rows across a key on a column the child declares is refused when its
 set publishes unless its own ``get_queryset`` or its set's ``__init__`` gives the rows; the
 target's, a descendant's, on a primary key the ancestor's, and a chained key's target rows answer.
+A stock ``ModelMultipleChoiceFilter`` on a to-many key compares, at the root and walked, what
+django-filter's ``get_filter_predicate`` builds from each cleaned row (its ``to_field_name``
+value against the relation's key) on a reverse key, a many-to-many, a self-referential one and
+one keyed on a ``to_field``, as a stock ``django_filters.FilterSet`` does.
 """
 
 import asyncio
@@ -50,6 +54,7 @@ from django.test.utils import CaptureQueriesContext, isolate_apps
 from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from django_filters import CharFilter, Filter, ModelChoiceFilter, ModelMultipleChoiceFilter
+from django_filters import FilterSet as StockFilterSet
 from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
@@ -3012,3 +3017,382 @@ def test_a_model_choice_queryset_carrying_its_relations_key_column_answers_over_
     """
     answer = _choice_key_answer(choice_key_tables, relation, chooser, driver)
     assert answer == ["first-owner"]
+
+
+def _code_choice_models() -> dict[str, type[Model]]:
+    """Return ``CodeOwner`` -> ``CodeTarget``, ``TextOwner`` -> ``TextTarget`` and a self-referential one.
+
+    Each target carries a unique ``code`` beside its primary key, so a choice cleaning by
+    ``code`` and the relation comparing the primary key name different rows; ``TextTarget``'s
+    primary key is its text ``code``, beside a unique text ``title``.
+    """
+
+    def model(label: str, fields: dict[str, object]) -> type[Model]:
+        attrs: dict[str, object] = {
+            "__module__": __name__,
+            "Meta": _round_trip_model_meta(f"live_code_choice_{label.lower()}"),
+            "name": db_models.CharField(max_length=40),
+            "code": db_models.IntegerField(unique=True, null=True),
+            **fields,
+        }
+        return require(type(f"CodeChoice{label}", (db_models.Model,), attrs), is_model_class)
+
+    target = model("Target", {})
+    owner = model("Owner", {"targets": db_models.ManyToManyField(target, related_name="owners")})
+    self_code = model(
+        "Self",
+        {"targets": db_models.ManyToManyField("self", symmetrical=False, related_name="sources")},
+    )
+    text_target = model(
+        "TextTarget",
+        {
+            "code": db_models.CharField(max_length=10, primary_key=True),
+            "title": db_models.CharField(max_length=10, unique=True),
+        },
+    )
+    text_owner = model(
+        "TextOwner",
+        {"targets": db_models.ManyToManyField(text_target, related_name="owners")},
+    )
+    return {
+        "target": target,
+        "owner": owner,
+        "self": self_code,
+        "text_target": text_target,
+        "text_owner": text_owner,
+    }
+
+
+@pytest.fixture
+def code_choice_tables(transactional_db: None) -> Generator[dict[str, type[Model]]]:
+    """Give the checked test-local code-choice models real tables, no example model added."""
+    _ = transactional_db
+    with isolate_apps("apps.library"):
+        tables = _code_choice_models()
+        assert [model.check() for model in tables.values()] == [[] for _model in tables]
+        with model_tables(*tables.values()):
+            yield tables
+
+
+def _stock_names(attrs: dict[str, object], rows: QuerySet[Model], value: object) -> list[str]:
+    """Answer ``value`` through a stock ``django_filters.FilterSet`` declaring ``attrs``."""
+    stock = type("StockCodeChoice", (StockFilterSet,), dict(attrs))
+    raw = stock(data={"probe": value}, queryset=rows)
+    assert raw.is_valid(), raw.errors
+    return list(raw.qs.order_by("name").values_list("name", flat=True))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("hidden", [False, True], ids=["visible", "hidden"])
+@pytest.mark.parametrize("excluded", [False, True], ids=["include", "exclude"])
+def test_stock_choice_uses_configured_native_predicate_over_http(
+    code_choice_tables: dict[str, type[Model]],
+    *,
+    hidden: bool,
+    excluded: bool,
+) -> None:
+    """The filter field's ``to_field_name`` value, not the cleaned row's key, is compared walked.
+
+    django-filter's ``get_filter_predicate`` compares the cleaned row's ``code`` (7) with the
+    relation's target key, which names the other row (pk 7, code 8): the walked leaf (a
+    ``RelatedFilter`` on the relation, its target type hiding that row or none) answers that
+    comparison over the visible target rows.
+    """
+    target, owner = code_choice_tables["target"], code_choice_tables["owner"]
+    native_target = target._default_manager.create(id=7, name="native-target", code=8)
+    selected_target = target._default_manager.create(id=8, name="selected-target", code=7)
+    native_owner = owner._default_manager.create(name="native-owner")
+    selected_owner = owner._default_manager.create(name="selected-owner")
+    _ = call_method(read_attr(native_owner, "targets"), "add", native_target)
+    _ = call_method(read_attr(selected_owner, "targets"), "add", selected_target)
+    attrs: dict[str, object] = {
+        "probe": ModelMultipleChoiceFilter(
+            field_name="targets",
+            queryset=target._default_manager.all(),
+            to_field_name="code",
+            exclude=excluded,
+        ),
+        "Meta": type("Meta", (), {"model": owner, "fields": ["name"]}),
+    }
+    stock = type("NativeConfiguredChoice", (StockFilterSet,), dict(attrs))
+    raw = stock(data={"probe": [7]}, queryset=owner._default_manager.all())
+    assert raw.is_valid(), raw.errors
+    cleaned = call_method(read_attr(raw.form, "cleaned_data"), "__getitem__", "probe")
+    assert [read_attr(row, "pk") for row in list_of(cleaned)] == [
+        read_attr(selected_target, "pk"),
+    ]
+    assert list(raw.qs.order_by("name").values_list("name", flat=True)) == (
+        ["selected-owner"] if excluded else ["native-owner"]
+    )
+    child = type(
+        "ConfiguredChoiceChild",
+        (FilterSet,),
+        {"Meta": type("Meta", (), {"model": target, "fields": []})},
+    )
+    attrs["hop"] = RelatedFilter(child, field_name="targets")
+    filters = type("ConfiguredChoiceFilters", (FilterSet,), dict(attrs))
+    rows_node(target, (lambda rows: rows.exclude(name="native-target")) if hidden else None)
+    schema = _schema(filters, owner, "name")
+    payload = _post(schema, "name", {"where": {"probe": [7]}})
+    expected = (
+        ["native-owner", "selected-owner"]
+        if hidden and excluded
+        else []
+        if hidden
+        else ["selected-owner"]
+        if excluded
+        else ["native-owner"]
+    )
+    assert _answer(payload) == expected, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("hidden", [False, True], ids=["visible", "hidden"])
+@pytest.mark.parametrize("excluded", [False, True], ids=["include", "exclude"])
+def test_stock_self_m2m_choice_uses_native_configured_predicate_over_http(
+    code_choice_tables: dict[str, type[Model]],
+    *,
+    hidden: bool,
+    excluded: bool,
+) -> None:
+    """An auto-created self-referential many-to-many compares the ``to_field_name`` value walked too.
+
+    The walk through a ``RelatedFilter`` whose ``queryset`` hides the row the comparison
+    names, or none, answers django-filter's comparison over the visible rows.
+    """
+    target = code_choice_tables["self"]
+    native_target = target._default_manager.create(id=7, name="target-seven", code=8)
+    selected_target = target._default_manager.create(id=8, name="target-eight", code=7)
+    native_owner = target._default_manager.create(id=1, name="native-owner", code=100)
+    selected_owner = target._default_manager.create(id=2, name="selected-owner", code=101)
+    _ = call_method(read_attr(native_owner, "targets"), "add", native_target)
+    _ = call_method(read_attr(selected_owner, "targets"), "add", selected_target)
+    attrs: dict[str, object] = {
+        "probe": ModelMultipleChoiceFilter(
+            field_name="targets",
+            queryset=target._default_manager.filter(pk__in=[7, 8]),
+            to_field_name="code",
+            exclude=excluded,
+        ),
+        "Meta": type("Meta", (), {"model": target, "fields": ["name"]}),
+    }
+    stock = type("NativeSelfConfiguredChoice", (StockFilterSet,), dict(attrs))
+    raw = stock(data={"probe": [7]}, queryset=target._default_manager.all())
+    assert raw.is_valid(), raw.errors
+    cleaned = call_method(read_attr(raw.form, "cleaned_data"), "__getitem__", "probe")
+    assert [read_attr(row, "pk") for row in list_of(cleaned)] == [read_attr(selected_target, "pk")]
+    assert list(raw.qs.order_by("name").values_list("name", flat=True)) == (
+        ["selected-owner", "target-eight", "target-seven"] if excluded else ["native-owner"]
+    )
+    child = type(
+        "SelfConfiguredChoiceChild",
+        (FilterSet,),
+        {"Meta": type("Meta", (), {"model": target, "fields": []})},
+    )
+    attrs["hop"] = RelatedFilter(
+        child,
+        field_name="targets",
+        queryset=target._default_manager.exclude(pk=read_attr(native_target, "pk"))
+        if hidden
+        else target._default_manager.all(),
+    )
+    filters = type("SelfConfiguredChoiceFilters", (FilterSet,), dict(attrs))
+    schema = _schema(filters, target, "name")
+    payload = _post(schema, "name", {"where": {"probe": [7]}})
+    expected = (
+        [
+            "native-owner",
+            "selected-owner",
+            "target-eight",
+            "target-seven",
+        ]
+        if hidden and excluded
+        else []
+        if hidden
+        else ["selected-owner", "target-eight", "target-seven"]
+        if excluded
+        else ["native-owner"]
+    )
+    assert _answer(payload) == expected, payload
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("excluded", [False, True], ids=["include", "exclude"])
+@pytest.mark.parametrize(
+    "walk",
+    [
+        "unwalked",
+        "related-filter",
+        "hiding-another-issue",
+        "hiding-the-compared-issue",
+    ],
+)
+@pytest.mark.parametrize(
+    "to_field_name",
+    [
+        None,
+        "pk",
+        "number",
+        "title",
+    ],
+    ids=[
+        "unset",
+        "pk",
+        "number",
+        "title",
+    ],
+)
+def test_a_reverse_key_choice_answers_what_django_filter_compares_walked_or_not(
+    to_field_name: str | None,
+    walk: str,
+    *,
+    excluded: bool,
+) -> None:
+    """``field_name="issues"`` answers one comparison at the root and walked, whatever ``to_field_name``.
+
+    Issue 7 (number and title 8) belongs to ``native``, issue 8 (number and title 7) to
+    ``selected``: key 7 cleans to issue 7, or by ``number`` or ``title`` to issue 8, whose
+    ``number`` or ``title`` django-filter then compares with the issue key, naming issue 7
+    again (``title`` is also a method of the text it holds, so it is read once). The root (no
+    hop, no hiding type) and the walk (a ``RelatedFilter``, or an ``Issue`` type hiding another
+    issue) answer the stock rows; a type hiding issue 7 leaves no visible issue the comparison
+    names.
+    """
+    periodicals = {
+        name: models.Periodical.objects.create(name=name)
+        for name in ("native", "other", "selected")
+    }
+    for pk, owner, number in ((7, "native", 8), (8, "selected", 7), (9, "other", 9)):
+        models.Issue.objects.create(
+            id=pk,
+            periodical=periodicals[owner],
+            number=number,
+            title=str(number),
+        )
+    value = ["7"] if to_field_name == "title" else [7]
+    attrs: dict[str, object] = {
+        "probe": ModelMultipleChoiceFilter(
+            field_name="issues",
+            queryset=models.Issue.objects.all(),
+            to_field_name=to_field_name,
+            exclude=excluded,
+        ),
+        "Meta": type("Meta", (), {"model": models.Periodical, "fields": ["name"]}),
+    }
+    stock = _stock_names(attrs, models.Periodical.objects.all(), value)
+    assert stock == (["other", "selected"] if excluded else ["native"])
+    if walk == "related-filter":
+        child = type(
+            "IssueChoiceChild",
+            (FilterSet,),
+            {"Meta": type("Meta", (), {"model": models.Issue, "fields": []})},
+        )
+        attrs["hop"] = RelatedFilter(child, field_name="issues")
+        rows_node(models.Issue)
+    if walk.startswith("hiding"):
+        hidden = 7 if walk == "hiding-the-compared-issue" else 9
+        rows_node(models.Issue, lambda rows: rows.exclude(pk=hidden))
+    filters = type("IssueChoiceFilters", (FilterSet,), attrs)
+    schema = _schema(filters, models.Periodical, "name")
+    payload = _post(schema, "name", {"where": {"probe": value}})
+    if walk == "hiding-the-compared-issue":
+        stock = ["native", "other", "selected"] if excluded else []
+    assert _answer(payload) == stock, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("walk", ["unwalked", "related-filter", "hiding"])
+@pytest.mark.parametrize(
+    ("to_field_name", "expected"),
+    [
+        pytest.param(None, ["first-owner"], id="unset"),
+        pytest.param("pk", ["matched-owner"], id="pk"),
+        pytest.param("code", ["matched-owner"], id="code"),
+    ],
+)
+def test_a_choice_across_a_to_field_key_answers_what_django_filter_compares_walked_or_not(
+    choice_key_tables: dict[str, type[Model]],
+    to_field_name: str | None,
+    expected: list[str],
+    walk: str,
+) -> None:
+    """A many-to-many keyed on ``code`` compares what django-filter's predicate builds.
+
+    Row 7 (code 101) links ``first-owner``, row 8 (code 7) ``matched-owner``. Unset, key 7
+    cleans to row 7 and the relation compares its ``code``; by ``pk`` django-filter compares
+    7 itself, and by ``code`` the cleaned row 8's ``code``, with the key column ``code``: row
+    8. Row 9 (code 301) links ``bare-owner`` and no value names it. The root, the walk
+    through a ``RelatedFilter`` and the walk under target types hiding row 9 answer the stock
+    rows.
+    """
+    descendant, owner = choice_key_tables["descendant"], choice_key_tables["owner"]
+    grandchild = choice_key_tables["grandchild"]
+    rows = [
+        grandchild._default_manager.create(id=7, name="first", serial=201, code=101),
+        grandchild._default_manager.create(id=8, name="matched", serial=7, code=7),
+        grandchild._default_manager.create(id=9, name="hidden", serial=301, code=301),
+    ]
+    for name, onto in zip(("first-owner", "matched-owner", "bare-owner"), rows, strict=True):
+        row = owner._default_manager.create(name=name)
+        _ = call_method(read_attr(row, "own_key"), "add", onto)
+    attrs: dict[str, object] = {
+        "probe": ModelMultipleChoiceFilter(
+            field_name="own_key",
+            queryset=descendant._default_manager.all(),
+            to_field_name=to_field_name,
+        ),
+        "Meta": type("Meta", (), {"model": owner, "fields": ["name"]}),
+    }
+    assert _stock_names(attrs, owner._default_manager.all(), [7]) == expected
+    if walk == "related-filter":
+        child = type(
+            "ToFieldChoiceChild",
+            (FilterSet,),
+            {"Meta": type("Meta", (), {"model": descendant, "fields": []})},
+        )
+        attrs["hop"] = RelatedFilter(child, field_name="own_key")
+    for target in (choice_key_tables["ancestor"], descendant):
+        rows_node(target, (lambda rows: rows.exclude(name="hidden")) if walk == "hiding" else None)
+    filters = type("ToFieldChoiceFilters", (FilterSet,), attrs)
+    payload = _post(_schema(filters, owner, "name"), "name", {"where": {"probe": [7]}})
+    assert _answer(payload) == expected, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("walk", ["unwalked", "related-filter", "hiding-another-target"])
+def test_a_text_keyed_choice_by_a_column_named_like_a_text_method_answers_what_stock_compares(
+    code_choice_tables: dict[str, type[Model]],
+    walk: str,
+) -> None:
+    """A text primary key compared with a ``title`` value reads ``title`` once.
+
+    ``to_field_name="title"`` cleans ``"a"`` to target ``b`` (title ``"a"``), whose ``title``
+    django-filter compares with the text key, naming target ``a``. ``title`` is also a method
+    of the text the key holds, so a second read would hand Django a bound method: the root, the
+    walk through a ``RelatedFilter`` and the walk under a type hiding target ``c`` answer stock.
+    """
+    target, owner = code_choice_tables["text_target"], code_choice_tables["text_owner"]
+    for code, title, name in (("a", "b", "native"), ("b", "a", "selected"), ("c", "c", "other")):
+        row = owner._default_manager.create(name=f"{name}-owner")
+        onto = target._default_manager.create(code=code, title=title, name=f"target-{code}")
+        _ = call_method(read_attr(row, "targets"), "add", onto)
+    attrs: dict[str, object] = {
+        "probe": ModelMultipleChoiceFilter(
+            field_name="targets",
+            queryset=target._default_manager.all(),
+            to_field_name="title",
+        ),
+        "Meta": type("Meta", (), {"model": owner, "fields": ["name"]}),
+    }
+    assert _stock_names(attrs, owner._default_manager.all(), ["a"]) == ["native-owner"]
+    if walk == "related-filter":
+        child = type(
+            "TextChoiceChild",
+            (FilterSet,),
+            {"Meta": type("Meta", (), {"model": target, "fields": []})},
+        )
+        attrs["hop"] = RelatedFilter(child, field_name="targets")
+    rows_node(target, (lambda rows: rows.exclude(code="c")) if walk.startswith("hiding") else None)
+    filters = type("TextChoiceFilters", (FilterSet,), attrs)
+    payload = _post(_schema(filters, owner, "name"), "name", {"where": {"probe": ["a"]}})
+    assert _answer(payload) == ["native-owner"], payload

@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 569 done, 99 to do. The CHANGELOG entries filed here moved to
+Progress: 570 done, 99 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3609,6 +3609,21 @@ Progress: 569 done, 99 to do. The CHANGELOG entries filed here moved to
   like a relation path) belong to open items 910 and 921. Live: `test_crossing_lookup_filters_api.py` 13 rows (5
   crossing, 2 related-row, 6 registered transforms), 3 mutants plus 2 verifier mutants pinned, two verifier rounds.
   Package +3 lines. Not run: coverage, the 3.10 floor, Postgres. The wrong-rows case beside it is item 1000
+- [x] 870. fixed (answer change): a walked `ModelMultipleChoiceFilter` on a to-many relation key compares what
+  django-filter's own `get_filter_predicate` builds from each cleaned row (`filters/sets.py::_relation_key_value`,
+  handed the declared leaf by `::_LeafChain.terminal_value`): the `attname` read applies only to an instance operand,
+  otherwise the cleaned instance reaches the terminal, whose shared form field reads `to_field_name` once. The root
+  and every walk (a `RelatedFilter` hop, a hiding target type, `not` / `and` / `or`, raw form, nested, flat, async,
+  `conjoined`, `exclude`) now answer stock django-filter's rows among the visible ones, on a reverse key, a
+  many-to-many, a self-referential one, a GenericRelation and a `to_field` key; before, the walked channel answered
+  the rows whose `to_field_name` column equals the sent value. Two accepted moves beside it: `to_field_name="pk"` on a
+  many-to-many keyed on a `to_field` (two answers at the parent), and a text key or a column named like a method of
+  its value (`title`), which raised when walked. Unchanged: unwalked leaves, `to_field_name` unset or `"pk"` on a
+  pk-keyed relation, `ModelChoiceFilter`, CSV, the documented `field_name="branch__name", to_field_name="name"` idiom,
+  item 819's errors, item 979's refusal. Live: five tests in `test_relation_key_overrides_api.py` (52 rows, 24 failed
+  at the parent); the verifier's 87-row probe equals stock on every walked row (77 failed at the parent); 5 mutants
+  plus 2 verifier mutants pinned; two verifier rounds. Package +11 lines. Consumer overrides are item 1002. Not run:
+  coverage, the 3.10 floor, Postgres
 
 ## To do: found along the way
 
@@ -3617,12 +3632,6 @@ Progress: 569 done, 99 to do. The CHANGELOG entries filed here moved to
   `ConfigurationError` naming the declaration and the filter family rewraps both
   (`tests/orders/test_finalizer.py::test_an_unresolved_target_two_sets_down_raises_its_import_error_at_finalize` pins
   the bare error). Found fixing 752
-- [ ] 870. (robustness) A `ModelMultipleChoiceFilter` with a `to_field_name` on a to-many relation key answers by the
-  `to_field_name` column walked and by the target key unwalked: `field_name="issues", to_field_name="number"` on a
-  `Periodical` set answers `[]` at the root (django-filter's `issues=100` against the Issue pk) and the issues
-  numbered 100 / 101 through a flat or raw parent key (`filters/sets.py::_LeafChain.terminal_value` /
-  `_relation_key_value` re-read the cleaned instances' keys). One declaration, two answers, the 789 family; a forward
-  key (`CardItem.card`, `number`) answers `[]` both ways. Found fact-finding 819
 - [ ] 909. (robustness) A `FilteredRelation` alias a package `FilterSet.filter_queryset` override adds
   (`super().filter_queryset(queryset.alias(kids=FilteredRelation("issues")))`), compared as the relation itself by
   `ListFilter(field_name="kids", lookup_expr="in")` or `RangeFilter(field_name="kids", lookup_expr="exact")`, is not
@@ -3749,6 +3758,14 @@ reference only: main has been refactored since.
   GlobalID for shelf 1 matches the book on the shelf whose `exact` column holds "1". Wrong rows, but only beside a
   column named `exact`; the root fix is an unambiguous relation spelling in those filters' own `filter`. Measured
   verifying 996 (`.work/evidence/fix-i996-exactcol/verify/`), 2026-12-06, unchanged by 996
+- [ ] 1002. (robustness) Two consumer-override shapes of item 870 still answer one way unwalked and another walked,
+  left as they are when 870 was fixed: a `ModelMultipleChoiceFilter` subclass whose `filter` calls `super()`, on a
+  to-many key with a non-pk `to_field_name`, answers stock's rows unwalked and `[]` walked
+  (`filters/sets.py::_KeyMatch.named_rows` reads the instances' pks; routing it through the shipped predicate broke a
+  pk-reading override that answers correctly today); a consumer `get_filter_predicate` override on an auto-created
+  self-referential many-to-many answers the cleaned rows' own keys walked. Both are consumer code whose meaning the
+  package cannot tell; a fix is a refusal or running the override twice. Measured fixing and verifying 870
+  (`.work/evidence/fix-i870-tofield/`), 2026-12-06
 
 ## To do: holes found re-checking the fixes
 

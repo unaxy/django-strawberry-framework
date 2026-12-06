@@ -1949,20 +1949,31 @@ def _model_choice_members(value: object) -> list[models.Model] | None:
     return None
 
 
-def _relation_key_value(value: object, attname: str) -> object:
+def _relation_key_value(value: object, attname: str, declared: Filter | None = None) -> object:
     """Read a relation-key leaf's model-choice value as the key column it compares.
 
     django-filter's model-choice filters clean to model instances (one, a list,
     or a queryset, ``_model_choice_members``), which a relation lookup normalizes to
     the key column and a plain column lookup rejects; a shipped to-many key leaf re-read
-    against the target rows' own key column (``FilterSet._leaf_chain``) gets each
-    instance's ``attname`` value instead. Every other value (a raw key, a GlobalID)
-    passes unchanged.
+    against the target rows' own key column (``FilterSet._leaf_chain``) gets instead the
+    ``attname`` value of the instance a ``declared`` model-multiple-choice filter's own
+    ``get_filter_predicate`` compares (any other filter's: the cleaned one). Where that
+    predicate compares no instance (a ``to_field_name`` value), the cleaned instance
+    passes as is: the terminal shares the declared form field, so its own predicate reads
+    it, once. Every other value (a raw key, a GlobalID) passes unchanged.
     """
     members = _model_choice_members(value)
     if members is None:
         return value
-    keys = [read_attr(member, attname) for member in members]
+    operands: list[object] = (
+        [next(iter(declared.get_filter_predicate(each).values())) for each in members]
+        if isinstance(declared, ModelMultipleChoiceFilter)
+        else [*members]
+    )
+    keys = [
+        read_attr(operand, attname) if isinstance(operand, models.Model) else each
+        for each, operand in zip(members, operands, strict=True)
+    ]
     return keys[0] if isinstance(value, models.Model) else keys
 
 
@@ -2394,7 +2405,7 @@ class _LeafChain:
             if built is seed:
                 return None
             _replay_active_choice(terminal)
-        return _relation_key_value(value, self.to_many_key.attname)
+        return _relation_key_value(value, self.to_many_key.attname, declared)
 
 
 @dataclass(frozen=True)

@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 256 to do.
+Progress: 0 done, 257 to do.
 
 ## From dry-0_0_15_3
 
@@ -1239,6 +1239,14 @@ Progress: 0 done, 256 to do.
   the shelf has a column `exact`) publishes and filters as that column, as Django and django-filter read it, instead
   of being refused at schema build as a relation-key compare. Filters whose value is a related row (GlobalID and
   raw-key relation filters, `ModelChoiceFilter`, `RelatedFilter`) are unchanged
+- [ ] 1003. CHANGELOG entry for item 870 (answer change): a walked `ModelMultipleChoiceFilter` on a to-many relation
+  key (a `RelatedFilter` on the relation, or a target type whose `get_queryset` hides rows) compares what
+  django-filter's own `get_filter_predicate` builds from each cleaned row, its `to_field_name` value against the
+  relation's key, as a stock `django_filters.FilterSet` and the unwalked leaf do. Before, it answered the rows whose
+  `to_field_name` column equals the sent value: `field_name="issues", to_field_name="number"` now answers the same
+  rows walked or not, among the visible ones. A `to_field_name="pk"` on a many-to-many keyed on a `to_field` moves the
+  same way, and a column named like a method of the value it holds (`title`) no longer raises when walked. The
+  documented column-path idiom (`field_name="branch__name", to_field_name="name"`) is unchanged
 
 ## From dry-upstream-0_0_15
 
