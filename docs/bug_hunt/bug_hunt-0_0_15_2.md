@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 564 done, 100 to do. The CHANGELOG entries filed here moved to
+Progress: 565 done, 100 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3533,6 +3533,16 @@ Progress: 564 done, 100 to do. The CHANGELOG entries filed here moved to
   `test_a_related_filter_across_a_split_level_through_builds_and_answers_its_set_over_http` and
   `test_a_through_model_the_walk_joins_or_a_method_filter_answers_over_http` (86 rows). Left as it was and filed:
   993, 994. Not run: coverage, the 3.10 floor, Postgres. CHANGELOG entry: 992
+- [x] 978. not a defect, no change (robustness); the contract question is filed as 995. The shape needs a
+  `FilterSet` whose own `__init__` re-pins `self.queryset` to another database alias, a hand-written resolver
+  calling `apply_async` directly, a target type whose `get_queryset` is async-only, and a multi-database project. No
+  README, GLOSSARY or spec sentence presents a constructor re-pin for relation hops (spec-027 names it for
+  annotation owners only), the wire cannot select an alias, and the package's own resolvers never serve the shape:
+  `utils/querysets.py::apply_sidecar_async` refuses the changed routing with a `ConfigurationError`. The outcome is
+  always an error, never wrong-shard or hidden rows: the reference's 16 rows run unadapted on main under
+  `FAKESHOP_SHARDED=1` give 8 passed (sync hooks answer on the instance's alias) and 8 failed with `SyncMisuseError`
+  (the async-only rows), because `FilterSet.apply_async` preawaits flat hops on the input queryset's alias while
+  `_apply_relation_leaf` reads them on the constructed instance's. Evidence 2026-12-06, main `e76fe7e6`
 
 ## To do: found along the way
 
@@ -3632,14 +3642,10 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 978. `FilterSet.apply_async` flat hops ignore the shard the constructor's queryset selected: they are preawaited
-  through `_derive_flat_hop_visibility_async` on the input's alias, not the alias the constructed instance's queryset
-  selected, so an async-only target hook raises `SyncMisuseError` under `FAKESHOP_SHARDED=1`. Reference `446a334f` scope
-  09 F09-01, `test_async_ordinary_hops_use_constructor_selected_shard` (8 async rows; the reference's
-  `_apply_async_staged` does not exist at HEAD) (regraded 2026-12-05)
 - [ ] 979. A filter instance of a parent model class raises `AttributeError` on a non-pk column, and a stock
   `ModelMultipleChoiceFilter`'s `to_field_name` is ignored on a to-many relation (see 870 for the same filter's
   robustness row). Reference `446a334f` scope 11, F11-01 and F11-V3
+  - In progress (Documentation review): FIX phase 2 (read-only).
 - [ ] 984. docs/README.md's `DjangoModelFormMutation` paragraph that opens "The two bases return different payloads on
   purpose" still says an update omitting a field, or a `forms.JSONField` over any column, "binds what the form presents
   for it, the field's `prepare_value` of its initial", the mechanism `b48a7181` removed: an omitted field is now
@@ -3674,6 +3680,14 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
+- [ ] 995. Decide: spec-027 says of annotation owners that "the constructed instance's queryset alias keys both
+  async readiness and owner acquisition, including a consumer constructor selecting another database", and
+  `FilterSet._annotation_owner_alias` does that. Ordinary relation hops do not (item 978): after a
+  `FilterSet.__init__` re-pins `self.queryset` to another alias, `apply_async` called from a hand-written resolver
+  raises `SyncMisuseError` for an async-only target hook, where a sync hook answers. Either state that a constructor
+  re-pin is supported for annotation owners only, or make ordinary hops follow the constructed alias too (re-derive
+  flat hops on `_annotation_owner_alias()` after construction, for the root and each logical arm; the reference
+  `446a334f` scope 09 F09-01, 8 sharded async rows). (Found grading 978)
 - [ ] 987. Decide: spec-027 Decision 4's `ListFilter` / `ArrayFilter` row says a relation's elements "are cleaned as
   the target column the relation compares on (its `to_field`, else the primary key), as `<relation>__<that column>`
   cleans it", with no carve-out. For a relation keyed on a unique `ArrayField` that is false today (item 975): members
