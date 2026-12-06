@@ -1383,16 +1383,17 @@ class _ElementField(Field):
     the package ``FilterSet``'s own ``filter_queryset`` passes on resolves gets its
     ``element_field`` there and is cleaned again
     (``filters/sets.py::FilterSet._clean_late_comparisons``).
-    Any other ``None`` element, one inside such a member included, stays ``None``, and a
-    value that is not a list or tuple, or a field with no ``element_field`` (a filter bound
-    to no ``FilterSet``, a path neither its model nor that queryset resolves, an expression
-    with no output field, a relation compared on more than one column or on none, a
-    crossing pair on a filter holding a ``filter`` of its own, a ``method=`` filter on a
-    relation, a column django-filter builds no filter for), passes through as sent:
-    ``ListFilter`` refuses a value that is no list or tuple with the coded ``FILTER_INVALID``
-    error (``_list_value``), ``ArrayFilter`` hands it to its lookup. When the filter runs
-    a shipped lookup that is Django's ``Range`` (``bounds``), a non-empty list of other
-    than two members is the field's error, django-filter's ``BaseRangeField`` rule, message and code
+    Any other ``None`` element, one inside such a member included, stays ``None``, and a value that
+    is not a list or tuple, or a field with no ``element_field`` (a filter bound to no
+    ``FilterSet``, a path neither its model nor that queryset resolves, an expression with no
+    output field, a relation compared on more than one column or on none, a crossing pair on a
+    filter holding a ``filter`` of its own, a ``method=`` filter on a relation, a column
+    django-filter builds no filter for, such as the ``ArrayField`` key a relation compares on,
+    whose members Django prepares when the query compiles), passes through as sent: ``ListFilter``
+    refuses a value that is no list or tuple with the coded ``FILTER_INVALID`` error
+    (``_list_value``), ``ArrayFilter`` hands it to its lookup. When the filter runs a shipped
+    lookup that is Django's ``Range`` (``bounds``), a non-empty list of other than two members is
+    the field's error, django-filter's ``BaseRangeField`` rule, message and code
     (``invalid_values``); an empty list keeps the filter's meaning.
 
     Raw form data reads as the generated ``in`` reads it (``_MembershipCSVWidget``, rendered
@@ -2117,7 +2118,8 @@ class ListFilter(_ElementCleanedFilter):
     filter for the value it compares, the column's or the output's of the transforms
     between it and the lookup (``year__in``'s ``IntegerField``; ``_ElementField``), a
     relation's the target column Django compares it on, its ``to_field``, else the primary
-    key (``field_name="tag"`` cleans as ``<relation>__<that column>``), as the generated
+    key (``field_name="tag"`` cleans as ``<relation>__<that column>``; an ``ArrayField``
+    key's members pass as sent, ``_ElementField``), as the generated
     ``in`` cleans its members, never by a row lookup, so an element that value cannot hold
     is a form error rather than a value handed to the ORM, a text element is stripped and a
     naive datetime element made aware; an element off a choice column's choices is a value

@@ -6,9 +6,9 @@ input factory or assigning an owner. QueryDict is built by Django from a real qu
 argument, retaining repeated SelectMultiple keys that a generated filter input cannot spell.
 A declared list or lone range bound over a relation itself cleans each raw element as the
 target column the relation compares on (its ``to_field``, else the primary key), as
-``<relation>__<that column>`` cleans it, and one whose ``lookup_expr`` crosses the relation
-cleans each as the column the crossing reaches; a ``method=`` filter on a relation cleans
-none.
+``<relation>__<that column>`` cleans it (an array-valued key's members pass as sent), and one
+whose ``lookup_expr`` crosses the relation cleans each as the column the crossing reaches; a
+``method=`` filter on a relation cleans none.
 A number past an integer column's range, which django-filter's ``NumberFilter`` caps only
 from above (``-1e999999999999999999`` cleans to a decimal whose ``int()`` cannot finish),
 answers from the end it lies past without converting it, on both parents and on every

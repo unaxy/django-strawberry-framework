@@ -675,7 +675,8 @@ Progress: 0 done, 253 to do.
   `field_name` names a relation cleans each raw value as the target column the relation compares on (its
   `to_field`, else the primary key), as `<relation>__<that column>` does: junk sent through `DjangoFilterBackend` or
   `FilterSet(data=...)` is a form error (400) instead of a 500, and a padded text key matches; a `method=` filter
-  still receives its values as sent. An `ArrayFilter` `in` over an integer column, or a relation compared on one,
+  still receives its values as sent, and so does a relation whose compared column is an `ArrayField` (Django
+  prepares those members when the query compiles). An `ArrayFilter` `in` over an integer column, or a relation compared on one,
   drops overflowing or fractional members as `ListFilter` does
 - [ ] 728. CHANGELOG entry for item 530: a decimal PostgreSQL's `numeric` cannot hold (more than 131072 digits before
   the point or 16383 after, or a zero whose written exponent the server refuses) that its column's own validators

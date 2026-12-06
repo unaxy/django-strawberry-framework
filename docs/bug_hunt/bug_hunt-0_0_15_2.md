@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 567 done, 98 to do. The CHANGELOG entries filed here moved to
+Progress: 568 done, 97 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3568,6 +3568,16 @@ Progress: 567 done, 98 to do. The CHANGELOG entries filed here moved to
   hand-written `apply_async`, and the package's list and connection fields refuse a re-pinned result with
   `ConfigurationError`. The `apply_async` docstring restates it (+2 package lines). No upstream seam exists (Django
   answers `QuerySet.db` only at the moment of asking; django-filter has no alias notion). No test run.
+- [x] 987. narrowed (maintainer ruling 2026-12-06, docs only, no behaviour change): spec-027 Decision 4's `ListFilter`
+  / `ArrayFilter` row, slice checklist and DoD now say that a relation compared on an array-valued column (a foreign
+  key onto a unique `ArrayField`) passes its members through the form as sent under every lookup Django applies to the
+  relation itself: django-filter builds no filter for an `ArrayField` column, so `filters/base.py::_column_form_field`
+  answers `None`, and Django prepares the members when the query compiles; `<relation>__<that column>` cleans their
+  elements by `base_field`. The `RangeFilter` row stays as written (both spellings clean nothing there). The
+  `_ElementField` and `ListFilter` docstrings, the `test_raw_filter_forms_api.py` module docstring and CHANGELOGTODO
+  723 restate it (+2 package lines). No upstream seam exists (`RelatedIn` only preps database values; django-filter's
+  answer is a row lookup). Django's compile path for the members is taken from item 975's evidence, not re-run. No
+  test run.
 
 ## To do: found along the way
 
@@ -3701,13 +3711,6 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
-- [ ] 987. Decide: spec-027 Decision 4's `ListFilter` / `ArrayFilter` row says a relation's elements "are cleaned as
-  the target column the relation compares on (its `to_field`, else the primary key), as `<relation>__<that column>`
-  cleans it", with no carve-out. For a relation keyed on a unique `ArrayField` that is false today (item 975): members
-  pass as sent. Either narrow the sentence (an array-valued key's members pass through as sent), or make it true by
-  resolving `filters/base.py::_compared_value_column` before the array unwrap in `::_column_form_field`,
-  `::_ElementCleanedFilter._hand_column_field` and `filters/sets.py::_install_source_comparison` (about 25 package
-  lines, the reference `321ef993`). (Found grading 975)
 - [ ] 982. Decide: should an update that omits a foreign key whose consumer form field maps every value to one row,
   and whose `to_field_name` differs from the key the column stores, keep the stored row? It still writes the mapped
   row, as before item 971: `forms/resolvers.py::_disable_omitted` seeds the field's initial with the form key, which
