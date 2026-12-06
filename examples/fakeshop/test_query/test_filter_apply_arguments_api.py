@@ -26,6 +26,9 @@ and reads each relation's visibility, its condition held by Django's own join; a
 no relation is refused. A condition may read the queryset's annotations, but one reading a table
 the alias's own joins would rebind is refused; a to-many alias key whose ``filter`` override
 reads its own path, supplied or absent, answers over the visible rows.
+A value a consumer form's ``clean`` supplies for a field its ``__init__`` removed applies as
+django-filter applies it, in every logical arm and child set, its bind refusal keyed to
+``__all__``; a ``RelatedFilter`` head so supplied runs as declared, as one whose field remains.
 """
 
 import asyncio
@@ -57,6 +60,7 @@ from django.db.models.functions import (
     Length,
     Upper,
 )
+from django.forms import CharField as FormCharField
 from django.forms import DurationField as FormDurationField
 from django.forms import Field as FormField
 from django.forms import Form, TextInput, Widget
@@ -64,6 +68,7 @@ from django.forms.utils import ErrorDict
 from django.http import HttpRequest, QueryDict
 from django.test import AsyncClient, Client
 from django.test.utils import isolate_apps, register_lookup
+from django.utils.translation import gettext_lazy
 from django_filters import (
     BaseInFilter,
     BaseRangeFilter,
@@ -76,6 +81,7 @@ from django_filters import (
     MultipleChoiceFilter,
     NumberFilter,
 )
+from django_filters import FilterSet as NativeFilterSet
 from django_filters import RangeFilter as UpstreamRangeFilter
 from graphql import GraphQLError
 from graphql_client import (
@@ -8529,3 +8535,698 @@ def test_raw_last_hop_annotation_members_use_the_target_form_field(*, child: boo
         transport="sync",
         selection="code",
     ) == {"data": {"rows": [{"code": "north"}]}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("transport", "plain"),
+    [
+        ("raw", False),
+        ("sync", False),
+        ("async", False),
+        ("sync", True),
+        ("async", True),
+    ],
+)
+@pytest.mark.parametrize("insertion", ["clean", "post-super"])
+@pytest.mark.parametrize("refused", [False, True])
+def test_clean_created_year_without_form_field_keeps_native_filter_and_error_policy(
+    transport: str,
+    insertion: str,
+    *,
+    plain: bool,
+    refused: bool,
+) -> None:
+    label = "10000" if refused else "2026"
+    kept = cleaned_specimen(label, kept=True)
+    older = cleaned_specimen(f"{label}-old", kept=False)
+    older.occurred_on = datetime.date(2020, 1, 2)
+    older.save(update_fields=["occurred_on"])
+    cleaned_specimen("other", kept=True)
+    forms_built: list[Form] = []
+    cleans: list[Form] = []
+
+    class DerivedForm(Form):
+        cleaned_data: dict[str, object]
+
+        def __init__(
+            self,
+            data: dict[str, object] | QueryDict | None = None,
+            *,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, prefix=prefix)
+            self.fields.pop("year")
+            forms_built.append(self)
+
+        def derive(self) -> None:
+            if self.cleaned_data.get("label"):
+                self.cleaned_data["year"] = int(require_instance(self.cleaned_data["label"], str))
+
+        @override
+        def clean(self) -> dict[str, object] | None:
+            cleaned = super().clean()
+            if insertion == "clean":
+                self.derive()
+            return cleaned
+
+        @override
+        def full_clean(self) -> None:
+            cleans.append(self)
+            super().full_clean()
+            if insertion == "post-super":
+                self.derive()
+
+    class NativeCriteria(NativeFilterSet):
+        year = NumberFilter(field_name="occurred_on", lookup_expr="year__gte")
+        label = CharFilter(field_name="label", lookup_expr="startswith")
+
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = []
+            form = DerivedForm
+
+    native = NativeCriteria(data={"label": label})
+    assert native.is_valid(), native.errors
+    assert native.form.cleaned_data["year"] == int(label)
+    assert "year" not in native.form.fields
+    if not refused:
+        assert list(native.qs.values_list("pk", flat=True)) == [kept.pk]
+    forms_built.clear()
+    cleans.clear()
+
+    class Criteria(FilterSet):
+        year = NumberFilter(field_name="occurred_on", lookup_expr="year__gte")
+        label = CharFilter(field_name="label", lookup_expr="startswith")
+
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = []
+            form = DerivedForm
+
+    class PlainCriteria(Criteria):
+        @property
+        @override
+        def form(self) -> Form:
+            if not hasattr(self, "_consumer_form"):
+                self._consumer_form = self.get_form_class()(self.data, prefix=self.form_prefix)
+            return self._consumer_form
+
+    schema = _schema(
+        PlainCriteria if plain else Criteria,
+        scalar_models.ScalarSpecimen,
+        transport=transport,
+        direct=transport == "raw",
+        fields=("label",),
+    )
+    payload = _post(
+        schema,
+        {"label": label},
+        transport="sync" if transport == "raw" else transport,
+        selection="label",
+    )
+    errors = (
+        {
+            "__all__": [
+                {"message": "Enter a value the database can represent.", "code": "invalid"},
+            ],
+        }
+        if refused
+        else {}
+    )
+    if refused and transport != "raw":
+        _refused(
+            payload,
+            "Invalid filter input",
+            extensions={"code": "FILTER_INVALID", "errors": errors},
+        )
+    else:
+        rows = [{"label": label}]
+        if refused:
+            rows.append({"label": f"{label}-old"})
+        assert payload == {"data": {"rows": rows}}, payload
+    assert len(forms_built) == 1
+    form = forms_built[0]
+    assert cleans == [form]
+    assert "year" not in form.fields
+    assert form.errors.get_json_data() == errors
+    assert ("year" not in form.cleaned_data) if refused else form.cleaned_data["year"] == 2026
+    assert form.is_valid() is not refused
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("transport", "plain"),
+    [
+        ("raw", False),
+        ("sync", False),
+        ("async", False),
+        ("sync", True),
+        ("async", True),
+    ],
+)
+@pytest.mark.parametrize("insertion", ["clean", "post-super"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "valid",
+        "huge",
+        "native-invalid",
+        "noop",
+    ],
+)
+def test_clean_created_annotation_without_form_field_uses_one_postclean_owner(
+    transport: str,
+    insertion: str,
+    scenario: str,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    plain: bool,
+) -> None:
+    branch = models.Branch.objects.create(name="kept")
+    other = models.Branch.objects.create(name="other")
+    models.Shelf.objects.create(branch=branch, code="pick")
+    models.Shelf.objects.create(branch=other, code="pick")
+    models.Shelf.objects.create(branch=branch, code="other")
+    events: list[str] = []
+    forms_built: list[Form] = []
+    recorded = record_compiled_sql()
+    days = 999999999 if scenario == "huge" else 1
+    derived = [datetime.timedelta(days=days)]
+
+    class DerivedForm(Form):
+        def __init__(
+            self,
+            data: dict[str, object] | QueryDict | None = None,
+            *,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, prefix=prefix)
+            self.fields.pop("lag")
+            forms_built.append(self)
+
+        @override
+        def clean(self) -> dict[str, object] | None:
+            events.append("clean")
+            cleaned = super().clean()
+            if insertion == "clean":
+                self.cleaned_data["lag"] = derived
+            if scenario == "native-invalid":
+                self.add_error("code", ValidationError("ordinary refusal", code="ordinary"))
+            return cleaned
+
+        @override
+        def full_clean(self) -> None:
+            super().full_clean()
+            events.append("post.super")
+            if insertion == "post-super":
+                self.cleaned_data["lag"] = derived
+
+    class DurationMembers(BaseInFilter, DurationFilter):
+        pass
+
+    class NoopDurationChoices(MultipleChoiceFilter):
+        always_filter = False
+
+    def criterion() -> DurationMembers | NoopDurationChoices:
+        if scenario == "noop":
+            return NoopDurationChoices(
+                field_name="branch__lag",
+                choices=[(derived[0], "one day")],
+                required=True,
+            )
+        return DurationMembers(field_name="branch__lag", lookup_expr="in")
+
+    class NativeCriteria(NativeFilterSet):
+        lag = criterion()
+        code = CharFilter(field_name="code")
+
+        class Meta:
+            model = models.Shelf
+            fields = []
+            form = DerivedForm
+
+    annotated = models.Shelf.objects.order_by("pk").annotate(
+        branch__lag=django_models.Case(
+            django_models.When(
+                branch=branch,
+                then=django_models.Value(datetime.timedelta(days=1)),
+            ),
+            default=django_models.Value(datetime.timedelta(days=2)),
+            output_field=django_models.DurationField(),
+        ),
+    )
+    native = NativeCriteria(data={"code": "pick"}, queryset=annotated)
+    assert native.is_valid() is (scenario != "native-invalid")
+    assert native.form.cleaned_data["lag"] == derived
+    native_filter = native.filters["lag"]
+    if scenario == "noop":
+        assert require_instance(native_filter, NoopDurationChoices).is_noop(
+            native.queryset,
+            derived,
+        )
+        assert list(native.qs.values_list("branch_id", flat=True)) == [branch.pk, other.pk]
+    elif scenario == "valid":
+        assert list(native.qs.values_list("branch_id", flat=True)) == [branch.pk]
+    forms_built.clear()
+    events.clear()
+    recorded.clear()
+
+    class Criteria(FilterSet):
+        lag = criterion()
+        code = CharFilter(field_name="code")
+
+        class Meta:
+            model = models.Shelf
+            fields = []
+            form = DerivedForm
+
+    class PlainCriteria(Criteria):
+        @property
+        @override
+        def form(self) -> Form:
+            if not hasattr(self, "_consumer_form"):
+                self._consumer_form = self.get_form_class()(self.data, prefix=self.form_prefix)
+            return self._consumer_form
+
+    def owner(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
+        del cls, info
+        assert recorded == [], recorded
+        events.append("hook")
+        return rows.annotate(
+            lag=django_models.Case(
+                django_models.When(
+                    pk=branch.pk,
+                    then=django_models.Value(datetime.timedelta(days=1)),
+                ),
+                default=django_models.Value(datetime.timedelta(days=2)),
+                output_field=django_models.DurationField(),
+            ),
+        )
+
+    async def async_owner(
+        cls: type[object],
+        rows: QuerySet[Model],
+        info: object,
+    ) -> QuerySet[Model]:
+        return owner(cls, rows, info)
+
+    target = make_django_type(
+        "RemovedFieldAnnotationOwner",
+        models.Branch,
+        ("name",),
+        node=False,
+        namespace_extra={
+            "get_queryset": classmethod(async_owner if transport == "async" else owner),
+        },
+    )
+    schema = _schema(
+        PlainCriteria if plain else Criteria,
+        models.Shelf,
+        transport=transport,
+        direct=transport == "raw",
+        fields=("code",),
+        targets=(target,),
+    )
+    where: JSONObject = {"code": "pick"}
+    if scenario == "noop":
+        # A removed field has no widget reader, even when wire data still names it.
+        where["lag"] = ["not read"] if transport == "raw" else {"exact": ["not read"]}
+    payload = _post(
+        schema,
+        where,
+        transport="sync" if transport == "raw" else transport,
+        selection="code",
+    )
+    errors: JSONObject = {}
+    if scenario == "huge" and not connection.features.has_native_duration_field:
+        errors["__all__"] = [
+            {"message": "Enter a value the database can represent.", "code": "invalid"},
+        ]
+    elif scenario == "native-invalid":
+        errors["code"] = [{"message": "ordinary refusal", "code": "ordinary"}]
+    if errors and transport != "raw":
+        _refused(
+            payload,
+            "Invalid filter input",
+            extensions={"code": "FILTER_INVALID", "errors": errors},
+        )
+        assert recorded == [], recorded
+    else:
+        if scenario == "native-invalid":
+            codes = ["pick", "pick", "other"]
+        elif scenario == "noop" or errors:
+            codes = ["pick", "pick"]
+        else:
+            codes = [] if scenario == "huge" else ["pick"]
+        assert payload == {"data": {"rows": [{"code": code} for code in codes]}}, payload
+        assert len(recorded) == 1, recorded
+    assert len(forms_built) == 1
+    form = forms_built[0]
+    assert "lag" not in form.fields
+    assert form.errors.get_json_data() == errors
+    assert (
+        ("lag" not in form.cleaned_data)
+        if "__all__" in errors
+        else form.cleaned_data["lag"] == derived
+    )
+    assert events == [
+        "clean",
+        "post.super",
+        *([] if scenario in {"native-invalid", "noop"} else ["hook"]),
+    ]
+
+
+def _derived_key_form(
+    key: str,
+    source: str,
+    derive: Callable[[str], object],
+    *,
+    remove: bool,
+) -> type[Form]:
+    """A consumer form whose ``clean`` derives ``key`` from ``source``; ``remove`` drops its field."""
+
+    class DerivedForm(Form):
+        cleaned_data: dict[str, object]
+
+        def __init__(
+            self,
+            data: dict[str, object] | QueryDict | None = None,
+            *,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, prefix=prefix)
+            if remove:
+                del self.fields[key]
+
+        @override
+        def clean(self) -> dict[str, object] | None:
+            cleaned = super().clean()
+            if self.cleaned_data.get(source):
+                self.cleaned_data[key] = derive(require_instance(self.cleaned_data[source], str))
+            return cleaned
+
+    return DerivedForm
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "and_",
+        "or_",
+        "not_",
+        "child",
+        "no-filter",
+    ],
+)
+def test_clean_created_value_without_form_field_applies_wherever_the_form_binds(
+    shape: str,
+    transport: str,
+) -> None:
+    """A value ``clean`` supplies for a field ``__init__`` removed applies as django-filter applies it.
+
+    Each logical arm binds the consumer form again and a ``RelatedFilter`` child set binds its
+    own; each applies the derived value with its filter, as ``BaseFilterSet.filter_queryset``
+    applies every ``cleaned_data`` key. A derived key naming no filter raises the ``KeyError``
+    that loop raises.
+    """
+    if shape == "child":
+        kept = models.Branch.objects.create(name="x", city="x")
+        other = models.Branch.objects.create(name="y", city="x")
+        models.Shelf.objects.create(branch=kept, code="kept")
+        models.Shelf.objects.create(branch=other, code="other")
+
+        class Child(FilterSet):
+            name = CharFilter()
+            city = CharFilter()
+
+            class Meta:
+                model = models.Branch
+                fields = []
+                form = _derived_key_form("name", "city", str, remove=True)
+
+        class Parent(FilterSet):
+            branch = RelatedFilter(Child)
+
+            class Meta:
+                model = models.Shelf
+                fields = []
+
+        target = make_django_type(
+            "RemovedFieldChildTarget",
+            models.Branch,
+            ("name",),
+            node=False,
+            meta_extra={"filterset_class": Child},
+        )
+        schema = _schema(
+            Parent,
+            models.Shelf,
+            transport=transport,
+            fields=("code",),
+            targets=(target,),
+        )
+        payload = _post(schema, {"branch": {"city": "x"}}, transport=transport, selection="code")
+        assert payload == {"data": {"rows": [{"code": "kept"}]}}, payload
+        return
+    cleaned_specimen("2026", kept=True)
+    older = cleaned_specimen("2026-old", kept=False)
+    older.occurred_on = datetime.date(2020, 1, 2)
+    older.save(update_fields=["occurred_on"])
+    cleaned_specimen("other", kept=True)
+    no_filter = shape == "no-filter"
+
+    class Criteria(FilterSet):
+        year = NumberFilter(field_name="occurred_on", lookup_expr="year__gte")
+        label = CharFilter(field_name="label", lookup_expr="startswith")
+
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = []
+            form = _derived_key_form(
+                "bogus" if no_filter else "year",
+                "label",
+                int,
+                remove=not no_filter,
+            )
+
+    schema = _schema(
+        Criteria,
+        scalar_models.ScalarSpecimen,
+        transport=transport,
+        fields=("label",),
+    )
+    if no_filter:
+        payload = _post(schema, {"label": "2026"}, transport=transport, selection="label")
+        _refused(payload, "'bogus'")
+        return
+    arm: JSONObject = {"label": "2026"}
+    payload = _post(
+        schema,
+        {shape: arm if shape == "not_" else [arm]},
+        transport=transport,
+        selection="label",
+    )
+    labels = ["2026-old", "other"] if shape == "not_" else ["2026"]
+    assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
+
+
+class _ProjectFields(dict[str, FormField]):
+    """A project's own mapping type for a form's ``fields``."""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["raw", "sync", "async"])
+@pytest.mark.parametrize(
+    ("shape", "where", "labels"),
+    [
+        pytest.param(
+            "removed-silent",
+            {"label": "2026", "year": 2020},
+            ["2026", "2026-old"],
+            id="removed-silent-sent",
+        ),
+        pytest.param(
+            "removed-silent",
+            {"label": "2026"},
+            ["2026", "2026-old"],
+            id="removed-silent-unsent",
+        ),
+        pytest.param("replaced", {"year": "2026"}, ["2026", "other"], id="replaced"),
+        pytest.param(
+            "clean-deletes-key",
+            {"label": "2026", "year": 2026},
+            ["2026", "2026-old"],
+            id="clean-deletes-key",
+        ),
+        pytest.param("get-form-class", {"label": "2026"}, ["2026"], id="get-form-class"),
+        pytest.param("project-fields", {"label": "2026"}, ["2026"], id="project-fields"),
+    ],
+)
+def test_a_consumer_form_editing_its_fields_answers_as_django_filter(
+    shape: str,
+    where: JSONObject,
+    labels: list[str],
+    transport: str,
+) -> None:
+    """A consumer form that removes, replaces or rebinds its fields filters as django-filter does.
+
+    A field ``__init__`` removed is never read from the data while ``clean`` leaves its name
+    unset; a replacing field cleans the name its own way; a key ``clean`` deletes applies
+    nothing; a removed field whose value ``clean`` supplies applies that value, whether the
+    form comes from ``get_form_class`` or keeps a project mapping as ``fields`` beside a lazy
+    label.
+    """
+    cleaned_specimen("2026", kept=True)
+    older = cleaned_specimen("2026-old", kept=False)
+    older.occurred_on = datetime.date(2020, 1, 2)
+    older.save(update_fields=["occurred_on"])
+    cleaned_specimen("other", kept=True)
+
+    class EditingForm(Form):
+        cleaned_data: dict[str, object]
+
+        def __init__(
+            self,
+            data: dict[str, object] | QueryDict | None = None,
+            *,
+            prefix: str | None = None,
+        ) -> None:
+            super().__init__(data=data, prefix=prefix)
+            if shape == "project-fields":
+                self.fields = _ProjectFields(self.fields)
+                self.fields["label"].label = gettext_lazy("Label")
+            if shape == "replaced":
+                self.fields["year"] = FormCharField(required=False)
+            elif shape != "clean-deletes-key":
+                del self.fields["year"]
+
+        @override
+        def clean(self) -> dict[str, object] | None:
+            cleaned = super().clean()
+            if shape == "clean-deletes-key":
+                del self.cleaned_data["year"]
+            elif shape in {"get-form-class", "project-fields"}:
+                self.cleaned_data["year"] = int(require_instance(self.cleaned_data["label"], str))
+            return cleaned
+
+    form_class = Form if shape == "get-form-class" else EditingForm
+
+    def edited(generated: type[Form]) -> type[Form]:
+        if shape != "get-form-class":
+            return generated
+        return type(generated.__name__, (EditingForm, generated), {})
+
+    class NativeCriteria(NativeFilterSet):
+        year = NumberFilter(field_name="occurred_on", lookup_expr="year__gte")
+        label = CharFilter(field_name="label", lookup_expr="startswith")
+
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = []
+            form = form_class
+
+        @override
+        def get_form_class(self) -> type[Form]:
+            return edited(super().get_form_class())
+
+    class Criteria(FilterSet):
+        year = NumberFilter(field_name="occurred_on", lookup_expr="year__gte")
+        label = CharFilter(field_name="label", lookup_expr="startswith")
+
+        class Meta:
+            model = scalar_models.ScalarSpecimen
+            fields = []
+            form = form_class
+
+        @override
+        def get_form_class(self) -> type[Form]:
+            return edited(super().get_form_class())
+
+    native = NativeCriteria(data=dict(where))
+    assert list(native.qs.values_list("label", flat=True)) == labels
+    schema = _schema(
+        Criteria,
+        scalar_models.ScalarSpecimen,
+        transport=transport,
+        direct=transport == "raw",
+        fields=("label",),
+    )
+    payload = _post(
+        schema,
+        where,
+        transport="sync" if transport == "raw" else transport,
+        selection="label",
+    )
+    assert payload == {"data": {"rows": [{"label": label} for label in labels]}}, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("transport", ["raw", "sync", "async"])
+@pytest.mark.parametrize("remove", [False, True])
+def test_a_head_value_clean_supplies_runs_as_declared_whether_or_not_its_field_remains(
+    transport: str,
+    record_compiled_sql: RecordCompiledSql,
+    *,
+    remove: bool,
+) -> None:
+    """A ``RelatedFilter`` head ``clean`` supplies is absent with or without its form field.
+
+    The request names no head, so the head runs as declared and reads no visibility: the same
+    rows and the same one statement whether ``__init__`` removed the head's field or kept it,
+    though the target type's ``get_queryset`` hides the branch the value names.
+    """
+    hidden = models.Branch.objects.create(name="hidden")
+    shown = models.Branch.objects.create(name="shown")
+    models.Shelf.objects.create(branch=hidden, code="pick-hidden")
+    models.Shelf.objects.create(branch=shown, code="pick-shown")
+    hooks: list[str] = []
+
+    class Child(FilterSet):
+        name = CharFilter()
+
+        class Meta:
+            model = models.Branch
+            fields = []
+
+    class Parent(FilterSet):
+        branch = RelatedFilter(Child)
+        code = CharFilter(field_name="code", lookup_expr="startswith")
+
+        class Meta:
+            model = models.Shelf
+            fields = []
+            form = _derived_key_form("branch", "code", lambda _: hidden, remove=remove)
+
+    def hide(cls: type[object], rows: QuerySet[Model], info: object) -> QuerySet[Model]:
+        del cls, info
+        hooks.append("hook")
+        return rows.exclude(name="hidden")
+
+    target = make_django_type(
+        "CleanedHeadTarget",
+        models.Branch,
+        ("name",),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(hide)},
+    )
+    schema = _schema(
+        Parent,
+        models.Shelf,
+        transport=transport,
+        direct=transport == "raw",
+        fields=("code",),
+        targets=(target,),
+    )
+    recorded = record_compiled_sql()
+    payload = _post(
+        schema,
+        {"code": "pick"},
+        transport="sync" if transport == "raw" else transport,
+        selection="code",
+    )
+    assert payload == {"data": {"rows": [{"code": "pick-hidden"}]}}, payload
+    assert len(recorded) == 1, recorded
+    assert hooks == []

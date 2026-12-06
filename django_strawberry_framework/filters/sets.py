@@ -266,6 +266,7 @@ from .form_binding import (
     NormalizedFormValue,
     PendingJSONValue,
     add_preflight_errors,
+    add_refusals,
     bind_asking_form_class,
     bound_filter_form_class,
     cleaning_route,
@@ -4274,8 +4275,7 @@ class FilterSet(
         if isinstance(form, BindAskingFilterForm):
             form._finish_binding()
         elif self._bind_asked_form is not form:
-            for name, refusal in self._held_unbindable_errors(form).items():
-                form.add_error(name, refusal)
+            add_refusals(form, self._held_unbindable_errors(form))
 
     @property
     @override
@@ -6758,19 +6758,21 @@ class FilterSet(
         ``form`` override builds holds no asks, so they are run here instead, in the same
         order and with the same answers.
 
-        Every key is the form field's name under the instance's ``_branch_path``
-        (``_branch_key``): the root's keys are its own, a nested branch's are
-        ``<branch>__<field>`` - the key the branch's flat copy of the same leaf
-        answers - and a logical arm's carry the arm (``or_0__<field>``,
-        ``not__<field>``; ``LogicOperatorDescriptor.arm_key``), nesting either way
-        (``shelf__or_0__branch__name``, ``or_0__shelf__branch__name``).
+        Every key is the form field's name (``__all__`` for a refusal no form field
+        holds) under the instance's ``_branch_path`` (``_branch_key``): the root's keys
+        are its own, a nested branch's are ``<branch>__<field>`` - the key the branch's
+        flat copy of the same leaf answers - and a logical arm's carry the arm
+        (``or_0__<field>``, ``not__<field>``; ``LogicOperatorDescriptor.arm_key``),
+        nesting either way (``shelf__or_0__branch__name``, ``or_0__shelf__branch__name``).
 
         Each value the form cleans is then held to the database its queryset runs on
         (``_unbindable_value_errors``), whatever error another field's cleaning raised, so
         the payload holds both: a value a filter applies to a temporal, duration or decimal
         column, or through an integer transform, that the scalar parse and the form accept
-        but that database cannot bind is refused keyed to its form field, ``invalid`` with a
-        fixed message, never the driver's text. Django is asked: the filter's own predicate
+        but that database cannot bind is refused keyed to its form field (to ``__all__``,
+        under the same branch and arm path, for a value a form ``clean`` supplies for a
+        field its ``__init__`` removed: ``filters/form_binding.py::add_refusals``),
+        ``invalid`` with a fixed message, never the driver's text. Django is asked: the filter's own predicate
         is built and compiled on that database, so what is refused is what the query would
         raise, for every member of a list and bound of a range and whatever kind the value
         cleans to (on SQLite, MySQL and Oracle an aware time, an aware datetime whose
@@ -8218,8 +8220,9 @@ class FilterSet(
         A leaf whose walk reads visibility (``_flat_leaf_walk``) and a
         ``ProjectedChildFilter``, which always carries its projection hop, except a
         ``RelatedFilter`` head the request left absent (``_leaf_absent``), which runs as
-        declared: its shipped ``filter`` skips the absent value, and GraphQL names no
-        head, so a set the request pipeline builds never walks one.
+        declared, as django-filter runs it: its shipped ``filter`` skips the value its field
+        cleans a missing key to, and applies a value consumer ``clean`` supplies unscoped;
+        GraphQL names no head, so a set the request pipeline builds never walks one.
         """
         if isinstance(filter_instance, RelatedFilter) and self._leaf_absent(name):
             return False
@@ -8796,14 +8799,19 @@ class FilterSet(
         reads (``utils/widgets.py::widget_keys``), under the form prefix. A leaf
         with any of them present is supplied, whatever its
         value (``""`` included); one with none is absent, and its value is
-        whatever its field cleans an absent key to.
+        whatever its field cleans an absent key to. A leaf the form holds no
+        field for (a consumer ``__init__`` removed it and its ``clean`` supplied
+        the value) reads no key, so it is absent whatever the data names.
         """
         form = self.form
+        field = form.fields.get(name)
+        if field is None:
+            return True
         bindings = self._form_bindings
         if bindings is not None and bindings.supplied(name, form.data):
             return False
         key = form.add_prefix(name)
-        keys = widget_keys(read_attr(form.fields[name], "widget"), key) or [key]
+        keys = widget_keys(read_attr(field, "widget"), key) or [key]
         return all(read not in form.data for read in keys)
 
     def _cleaned_leaf_items(self) -> list[tuple[str, object]]:

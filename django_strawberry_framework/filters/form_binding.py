@@ -488,9 +488,7 @@ class BindAskingFilterForm(forms.Form):
         """Add the current owner's bind refusals once after the entire actual clean."""
         if self._filter_bind_finalized:
             return
-        refusals = self._filter_asks.unbindable_values(self)
-        for name, refusal in refusals.items():
-            self.add_error(name, refusal)
+        add_refusals(self, self._filter_asks.unbindable_values(self))
         self._filter_bind_finalized = True
 
     def _field_cleaning_route(self) -> bool | None:
@@ -526,8 +524,23 @@ def add_preflight_errors(form: forms.BaseForm, refusals: Mapping[str, Validation
     # reset errors and cleaned data before adding field errors.
     instance_state(form)["_errors"] = ErrorDict(renderer=form.renderer)
     form.cleaned_data = {}
+    add_refusals(form, refusals)
+
+
+def add_refusals(form: forms.BaseForm, refusals: Mapping[str, ValidationError]) -> None:
+    """Enter each refusal as ``form``'s error on its field; the refused value leaves ``cleaned_data``.
+
+    A name the form holds no field for (a consumer ``__init__`` removed the field and its
+    ``clean`` supplied the value) takes Django's non-field key, as an error a form ``clean``
+    raises does (``BaseForm._clean_form``); ``add_error`` drops only a field's own value
+    from ``cleaned_data``, so that value is dropped here.
+    """
     for name, refusal in refusals.items():
-        form.add_error(name, refusal)
+        if name in form.fields:
+            form.add_error(name, refusal)
+        else:
+            form.add_error(None, refusal)
+            del form.cleaned_data[name]
 
 
 def cleaning_route(form: forms.BaseForm) -> bool | None:

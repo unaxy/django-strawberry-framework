@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 561 done, 99 to do. The CHANGELOG entries filed here moved to
+Progress: 562 done, 98 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3476,6 +3476,22 @@ Progress: 561 done, 99 to do. The CHANGELOG entries filed here moved to
   typed values either way (`ArrayField.get_db_prep_value`), junk is a form error under the package parent with another
   message, and a padded text member is not stripped. Evidence (2026-12-05, main `4ae01bab`): read and compiled on the
   PostgreSQL backend with no connection; the test needs only the `pg` driver, not a server
+- [x] 976. fixed: a filter form whose `__init__` removes one of the set's filter fields while its `clean` (or code
+  after `super().full_clean()`) supplies that name's value filters as django-filter does, on the typed input, a
+  consumer JSON input and raw `.qs`, sync and async, in every logical arm and child set, where each request answered
+  a masked `KeyError` (or `ValueError` for a value the database cannot bind). Such a name is an absent leaf
+  (`filters/sets.py::FilterSet._leaf_absent` answers before the wire-supplied test when the form holds no field), so
+  a `RelatedFilter` head supplied that way runs as declared, as a `clean`-supplied head whose field survives already
+  did; its bind refusal is keyed to `__all__` under the branch and arm path and leaves `cleaned_data`
+  (`filters/form_binding.py::add_refusals`, now the one loop behind `_finish_binding`, `_finish_form_binding` and
+  `add_preflight_errors`). No wire-only input reaches rows a visibility hook hides (checked against the parent side
+  by side). Pinned in `examples/fakeshop/test_query/test_filter_apply_arguments_api.py` by
+  `::test_clean_created_year_without_form_field_keeps_native_filter_and_error_policy` (20),
+  `::test_clean_created_annotation_without_form_field_uses_one_postclean_owner` (40),
+  `::test_clean_created_value_without_form_field_applies_wherever_the_form_binds` (10),
+  `::test_a_consumer_form_editing_its_fields_answers_as_django_filter` (18) and
+  `::test_a_head_value_clean_supplies_runs_as_declared_whether_or_not_its_field_remains` (6); six failability proofs.
+  spec-027, README, GLOSSARY. Not run: coverage, the 3.10 floor, Postgres. CHANGELOG 988
 
 ## To do: found along the way
 
@@ -3575,8 +3591,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 976. A filter form whose `clean()` sets a value for a field its `__init__` deleted raises `KeyError` in
-  `filters/sets.py::_leaf_absent`. Reference `446a334f` scope 07 (60 rows)
 - [ ] 977. A walked relation whose target is reached through an exotic shape (a custom through model, a
   `ForeignObject`, a windowed target) crashes in `FilteredRelation` or in the `in` lookup. Reference `446a334f`
   scope 08, findings F01, F02, F04, F05, F06 (136 rows)

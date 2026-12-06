@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 250 to do.
+Progress: 0 done, 251 to do.
 
 ## From dry-0_0_15_3
 
@@ -1204,6 +1204,10 @@ Progress: 0 done, 250 to do.
   copy; a generated lookup under a declared head names that head's `Meta.fields` lookup list; a head several sources
   emit (own lookups beside flat copies) names every source's change, and with `HIDE_FLAT_FILTERS` on it no longer
   offers that setting
+- [ ] 988. CHANGELOG entry for item 976: a filter form whose `__init__` removes one of the set's filter fields while
+  its `clean` (or code after `super().full_clean()`) supplies that name's value now filters as django-filter does, in
+  every logical arm and nested set, instead of failing the request with an unexpected error; a value the database
+  cannot bind for such a name is refused under `__all__` and leaves `cleaned_data`
 
 ## From dry-upstream-0_0_15
 
