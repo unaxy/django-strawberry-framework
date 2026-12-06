@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 565 done, 100 to do. The CHANGELOG entries filed here moved to
+Progress: 566 done, 99 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3543,6 +3543,21 @@ Progress: 565 done, 100 to do. The CHANGELOG entries filed here moved to
   `FAKESHOP_SHARDED=1` give 8 passed (sync hooks answer on the instance's alias) and 8 failed with `SyncMisuseError`
   (the async-only rows), because `FilterSet.apply_async` preawaits flat hops on the input queryset's alias while
   `_apply_relation_leaf` reads them on the constructed instance's. Evidence 2026-12-06, main `e76fe7e6`
+- [x] 979. not a defect, no change (robustness), graded by reading on main `e76fe7e6`, no test run. F11-01:
+  `filters/sets.py::_KeyMatch.named_rows` and `::_relation_key_value` read a non-pk relation key off the operand
+  with `read_attr`, so an ancestor-class instance lacking the column would raise `AttributeError`; a pk key and an
+  ancestor-owned key always read. Reaching it needs a forward many-to-many with a custom through model whose key
+  onto a multi-table-inheritance child is a `to_field` on a column the child itself owns, a consumer
+  `ModelChoiceFilter` / `ModelMultipleChoiceFilter` whose `queryset=` is the ancestor's rows, and an active walk. No
+  fakeshop model, README, GLOSSARY or spec sentence presents an ancestor queryset for a choice filter; spec-027 lets
+  an ancestor key a branch only across a relation "whose columns it carries", and the `RelatedFilter` spelling of
+  the same shape is already refused at build
+  (`tests/filters/test_sets.py::test_branch_whose_target_set_model_the_relation_cannot_correlate_is_refused`).
+  Django's own answer there (`get_normalized_value` falls back to the parent's pk against the child's column)
+  matches only by coincidence of values, which is what the reference test pinned. F11-V3 is item 870 again with the
+  wording inverted: for a bare to-many `field_name` with a non-pk `to_field_name`, stock django-filter compares that
+  column's value to the target pk and the walked channel answers by the cleaned instances; 870 stays open as the
+  robustness row and settles it
 
 ## To do: found along the way
 
@@ -3642,10 +3657,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 979. A filter instance of a parent model class raises `AttributeError` on a non-pk column, and a stock
-  `ModelMultipleChoiceFilter`'s `to_field_name` is ignored on a to-many relation (see 870 for the same filter's
-  robustness row). Reference `446a334f` scope 11, F11-01 and F11-V3
-  - In progress (Documentation review): FIX phase 2 (read-only).
 - [ ] 984. docs/README.md's `DjangoModelFormMutation` paragraph that opens "The two bases return different payloads on
   purpose" still says an update omitting a field, or a `forms.JSONField` over any column, "binds what the form presents
   for it, the field's `prepare_value` of its initial", the mechanism `b48a7181` removed: an omitted field is now
