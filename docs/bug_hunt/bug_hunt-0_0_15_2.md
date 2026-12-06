@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 568 done, 99 to do. The CHANGELOG entries filed here moved to
+Progress: 569 done, 99 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3596,6 +3596,19 @@ Progress: 568 done, 99 to do. The CHANGELOG entries filed here moved to
   723 restate it (+2 package lines). No upstream seam exists (`RelatedIn` only preps database values; django-filter's
   answer is a row lookup). Django's compile path for the members is taken from item 975's evidence, not re-run. No
   test run.
+- [x] 996. fixed: a column-valued filter whose `lookup_expr` crosses a relation onto a related column named like its
+  lookup (`CharFilter(field_name="shelf", lookup_expr="exact")`, the shelf holding a column `exact`) publishes and
+  filters as that column, as Django and django-filter read it and as docs/README.md says of a crossing, where it was
+  refused at schema build as a relation-key compare. `filters/base.py::_filterset_walked_lookup` keeps its `walked[1]
+  == lookup_expr` guard only for filters whose value is a related row (`filters/base.py`
+  `_RELATION_IDENTITY_FILTER_CLASSES`, moved there from `filters/sets.py`, plus django-filter's
+  `QuerySetRequestMixin`): those keep their GlobalID type check, gate keys and answers byte-identical to the parent
+  (67 probe cells side by side). Only `exact` collided (`in`, `isnull`, `range`, `gte`, `year`, `iexact`, `contains`
+  already walked). Found running the unexamined `446a334f` port `test_crossing_lookup_native_api.py` on main
+  `1c34fd39` (16 of 57 rows); its 4 other failing rows (a stock django-filter parent over a handed annotation named
+  like a relation path) belong to open items 910 and 921. Live: `test_crossing_lookup_filters_api.py` 13 rows (5
+  crossing, 2 related-row, 6 registered transforms), 3 mutants plus 2 verifier mutants pinned, two verifier rounds.
+  Package +3 lines. Not run: coverage, the 3.10 floor, Postgres. The wrong-rows case beside it is item 1000
 
 ## To do: found along the way
 
@@ -3723,15 +3736,6 @@ reference only: main has been refactored since.
   from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
   models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels
   would name a column the through table lacks on Postgres. Needs a Postgres run. Seen fixing 977, 2026-12-06
-- [ ] 996. A declared filter whose `lookup_expr` crosses a relation onto a column literally named like the lookup
-  (`CharFilter(field_name="shelf", lookup_expr="exact")` where the related model has a column `exact`) is refused at
-  schema build with the relation-key `ConfigurationError` ("reads ... a ForeignKey no SCALAR_MAP entry types"), where
-  `field_name="shelf__exact"` answers and Django and stock django-filter read the pair as that column; docs/README.md
-  says the crossing spelling "answers as" the joined one does. `filters/base.py::_filterset_walked_lookup` #"walked[1]
-  == lookup_expr" cannot tell no crossing from a crossing onto a column named as the lookup. Configuration only, loud
-  at build, never wrong rows. Found running the unexamined `446a334f` port `test_crossing_lookup_native_api.py` on
-  main `1c34fd39`: 16 of 57 rows; 4 more (a stock django-filter parent over a handed annotation named like a relation
-  path, crossing spelling: masked `ValueError` / `OverflowError`) belong to open items 910 and 921
 - [ ] 998. (robustness) The same ask-versus-apply mismatch as 974 on the other range filters, hand-written
   `get_lookup` fields only. The package `RangeFilter` with `lookup_expr="range"` over an integer field without `range`
   is refused at publication though every request would answer (it applies `gte` + `lte` there), and over a field
@@ -3739,6 +3743,12 @@ reference only: main has been refactored since.
   `exact`) over a field without `range` leaks a raw `FieldError: Unsupported lookup 'range'` from the served schema
   build (`filters/inputs.py::_refuse_form_serving_no_value`'s sample probe; `_PREPARATION_REFUSALS` does not catch
   `FieldError`). Measured verifying 974 (`.work/evidence/fix-i974-bounds/verify/width.json`), 2026-12-06
+- [ ] 1000. Not gated yet: a filter whose value is a related row (the generated relation filter, a GlobalID or raw-key
+  relation filter, `ModelChoiceFilter`, the `RelatedFilter` head) over a relation whose related model has a column
+  literally named `exact` hands Django `<relation>__exact=<value>`, which Django reads as that column: on main a
+  GlobalID for shelf 1 matches the book on the shelf whose `exact` column holds "1". Wrong rows, but only beside a
+  column named `exact`; the root fix is an unambiguous relation spelling in those filters' own `filter`. Measured
+  verifying 996 (`.work/evidence/fix-i996-exactcol/verify/`), 2026-12-06, unchanged by 996
 
 ## To do: holes found re-checking the fixes
 

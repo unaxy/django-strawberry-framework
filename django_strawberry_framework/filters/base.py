@@ -3658,6 +3658,17 @@ class RelationPkMultipleFilter(Filter):
         return _apply_lookups(self, qs, {f"{path}{LOOKUP_SEP}in": kept})
 
 
+# The package primitives a relation key in ``Meta.fields`` is converted to (the GlobalID pair
+# for a Relay-node target, the raw-primary-key pair otherwise); a relation leaf whose generated
+# filter is one is stamped ``package_replacement`` by ``FilterSet.filter_for_field``.
+_RELATION_IDENTITY_FILTER_CLASSES: tuple[type[Filter], ...] = (
+    GlobalIDFilter,
+    GlobalIDMultipleChoiceFilter,
+    RelationPkFilter,
+    RelationPkMultipleFilter,
+)
+
+
 def _lookup_lhs_path(query: Query, lookup: str) -> str:
     """Return the path a filter argument ``lookup`` applies its final lookup to over ``query``.
 
@@ -4003,7 +4014,9 @@ def _filterset_walked_lookup(
     model, a ``ProjectedChildFilter`` (its child filter walks in the child set), and a
     filter holding a ``filter`` of its own (``_own_filter``: the
     ``FilterMethod`` a ``method=`` installs, or a callable stored on the instance, which
-    receives the pair as declared). A class-level ``filter`` override walks, as
+    receives the pair as declared), and a related row's filter (relation identity or model
+    choice) whose ``lookup_expr`` the walk reads as a related column so named (``shelf`` +
+    ``exact``). A class-level ``filter`` override walks, as
     ``filters/sets.py::FilterSet._flat_leaf_walk`` walks it: it reads its pair off the
     per-request copy the walk binds; so does a ``RelatedFilter`` head.
     """
@@ -4021,10 +4034,11 @@ def _filterset_walked_lookup(
     # ``filters/sets.py`` imports this module, so the projected-child class is read here.
     from .sets import ProjectedChildFilter  # noqa: PLC0415 - import cycle
 
+    row_valued = (*_RELATION_IDENTITY_FILTER_CLASSES, QuerySetRequestMixin)
     if (
-        walked[1] == lookup_expr
-        or isinstance(filter_instance, ProjectedChildFilter)
+        isinstance(filter_instance, ProjectedChildFilter)
         or _own_filter(filter_instance) is not None
+        or (walked[1] == lookup_expr and isinstance(filter_instance, row_valued))
     ):
         return field_name, lookup_expr
     return walked

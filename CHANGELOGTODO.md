@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 255 to do.
+Progress: 0 done, 256 to do.
 
 ## From dry-0_0_15_3
 
@@ -1234,6 +1234,11 @@ Progress: 0 done, 255 to do.
 - [ ] 999. CHANGELOG entry for item 974: a generated integer `range` filter over a custom field answering `range` but
   not `gte` or `lte` is refused with `ConfigurationError` when its FilterSet publishes, naming the missing lookup,
   instead of failing every request; the check now asks the `gte` and `lte` the filter applies
+- [ ] 1001. CHANGELOG entry for item 996: a `CharFilter` (or other column-valued filter) whose `lookup_expr` crosses a
+  relation onto a related column named like its lookup (`CharFilter(field_name="shelf", lookup_expr="exact")` where
+  the shelf has a column `exact`) publishes and filters as that column, as Django and django-filter read it, instead
+  of being refused at schema build as a relation-key compare. Filters whose value is a related row (GlobalID and
+  raw-key relation filters, `ModelChoiceFilter`, `RelatedFilter`) are unchanged
 
 ## From dry-upstream-0_0_15
 

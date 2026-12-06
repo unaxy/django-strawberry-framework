@@ -210,6 +210,7 @@ from django_strawberry_framework.utils.widgets import widget_keys
 from .base import (
     _GLOBALID_RELATION_PK_ATTR,
     _KEY_LEAF_ATTR,
+    _RELATION_IDENTITY_FILTER_CLASSES,
     _RELATION_VIEW_ATTR,
     _SHIPPED_FILTER_PACKAGES,
     EMPTY_VALUES,
@@ -563,18 +564,6 @@ _MODEL_CHOICE_ONLY_EXTRAS = frozenset(
         "queryset",
         "to_field_name",
     },
-)
-
-
-# The package primitives a relation key in ``Meta.fields`` is converted to: the
-# GlobalID pair for a Relay-node target, the raw-primary-key pair otherwise. A
-# relation leaf whose generated filter is one of these is stamped by
-# ``FilterSet.filter_for_field`` as a ``package_replacement``.
-_RELATION_IDENTITY_FILTER_CLASSES: tuple[type[Filter], ...] = (
-    GlobalIDFilter,
-    GlobalIDMultipleChoiceFilter,
-    RelationPkFilter,
-    RelationPkMultipleFilter,
 )
 
 

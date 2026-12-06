@@ -8,19 +8,32 @@ target type scopes the rows the leaf compares, the crossed hop's target set fire
 gate of the column compared, and a to-many crossing answers valid input. Book rows are
 plain; separate target types hide a ``secret`` shelf and a ``restricted`` branch from
 anonymous viewers and show both to staff.
+
+A crossing onto a related column named like a lookup (``CharFilter(field_name="shelf",
+lookup_expr="exact")`` over a shelf column ``exact``, either relation direction) is that
+column, as Django reads it: it publishes, answers the column's rows and fires that
+column's gate. A transform registered on a column keeps Django's implicit ``exact``
+under every spelling, under the package's and django-filter's ``FilterSet``.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from typing import TYPE_CHECKING
 
 import pytest
 import strawberry
 from apps.library import models
 from apps.products.services import create_users
 from django.contrib.auth import get_user_model
+from django.db import connection
+from django.db import models as db_models
 from django.db.models import Model, QuerySet
+from django.db.models.functions import Length
 from django.http import QueryDict
 from django.test import Client
-from django_filters import BooleanFilter, CharFilter
+from django_filters import BooleanFilter, CharFilter, ModelChoiceFilter
+from django_filters import FilterSet as StockFilterSet
+from django_filters.filterset import BaseFilterSet
+from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
     SchemaMount,
@@ -30,6 +43,7 @@ from graphql_client import (
     json_str,
 )
 from strawberry import relay
+from strawberry.scalars import JSON
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -41,6 +55,10 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.filters import FilterSet, ListFilter, RelatedFilter
+from django_strawberry_framework.utils._narrowing import call_method
+
+if TYPE_CHECKING:
+    from django.db.models.expressions import Combinable
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -489,3 +507,331 @@ def test_a_delegating_override_crossing_a_relation_walks_it_on_raw_forms(
     )
 
     assert payload == {"data": {root: rows}}, payload
+
+
+class _LookupNamedShelf(Model):
+    """A shelf whose columns are named like the lookups ``exact`` and ``year``."""
+
+    exact: "db_models.CharField[str | int | Combinable, str]" = db_models.CharField(max_length=20)
+    year: "db_models.CharField[str | int | Combinable, str]" = db_models.CharField(max_length=20)
+
+    class Meta:
+        managed = False
+        app_label = "library"
+        db_table = "live_crossing_lookup_named_shelf"
+
+    @override
+    def __str__(self) -> str:
+        return self.exact
+
+
+class _LookupNamedBook(Model):
+    """A book on a ``_LookupNamedShelf``, its columns named like the same lookups."""
+
+    exact: "db_models.CharField[str | int | Combinable, str]" = db_models.CharField(max_length=20)
+    year: "db_models.CharField[str | int | Combinable, str]" = db_models.CharField(max_length=20)
+    shelf: "db_models.ForeignKey[_LookupNamedShelf | Combinable, _LookupNamedShelf]" = (
+        db_models.ForeignKey(
+            _LookupNamedShelf,
+            related_name="named_books",
+            on_delete=db_models.CASCADE,
+        )
+    )
+
+    class Meta:
+        managed = False
+        app_label = "library"
+        db_table = "live_crossing_lookup_named_book"
+
+    @override
+    def __str__(self) -> str:
+        return self.exact
+
+
+@pytest.fixture
+def lookup_named_world(transactional_db: None) -> Generator[None, None, None]:
+    """Create the two tables: a matching shelf and book (``"7"``, ``"1999"``) and another pair.
+
+    No row's key equals a value compared, so a column compared as the relation's key
+    answers no rows.
+    """
+    _ = transactional_db
+    with connection.schema_editor() as editor:
+        editor.create_model(_LookupNamedShelf)
+        editor.create_model(_LookupNamedBook)
+    try:
+        for exact, year in (("7", "1999"), ("8", "2000")):
+            shelf = _LookupNamedShelf.objects.create(exact=exact, year=year)
+            _LookupNamedBook.objects.create(exact=exact, year=year, shelf=shelf)
+        yield
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(_LookupNamedBook)
+            editor.delete_model(_LookupNamedShelf)
+
+
+def _lookup_named_schema(column: str, *, reverse: bool, denied: bool) -> DjangoSchema:
+    """A root set whose ``crossing`` leaf's ``lookup_expr`` is ``column``, past ``shelf``.
+
+    ``reverse`` crosses ``named_books`` from the shelf instead; ``denied`` refuses the
+    ``exact`` gate.
+    """
+    source, target, relation = (
+        (_LookupNamedShelf, _LookupNamedBook, "named_books")
+        if reverse
+        else (_LookupNamedBook, _LookupNamedShelf, "shelf")
+    )
+
+    class TargetFilter(FilterSet):
+        class Meta:
+            model = target
+            fields = ()
+
+        def check_exact_permission(self, request: object) -> None:
+            del request
+            _GATES.append("exact")
+            if denied:
+                raise GraphQLError("DENIED_EXACT")
+
+        def check_year_permission(self, request: object) -> None:
+            del request
+            _GATES.append("year")
+
+        def check_id_permission(self, request: object) -> None:
+            del request
+            _GATES.append("id")
+
+    class RootFilter(FilterSet):
+        related = RelatedFilter(TargetFilter, field_name=relation)
+        crossing = CharFilter(field_name=relation, lookup_expr=column)
+
+        class Meta:
+            model = source
+            fields = ()
+
+    class TargetType(DjangoType):
+        class Meta:
+            model = target
+            fields = ("id", "exact")
+
+    class RootType(DjangoType):
+        class Meta:
+            model = source
+            fields = ("id", "exact")
+            filterset_class = RootFilter
+            interfaces = (relay.Node,)
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[RootType] = DjangoConnectionField(RootType)
+
+        @strawberry.field
+        def raw(self, info: strawberry.Info[object, object], where: JSON) -> list[str]:
+            del self
+            matched = RootFilter.apply_sync(where, source._default_manager.all(), info)
+            return list(matched.values_list("exact", flat=True))
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, types=[TargetType], config=strawberry_config())
+
+
+@pytest.mark.usefixtures("lookup_named_world")
+@pytest.mark.parametrize(
+    (
+        "column",
+        "value",
+        "reverse",
+        "denied",
+        "raw",
+    ),
+    [
+        pytest.param("exact", "7", False, False, False, id="exact-forward"),
+        pytest.param("exact", "7", True, False, False, id="exact-reverse"),
+        pytest.param("exact", "7", True, False, True, id="exact-reverse-raw"),
+        pytest.param("exact", "7", False, True, True, id="exact-forward-raw-denied"),
+        pytest.param("year", "1999", False, False, False, id="year-forward"),
+    ],
+)
+def test_a_crossing_onto_a_column_named_like_its_lookup_compares_that_column(
+    *,
+    column: str,
+    value: str,
+    reverse: bool,
+    denied: bool,
+    raw: bool,
+) -> None:
+    """``shelf`` + ``exact`` over a column ``exact`` publishes, matches it and fires its gate.
+
+    ``year`` (a transform's name) over a column ``year`` reads the same way.
+    """
+    schema = _lookup_named_schema(column, reverse=reverse, denied=denied)
+    assert f"{column}: String" in schema.as_str()
+    _GATES.clear()
+
+    if raw:
+        payload = _post(
+            schema,
+            "query($where: JSON!) { raw(where: $where) }",
+            {"where": {"crossing": value}},
+            Client(),
+        )
+    else:
+        payload = _post(
+            schema,
+            f'{{ rows(filter: {{crossing: {{{column}: "{value}"}}}}) '
+            "{ edges { node { exact } } } }",
+            {},
+            Client(),
+        )
+
+    if denied:
+        assert json_str(json_list(payload, "errors")[0], "message") == "DENIED_EXACT"
+    elif raw:
+        assert payload == {"data": {"raw": ["7"]}}
+    else:
+        assert payload == {"data": {"rows": {"edges": [{"node": {"exact": "7"}}]}}}
+    assert [column] == _GATES
+
+
+def _related_row_schema(*, denied: bool) -> DjangoSchema:
+    """A book set whose relation filters take a shelf row, over a shelf column named ``exact``.
+
+    ``shelf`` is the generated GlobalID filter, ``chosen`` a ``ModelChoiceFilter``;
+    ``denied`` refuses the ``id`` gate.
+    """
+
+    class ShelfFilter(FilterSet):
+        class Meta:
+            model = _LookupNamedShelf
+            fields = ()
+
+        def check_exact_permission(self, request: object) -> None:
+            del request
+            _GATES.append("exact")
+
+        def check_id_permission(self, request: object) -> None:
+            del request
+            _GATES.append("id")
+            if denied:
+                raise GraphQLError("DENIED_ID")
+
+    class BookFilter(FilterSet):
+        related = RelatedFilter(ShelfFilter, field_name="shelf")
+        chosen = ModelChoiceFilter(field_name="shelf", queryset=_LookupNamedShelf.objects.all())
+
+        class Meta:
+            model = _LookupNamedBook
+            fields = {"shelf": ["exact"]}
+
+    class ShelfType(DjangoType):
+        class Meta:
+            model = _LookupNamedShelf
+            fields = ("id", "exact")
+            interfaces = (relay.Node,)
+
+    class BookType(DjangoType):
+        class Meta:
+            model = _LookupNamedBook
+            fields = ("id", "exact")
+            filterset_class = BookFilter
+            interfaces = (relay.Node,)
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[BookType] = DjangoConnectionField(BookType)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, types=[ShelfType], config=strawberry_config())
+
+
+@pytest.mark.usefixtures("lookup_named_world")
+@pytest.mark.parametrize(
+    ("where", "denied", "message"),
+    [
+        pytest.param(
+            '{shelf: {exact: "Qm9va1R5cGU6MQ=="}}',
+            False,
+            "GlobalID type mismatch: filter expects library._lookupnamedshelf but received BookType",
+            id="generated-globalid-of-another-type",
+        ),
+        pytest.param("{chosen: {exact: 1}}", True, "DENIED_ID", id="model-choice-denied-id"),
+    ],
+)
+def test_a_related_row_filter_keeps_its_relation_type_check_and_gate_beside_a_column_named_exact(
+    where: str,
+    *,
+    denied: bool,
+    message: str,
+) -> None:
+    """A filter whose value is a shelf row is typed, GlobalID-checked and gated as the relation.
+
+    The generated GlobalID filter still refuses another type's id, and a ``ModelChoiceFilter``
+    still fires the ``id`` gate, which refuses it. Django is still handed ``shelf__exact``.
+    """
+    schema = _related_row_schema(denied=denied)
+    _GATES.clear()
+
+    payload = _post(
+        schema,
+        f"{{ rows(filter: {where}) {{ edges {{ node {{ exact }} }} }} }}",
+        {},
+        Client(),
+    )
+
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [message]
+    assert _GATES == ["id"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("parent_base", [FilterSet, StockFilterSet])
+@pytest.mark.parametrize("spelling", ["path", "lookup", "bare"])
+def test_registered_transforms_keep_their_native_implicit_exact(
+    parent_base: type[BaseFilterSet],
+    spelling: str,
+) -> None:
+    """A ``Length`` registered on ``Shelf.code`` compares its length under every spelling."""
+    shelf = models.Shelf.objects.create(
+        branch=models.Branch.objects.create(name="open"),
+        code="VV",
+    )
+    models.Book.objects.create(shelf=shelf, title="kept")
+    field = models.Shelf._meta.get_field("code")
+    assert isinstance(field, db_models.TextField)
+    field.register_lookup(Length)
+    try:
+        leaf = (
+            CharFilter(field_name="shelf__code", lookup_expr="length")
+            if spelling == "bare"
+            else ListFilter(
+                field_name="shelf__code__length" if spelling == "path" else "shelf__code",
+                lookup_expr="in" if spelling == "path" else "length__in",
+            )
+        )
+
+        class Parent(parent_base):
+            code_length = leaf
+
+            class Meta:
+                model = models.Book
+                fields = ()
+
+        @strawberry.type
+        class Query:
+            @strawberry.field
+            def rows(self, where: JSON) -> list[str]:
+                del self
+                bound = Parent(data=json_object(where), queryset=models.Book.objects.all())
+                assert bound.is_valid(), bound.errors
+                return list(bound.qs.values_list("title", flat=True))
+
+        schema = DjangoSchema(query=Query, config=strawberry_config())
+        value = "2" if spelling == "bare" else ["2"]
+        assert _post(
+            schema,
+            "query($where: JSON!) { rows(where: $where) }",
+            {"where": {"code_length": value}},
+            Client(),
+        ) == {"data": {"rows": ["kept"]}}
+    finally:
+        # Django has no public undo for an instance's ``register_lookup``; this is its own.
+        call_method(field, "_unregister_instance_lookup", Length)
