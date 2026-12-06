@@ -20,7 +20,13 @@ Django's own refusal answer as unwalked, over visible rows, through every relati
 declared hop crosses and its ``RelatedFilter(queryset=...)``, and under a connection's
 count, order and pages; a relation the override's own Python names reads every row, its own
 scoping. Each request reaches the leaf over HTTP through ``FilterSet.apply_sync`` /
-``apply_async`` or the set's own form.
+``apply_async`` or the set's own form. A many-to-many whose through model reaches an endpoint
+by a ``ForeignObject`` is refused where a type, a generated key, a branch or a mutation input
+over it is declared and where a walk under a hiding target correlates a value naming a row;
+that walk's view joins a one-column ``ForeignObject`` key and refuses one of several columns.
+One whose key onto the walk's source is declared on neither the model declaring the key onto
+the target nor a descendant of it is refused only where a walk under a hiding target
+correlates or joins its through rows.
 """
 
 import asyncio
@@ -37,7 +43,7 @@ from django.db import connection
 from django.db import models as db_models
 from django.db.models import Model, QuerySet
 from django.http import HttpRequest
-from django.test.utils import CaptureQueriesContext
+from django.test.utils import CaptureQueriesContext, isolate_apps
 from django.utils.functional import SimpleLazyObject
 from django.utils.translation import gettext_lazy
 from django_filters import CharFilter, Filter, ModelChoiceFilter, ModelMultipleChoiceFilter
@@ -57,16 +63,24 @@ from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoConnectionField,
+    DjangoMutation,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
     finalize_django_types,
     strawberry_config,
 )
+from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, GlobalIDFilter, RelatedFilter
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing import AsyncTestClient
-from django_strawberry_framework.utils._narrowing import list_of, read_attr, require_instance
+from django_strawberry_framework.utils._narrowing import (
+    list_of,
+    read_attr,
+    require,
+    require_instance,
+)
+from django_strawberry_framework.utils.relations import is_model_class
 from tests._idioms import model_tables, respelled_filter, rows_node
 
 _M = TypeVar("_M", bound=Model)
@@ -2133,3 +2147,594 @@ def test_a_round_trip_retains_named_and_default_relation_key_answers_over_http(
     received_name = field_name if mode == "named" else "alt_branches_visible"
     received_value = "list" if mode == "named" else "QuerySet"
     assert [(received_name, received_value, model.__name__)] == _CALLS
+
+
+def _through_path_models(
+    shape: str,
+) -> tuple[type[Model], type[Model], type[Model], list[type[Model]]]:
+    """Return ``Source``, ``Target``, the through model and every table of a many-to-many ``shape``.
+
+    Both endpoints carry a unique ``name`` and a unique ``(key_a, key_b)`` pair. ``plain``
+    links them by two ``to_field="name"`` foreign keys, ``lazy`` too through a model named by
+    its ``"app_label.Model"`` string; ``inherited-<side>`` declares the ``<side>`` key on a
+    concrete grandparent of the through model, the other on the through model itself;
+    ``one-level`` declares both on the grandparent; ``proxy`` reaches a plain through table
+    through a proxy model; ``multicolumn`` and ``composite-through`` (a
+    ``CompositePrimaryKey`` through) link each endpoint by a two-column ``ForeignObject``;
+    ``repeated-remote`` and ``repeated-local`` link the target by a ``ForeignObject``
+    repeating a target or a carrier column; ``one-column-<side>`` links the ``<side>`` by a
+    one-column ``ForeignObject``; ``siblings`` declares each key on its own concrete parent of
+    the through model.
+    """
+    endpoints: dict[str, type[Model]] = {}
+    for side in ("source", "target"):
+        endpoints[side] = type(
+            f"ThroughPath{side.title()}",
+            (db_models.Model,),
+            {
+                "__module__": __name__,
+                "name": db_models.CharField(max_length=40, unique=True),
+                "key_a": db_models.IntegerField(),
+                "key_b": db_models.IntegerField(),
+                "Meta": type(
+                    "Meta",
+                    (),
+                    {
+                        "app_label": "library",
+                        "managed": False,
+                        "db_table": f"live_through_path_{side}",
+                        "unique_together": (("key_a", "key_b"),),
+                    },
+                ),
+            },
+        )
+    tables = list(endpoints.values())
+
+    def attributes(name: str) -> dict[str, object]:
+        return {"__module__": __name__, "Meta": _round_trip_model_meta(f"live_{name}")}
+
+    def foreign_key(side: str) -> db_models.ForeignKey[Model, Model]:
+        return db_models.ForeignKey(
+            endpoints[side],
+            to_field="name",
+            related_name=f"{side}_links",
+            on_delete=db_models.CASCADE,
+        )
+
+    attrs = attributes("through_path_link")
+    base: type[Model] = db_models.Model
+    bases: tuple[type[Model], ...] = ()
+    if shape in {"multicolumn", "composite-through"}:
+        for side, endpoint in endpoints.items():
+            attrs[f"{side}_a"] = db_models.IntegerField()
+            attrs[f"{side}_b"] = db_models.IntegerField()
+            attrs[side] = db_models.ForeignObject(
+                endpoint,
+                from_fields=(f"{side}_a", f"{side}_b"),
+                to_fields=("key_a", "key_b"),
+                related_name=f"{side}_links",
+                on_delete=db_models.CASCADE,
+            )
+        if shape == "composite-through":
+            attrs["pk"] = db_models.CompositePrimaryKey(
+                "source_a",
+                "source_b",
+                "target_a",
+                "target_b",
+            )
+    elif shape.startswith("repeated-"):
+        attrs["source"] = foreign_key("source")
+        attrs["first"] = db_models.IntegerField()
+        attrs["second"] = db_models.IntegerField()
+        remote = shape == "repeated-remote"
+        attrs["target"] = db_models.ForeignObject(
+            endpoints["target"],
+            from_fields=("first", "second") if remote else ("first", "first"),
+            to_fields=("id", "id") if remote else ("key_a", "key_b"),
+            related_name="target_links",
+            on_delete=db_models.CASCADE,
+        )
+    elif shape in {"plain", "lazy"}:
+        attrs["source"] = foreign_key("source")
+        attrs["target"] = foreign_key("target")
+    elif shape.startswith("one-column-"):
+        side = shape.removeprefix("one-column-")
+        other = "target" if side == "source" else "source"
+        attrs[other] = foreign_key(other)
+        attrs[f"{side}_name"] = db_models.TextField()
+        attrs[side] = db_models.ForeignObject(
+            endpoints[side],
+            from_fields=(f"{side}_name",),
+            to_fields=("name",),
+            related_name=f"{side}_links",
+            on_delete=db_models.CASCADE,
+        )
+    elif shape == "siblings":
+        source_parent = attributes("through_path_source_parent")
+        source_parent["source_key"] = db_models.AutoField(primary_key=True)
+        source_parent["source"] = foreign_key("source")
+        target_parent = attributes("through_path_target_parent")
+        target_parent["target_key"] = db_models.AutoField(primary_key=True)
+        target_parent["target"] = foreign_key("target")
+        base = type("ThroughPathSourceParent", (db_models.Model,), source_parent)
+        second = type("ThroughPathTargetParent", (db_models.Model,), target_parent)
+        tables.extend((base, second))
+        bases = (second,)
+    elif shape == "proxy":
+        concrete = attributes("through_path_link")
+        concrete["source"] = foreign_key("source")
+        concrete["target"] = foreign_key("target")
+        base = type("ThroughPathTable", (db_models.Model,), concrete)
+        tables.append(base)
+        attrs = {
+            "__module__": __name__,
+            "Meta": type("Meta", (), {"app_label": "library", "proxy": True}),
+        }
+    else:
+        grandparent = attributes("through_path_base")
+        sides = ("source", "target") if shape == "one-level" else (shape.split("-")[1],)
+        for side in sides:
+            grandparent[side] = foreign_key(side)
+        top = type("ThroughPathBase", (db_models.Model,), grandparent)
+        base = type("ThroughPathMiddle", (top,), attributes("through_path_middle"))
+        tables.extend((top, base))
+        for side in {"source", "target"} - set(sides):
+            attrs[side] = foreign_key(side)
+    link = require(type("ThroughPathLink", (base, *bases), attrs), is_model_class)
+    if shape != "proxy":
+        tables.append(link)
+    through: object = "library.ThroughPathLink" if shape == "lazy" else link
+    endpoints["source"].add_to_class(
+        "targets",
+        db_models.ManyToManyField(endpoints["target"], through=through, related_name="sources"),
+    )
+    return endpoints["source"], endpoints["target"], link, tables
+
+
+@pytest.fixture
+def through_path_tables(
+    transactional_db: None,
+    shape: str,
+) -> Generator[tuple[type[Model], type[Model], type[Model]]]:
+    """Give a checked test-local many-to-many ``shape`` real tables, no example model added."""
+    _ = transactional_db
+    with isolate_apps("apps.library"):
+        source, target, link, tables = _through_path_models(shape)
+        assert [model.check() for model in (*tables, link)] == [[] for _model in (*tables, link)]
+        with model_tables(*tables):
+            yield source, target, link
+
+
+def _through_path_filters(
+    root: type[Model],
+    endpoint: type[Model],
+    relation: str,
+    spelling: str,
+) -> type[FilterSet]:
+    """A set over ``root`` reaching ``relation`` as ``spelling`` names.
+
+    Generated, declared, a class-level override, a ``method=`` filter, a ``_PkInDefault``
+    default or a ``RelatedFilter`` branch ``hop`` over a set of the target's names.
+    """
+    attrs: dict[str, object] = {}
+    fields: object = ["name"]
+    if spelling == "generated":
+        fields = {"name": ["exact"], relation: ["exact"]}
+    elif spelling == "related":
+        child = type(
+            "ThroughPathChild",
+            (FilterSet,),
+            {"Meta": type("Meta", (), {"model": endpoint, "fields": ["name"]})},
+        )
+        attrs["hop"] = RelatedFilter(child, field_name=relation)
+    elif spelling == "default":
+        attrs[relation] = _PkInDefault(
+            field_name=relation,
+            queryset=endpoint._default_manager.all(),
+            default=(endpoint, "name", "visible" if relation == "targets" else "vis-owner"),
+        )
+    elif spelling == "method":
+
+        def by_relation(
+            _self: FilterSet,
+            queryset: QuerySet[_M],
+            _name: str,
+            value: object,
+        ) -> QuerySet[_M]:
+            return queryset.filter(**{f"{relation}__in": value}).distinct() if value else queryset
+
+        attrs["by_relation"] = by_relation
+    if spelling in {"declared", "override", "method"}:
+        choice = _NoneRelatedWhenEmpty if spelling == "override" else ModelMultipleChoiceFilter
+        attrs[relation] = choice(
+            field_name=relation,
+            queryset=endpoint._default_manager.all(),
+            method="by_relation" if spelling == "method" else None,
+        )
+    attrs["Meta"] = type("Meta", (), {"model": root, "fields": fields})
+    return type("ThroughPathFilters", (FilterSet,), attrs)
+
+
+def _through_path_node(endpoint: type[Model], *, hides: bool = True) -> None:
+    """Register ``endpoint``'s type, hiding the row named ``hidden`` when ``hides``."""
+
+    def get_queryset(_cls: type[DjangoType], rows: QuerySet[Model], _info: object) -> object:
+        return rows.exclude(name="hidden")
+
+    meta = type("Meta", (), {"model": endpoint, "fields": ("name",)})
+    attrs: dict[str, object] = {"Meta": meta}
+    if hides:
+        attrs["get_queryset"] = classmethod(get_queryset)
+    _ = type("ThroughPathRows", (DjangoType,), attrs)
+
+
+def _through_path_world(source: type[Model], target: type[Model], link: type[Model]) -> None:
+    """One owner per visible and hidden target, and an owner of none."""
+    owners = {
+        name: source._default_manager.create(name=name, key_a=index, key_b=0)
+        for index, name in enumerate(("bare", "hid-owner", "vis-owner"))
+    }
+    for owner, (name, key_b) in (("vis-owner", ("visible", 20)), ("hid-owner", ("hidden", 30))):
+        onto = target._default_manager.create(name=name, key_a=10, key_b=key_b)
+        link._default_manager.create(source=owners[owner], target=onto)
+
+
+def _through_key_refusal(root: type[Model], relation: str, key: str) -> str:
+    return (
+        f"library.{root.__name__}.{relation}: through key library.ThroughPathLink.{key} is a "
+        "ForeignObject, not a ForeignKey, and this relation joins, correlates or stores its "
+        "through rows by ForeignKey. Declare each through key onto an endpoint as a ForeignKey."
+    )
+
+
+def _refused_key(shape: str, direction: str) -> str:
+    """The through key a ``ForeignObject`` refusal names: the ``ForeignObject`` read first."""
+    if shape.startswith("one-column-"):
+        return shape.removeprefix("one-column-")
+    return "target" if direction == "reverse" or shape.startswith("repeated-") else "source"
+
+
+def _through_path_root(
+    source: type[Model],
+    target: type[Model],
+    direction: str,
+) -> tuple[type[Model], type[Model], str]:
+    """The rows a ``direction`` filters, the rows its relation reaches, and that relation."""
+    if direction == "forward":
+        return source, target, "targets"
+    return target, source, "sources"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("shape", "direction", "surface"),
+    [
+        *(
+            pytest.param(shape, direction, surface, id=f"{shape}-{direction}-{surface}")
+            for shape in ("multicolumn", "composite-through")
+            for direction in ("forward", "reverse")
+            for surface in ("generated", "type")
+        ),
+        pytest.param("multicolumn", "forward", "mutation", id="multicolumn-forward-mutation"),
+        pytest.param("repeated-remote", "forward", "type", id="repeated-remote-forward-type"),
+        pytest.param("repeated-local", "forward", "type", id="repeated-local-forward-type"),
+        *(
+            pytest.param(shape, direction, surface, id=f"{shape}-{direction}-{surface}")
+            for shape in ("one-column-target", "one-column-source")
+            for direction, surface in (
+                ("forward", "type"),
+                ("reverse", "generated"),
+                ("forward", "related"),
+                ("forward", "mutation"),
+            )
+        ),
+        pytest.param("multicolumn", "reverse", "related", id="multicolumn-reverse-related"),
+    ],
+)
+def test_a_through_key_that_is_no_foreign_key_is_refused_where_the_relation_is_declared(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+    shape: str,
+    direction: str,
+    surface: str,
+) -> None:
+    """A ``ForeignObject`` through key: no generated key, type, branch or mutation input builds."""
+    source, target, _link = through_path_tables
+    root, endpoint, relation = _through_path_root(source, target, direction)
+    _through_path_node(endpoint)
+    key = _refused_key(shape, direction)
+
+    def declare() -> None:
+        if surface == "generated":
+            _ = _through_path_filters(root, endpoint, relation, surface)
+        elif surface == "related":
+            _ = _through_path_filters(root, endpoint, relation, surface).get_filters()
+        elif surface == "type":
+            meta = type("Meta", (), {"model": root, "fields": ("name", relation)})
+            _ = type("ThroughPathRootRows", (DjangoType,), {"Meta": meta})
+        else:
+            _through_path_node(root, hides=False)
+            meta = type(
+                "Meta",
+                (),
+                {
+                    "model": root,
+                    "operation": "create",
+                    "fields": (
+                        "name",
+                        "key_a",
+                        "key_b",
+                        relation,
+                    ),
+                    "permission_classes": [],
+                },
+            )
+            _ = type("CreateThroughPathRoot", (DjangoMutation,), {"Meta": meta})
+            finalize_django_types()
+
+    with pytest.raises(ConfigurationError) as raised:
+        declare()
+    assert str(raised.value) == _through_key_refusal(root, relation, key)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "shape",
+        "direction",
+        "spelling",
+        "transport",
+    ),
+    [
+        *(
+            pytest.param(shape, direction, spelling, "sync", id=f"{shape}-{direction}-{spelling}")
+            for shape in ("multicolumn", "composite-through")
+            for direction in ("forward", "reverse")
+            for spelling in ("declared", "override")
+        ),
+        pytest.param("repeated-remote", "forward", "override", "sync", id="repeated-remote"),
+        pytest.param("one-column-target", "forward", "declared", "sync", id="one-column-target"),
+        pytest.param("one-column-source", "reverse", "declared", "sync", id="one-column-source"),
+        pytest.param("multicolumn", "forward", "declared", "async", id="async-declared"),
+        pytest.param("multicolumn", "reverse", "override", "async", id="async-override"),
+    ],
+)
+def test_a_walk_over_a_through_key_that_is_no_foreign_key_is_refused_when_it_runs(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+    shape: str,
+    direction: str,
+    spelling: str,
+    transport: str,
+) -> None:
+    """A walk under a hiding target refuses a ``ForeignObject`` through key where it joins it.
+
+    A value naming a row is correlated by ``ForeignKey`` (``optimizer/predicates.py::related_rows_exist``),
+    a one-column ``ForeignObject`` included; an override's empty value reads the relation's
+    through rows restricted to visible targets (``FilterSet._relation_view``), which no one
+    key column joins for a key of several columns.
+    """
+    source, target, _link = through_path_tables
+    root, endpoint, relation = _through_path_root(source, target, direction)
+    _through_path_node(endpoint)
+    schema = _schema(
+        _through_path_filters(root, endpoint, relation, spelling),
+        root,
+        "name",
+        transport=transport,
+    )
+    endpoint._default_manager.create(name="visible", key_a=10, key_b=20)
+    value = [] if spelling == "override" else _pks(endpoint, "name", "visible")
+    payload = _post(schema, "name", {"where": {relation: value}}, transport=transport)
+    key = _refused_key(shape, direction)
+    assert _answer(payload) == _through_key_refusal(root, relation, key), payload
+
+
+def _split_through_refusal(
+    root: type[Model],
+    relation: str,
+    shape: str,
+    direction: str,
+) -> str:
+    near, far = ("source", "target") if direction == "forward" else ("target", "source")
+    near_model, far_model = ("ThroughPathBase", "ThroughPathLink")
+    if shape == "siblings":
+        near_model, far_model = (f"ThroughPath{side.title()}Parent" for side in (near, far))
+    return (
+        f"library.{root.__name__}.{relation}: through key library.{near_model}.{near} is "
+        f"declared on neither library.{far_model} nor a descendant of it, where through key "
+        f"library.{far_model}.{far} is: the through model holds its two keys on different "
+        "multi-table-inheritance levels, so its rows cannot be correlated under a target type "
+        "that hides rows. Declare both through keys on one model."
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "shape",
+        "direction",
+        "spelling",
+        "transport",
+    ),
+    [
+        *(
+            pytest.param(shape, direction, spelling, "sync", id=f"{shape}-{direction}-{spelling}")
+            for shape, direction in (
+                ("inherited-source", "forward"),
+                ("inherited-target", "reverse"),
+            )
+            for spelling in ("declared", "override", "unconstrained")
+        ),
+        pytest.param("inherited-source", "forward", "declared", "async", id="async-declared"),
+        pytest.param("inherited-target", "reverse", "override", "async", id="async-override"),
+        pytest.param("siblings", "forward", "declared", "sync", id="siblings-forward-declared"),
+        pytest.param("inherited-source", "forward", "related", "sync", id="related-branch"),
+        pytest.param("inherited-target", "reverse", "related", "async", id="related-branch-async"),
+    ],
+)
+def test_a_walk_across_a_through_model_whose_keys_split_levels_is_refused_where_it_correlates(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+    shape: str,
+    direction: str,
+    spelling: str,
+    transport: str,
+) -> None:
+    """A through key onto the walk's source on an ancestor of the target key's model.
+
+    Under a hiding target a value naming a row correlates the through rows
+    (``optimizer/predicates.py::related_rows_exist``) and an override's empty value joins
+    them restricted to visible targets (``FilterSet._relation_view``), and so does a request
+    naming a ``RelatedFilter`` branch over it: each is refused. A declared choice left empty
+    constrains nothing, walks no through row and answers.
+    """
+    source, target, link = through_path_tables
+    _through_path_world(source, target, link)
+    root, endpoint, relation = _through_path_root(source, target, direction)
+    _through_path_node(endpoint)
+    filters = _through_path_filters(
+        root,
+        endpoint,
+        relation,
+        "declared" if spelling == "unconstrained" else spelling,
+    )
+    schema = _schema(filters, root, "name", transport=transport)
+    named = "visible" if direction == "forward" else "vis-owner"
+    value = _pks(endpoint, "name", named) if spelling == "declared" else []
+    where: JSONObject = {"hop": {"name": named}} if spelling == "related" else {relation: value}
+    payload = _post(schema, "name", {"where": where}, transport=transport)
+    expected: object = _split_through_refusal(root, relation, shape, direction)
+    if spelling == "unconstrained":
+        expected = sorted(root._default_manager.values_list("name", flat=True))
+    assert _answer(payload) == expected, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    (
+        "shape",
+        "spelling",
+        "node",
+        "transport",
+    ),
+    [
+        pytest.param("plain", "generated", "hiding", "sync", id="plain-generated"),
+        pytest.param("plain", "declared", "hiding", "sync", id="plain-declared"),
+        pytest.param("plain", "declared", "hiding", "async", id="plain-declared-async"),
+        pytest.param("lazy", "generated", "hiding", "sync", id="lazy-generated"),
+        pytest.param("proxy", "declared", "hiding", "sync", id="proxy-declared"),
+        pytest.param("one-level", "generated", "hiding", "sync", id="one-level-generated"),
+        pytest.param("one-level", "declared", "hiding", "async", id="one-level-declared-async"),
+        pytest.param("inherited-source", "method", "hiding", "sync", id="inherited-source-method"),
+        pytest.param("inherited-target", "method", "hiding", "sync", id="inherited-target-method"),
+        pytest.param("inherited-target", "generated", "hiding", "sync", id="near-generated"),
+        pytest.param("inherited-target", "declared", "hiding", "async", id="near-declared-async"),
+        pytest.param("inherited-source", "generated", "open", "sync", id="inherited-source-open"),
+        pytest.param("inherited-target", "declared", "open", "async", id="inherited-target-open"),
+        pytest.param("multicolumn", "declared", "open", "sync", id="multicolumn-open"),
+        pytest.param("composite-through", "declared", "open", "async", id="composite-open-async"),
+    ],
+)
+@pytest.mark.parametrize("named", ["visible", "hidden"])
+def test_a_through_model_the_walk_joins_or_a_method_filter_answers_over_http(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+    spelling: str,
+    node: str,
+    transport: str,
+    named: str,
+) -> None:
+    """Every through table the walk joins answers; so does a filter that never walks one.
+
+    Two keys on one through table walk visible targets (a lazily named, a proxy and an
+    inherited through model alike), and so does a through model whose key onto the source
+    sits below the level holding the key onto the target; a ``method=`` filter filters as
+    it chooses; a through model holding its keys on two inheritance levels or reaching an
+    endpoint by a ``ForeignObject`` answers wherever no target type hides rows.
+    """
+    source, target, link = through_path_tables
+    _through_path_world(source, target, link)
+    _through_path_node(target, hides=node == "hiding")
+    filters = _through_path_filters(source, target, "targets", spelling)
+    schema = _schema(filters, source, "name", transport=transport)
+    payload = _post(
+        schema,
+        "name",
+        {"where": {"targets": _pks(target, "name", named)}},
+        transport=transport,
+    )
+    shown = spelling == "method" or node == "open"
+    expected = {"visible": ["vis-owner"], "hidden": ["hid-owner"] if shown else []}[named]
+    assert _answer(payload) == expected, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("shape", ["one-column-target", "one-column-source"])
+@pytest.mark.parametrize("direction", ["forward", "reverse"])
+@pytest.mark.parametrize("spelling", ["override", "default"])
+def test_a_one_column_foreign_object_through_key_joins_the_relation_view_over_http(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+    direction: str,
+    spelling: str,
+) -> None:
+    """A one-column ``ForeignObject`` through key joins the visible-target view on its column.
+
+    Under a hiding target an override reading an empty choice as ``__isnull=True`` keeps the
+    rows reaching no visible related row, and a ``_PkInDefault`` default compares its default
+    rows' keys past the relation, both through the through rows restricted to visible targets.
+    """
+    source, target, link = through_path_tables
+    _through_path_world(source, target, link)
+    root, endpoint, relation = _through_path_root(source, target, direction)
+    _through_path_node(endpoint)
+    schema = _schema(_through_path_filters(root, endpoint, relation, spelling), root, "name")
+    payload = _post(schema, "name", {"where": {relation: []}})
+    expected = {
+        ("forward", "override"): ["bare", "hid-owner"],
+        ("reverse", "override"): [],
+        ("forward", "default"): ["vis-owner"],
+        ("reverse", "default"): ["visible"],
+    }[direction, spelling]
+    assert _answer(payload) == expected, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("shape", "direction", "branch"),
+    [
+        pytest.param("inherited-source", "forward", "unused", id="unused-no-target-type"),
+        pytest.param("inherited-source", "forward", "unused-hiding", id="unused-hiding"),
+        pytest.param("inherited-target", "reverse", "unused-hiding", id="reverse-unused-hiding"),
+        pytest.param("inherited-source", "forward", "used", id="used-no-target-type"),
+    ],
+)
+def test_a_related_filter_across_a_split_level_through_builds_and_answers_its_set_over_http(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+    direction: str,
+    branch: str,
+) -> None:
+    """A ``RelatedFilter`` across a split-level through builds; only a walk under hiding refuses.
+
+    A request filtering another field answers with or without a hiding target type, and a
+    request naming the branch with no type registered for its target answers the set's own
+    refusal of an unscoped branch.
+    """
+    source, target, link = through_path_tables
+    _through_path_world(source, target, link)
+    root, endpoint, relation = _through_path_root(source, target, direction)
+    if branch == "unused-hiding":
+        _through_path_node(endpoint)
+    schema = _schema(_through_path_filters(root, endpoint, relation, "related"), root, "name")
+    named = "visible" if direction == "forward" else "vis-owner"
+    own = "vis-owner" if direction == "forward" else "visible"
+    used = branch == "used"
+    where: JSONObject = {"hop": {"name": named}} if used else {"name": own}
+    payload = _post(schema, "name", {"where": where})
+    expected: object = [own]
+    if used:
+        expected = (
+            "FilterSet ThroughPathFilters: related filter branch 'hop' is active in the filter "
+            "input (nested, or walked by a flat leaf) but no DjangoType is registered for its "
+            f"target model {endpoint.__name__}. The branch's visibility scoping runs the target "
+            "type's get_queryset (spec-027 Decision 8); skipping it would silently return "
+            "unfiltered rows. Register a DjangoType for the target model or remove the "
+            "RelatedFilter."
+        )
+    assert _answer(payload) == expected, payload

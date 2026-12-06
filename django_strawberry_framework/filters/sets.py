@@ -197,6 +197,7 @@ from django_strawberry_framework.utils.relations import (
     leading_relation_hops,
     lookup_operand,
     lookup_registry,
+    m2m_through_join_path,
     m2m_through_link_fields,
     non_pk_forward_link,
     path_traverses_to_many,
@@ -1998,13 +1999,13 @@ def _through_link(model: type[models.Model], field: object) -> tuple[str, str, s
     included), ``onto`` the through model's key onto the target and ``column`` the target
     column it holds. ``None`` for any other relation, and for a through model whose key
     onto ``model`` ``model`` cannot name by a reverse name of its own (an auto-created
-    self-referential one, both of whose keys share one hidden name).
+    self-referential one, both of whose keys share one hidden name). A through key of several
+    columns, and keys on different multi-table-inheritance levels, are refused
+    (``utils/relations.py::m2m_through_join_path``).
     """
-    # The two joins of ``ManyToManyField.path_infos`` (or ``ManyToManyRel.path_infos``):
-    # onto the through rows, then onto the target.
-    if not isinstance(field, (models.ManyToManyField, models.ManyToManyRel)):
+    if relation_kind(field) != "many":
         return None
-    joins = field.path_infos
+    joins = m2m_through_join_path(field)
     into, onto = joins[0], joins[-1]
     link = into.join_field.name
     if model._meta.get_field(link) is not into.join_field:

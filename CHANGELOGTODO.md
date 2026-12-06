@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 252 to do.
+Progress: 0 done, 253 to do.
 
 ## From dry-0_0_15_3
 
@@ -1217,6 +1217,14 @@ Progress: 0 done, 252 to do.
   hook fed only root lists, offset pages, `totalCount`, to-one relations, unoptimized nested lists or default-locked
   mutations, where it answered correctly, now gets the error. A window the hook selects but never compares, and a
   windowed branch of a `union()`, are still served
+- [ ] 992. CHANGELOG entry for item 977: a many-to-many whose through model reaches an endpoint by a `ForeignObject`
+  is refused with a `ConfigurationError` naming the relation and the through key when a type, a generated filter
+  key, a `RelatedFilter` branch or a mutation input over it is declared, and when a filter walk under a target type
+  that hides rows correlates a value naming a row; where that walk reads the through rows of visible targets only a
+  key of several columns is refused. A through model whose two keys sit on different multi-table-inheritance levels
+  is refused with a `ConfigurationError` naming both keys, only where a filter walk under a target type that hides
+  rows correlates or joins its through rows in the direction that could not be joined. Each of these was an internal
+  `TypeError`, `ValueError` or `FieldError`; everything that answered over either shape answers as before
 
 ## From dry-upstream-0_0_15
 

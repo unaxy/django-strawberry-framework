@@ -326,6 +326,8 @@ def _column_ref(field: ConcreteField) -> str:
 def _correlation_steps(
     model: type[models.Model],
     relation_path: str,
+    *,
+    correlated: bool = False,
 ) -> tuple[_CorrelationStep, ...]:
     """Read ``relation_path`` from ``model`` as the links an existence test crosses.
 
@@ -342,7 +344,10 @@ def _correlation_steps(
     many-to-many in either direction is two links, through its join table.
     A segment that names no such link (a ``GenericForeignKey``) raises
     ``ConfigurationError``: an uncorrelated existence test would match every
-    outer row that has any related row at all.
+    outer row that has any related row at all; so does a many-to-many through key that is
+    no ``ForeignKey`` (``utils/relations.py::m2m_through_link_fields``) and, for a
+    ``correlated`` caller (``related_rows_exist``), a through model
+    ``utils/relations.py::m2m_through_join_path`` refuses.
     """
     steps: list[_CorrelationStep] = []
     current = model
@@ -350,7 +355,7 @@ def _correlation_steps(
         field = current._meta.get_field(segment)
         kind = relation_kind(field)
         if kind == "many":
-            source_fk, target_fk = m2m_through_link_fields(field)
+            source_fk, target_fk = m2m_through_link_fields(field, correlated=correlated)
             source, target = relation_link(source_fk), relation_link(target_fk)
             links = [
                 (
@@ -496,7 +501,7 @@ def related_rows_exist(
     relation's ``NOT EXISTS``, which a ``NULL`` link column cannot empty the way
     it empties a ``NOT IN``.
     """
-    *outer_steps, last = _correlation_steps(model, relation_path)
+    *outer_steps, last = _correlation_steps(model, relation_path, correlated=True)
     query = _correlated(rows, last)
     for step in reversed(outer_steps):
         through = via[step.segment] if via and step.segment is not None else None

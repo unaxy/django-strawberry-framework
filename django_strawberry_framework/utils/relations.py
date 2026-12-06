@@ -750,13 +750,10 @@ def relation_link(field: object) -> RelationLink:
     return RelationLink(carriers=carriers, targets=targets)
 
 
-def _is_foreign_key(value: object) -> TypeIs[ForeignKeyField]:
-    """Return whether ``value`` is a ``ForeignKey`` (a ``OneToOneField`` included)."""
-    return isinstance(value, models.ForeignKey)
-
-
 def m2m_through_link_fields(
     field: object,
+    *,
+    correlated: bool = False,
 ) -> tuple[ForeignKeyField | None, ForeignKeyField | None]:
     """Return the M2M through table's (FK onto the source, FK onto the target) for one M2M hop.
 
@@ -768,15 +765,61 @@ def m2m_through_link_fields(
     FK onto the source and the last hop is the through FK onto the target, with
     a parent-link hop between them when the two FKs sit on different
     multi-table-inheritance levels of the through model. ``(None, None)`` for a
-    field that carries no ``path_infos`` (a ``FieldMeta`` snapshot).
+    field that carries no ``path_infos`` (a ``FieldMeta`` snapshot). A through key
+    that is no ``ForeignKey`` (a ``ForeignObject``) raises ``ConfigurationError``, and a
+    ``correlated`` reader (a filter walk correlating the through rows of visible targets)
+    also refuses what :func:`m2m_through_join_path` refuses.
     """
     if not _is_traversable_relation(field):
         return None, None
-    infos = field.path_infos
-    return (
-        require(read_attr(infos[0].join_field, "field", None), _is_foreign_key),
-        require(infos[-1].join_field, _is_foreign_key),
+    infos = m2m_through_join_path(field) if correlated else field.path_infos
+    source, target = read_attr(infos[0].join_field, "field", None), infos[-1].join_field
+    if is_single_column_foreign_key(source) and is_single_column_foreign_key(target):
+        return source, target
+    raise _no_foreign_key_through(
+        field,
+        target if is_single_column_foreign_key(source) else source,
     )
+
+
+def m2m_through_join_path(field: object) -> Sequence[PathInfo]:
+    """Return the joins a walk crosses through a many-to-many ``field``'s through rows.
+
+    Its ``path_infos``, refused with ``ConfigurationError`` for a through key of several
+    columns (a multi-column ``ForeignObject``), whose rows no one key column joins, and for a
+    through key onto the source declared neither on the model declaring the key onto the
+    target nor on a descendant of it (keys on different multi-table-inheritance levels),
+    whose rows carry no target key to correlate.
+    """
+    infos = require(field, _is_traversable_relation).path_infos
+    source, target = read_attr(infos[0].join_field, "field"), infos[-1].join_field
+    for key in (source, target):
+        if len(relation_link(key).carriers) != 1:
+            raise _no_foreign_key_through(field, key)
+    declared = require(read_attr(target, "model"), is_model_class)
+    if not issubclass(require(read_attr(source, "model"), is_model_class), declared):
+        raise ConfigurationError(
+            f"{_through_relation(field)}: through key {source} is declared on neither "
+            f"{declared._meta.label} nor a descendant of it, where through key {target} is: the "
+            "through model holds its two keys on different multi-table-inheritance levels, so "
+            "its rows cannot be correlated under a target type that hides rows. Declare both "
+            "through keys on one model.",
+        )
+    return infos
+
+
+def _no_foreign_key_through(field: object, key: object) -> ConfigurationError:
+    return ConfigurationError(
+        f"{_through_relation(field)}: through key {key} is a {type(key).__name__}, not a "
+        "ForeignKey, and this relation joins, correlates or stores its through rows by "
+        "ForeignKey. Declare each through key onto an endpoint as a ForeignKey.",
+    )
+
+
+def _through_relation(field: object) -> str:
+    """Return ``"<app>.<Model>.<relation>"`` for a many-to-many ``field`` read from its source."""
+    infos = require(field, _is_traversable_relation).path_infos
+    return f"{infos[0].from_opts.label}.{read_attr(field, 'name')}"
 
 
 def is_single_column_foreign_key(field: object) -> TypeGuard[ForeignKeyField]:

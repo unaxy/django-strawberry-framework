@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 563 done, 99 to do. The CHANGELOG entries filed here moved to
+Progress: 564 done, 100 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3510,6 +3510,29 @@ Progress: 563 done, 99 to do. The CHANGELOG entries filed here moved to
   `examples/fakeshop/test_query/test_window_visibility_api.py` (73 live rows). Read over Django 5.2.16 to 5.2.19,
   6.0 to 6.0.10 and 6.1 to 6.1.3; 5.2.20, 6.0.11 and 6.1.4 not read. Not run: coverage, the 3.10 floor, Postgres.
   CHANGELOG entry: 990
+- [x] 977. fixed (F01, F02, F04, F05; F06 became 989): a many-to-many whose through model reaches an endpoint by a
+  `ForeignObject`, or holds its two keys on different multi-table-inheritance levels, raises a `ConfigurationError`
+  naming the relation and the through keys exactly where it raised an internal error, and every request that
+  answered before answers the same (crash-exact, measured side by side against the parent commit: no answered row
+  changed on 552 inheritance rows, 180 and 160 verifier rows). `utils/relations.py::m2m_through_link_fields` refuses
+  a through key that is not a `ForeignKey` (a `DjangoType` over the relation, a generated filter key, a
+  `RelatedFilter` branch, a mutation input, and a named value correlated under a hiding target type; was
+  `TypeError`, `_is_foreign_key` removed). New `utils/relations.py::m2m_through_join_path` refuses a through key of
+  several columns and a key onto the walk's source declared on neither the model declaring the key onto the target
+  nor a descendant of it; `filters/sets.py::_through_link` reads it for the relation view, and
+  `m2m_through_link_fields(correlated=True)` does for `optimizer/predicates.py::related_rows_exist` alone (was
+  Django's `in`-lookup `ValueError`, `FieldError` or a `FilteredRelation` `ValueError`). Served as before: a one-
+  column `ForeignObject` key in the relation view, either shape with no hiding target type, types, lists,
+  connections and `RelatedFilter` declarations over a split-level through, and the opposite walk direction. Not
+  refused at publication: measured, the walk answers correctly wherever no type hides rows. Pinned in
+  `examples/fakeshop/test_query/test_relation_key_overrides_api.py` by
+  `test_a_through_key_that_is_no_foreign_key_is_refused_where_the_relation_is_declared`,
+  `test_a_walk_over_a_through_key_that_is_no_foreign_key_is_refused_when_it_runs`,
+  `test_a_walk_across_a_through_model_whose_keys_split_levels_is_refused_where_it_correlates`,
+  `test_a_one_column_foreign_object_through_key_joins_the_relation_view_over_http`,
+  `test_a_related_filter_across_a_split_level_through_builds_and_answers_its_set_over_http` and
+  `test_a_through_model_the_walk_joins_or_a_method_filter_answers_over_http` (86 rows). Left as it was and filed:
+  993, 994. Not run: coverage, the 3.10 floor, Postgres. CHANGELOG entry: 992
 
 ## To do: found along the way
 
@@ -3609,10 +3632,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 977. A walked relation whose target is reached through an exotic shape (a custom through model, a
-  `ForeignObject`, a windowed target) crashes in `FilteredRelation` or in the `in` lookup. Reference `446a334f`
-  scope 08, findings F01, F02, F04, F05, F06 (136 rows)
-  - In progress (Documentation review): FIX phase 3 (clone spike-i977-repro). F06 (the windowed target) is split out as 989.
 - [ ] 978. `FilterSet.apply_async` flat hops ignore the shard the constructor's queryset selected: they are preawaited
   through `_derive_flat_hop_visibility_async` on the input's alias, not the alias the constructed instance's queryset
   selected, so an async-only target hook raises `SyncMisuseError` under `FAKESHOP_SHARDED=1`. Reference `446a334f` scope
@@ -3638,6 +3657,17 @@ reference only: main has been refactored since.
   been taken." with the optimizer on, where the seal's other refusals are a `ConfigurationError` naming the remedy
   (`utils/querysets.py::_with_prefetch_children_served`). Same on the parent of item 989's fix; seen by its
   verifier, 2026-12-06
+- [ ] 993. Not gated yet: a many-to-many whose through model inherits (multi-table) from a concrete ancestor, with
+  the key onto the walk's source on the through model itself and the key onto the target on the ancestor, answers
+  `OperationalError: ON clause references tables to its right` (SQLite) when the target type hides rows and a class-
+  level `filter` override returns `qs.filter(<field_name>__isnull=True)` for an empty, null or absent value: the SQL
+  `FilterSet._relation_view` builds joins the ancestor table on the `<relation>_links` alias before the join that
+  defines it. A `__pk__in` override over the same view and the plain ORM lookup answer correctly; sync and async
+  alike; Postgres unknown. Seen fixing 977, left unchanged, 2026-12-06
+- [ ] 994. Not gated yet, by reading only: `optimizer/lateral_fetch.py::_build_lateral_spec` takes `through_table`
+  from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
+  models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels
+  would name a column the through table lacks on Postgres. Needs a Postgres run. Seen fixing 977, 2026-12-06
 
 ## To do: holes found re-checking the fixes
 

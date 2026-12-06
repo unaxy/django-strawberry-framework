@@ -297,7 +297,7 @@ Cardinality table:
 - Forward `ForeignObject` that is not a `ForeignKey` (`many_to_one`, one link column or several) -> target type, nullable iff `field.null`, joined on every `from_fields` / `to_fields` pair.
 - Reverse FK (`one_to_many` on the related descriptor) -> `list[target_type]` (always non-nullable; empty list when no rows exist).
 - Reverse OneToOne (`one_to_one` on the related descriptor) -> target type or `None` (always conceptually nullable).
-- Forward / reverse M2M (`many_to_many`) -> `list[target_type]`.
+- Forward / reverse M2M (`many_to_many`) -> `list[target_type]`. A through model reaching either endpoint by a `ForeignObject` rather than a `ForeignKey`, of one column or several, is refused when the type is declared, with [`ConfigurationError`][glossary-configurationerror] naming the relation and the through key (`django_strawberry_framework/utils/relations.py::m2m_through_link_fields`): the type's readers join, correlate or store its through rows by `ForeignKey`.
 
 Reverse-side `null` is not meaningful at the schema level; the cardinality flag is the authority.
 
