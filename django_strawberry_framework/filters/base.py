@@ -2322,11 +2322,14 @@ class IntegerRangeFilter(BaseRangeFilter, NumberFilter):
             return qs
         # ``BaseRangeField`` validates length == 2 before we run, and the generated
         # ``list[BigInt!]`` input carries non-null elements, so both bounds are present.
-        start, end = bounds
-        path = LOOKUP_SEP.join(
-            part for part in (self.field_name, self.lookup_expr.rpartition(LOOKUP_SEP)[0]) if part
-        )
-        return _apply_lookups(self, qs, {f"{path}__gte": start, f"{path}__lte": end})
+        lower, upper = (f"{self.field_name}__{part}" for part in _range_bounds(self.lookup_expr))
+        return _apply_lookups(self, qs, {lower: bounds[0], upper: bounds[1]})
+
+
+def _range_bounds(lookup_expr: str) -> tuple[str, str]:
+    """Return the ``gte`` and ``lte`` replacing ``lookup_expr``'s final part, transforms kept."""
+    transforms, sep, _ = lookup_expr.rpartition(LOOKUP_SEP)
+    return f"{transforms}{sep}gte", f"{transforms}{sep}lte"
 
 
 @dataclass(frozen=True)
@@ -3813,16 +3816,6 @@ def refuse_querysetless_choice(
     )
 
 
-#: The shipped filter classes whose ``filter`` applies a relation's ``range`` as the bounds
-#: ``gte`` / ``lte`` on the path itself: both bounds (``IntegerRangeFilter.filter``), or a lone
-#: one (django-filter's ``RangeFilter.filter`` sets ``self.lookup_expr`` to ``"gte"`` for a
-#: lone ``start``, ``"lte"`` for a lone ``stop`` and ``"range"`` for both). The package's
-#: ``RangeFilter`` is no subclass of django-filter's (its bases are ``TypedFilter`` and
-#: ``Filter``) and reads a lone bound through the walk of its ``lookup_expr``, so it is
-#: asked ``range`` as declared.
-_BOUNDED_RANGE_FILTERS: tuple[type[Filter], ...] = (IntegerRangeFilter, DjangoFilterRangeFilter)
-
-
 def refuse_unresolvable_lookup(
     filterset_cls: type[BaseFilterSet],
     filter_name: str,
@@ -3846,8 +3839,9 @@ def refuse_unresolvable_lookup(
     (``filters/sets.py::FilterSet._leaf_chain``: a to-one key folds into them, a to-many
     key's predicate is built as declared before the target's key answers it), so one those
     refuse is refused (``parent`` or ``children`` with ``icontains``; the target's key is
-    spelled ``children__id``); a filter applying the relation's ``range`` as its bounds
-    (``_BOUNDED_RANGE_FILTERS``) is asked for a bound's ``gte``.
+    spelled ``children__id``); django-filter's ``RangeFilter``, applying a relation's ``range``
+    as a lone bound, is asked for a bound's ``gte``. An ``IntegerRangeFilter`` is asked the
+    ``gte`` and ``lte`` its ``filter`` applies on any path (``_range_bounds``).
     ``filters/sets.py::FilterSet._publish_filters`` asks this of every
     leaf a set publishes whose ``filter`` is shipped code
     (``_runs_shipped_filter``), as ``refuse_identityless_relation`` is
@@ -3882,11 +3876,15 @@ def refuse_unresolvable_lookup(
         if isinstance(filter_instance, RangeFilter)
         else field_name
     )
-    refused = _unresolvable_lookup(
-        model,
-        path,
-        lookup_expr,
-        bounds=isinstance(filter_instance, _BOUNDED_RANGE_FILTERS),
+    lookups = (
+        _range_bounds(lookup_expr)
+        if isinstance(filter_instance, IntegerRangeFilter)
+        else (lookup_expr,)
+    )
+    bounds = isinstance(filter_instance, DjangoFilterRangeFilter)
+    refused = next(
+        (r for part in lookups if (r := _unresolvable_lookup(model, path, part, bounds=bounds))),
+        None,
     )
     if refused is None:
         return
@@ -4101,8 +4099,8 @@ def _unresolvable_lookup(
 ) -> tuple[ModelField, LookupValidationError] | None:
     """Return the field ``refuse_unresolvable_lookup``'s walk refuses on, and its refusal; ``None``.
 
-    ``bounds`` is whether the filter applies a final ``range`` as its bounds. Asked once per
-    published leaf (a set publishes its table once), so nothing is kept.
+    ``bounds`` is whether the filter applies a relation's final ``range`` as a lone bound.
+    Asked once per published leaf (a set publishes its table once), so nothing is kept.
     """
     query = Query(model)
     try:

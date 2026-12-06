@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 254 to do.
+Progress: 0 done, 255 to do.
 
 ## From dry-0_0_15_3
 
@@ -1231,6 +1231,9 @@ Progress: 0 done, 254 to do.
   target keyed on a column the child declares) is refused with a `ConfigurationError` when its FilterSet publishes,
   unless its `get_queryset` / `field` or its set's `__init__` / `get_form_class` / `form` supplies the rows. Before, a
   walked request raised an internal `AttributeError` and an unwalked one matched by Django's primary-key fallback
+- [ ] 999. CHANGELOG entry for item 974: a generated integer `range` filter over a custom field answering `range` but
+  not `gte` or `lte` is refused with `ConfigurationError` when its FilterSet publishes, naming the missing lookup,
+  instead of failing every request; the check now asks the `gte` and `lte` the filter applies
 
 ## From dry-upstream-0_0_15
 

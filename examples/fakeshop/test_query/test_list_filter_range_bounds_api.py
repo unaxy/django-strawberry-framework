@@ -13,6 +13,12 @@ bounds with the same message and code, and reads an empty ``?span=`` as no const
 flat copy of a child set's ``range`` list over a value only the child type's ``get_queryset``
 annotates (``parentTwiceSpan``) keeps the rule: its cleaner, built from that queryset
 (``filters/sets.py::FilterSet._install_source_comparison``), refuses one or three bounds too.
+
+The class ``FilterSet.filter_for_lookup`` routes an integer ``range`` to (``IntegerRangeFilter``),
+declared in these rows, applies its two bounds as ``gte`` and ``lte``, so its set asks the field
+those two lookups when it publishes: over a test-local field answering both without ``range``
+it publishes and answers as Django, on the column and through a transform, and over one missing
+either it is refused, naming the missing lookup (``filters/base.py::refuse_unresolvable_lookup``).
 """
 
 import datetime
@@ -24,11 +30,15 @@ import pytest
 import strawberry
 from apps.scalars import models as scalars
 from asgiref.sync import sync_to_async
-from django.db import connection
-from django.db.models import F, Model, QuerySet
+from django.core.exceptions import FieldError
+from django.db import connection, models
+from django.db.models import F, Model, QuerySet, Transform
+from django.db.models.expressions import Combinable
+from django.db.models.lookups import Lookup
 from django.forms.utils import ErrorDict
 from django.http import QueryDict
-from django.test.utils import CaptureQueriesContext
+from django.test.utils import CaptureQueriesContext, isolate_apps
+from django_filters import Filter
 from graphql_client import (
     JSONObject,
     SchemaMount,
@@ -39,6 +49,7 @@ from graphql_client import (
 )
 from strawberry import relay
 from strawberry.scalars import JSON
+from strawberry.types import Info
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -49,7 +60,8 @@ from django_strawberry_framework import (
     finalize_django_types,
     strawberry_config,
 )
-from django_strawberry_framework.filters import FilterSet, ListFilter, RelatedFilter
+from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.filters import FilterInput, FilterSet, ListFilter, RelatedFilter
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import require_instance
 
@@ -441,3 +453,264 @@ def test_a_flat_copy_over_a_child_annotation_takes_exactly_two_bounds(count: int
             ],
         }, payload
         assert statements == 0
+
+
+def _comparison_model(refused: frozenset[str], *, transformed: bool) -> type[models.Model]:
+    """Return a model over the specimen table whose integer field refuses ``refused``.
+
+    ``transformed`` keeps ``value`` a plain ``BigIntegerField`` carrying a ``magnitude``
+    transform whose output is the refusing field; otherwise ``value`` is that field.
+    """
+
+    class ComparisonField(models.BigIntegerField[float | int | str | Combinable, int]):
+        @override
+        def get_lookup(self, lookup_name: str) -> type[Lookup] | None:
+            return None if lookup_name in refused else super().get_lookup(lookup_name)
+
+    class Magnitude(Transform):
+        lookup_name = "magnitude"
+        function = "ABS"
+
+        def __init__(self, expression: object) -> None:
+            super().__init__(expression, output_field=ComparisonField())
+
+    column = (
+        models.BigIntegerField[float | int | str | Combinable, int](db_column="signed_big")
+        if transformed
+        else ComparisonField(db_column="signed_big")
+    )
+    if transformed:
+        column.register_lookup(Magnitude)
+
+    class ComparisonRow(models.Model):
+        label: models.TextField[str | Combinable, str] = models.TextField()
+        value: models.BigIntegerField[float | int | str | Combinable, int] = column
+
+        class Meta:
+            app_label = "scalars"
+            db_table = scalars.ScalarSpecimen._meta.db_table
+            managed = False
+
+        @override
+        def __str__(self) -> str:
+            return self.label
+
+    return ComparisonRow
+
+
+def _comparison_range(
+    source: type[models.Model],
+    field_name: str,
+    lookup_expr: str,
+    *,
+    excluded: bool = False,
+    distinct: bool = False,
+) -> Filter:
+    """Return the shipped class ``FilterSet.filter_for_lookup`` routes ``range`` to."""
+    filter_class, options = FilterSet.filter_for_lookup(source._meta.get_field("value"), "range")
+    assert filter_class is not None
+    assert options == {}
+    return filter_class(
+        field_name=field_name,
+        lookup_expr=lookup_expr,
+        exclude=excluded,
+        distinct=distinct,
+    )
+
+
+def _comparison_set(source: type[models.Model], leaf: Filter) -> type[FilterSet]:
+    """Return a set over ``source`` declaring ``leaf`` as ``span``."""
+
+    class ComparisonFilter(FilterSet):
+        span = leaf
+
+        class Meta:
+            model = source
+            fields = ()
+
+    return ComparisonFilter
+
+
+def _comparison_schema(selected: type[FilterSet]) -> DjangoSchema:
+    """Return a schema serving ``selected`` on a connection of its model."""
+    source = selected._meta.model
+    assert source is not None
+
+    class ComparisonNode(DjangoType):
+        class Meta:
+            model = source
+            fields = ("id", "label")
+            interfaces = (relay.Node,)
+            filterset_class = selected
+
+    @strawberry.type
+    class Query:
+        rows: DjangoConnection[ComparisonNode] = DjangoConnectionField(ComparisonNode)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+def _comparison_unserved_schema(selected: type[FilterSet]) -> DjangoSchema:
+    """Return a schema applying ``selected`` in a resolver that lists the labels it keeps."""
+    source = selected._meta.model
+    assert source is not None
+
+    class ComparisonOutput(DjangoType):
+        class Meta:
+            model = source
+            fields = ("id", "label")
+            filterset_class = selected
+
+    _ = ComparisonOutput
+
+    def resolve_rows(info: Info[object, object], where: object) -> list[str]:
+        return _comparison_labels(
+            selected.apply_sync(where, source._default_manager.all(), info),
+        )
+
+    resolve_rows.__annotations__["where"] = FilterInput[selected]
+
+    @strawberry.type
+    class Query:
+        rows: list[str] = strawberry.field(resolver=resolve_rows)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+def _comparison_path(location: str, final: str) -> tuple[str, str, str]:
+    """Return the ``field_name``, ``lookup_expr`` and wire key spelling ``final`` at ``location``."""
+    if location == "field-transform":
+        return "value__magnitude", final, final
+    if location == "lookup-transform":
+        return "value", "magnitude__" + final, "magnitude" + final.title()
+    return "value", final, final
+
+
+def _comparison_labels(queryset: QuerySet[models.Model]) -> list[str]:
+    """Return the labels ``queryset`` keeps, in label order."""
+    return [str(row) for row in queryset.order_by("label")]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("location", ["column", "field-transform", "lookup-transform"])
+@pytest.mark.parametrize("final", ["range", "exact"])
+@pytest.mark.parametrize("excluded", [False, True], ids=["included", "excluded"])
+@isolate_apps("apps.scalars")
+def test_integer_range_publishes_its_actual_pair_without_a_range_lookup(
+    location: str,
+    final: str,
+    *,
+    excluded: bool,
+) -> None:
+    """A field answering ``gte`` and ``lte`` without ``range`` publishes and answers as Django.
+
+    ``IntegerRangeFilter.filter`` applies the pair, never the declared final lookup, so the
+    set publishes and two bounds keep ``b`` .. ``d`` (the rest under ``exclude``) in one
+    statement, on the column, a ``field_name`` transform and a ``lookup_expr`` transform.
+    """
+    _seed_specimens()
+    source = _comparison_model(frozenset({"range"}), transformed=location != "column")
+    field_name, lookup_expr, wire_lookup = _comparison_path(location, final)
+    compared = "value__magnitude" if location != "column" else "value"
+    native = source._default_manager.filter(
+        **{compared + "__gte": 20, compared + "__lte": 40},
+    )
+    assert _comparison_labels(native) == _BETWEEN
+    selected = _comparison_set(
+        source,
+        _comparison_range(
+            source,
+            field_name,
+            lookup_expr,
+            excluded=excluded,
+            distinct=True,
+        ),
+    )
+    transformed = location != "column"
+    payload, statements = _post(
+        _comparison_unserved_schema(selected) if transformed else _comparison_schema(selected),
+        "query($where: ComparisonFilterInputType!) { rows(where: $where) }"
+        if transformed
+        else (
+            "query($where: ComparisonFilterInputType) { rows(filter: $where) "
+            "{ edges { node { label } } } }"
+        ),
+        {"where": {"span": {wire_lookup: [20, 40]}}},
+    )
+    assert "errors" not in payload, payload
+    labels = json_list(payload, "data", "rows") if transformed else _labels(payload)
+    assert labels == (_OUTSIDE if excluded else _BETWEEN)
+    assert statements == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("location", ["column", "field-transform", "lookup-transform"])
+@pytest.mark.parametrize("missing", ["gte", "lte"])
+@pytest.mark.parametrize("served", [False, True], ids=["unserved", "served"])
+@isolate_apps("apps.scalars")
+def test_integer_range_refuses_either_missing_actual_bound_at_publication(
+    location: str,
+    missing: str,
+    *,
+    served: bool,
+) -> None:
+    """A field answering ``range`` but not ``gte`` (or ``lte``) is refused when its set publishes.
+
+    The filter would apply the missing lookup on every request; the refusal names it, when
+    the schema serving the set builds and at an unserved set's first construction.
+    """
+    _seed_specimens()
+    source = _comparison_model(frozenset({missing}), transformed=location != "column")
+    field_name, lookup_expr, _wire_lookup = _comparison_path(location, "range")
+    compared = "value__magnitude" if location != "column" else "value"
+    assert (
+        _comparison_labels(
+            source._default_manager.filter(**{compared + "__range": [20, 40]}),
+        )
+        == _BETWEEN
+    )
+    with pytest.raises(FieldError, match=missing):
+        source._default_manager.filter(**{compared + "__gte": 20, compared + "__lte": 40})
+    selected = _comparison_set(
+        source,
+        _comparison_range(source, field_name, lookup_expr),
+    )
+    if served:
+        # A refused schema cannot serve a request: this is its startup boundary.
+        with pytest.raises(ConfigurationError) as error:
+            _comparison_schema(selected)
+        message = str(error.value)
+    else:
+
+        @strawberry.type
+        class Query:
+            @strawberry.field
+            def publication(self) -> str:
+                del self
+                try:
+                    selected(data={"span": "20,40"}, queryset=source._default_manager.all())
+                except ConfigurationError as error:
+                    return str(error)
+                return "published"
+
+        finalize_django_types()
+        payload, statements = _post(
+            DjangoSchema(query=Query, config=strawberry_config()),
+            "{ publication }",
+            {},
+        )
+        assert "errors" not in payload, payload
+        message = json_str(payload, "data", "publication")
+        assert statements == 0
+    column = "BigIntegerField" if location != "column" else "ComparisonField"
+    assert message == (
+        "FilterSet _comparison_set.<locals>.ComparisonFilter: IntegerRangeFilter 'span' has "
+        f"field_name {field_name!r} and lookup_expr {lookup_expr!r}, but Django resolves no "
+        f"transform or lookup {missing!r} on ComparisonRow.value ({column}), so every request "
+        "naming the filter would be refused. Spell the transforms and lookup the field "
+        "registers (a column's lookups belong in lookup_expr, not field_name), register a "
+        "project lookup at startup (Field.register_lookup in AppConfig.ready), or read the "
+        "value in `method=`."
+    )

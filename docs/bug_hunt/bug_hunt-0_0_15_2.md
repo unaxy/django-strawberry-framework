@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 568 done, 98 to do. The CHANGELOG entries filed here moved to
+Progress: 568 done, 99 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -1717,7 +1717,7 @@ Progress: 568 done, 98 to do. The CHANGELOG entries filed here moved to
   `utils/relations.py::lookup_transform_parts`, `lookup_target_fields`), uncached: a path ending on a column whose
   walk refuses the leftover is refused (`signed_big__gt`, `occurred_at__year__gt`, `parent__label__icontains`); a
   to-one key is asked on the relation's own lookups (`parent` + `icontains`), a range filter applying its bounds as
-  `gte` / `lte` asked `gte` (`filters/base.py::_BOUNDED_RANGE_FILTERS`), the package `RangeFilter` on its resolved
+  `gte` / `lte` asked `gte` (`filters/base.py` `_BOUNDED_RANGE_FILTERS` (removed by 974)), the package `RangeFilter` on its resolved
   column path; a to-many key is refused only when every key column its join compares and the target pk refuse too.
   Not judged: a first name the model lacks (a queryset annotation, a `FilteredRelation` alias), a name past a
   relation (a walked hop reads it on rows a type's `get_queryset` annotates), a model-less set (714's refusals). A
@@ -3465,6 +3465,13 @@ Progress: 568 done, 98 to do. The CHANGELOG entries filed here moved to
   answers each request with the masked error Django's `FieldError` becomes. Evidence (2026-12-05, main `845f5f63`):
   the ported test fails 18 of 24 rows, all on the hand-written `ComparisonField` / `Magnitude` classes; ordinary
   integer columns, a `year` transform and relation paths build and answer in one statement. Same grade as 823 and 973
+  Reopened 2026-12-06 at the maintainer's request and fixed: `filters/base.py::refuse_unresolvable_lookup` asks an
+  `IntegerRangeFilter` the `gte` and `lte` its `filter` applies (shared `::_range_bounds`), on columns, transform
+  outputs and relations; `_BOUNDED_RANGE_FILTERS` is gone. A field answering `range` but not `gte` or `lte` is refused
+  at publication naming the missing lookup (generated and declared) where every request failed masked; a declared
+  filter over a field answering both without `range` builds. Side by side with the parent, all 56 real Django and
+  contrib shapes are byte-identical. 24 live rows in `test_list_filter_range_bounds_api.py` (18 failed at the parent),
+  3 proofs plus 2 verifier mutants, one verifier round. Package -2 lines. Not run: coverage, the 3.10 floor, Postgres
 - [x] 975. not a defect, no change (robustness); the contract question is filed as 987. The shape is a
   `ForeignKey(to_field=<a unique ArrayField>)` under a hand-declared `ListFilter` / `ArrayFilter(field_name=<relation>,
   lookup_expr="in")` on a raw filter form. Django's checks accept the models, but no README, GLOSSARY, fakeshop model
@@ -3725,6 +3732,13 @@ reference only: main has been refactored since.
   at build, never wrong rows. Found running the unexamined `446a334f` port `test_crossing_lookup_native_api.py` on
   main `1c34fd39`: 16 of 57 rows; 4 more (a stock django-filter parent over a handed annotation named like a relation
   path, crossing spelling: masked `ValueError` / `OverflowError`) belong to open items 910 and 921
+- [ ] 998. (robustness) The same ask-versus-apply mismatch as 974 on the other range filters, hand-written
+  `get_lookup` fields only. The package `RangeFilter` with `lookup_expr="range"` over an integer field without `range`
+  is refused at publication though every request would answer (it applies `gte` + `lte` there), and over a field
+  missing `gte` it builds and each request fails with a masked `FieldError`. django-filter's `RangeFilter` (default
+  `exact`) over a field without `range` leaks a raw `FieldError: Unsupported lookup 'range'` from the served schema
+  build (`filters/inputs.py::_refuse_form_serving_no_value`'s sample probe; `_PREPARATION_REFUSALS` does not catch
+  `FieldError`). Measured verifying 974 (`.work/evidence/fix-i974-bounds/verify/width.json`), 2026-12-06
 
 ## To do: holes found re-checking the fixes
 
