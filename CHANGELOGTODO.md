@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 253 to do.
+Progress: 0 done, 254 to do.
 
 ## From dry-0_0_15_3
 
@@ -1226,6 +1226,11 @@ Progress: 0 done, 253 to do.
   is refused with a `ConfigurationError` naming both keys, only where a filter walk under a target type that hides
   rows correlates or joins its through rows in the direction that could not be joined. Each of these was an internal
   `TypeError`, `ValueError` or `FieldError`; everything that answered over either shape answers as before
+- [ ] 997. CHANGELOG entry for item 979: a declared `ModelChoiceFilter` / `ModelMultipleChoiceFilter` whose `queryset`
+  model does not carry the non-pk field its relation's last join targets (a multi-table-inheritance ancestor of a
+  target keyed on a column the child declares) is refused with a `ConfigurationError` when its FilterSet publishes,
+  unless its `get_queryset` / `field` or its set's `__init__` / `get_form_class` / `form` supplies the rows. Before, a
+  walked request raised an internal `AttributeError` and an unwalked one matched by Django's primary-key fallback
 
 ## From dry-upstream-0_0_15
 

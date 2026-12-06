@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 568 done, 97 to do. The CHANGELOG entries filed here moved to
+Progress: 568 done, 98 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3558,6 +3558,17 @@ Progress: 568 done, 97 to do. The CHANGELOG entries filed here moved to
   wording inverted: for a bare to-many `field_name` with a non-pk `to_field_name`, stock django-filter compares that
   column's value to the target pk and the walked channel answers by the cleaned instances; 870 stays open as the
   robustness row and settles it
+  Reopened 2026-12-06 at the maintainer's request and fixed (F11-01 only): a declared `ModelChoiceFilter` /
+  `ModelMultipleChoiceFilter` whose queryset model does not carry the one non-pk field its relation's last join
+  targets is refused with a `ConfigurationError` when its set publishes
+  (`filters/base.py::refuse_querysetless_choice`, under its existing trust of a filter's `get_queryset` / `field`
+  override and a set's `__init__` / `get_form_class` / `form`); the key is read by
+  `filters/base.py::_relation_key_target`, which `FilterSet._routed_leaf_chain` now shares, and checked with
+  `optimizer/predicates.py::carries_field`. Measured side by side with the parent: every declaration that answered
+  correctly keeps its answer (a chained `to_field` included); the cells that moved were an `AttributeError` walked or
+  Django's pk-fallback rows unwalked. Residual, stated in spec-027: a set with a do-nothing `__init__` over an
+  ancestor queryset keeps the request-time error. 28 live rows in `test_relation_key_overrides_api.py`, 7 mutants
+  pinned, two verifier rounds. Package +20 lines. Not run: coverage, the 3.10 floor, Postgres, async
 - [x] 995. narrowed (maintainer ruling 2026-12-06, docs only, no behaviour change): spec-027 Decision 8 keeps the
   constructor-alias promise for annotation owners and states a constructor re-pin as a documented limit for every
   other hop. Steps after construction read the constructed `self.queryset.db` (annotation owners, the absent-leaf
@@ -3705,6 +3716,15 @@ reference only: main has been refactored since.
   from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
   models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels
   would name a column the through table lacks on Postgres. Needs a Postgres run. Seen fixing 977, 2026-12-06
+- [ ] 996. A declared filter whose `lookup_expr` crosses a relation onto a column literally named like the lookup
+  (`CharFilter(field_name="shelf", lookup_expr="exact")` where the related model has a column `exact`) is refused at
+  schema build with the relation-key `ConfigurationError` ("reads ... a ForeignKey no SCALAR_MAP entry types"), where
+  `field_name="shelf__exact"` answers and Django and stock django-filter read the pair as that column; docs/README.md
+  says the crossing spelling "answers as" the joined one does. `filters/base.py::_filterset_walked_lookup` #"walked[1]
+  == lookup_expr" cannot tell no crossing from a crossing onto a column named as the lookup. Configuration only, loud
+  at build, never wrong rows. Found running the unexamined `446a334f` port `test_crossing_lookup_native_api.py` on
+  main `1c34fd39`: 16 of 57 rows; 4 more (a stock django-filter parent over a handed annotation named like a relation
+  path, crossing spelling: masked `ValueError` / `OverflowError`) belong to open items 910 and 921
 
 ## To do: holes found re-checking the fixes
 

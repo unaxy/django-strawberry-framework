@@ -247,6 +247,7 @@ from .base import (
     _own_filter,
     _query_aliases,
     _query_lookup_operand,
+    _relation_key_target,
     _RelationView,
     _runs_shipped_filter,
     _shipped_mro_method,
@@ -7804,14 +7805,10 @@ class FilterSet(
             "models.ForeignObject[object, object] | _ManyToManyFieldAny | models.ForeignObjectRel",
             get_model_field(owner_model, relation),
         )
-        targets = relation_field.path_infos[-1].target_fields
+        target = _relation_key_target(relation_field)
         key_name, key_attname = target_pk.name, "pk"
-        if (
-            len(targets) == 1
-            and not targets[0].primary_key
-            and not getattr(filter_instance, _GLOBALID_RELATION_PK_ATTR, False)
-        ):
-            key_name, key_attname = targets[0].name, targets[0].attname
+        if target and not getattr(filter_instance, _GLOBALID_RELATION_PK_ATTR, False):
+            key_name, key_attname = target.name, target.attname
         terminal = bind(filter_instance, last, key_name)
         setattr(terminal, _GLOBALID_RELATION_PK_ATTR, False)
         # The key names a row of the relation's target as the leaf as declared reads it,

@@ -432,6 +432,7 @@ Raised at type-creation or finalization time when consumer configuration is inva
 - a declared filter whose `field_name` and `lookup_expr` Django resolves on no queryset, when its [`FilterSet`](#filterset) publishes its filters
 - a declared `ListFilter` / `ArrayFilter` whose lookup compares one value where it applies a list, when its [`FilterSet`](#filterset) publishes its filters
 - a model-choice filter with no queryset (none passed, or a `Meta.filter_overrides` selection without an `extra` giving one) that no consumer code can give one per request, when its [`FilterSet`](#filterset) publishes its filters
+- a model-choice filter whose declared `queryset` model does not carry the one non-pk field its relation's last join targets (an ancestor of a multi-table-inheritance target keyed on a column the target declares) and no consumer code replaces per request, when its [`FilterSet`](#filterset) publishes its filters
 - a declared filter typed from a field no `SCALAR_MAP` entry covers (a relation, a `GenericForeignKey`, a `CompositePrimaryKey`, an unregistered column), naming the filter and the remedy a [`FilterSet`](#filterset) has for that field
 
 Validation errors raise early and loudly rather than silently mutating the schema.

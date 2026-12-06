@@ -90,6 +90,7 @@ from django_strawberry_framework.exceptions import (
     LookupValidationError,
     PathResolutionError,
 )
+from django_strawberry_framework.optimizer.predicates import carries_field
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.relay import _coerce_pk_or_none, _node_id_slot
 from django_strawberry_framework.sets_mixins import RelatedSetTargetMixin
@@ -3438,6 +3439,10 @@ def model_choice_model(
     return path.hops[-1].target_model if path.hops else model
 
 
+#: The relations Django joins through (``path_infos``): no ``GenericForeignKey``.
+_JOINED_RELATIONS = (models.ForeignObject, models.ManyToManyField, models.ForeignObjectRel)
+
+
 def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[ConcreteField, ...]:
     """Return the columns a raw identity compared on ``field`` meets, each the column it stores.
 
@@ -3474,13 +3479,18 @@ def _compared_columns(filter_instance: Filter, field: ModelField) -> tuple[Concr
         column = stored_value_link(field)[0]
         return (column,) if isinstance(column, models.Field) else ()
     related = getattr(field, "related_model", None)
-    if not is_model_class(related) or not isinstance(
-        field,
-        (models.ForeignObject, models.ManyToManyField, models.ForeignObjectRel),
-    ):
+    if not is_model_class(related) or not isinstance(field, _JOINED_RELATIONS):
         return ()
     targets = related._meta.pk_fields if marked else field.path_infos[-1].target_fields
     return tuple(stored_value_link(target)[0] for target in targets)
+
+
+def _relation_key_target(field: ModelField) -> ConcreteField | None:
+    """Return the one non-pk field ``field``'s last join targets (``path_infos``), else ``None``."""
+    if not isinstance(field, _JOINED_RELATIONS):
+        return None
+    targets = field.path_infos[-1].target_fields
+    return targets[0] if len(targets) == 1 and not targets[0].primary_key else None
 
 
 def _compared_value_column(filter_instance: Filter, field: ModelField) -> ModelField | None:
@@ -3748,7 +3758,7 @@ def refuse_querysetless_choice(
     filter_name: str,
     filter_instance: Filter,
 ) -> None:
-    """Refuse a model-choice filter that can never build its form field: it has no queryset.
+    """Refuse a model-choice filter with no queryset, or one whose model lacks its relation's key.
 
     django-filter's ``QuerySetRequestMixin.field`` passes the queryset ``get_queryset``
     answers to the form field, and its ``get_queryset`` answers the ``queryset=`` value (a
@@ -3763,25 +3773,38 @@ def refuse_querysetless_choice(
     (``_field_needs_a_queryset``), and a set overriding ``__init__``, ``get_form_class`` or
     ``form`` (the caller's ask, ``filters/sets.py::FilterSet._publish_filters``). A set a
     type serves refuses it when the schema builds, an unserved set at its first use, as
-    ``refuse_identityless_relation``.
+    ``refuse_identityless_relation``. Under the same trust, so is a non-``method`` filter whose
+    queryset model does not carry (``optimizer/predicates.py::carries_field``) the one non-pk key
+    its relation's last join targets, as ``filters/sets.py::_require_correlated_target`` refuses.
     """
-    if not isinstance(filter_instance, QuerySetRequestMixin):
-        return
-    if (
-        read_attr(filter_instance, "queryset", None) is not None
-        or "queryset" in dict_of(filter_instance.extra)
-        or introspection.overrides(
-            type(filter_instance),
-            QuerySetRequestMixin,
-            "get_queryset",
-            "field",
-        )
-        or not _field_needs_a_queryset(read_attr(filter_instance, "field_class", None))
+    if not isinstance(filter_instance, QuerySetRequestMixin) or introspection.overrides(
+        type(filter_instance),
+        QuerySetRequestMixin,
+        "get_queryset",
+        "field",
     ):
         return
-    raise ConfigurationError(
+    subject = (
         f"FilterSet {filterset_cls.__qualname__}: {introspection.kind(filter_instance)} "
-        f"{filter_name!r} has field_name {_declared_field_name(filter_instance)!r} "
+        f"{filter_name!r} has field_name {_declared_field_name(filter_instance)!r}"
+    )
+    if read_attr(filter_instance, "queryset", None) is not None or "queryset" in dict_of(
+        filter_instance.extra,
+    ):
+        field = _filterset_model_field(filterset_cls, filter_instance)
+        key = _relation_key_target(field) if field and not filter_instance.method else None
+        model = model_choice_model(filterset_cls, filter_instance)
+        if key and model and not carries_field(model, key):
+            raise ConfigurationError(
+                f"{subject}, which compares {key.model.__qualname__}.{key.name}, but its queryset "
+                f"is keyed on {model.__qualname__}, which does not carry it. Pass a queryset of "
+                f"{key.model.__qualname__} or a multi-table-inheritance child of it.",
+            )
+        return
+    if not _field_needs_a_queryset(read_attr(filter_instance, "field_class", None)):
+        return
+    raise ConfigurationError(
+        f"{subject} "
         "and no queryset, so the model-choice form field it builds has no rows to look a "
         "value up in, and every request building the set's form would fail. "
         "Pass queryset= (a model queryset, or a callable taking the request), override the "

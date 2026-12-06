@@ -544,7 +544,7 @@ def correlates_related_rows(
     return all(
         _stored_column(rows_model._meta.pk) is _stored_column(inner)
         if inner.primary_key
-        else _carries(rows_model, inner)
+        else carries_field(rows_model, inner)
         for inner, _outer in last.pairs
     )
 
@@ -560,7 +560,7 @@ def _stored_column(field: ConcreteField | None) -> ConcreteField | None:
     return field
 
 
-def _carries(rows_model: type[models.Model], field: ModelField) -> bool:
+def carries_field(rows_model: type[models.Model], field: ModelField) -> bool:
     """Return whether ``rows_model`` resolves ``field``'s name to ``field`` itself (own or inherited)."""
     try:
         return rows_model._meta.get_field(field.name) is field
@@ -612,7 +612,7 @@ def visible_row_exists(
     related_concrete = require(related._meta.concrete_model, is_model_class)
     rows_concrete = require(rows.model._meta.concrete_model, is_model_class)
     if related_concrete._meta.get_ancestor_link(rows_concrete) is None and all(
-        _carries(rows.model, target) for _carrier, target in pairs
+        carries_field(rows.model, target) for _carrier, target in pairs
     ):
         return VisibleRowExists(
             rows.filter(

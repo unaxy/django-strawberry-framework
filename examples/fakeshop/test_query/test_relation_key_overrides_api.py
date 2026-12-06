@@ -26,7 +26,10 @@ over it is declared and where a walk under a hiding target correlates a value na
 that walk's view joins a one-column ``ForeignObject`` key and refuses one of several columns.
 One whose key onto the walk's source is declared on neither the model declaring the key onto
 the target nor a descendant of it is refused only where a walk under a hiding target
-correlates or joins its through rows.
+correlates or joins its through rows. A declared model-choice filter whose ``queryset`` is a
+multi-table ancestor's rows across a key on a column the child declares is refused when its
+set publishes unless its own ``get_queryset`` or its set's ``__init__`` gives the rows; the
+target's, a descendant's, on a primary key the ancestor's, and a chained key's target rows answer.
 """
 
 import asyncio
@@ -75,6 +78,7 @@ from django_strawberry_framework.filters import FilterSet, GlobalIDFilter, Relat
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import (
+    call_method,
     list_of,
     read_attr,
     require,
@@ -2738,3 +2742,273 @@ def test_a_related_filter_across_a_split_level_through_builds_and_answers_its_se
             "RelatedFilter."
         )
     assert _answer(payload) == expected, payload
+
+
+def _choice_key_models() -> dict[str, type[Model]]:
+    """Return a multi-table ``Ancestor`` -> ``Descendant`` -> ``Grandchild`` chain, a chained key, ``Owner``.
+
+    ``Owner`` reaches ``Descendant`` by ``own_key`` (a many-to-many through a key
+    ``to_field="code"``, a column ``Descendant`` declares), ``own_fk`` (a ``ForeignKey`` by that
+    column) and ``pk_key`` (a many-to-many on its primary key); ``Ancestor`` by
+    ``ancestor_key`` (through a key ``to_field="serial"``: Django refuses a ``to_field`` naming
+    a column a parent declares, so no key onto ``Descendant`` reads an ancestor's column); and
+    ``ChainB``, whose ``c_link`` is a ``OneToOneField(ChainC, to_field="code")``, by
+    ``chain_fk`` (a ``ForeignKey`` ``to_field="c_link"``) and ``chain_key`` (a many-to-many
+    through such a key).
+    """
+
+    def model(
+        label: str,
+        bases: tuple[type[Model], ...],
+        fields: dict[str, object] | None = None,
+    ) -> type[Model]:
+        table = f"live_choice_key_{label.lower()}"
+        attrs = {"__module__": __name__, "Meta": _round_trip_model_meta(table), **(fields or {})}
+        return require(type(f"ChoiceKey{label}", bases, attrs), is_model_class)
+
+    def key(onto: type[Model], to_field: str | None) -> db_models.ForeignKey[Model, Model]:
+        return db_models.ForeignKey(onto, to_field=to_field, on_delete=db_models.CASCADE)
+
+    ancestor = model(
+        "Ancestor",
+        (db_models.Model,),
+        {
+            "name": db_models.CharField(max_length=40),
+            "serial": db_models.IntegerField(unique=True),
+        },
+    )
+    descendant = model("Descendant", (ancestor,), {"code": db_models.IntegerField(unique=True)})
+    chain_c = model("ChainC", (db_models.Model,), {"code": db_models.IntegerField(unique=True)})
+    chain_b = model(
+        "ChainB",
+        (db_models.Model,),
+        {
+            "name": db_models.CharField(max_length=40),
+            "c_link": db_models.OneToOneField(
+                chain_c,
+                to_field="code",
+                on_delete=db_models.CASCADE,
+            ),
+        },
+    )
+    owner = model(
+        "Owner",
+        (db_models.Model,),
+        {
+            "name": db_models.CharField(max_length=40),
+            "own_fk": db_models.ForeignKey(
+                descendant,
+                to_field="code",
+                null=True,
+                related_name="+",
+                on_delete=db_models.CASCADE,
+            ),
+            "chain_fk": db_models.ForeignKey(
+                chain_b,
+                to_field="c_link",
+                null=True,
+                related_name="+",
+                on_delete=db_models.CASCADE,
+            ),
+        },
+    )
+    tables = {
+        "ancestor": ancestor,
+        "descendant": descendant,
+        "grandchild": model("Grandchild", (descendant,)),
+        "chain_c": chain_c,
+        "chain": chain_b,
+        "owner": owner,
+    }
+    for relation, onto, to_field in (
+        ("own_key", descendant, "code"),
+        ("ancestor_key", ancestor, "serial"),
+        ("pk_key", descendant, None),
+        ("chain_key", chain_b, "c_link"),
+    ):
+        link = model(f"{relation.title().replace('_', '')}Link", (db_models.Model,))
+        link.add_to_class("owner", key(owner, None))
+        link.add_to_class("target", key(onto, to_field))
+        owner.add_to_class(
+            relation,
+            db_models.ManyToManyField(onto, through=link, related_name=f"{relation}_owners"),
+        )
+        tables[relation] = link
+    return tables
+
+
+@pytest.fixture
+def choice_key_tables(transactional_db: None) -> Generator[dict[str, type[Model]]]:
+    """Give the checked test-local choice-key models real tables, no example model added."""
+    _ = transactional_db
+    with isolate_apps("apps.library"):
+        tables = _choice_key_models()
+        assert [model.check() for model in tables.values()] == [[] for _model in tables]
+        with model_tables(*tables.values()):
+            yield tables
+
+
+def _ancestor_pk_method(rows: QuerySet[_M], name: str, value: object) -> QuerySet[_M]:
+    """Keep the rows whose ``name`` relation reaches the chosen row's primary key."""
+    return rows.filter(**{f"{name}__pk": read_attr(value, "pk")})
+
+
+def _choice_key_answer(
+    tables: dict[str, type[Model]],
+    relation: str,
+    chooser: str,
+    driver: str,
+    choice: type[ModelChoiceFilter] = ModelChoiceFilter,
+) -> object:
+    """Send key 7 through a ``choice`` on ``relation`` over ``chooser``'s rows.
+
+    Row 7 (code 101, or a ``ChainB`` linking code 101) links ``first-owner`` and row 8 (code
+    7) ``matched-owner`` on every relation. ``driver`` posts it over HTTP with every target
+    type hiding a row (``hiding``) or hands it to the set's own form (``raw-form``); a
+    ``chooser`` of ``set-init`` or ``get-queryset`` keeps the ancestor's rows declared and
+    answers the child's from the set's ``__init__`` or the filter's ``get_queryset``; ``method``
+    hands the ancestor row to a ``method=`` reading its primary key. Returns
+    the names, or the refusal the build raises.
+    """
+    ancestor, descendant, owner = tables["ancestor"], tables["descendant"], tables["owner"]
+    grandchild, chain = tables["grandchild"], tables["chain"]
+    rows = [
+        grandchild._default_manager.create(id=7, name="first", serial=201, code=101),
+        grandchild._default_manager.create(id=8, name="matched", serial=7, code=7),
+    ]
+    if relation.startswith("chain"):
+        codes = [tables["chain_c"]._default_manager.create(code=code) for code in (101, 7)]
+        rows = [
+            chain._default_manager.create(id=pk, name=f"chain-{pk}", c_link=code)
+            for pk, code in zip((7, 8), codes, strict=True)
+        ]
+    for name, onto in zip(("first-owner", "matched-owner"), rows, strict=True):
+        if relation.endswith("_fk"):
+            owner._default_manager.create(name=name, **{relation: onto})
+        else:
+            row = owner._default_manager.create(name=name)
+            _ = call_method(read_attr(row, relation), "add", onto)
+    owner._default_manager.create(name="bare-owner")
+    descendants = descendant._default_manager.all()
+    declared = {
+        **tables,
+        "set-init": ancestor,
+        "get-queryset": ancestor,
+        "method": ancestor,
+    }[chooser]
+    if chooser == "get-queryset":
+
+        class DescendantRowsChoice(ModelChoiceFilter):
+            """Answers the child's rows per request whatever ``queryset`` it declares."""
+
+            @override
+            def get_queryset(self, request: object) -> QuerySet[Model]:
+                del request
+                return descendants
+
+        choice = DescendantRowsChoice
+    attrs: dict[str, object] = {
+        "probe": choice(
+            field_name=relation,
+            queryset=declared._default_manager.all(),
+            method=_ancestor_pk_method if chooser == "method" else None,
+        ),
+        "Meta": type("Meta", (), {"model": owner, "fields": ["name"]}),
+    }
+    if chooser == "set-init":
+
+        def init(
+            self: FilterSet,
+            data: Mapping[str, object] | None = None,
+            queryset: QuerySet[Model] | None = None,
+            *,
+            request: HttpRequest | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            FilterSet.__init__(self, data, queryset, request=request, prefix=prefix)
+            require_instance(self.filters["probe"], ModelChoiceFilter).queryset = descendants
+
+        attrs["__init__"] = init
+    filters = type("ChoiceKeyFilters", (FilterSet,), attrs)
+    try:
+        if driver == "raw-form":
+            raw = filters(data={"probe": 7}, queryset=owner._default_manager.order_by("name"))
+            return list(raw.qs.values_list("name", flat=True))
+        for target in (ancestor, descendant, chain):
+            rows_node(target, lambda rows: rows.exclude(name="hidden"))
+        schema = _schema(filters, owner, "name")
+    except ConfigurationError as error:
+        return str(error)
+    multiple = issubclass(choice, ModelMultipleChoiceFilter)
+    return _answer(_post(schema, "name", {"where": {"probe": [7] if multiple else 7}}))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("driver", ["hiding", "raw-form"])
+@pytest.mark.parametrize(
+    ("relation", "choice"),
+    [
+        pytest.param("own_key", ModelChoiceFilter, id="many-to-many-stock-choice"),
+        pytest.param("own_key", ModelMultipleChoiceFilter, id="many-to-many-stock-multiple"),
+        pytest.param("own_key", _RecordedChoice, id="many-to-many-filter-override"),
+        pytest.param("own_fk", ModelChoiceFilter, id="forward-to-one-stock-choice"),
+    ],
+)
+def test_a_model_choice_queryset_lacking_its_relations_key_column_is_refused_at_build(
+    choice_key_tables: dict[str, type[Model]],
+    relation: str,
+    choice: type[ModelChoiceFilter],
+    driver: str,
+) -> None:
+    """An ancestor's rows hold no value of a key column the multi-table child declares.
+
+    Its form would clean the wire key to a ``ChoiceKeyAncestor``, which a walk read as an
+    ``AttributeError`` and Django's own lookup compared by its primary key against
+    ``code``: the set refuses the declaration when it publishes (a served set when its
+    schema builds, a raw form at its first construction), as ``RelatedFilter`` refuses a
+    target set keyed on such an ancestor.
+    """
+    refusal = (
+        f"FilterSet ChoiceKeyFilters: {choice.__name__} 'probe' has field_name {relation!r}, "
+        "which compares ChoiceKeyDescendant.code, but its queryset is keyed on "
+        "ChoiceKeyAncestor, which does not carry it. Pass a queryset of ChoiceKeyDescendant "
+        "or a multi-table-inheritance child of it."
+    )
+    answer = _choice_key_answer(choice_key_tables, relation, "ancestor", driver, choice)
+    assert answer == refusal
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("driver", ["hiding", "raw-form"])
+@pytest.mark.parametrize(
+    ("relation", "chooser"),
+    [
+        pytest.param("own_key", "descendant", id="child-key-target-rows"),
+        pytest.param("own_key", "grandchild", id="child-key-descendant-rows"),
+        pytest.param("ancestor_key", "ancestor", id="ancestor-key-target-rows"),
+        pytest.param("ancestor_key", "descendant", id="ancestor-key-descendant-rows"),
+        pytest.param("pk_key", "ancestor", id="pk-key-ancestor-rows"),
+        pytest.param("chain_fk", "chain", id="chained-forward-key-target-rows"),
+        pytest.param("chain_key", "chain", id="chained-many-to-many-key-target-rows"),
+        pytest.param("own_key", "get-queryset", id="filter-get-queryset-override"),
+        pytest.param("own_key", "set-init", id="set-init-override"),
+        pytest.param("own_key", "method", id="method-filter"),
+    ],
+)
+def test_a_model_choice_queryset_carrying_its_relations_key_column_answers_over_http(
+    choice_key_tables: dict[str, type[Model]],
+    relation: str,
+    chooser: str,
+    driver: str,
+) -> None:
+    """Rows carrying the key the relation's last join targets name their own row.
+
+    The target's rows and a descendant's carry every key; on a primary key an ancestor's
+    rows carry it too (the multi-table child's key is its parent link); a chained
+    ``to_field`` targets the column the target holds (``c_link``), not the one it references.
+    A filter whose ``get_queryset`` or a set whose ``__init__`` answers the rows per request
+    is consumer code, judged by none of its declared ``queryset``; a ``method`` filter compares
+    nothing on the relation.
+    """
+    answer = _choice_key_answer(choice_key_tables, relation, chooser, driver)
+    assert answer == ["first-owner"]
