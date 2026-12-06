@@ -9475,7 +9475,9 @@ class FilterSet(
                awaits the alias hop and each relation it crosses; an alias only
                a ``filter_queryset`` override adds is not on ``queryset``, so its
                hops derive at the ``.qs`` read, where a target type whose
-               ``get_queryset`` is async-only raises ``SyncMisuseError``.
+               ``get_queryset`` is async-only raises ``SyncMisuseError``. These
+               hops await on ``queryset.db``: a constructor re-pointing
+               ``self.queryset`` at another alias meets that same refusal.
             3. Pre-walk every ``and`` / ``or`` / ``not`` arm via
                ``_collect_nested_visibility_querysets_async`` so nested
                branches whose target type's ``get_queryset`` is async-only

@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 566 done, 99 to do. The CHANGELOG entries filed here moved to
+Progress: 567 done, 98 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3558,6 +3558,16 @@ Progress: 566 done, 99 to do. The CHANGELOG entries filed here moved to
   wording inverted: for a bare to-many `field_name` with a non-pk `to_field_name`, stock django-filter compares that
   column's value to the target pk and the walked channel answers by the cleaned instances; 870 stays open as the
   robustness row and settles it
+- [x] 995. narrowed (maintainer ruling 2026-12-06, docs only, no behaviour change): spec-027 Decision 8 keeps the
+  constructor-alias promise for annotation owners and states a constructor re-pin as a documented limit for every
+  other hop. Steps after construction read the constructed `self.queryset.db` (annotation owners, the absent-leaf
+  await at the end of `apply_async`, the flat relation leaves `filters/sets.py::FilterSet._apply_relation_leaf`
+  applies); steps that feed the constructor read the input queryset's alias
+  (`::FilterSet._derive_flat_hop_visibility_async`, nested `RelatedFilter` branches through
+  `::FilterSet._apply_related_constraints`). So an async-only target hook raises `SyncMisuseError` under a
+  hand-written `apply_async`, and the package's list and connection fields refuse a re-pinned result with
+  `ConfigurationError`. The `apply_async` docstring restates it (+2 package lines). No upstream seam exists (Django
+  answers `QuerySet.db` only at the moment of asking; django-filter has no alias notion). No test run.
 
 ## To do: found along the way
 
@@ -3691,14 +3701,6 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
-- [ ] 995. Decide: spec-027 says of annotation owners that "the constructed instance's queryset alias keys both
-  async readiness and owner acquisition, including a consumer constructor selecting another database", and
-  `FilterSet._annotation_owner_alias` does that. Ordinary relation hops do not (item 978): after a
-  `FilterSet.__init__` re-pins `self.queryset` to another alias, `apply_async` called from a hand-written resolver
-  raises `SyncMisuseError` for an async-only target hook, where a sync hook answers. Either state that a constructor
-  re-pin is supported for annotation owners only, or make ordinary hops follow the constructed alias too (re-derive
-  flat hops on `_annotation_owner_alias()` after construction, for the root and each logical arm; the reference
-  `446a334f` scope 09 F09-01, 8 sharded async rows). (Found grading 978)
 - [ ] 987. Decide: spec-027 Decision 4's `ListFilter` / `ArrayFilter` row says a relation's elements "are cleaned as
   the target column the relation compares on (its `to_field`, else the primary key), as `<relation>__<that column>`
   cleans it", with no carve-out. For a relation keyed on a unique `ArrayField` that is false today (item 975): members
