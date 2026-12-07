@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 572 done, 98 to do. The CHANGELOG entries filed here moved to
+Progress: 573 done, 97 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3659,6 +3659,15 @@ Progress: 572 done, 98 to do. The CHANGELOG entries filed here moved to
   `test_crossing_lookup_filters_api.py` (module 91 rows) on test-local models; 12 failability mutants pinned; two
   verifier rounds plus a tests-and-docs round checked by the coordinator. Package +75 lines. A column named `in` is
   item 1004. Not run: coverage, the 3.10 floor, Postgres
+- [x] 968. not a defect: the serializer flavor's answer for a `unique_for_date` / `unique_for_year` year the current
+  time zone cannot bound, the date field's `invalid` "Enter a value the database can represent." from the guarded DRF
+  validator (`rest_framework/validator_guard.py::guard_uniqueness_validator`), is the documented answer: docs/README.md
+  (the payload paragraph under "Writing data") and GLOSSARY `fielderror-envelope` state it beside the model and
+  ModelForm flavors' "Enter a date whose whole year the current time zone can represent.", and
+  `examples/fakeshop/test_query/test_dated_entry_writes_api.py` pins it (module docstring, `_UNSTORABLE`). Every flavor
+  answers a field error on the date field with nothing written; no contract row breaks (GOAL's shared envelope is the
+  `FieldError` shape, not its text). One message for all three flavors is a change to a documented wire message, a
+  card if wanted. Regraded 2026-12-06
 
 ## To do: found along the way
 
@@ -3730,10 +3739,6 @@ Progress: 572 done, 98 to do. The CHANGELOG entries filed here moved to
 - [ ] 963. (robustness) `work.py gc` and `list` still read the `landed` marker where `land` and `own_landing_paths`
   read the attributed pins (`landing_recorded`): a home promoted without the marker is kept by `gc` (the safe side).
   Found verifying 959
-
-- [ ] 968. The serializer flavor answers a `unique_for_date` / `unique_for_year` year the active time zone cannot
-  bound with "Enter a value the database can represent." where the model and ModelForm flavors (964) say "Enter a date
-  whose whole year the current time zone can represent."; share the message. Found verifying 964
 
 Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fleet worktree and never pushed
 (tip `4e851c84`, pinned `refs/work/spike-review-unpushed/start`). Each one's test was ported onto main without its fix
