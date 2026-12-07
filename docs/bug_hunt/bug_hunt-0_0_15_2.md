@@ -3727,10 +3727,6 @@ Progress: 572 done, 98 to do. The CHANGELOG entries filed here moved to
   `MultipleChoiceFilter` subclass, `conjoined=True`, positive) still runs once over the visible target rows as its
   documented override contract says, so one related row must meet every value (`children__label` `r1`+`r2`: walked
   `[]`, unwalked `['Pa']`). Linked to 799. Found fixing 789
-- [ ] 956. A GlobalID decoded on the write side or in a filter may disagree with `node(id:)` on an id matched only
-  through the key column's collation: `get(pk=...)` and `_resolve_real_pk`'s `.filter(...).first()` find the row
-  through the collation, `_resolve_real_pks_batched` compares in Python and does not, and `node` / `nodes` answer null
-  (traced, not run). Found verifying 953
 - [ ] 963. (robustness) `work.py gc` and `list` still read the `landed` marker where `land` and `own_landing_paths`
   read the attributed pins (`landing_recorded`): a home promoted without the marker is kept by `gc` (the safe side).
   Found verifying 959
@@ -3798,6 +3794,25 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
+- [ ] 956. Decide: does a GlobalID (or raw key) name its row by the key column's exact value everywhere, as `node` /
+  `nodes` do since 953, or by the database's comparison on writes and in filters? An id equal to the stored key only
+  under a case-insensitive collation (`ABC` for `abc` under SQLite `NOCASE`, a MySQL `_ci` or a PostgreSQL
+  nondeterministic collation) is `null` from `node` / `nodes`; refused by the model flavor's relation ids (FK and M2M)
+  and the serializer's M2M (`utils/write_values.py::decode_visible_relation_ids`: `pks_all_present` and
+  `relay.py::_resolve_real_pks_batched` compare by value in Python); accepted by the update / delete locate in every
+  flavor (`mutations/resolvers.py::locate_instance`), the form flavor's relation ids, the serializer's single FK
+  (`utils/write_values.py::decode_visible_relation`, `relay.py::_resolve_real_pk`) and every GlobalID and relation
+  filter (a SQL predicate). An accepted id always writes the stored key, and visibility applies, so no wrong key is
+  stored and nothing leaks. Docs bind the exact rule for `node` / `nodes` only (README "Node refetch", spec-032
+  Decision 5); `_resolve_real_pks_batched`'s "the single primitive's `.first()` semantics" and spec-027's "matches
+  nothing, as `node(id:)` returns `null`" are false under such a collation. Upstream splits the same way:
+  strawberry-django, graphene-django and DRF find the row on writes and in filters; Django's
+  `ModelMultipleChoiceField._check_values` and strawberry-django's `nodes` compare in Python. Options: (a, recommended)
+  the exact rule for every decode that names a row (an `identity_key` check of the located row in `locate_instance`,
+  `visible_related_object` and `_resolve_real_pk`), filters documented as the database comparison they are; (b) the
+  database's comparison on writes and filters, `node` / `nodes` the one exact surface, the batched decodes matching
+  each value through the database. Evidence: `.work/evidence/spike-i956-repro/` (grid `reads.jsonl` /
+  `writes.jsonl`, probe `test_zz_probe956.py`, reports in `handoff/`). Found verifying 953, regraded 2026-12-06
 - [ ] 982. Decide: should an update that omits a foreign key whose consumer form field maps every value to one row,
   and whose `to_field_name` differs from the key the column stores, keep the stored row? It still writes the mapped
   row, as before item 971: `forms/resolvers.py::_disable_omitted` seeds the field's initial with the form key, which
