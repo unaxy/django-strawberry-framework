@@ -219,8 +219,11 @@ none (`django_strawberry_framework/filters/sets.py::ExpansionSnapshot`).
 A flat copy's operator-bag lookup names the lookup it copies on the child set, followed through
 the child key its expansion recorded (`ChildProjection.name`) however the parent keys it and
 however many sets deep. A generated lookup under a declared head is dropped from that head's
-`Meta.fields` lookup list. A head several sources emit names each source's change, joined by
-"and"; under `HIDE_FLAT_FILTERS` the hidden copies are no source
+`Meta.fields` lookup list; the lookup a declaration keyed as the head emits (inherited, or the
+child set's under a flat copy) names that declaration, since no `Meta.fields` edit removes it
+(`django_strawberry_framework/filters/inputs.py::_own_filter_lever`). A head several sources
+emit names each source's change, joined by "and"; under `HIDE_FLAT_FILTERS` the hidden copies
+are no source
 (`django_strawberry_framework/filters/inputs.py::_emitted_lookups`, which the input build reads
 too). For a generated field beside a declared one, the
 declared field's `name=` or the member to drop; for two declared fields, Strawberry's own
@@ -279,7 +282,9 @@ triplet, the release-status flips and the `CHANGELOG.md` entry. This card's chan
 - **Operator-bag lookups** carry `GeneratedFieldSources` too: only a converter that names two
   lookups alike reaches them (`gt` / `gte` under one that drops a trailing `e`), and the
   refusal names the head's `Meta.fields` lookup list (the child set's, for a flat copy,
-  however the parent keys it). Range inputs carry none; their bounds are the package's own names.
+  however the parent keys it), or, for the lookup a declaration keyed as the head emits, that
+  declaration (on the child set, for a flat copy). Range inputs carry none; their bounds are
+  the package's own names.
 - **A filter a `get_filters()` override publishes** is refused naming the key to rename or
   remove in what that override returns, never `Meta.fields` / `Meta.exclude`; an override
   returning `super().get_filters()` unchanged keeps the declaration's and `Meta.fields`
@@ -324,6 +329,7 @@ Live tier (`/graphql/` over HTTP):
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_rekeyed_flat_lookup_remedy_follows_the_actual_child_table`
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_mixed_head_remedy_accounts_for_every_emitted_contributor`
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_collision_remedy_names_what_removes_each_emitted_source`
+- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_declared_operator_bag_lookup_names_its_declaration`
 - `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_consumer_and_generated_fields_key_each_refusal_to_the_executing_schema`
 - `examples/fakeshop/test_query/test_model_mutation_flows_api.py::test_unnamed_raw_relation_list_is_charged_before_any_write`
 

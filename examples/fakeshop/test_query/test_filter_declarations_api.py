@@ -2510,3 +2510,214 @@ def test_a_collision_remedy_names_what_removes_each_emitted_source(
 
     repaired, converter, _remedy = shape(repaired=True)
     assert repaired.type_name_for() in str(_converter_schema(repaired, converter))
+
+
+_DECLARED_NAME = (
+    "rename or remove the declaration 'name' (disable an inherited one with `name = None`)"
+)
+
+
+def _declared_bag_set(
+    name: str,
+    declarations: Mapping[str, Filter | None],
+    fields: dict[str, list[str]],
+    base: type[FilterSet] = FilterSet,
+) -> type[FilterSet]:
+    """Build a ``Branch`` filter set holding ``declarations`` beside the ``fields`` lookups."""
+    meta = type("Meta", (), {"model": Branch, "fields": fields})
+    filterset_cls = type(name, (base,), {**declarations, "Meta": meta})
+    assert issubclass(filterset_cls, FilterSet)
+    return filterset_cls
+
+
+def _declared_head_beside_a_listed_lookup(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    key = "name_exact" if repaired else "name"
+    declared = _declared_bag_set(
+        "DeclaredBagBranchFilter",
+        {key: CharFilter(field_name="name")},
+        {"name": ["icontains"]},
+    )
+    return (
+        declared,
+        _BagLookupsAlike(declared.type_name_for("name"), "exact", "icontains"),
+        (
+            "generates them from lookups 'icontains' and 'exact'. Drop 'icontains' from the "
+            f"Meta.fields lookup list of 'name', or {_DECLARED_NAME}."
+        ),
+    )
+
+
+def _declared_lookup_keyed_as_the_head(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    declarations = {} if repaired else {"name": CharFilter("name", lookup_expr="icontains")}
+    declared = _declared_bag_set("DeclaredLookupBranchFilter", declarations, {"name": ["iexact"]})
+    return (
+        declared,
+        _BagLookupsAlike(declared.type_name_for("name"), "icontains", "iexact"),
+        (
+            "generates them from lookups 'iexact' and 'icontains'. Drop 'iexact' from the "
+            f"Meta.fields lookup list of 'name', or {_DECLARED_NAME}."
+        ),
+    )
+
+
+def _inherited_declaration_beside_a_listed_lookup(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    base = _declared_bag_set("DeclaringBranchFilter", {"name": CharFilter("name")}, {})
+    disabled: dict[str, Filter | None] = {"name": None} if repaired else {}
+    inheriting = _declared_bag_set(
+        "InheritingBranchFilter",
+        disabled,
+        {"name": ["icontains"]},
+        base,
+    )
+    return (
+        inheriting,
+        _BagLookupsAlike(inheriting.type_name_for("name"), "exact", "icontains"),
+        (
+            "generates them from lookups 'icontains' and 'exact'. Drop 'icontains' from the "
+            f"Meta.fields lookup list of 'name', or {_DECLARED_NAME}."
+        ),
+    )
+
+
+def _flat_copy_of_a_child_declaration(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    _remedy_child_nodes()
+    declarations = {} if repaired else {"code": CharFilter(field_name="code")}
+    meta = type("Meta", (), {"model": Shelf, "fields": {"code": ["icontains"]}})
+    child = type("DeclaringShelfFilter", (FilterSet,), {**declarations, "Meta": meta})
+    assert issubclass(child, FilterSet)
+    parent = _declared_bag_set(
+        "CopyingBranchFilter",
+        {"shelves": RelatedFilter(child, field_name="shelves")},
+        {"name": ["exact"]},
+    )
+    return (
+        parent,
+        _BagLookupsAlike(parent.type_name_for("shelves_code"), "exact", "icontains"),
+        (
+            "generates them from lookups 'icontains' and 'exact'. Drop 'icontains' from the "
+            "Meta.fields lookup list of 'code' on DeclaringShelfFilter, or rename or remove the "
+            "declaration 'code' on DeclaringShelfFilter (disable an inherited one with "
+            "`code = None`)."
+        ),
+    )
+
+
+def _declaration_keyed_like_a_flat_copy(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+    _remedy_child_nodes()
+    meta = type("Meta", (), {"model": Shelf, "fields": {"code": ["icontains"]}})
+    child = type("CopiedShelfFilter", (FilterSet,), {"Meta": meta})
+    assert issubclass(child, FilterSet)
+    declarations: dict[str, Filter | None] = {"shelves": RelatedFilter(child, "shelves")}
+    if not repaired:
+        declarations["shelves__code"] = CharFilter(field_name="shelves__code")
+    parent = _declared_bag_set("RekeyingBranchFilter", declarations, {"name": ["exact"]})
+    return (
+        parent,
+        _BagLookupsAlike(parent.type_name_for("shelves__code"), "exact", "icontains"),
+        (
+            "generates them from lookups 'exact' and 'icontains'. Rename or remove the "
+            "declaration 'shelves__code' (disable an inherited one with `shelves__code = None`), "
+            "or drop 'icontains' from the Meta.fields lookup list of 'code' on CopiedShelfFilter."
+        ),
+    )
+
+
+def _declaration_beside_an_override_lookup(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+
+    class OverridingBranchFilter(FilterSet):
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            filters["name__icontains"] = CharFilter(field_name="name", lookup_expr="icontains")
+            return filters
+
+        class Meta:
+            model = Branch
+            fields: list[str] = []
+
+    declarations = {} if repaired else {"name": CharFilter(field_name="name")}
+    declared = _declared_bag_set(
+        "DeclaredOverridingFilter",
+        declarations,
+        {},
+        OverridingBranchFilter,
+    )
+    return (
+        declared,
+        _BagLookupsAlike(declared.type_name_for("name"), "exact", "icontains"),
+        (
+            "generates them from lookups 'exact' and 'icontains'. Rename or remove the "
+            "declaration 'name' (disable an inherited one with `name = None`), or rename or "
+            "remove 'name__icontains' in what DeclaredOverridingFilter.get_filters() returns."
+        ),
+    )
+
+
+def _override_replacing_a_declaration(*, repaired: bool) -> _RemedyShape:
+    registry.clear()
+
+    class ReplacingDeclarationFilter(FilterSet):
+        name = CharFilter(field_name="name")
+
+        @classmethod
+        @override
+        def get_filters(cls) -> OrderedDict[str, Filter]:
+            filters = super().get_filters()
+            if repaired:
+                _ = filters.pop("name")
+            else:
+                filters["name"] = CharFilter(field_name="name")
+            return filters
+
+        class Meta:
+            model = Branch
+            fields = {"name": ["icontains"]}
+
+    return (
+        ReplacingDeclarationFilter,
+        _BagLookupsAlike(ReplacingDeclarationFilter.type_name_for("name"), "exact", "icontains"),
+        (
+            "generates them from lookups 'icontains' and 'exact'. Drop 'icontains' from the "
+            "Meta.fields lookup list of 'name', or rename or remove 'name' in what "
+            f"{ReplacingDeclarationFilter.__qualname__}.get_filters() returns."
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(_declared_head_beside_a_listed_lookup, id="declared-head"),
+        pytest.param(_declared_lookup_keyed_as_the_head, id="declared-lookup-keyed-as-the-head"),
+        pytest.param(_inherited_declaration_beside_a_listed_lookup, id="inherited-declaration"),
+        pytest.param(_flat_copy_of_a_child_declaration, id="flat-copy-of-a-child-declaration"),
+        pytest.param(_declaration_keyed_like_a_flat_copy, id="declaration-keyed-like-a-flat-copy"),
+        pytest.param(_declaration_beside_an_override_lookup, id="declaration-beside-an-override"),
+        pytest.param(_override_replacing_a_declaration, id="override-replacing-a-declaration"),
+    ],
+)
+def test_a_declared_operator_bag_lookup_names_its_declaration(
+    shape: Callable[..., _RemedyShape],
+) -> None:
+    """An operator-bag lookup a declaration emits names that declaration, never a lookup list.
+
+    A declaration keyed as its head (with or without a ``lookup_expr``, inherited, or held by
+    the child set a flat copy copies, named on that set) shares the head's operator bag; no
+    ``Meta.fields`` edit removes it, so the refusal says to rename or remove it, an inherited
+    one disabled with ``name = None``; one a ``get_filters()`` override replaces names that
+    override and its key instead. Following the declaration's remedy builds the schema.
+    """
+    filterset_cls, converter, remedy = shape(repaired=False)
+    with pytest.raises(ConfigurationError) as error:
+        _ = _converter_schema(filterset_cls, converter)
+    assert str(error.value).endswith(f"{filterset_cls.__qualname__!r} {remedy}")
+
+    repaired, converter, _remedy = shape(repaired=True)
+    assert repaired.type_name_for() in str(_converter_schema(repaired, converter))

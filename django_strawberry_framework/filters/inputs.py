@@ -2884,10 +2884,8 @@ def filter_member_lever(filterset_cls: type[FilterSet], head: str) -> MemberLeve
         record = _flat_copy_record(filterset_cls, head_filter)
         if record is not None:
             lever = MemberLever(EXPANDED_MEMBER, via=record.branch)
-        elif filterset_cls._override_published(form_key):
-            lever = MemberLever(CONSTRUCTED_MEMBER, filterset_cls.__qualname__, form_key)
-        elif form_key in filterset_cls.declared_filters:
-            lever = MemberLever(DECLARED_MEMBER)
+        elif (own := _own_filter_lever(filterset_cls, form_key)) is not None:
+            lever = own
         elif head in filterset_cls.declared_filters:
             lever = MemberLever(LISTED_LOOKUP, repr(head), token)
         else:
@@ -2939,9 +2937,9 @@ def _lookup_lever(
 
     A flat copy follows its record (``ChildProjection.name``, the child table's own key,
     whatever key this set holds the copy under) to the lookup it copies and names that
-    lookup's lever on the child set; a lookup the set's ``get_filters()`` override
-    publishes names that override and the key it returns; any other lookup its head's
-    ``Meta.fields`` lookup list.
+    lookup's lever on the child set; a lookup the set publishes itself names its own lever
+    (``_own_filter_lever``: a declaration keyed as the head names that declaration); any
+    other lookup its head's ``Meta.fields`` lookup list.
     """
     form_key, lookup_filter = entry
     record = _flat_copy_record(filterset_cls, lookup_filter)
@@ -2954,9 +2952,27 @@ def _lookup_lever(
             if child_entry[0] == record.name
         )
         return _lookup_lever(child, child_head, child_entry, f" on {child.__qualname__}")
+    own = _own_filter_lever(filterset_cls, form_key, member=form_key, on=on)
+    return own if own is not None else MemberLever(LISTED_LOOKUP, via=f"{head!r}{on}")
+
+
+def _own_filter_lever(
+    filterset_cls: type[FilterSet],
+    form_key: str,
+    *,
+    member: str = "",
+    on: str = "",
+) -> MemberLever | None:
+    """Return filter ``form_key``'s lever where ``filterset_cls`` publishes it itself, else None.
+
+    Its ``get_filters()`` override (``FilterSet._override_published``), then a declaration,
+    named ``member`` on ``on`` where the field it collides as is an operator-bag lookup.
+    """
     if filterset_cls._override_published(form_key):
         return MemberLever(CONSTRUCTED_MEMBER, filterset_cls.__qualname__, form_key)
-    return MemberLever(LISTED_LOOKUP, via=f"{head!r}{on}")
+    if form_key in filterset_cls.declared_filters:
+        return MemberLever(DECLARED_MEMBER, via=on, member=member)
+    return None
 
 
 def _build_input_fields(

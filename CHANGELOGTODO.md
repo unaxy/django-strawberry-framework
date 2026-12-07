@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 258 to do.
+Progress: 0 done, 259 to do.
 
 ## From dry-0_0_15_3
 
@@ -1255,6 +1255,11 @@ Progress: 0 done, 258 to do.
   and `apply_cascade_permissions`' nullable-edge disjunct (which leaked rows of a hidden target and dropped unlinked
   rows) now compare the related row or the link columns' null test. A declared `ModelChoiceFilter` still runs
   django-filter's `Filter.filter` and answers what stock django-filter answers, a documented limit
+- [ ] 1006. CHANGELOG entry for item 985: when a schema's `NameConverter` names two lookups of one filter operator
+  bag alike and one comes from a declaration keyed as the field (`name = CharFilter(...)` beside `Meta.fields =
+  {"name": ["icontains"]}`, inherited, or a child set's declaration reached as a flat copy), the `ConfigurationError`
+  now says to rename or remove that declaration (on the child set, for a flat copy), where it said to drop the lookup
+  from the field's `Meta.fields` lookup list, which removed nothing
 
 ## From dry-upstream-0_0_15
 

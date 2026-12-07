@@ -228,7 +228,8 @@ class MemberLever:
     no declaration changes). ``member`` names what the change names when the input field's
     own member does not (the key an override returns, a lookup under a declared head);
     ``also`` holds the levers of the other sources one input field is emitted from, every
-    one of which must change to remove it.
+    one of which must change to remove it. A declaration an operator-bag lookup comes from
+    names its key in ``member`` and, under a flat copy, the child set holding it in ``via``.
     """
 
     kind: str
@@ -1557,7 +1558,7 @@ def _set_member_remedy(first: tuple[str, MemberLever], second: tuple[str, Member
 # The change that removes one set member of each changeable kind (``_set_member_remedy``).
 _MEMBER_LEVER_CLAUSES: dict[str, str] = {
     DECLARED_MEMBER: (
-        "rename or remove the declaration {member!r} (disable an inherited one with "
+        "rename or remove the declaration {member!r}{via} (disable an inherited one with "
         "`{member} = None`)"
     ),
     LISTED_MEMBER: "drop {member!r} via Meta.fields / Meta.exclude",

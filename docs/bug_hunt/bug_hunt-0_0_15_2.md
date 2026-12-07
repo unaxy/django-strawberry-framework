@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 573 done, 97 to do. The CHANGELOG entries filed here moved to
+Progress: 574 done, 96 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3668,6 +3668,20 @@ Progress: 573 done, 97 to do. The CHANGELOG entries filed here moved to
   answers a field error on the date field with nothing written; no contract row breaks (GOAL's shared envelope is the
   `FieldError` shape, not its text). One message for all three flavors is a change to a documented wire message, a
   card if wanted. Regraded 2026-12-06
+- [x] 985. fixed: when a schema `NameConverter` names two lookups of one operator bag alike and one of them comes
+  from a declaration keyed as the head (`name = CharFilter(field_name="name")` beside `Meta.fields = {"name":
+  ["icontains"]}`, one with a `lookup_expr`, an inherited one, a child set's declaration reached as a flat copy, a
+  parent declaration keyed like a flat copy, one beside a `get_filters()` override member), the refusal names that
+  declaration to rename or remove (an inherited one disabled with `name = None`, a child's named on its set), where it
+  said to drop the lookup from the head's `Meta.fields` lookup list, which removes nothing; a declaration a
+  `get_filters()` override replaces names that override and its key. `filters/inputs.py::_lookup_lever` and
+  `::filter_member_lever` share their per-entry checks in `::_own_filter_lever` (override-published, then declared);
+  the declared clause of `utils/inputs.py::_MEMBER_LEVER_CLAUSES` renders the child set (`via`), empty for every other
+  caller, so every head-collision, order and item-972 text is byte-identical. Pinned by
+  `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_declared_operator_bag_lookup_names_its_declaration`
+  (7 rows, each applying its remedy); three failability mutants isolate their rows. spec-051 Decision 4, Edge case,
+  Test plan; GLOSSARY `djangoschema`. One verifier round plus a docs-and-tests round checked by the coordinator.
+  Package +17 lines. Not run: coverage, the 3.10 floor, Postgres
 
 ## To do: found along the way
 
@@ -3753,10 +3767,6 @@ reference only: main has been refactored since.
   `tests/forms/test_resolvers.py::test_update_omitting_a_field_whose_clean_refuses_its_python_initial_raises` uses the
   README's own `json.dumps` example and passes at HEAD (the omitted field raises), failing at `b48a7181^` (the update
   succeeded). Rewrite the sentence to the GLOSSARY wording. Found regrading 937
-- [ ] 985. An operator-bag name collision between a declared filter and a generated lookup under its head (declared
-  `name` beside `Meta.fields = {"name": ["icontains"]}`, a converter naming `exact` and `i_contains` alike) names the
-  head's `Meta.fields` lookup list for the declared lookup, which no `Meta.fields` edit removes:
-  `filters/inputs.py::_lookup_lever` answers the listed-lookup lever for a declared filter. (Found fixing 972)
 - [ ] 991. Not gated yet: a `get_queryset` whose `prefetch_related` carries Django's own sliced child
   (`Prefetch("books", queryset=rows[:2])`) answers Django's raw `TypeError` "Cannot filter a query once a slice has
   been taken." with the optimizer on, where the seal's other refusals are a `ConfigurationError` naming the remedy
