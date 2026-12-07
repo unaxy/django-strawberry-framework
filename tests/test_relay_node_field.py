@@ -270,7 +270,7 @@ def test_decode_model_global_id_resolves_custom_node_id_to_real_pk() -> None:
 def test_decode_model_global_id_custom_node_id_no_row_is_uncoercible() -> None:
     """A custom NodeID value matching no row decodes as UNCOERCIBLE_PK, never a phantom pk.
 
-    A ``name`` that exists on no row resolves to ``None`` in ``_resolve_real_pk``,
+    A ``name`` that exists on no row resolves to ``None`` in ``_resolve_real_pks_batched``,
     which the caller maps to the same not-found surface a hidden row yields (no
     existence leak) - rather than passing the literal through as a fake pk.
     """
@@ -297,7 +297,7 @@ def test_decode_model_global_id_custom_node_id_no_row_is_uncoercible() -> None:
 def test_decode_model_global_id_passes_raw_value_for_non_field_node_id() -> None:
     """A NodeID over a non-concrete attr has no column to resolve, so the value passes through.
 
-    ``_resolve_real_pk`` mirrors ``_coerce_pk_or_none``'s ``FieldDoesNotExist``
+    ``_resolve_real_pks_batched`` mirrors ``_coerce_pk_or_none``'s ``FieldDoesNotExist``
     fall-through: with no concrete column to map to a pk, the coerced literal is
     returned unchanged rather than crashing on ``get_field`` (a downstream
     ``pk=<literal>`` lookup then fails as not-found).

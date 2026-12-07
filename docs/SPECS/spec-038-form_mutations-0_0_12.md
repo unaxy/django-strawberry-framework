@@ -326,8 +326,9 @@ package-internal; Slice 4 is the live consumer surface.
     through the related primary `DjangoType.get_queryset` (both branches) and
     converted by `to_field_name`
     (`obj.serializable_value(field.to_field_name)`, or `obj.pk` when the field sets
-    none) before landing under the form field name, a hidden target, or a visible one
-    whose stored `to_field` key is `NULL`, → field-keyed `FieldError`;
+    none) before landing under the form field name, a hidden target, a visible one
+    whose stored `to_field` key is `NULL`, or one an id matches only through the key
+    column's collation, → field-keyed `FieldError`;
     **construct** the form once via the overridable
     `get_form_kwargs(info, *, data, files, instance=None)` hook — create:
     `form_class(**get_form_kwargs(info, data=provided_data, files=provided_files))`;
@@ -1503,8 +1504,10 @@ write flavor rides.
    surface returns the `FieldError` envelope, **not** the node field's
    `null` / `GLOBALID_INVALID`). The row is then resolved through the target type's
    [`get_queryset`][glossary-get_queryset-visibility-hook] (the `036`
-   `locate_instance`); a miss (hidden or genuinely absent — indistinguishable) is a
-   not-found `FieldError` on `id`. This step
+   `locate_instance`); a miss (hidden or genuinely absent — indistinguishable), and a
+   row the id matches only through the key column's collation
+   (`django_strawberry_framework/utils/querysets.py::names_row`), is a not-found
+   `FieldError` on `id`. This step
    **only locates** — the form is **not** constructed here (the located row is
    carried to step 4 as the `instance=` kwarg), so the form is built exactly once, in
    step 4, from the provided `data=` / `files=` payload. (graphene-django builds
@@ -1528,7 +1531,8 @@ write flavor rides.
    uncoercible / unencodable text → field-keyed `FieldError`, the `036` id-type-check contract), **resolves the
    visible object through the related primary `DjangoType.get_queryset` for BOTH
    branches** (a hidden / unseeable target is the same field-keyed `FieldError`, no
-   existence leak; so is a visible target whose stored `to_field` key is `NULL`), and
+   existence leak; so is a visible target whose stored `to_field` key is `NULL`, and one
+   the id matches only through the key column's collation, `names_row`), and
    lands the object's `to_field_name` value (default `obj.pk`) under the form field name (`{form_field_name: value}` / `{form_field_name: [value,
    …]}`); a `file` field lands its uploaded value in **`provided_files`**, not
    `provided_data` (the file-routing fix below); a `scalar` choice-enum member is
@@ -2773,6 +2777,12 @@ Rationale companion: [Decision 14][rationale-d14].
 - **No `DjangoType` `Meta` key added.** [`DEFERRED_META_KEYS`][types-base] /
   `ALLOWED_META_KEYS` carry no form key
   ([Decision 13](#decision-13--finalization-seam-reuse-the-mutation-phase-25-bind-no-deferred_meta_keys-change)).
+- **An id matched only through the key column's collation.** Under a case-insensitive
+  collation an `update` `id`, or a relation id (single or each many-to-many member; by
+  pk, `to_field` or a `relay.NodeID` column; Relay or raw), equal to the stored key only
+  through the collation names no row: the not-found `FieldError` on `id` or the
+  relation's field-keyed `FieldError`, the answer an id no row holds gets, nothing
+  written ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)).
 
 ## Test plan
 
@@ -3340,6 +3350,11 @@ behavior reachable through `/graphql/`, package tests own internals.
     [`DjangoMutationField`][glossary-djangomutationfield] target check accepts a
     `DjangoModelFormMutation` and the plain-form flavor
     ([Decision 5](#decision-5--public-surface-djangoformmutation--djangomodelformmutation-exported-from-the-root)).
+- **Exact-value ids (live).**
+  `examples/fakeshop/test_query/test_write_id_exact_value_api.py::test_a_collation_only_id_names_no_row_at_a_write_site`
+  — the `formUpdate*` `id` and the form relation ids (single, many-to-many, `to_field`,
+  `relay.NodeID` column, raw key) equal to a SQLite `NOCASE` key only through the
+  collation answer as an absent id does, sync and async.
 - **Cross-cutting.** The full suite is green at the 100% coverage gate
   (`fail_under = 100`); the `036` model-driven mutation surface and the read side keep
   their contracts.
@@ -3494,8 +3509,11 @@ The completion contract.
    related primary `DjangoType.get_queryset` (both branches), and converted by
    `to_field_name`
    (`obj.serializable_value(field.to_field_name)`, or `obj.pk` when the field sets
-   none) before landing under the form field name; a hidden target, or a visible one
-   whose stored `to_field` key is `NULL`, → field-keyed `FieldError`; a `to_field_name`
+   none) before landing under the form field name; a hidden target, a visible one
+   whose stored `to_field` key is `NULL`, or one an id matches only through the key
+   column's collation (pinned live by
+   `examples/fakeshop/test_query/test_write_id_exact_value_api.py::test_a_collation_only_id_names_no_row_at_a_write_site`),
+   → field-keyed `FieldError`; a `to_field_name`
    that is not `pk` or a concrete field of the target is a schema-build
    `ConfigurationError` on any field the operation binds (every declared field for an
    update) + a **separate `provided_files`** (uploaded `Upload` values, never in

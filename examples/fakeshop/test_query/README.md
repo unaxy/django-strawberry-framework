@@ -605,6 +605,7 @@ Module docstring = authoritative description; this = index. Read the docstring b
 | [`test_mutation_error_keys_api.py`][test-mutation-error-keys-api] | Published mutation error keys across model, form and serializer writes. |
 | [`test_mutation_permissions_api.py`][test-mutation-permissions-api] | Mutation authorization hooks, synchronous refusal of async hooks and truthy non-bool results, and empty permission declarations. |
 | [`test_node_refetch_api.py`][test-node-refetch-api] | Published node types, `global_id_for` minting each `type`-strategy id, custom node keys (unhashable, SQLite-float decimal, naive and DST-edge datetime, a `NOCASE` text key answering only its stored value), batched order, `node(id:)` holding a consumer `resolve_nodes` to the batch field's return contract, typed refetch refusals, the `GLOBALID_INVALID` refusal of an id naming a type the schema does not publish (another schema's id, an unpublished primary's model label) or one the field's annotation cannot hold (a union, a narrower interface, one other type, a typed field under a plain `strawberry.Schema`) and the sync-misuse messages of async consumer overrides and hooks. |
+| [`test_write_id_exact_value_api.py`][test-write-id-exact-value-api] | Update / delete `id`s and relation ids (model, form and serializer flavors; Relay and raw keys; by pk, `to_field` and a `relay.NodeID` column) under a SQLite `NOCASE` text key: a spelling equal to the stored key only under the collation is refused exactly as an absent id (same payload, query count and untouched tables) sync and async, the stored spelling writes the row's own key, an aware `DateTimeField` key written in another UTC offset still names its row, and a `GlobalID` filter still matches through the collation. |
 | [`test_relation_connection_introspection_api.py`][test-relation-connection-introspection-api] | Relation connection field and argument publication through HTTP introspection. |
 | [`test_relation_connections_api.py`][test-relation-connections-api] | Nested relation pagination, independent parent windows, exact counts, hints, table-scoped cost, the strictness messages of a sidecar or malformed-cursor fallback, and one optimizer on several schemas planning each schema's own window. |
 | [`test_relation_link_api.py`][test-relation-link-api] | Relation link and custom-key semantics over real GraphQL inputs. |
@@ -833,6 +834,7 @@ Outside this dir: [`../tests/`][fakeshop-tests] = project-level rows (urls, sett
 [test-visible-relation-keys-api]: test_visible_relation_keys_api.py
 [test-visible-to-field-filters-api]: test_visible_to_field_filters_api.py
 [test-window-visibility-api]: test_window_visibility_api.py
+[test-write-id-exact-value-api]: test_write_id_exact_value_api.py
 
 <!-- scripts/ -->
 [prove-failability]: ../../../scripts/prove_failability.py

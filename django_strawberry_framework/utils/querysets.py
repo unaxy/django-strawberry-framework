@@ -103,6 +103,7 @@ from ._narrowing import (
     is_exact_dict,
     is_queryset,
     is_str,
+    list_of,
     pk_of,
     read_attr,
     require,
@@ -816,7 +817,9 @@ def identity_key(field: ModelField | None, value: object) -> object:
     """Return the key one identity of ``field``'s column compares by: the column's own value.
 
     The comparison basis wherever the package matches an identity it decoded against
-    the rows a query returned (the ``nodes`` reorder, the relation membership map).
+    the rows a query returned: the ``nodes`` reorder, the relation membership map, the
+    NodeID-to-pk mapping (``relay.py::_resolve_real_pks_batched``) and the one row a write
+    id or relation id names (``names_row``).
     ``field.to_python`` (the cast every identity decode and every lookup goes through)
     turns both sides into the column's Python value, which compares by value, not by
     spelling: an unconstrained decimal key ``2.50`` is the stored ``2.5`` (PostgreSQL
@@ -852,6 +855,24 @@ def identity_key(field: ModelField | None, value: object) -> object:
     except TypeError:
         return str(key)
     return key
+
+
+def names_row(row: models.Model, pk: object) -> bool:
+    """Whether ``pk`` names ``row`` by the primary key column's own value (``identity_key``).
+
+    The gate a write decode applies to the row its ``pk`` lookup returned (the update /
+    delete locate, a single relation id): the lookup compares under the column's
+    collation, so a key matching the stored one only there (``ABC`` for ``abc``) names no
+    row, the answer ``node(id:)`` and a relation id list give it. A composite key compares
+    member by member (``Options.pk_fields``), its value and the row's one entry per column.
+    """
+    fields = row._meta.pk_fields
+    if len(fields) == 1:
+        return identity_key(fields[0], pk) == identity_key(fields[0], pk_of(row))
+    return all(
+        identity_key(field, value) == identity_key(field, held)
+        for field, value, held in zip(fields, list_of(pk), list_of(pk_of(row)), strict=True)
+    )
 
 
 def _value_codecs(field: ConcreteField) -> tuple[ConcreteField, ...]:
@@ -2817,7 +2838,8 @@ def visible_related_object(
 
     ``key_attname`` names the column a relation keyed by another column stores
     (``linkable_rows``): a visible row whose key is ``NULL`` is ``None`` here, the same
-    answer as a hidden or missing row.
+    answer as a hidden or missing row, and so is a row ``pk`` matches only through the
+    primary key column's collation (``names_row``).
     """
     # The visibility-or-default-manager base is single-sited in
     # ``related_visibility_queryset_or_default``. Inside an
@@ -2832,7 +2854,7 @@ def visible_related_object(
         .filter(pk=pk)
         .first()
     )
-    if obj is None:
+    if obj is None or not names_row(obj, pk):
         return None
     still_visible = pipeline_rows_visible_after_lock(queryset, related_model, [pk_of(obj)])
     return None if still_visible is not None and pk_of(obj) not in still_visible else obj

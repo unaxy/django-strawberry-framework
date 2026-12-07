@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 574 done, 96 to do. The CHANGELOG entries filed here moved to
+Progress: 575 done, 95 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3682,6 +3682,24 @@ Progress: 574 done, 96 to do. The CHANGELOG entries filed here moved to
   (7 rows, each applying its remedy); three failability mutants isolate their rows. spec-051 Decision 4, Edge case,
   Test plan; GLOSSARY `djangoschema`. One verifier round plus a docs-and-tests round checked by the coordinator.
   Package +17 lines. Not run: coverage, the 3.10 floor, Postgres
+- [x] 956. fixed (the maintainer's ruling (a), 2026-12-07): an update / delete `id` and a relation id name their row
+  by the key column's exact value (`utils/querysets.py::identity_key`), as `node` / `nodes` do since 953. An id equal
+  to the stored key only under the column's collation (`ABC` for `abc` under SQLite `NOCASE`, a MySQL `_ci` or a
+  PostgreSQL nondeterministic collation) now gets the answer an absent id gets, byte for byte and in the same query
+  count: `not_found` from the update / delete locate in every flavor, the relation's `invalid` from the form flavor's
+  single and per-element many-to-many ids and the serializer's single FK; Relay ids and raw keys alike, where those
+  sites found the row through the database. One predicate, `utils/querysets.py::names_row` (composite keys member by
+  member), gates `mutations/resolvers.py::locate_instance` and `utils/querysets.py::visible_related_object`;
+  `relay.py::_resolve_real_pks_batched` keys its rows by `identity_key` and orders as `.first()` does, and the single
+  decode `_resolve_real_pk` is folded into it. `GlobalID` filters stay the database's comparison, now documented
+  (README, GLOSSARY `FilterSet`, spec-027). A SQLite `DecimalField` key past 15 digits, already documented as not
+  reliably addressable, names the update / delete `id` in that sentence too. `docs/builder/TODO.md` item 11 closed.
+  Pinned by `examples/fakeshop/test_query/test_write_id_exact_value_api.py` (166 rows: collation-only and absent
+  spellings at 22 write sites, stored spellings, the set decodes that already refused, the filter comparison, an
+  instant in another UTC offset); failability M1 to M4 and V1 pinned, an `==` basis equivalent. README, GLOSSARY
+  `DjangoMutation` / `DjangoModelFormMutation` / `FilterSet`, spec-027 / 032 / 036 / 038 / 039. One verifier round
+  plus a tests-and-docs round checked by the coordinator. Package +2 lines. Not run: coverage, the 3.10 floor,
+  Postgres, MySQL
 
 ## To do: found along the way
 
@@ -3809,25 +3827,6 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
-- [ ] 956. Decide: does a GlobalID (or raw key) name its row by the key column's exact value everywhere, as `node` /
-  `nodes` do since 953, or by the database's comparison on writes and in filters? An id equal to the stored key only
-  under a case-insensitive collation (`ABC` for `abc` under SQLite `NOCASE`, a MySQL `_ci` or a PostgreSQL
-  nondeterministic collation) is `null` from `node` / `nodes`; refused by the model flavor's relation ids (FK and M2M)
-  and the serializer's M2M (`utils/write_values.py::decode_visible_relation_ids`: `pks_all_present` and
-  `relay.py::_resolve_real_pks_batched` compare by value in Python); accepted by the update / delete locate in every
-  flavor (`mutations/resolvers.py::locate_instance`), the form flavor's relation ids, the serializer's single FK
-  (`utils/write_values.py::decode_visible_relation`, `relay.py::_resolve_real_pk`) and every GlobalID and relation
-  filter (a SQL predicate). An accepted id always writes the stored key, and visibility applies, so no wrong key is
-  stored and nothing leaks. Docs bind the exact rule for `node` / `nodes` only (README "Node refetch", spec-032
-  Decision 5); `_resolve_real_pks_batched`'s "the single primitive's `.first()` semantics" and spec-027's "matches
-  nothing, as `node(id:)` returns `null`" are false under such a collation. Upstream splits the same way:
-  strawberry-django, graphene-django and DRF find the row on writes and in filters; Django's
-  `ModelMultipleChoiceField._check_values` and strawberry-django's `nodes` compare in Python. Options: (a, recommended)
-  the exact rule for every decode that names a row (an `identity_key` check of the located row in `locate_instance`,
-  `visible_related_object` and `_resolve_real_pk`), filters documented as the database comparison they are; (b) the
-  database's comparison on writes and filters, `node` / `nodes` the one exact surface, the batched decodes matching
-  each value through the database. Evidence: `.work/evidence/spike-i956-repro/` (grid `reads.jsonl` /
-  `writes.jsonl`, probe `test_zz_probe956.py`, reports in `handoff/`). Found verifying 953, regraded 2026-12-06
 - [ ] 982. Decide: should an update that omits a foreign key whose consumer form field maps every value to one row,
   and whose `to_field_name` differs from the key the column stores, keep the stored row? It still writes the mapped
   row, as before item 971: `forms/resolvers.py::_disable_omitted` seeds the field's initial with the form key, which

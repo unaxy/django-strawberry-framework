@@ -343,9 +343,10 @@ def _decode_relation_multi(
 
     Type-checks + coerces every element FIRST (no per-element DB fetch, short-circuiting on the
     first structurally-bad id), then confirms the whole set's visibility in ONE ``pk__in`` query
-    via the shared ``decode_visible_relation_ids`` compose. A hidden / missing member collapses
-    to the same field-keyed relation error (no existence leak), exactly as the per-element
-    decode did. A visible member whose through-row key (``key_attname``) is ``NULL`` is the
+    via the shared ``decode_visible_relation_ids`` compose. A hidden / missing member, and one
+    matching a row only through its key column's collation, collapses to the same field-keyed
+    relation error (no existence leak), as the single decode (``_decode_relation_single``)
+    does. A visible member whose through-row key (``key_attname``) is ``NULL`` is the
     same error. An explicit ``None`` (the whole list) is passed through so the serializer's
     own required-ness decides; an empty list is a valid clear.
     """

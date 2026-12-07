@@ -3036,8 +3036,9 @@ class GlobalIDFilter(Filter):
     filters resolves as the relation the alias joins) per spec-031 Decision 13; a
     mismatch raises `GraphQLError("GlobalID type mismatch...")` before any queryset
     clause runs. The decoded node id is the value of the target type's id slot, its
-    primary key or the column a consumer `relay.NodeID[...]` names, and is coerced and
-    compared as that column, as `node(id:)` reads it.
+    primary key or the column a consumer `relay.NodeID[...]` names, and is coerced as
+    `node(id:)` coerces it, then compared by the database as that column's lookup
+    compares (under its collation, where `node(id:)` names a row by the exact value).
     """
 
     @override

@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 259 to do.
+Progress: 0 done, 260 to do.
 
 ## From dry-0_0_15_3
 
@@ -1260,6 +1260,14 @@ Progress: 0 done, 259 to do.
   {"name": ["icontains"]}`, inherited, or a child set's declaration reached as a flat copy), the `ConfigurationError`
   now says to rename or remove that declaration (on the child set, for a flat copy), where it said to drop the lookup
   from the field's `Meta.fields` lookup list, which removed nothing
+- [ ] 1007. CHANGELOG entry for item 956: an update / delete `id` and a relation id name their row by the key
+  column's exact value, as `node(id:)` does. Under a case-insensitive collation (SQLite `NOCASE`, a MySQL `_ci`
+  collation, a PostgreSQL nondeterministic collation) an id equal to the stored key only through the collation now
+  gets the answer an id no row holds: `not_found` on `id` for an update or delete in the model, form and serializer
+  flavors, and the relation's `invalid` error for a form's single or many-to-many relation id or a serializer's
+  single relation id. Relay ids and raw keys alike, so a hand-typed raw key on a case-insensitive column (`"usd"`
+  for a stored `USD`) no longer matches. `GlobalID` filters stay the database's comparison and still match through
+  the collation, now documented
 
 ## From dry-upstream-0_0_15
 

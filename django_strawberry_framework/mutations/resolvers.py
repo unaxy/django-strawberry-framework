@@ -176,6 +176,7 @@ from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_sync,
     initial_queryset,
     model_for,
+    names_row,
     sync_pipeline_recourse,
 )
 from django_strawberry_framework.utils.relations import is_row_key_column
@@ -900,7 +901,9 @@ def locate_instance(
 
     The same visibility hook every read surface uses, pinned to the pipeline's write
     ``alias`` - a hook that explicitly re-routed to a different alias fails
-    closed (``pin_write_queryset``). A miss (``DoesNotExist``) returns ``None``;
+    closed (``pin_write_queryset``). A miss (``DoesNotExist``), and a row ``node_id``
+    matches only through the key column's collation
+    (``utils/querysets.py::names_row``), return ``None``;
     the caller maps it to a not-found ``FieldError`` on ``id``, indistinguishable
     from a hidden row (no existence leak). An ``async def get_queryset`` met here
     raises ``SyncMisuseError`` (``apply_type_visibility_sync`` closes the
@@ -931,6 +934,8 @@ def locate_instance(
     try:
         instance = queryset.get(pk=node_id)
     except model.DoesNotExist:
+        return None
+    if not names_row(instance, node_id):
         return None
     # The locked read kept its pre-wait visibility snapshot; a fresh statement confirms the row.
     if (

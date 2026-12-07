@@ -868,7 +868,8 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_visible_relation_boundaries_api.py  # Native HTTP visibility across async hops, multi-relation branches and bound re-entry.
 ├── test_visible_relation_keys_api.py  # Native HTTP visible target keys and fully undeclared relation paths.
 ├── test_visible_to_field_filters_api.py  # Native nullable to_field visibility, with raw PK and stored-name carriers distinguished.
-└── test_window_visibility_api.py # Live GraphQL HTTP tests for a ``get_queryset`` hook whose rows a window function's value keeps.
+├── test_window_visibility_api.py # Live GraphQL HTTP tests for a ``get_queryset`` hook whose rows a window function's value keeps.
+└── test_write_id_exact_value_api.py  # A write id and a relation id name their row by the key column's value, as ``node(id:)`` does.
 ```
 
 

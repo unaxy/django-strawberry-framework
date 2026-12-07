@@ -280,7 +280,7 @@ def _build_category_node_schema() -> tuple[strawberry.Schema, type[DjangoType]]:
 
     The Relay id encodes the non-pk ``name`` column, so the write-side locate must
     resolve the GlobalID payload (a ``name`` string) to the row's real pk via
-    ``_resolve_real_pk`` before ``get(pk=...)`` runs. Returns ``(schema, CategoryNode)``
+    ``_resolve_real_pks_batched`` before ``get(pk=...)`` runs. Returns ``(schema, CategoryNode)``
     so the caller can mint the client-held GlobalID with ``global_id_for``.
     """
 
@@ -2471,7 +2471,7 @@ def _write_located(
 
 def test_locate_instance_opt_out_skips_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     """``select_for_update=False`` locates through the (pinned) visibility queryset, unlocked."""
-    sentinel = object()
+    sentinel = product_models.Category(pk=7)
     get = MagicMock(return_value=sentinel)
     select_for_update = MagicMock()
     pinned_qs = MagicMock(name="pinned_qs", get=get, select_for_update=select_for_update)

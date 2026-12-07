@@ -551,7 +551,8 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     (`036` / `038` security invariant — authorize **before** any relation decode) —
     (`update`) **locate** the row through the target type's
     [`get_queryset`][glossary-get_queryset-visibility-hook] (not-found → a `FieldError`
-    on `id`, no existence leak; `create` has no locate); **authorize** via the inherited
+    on `id`, no existence leak, a row the id matches only through the key column's
+    collation included; `create` has no locate); **authorize** via the inherited
     `check_permission` / `Meta.permission_classes` against the **raw** input payload
     (`create`: `instance=None`; `update`: the located instance) — denial → top-level
     `GraphQLError`, run **before** decode so an unauthorized caller cannot probe
@@ -575,7 +576,8 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     `038` form decoder enforce, over the shared
     `utils/querysets.py::visible_related_object` — and reduced
     to the pk DRF expects for a `PrimaryKeyRelatedField` before landing under the
-    serializer field name; a hidden target → field-keyed `FieldError`; a serializer `FileField` /
+    serializer field name; a hidden target, or one the id matches only through the key
+    column's collation, → field-keyed `FieldError`; a serializer `FileField` /
     `ImageField` value (an [`Upload`][glossary-upload-scalar]) is routed into the
     serializer's `data` like any other value (DRF serializers read files from `data`,
     unlike Django forms which split `files=`); **construct** the serializer with
@@ -1851,7 +1853,9 @@ The pipeline steps:
 
 1. **Locate** (`update` only): coerce the top-level `id:` `GlobalID` and resolve the
    row through the target type's [`get_queryset`][glossary-get_queryset-visibility-hook]
-   (a miss / hidden row → a not-found `FieldError` on `id`, no existence leak). `create`
+   (a miss / hidden row, or one the id matches only through the key column's collation
+   (`django_strawberry_framework/utils/querysets.py::names_row`) → a not-found
+   `FieldError` on `id`, no existence leak). `create`
    has no instance lookup. This is the **only** decode that precedes authorization, and
    it is a `GlobalID` decode of the mutation's *own* `id:` argument — never a relation
    visibility probe. **The pipeline skeleton snapshots the authorized pk immediately after
@@ -1909,7 +1913,8 @@ The pipeline steps:
    **pk** DRF's `PrimaryKeyRelatedField` expects before landing under the **serializer
    field name** (the public `data` key DRF maps to `source` internally,
    [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth));
-   a hidden / wrong-type target → field-keyed
+   a hidden / wrong-type target, or one the id matches only through the key column's
+   collation (`visible_related_object` gates its row with `names_row`), → field-keyed
    [`FieldError`][glossary-fielderror-envelope]. A relation whose column stores a
    `to_field` value (the spec's `key_attname`, recorded at build at every nesting level and
    under a renamed `source`) reads only rows whose key is set
@@ -2608,7 +2613,7 @@ held by the identity ratchet where a symbol is shared:
 
 | Shared helper | Home | Serializer obligation | Pin |
 | --- | --- | --- | --- |
-| **Relation-decode core** | `visible_related_object(related_model, pk, info, async_recourse, key_attname=None) -> models.Model \| None` (plus the batched `visible_related_objects(related_model, pks, info, async_recourse, key_attname=None) -> dict[object, object]`, which maps each visible pk, keyed by its column value (`utils/querysets.py::identity_key`, so `"3"` and `3`, or a decimal `2.50` and a stored `2.5`, are one pk), to the key the relation stores for that row: the pk itself, or the `key_attname` column) in [`utils/querysets.py`][utils-querysets], beside `related_visibility_queryset`, whose composition it uses; the form decoder and the model flavor's `decode_visible_relation_ids` ride the same visibility composition | The serializer relation decoder re-keys over `visible_related_object` / `visible_related_objects`; it does **not** re-implement the visibility / membership check. The serializer is **stricter on the no-primary-type case** — it guards at class creation (a relation target with no registered primary `DjangoType` is a `ConfigurationError`), so it never reaches the helper's default-manager fallback, which stays the **form flavor's** behavior | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |
+| **Relation-decode core** | `visible_related_object(related_model, pk, info, async_recourse, key_attname=None) -> models.Model \| None` (plus the batched `visible_related_objects(related_model, pks, info, async_recourse, key_attname=None) -> dict[object, object]`, which maps each visible pk, keyed by its column value (`utils/querysets.py::identity_key`, so `"3"` and `3`, or a decimal `2.50` and a stored `2.5`, are one pk), to the key the relation stores for that row: the pk itself, or the `key_attname` column; the single helper gates the row its lookup returned by the same value, `utils/querysets.py::names_row`) in [`utils/querysets.py`][utils-querysets], beside `related_visibility_queryset`, whose composition it uses; the form decoder and the model flavor's `decode_visible_relation_ids` ride the same visibility composition | The serializer relation decoder re-keys over `visible_related_object` / `visible_related_objects`; it does **not** re-implement the visibility / membership check. The serializer is **stricter on the no-primary-type case** — it guards at class creation (a relation target with no registered primary `DjangoType` is a `ConfigurationError`), so it never reaches the helper's default-manager fallback, which stays the **form flavor's** behavior | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |
 | **Non-delete operation set** | `NON_DELETE_WRITE_OPERATIONS` plus its reject message `non_delete_operation_error` in `mutations/operations.py` (the `{create, update, delete}` superset is `_VALID_OPERATIONS` there), reached from both flavors through `write_mixins.py::require_non_delete_operation` | Call `require_non_delete_operation`; the "no serializer/form delete" message is single-sited | [Decision 10](#decision-10--operations-create--update-no-serializer-delete) + Slice 2 `_validate_meta` |
 | **Shape-build cache** | a per-flavor module dict whose bound `clear` is registered through `register_subsystem_clear` (the model flavor's `_shape_build_cache`, the form flavor's `_form_shape_build_cache` and the serializer's cache are three instances), read through `utils/inputs.py::get_or_store_shape_build` | The `SerializerInputShape` descriptor identity is serializer-specific; only the dict-plus-clear shape and the lookup are shared | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + Slice 2 finalizer-reset checklist |
 | **Converter dispatch skeleton** | `(field, isinstance_prechecks, scalar_registry, fallthrough_error_factory) → conversion` in `utils/converters.py` (`convert_with_mro`, `make_kind_converter`, `finish_field_conversion`), with the shared conversion base `FieldConversionBase` + `InputFieldSpec` in [`utils/inputs.py`][utils-inputs]; [`forms/converter.py`][forms-converter] rides it too | `convert_serializer_field` supplies only its precheck table + scalar registry; the **GOAL-mandated fail-loud contract** (no silent `String` catch-all) is single-sited across both converters | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) (converter) + [Decision 4](#decision-4--module-and-test-locations-rest_framework-subpackage-mirroring-forms) (skeleton home) + Slice 1 |
@@ -3025,6 +3030,11 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   re-fetch, and is the same error.
 - **No `DjangoType` `Meta` key added.** The serializer flavor adds nothing to
   [`DEFERRED_META_KEYS`][types-base] or `ALLOWED_META_KEYS`, and no settings key.
+- **An id matched only through the key column's collation.** Under a case-insensitive
+  collation an `update` `id` or a single relation id equal to the stored key only through
+  the collation names no row (the not-found `FieldError` on `id`, the relation's
+  field-keyed `FieldError`), as a many-relation member is, through the batched
+  `identity_key` membership: the answer an id no row holds gets, nothing written.
 
 ## Test plan
 
@@ -3371,6 +3381,12 @@ same transport, different app.
     `data:` ref accept a `SerializerMutation`.
   - [`tests/rest_framework/test_dry_import_ratchet.py`][test-dry-ratchet] — the
     shared-substrate identity ratchet (Slice 1 DRY bullet).
+- **Exact-value ids (live).**
+  `examples/fakeshop/test_query/test_write_id_exact_value_api.py::test_a_collation_only_id_names_no_row_at_a_write_site`
+  — the `serializerUpdate*` `id` and the single relation ids (pk, `relay.NodeID` column,
+  raw key) equal to a SQLite `NOCASE` key only through the collation answer as an absent
+  id does, sync and async; `::test_a_collation_only_relation_id_stays_refused_by_the_set_decode`
+  pins the many-relation members.
 - **Cross-cutting.** The full suite is green at the 100% coverage gate
   (`fail_under = 100`); the `036` / `038` mutation surfaces and the read side keep their
   contracts over the shared homes the
@@ -3526,8 +3542,10 @@ The completion contract.
    relation or one over a `GenericForeignKey`**), resolved to the **visible** object
    through the related primary `DjangoType.get_queryset` (the same per-branch raw-pk visibility check
    `036`'s model path and `038`'s form path enforce), and reduced to the pk
-   before landing under the serializer field name; a hidden target → field-keyed
-   `FieldError`; an [`Upload`][glossary-upload-scalar] value lands in `data`;
+   before landing under the serializer field name; a hidden target, or one the id
+   matches only through the key column's collation (pinned live by
+   `examples/fakeshop/test_query/test_write_id_exact_value_api.py::test_a_collation_only_id_names_no_row_at_a_write_site`),
+   → field-keyed `FieldError`; an [`Upload`][glossary-upload-scalar] value lands in `data`;
    the framework builds `data` itself (decoded client input + the
    `Meta.injected_fields` values from `get_serializer_injected_data`) and merges the
    **constructor-only** `get_serializer_kwargs(self, info, *, data, hook_context)` hook's
