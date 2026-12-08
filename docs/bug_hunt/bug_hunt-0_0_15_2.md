@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 577 done, 94 to do. The CHANGELOG entries filed here moved to
+Progress: 578 done, 94 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3725,6 +3725,17 @@ Progress: 577 done, 94 to do. The CHANGELOG entries filed here moved to
   the right boundary dropped or `R\d{1,3}` fails the permitted row. Docstring-stripped ASTs unchanged outside the
   governance module. Markdown `R<N>` vocabularies (spec-035, BACKLOG, spec-060/070 reproductions) stay. One verifier
   round plus a tests round checked by the coordinator. Filed 1008
+- [x] 991. not a defect: a sliced `Prefetch` child without `to_attr`, in a `get_queryset` result, a consumer
+  resolver's queryset or an unhooked `OptimizerHint.prefetch`, is Django's own refusal: Django alone (package not
+  imported) raises the same "Cannot filter a query once a slice has been taken." from `prefetch_one_level` ->
+  `_apply_rel_filters` for reverse FK, M2M both ways and forward FK (forward FK even with `to_attr`), and the package
+  hands the child over unchanged (no package step filters a hook's `Prefetch` child). Repro grid at `713fc516`, Django
+  6.1.3, sync / async, optimizer on / off, root / nested, list / connection / node: 2,190 cells, every no-`to_attr`
+  cell the same `TypeError`, every `to_attr` cell on reverse FK / M2M answered as Django does (relation unsliced, the
+  slice in the attribute); identical at item 989's parent; Django 5.2.16 read from its wheel, same branch. spec-004's
+  "a sliced seed is left to the consumer and fails as it does without the optimizer" states it. A typed refusal for
+  parity with the seal's other `Prefetch`-child checks is filed as robustness row 1009. Evidence in
+  `.work/evidence/fix-i991-sliced-pf/`
 
 ## To do: found along the way
 
@@ -3797,11 +3808,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 991. Not gated yet: a `get_queryset` whose `prefetch_related` carries Django's own sliced child
-  (`Prefetch("books", queryset=rows[:2])`) answers Django's raw `TypeError` "Cannot filter a query once a slice has
-  been taken." with the optimizer on, where the seal's other refusals are a `ConfigurationError` naming the remedy
-  (`utils/querysets.py::_with_prefetch_children_served`). Same on the parent of item 989's fix; seen by its
-  verifier, 2026-12-06
 - [ ] 993. Not gated yet: a many-to-many whose through model inherits (multi-table) from a concrete ancestor, with
   the key onto the walk's source on the through model itself and the key onto the target on the ancestor, answers
   `OperationalError: ON clause references tables to its right` (SQLite) when the target type hides rows and a class-
@@ -3840,6 +3846,12 @@ reference only: main has been refactored since.
   `test_resource_policy_api.py`) and `AR-H3` (`test_products_api.py`): restate each by content, and decide whether the
   row reads `A<N>` and `AR-H<N>` (no collision measured) while `C<N>` / `S<N>` stay by hand (`C1` / `C2` test classes in
   `tests/rest_framework/test_inputs.py`, `S3` the storage backend). Found fixing 928
+- [ ] 1009. (robustness) A sliced `Prefetch` child without `to_attr` in a `get_queryset` result reaches Django's raw
+  `TypeError` at fetch, where the seal's other `Prefetch`-child checks
+  (`utils/querysets.py::_with_prefetch_children_served`: model, alias, window) answer a `ConfigurationError` naming
+  the remedy; a `prefetch`-coded arm on `child.query.is_sliced` without `to_attr` would name `to_attr` or a ranked
+  `pk__in` subquery. `optimizer/plans.py::_sealed_consumer_prefetch` lets a sliced seed win unsealed, so the arm must
+  run before it. Found fixing 991
 
 ## To do: holes found re-checking the fixes
 
