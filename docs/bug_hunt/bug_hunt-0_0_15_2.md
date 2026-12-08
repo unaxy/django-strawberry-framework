@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 587 done, 87 to do. The CHANGELOG entries filed here moved to
+Progress: 588 done, 87 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3842,14 +3842,23 @@ Progress: 587 done, 87 to do. The CHANGELOG entries filed here moved to
   or shadowing `FILTER_DEFAULTS` or under an unaudited django-filter release, runs django-filter's filter with the
   stamped `distinct=True`, collapsing them), as does spec-027 Decision 8 step 3. Both routes measured in the
   implementer's probes. Docs-only change checked by the coordinator
+- [x] 926. (robustness) not a defect: the documented omitted-`filter:` reading, now stated where the README read
+  otherwise. Repro at `76b81b34` (served connection, root and nested): an omitted, `null` or unset `filter:` answers
+  every row where `filter: {}` refuses in 7 consumer-form shapes (a `Meta.form` field `required` under a flat copy's
+  name or any other name, a `get_form_class` override marking an own field or a copy required,
+  `super().get_form_class()` then `base_fields` required, a form `clean()` refusing an absent value);
+  `apply_sync(None)` answers as `apply_sync({})` throughout. README ("leaves the form unbound and the rows unfiltered,
+  as django-filter's `FilterView` does"), spec-027's empty-filter edge, spec-030 Decision 7 step 3 and
+  `filters/sets.py::FilterSet._requires_bound_form` bind no form on an omitted `filter:` except for a set's own
+  `required` filter (`connection.py::_filter_step_runs`), as django-filter does for a set built with no data. The
+  README, GLOSSARY `FilterSet` ("Lookup binding and flat fields") and spec-027 Layer 4 sentence "that form still
+  validates it (a `required` one refuses the request)" now says the form validates what it carries whenever it is
+  bound (`filter:` given, `filter: {}` included), while an omitted, `null` or unset `filter:` binds no form of a set
+  without a `required` filter of its own, so neither that field nor the form's `clean()` runs. Whether such a form
+  should bind is 1014. Docs-only change checked by the coordinator
 
 ## To do: found along the way
 
-- [ ] 926. (robustness) A consumer form (`Meta.form`, or a `get_form_class` built from `self.filters`) carrying an
-  unnamed `required` flat copy refuses `filter: {}` but answers every row when `filter:` is omitted, `null` or unset:
-  `filters/sets.py::FilterSet._requires_bound_form` reads requiredness only from the set's own non-deferred filters
-  (`extra["required"]`), never from a consumer form, while README says such a form "still validates it (a `required`
-  one refuses the request)". Probe cell X2 `child_req=True flat=True form=dj` in the 852 research grid. Found fixing 852
 - [ ] 929. (robustness) The spec-section-ordinal row's Decision sub-ordinal reading
   (`tests/test_ci_governance.py::DECISION_SUB_ORDINAL_PATTERN`) misses spellings no corpus site uses yet: a line break
   after the separator punctuation (`spec-027 Decision 8,` then `step 3` on the next docstring line), a ` -- `
@@ -3904,6 +3913,14 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
+- [ ] 1014. Decide: should a connection that omits `filter:` (or sends `null`) bind the form of a set whose own
+  `Meta.form`, `get_form_class` override or form `clean()` can refuse an absent value, as it binds a set with a
+  `required` filter of its own (item 852)? Today it answers every row, the documented unbound reading (README,
+  spec-027, spec-030 Decision 7 step 3), as django-filter's `FilterView` does, while graphene-django,
+  django-graphene-filters and DRF's `DjangoFilterBackend` always bind and refuse; a consumer leaning on such a field
+  as a mandatory scope gets every row. `Meta.form`'s `base_fields` are readable when the class is built, a
+  `get_form_class` override and `clean()` are not, and binding drops the window plan for every such nested connection
+  and makes checkbox, disabled and `empty_value` filters act on omission. Evidence: item 926's outcome under "Done"
 - [ ] 1002. Decide: refuse, run twice, or keep as a stated limit? Two consumer-override shapes of item 870 still
   answer one way unwalked and another walked, left as they are when 870 was fixed: a `ModelMultipleChoiceFilter`
   subclass whose `filter` calls `super()`, on a to-many key with a non-pk `to_field_name`, answers stock's rows
