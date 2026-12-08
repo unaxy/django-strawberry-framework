@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 581 done, 92 to do. The CHANGELOG entries filed here moved to
+Progress: 582 done, 92 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3782,17 +3782,23 @@ Progress: 581 done, 92 to do. The CHANGELOG entries filed here moved to
   entries say so. Failability: the direct-only walk fails the orders rows, a walk stopping at wired targets fails the
   wired-middle row. Two verifier rounds
 
+- [x] 909. (robustness) not a defect: a documented limit. Commit `3f306256` (item 847) states it in the README
+  (`docs/README.md #"(not for that alias compared as the relation itself)"`), the GLOSSARY `FilterSet` entry, spec-027's
+  slice checklist and Edge cases (`#"the alias compared as the relation itself gets no cleaner there and its value
+  reaches Django as sent"`) and `filters/sets.py::FilterSet._clean_late_comparisons`'s docstring; a cleaner for it would
+  make a shape spec-027 excludes work (AGENTS defect rule: scope growth, the maintainer's ruling, filed as 1013). Repro
+  at `c21705a2` (fakeshop library models): a `FilteredRelation` alias the set's own `filter_queryset` adds (reverse FK,
+  many-to-many or forward FK; `.alias` or `.annotate`; with or without `condition=`) and compared as the relation itself
+  by `ListFilter(..., lookup_expr="in")` / `RangeFilter(..., lookup_expr="exact")` keeps its value as sent: `abc`,
+  `4.5`, `1.0`, `-1e1000000` raise Django's `ValueError` and a valid `kidr_0=1&kidr_1=2` its `FieldError` (`range` on
+  a relation), 8 of 11 cases in each of 5 variants and 4 entries (raw `is_valid()` / `.qs`, `apply_sync`,
+  `apply_async`), unmasked only under the raw django-filter drivers; the same alias on the handed queryset and a
+  `Count` annotation the override adds clean (0 of 11). The one `None` is `filters/base.py::_bound_lookup_lhs_path`,
+  which reads no receiving query, so `::_compared_value_column` and its four callers give no cleaner. A fractional
+  range bound truncating as Django does (`1.5..1.7` answers key 1) holds for every integer target alike and is pinned
+  by `tests/filters/test_sets.py::test_integer_comparison_truncates_a_fractional_value`: not this item
 ## To do: found along the way
 
-- [ ] 909. (robustness) A `FilteredRelation` alias a package `FilterSet.filter_queryset` override adds
-  (`super().filter_queryset(queryset.alias(kids=FilteredRelation("issues")))`), compared as the relation itself by
-  `ListFilter(field_name="kids", lookup_expr="in")` or `RangeFilter(field_name="kids", lookup_expr="exact")`, is not
-  cleaned: raw `?kid=abc` / `?kidr_0=abc`, `kid=4.5` and `kid=-1e1000000,4` raise Django's unmasked `ValueError` (a
-  masked error over GraphQL under `apply_sync` / `apply_async`), where the same set handed the alias answers the form's
-  error or drops the member; a valid `kidr_0=1&kidr_1=2` raises `FieldError` (unsupported `range` for the relation) late
-  and answers handed. `filters/base.py::_compared_value_column` (through `_bound_lookup_lhs_path`) and
-  `::_integer_compared_column` read the handed queryset; cleaning alone leaves `kid=4.5` answering a truncated key's
-  row, so the filter-time member drop takes the receiving query too. Found fixing 847 (regraded 2026-12-05)
 - [ ] 910. (robustness) A stock `django_filters.FilterSet` parent declaring the package's `RangeFilter` / `ListFilter`
   / `ArrayFilter` over an annotation its own `filter_queryset` adds before `super()`
   (`qs.annotate(n=Count("issues"))`), served by `DjangoFilterBackend` / `FilterView` or called directly, never cleans
@@ -3888,6 +3894,15 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
+- [ ] 1013. Decide: should a `FilteredRelation` alias a set's own `filter_queryset` override adds, compared as the
+  relation itself (`ListFilter(field_name="kids", lookup_expr="in")`, `RangeFilter(field_name="kids",
+  lookup_expr="exact")`), clean and bound its value as the same alias on the handed queryset does (the form's error,
+  the fractional member dropped, `gte` / `lte` for a range)? Today it is a documented limit (spec-027 Edge cases, README,
+  GLOSSARY `FilterSet`): the value reaches Django as sent, so under `DjangoFilterBackend` / `FilterView` a raw `?kid=abc`
+  is an unmasked `ValueError` and a valid range a `FieldError` (masked over GraphQL). Lifting it means passing the
+  receiving query to `filters/base.py::_bound_lookup_lhs_path` / `::_compared_value_column` (as 847 did for the other
+  helpers) and taking the handed alias's member drop and range branch at filter time, then restating the six limit
+  sentences. Evidence: item 909's outcome under "Done"
 - [ ] 982. Decide: should an update that omits a foreign key whose consumer form field maps every value to one row,
   and whose `to_field_name` differs from the key the column stores, keep the stored row? It still writes the mapped
   row, as before item 971: `forms/resolvers.py::_disable_omitted` seeds the field's initial with the form key, which
