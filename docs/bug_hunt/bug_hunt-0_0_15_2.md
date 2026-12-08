@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 575 done, 95 to do. The CHANGELOG entries filed here moved to
+Progress: 576 done, 94 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3700,6 +3700,18 @@ Progress: 575 done, 95 to do. The CHANGELOG entries filed here moved to
   `DjangoMutation` / `DjangoModelFormMutation` / `FilterSet`, spec-027 / 032 / 036 / 038 / 039. One verifier round
   plus a tests-and-docs round checked by the coordinator. Package +2 lines. Not run: coverage, the 3.10 floor,
   Postgres, MySQL
+- [x] 984. fixed: docs/README.md's `DjangoModelFormMutation` paragraph states the omitted-field mechanism the code
+  runs (`forms/resolvers.py::_disable_omitted`): an update omitting a JSON-reading field, or a `forms.JSONField` over
+  any column, cleans its initial, the stored Python value, never the text `prepare_value` presents; a form whose
+  `__init__` sets `self.initial[name]` to the stored value's JSON text, parsed by its `clean_<field>`, reads it back.
+  The round-trip sentence is scoped to a value sent: a presentation its `to_python` cannot parse is that field's own
+  `invalid` `FieldError`, nothing written. The same form-versus-field slip fixed in GLOSSARY `DjangoModelFormMutation`
+  (GlossaryTerm 456) and spec-038's edge cases; the live docstring of
+  `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_update_omitting_a_json_form_field_keeps_the_stored_value`
+  and CHANGELOGTODO item 788's draft restated. Pinned by
+  `tests/forms/test_resolvers.py::test_a_json_form_field_presenting_unreadable_text_refuses_only_a_value_sent`
+  (`sent` / `omitted`; failability: the sent bind skipping the field's `prepare_value` fails `sent`, re-presenting an
+  omitted field fails `omitted`). One verifier round plus a docs round checked by the coordinator. No package code
 
 ## To do: found along the way
 
@@ -3777,14 +3789,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 984. docs/README.md's `DjangoModelFormMutation` paragraph that opens "The two bases return different payloads on
-  purpose" still says an update omitting a field, or a `forms.JSONField` over any column, "binds what the form presents
-  for it, the field's `prepare_value` of its initial", the mechanism `b48a7181` removed: an omitted field is now
-  disabled and Django cleans its Python initial, as the README's next paragraph and the GLOSSARY state, so the README
-  contradicts itself.
-  `tests/forms/test_resolvers.py::test_update_omitting_a_field_whose_clean_refuses_its_python_initial_raises` uses the
-  README's own `json.dumps` example and passes at HEAD (the omitted field raises), failing at `b48a7181^` (the update
-  succeeded). Rewrite the sentence to the GLOSSARY wording. Found regrading 937
 - [ ] 991. Not gated yet: a `get_queryset` whose `prefetch_related` carries Django's own sliced child
   (`Prefetch("books", queryset=rows[:2])`) answers Django's raw `TypeError` "Cannot filter a query once a slice has
   been taken." with the optimizer on, where the seal's other refusals are a `ConfigurationError` naming the remedy

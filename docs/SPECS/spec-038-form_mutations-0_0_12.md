@@ -2475,12 +2475,13 @@ Rationale companion: [Decision 14][rationale-d14].
   form (a plain `CharField` stores `'{"a": 1}'` as that JSON string, a parsing one the object).
   An explicit `null` stores `NULL`. An update omitting it cleans the field's initial, the
   stored Python value: a plain `CharField` keeps a stored object, list, string or `NULL` (the
-  restore), a field whose `__init__` sets `self.initial` to the stored value's JSON text, or
-  whose `clean()` reads the stored value as given, reads every stored JSON kind back, a field
-  the form's `__init__` drops keeps the column, and a hook-bound text is kept; a field parsing
-  its value as JSON text is handed a stored object, list or string as the Python value, whose
-  text is no JSON text: its `ValidationError` is the `payload` `invalid` `FieldError`, nothing
-  written, while a stored number or `NULL` cleans and is kept.
+  restore), a form whose `__init__` sets `self.initial[name]` to the stored value's JSON
+  text, which its `clean_<field>` parses, or a field whose `clean()` reads the stored value as
+  given, reads every stored JSON kind back, a field the form's `__init__` drops keeps the
+  column, and a hook-bound text is kept; a field parsing its value as JSON text is handed a
+  stored object, list or string as the Python value, whose text is no JSON text: its
+  `ValidationError` is the `payload` `invalid` `FieldError`, nothing written, while a stored
+  number or `NULL` cleans and is kept.
   A `forms.JSONField`, a `MultipleChoiceField`, a bare `forms.Field` and a column subclass
   converting in `to_python` keep `JSON`. A `JSONField` listing choices is a choice column: the
   `TypedChoiceField` Django builds for it, and a declared `ChoiceField` / `TypedChoiceField`,

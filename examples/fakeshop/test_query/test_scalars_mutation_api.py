@@ -2154,12 +2154,12 @@ def test_json_form_field_stores_each_json_value_as_sent(operation: str, sent: ob
 @pytest.mark.django_db
 @pytest.mark.parametrize("stored", [*_JSON_VALUES, pytest.param(None, id="null")])
 def test_update_omitting_a_json_form_field_keeps_the_stored_value(stored: object) -> None:
-    """An update omitting ``payload`` binds the field's presentation and keeps every stored kind.
+    """An update omitting ``payload`` disables the field and keeps every stored kind.
 
-    The update binds the ``forms.JSONField``'s ``prepare_value`` of the form's initial, the
-    stored value's JSON text an HTML edit form posts back, which the field parses back to the
-    stored value: a stored string is kept, one whose text is no JSON included, never parsed
-    as JSON text, and so are ``{}``, ``[]``, scalars, an object, a list and ``NULL``.
+    Django cleans the disabled ``forms.JSONField``'s initial, the stored Python value, never
+    the text its ``prepare_value`` presents, and the field's ``to_python`` returns a disabled
+    field's value as is: a stored string is kept, one whose text is no JSON included, never
+    parsed as JSON text, and so are ``{}``, ``[]``, scalars, an object, a list and ``NULL``.
     """
     root, document, variables = _json_form_write("update", {}, stored)
 

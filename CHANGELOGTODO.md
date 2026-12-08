@@ -804,8 +804,8 @@ Progress: 0 done, 260 to do.
   decoded object sent to a `CharField` was stored as its Python text (`"{'a': 1}"`), and a form parsing JSON text
   raised `JSONDecodeError`. Clients send text, and a non-string value is GraphQL's coercion error (a wire-type change
   for such inputs). `forms.JSONField`, `MultipleChoiceField`, a bare `forms.Field` and a choice column keep their
-  types. An update omitting such a field binds what the form presents for it (its `prepare_value` of the stored value),
-  which that `prepare_value` must accept
+  types. An update omitting such a field cleans its initial, the stored Python value, never the text its
+  `prepare_value` presents, so the field must clean that Python value
 - [ ] 794. CHANGELOG entry for items 721 and 749: a declared filter whose `lookup_expr` continues across a relation
   (`ListFilter(field_name="shelf", lookup_expr="tier__in")`) now answers as `field_name="shelf__tier",
   lookup_expr="in"`: values are typed and cleaned as the crossed column (a raw form answers the form's error, not a

@@ -7972,6 +7972,67 @@ def test_a_json_form_field_parses_its_presentation_with_its_decoder(
     assert row == {"title": "New", "payload": written}
 
 
+class _UnreadableJsonField(forms.JSONField):
+    """A ``forms.JSONField`` presenting every value as text its ``to_python`` cannot read back."""
+
+    @override
+    def prepare_value(self, value: object) -> str:
+        return "not json"
+
+
+class _UnreadableJsonForm(forms.ModelForm[_NullJsonRow]):
+    """``payload`` through ``_UnreadableJsonField``."""
+
+    payload = _UnreadableJsonField(required=False)
+
+    class Meta:
+        model = _NullJsonRow
+        fields = ("title", "payload")
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected", "row"),
+    [
+        pytest.param(
+            {"payload": {"a": 1}},
+            {"result": None, "errors": [{"field": "payload", "codes": ["invalid"]}]},
+            ("Old", {"k": "v"}),
+            id="sent",
+        ),
+        pytest.param(
+            {},
+            {"result": {"title": "New"}, "errors": []},
+            ("New", {"k": "v"}),
+            id="omitted",
+        ),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+def test_a_json_form_field_presenting_unreadable_text_refuses_only_a_value_sent(
+    sent: dict[str, object],
+    expected: dict[str, object],
+    row: tuple[str, object],
+) -> None:
+    """A ``forms.JSONField`` whose ``prepare_value`` its ``to_python`` cannot read refuses a value sent.
+
+    A value sent is bound as the field's ``prepare_value`` of it, which the field cannot parse,
+    so the update answers the field's own ``invalid`` error and writes nothing. An update
+    omitting the field cleans the stored object as given (a disabled ``forms.JSONField``'s
+    ``to_python``), never its presentation, and keeps it.
+    """
+    with model_tables(_NullJsonRow):
+        schema, _create_input, update_input = _keyed_row_schema(_UnreadableJsonForm, _NullJsonRow)
+        stored = _NullJsonRow._base_manager.create(title="Old", payload={"k": "v"})
+        res = schema.execute_sync(
+            f"mutation($id: ID!, $d: {update_input}!){{ updateRow(id:$id, data:$d){{ "
+            "result{ title } errors{ field codes } } }",
+            variable_values={"id": str(saved_pk(stored)), "d": {"title": "New", **sent}},
+        )
+        assert res.errors is None, res.errors
+        assert res.data == {"updateRow": expected}
+        assert list(_NullJsonRow._base_manager.values_list("title", "payload")) == [row]
+
+
 @pytest.mark.parametrize(
     (
         "form_class",
