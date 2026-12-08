@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 582 done, 92 to do. The CHANGELOG entries filed here moved to
+Progress: 583 done, 91 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3781,7 +3781,6 @@ Progress: 582 done, 92 to do. The CHANGELOG entries filed here moved to
   non-`ImportError` failure rewraps" sentence restated), spec-027 and the GLOSSARY `RelatedOrder` / `RelatedFilter`
   entries say so. Failability: the direct-only walk fails the orders rows, a walk stopping at wired targets fails the
   wired-middle row. Two verifier rounds
-
 - [x] 909. (robustness) not a defect: a documented limit. Commit `3f306256` (item 847) states it in the README
   (`docs/README.md #"(not for that alias compared as the relation itself)"`), the GLOSSARY `FilterSet` entry, spec-027's
   slice checklist and Edge cases (`#"the alias compared as the relation itself gets no cleaner there and its value
@@ -3797,16 +3796,18 @@ Progress: 582 done, 92 to do. The CHANGELOG entries filed here moved to
   which reads no receiving query, so `::_compared_value_column` and its four callers give no cleaner. A fractional
   range bound truncating as Django does (`1.5..1.7` answers key 1) holds for every integer target alike and is pinned
   by `tests/filters/test_sets.py::test_integer_comparison_truncates_a_fractional_value`: not this item
+- [x] 910. (robustness) not a defect: a documented limit, the same as 909's. spec-027's Edge cases exclude it ("A
+  django-filter `FilterSet` parent declaring the package's filters over a path only its own `filter_queryset` adds is
+  not covered"), and the README / GLOSSARY `FilterSet` promise the cleaner under a plain django-filter parent only for
+  a path the HANDED queryset resolves (`docs/README.md #"under the package's `FilterSet` and a plain django-filter one
+  alike"`), the override-added path under the package's `FilterSet` alone (`#"Under the package's `FilterSet` the same
+  holds for an annotation or alias the set's own `filter_queryset` override adds"`); the item's "README promises ...
+  any django-filter `FilterSet` parent" reads the handed-queryset sentence. Item 909's repro at `c21705a2` shows the
+  same `Count` annotation added by a package parent's override cleans (0 of 11 cases fail). Whether to lift either
+  limit is 1013
+
 ## To do: found along the way
 
-- [ ] 910. (robustness) A stock `django_filters.FilterSet` parent declaring the package's `RangeFilter` / `ListFilter`
-  / `ArrayFilter` over an annotation its own `filter_queryset` adds before `super()`
-  (`qs.annotate(n=Count("issues"))`), served by `DjangoFilterBackend` / `FilterView` or called directly, never cleans
-  the value: `?n_0=abc`, `?n_0=1.5`, `?n_1=` and `?n_0=-1e1000000` raise an unmasked `ValueError` / `ValidationError`
-  / `OverflowError` and `?n=1,abc` silently drops the junk member, while README promises the package filters clean
-  under any django-filter `FilterSet` parent (it holds for a handed annotation). The stock parent has no
-  `_apply_flat_leaves` / `is_valid` seam, so the fix site is the filter (`RangeFilter.filter` / `ListFilter.filter`
-  cleaning over `qs.query`). Found fixing 847
 - [ ] 922. (robustness) A consumer `filter` override that translates its value on a to-many walked relation key keeps
   parents by the key rows the shipped comparison reads the untranslated value as: a narrowing (a code spelled as
   another key) and a hidden-row leak (a code meaning a hidden row keeps its parent), at 2b286a09^ and after 881. The
@@ -3897,12 +3898,15 @@ reference only: main has been refactored since.
 - [ ] 1013. Decide: should a `FilteredRelation` alias a set's own `filter_queryset` override adds, compared as the
   relation itself (`ListFilter(field_name="kids", lookup_expr="in")`, `RangeFilter(field_name="kids",
   lookup_expr="exact")`), clean and bound its value as the same alias on the handed queryset does (the form's error,
-  the fractional member dropped, `gte` / `lte` for a range)? Today it is a documented limit (spec-027 Edge cases, README,
-  GLOSSARY `FilterSet`): the value reaches Django as sent, so under `DjangoFilterBackend` / `FilterView` a raw `?kid=abc`
-  is an unmasked `ValueError` and a valid range a `FieldError` (masked over GraphQL). Lifting it means passing the
-  receiving query to `filters/base.py::_bound_lookup_lhs_path` / `::_compared_value_column` (as 847 did for the other
-  helpers) and taking the handed alias's member drop and range branch at filter time, then restating the six limit
-  sentences. Evidence: item 909's outcome under "Done"
+  the fractional member dropped, `gte` / `lte` for a range)? Today it is a documented limit (spec-027 Edge cases,
+  README, GLOSSARY `FilterSet`): the value reaches Django as sent, so under `DjangoFilterBackend` / `FilterView` a raw
+  `?kid=abc` is an unmasked `ValueError` and a valid range a `FieldError` (masked over GraphQL). Lifting it means
+  passing the receiving query to `filters/base.py::_bound_lookup_lhs_path` / `::_compared_value_column` (as 847 did
+  for the other helpers) and taking the handed alias's member drop and range branch at filter time, then restating the
+  six limit sentences. Evidence: item 909's outcome under "Done". Same question for a stock `django_filters.FilterSet`
+  parent declaring the package's `RangeFilter` / `ListFilter` / `ArrayFilter` over an annotation its own
+  `filter_queryset` adds (item 910, spec-027's "is not covered" sentence): it has no `is_valid` / `_apply_flat_leaves`
+  seam, so lifting that limit means cleaning inside the filter's own `filter` over `qs.query`
 - [ ] 982. Decide: should an update that omits a foreign key whose consumer form field maps every value to one row,
   and whose `to_field_name` differs from the key the column stores, keep the stored row? It still writes the mapped
   row, as before item 971: `forms/resolvers.py::_disable_omitted` seeds the field's initial with the form key, which
