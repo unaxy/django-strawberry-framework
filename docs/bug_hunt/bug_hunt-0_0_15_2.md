@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 588 done, 87 to do. The CHANGELOG entries filed here moved to
+Progress: 589 done, 86 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3856,15 +3856,21 @@ Progress: 588 done, 87 to do. The CHANGELOG entries filed here moved to
   bound (`filter:` given, `filter: {}` included), while an omitted, `null` or unset `filter:` binds no form of a set
   without a `required` filter of its own, so neither that field nor the form's `clean()` runs. Whether such a form
   should bind is 1014. Docs-only change checked by the coordinator
+- [x] 929. (robustness) fixed: the spec-section-ordinal row
+  (`tests/test_ci_governance.py::test_no_comment_docstring_name_or_package_string_cites_a_spec_section_by_number`) now
+  reads a Decision sub-ordinal after punctuation (`,` `:` `;` `(` `/`) or a dash run (`-` `--` `---`) followed by
+  whitespace or a line break, with code-span or bold markup around the ordinal or the pointer, and `per` as a reverse
+  word (`DECISION_SUB_ORDINAL_PATTERN`'s `_DECISION_*` pieces); its parenthesized-Decision arm refuses unless
+  whitespace and a word follow the pointer inside the parenthesis, so a module's own `runs before step 2 (spec-027
+  Decision 8 orders it)` passes, a real sub-ordinal of that shape is judged by hand (gate docstring and START.md's
+  Style sentence, which now lists `per` and the markup and line-break spellings). Census with the row's own reader at
+  `f5f9ba79`: 0 sites before and after over 68,834 swept texts. 13 new refused planted rows and two permitted lines
+  pin it; failability: each widened piece and the guard reverted fails its own rows; a quadratic backtrack between two
+  adjacent markup slots was removed (20,000 backticks 4.4 s -> 3 ms). A `,` / `/` number list after the pointer
+  (`Decision 8, 9 orders it`) still refuses (fails closed). Two verifier rounds
 
 ## To do: found along the way
 
-- [ ] 929. (robustness) The spec-section-ordinal row's Decision sub-ordinal reading
-  (`tests/test_ci_governance.py::DECISION_SUB_ORDINAL_PATTERN`) misses spellings no corpus site uses yet: a line break
-  after the separator punctuation (`spec-027 Decision 8,` then `step 3` on the next docstring line), a ` -- `
-  separator, markup around the ordinal (`Decision 8 ``step 3```), markup opening before the Decision in a reverse
-  shape, and `per` as a reverse word; and reads a module's own step before a parenthesized citation (`runs before
-  step 2 (spec-027 Decision 8 orders it)`) as a Decision step. Found verifying 766
 - [ ] 930. (robustness) `scripts/check_citations.py` resolves only path-headed `#"..."` pinpoints: a spec-headed one
   (`spec-010 #"The unconditional deferral at step 7 is the load-bearing part"`,
   `tests/types/test_definition_order.py::test_reverse_fk_resolves_when_parent_declared_before_child`) is never

@@ -2329,44 +2329,59 @@ _DECISION_NUMBER_LIST = r"(?:[ \t]*(?:[,/]|\band\b|\bor\b)[ \t]*\d+[a-z]?)*"
 
 _DECISION_POINTER = r"Decisions?[-\s]+\d+[a-z]?" + _DECISION_NUMBER_LIST
 
-#: What may close the Decision's number before the ordinal: a code span's
+#: The markup that may open or close a pointer or an ordinal: a code span's
 #: backticks or bold asterisks.
-_DECISION_MARKUP_CLOSE = r"[`*]*"
+_DECISION_MARKUP = r"[`*]*"
 
 #: The separator between a Decision and an ordinal after it: one ``,`` ``:``
-#: ``;`` ``(`` ``/`` or spaced ``-``, spaces, or a line break.
-_DECISION_FORWARD_SEPARATOR = r"(?:[ \t]*(?:[,:;(/]|-(?=[ \t]))[ \t]*|[ \t]+|[ \t]*\n\s*)"
+#: ``;`` ``(`` ``/`` or a dash run (``-``, ``--``, ``---``) before whitespace,
+#: each with any spaces or line breaks after it, spaces, or a line break.
+_DECISION_FORWARD_SEPARATOR = r"(?:[ \t]*(?:[,:;(/]|-{1,3}(?=\s))\s*|[ \t]+|[ \t]*\n\s*)"
 
 #: The words that place an ordinal before its Decision.
-_DECISION_REVERSE_WORD = r"(?:of|in|under|from)"
+_DECISION_REVERSE_WORD = r"(?:of|in|under|from|per)"
+
+#: The ``spec-NNN`` that may lead a Decision an ordinal precedes, each word
+#: optionally opened by markup.
+_DECISION_SPEC_LEAD = _DECISION_MARKUP + r"(?:spec-\d{3}\s+" + _DECISION_MARKUP + r")?"
 
 #: An ordinal inside a spec Decision, in the three shapes a citer writes it: after
-#: the Decision (``_DECISION_MARKUP_CLOSE``, then ``'s``, then
-#: ``_DECISION_FORWARD_SEPARATOR``); before it through ``of``, ``in``, ``under``
-#: or ``from`` (an optional ``the`` and ``spec-NNN`` between); or before the
-#: Decision in parentheses, directly (``<word> N (spec-NNN Decision N``) or after
-#: the name of the Decision's list (``Stage N of the <flow> (spec-NNN Decision
-#: N``, at most four words of name). A heading number such as ``Decision 7a`` is
-#: part of the gated pointer, not an ordinal inside it. Words for numbers and
-#: Roman numerals are not read. Case-insensitive, so a def or class name matches
-#: in lower case.
+#: the Decision (closing markup, then ``'s``, then ``_DECISION_FORWARD_SEPARATOR``,
+#: then opening markup); before it through ``of``, ``in``, ``under``, ``from`` or
+#: ``per`` (closing markup after the ordinal, then an optional ``the`` and
+#: ``_DECISION_SPEC_LEAD``); or before the Decision in parentheses, directly
+#: (``<word> N (spec-NNN Decision N``) or after the name of the Decision's list
+#: (``Stage N of the <flow> (spec-NNN Decision N``, at most four words of name),
+#: with no word after the pointer inside the parenthesis (``step 2 (spec-NNN
+#: Decision N orders it)`` is a module's own step beside a citation, so it is
+#: not read). A heading number such as ``Decision 7a`` is part of the gated
+#: pointer, not an ordinal inside it. Words for numbers and Roman numerals are
+#: not read. Case-insensitive, so a def or class name matches in lower case.
 DECISION_SUB_ORDINAL_PATTERN = re.compile(
     r"(?<![\w-])(?:"
     + _DECISION_POINTER
-    + _DECISION_MARKUP_CLOSE
+    + _DECISION_MARKUP
     + r"(?:'s)?"
     + _DECISION_FORWARD_SEPARATOR
+    + _DECISION_MARKUP
     + _DECISION_SUB_ORDINAL
     + r"|"
     + _DECISION_SUB_ORDINAL_LIST
+    + _DECISION_MARKUP
     + r"\s+"
     + _DECISION_REVERSE_WORD
-    + r"\s+(?:the\s+)?(?:spec-\d{3}\s+)?"
+    + r"\s+(?:the\s+)?"
+    + _DECISION_SPEC_LEAD
     + _DECISION_POINTER
     + r"|"
     + _DECISION_SUB_ORDINAL_LIST
-    + r"\s+(?:of\s+the\s+(?:[^\s()]+\s+){1,4})?\((?:spec-\d{3}\s+)?"
+    + _DECISION_MARKUP
+    + r"\s+(?:of\s+the\s+(?:[^\s()]+\s+){1,4})?\("
+    + _DECISION_SPEC_LEAD
     + _DECISION_POINTER
+    + r"(?!\w)(?!"
+    + _DECISION_MARKUP
+    + r"\s+\w)"
     + r")",
     re.IGNORECASE,
 )
@@ -2434,11 +2449,16 @@ def test_no_comment_docstring_name_or_package_string_cites_a_spec_section_by_num
     case-insensitive and reads no context, code spans included: a lowercase
     ``slice``, ``goal`` or ``dod`` followed by a number is refused wherever it
     appears, so such prose is rephrased. A list word is read only beside a
-    ``Decision N`` (after it; before it through ``of``, ``in``, ``under`` or
-    ``from``; or before the Decision in parentheses), with a number or a
-    parenthesized position after it, or a lone letter after the singular
-    ``step``; detection fires on the first position. A step, stage, layer or
-    subpass named with no
+    ``Decision N`` (after it; before it through ``of``, ``in``, ``under``,
+    ``from`` or ``per``; or before the Decision in parentheses), with a number
+    or a parenthesized position after it, or a lone letter after the singular
+    ``step``; detection fires on the first position. Code-span backticks and
+    bold asterisks around the pointer or the ordinal, and a line break after
+    the separator, are read through. A list word before a parenthesized
+    Decision is read only when nothing but closing text follows the pointer in
+    the parenthesis: ``step 2 (spec-NNN Decision N orders it)`` reads as a
+    module's own step beside a citation, so a Decision step written in that
+    shape is judged by hand. A step, stage, layer or subpass named with no
     Decision beside it (a module's own numbered list, the package's own
     vocabularies such as a filter pipeline layer or a finalizer subpass) is
     local prose, and a Decision step referred to without its Decision, or
@@ -2685,6 +2705,103 @@ PLANTED_SPEC_ORDINAL_SHAPES = [
         "# step 3 under spec-027 Decision 8 and rule 2 from Decision 8\n",
         ["1: comment: 'step 3 under spec-027 Decision 8'", "1: comment: 'rule 2 from Decision 8'"],
     ),
+    (
+        "docstring-comma-then-line-break",
+        "other",
+        'def run():\n    """Run.\n\n    Scoped per spec-027 Decision 8,\n    step 3.\n    """\n',
+        ["4: docstring: 'Decision 8,\\n    step 3'"],
+    ),
+    (
+        "comment-comma-then-line-break",
+        "other",
+        "# the decode runs first per spec-038 Decision 8,\n# step 3, before the form\n",
+        ["1: comment: 'Decision 8,\\nstep 3'"],
+    ),
+    (
+        "comment-colon-then-line-break",
+        "other",
+        "# the decode runs first per spec-038 Decision 8:\n# step 3, before the form\n",
+        ["1: comment: 'Decision 8:\\nstep 3'"],
+    ),
+    (
+        "decision-double-and-triple-dash",
+        "other",
+        "# per spec-027 Decision 8 -- step 3 and spec-028 Decision 8 --- step 6\n",
+        ["1: comment: 'Decision 8 -- step 3'", "1: comment: 'Decision 8 --- step 6'"],
+    ),
+    (
+        "markup-around-a-forward-ordinal",
+        "other",
+        "# per spec-027 Decision 8 ``step 3`` and spec-028 Decision 8, **step 6**\n",
+        ["1: comment: 'Decision 8 ``step 3'", "1: comment: 'Decision 8, **step 6'"],
+    ),
+    (
+        "markup-after-a-reverse-ordinal",
+        "other",
+        "# ``step 3`` of spec-027 Decision 8 and **rule 2** in Decision 8\n",
+        ["1: comment: 'step 3`` of spec-027 Decision 8'", "1: comment: 'rule 2** in Decision 8'"],
+    ),
+    (
+        "markup-before-a-reverse-decision",
+        "other",
+        (
+            "# step 3 of ``spec-027 Decision 8``, step 4 of the ``Decision 8`` pipeline\n"
+            "# and rule 2 of **Decision 8** and rule 3 of spec-027 ``Decision 8``\n"
+        ),
+        [
+            "1: comment: 'step 3 of ``spec-027 Decision 8'",
+            "1: comment: 'step 4 of the ``Decision 8'",
+            "2: comment: 'rule 2 of **Decision 8'",
+            "2: comment: 'rule 3 of spec-027 ``Decision 8'",
+        ],
+    ),
+    (
+        "markup-inside-a-parenthesized-decision",
+        "other",
+        "# runs first: ``step 3`` (``spec-027 Decision 8``) and rule 2 (**Decision 8**)\n",
+        ["1: comment: 'step 3`` (``spec-027 Decision 8'", "1: comment: 'rule 2 (**Decision 8'"],
+    ),
+    (
+        "ordinal-per-a-decision",
+        "other",
+        "# step 3 per spec-027 Decision 8 and rule 2 per Decision 8\n",
+        ["1: comment: 'step 3 per spec-027 Decision 8'", "1: comment: 'rule 2 per Decision 8'"],
+    ),
+    (
+        "ordinal-per-then-line-break",
+        "other",
+        "# the decode runs step 3 per\n# spec-027 Decision 8, before the form\n",
+        ["1: comment: 'step 3 per\\nspec-027 Decision 8'"],
+    ),
+    (
+        "comment-dash-then-line-break",
+        "other",
+        "# the decode runs first per spec-038 Decision 8 --\n# step 3, before the form\n",
+        ["1: comment: 'Decision 8 --\\nstep 3'"],
+    ),
+    (
+        "comment-semicolon-slash-paren-then-line-break",
+        "other",
+        (
+            "# per spec-038 Decision 8;\n# step 3, spec-038 Decision 8 /\n"
+            "# step 4 and spec-038 Decision 8 (\n# step 5) before the form\n"
+        ),
+        [
+            "1: comment: 'Decision 8;\\nstep 3'",
+            "2: comment: 'Decision 8 /\\nstep 4'",
+            "3: comment: 'Decision 8 (\\nstep 5'",
+        ],
+    ),
+    (
+        "parenthesized-decision-closing-text",
+        "other",
+        "# step 3 (spec-027 Decision 8), step 4 (Decision 8). step 5 (Decision 8; the cap)\n",
+        [
+            "1: comment: 'step 3 (spec-027 Decision 8'",
+            "1: comment: 'step 4 (Decision 8'",
+            "1: comment: 'step 5 (Decision 8'",
+        ],
+    ),
 ]
 
 
@@ -2720,7 +2837,8 @@ def test_the_spec_ordinal_sweep_reports_nothing_for_a_planted_permitted_form(
     module's own numbered step and the package's own layer and subpass words
     with no Decision beside them, a stage after a sentence break, a pinpoint
     quoting a Decision's step, a list word with no position before a
-    parenthesized Decision, a lone letter after a plural or non-step list
+    parenthesized Decision, a module's own step before a parenthesized
+    Decision a word follows inside the parenthesis, a lone letter after a plural or non-step list
     word, a section word with no number after it (a sliced queryset, plain
     goals, a ``goal:`` followed by a word), a section word glued to a longer
     word, a variable named like a section, and a test-data string outside the
@@ -2737,6 +2855,8 @@ def test_the_spec_ordinal_sweep_reports_nothing_for_a_planted_permitted_form(
         '# (spec-010 #"Decision 2 step 7 defers it"); a queryset sliced 0:5; the goals\n'
         "# DoDs, Goalpost 4, preslice 2 and the goal: keep 3 rows are not pointers\n"
         "# the step (spec-027 Decision 8) runs; Decision 3 rules a lot; Decision 8's rule a user\n"
+        "# runs before step 2 (spec-027 Decision 8 orders it) and step 4 (Decision 10a holds it)\n"
+        "# runs before step 2 (spec-027 Decision 8`` orders it)\n"
         "goal_4 = 'DoD 4'\n",
     )
     violations, read = _spec_ordinal_entries_in([planted])
