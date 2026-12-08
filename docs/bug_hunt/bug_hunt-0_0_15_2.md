@@ -3887,9 +3887,6 @@ Progress: 590 done, 86 to do. The CHANGELOG entries filed here moved to
 
 ## To do: found along the way
 
-- [ ] 935. (robustness) A `SerializerMutation` over DRF `serializers.JSONField(binary=True)` types the input `JSON`,
-  but DRF's `to_internal_value` with `binary=True` reads only JSON text: a number or object sent is refused and a
-  string is parsed as JSON text. Type it `String`, or bind `json.dumps` of the value. Found researching 786
 - [ ] 963. (robustness) `work.py gc` and `list` still read the `landed` marker where `land` and `own_landing_paths`
   read the attributed pins (`landing_recorded`): a home promoted without the marker is kept by `gc` (the safe side).
   Found verifying 959
@@ -3940,6 +3937,17 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
+- [ ] 935. Decide: how should a `SerializerMutation` publish and bind a consumer-declared DRF
+  `serializers.JSONField(binary=True)`? Today `rest_framework/serializer_converter.py` types every `JSONField` `JSON`
+  (never reading `binary`) and hands the decoded GraphQL value to the serializer, whose `to_internal_value` with
+  `binary` runs `json.loads`, so an object, list, number or `true` is the field's `invalid` error ("Value must be
+  valid JSON."), JSON text (`"{\"a\": 1}"`) stores `{'a': 1}` and `null` stores `None` (measured at `2f74f582`, DRF
+  3.18.3, over a model column and a serializer-only field, create and update alike; `binary=False` stores every value
+  as sent). A `ModelSerializer` never generates `binary=True`. (a) Type it `String` when `field.binary` (DRF's own
+  wire meaning, a JSON-encoded string, as graphene-django's `JSONString`; one converter site; `ListField(child=...)`
+  follows) narrows a document declaring `$v: JSON` for the field; (b) keep `JSON` and bind `json.dumps(value)` (item
+  786's form precedent, a new input-spec flag and a `None` guard) changes what today's JSON-text strings store (they
+  become JSON strings). Either changes the published contract. Found researching 786
 - [ ] 1014. Decide: should a connection that omits `filter:` (or sends `null`) bind the form of a set whose own
   `Meta.form`, `get_form_class` override or form `clean()` can refuse an absent value, as it binds a set with a
   `required` filter of its own (item 852)? Today it answers every row, the documented unbound reading (README,
