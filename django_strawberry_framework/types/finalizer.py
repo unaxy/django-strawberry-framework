@@ -1294,20 +1294,26 @@ def _expand_filterset(filterset_cls: type[FilterSet]) -> None:
 
 
 def _expand_orderset(orderset_cls: type[OrderSet]) -> None:
-    """Layer-4 orderset expansion.
+    """Layer-4 orderset expansion, resolving every target the set reaches.
 
     ``OrderSet.get_fields()`` stores ``RelatedOrder`` instances without eagerly
     resolving their lazy class refs, except the targets an overlapping pair of
     declarations makes ``sets_mixins.py::reject_captured_branches`` read (unlike
-    the filter side's ``get_filters()``, which calls ``_expand_related_filter``
-    reading ``f.filterset``), so this
-    also reads ``related.orderset`` to force Layer-2 resolution at the
-    subpass-2 boundary -- so an unresolved ``RelatedOrder('...')`` rewraps as
-    ``ConfigurationError`` with ``__cause__`` preserved here.
+    the filter side's ``get_filters()``, whose expansion reads ``f.filterset`` of
+    every set ``filters/sets.py::_reachable_filtersets`` reaches), so this also
+    reads ``related.orderset`` of every declaration the set reaches, transitively,
+    to force Layer-2 resolution at the subpass-2 boundary: an unresolved
+    ``RelatedOrder('...')`` anywhere in that reach rewraps as ``ConfigurationError``
+    naming this set, with ``__cause__`` preserved, as the filter side does.
     """
     _ = orderset_cls.get_fields()
-    for related in orderset_cls.related_orders.values():
-        _ = related.orderset
+    pending, seen = [orderset_cls], {orderset_cls}
+    while pending:
+        for related in pending.pop().related_orders.values():
+            target = related.orderset
+            if target is not None and target not in seen:
+                seen.add(target)
+                pending.append(target)
 
 
 def _audit_related_order_targets(wired: list[type[OrderSet]]) -> None:
@@ -1320,7 +1326,8 @@ def _audit_related_order_targets(wired: list[type[OrderSet]]) -> None:
     not a path of relations, and ``orders/sets.py::_require_scoped_order_target`` a
     target bound to a type whose rows the hop cannot read as the reached model's.
     ``OrderSet._scoped_hops`` asks the same at every apply, for an order applied
-    directly to a queryset or a target bound after this pass. A ``None`` target
+    directly to a queryset or a target bound after this pass. Every target it reads
+    was resolved at subpass 2 (``_expand_orderset``). A ``None`` target
     expands nothing; cyclic declarations end at a ``(set, model)`` already walked.
     """
     from django_strawberry_framework.orders.sets import (  # noqa: PLC0415 - binds only a subsystem the consumer imported
@@ -1398,9 +1405,10 @@ def _bind_sidecar_sets(spec: _SidecarBindingSpec[_SetT]) -> None:
     owners regardless of registration order.
 
     1. Bind every owner (``spec.bind_owner``) before any expansion runs.
-    2. Expand every set (``spec.expand``); ``ImportError`` from an unresolved
-       lazy related target rewraps as ``ConfigurationError`` naming the
-       offending set, ``from exc`` preserving ``__cause__``. Any other
+    2. Expand every set (``spec.expand``), resolving every related target it
+       reaches; ``ImportError`` from an unresolved lazy related target, at any
+       depth, rewraps as ``ConfigurationError`` naming the wired set whose
+       expansion reached it, ``from exc`` preserving ``__cause__``. Any other
        exception is consumer behaviour (a ``get_filters`` / ``get_fields``
        override, a lazy factory) and propagates unchanged.
     2.5. ``spec.post_expand_audit`` -- the family's audits of every expanded
@@ -1471,10 +1479,10 @@ def _bind_ordersets() -> None:
     the multi-owner axis checks reject mis-wired orderset_class
     assignments before any subsequent subpass runs.
 
-    Subpass 2 -- expand every orderset. Calls
-    ``orderset_cls.get_fields()`` so Layer-4 expansion resolves lazy
-    ``RelatedOrder`` refs and cycle guards apply uniformly.
-    ``ImportError`` from
+    Subpass 2 -- expand every orderset (``_expand_orderset``). Calls
+    ``orderset_cls.get_fields()`` and reads ``.orderset`` of every
+    ``RelatedOrder`` the set reaches, so Layer-2 resolution of every lazy
+    target runs here. ``ImportError`` from
     ``LazyRelatedClassMixin.resolve_lazy_class`` is rewrapped as
     ``ConfigurationError`` with ``__cause__`` preserving the
     original. Any other exception propagates unchanged.

@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 580 done, 92 to do. The CHANGELOG entries filed here moved to
+Progress: 581 done, 92 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3767,14 +3767,23 @@ Progress: 580 done, 92 to do. The CHANGELOG entries filed here moved to
   their rows, the right boundary and the value-span blanking dropped fail the permitted and corpus rows. Docstring-
   stripped ASTs unchanged in the 11 comment-only modules. Two verifier rounds plus a comment fix checked by the
   coordinator
+- [x] 867. (robustness) fixed: an unresolvable lazy `RelatedOrder` target on an `OrderSet` no type is wired to,
+  reached through a wired set, escaped `finalize_django_types()` as a bare `ImportError` / `ModuleNotFoundError`;
+  `types/finalizer.py::_expand_orderset` now walks every target its wired set reaches (a seen-set walk over
+  `related_orders` / `.orderset`) inside subpass 2's existing rewrap, so at any depth it raises `ConfigurationError`
+  "Cannot finalize Django types: orderset <wired set> references an unresolved related-order target. ..." with the
+  import error on `__cause__`, naming the wired set whose expansion reached it, as the filters family already did (a
+  bad target on a wired middle set is reported under the first wired set reaching it). Pinned by
+  `tests/orders/test_finalizer.py::test_an_unresolved_target_two_sets_down_rewraps_naming_the_wired_set_at_finalize`
+  and its filters twin in `tests/filters/test_finalizer.py` (unqualified name, dotted missing attribute, dotted missing
+  module, a factory raising `ImportError`, a middle set wired after the owner); a consumer `ValueError` still
+  propagates unchanged. spec-028 (checklist, Error shapes, Decision 6 subpasses 2 and 2.5, Test plan; its stale "a
+  non-`ImportError` failure rewraps" sentence restated), spec-027 and the GLOSSARY `RelatedOrder` / `RelatedFilter`
+  entries say so. Failability: the direct-only walk fails the orders rows, a walk stopping at wired targets fails the
+  wired-middle row. Two verifier rounds
 
 ## To do: found along the way
 
-- [ ] 867. (robustness) A wired `OrderSet` whose `RelatedOrder` two sets down names a lazy target that cannot import
-  raises a bare `ImportError` at `finalize_django_types()`, where a direct unresolved target is rewrapped as a
-  `ConfigurationError` naming the declaration and the filter family rewraps both
-  (`tests/orders/test_finalizer.py::test_an_unresolved_target_two_sets_down_raises_its_import_error_at_finalize` pins
-  the bare error). Found fixing 752
 - [ ] 909. (robustness) A `FilteredRelation` alias a package `FilterSet.filter_queryset` override adds
   (`super().filter_queryset(queryset.alias(kids=FilteredRelation("issues")))`), compared as the relation itself by
   `ListFilter(field_name="kids", lookup_expr="in")` or `RangeFilter(field_name="kids", lookup_expr="exact")`, is not
@@ -3869,6 +3878,10 @@ reference only: main has been refactored since.
   the remedy; a `prefetch`-coded arm on `child.query.is_sliced` without `to_attr` would name `to_attr` or a ranked
   `pk__in` subquery. `optimizer/plans.py::_sealed_consumer_prefetch` lets a sliced seed win unsealed, so the arm must
   run before it. Found fixing 991
+- [ ] 1011. (robustness) An unresolvable dotted lazy `RelatedOrder` / `RelatedFilter` target (`"pkg.sets.NoSuchOrder"`)
+  reports, inside the finalize `ConfigurationError`, the `ModuleNotFoundError` of
+  `sets_mixins.py::LazyRelatedClassMixin.resolve_lazy_class`'s module-prefixed retry (`No module named
+  '<owner module>.pkg'; ... is not a package`), not the path the consumer wrote. Found fixing 867
 
 ## To do: holes found re-checking the fixes
 

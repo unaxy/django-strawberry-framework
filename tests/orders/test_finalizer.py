@@ -15,8 +15,9 @@ Covers:
   and child), in both declaration orders.
 - Per Decision 6 the order side does NOT enforce the filter side's own-PK
   Relay-identity check.
-- Unresolved ``RelatedOrder`` propagates as ``ConfigurationError`` with the
-  underlying ``ImportError`` preserved on ``__cause__``; a non-import
+- Unresolved ``RelatedOrder``, at any depth a wired set reaches, propagates as
+  ``ConfigurationError`` naming that wired set, with the underlying
+  ``ImportError`` preserved on ``__cause__``; a non-import
   expansion failure propagates unchanged.
 - Materialization writes input classes to ``orders.inputs.__dict__``;
   idempotent ``finalize_django_types()``.
@@ -79,6 +80,8 @@ from tests._idioms import definition_raises
 from tests._relation_fixtures import _RpUnmanagedProductsModel as _OtUnmanagedModel
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from django.db.models.expressions import Combinable
 
 _M = TypeVar("_M", bound=models.Model)
@@ -1464,22 +1467,84 @@ def test_a_declaration_two_sets_down_is_audited_from_the_model_the_outer_relatio
     assert str(exc_info.value) == expected
 
 
-def test_an_unresolved_target_two_sets_down_raises_its_import_error_at_finalize() -> None:
-    """A lazy target of a set no type is wired to raises the resolver's ``ImportError`` unchanged."""
+def _import_failing_order_factory() -> NoReturn:
+    raise ImportError("no branch orderset to import")
+
+
+@pytest.mark.parametrize(
+    (
+        "target",
+        "detail",
+        "cause",
+        "wire_middle",
+    ),
+    [
+        pytest.param(
+            "NoSuchBranchOrder",
+            f'Module "{__name__}" does not define a "NoSuchBranchOrder" attribute/class',
+            ImportError,
+            False,
+            id="unqualified-name",
+        ),
+        pytest.param(
+            f"{__name__}.NoSuchBranchOrder",
+            f"No module named '{__name__}.tests'; '{__name__}' is not a package",
+            ModuleNotFoundError,
+            False,
+            id="dotted-path-missing-attribute",
+        ),
+        pytest.param(
+            "no_such_package.orders.NoSuchBranchOrder",
+            f"No module named '{__name__}.no_such_package'; '{__name__}' is not a package",
+            ModuleNotFoundError,
+            False,
+            id="dotted-path-missing-module",
+        ),
+        pytest.param(
+            _import_failing_order_factory,
+            "no branch orderset to import",
+            ImportError,
+            False,
+            id="factory-raising-import-error",
+        ),
+        pytest.param(
+            "NoSuchBranchOrder",
+            f'Module "{__name__}" does not define a "NoSuchBranchOrder" attribute/class',
+            ImportError,
+            True,
+            id="unqualified-name-middle-set-wired-after-the-owner",
+        ),
+    ],
+)
+def test_an_unresolved_target_two_sets_down_rewraps_naming_the_wired_set_at_finalize(
+    target: str | Callable[[], type[OrderSet]],
+    detail: str,
+    cause: type[ImportError],
+    *,
+    wire_middle: bool,
+) -> None:
+    """A lazy target two sets down rewraps naming the first wired set reaching it.
+
+    The middle set declaring it is unwired, or wired to a type registered after the
+    owner's: the owner's expansion reaches the target first either way.
+    """
     middle = _order_set(
         "MiddleOrder",
         Shelf,
         ["code"],
-        leaf=RelatedOrder("NoSuchBranchOrder", field_name="branch"),
+        leaf=RelatedOrder(target, field_name="branch"),
     )
     owner = _order_set("OwnerOrder", Book, ["title"], mid=RelatedOrder(middle, field_name="shelf"))
     _ = _serving_type(Book, "OwnerType", owner)
-    with pytest.raises(ImportError) as exc_info:
+    if wire_middle:
+        _ = _serving_type(Shelf, "MiddleType", middle)
+    with pytest.raises(ConfigurationError) as exc_info:
         finalize_django_types()
-    assert type(exc_info.value) is ImportError
     assert str(exc_info.value) == (
-        f'Module "{__name__}" does not define a "NoSuchBranchOrder" attribute/class'
+        "Cannot finalize Django types: orderset OwnerOrder references an unresolved "
+        f"related-order target. {detail}"
     )
+    assert type(exc_info.value.__cause__) is cause
 
 
 def test_apply_refuses_a_target_reassigned_after_finalize_to_an_unscopable_set() -> None:

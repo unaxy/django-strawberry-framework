@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 261 to do.
+Progress: 0 done, 262 to do.
 
 ## From dry-0_0_15_3
 
@@ -1274,6 +1274,10 @@ Progress: 0 done, 261 to do.
   type that hides rows, when a class-level `filter` override reads an empty, null or absent value as `__isnull=True`,
   `=None`, `exclude(__isnull=True)` or `exclude(__pk__in=...)`: the relation view compares the through rows themselves
   with the through rows onto visible targets. Every other through shape builds the same SQL
+- [ ] 1012. CHANGELOG entry for item 867: an unresolvable lazy `RelatedOrder` target on an `OrderSet` no type is wired
+  to, reached through a wired set, now fails `finalize_django_types()` with the same `ConfigurationError` naming the
+  wired set (the import error on `__cause__`) as a direct one, where it raised a bare `ImportError`; a bad target on a
+  wired middle set is reported under the first wired set reaching it, as `RelatedFilter` already was
 
 ## From dry-upstream-0_0_15
 

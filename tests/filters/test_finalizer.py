@@ -18,7 +18,8 @@ Covers:
 - ``registry.clear()`` runs without ``ImportError`` when the filters
   package was never imported (subprocess test pins the cycle-safe
   contract per spec-027 Decision 9).
-- Unresolved ``RelatedFilter`` propagates as ``ConfigurationError``.
+- Unresolved ``RelatedFilter``, at any depth a wired set reaches, propagates as
+  ``ConfigurationError`` naming that wired set.
 - A filter a deep copy refuses fails the build naming its set and the key its
   table publishes it under (every published table a served set reaches by the
   subpass-2.5 copy audit, with the ``RelatedFilter`` path for a reached set, a
@@ -1454,6 +1455,108 @@ def test_phase_2_5_unresolved_related_filter_raises_at_finalize() -> None:
     assert "unresolved" in msg
     assert "UnknownFilter" in msg
     assert isinstance(exc_info.value.__cause__, ImportError)
+
+
+def _import_failing_filter_factory() -> NoReturn:
+    raise ImportError("no branch filterset to import")
+
+
+@pytest.mark.parametrize(
+    (
+        "target",
+        "detail",
+        "cause",
+        "wire_middle",
+    ),
+    [
+        pytest.param(
+            "NoSuchBranchFilter",
+            f'Module "{__name__}" does not define a "NoSuchBranchFilter" attribute/class',
+            ImportError,
+            False,
+            id="unqualified-name",
+        ),
+        pytest.param(
+            f"{__name__}.NoSuchBranchFilter",
+            f"No module named '{__name__}.tests'; '{__name__}' is not a package",
+            ModuleNotFoundError,
+            False,
+            id="dotted-path-missing-attribute",
+        ),
+        pytest.param(
+            "no_such_package.filters.NoSuchBranchFilter",
+            f"No module named '{__name__}.no_such_package'; '{__name__}' is not a package",
+            ModuleNotFoundError,
+            False,
+            id="dotted-path-missing-module",
+        ),
+        pytest.param(
+            _import_failing_filter_factory,
+            "no branch filterset to import",
+            ImportError,
+            False,
+            id="factory-raising-import-error",
+        ),
+        pytest.param(
+            "NoSuchBranchFilter",
+            f'Module "{__name__}" does not define a "NoSuchBranchFilter" attribute/class',
+            ImportError,
+            True,
+            id="unqualified-name-middle-set-wired-after-the-owner",
+        ),
+    ],
+)
+def test_an_unresolved_target_two_sets_down_rewraps_naming_the_wired_set_at_finalize(
+    target: str | Callable[[], type[FilterSet]],
+    detail: str,
+    cause: type[ImportError],
+    *,
+    wire_middle: bool,
+) -> None:
+    """A lazy target two sets down rewraps naming the first wired set reaching it.
+
+    The middle set declaring it is unwired, or wired to a type registered after the
+    owner's: the owner's expansion reaches the target first either way.
+    """
+
+    class ShelfFilter(FilterSet):
+        branch = RelatedFilter(target, field_name="branch")
+
+        class Meta:
+            model = Shelf
+            fields = {"code": ["exact"]}
+
+    class BookFilter(FilterSet):
+        shelf = RelatedFilter(ShelfFilter, field_name="shelf")
+
+        class Meta:
+            model = Book
+            fields = {"title": ["exact"]}
+
+    class BookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", "title")
+            filterset_class = BookFilter
+
+    assert registry.get(Book) is BookType
+    if wire_middle:
+
+        class ShelfType(DjangoType):
+            class Meta:
+                model = Shelf
+                fields = ("id", "code")
+                filterset_class = ShelfFilter
+
+        assert registry.get(Shelf) is ShelfType
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        finalize_django_types()
+    assert str(exc_info.value) == (
+        f"Cannot finalize Django types: filterset {BookFilter.__qualname__} references an "
+        f"unresolved related-filter target. {detail}"
+    )
+    assert type(exc_info.value.__cause__) is cause
 
 
 def test_phase_2_5_unregistered_related_filter_target_raises_at_finalize() -> None:
