@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 583 done, 91 to do. The CHANGELOG entries filed here moved to
+Progress: 586 done, 88 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3806,18 +3806,27 @@ Progress: 583 done, 91 to do. The CHANGELOG entries filed here moved to
   same `Count` annotation added by a package parent's override cleans (0 of 11 cases fail). Whether to lift either
   limit is 1013
 
+- [x] 922. (robustness) not a defect: outside the documented override contract, which names the supported spelling. A
+  `filter` override on a walked relation key keeps the parents reaching a visible row its value names (`docs/README.md
+  #"its value names the rows it keeps"`, item 784), so a `filter` override whose value means other rows (a translated
+  code) is read by the value it was handed; the README gives translation its own spelling, a `MultipleChoiceFilter`
+  whose `get_filter_predicate` is overridden, "its predicate decides which rows a value means (a code it translates
+  included)", whose predicate reads only visible related rows. Application Python is trusted (GOAL "Trust boundary");
+  no contract row is broken, and the item itself records that no reading fixes it without changing the 784 contract
+- [x] 923. (robustness) not a defect: the documented contract. A flat copy of a child filter holding a class-level
+  `filter` of its own runs inside that child set "and keeps the parent rows whose relation reaches a matching child
+  row" (`docs/README.md`, the flat-fields paragraph), so a parent with a NULL key reaches no child row and an override
+  reading an empty value as `None` / `__isnull=True` on `fk__name`, `one__name` or `m2m__name` answers `[]` walked;
+  unwalked, the override runs over the parent rows and owns its scoping (same paragraph). The relation-key twin is the
+  open question 799
+- [x] 939. (robustness) not a defect: the documented contract. A walked to-many target column's class-level `filter`
+  override (`conjoined=True` included) runs once inside the child set over the visible target rows and keeps the
+  parents whose relation reaches a matching child row (`docs/README.md`, the flat-fields paragraph), so one related
+  row must meet every value (`children__label` `r1`+`r2` walked `[]`, unwalked `['Pa']`); a relation-spanning
+  conjunction is the relation-key override's (784) or a `method=` filter's. Linked question: 799
+
 ## To do: found along the way
 
-- [ ] 922. (robustness) A consumer `filter` override that translates its value on a to-many walked relation key keeps
-  parents by the key rows the shipped comparison reads the untranslated value as: a narrowing (a code spelled as
-  another key) and a hidden-row leak (a code meaning a hidden row keeps its parent), at 2b286a09^ and after 881. The
-  784 contract (declared `field_name`, the value names rows) has no reading that fixes it without changing that
-  contract. Found fixing the final review of 881
-- [ ] 923. (robustness) A class-level `filter` override on a walked path into a target column that reads an empty
-  value as `None` / `__isnull=True` (`qs.filter(fk__name=None)`, `fk__name__isnull=True`) answers `[]` where unwalked
-  and django-filter keep the parents with a NULL key (108/144 grid cells on `fk__name`, `one__name`, `m2m__name`): the
-  rebind onto the target's visible rows loses Django's LEFT JOIN null extension. The forward-key twin is 799's. Found
-  fixing 795
 - [ ] 924. (robustness) On a base queryset holding duplicate rows (a consumer queryset multiplied through a to-many
   join), a walked override's `qs.distinct()` (or `annotate(Count)`) on a path into a column, or any `exclude=True`
   leaf, is dropped by the EXISTS fold, so the parent keeps its duplicates where django-filter collapses them (48
@@ -3842,10 +3851,6 @@ Progress: 583 done, 91 to do. The CHANGELOG entries filed here moved to
 - [ ] 935. (robustness) A `SerializerMutation` over DRF `serializers.JSONField(binary=True)` types the input `JSON`,
   but DRF's `to_internal_value` with `binary=True` reads only JSON text: a number or object sent is refused and a
   string is parsed as JSON text. Type it `String`, or bind `json.dumps` of the value. Found researching 786
-- [ ] 939. (robustness) A consumer class-level `filter` override on a walked to-many target column (a
-  `MultipleChoiceFilter` subclass, `conjoined=True`, positive) still runs once over the visible target rows as its
-  documented override contract says, so one related row must meet every value (`children__label` `r1`+`r2`: walked
-  `[]`, unwalked `['Pa']`). Linked to 799. Found fixing 789
 - [ ] 963. (robustness) `work.py gc` and `list` still read the `landed` marker where `land` and `own_landing_paths`
   read the attributed pins (`landing_recorded`): a home promoted without the marker is kept by `gc` (the safe side).
   Found verifying 959
@@ -3866,14 +3871,6 @@ reference only: main has been refactored since.
   `exact`) over a field without `range` leaks a raw `FieldError: Unsupported lookup 'range'` from the served schema
   build (`filters/inputs.py::_refuse_form_serving_no_value`'s sample probe; `_PREPARATION_REFUSALS` does not catch
   `FieldError`). Measured verifying 974 (`.work/evidence/fix-i974-bounds/verify/width.json`), 2026-12-06
-- [ ] 1002. (robustness) Two consumer-override shapes of item 870 still answer one way unwalked and another walked,
-  left as they are when 870 was fixed: a `ModelMultipleChoiceFilter` subclass whose `filter` calls `super()`, on a
-  to-many key with a non-pk `to_field_name`, answers stock's rows unwalked and `[]` walked
-  (`filters/sets.py::_KeyMatch.named_rows` reads the instances' pks; routing it through the shipped predicate broke a
-  pk-reading override that answers correctly today); a consumer `get_filter_predicate` override on an auto-created
-  self-referential many-to-many answers the cleaned rows' own keys walked. Both are consumer code whose meaning the
-  package cannot tell; a fix is a refusal or running the override twice. Measured fixing and verifying 870
-  (`.work/evidence/fix-i870-tofield/`), 2026-12-06
 - [ ] 1004. (robustness) A related model column named `in` (reachable only through `type()` or `add_to_class`, since
   `in` is a Python keyword) still shadows a relation `in` filter: Django reads `<relation>__in` as that column and
   answers wrong rows (7 relay cells; the raw tier refuses at build). Item 996's `exact` guard stays as it is, since a
@@ -3895,6 +3892,14 @@ reference only: main has been refactored since.
 
 ## Waiting on you
 
+- [ ] 1002. Decide: refuse, run twice, or keep as a stated limit? Two consumer-override shapes of item 870 still
+  answer one way unwalked and another walked, left as they are when 870 was fixed: a `ModelMultipleChoiceFilter`
+  subclass whose `filter` calls `super()`, on a to-many key with a non-pk `to_field_name`, answers stock's rows
+  unwalked and `[]` walked (`filters/sets.py::_KeyMatch.named_rows` reads the instances' pks; routing it through the
+  shipped predicate broke a pk-reading override that answers correctly today); a consumer `get_filter_predicate`
+  override on an auto-created self-referential many-to-many answers the cleaned rows' own keys walked. Both are
+  consumer code whose meaning the package cannot tell; a fix is a refusal or running the override twice. Measured
+  fixing and verifying 870 (`.work/evidence/fix-i870-tofield/`), 2026-12-06
 - [ ] 1013. Decide: should a `FilteredRelation` alias a set's own `filter_queryset` override adds, compared as the
   relation itself (`ListFilter(field_name="kids", lookup_expr="in")`, `RangeFilter(field_name="kids",
   lookup_expr="exact")`), clean and bound its value as the same alias on the handed queryset does (the form's error,
