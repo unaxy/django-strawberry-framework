@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 586 done, 88 to do. The CHANGELOG entries filed here moved to
+Progress: 587 done, 87 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3824,15 +3824,27 @@ Progress: 586 done, 88 to do. The CHANGELOG entries filed here moved to
   parents whose relation reaches a matching child row (`docs/README.md`, the flat-fields paragraph), so one related
   row must meet every value (`children__label` `r1`+`r2` walked `[]`, unwalked `['Pa']`); a relation-spanning
   conjunction is the relation-key override's (784) or a `method=` filter's. Linked question: 799
+- [x] 924. (robustness) not a defect: the documented row-preserving contract, now stated in every home. Repro at
+  `a361fcb6` (5 paths x 7 leaf kinds x exclude x base, raw and `apply_sync`): on a handed queryset that already
+  repeats parents, a walked leaf keeps each base occurrence where unwalked and stock django-filter collapse them in 35
+  of 70 configurations (an override's own `distinct()` / `Count` on a column path, a shipped to-many
+  `ModelMultipleChoiceFilter`'s stock `distinct=True`, the `exclude` cells of distinct-bearing leaves); a
+  distinct-less `exclude` leaf keeps them in django-filter too. GLOSSARY "Row-preserving to-many predicates (Part 1)",
+  spec-027 Decision 8 ("A walking leaf is row-preserving too"), the `optimizer/predicates.py` multiset contract and
+  `examples/fakeshop/test_query/test_filter_querysets_api.py::test_a_framework_predicate_preserves_the_consumers_matching_row_occurrences`
+  (its prefanned source) promise exactly that; a parent-side dedup would reverse it (item 932's reverted change). The
+  docs now say so: README, GLOSSARY "Flat fields walking a declared branch" and spec-027 Edge cases add that a walked
+  leaf is row-preserving over the queryset it is handed (a repeated row stays repeated, its own or an override's
+  `distinct()` acting on the related rows, the forward key's override without `exclude` excepted; collapse in the
+  resolver, `get_queryset` or `filter_queryset`); README's stale "Generated flat paths crossing a reverse FK or M2M
+  apply `distinct` automatically" and GLOSSARY's "never a changed result set" now name both routes (a routed generated
+  path is one correlated `EXISTS` keeping the handed duplicates; one routing declines, on a set overriding `__init__`
+  or shadowing `FILTER_DEFAULTS` or under an unaudited django-filter release, runs django-filter's filter with the
+  stamped `distinct=True`, collapsing them), as does spec-027 Decision 8 step 3. Both routes measured in the
+  implementer's probes. Docs-only change checked by the coordinator
 
 ## To do: found along the way
 
-- [ ] 924. (robustness) On a base queryset holding duplicate rows (a consumer queryset multiplied through a to-many
-  join), a walked override's `qs.distinct()` (or `annotate(Count)`) on a path into a column, or any `exclude=True`
-  leaf, is dropped by the EXISTS fold, so the parent keeps its duplicates where django-filter collapses them (48
-  positive grid cells on `fk_col`, `one_col`, `req_col`, `m2m_col`, plus the `exclude` duplicate-base cells; wrong
-  before 795 too). A forward key of any length without `exclude` keeps the override's own rows since 881 and 795.
-  Found fixing 795
 - [ ] 926. (robustness) A consumer form (`Meta.form`, or a `get_form_class` built from `self.filters`) carrying an
   unnamed `required` flat copy refuses `filter: {}` but answers every row when `filter:` is omitted, `null` or unset:
   `filters/sets.py::FilterSet._requires_bound_form` reads requiredness only from the set's own non-deferred filters
