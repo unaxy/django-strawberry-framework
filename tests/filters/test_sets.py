@@ -18464,7 +18464,7 @@ def test_a_self_referential_through_its_rows_cannot_name_is_joined_as_django_joi
     assert sets_module._through_link(RkPeer, meta.get_field("followed_by")) == (
         "RkPeer_follows+",
         "from_rkpeer",
-        "id",
+        RkPeer.follows.through,
     )
     assert sets_module._through_link(RkPeer, meta.get_field("id")) is None
 

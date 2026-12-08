@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 578 done, 94 to do. The CHANGELOG entries filed here moved to
+Progress: 579 done, 93 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3736,6 +3736,21 @@ Progress: 578 done, 94 to do. The CHANGELOG entries filed here moved to
   "a sliced seed is left to the consumer and fails as it does without the optimizer" states it. A typed refusal for
   parity with the seal's other `Prefetch`-child checks is filed as robustness row 1009. Evidence in
   `.work/evidence/fix-i991-sliced-pf/`
+- [x] 993. fixed: a forward many-to-many across a through model whose key onto the target is declared on a
+  multi-table ancestor of the through model (the split-level direction item 977 serves, and its mirror walked in
+  reverse) answers a class-level `filter` override's `isnull`, `=None`, `exclude(isnull)` and `exclude(pk__in)` reads
+  under a hiding target type, where it raised `OperationalError` ("ON clause references tables to its right" / "no
+  such column"): `filters/sets.py::FilterSet._relation_view`'s `FilteredRelation` condition named the target key past
+  the link, crossing a parent link whose join Django's `Query.join` places ahead of the link's own. Where
+  `through._meta.get_path_to_parent(<onto's declaring model>)` is non-empty the link now compares its own rows with
+  the through rows onto visible targets (`related_queryset(through, using=using)` filtered by
+  `_visible_join_condition`); every other through shape builds HEAD's SQL byte for byte (432 statements compared).
+  `::_through_link` returns the through model instead of the target column. Repro grid: 144 ON + 24 column cells per
+  split shape now answer, 0 wrong, 977's 384 refusals unchanged. Pinned by
+  `examples/fakeshop/test_query/test_relation_key_overrides_api.py::test_a_through_key_an_ancestor_of_the_through_model_declares_joins_the_relation_view`
+  (both split shapes, six reads, sync / async; 16 rows fail at the parent); failability: the arm forced off and the
+  through rows' visible-target filter dropped each fail 16. spec-027 states the served direction in all five homes.
+  Postgres and the floor unverified locally. Two verifier rounds
 
 ## To do: found along the way
 
@@ -3808,13 +3823,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 993. Not gated yet: a many-to-many whose through model inherits (multi-table) from a concrete ancestor, with
-  the key onto the walk's source on the through model itself and the key onto the target on the ancestor, answers
-  `OperationalError: ON clause references tables to its right` (SQLite) when the target type hides rows and a class-
-  level `filter` override returns `qs.filter(<field_name>__isnull=True)` for an empty, null or absent value: the SQL
-  `FilterSet._relation_view` builds joins the ancestor table on the `<relation>_links` alias before the join that
-  defines it. A `__pk__in` override over the same view and the plain ORM lookup answer correctly; sync and async
-  alike; Postgres unknown. Seen fixing 977, left unchanged, 2026-12-06
 - [ ] 994. Not gated yet, by reading only: `optimizer/lateral_fetch.py::_build_lateral_spec` takes `through_table`
   from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
   models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels

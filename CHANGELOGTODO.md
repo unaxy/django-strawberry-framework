@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 260 to do.
+Progress: 0 done, 261 to do.
 
 ## From dry-0_0_15_3
 
@@ -1268,6 +1268,12 @@ Progress: 0 done, 260 to do.
   single relation id. Relay ids and raw keys alike, so a hand-typed raw key on a case-insensitive column (`"usd"`
   for a stored `USD`) no longer matches. `GlobalID` filters stay the database's comparison and still match through
   the collation, now documented
+- [ ] 1010. CHANGELOG entry for item 993: a many-to-many whose through model inherits (multi-table) from a concrete
+  ancestor declaring the through key onto the target, walked in the direction the package serves, no longer fails
+  with a raw database error ("ON clause references tables to its right" / "no such column" on SQLite) under a target
+  type that hides rows, when a class-level `filter` override reads an empty, null or absent value as `__isnull=True`,
+  `=None`, `exclude(__isnull=True)` or `exclude(__pk__in=...)`: the relation view compares the through rows themselves
+  with the through rows onto visible targets. Every other through shape builds the same SQL
 
 ## From dry-upstream-0_0_15
 

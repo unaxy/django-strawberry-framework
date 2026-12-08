@@ -2026,18 +2026,22 @@ def _free_alias(model: type[models.Model], taken: set[str], stem: str) -> str:
         name = f"{stem}_{index}"
 
 
-def _through_link(model: type[models.Model], field: object) -> tuple[str, str, str] | None:
+def _through_link(
+    model: type[models.Model],
+    field: object,
+) -> tuple[str, str, type[models.Model]] | None:
     """Return how a many-to-many ``field`` of ``model`` reaches its target through its through rows.
 
-    ``(link, onto, column)`` from the joins Django builds for the relation (its
+    ``(link, onto, through)`` from the joins Django builds for the relation (its
     ``path_infos``: onto the through rows, then onto the target): ``link`` is the name
     ``model``'s rows reach the through rows by (the reverse query name of the through
     model's key onto ``model``, the hidden ``<Model>_<field>+`` of an auto-created one
-    included), ``onto`` the through model's key onto the target and ``column`` the target
-    column it holds. ``None`` for any other relation, and for a through model whose key
-    onto ``model`` ``model`` cannot name by a reverse name of its own (an auto-created
-    self-referential one, both of whose keys share one hidden name). A through key of several
-    columns, and keys on different multi-table-inheritance levels, are refused
+    included), ``through`` the model of those rows and ``onto`` its key onto the target,
+    declared on ``through`` or on an ancestor of it. ``None`` for any other relation, and
+    for a through model whose key onto ``model`` ``model`` cannot name by a reverse name of
+    its own (an auto-created self-referential one, both of whose keys share one hidden
+    name). A through key of several columns, and a key onto ``model`` declared on neither
+    the model declaring ``onto`` nor a descendant of it, are refused
     (``utils/relations.py::m2m_through_join_path``).
     """
     if relation_kind(field) != "many":
@@ -2047,7 +2051,7 @@ def _through_link(model: type[models.Model], field: object) -> tuple[str, str, s
     link = into.join_field.name
     if model._meta.get_field(link) is not into.join_field:
         return None
-    return link, onto.join_field.name, onto.target_fields[0].attname
+    return link, onto.join_field.name, require(into.to_opts.model, is_model_class)
 
 
 def _visible_join_condition(
@@ -8001,19 +8005,35 @@ class FilterSet(
                     # A many-to-many joins its through rows first: conditioning them, not
                     # only the target, keeps a through row onto a hidden target out of the
                     # view (an ``isnull`` reading no visible target sees no such row).
-                    link, onto, column = through
+                    link, onto, through_model = through
                     link_name = f"{names[-1]}{LOOKUP_SEP}{link}" if names else link
-                    condition = (
-                        Q()
-                        if condition_rows is None
-                        else Q(
-                            **{
-                                f"{link_name}{LOOKUP_SEP}{onto}{LOOKUP_SEP}in": Subquery(
-                                    condition_rows.values(column),
-                                ),
-                            },
+                    condition = Q()
+                    if condition_rows is not None:
+                        declaring = require(
+                            through_model._meta.get_field(onto).model,
+                            is_model_class,
                         )
-                    )
+                        if through_model._meta.get_path_to_parent(declaring):
+                            # ``onto`` named past the link would cross a parent link,
+                            # whose join ``Query.join`` places ahead of the link's own:
+                            # the link compares its own rows with the through rows
+                            # onto visible targets.
+                            through_rows = related_queryset(through_model, using=using).filter(
+                                _visible_join_condition(through_model, onto, onto, condition_rows),
+                            )
+                            condition = _visible_join_condition(
+                                model,
+                                link,
+                                link_name,
+                                through_rows,
+                            )
+                        else:
+                            condition = _visible_join_condition(
+                                through_model,
+                                onto,
+                                f"{link_name}{LOOKUP_SEP}{onto}",
+                                condition_rows,
+                            )
                     links = alias(f"{segment}_links", link_name, condition)
                     _ = alias(f"{segment}_visible", f"{links}{LOOKUP_SEP}{onto}", Q())
                 model = require(field.related_model, is_model_class)

@@ -2704,6 +2704,113 @@ def test_a_one_column_foreign_object_through_key_joins_the_relation_view_over_ht
     assert _answer(payload) == expected, payload
 
 
+class _ReadsEmptyAs(ModelMultipleChoiceFilter):
+    """Reads an empty selection by ``read``: one lookup over the relation it names."""
+
+    def __init__(
+        self,
+        *,
+        read: str,
+        field_name: str,
+        queryset: QuerySet[Model],
+    ) -> None:
+        super().__init__(field_name=field_name, queryset=queryset)
+        self.read: str = read
+        self.rows: QuerySet[Model] = queryset
+
+    @override
+    def filter(self, qs: QuerySet[_M], value: object) -> QuerySet[_M]:
+        if value:
+            return super().filter(qs, value)
+        relation = str(self.field_name)
+        if self.read == "isnull_true":
+            return qs.filter(**{f"{relation}__isnull": True}).distinct()
+        if self.read == "eq_none":
+            return qs.filter(**{relation: None}).distinct()
+        if self.read == "isnull_false":
+            return qs.filter(**{f"{relation}__isnull": False}).distinct()
+        if self.read == "exclude_isnull":
+            return qs.exclude(**{f"{relation}__isnull": True})
+        visible = self.rows.filter(name="visible").values_list("pk", flat=True)
+        return qs.exclude(**{f"{relation}__pk__in": list(visible)})
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("shape", "direction"),
+    [
+        pytest.param("inherited-target", "forward", id="inherited-target-forward"),
+        pytest.param("inherited-source", "reverse", id="inherited-source-reverse"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("read", "expected"),
+    [
+        pytest.param("isnull_true", ["n-bare", "n-hid"], id="isnull-true"),
+        pytest.param("eq_none", ["n-bare", "n-hid"], id="eq-none"),
+        pytest.param("exclude_pk_in", ["n-bare", "n-hid"], id="exclude-pk-in"),
+        pytest.param("isnull_false", ["n-both", "n-vis"], id="isnull-false"),
+        pytest.param("exclude_isnull", ["n-both", "n-vis"], id="exclude-isnull"),
+        pytest.param("default", ["n-both", "n-vis"], id="default"),
+    ],
+)
+@pytest.mark.parametrize("transport", ["sync", "async"])
+def test_a_through_key_an_ancestor_of_the_through_model_declares_joins_the_relation_view(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+    direction: str,
+    read: str,
+    expected: list[str],
+    transport: str,
+) -> None:
+    """A key onto the walk's target declared on an ancestor of the through model answers.
+
+    The served direction of a through model holding its keys on two inheritance levels,
+    under a hiding target: the relation view keeps a through row onto a hidden target out,
+    so a row linked only to a hidden one reads as linked to none. An override's empty
+    choice read as an ``isnull`` test, as ``None`` or as an ``exclude`` keeps the rows
+    reaching no visible related row or the rows reaching one; a ``_PkInDefault`` default
+    compares its default rows' keys past the relation over the view's inner joins, whose
+    order the database must accept as the view builds it.
+    """
+    source, target, link = through_path_tables
+    root, endpoint, relation = _through_path_root(source, target, direction)
+    far = {
+        name: endpoint._default_manager.create(name=name, key_a=1, key_b=index)
+        for index, name in enumerate(("visible", "hidden"))
+    }
+    near = {
+        name: root._default_manager.create(name=name, key_a=2, key_b=index)
+        for index, name in enumerate(
+            (
+                "n-bare",
+                "n-both",
+                "n-hid",
+                "n-vis",
+            ),
+        )
+    }
+    sides = ("source", "target") if direction == "forward" else ("target", "source")
+    for name, reached in (
+        ("n-both", "visible"),
+        ("n-both", "hidden"),
+        ("n-hid", "hidden"),
+        ("n-vis", "visible"),
+    ):
+        link._default_manager.create(**dict(zip(sides, (near[name], far[reached]), strict=True)))
+    _through_path_node(endpoint)
+    rows = endpoint._default_manager.all()
+    choice: Filter = (
+        _PkInDefault(field_name=relation, queryset=rows, default=(endpoint, "name", "visible"))
+        if read == "default"
+        else _ReadsEmptyAs(read=read, field_name=relation, queryset=rows)
+    )
+    meta = type("Meta", (), {"model": root, "fields": ["name"]})
+    filters = type("ThroughPathFilters", (FilterSet,), {relation: choice, "Meta": meta})
+    schema = _schema(filters, root, "name", transport=transport)
+    payload = _post(schema, "name", {"where": {relation: []}}, transport=transport)
+    assert _answer(payload) == expected, payload
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     ("shape", "direction", "branch"),
