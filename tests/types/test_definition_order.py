@@ -140,7 +140,7 @@ def test_reverse_fk_resolves_when_parent_declared_before_child() -> None:
 
     # Pre-finalize: every auto-synthesized relation is the pending sentinel
     # under the spec-010 collection-phase always-defer contract
-    # (spec-010 #"The unconditional deferral at step 7 is the load-bearing part"),
+    # (spec-010-foundation-0_0_4.md #"The unconditional deferral at step 7 is the load-bearing"),
     # regardless of whether the target type happens to already be registered.
     assert isinstance(CategoryType.__annotations__["items"], type)
     assert CategoryType.__annotations__["items"].__name__ == "PendingRelationAnnotation"

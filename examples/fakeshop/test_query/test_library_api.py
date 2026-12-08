@@ -2171,7 +2171,7 @@ def test_library_branches_via_djangolistfield_optimized_nested_selection() -> No
     """End-to-end pipeline coverage for ``DjangoListField`` via ``/graphql/``.
 
     Pins the end-to-end contract (spec-020 Decision 4,
-    spec-020 #"pins the root-position planning end-to-end with an exact"):
+    spec-020-list_field-0_0_7.md #"pins the root-position planning end-to-end with an exact"):
     URL routing + view + schema execution + JSON serialization + optimizer
     cooperation through the real Django + Strawberry HTTP stack.
 

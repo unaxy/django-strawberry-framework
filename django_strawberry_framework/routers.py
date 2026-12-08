@@ -202,7 +202,7 @@ _FUTURE: type[asyncio.Future[object]] = asyncio.Future
 
 # Rejecting the combination rather than ignoring the window: a knob that does
 # nothing is worse than an error
-# (spec-046 Edge cases #"is meaningless when a custom class"). An explicit
+# (spec-046-transport_security-0_0_14.md #"is meaningless when a custom class"). An explicit
 # ``0.0`` alongside an injected class stays legal - it configures nothing
 # either way.
 _WINDOW_WITH_INJECTED_CONSUMER_HINT = (

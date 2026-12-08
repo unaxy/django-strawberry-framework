@@ -51,6 +51,14 @@ otherwise read as no citation at all; a file path split after a ``/`` whose
 continuation is no joinable citation is a bare path the gate cannot check and no
 search for the whole path finds. Reflowing the citing text is the fix.
 
+In first-party ``.py`` sources a ``#"text"`` pinpoint opening a word (after a
+blank, a ``(`` or a line start) with its quote closed on its line must follow a
+head the gate reads: a ``path`` or ``path::Symbol`` the source-refs rule names. Any
+other head (``spec-NNN``, a ``Decision N`` or section label, a code span closed
+before the ``#"``, prose) leaves the quote unchecked, so its rot is silent; the
+gate reports it as ``unread-head``. Restate it with the cited file's path (a spec
+by its file name, ``spec-NNN-<topic>-<release>.md #"..."``), or drop the quote.
+
 Two corpora, deliberately different strictness:
 
 * **First-party ``.py`` sources** (``django_strawberry_framework/``, ``tests/``,
@@ -89,8 +97,8 @@ Reviewer flags (none changes what the hook and CI check):
   ``KANBAN.md`` or spec keeps its soft rule; every other named file is fail-closed.
 * ``--json`` prints every checked citation with its file, line, kind (``symbol`` /
   ``dunder`` / ``decision`` / ``substring`` / ``wrapped-pinpoint`` /
-  ``wrapped-path``), resolved flag, target file and, for a failure, the "now lives
-  in" hint. The summary line goes to stderr so stdout stays JSON.
+  ``wrapped-path`` / ``unread-head``), resolved flag, target file and, for a failure,
+  the "now lives in" hint. The summary line goes to stderr so stdout stays JSON.
 * ``--cited-by PATH[::Symbol]`` lists every file and line that cites that path (or
   that symbol, or a member of it) across the gate corpus and the standing ``docs/``
   markdown (per-cycle ``rev-*`` / ``review-*`` / ``dry-*`` / ``bld-*`` /
@@ -185,15 +193,17 @@ UPSTREAM_PREFIXES = (
     "strawberry_django/",
 )
 
-# Files whose `path::Symbol` strings are test fixtures or documentation examples
-# rather than claims about this tree.
+# Files whose citation strings (`path::Symbol`, `#"..."` pinpoints) are test fixtures
+# or documentation examples rather than claims about this tree.
 SYNTHETIC_SOURCES = frozenset(
     {
         "scripts/check_citations.py",
         "scripts/prove_failability.py",
+        "scripts/review_inspect.py",
         "tests/test_check_annotation_subscripts.py",
         "tests/test_check_citations.py",
         "tests/test_check_noqa_suppressions.py",
+        "tests/test_check_spec_glossary.py",
         "tests/test_check_type_suppressions.py",
         "tests/test_export_dry_review.py",
         "tests/test_prove_failability.py",
@@ -240,6 +250,10 @@ SUBSTRING_RE = re.compile(_PINPOINT_HEAD + r'#"([^"\n]+)"')
 # A pinpoint whose opening quote runs to the end of its line: the quoted text was
 # wrapped across a line break, so `SUBSTRING_RE` never parses it.
 WRAPPED_PINPOINT_RE = re.compile(_PINPOINT_HEAD + r'#"([^"\n]*)$', re.MULTILINE)
+# A `#"text"` pinpoint opening a word, its quote closed on its line. In a first-party
+# `.py` source every one must be the `#"` of a `SUBSTRING_RE` match; any other is
+# behind a head no resolver reads.
+OPEN_PINPOINT_RE = re.compile(r'(?<![^\s(])#"([^"\n]+)"')
 # A file path split after a `/` whose continuation is not a citation the scanner
 # joins (`file.py::Symbol`, or a path a `#"` pinpoint follows): the gate reads no
 # bare path, so a join has nothing to check, and the split hides the path from
@@ -291,6 +305,13 @@ KIND_SUBSTRING = "substring"
 KIND_WRAPPED_PINPOINT = "wrapped-pinpoint"
 KIND_WRAPPED_PATH = "wrapped-path"
 KIND_DECISION = "decision"
+KIND_UNREAD_HEAD = "unread-head"
+UNREAD_HEAD_FIX = (
+    "the gate reads no head before this pinpoint, so its quote is never checked. Restate "
+    'it as `path #"..."` or `path::Symbol #"..."` (AGENTS.md source-refs rule; a spec '
+    "by its file name, `spec-NNN-<topic>-<release>.md`), path and quote on one line, or "
+    "drop the quote."
+)
 
 
 class CitationCheckError(RuntimeError):
@@ -312,6 +333,8 @@ class Citation:
         """Return the citation as it would be written in a source."""
         if self.kind == KIND_DECISION:
             return f"{self.cited} Decision {self.symbol}"
+        if self.kind == KIND_UNREAD_HEAD:
+            return f'#"{self.substring}"'
         base = f"{self.cited}::{self.symbol}" if self.symbol else self.cited
         if self.substring is None:
             return base
@@ -734,12 +757,19 @@ def _finditer_in(
         yield from pattern.finditer(text, start, end)
 
 
-def iter_citation_records(text: str, *, substrings: bool = False) -> Iterator[Citation]:
+def iter_citation_records(
+    text: str,
+    *,
+    substrings: bool = False,
+    unread_heads: bool = False,
+) -> Iterator[Citation]:
     """Yield every checkable citation in ``text``, in source order.
 
     Args:
         text: The source text to scan.
         substrings: Also yield ``#"substring"`` pinpoints as ``substring`` records.
+        unread_heads: Also yield every ``OPEN_PINPOINT_RE`` pinpoint no pinpoint
+            pattern reads as an ``unread-head`` record (first-party ``.py``).
 
     Yields:
         One ``Citation`` per checkable reference; upstream and family citations
@@ -776,8 +806,10 @@ def iter_citation_records(text: str, *, substrings: bool = False) -> Iterator[Ci
         )
         found.append((match.start(), record))
     pinpoint_spans = _scan_windows(text, '#"', wrap=True)
-    if substrings:
-        for match in _finditer_in(SUBSTRING_RE, text, pinpoint_spans):
+    read_quotes: set[int] = set()
+    for match in _finditer_in(SUBSTRING_RE, text, pinpoint_spans):
+        read_quotes.add(match.start(3))
+        if substrings:
             record = Citation(
                 _line_of(text, match.start()),
                 _joined(match.group(1)),
@@ -786,6 +818,17 @@ def iter_citation_records(text: str, *, substrings: bool = False) -> Iterator[Ci
                 match.group(3),
             )
             found.append((match.start(), record))
+    if unread_heads:
+        for match in _finditer_in(OPEN_PINPOINT_RE, text, pinpoint_spans):
+            if match.start(1) not in read_quotes:
+                record = Citation(
+                    _line_of(text, match.start()),
+                    "",
+                    None,
+                    KIND_UNREAD_HEAD,
+                    match.group(1),
+                )
+                found.append((match.start(), record))
     for form in MALFORMED_FORMS:
         spans = (
             pinpoint_spans if form.anchor == '#"' else _scan_windows(text, form.anchor, wrap=True)
@@ -802,7 +845,7 @@ def iter_citation_records(text: str, *, substrings: bool = False) -> Iterator[Ci
             found.append((match.start(), record))
     found.sort(key=lambda item: (item[0], item[1].kind == KIND_SUBSTRING))
     for offset, citation in found:
-        if citation.kind in MALFORMED_KINDS:
+        if citation.kind in MALFORMED_KINDS or citation.kind == KIND_UNREAD_HEAD:
             yield citation
             continue
         if citation.cited.startswith(UPSTREAM_PREFIXES) or _inside_absolute_path(text, offset):
@@ -1117,6 +1160,28 @@ def _malformed_outcome(
     )
 
 
+def _unread_head_outcome(
+    citation: Citation,
+    relative: str,
+    source: Path,
+    corpus: Sequence[Path],
+    index: dict[str, tuple[Path, ...]],
+    *,
+    require_file: bool,
+) -> Outcome:
+    """Report one ``unread-head`` pinpoint: a violation in a first-party ``.py`` source."""
+    del source, corpus, index, require_file
+    return Outcome(
+        relative,
+        citation,
+        resolved=False,
+        violation=True,
+        target=None,
+        candidates=(),
+        message=f"{relative}:{citation.line}: cites `{citation.text}` -- {UNREAD_HEAD_FIX}",
+    )
+
+
 def evaluate_source(
     source: Path,
     corpus: Sequence[Path],
@@ -1131,7 +1196,8 @@ def evaluate_source(
         source: The file whose citations are checked.
         corpus: Every first-party ``.py`` file, for the "now lives in" hint.
         index: ``suffix_index`` over ``corpus``.
-        require_file: Fail a citation whose file half resolves to nothing.
+        require_file: Fail a citation whose file half resolves to nothing; in a
+            ``.py`` source also fail a pinpoint behind a head no resolver reads.
         substrings: Also check ``#"substring"`` pinpoints.
 
     Returns:
@@ -1149,6 +1215,7 @@ def evaluate_source(
     resolve = {
         KIND_SUBSTRING: _substring_outcome,
         KIND_DECISION: _decision_outcome,
+        KIND_UNREAD_HEAD: _unread_head_outcome,
         **dict.fromkeys(MALFORMED_KINDS, _malformed_outcome),
     }
     return [
@@ -1160,7 +1227,11 @@ def evaluate_source(
             index,
             require_file=require_file,
         )
-        for citation in iter_citation_records(text, substrings=substrings)
+        for citation in iter_citation_records(
+            text,
+            substrings=substrings,
+            unread_heads=require_file and source.suffix == ".py",
+        )
     ]
 
 

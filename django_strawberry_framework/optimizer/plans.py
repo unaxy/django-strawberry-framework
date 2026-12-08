@@ -1478,7 +1478,7 @@ def apply_window_pagination(
     ``utils/connections.py::assert_window_fetch_mode`` at the window entry). The
     default ``True`` preserves every direct caller; the fast path treats a missing
     annotation as "not planned" and degrades safely
-    (``connection.py::_resolve_from_window`` #"defensive per-parent").
+    (connection.py::_resolve_from_window #"fall back per-parent rather than serve a").
 
     ``order_by`` is the order as the compiler runs it
     (``utils/querysets.py::expand_relation_order``): ``RowNumber`` resolves each

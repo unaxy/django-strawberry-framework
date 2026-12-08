@@ -1082,9 +1082,9 @@ async def _actor_is_current(consumer: _RevalidatedConsumer) -> bool:
     try:
         refreshed = await _refreshed_actor(scope)
     except Exception:
-        # Fail closed (spec-046 Edge cases #"A revalidation database error must fail closed"):
-        # a store or auth failure denies the checkpoint - and so terminates the
-        # connection - and is never a fall back to the cached actor.
+        # Fail closed: a store or auth failure denies the checkpoint - and so
+        # terminates the connection - and is never a fall back to the cached actor
+        # (spec-046-transport_security-0_0_14.md #"database error must fail closed").
         # ``Exception``, not ``BaseException`` - an ``asyncio.CancelledError``
         # from task teardown must propagate rather than be converted into a
         # denial.
@@ -1841,8 +1841,8 @@ class DjangoWebSocketHostValidator:
             # ``_ChannelScope``, which asgiref's ``WebSocketScope`` does not satisfy.
             await WebsocketDenier()(scope, receive, send)  # pyright: ignore[reportArgumentType]
             return
-        # Every other exception propagates deliberately (spec-046 Edge cases
-        # #"The Host projection must not swallow its own bugs"): a projection bug
-        # that denied every handshake would be indistinguishable from correct
-        # ``ALLOWED_HOSTS`` enforcement.
+        # Every other exception propagates deliberately: a projection bug that
+        # denied every handshake would be indistinguishable from correct
+        # ``ALLOWED_HOSTS`` enforcement
+        # (spec-046-transport_security-0_0_14.md #"must not swallow its own bugs").
         await self.application(scope, receive, send)

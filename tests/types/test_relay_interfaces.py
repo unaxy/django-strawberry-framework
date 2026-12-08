@@ -263,7 +263,7 @@ def test_relay_node_with_composite_pk_raises(monkeypatch: pytest.MonkeyPatch) ->
     monkey-patches ``Category._meta.pk`` to a ``CompositePrimaryKey``
     instance for the duration of the test. Detection in Phase 2.5 is via
     Django's ``Options.is_composite_pk`` per
-    spec-015 #"Composite primary keys (Django 5.2+) are explicitly out of scope".
+    spec-015-relay_interfaces-0_0_5.md #"Composite primary keys (Django 5.2+) are explicitly out".
     The error message names the model and proposes the two remediation
     paths (declare ``id: relay.NodeID[...]`` or remove ``relay.Node``).
     """
@@ -357,9 +357,9 @@ def test_is_type_of_injected_for_all_djangotypes(
 def test_consumer_declared_is_type_of_is_preserved() -> None:
     """A consumer-declared ``is_type_of`` on the class survives ``__init_subclass__``.
 
-    Decision 6 (spec-015 #"If the consumer declares their own"): "If the consumer declares their own
-    ``is_type_of``, we do not overwrite it." The discriminator is
-    ``cls.__dict__`` membership, matching
+    Decision 6 (spec-015-relay_interfaces-0_0_5.md #"If the consumer declares their own"):
+    "If the consumer declares their own ``is_type_of``, we do not overwrite it." The
+    discriminator is ``cls.__dict__`` membership, matching
     ``strawberry_django/type.py::_process_type #"if "is_type_of" not in cls.__dict__"``.
     The ``False`` the consumer's callable returns for a ``Category`` (the framework's own
     answer is ``True``) proves the consumer's callable is the one that survives - not merely
@@ -388,13 +388,14 @@ def test_consumer_declared_is_type_of_is_preserved() -> None:
 def test_relay_node_strips_django_id_annotation() -> None:
     """``relay.Node`` in ``interfaces`` drops the synthesized pk annotation.
 
-    Spec Decision 2 (spec-015 #"is removed from synthesized scalar annotations"): when
+    Spec Decision 2
+    (spec-015-relay_interfaces-0_0_5.md #"is removed from synthesized scalar annotations"): when
     ``relay.Node`` is declared the
     synthesized scalar ``id`` annotation must not shadow Strawberry's
     interface-supplied ``id: GlobalID!``. The field stays in ``fields`` so
     ``DjangoTypeDefinition.field_map`` and the optimizer still see the pk
     as a connector column (Decision 7,
-    spec-015 #"keeps every selected Django field including the primary key").
+    spec-015-relay_interfaces-0_0_5.md #"keeps every selected Django field including").
 
     The unit-level test calls ``_build_annotations`` directly with a
     synthetic host class to keep the boundary tight. End-to-end
@@ -759,9 +760,9 @@ async def test_resolve_nodes_async_context_no_ids_returns_queryset() -> None:
     Async-branch contract (post-async-``get_queryset`` fix): the call
     returns a coroutine that yields the queryset once ``get_queryset``
     has been awaited. The caller awaits the resolver call to obtain the
-    queryset, then iterates with ``async for``. Pins the spec-015
-    #"same for ``_resolve_nodes_default``" "node_ids=None" branch of
-    Decision 9 under the corrected awaitable contract of
+    queryset, then iterates with ``async for``. Pins the
+    spec-015-relay_interfaces-0_0_5.md #"same for `_resolve_nodes_default`" "node_ids=None"
+    branch of Decision 9 under the corrected awaitable contract of
     ``spec-015-relay_interfaces-0_0_5``.
     """
     CategoryNode = await sync_to_async(_build_seeded_category_node)()
@@ -1450,8 +1451,10 @@ def test_apply_interfaces_skips_already_present_bases() -> None:
     Direct unit-boundary test against the ``apply_interfaces`` helper:
     constructs a host class whose MRO already contains ``relay.Node``,
     invokes the helper, and asserts ``__bases__`` is unchanged. Pins the
-    structural-no-op contract from spec-015 #"A class that already inherits from one of the listed",
-    spec-015 #"only those not already present in", and spec-015 #"Inherited interfaces via parent".
+    structural-no-op contract from
+    spec-015-relay_interfaces-0_0_5.md #"A class that already inherits from one of the listed",
+    spec-015-relay_interfaces-0_0_5.md #"only those not already present in", and
+    spec-015-relay_interfaces-0_0_5.md #"Inherited interfaces via parent".
     """
 
     class _Host(DjangoType, relay.Node):

@@ -225,7 +225,7 @@ def test_strawberry_config_merges_extra_scalar_map() -> None:
 def test_strawberry_config_extra_scalar_map_does_not_mutate_caller_dict() -> None:
     """The factory copies ``extra_scalar_map`` rather than mutating the caller's dict.
 
-    Pinned by spec #"`extra_scalar_map` mutation post-call".
+    Pinned by spec-025-scalar_map_helper-0_0_7.md #"`extra_scalar_map` mutation post-call".
     """
     CustomScalar = NewType("CustomScalar", str)
     custom_def = strawberry.scalar(name="CustomScalar", serialize=str, parse_value=str)
@@ -325,7 +325,7 @@ def test_strawberry_config_hostile_key_eq_error_propagates() -> None:
 def test_strawberry_config_independent_call_returns_independent_instance() -> None:
     """Each call returns a fresh ``StrawberryConfig`` with a fresh ``scalar_map`` dict.
 
-    Pinned by spec #"Independent return value semantics".
+    Pinned by spec-025-scalar_map_helper-0_0_7.md #"Independent return value semantics".
     """
     CustomScalar = NewType("CustomScalar", str)
     custom_def = strawberry.scalar(name="CustomScalar", serialize=str, parse_value=str)
@@ -348,8 +348,8 @@ def test_strawberry_config_forwards_auto_camel_case_kwarg() -> None:
 
     The assertion reads ``name_converter.auto_camel_case``
     because ``auto_camel_case`` is a dataclass ``InitVar`` on ``StrawberryConfig``
-    (spec #"`auto_camel_case` is declared as a dataclass `InitVar`", verified against upstream
-    ``StrawberryConfig.__post_init__``).
+    (spec-025-scalar_map_helper-0_0_7.md #"`auto_camel_case` is declared as a dataclass `InitVar`",
+    verified against upstream ``StrawberryConfig.__post_init__``).
     """
     overridden = strawberry_config(auto_camel_case=False)
     assert overridden.name_converter.auto_camel_case is False

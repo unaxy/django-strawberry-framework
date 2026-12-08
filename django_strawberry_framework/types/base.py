@@ -1034,9 +1034,9 @@ def _validate_interfaces(meta: object, model: type[models.Model]) -> tuple[type[
     Returns a normalized ``tuple[type[object], ...]`` ready to pass through to
     ``DjangoTypeDefinition.interfaces``. Returns ``()`` when the key is
     absent or set to an empty tuple/list (Decision 4,
-    spec-015 #"An empty tuple is the same as not declaring").
+    spec-015-relay_interfaces-0_0_5.md #"An empty tuple is the same as not declaring").
 
-    Validation rules (spec-015 #"may be a tuple/list of interface classes"):
+    Validation rules (spec-015-relay_interfaces-0_0_5.md #"may be a tuple/list of interface"):
 
     - Accepts a tuple/list of interface classes, or a single real
       Strawberry interface class (e.g. ``interfaces = relay.Node``).
@@ -1887,7 +1887,8 @@ def _build_annotations(
     Strawberry's interface-supplied ``id: GlobalID!`` is not shadowed by a
     Django ``int`` field. The pk field stays in ``fields`` so the
     optimizer's ``DjangoTypeDefinition.field_map`` continues to see it as a
-    connector column (spec-015 Decision 7 #"keeps every selected Django field including the primary key").
+    connector column (spec-015 Decision 7,
+    spec-015-relay_interfaces-0_0_5.md #"keeps every selected Django field including").
 
     Args:
         cls: The consumer-facing ``DjangoType`` subclass.

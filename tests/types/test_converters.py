@@ -1295,7 +1295,7 @@ def test_convert_scalar_binary_field_raises_unsupported() -> None:
 # Synthetic models live under ``app_label = "test_bigint"`` so they do not
 # collide with the choice-enum fixture's ``app_label = "test_choice_enums"``.
 # ``managed = False`` per spec-017 Decision 7
-# #"every test model hosting `FakeArrayField` or `FakeHStoreField` declares `class Meta: managed = False`":
+# (spec-017-deferred_scalars-0_0_6.md #"**Test-model `Meta` requirement**"):
 # no migration implication; test rows are instantiated directly when needed.
 # ---------------------------------------------------------------------------
 
@@ -1311,11 +1311,10 @@ class _IntrospectedTypeRef(TypedDict):
 def _walk_introspected_type(type_field: _IntrospectedTypeRef) -> _IntrospectedTypeRef:
     """Walk a GraphQL introspection ``type`` payload to the terminal scalar.
 
-    Wrapping types (``NON_NULL``, ``LIST``) have ``name: None`` per
-    spec-017 Decision 7's introspection note
-    (#"walk it explicitly rather than asserting on `field.type.name`").
-    Walking the chain surfaces the inner ``SCALAR { name: "BigInt" }`` regardless of
-    nullability / list wrapping.
+    Wrapping types (``NON_NULL``, ``LIST``) have ``name: None`` in GraphQL
+    introspection, so the helper walks ``ofType`` rather than asserting on
+    ``field.type.name``. Walking the chain surfaces the inner
+    ``SCALAR { name: "BigInt" }`` regardless of nullability / list wrapping.
     """
     current = type_field
     while (inner := current.get("ofType")) is not None:
@@ -1354,7 +1353,8 @@ def _introspect_field_type(
 # not collide with the prior synthetic apps (``test_bigint``,
 # ``test_choice_enums``). Sentinel-branch tests point
 # ``ARRAY_FIELD_CLS`` at ``FakeArrayField`` (``patch_array_field``) BEFORE declaring the
-# ``DjangoType`` (spec-017 Decision 7 #"*before* declaring the `DjangoType`").
+# ``DjangoType`` (spec-017 Decision 7,
+# spec-017-deferred_scalars-0_0_6.md #"**Sentinel-swap requirement**").
 # The introspection helpers (``_introspect_field_type`` /
 # ``_walk_introspected_type``) defined in the BigInt section above are
 # reused verbatim by every owner-introspection test below.
@@ -1796,9 +1796,10 @@ def test_array_field_sentinel_none_path(monkeypatch: pytest.MonkeyPatch) -> None
 # not collide with the prior synthetic apps (``test_bigint``,
 # ``test_arrayfield``, ``test_choice_enums``). Sentinel-branch tests
 # monkey-patch ``converters._HSTORE_FIELD_CLS = FakeHStoreField`` BEFORE
-# declaring the ``DjangoType`` (spec-017 Decision 7 #"*before* declaring the `DjangoType`").
+# declaring the ``DjangoType`` (spec-017 Decision 7,
+# spec-017-deferred_scalars-0_0_6.md #"**Sentinel-swap requirement**").
 # The sentinel's soft-import resolution is covered once in ``tests/utils/test_imports.py``,
-# not here (spec-017 #"**Soft-import branch coverage** is NOT written here.").
+# not here (spec-017-deferred_scalars-0_0_6.md #"**Soft-import branch coverage** is NOT").
 #
 # The fake sentinel pins private annotation/absent-import behavior without
 # a driver. Real unsaved HStore values serialize over native HTTP in

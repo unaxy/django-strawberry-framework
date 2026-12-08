@@ -511,6 +511,98 @@ def test_a_wrapped_pinpoint_fails_the_default_run_in_every_corpus(
     assert 'KANBAN.md:1: cites `later.md #"Retired` --' in out
 
 
+def test_a_pinpoint_behind_a_head_the_gate_cannot_read_fails_in_first_party_python(
+    tree: Path,
+) -> None:
+    outcomes = _cite(
+        tree,
+        """\
+        # spec-000 #"Spec" is unread; spec-000-fixture.md #"Spec" resolves.
+        # Decision 2 #"Spec" and ``widgets.py::build`` #"scratch_total" are unread too;
+        # (#"LIMIT = 3") has no head at all, and widgets.py::build
+        # #"scratch_total = count * 2" joins its head across the break.
+        heading = "#" if True else "##"
+        marker = '#"'  # a ``#"..."`` pinpoint names the form, ${x#"~/"} trims a path
+        """,
+    )
+    assert [
+        (
+            o.citation.line,
+            o.citation.kind,
+            o.citation.text,
+            o.resolved,
+        )
+        for o in outcomes
+    ] == [
+        (
+            1,
+            "unread-head",
+            '#"Spec"',
+            False,
+        ),
+        (
+            1,
+            "substring",
+            'spec-000-fixture.md #"Spec"',
+            True,
+        ),
+        (
+            2,
+            "unread-head",
+            '#"Spec"',
+            False,
+        ),
+        (
+            2,
+            "symbol",
+            "widgets.py::build",
+            True,
+        ),
+        (
+            2,
+            "unread-head",
+            '#"scratch_total"',
+            False,
+        ),
+        (
+            3,
+            "unread-head",
+            '#"LIMIT = 3"',
+            False,
+        ),
+        (
+            3,
+            "symbol",
+            "widgets.py::build",
+            True,
+        ),
+        (
+            3,
+            "substring",
+            'widgets.py::build #"scratch_total = count * 2"',
+            True,
+        ),
+    ]
+    assert [o.violation for o in outcomes if o.citation.kind == "unread-head"] == [True] * 4
+    assert "Restate it as `path #" in (outcomes[0].message or "")
+
+
+def test_an_unread_head_is_no_finding_on_the_board_in_specs_or_in_a_synthetic_source(
+    tree: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _write(tree, "KANBAN.md", 'planned work keeps spec-000 #"Spec" as written\n')
+    _write(tree, "docs/SPECS/spec-001-later.md", '# Later\n\nspec-000 #"Spec" stays prose.\n')
+    _write(tree, "scripts/check_citations.py", '"""Cites `path #"<line text>"` as a form."""\n')
+    _write(tree, "tests/test_citer.py", '# spec-000-fixture.md #"Spec" resolves.\n')
+    assert check_citations.main(["--check", "--substrings"]) == 0
+    assert capsys.readouterr().out.startswith("OK: 1 citations resolve")
+    _write(tree, "tests/test_citer.py", '# spec-000 #"Spec" is unread.\n')
+    assert check_citations.main(["--check", "--substrings"]) == 1
+    out = capsys.readouterr().out
+    assert 'tests/test_citer.py:1: cites `#"Spec"` -- the gate reads no head' in out
+
+
 def test_a_citation_wrapped_before_its_double_colon_is_joined(tree: Path) -> None:
     outcomes = _cite(
         tree,

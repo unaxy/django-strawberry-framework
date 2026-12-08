@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 589 done, 86 to do. The CHANGELOG entries filed here moved to
+Progress: 590 done, 86 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3868,13 +3868,25 @@ Progress: 589 done, 86 to do. The CHANGELOG entries filed here moved to
   pin it; failability: each widened piece and the guard reverted fails its own rows; a quadratic backtrack between two
   adjacent markup slots was removed (20,000 backticks 4.4 s -> 3 ms). A `,` / `/` number list after the pointer
   (`Decision 8, 9 orders it`) still refuses (fails closed). Two verifier rounds
+- [x] 930. (robustness) fixed: `scripts/check_citations.py` refuses, in first-party `.py`, a `#"..."` pinpoint opening
+  a word (after a blank, `(` or a line start) with its quote closed on its line whose head the gate cannot read (kind
+  `unread-head`: `spec-NNN`, a Decision or section label, a code span closed before `#"`, prose; `OPEN_PINPOINT_RE`,
+  `iter_citation_records(..., unread_heads=...)`, run with or without `--substrings`). The 74 such sites at `0db6ed33`
+  (59 spec-headed, 13 code-span-closed, 2 prose heads, in 25 files) are restated in the sanctioned spelling, a spec
+  cited by its file name (`spec-NNN-<topic>-<release>.md #"..."`), a `spec-NNN Decision N` beside one kept; the rot
+  they hid is repaired (spec-027 `related_target_for`, spec-015's backticks, 9 of the 15 code-span or prose quotes
+  against the current code) or the quote dropped where the spec no longer states it (2). `scripts/review_inspect.py`
+  and `tests/test_check_spec_glossary.py` join `SYNTHETIC_SOURCES` (one real citation in the former goes ungated); the
+  `tests/test_ci_governance.py` planted fixture is split so its source spells no `#"`. START.md's hook 16 and "Source
+  refs" sentences state the refusal. Gate: 7220 citations, 231 pinpoints, 0 warnings; docstring-stripped AST digests
+  unchanged in the 25 comment-only modules. Pinned by
+  `tests/test_check_citations.py::test_a_pinpoint_behind_a_head_the_gate_cannot_read_fails_in_first_party_python` and
+  `::test_an_unread_head_is_no_finding_on_the_board_in_specs_or_in_a_synthetic_source`; failability: the refusal off
+  and the word-boundary guard dropped each fail rows. Markdown is 1015. One verifier round plus a START.md wording fix
+  checked by the coordinator
 
 ## To do: found along the way
 
-- [ ] 930. (robustness) `scripts/check_citations.py` resolves only path-headed `#"..."` pinpoints: a spec-headed one
-  (`spec-010 #"The unconditional deferral at step 7 is the load-bearing part"`,
-  `tests/types/test_definition_order.py::test_reverse_fk_resolves_when_parent_declared_before_child`) is never
-  checked, so its quote rots silently (30 in first-party .py at 0799c986). Found researching 766
 - [ ] 935. (robustness) A `SerializerMutation` over DRF `serializers.JSONField(binary=True)` types the input `JSON`,
   but DRF's `to_internal_value` with `binary=True` reads only JSON text: a number or object sent is refused and a
   string is parsed as JSON text. Type it `String`, or bind `json.dumps` of the value. Found researching 786
@@ -3913,6 +3925,15 @@ reference only: main has been refactored since.
   reports, inside the finalize `ConfigurationError`, the `ModuleNotFoundError` of
   `sets_mixins.py::LazyRelatedClassMixin.resolve_lazy_class`'s module-prefixed retry (`No module named
   '<owner module>.pkg'; ... is not a package`), not the path the consumer wrote. Found fixing 867
+- [ ] 1015. (robustness) The `unread-head` refusal of item 930 reads first-party `.py` only: in `KANBAN.md` (its DB
+  render), the spec corpus and standing docs a `#"..."` pinpoint behind a head `scripts/check_citations.py` cannot
+  read (a code span closed before `#"`, `` `path` #"..." ``, `[`path`][ref] #"..."`, a spec file name in backticks) is
+  never checked. Measured at `0db6ed33` with the same refusal: board 32, spec corpus 176, standing docs 243 sites
+  (many placeholders in per-cycle `docs/builder/DONE/` records); among the code-span heads, rot on the board
+  (`KANBAN.md` items quoting `spec-060-graph_substrate-0_1_1.md #"### Decision 10 - joint cut at"` and others) and in
+  specs (`spec-016-fieldmeta_consolidation-0_0_6.md`, `spec-009`'s rationale), and a board item naming a spec file
+  that no longer exists (`spec-055-fieldset-0_1_1.md`, skipped on the board's soft rule). Board text is edited through
+  the kanban DB. Found fixing 930
 
 ## To do: holes found re-checking the fixes
 

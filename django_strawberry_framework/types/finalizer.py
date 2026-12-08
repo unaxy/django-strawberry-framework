@@ -154,8 +154,8 @@ def _audit_primary_ambiguity(multi_type_models: tuple[type[models.Model], ...]) 
     ``model.__name__`` so the error body is deterministic regardless of consumer
     import order. If the offender list is non-empty, raises ``ConfigurationError``
     with the canonical message, whose fix sentence (``Declare Meta.primary =
-    True...``) is the actionable guidance the audit's tests pin (spec-018
-    #"with the fix sentence").
+    True...``) is the actionable guidance the audit's tests pin
+    (spec-018-meta_primary-0_0_6.md #"with the fix sentence").
 
     Runs exactly once per build, inside ``finalize_django_types()`` after the
     ``registry.is_finalized()`` short-circuit and before pending-relation
@@ -1080,8 +1080,8 @@ def _check_set_owner_axes(
     The ``before_second_owner_check`` of ``_bind_filterset_owner`` (``pk_axis=True``)
     and ``_bind_orderset_owner``. Only the first binding's ``_owner_definition`` is
     stored, yet the set reads it at query time, so a second owner must answer every
-    owner-dependent axis as the first does (spec-027 #"Multi-owner reuse"). Checked in
-    order, so a pair failing two axes reports the first: the table, own-PK Relay
+    owner-dependent axis as the first does (spec-027-filters-0_0_8.md #"Multi-owner reuse").
+    Checked in order, so a pair failing two axes reports the first: the table, own-PK Relay
     identity (filter family only), then ``get_queryset`` visibility; each refusal names
     both owners. ``family`` / ``related`` name the set family and its related
     declaration in the messages.
@@ -1210,8 +1210,9 @@ def _format_orphan_sets_error(
 
     When more than one orphan is present, the message uses the multi-orphan
     lead-in mirroring ``_format_unresolved_targets_error``'s shape; the
-    single-orphan branch uses the spec-pinned actionable message (spec-027
-    #"Bind the owner." on the filter side, spec-028's on the order side).
+    single-orphan branch uses the spec-pinned actionable message
+    (spec-027-filters-0_0_8.md #"Bind the owner." on the filter side, spec-028's on the
+    order side).
     The family words (``family`` noun, ``helper`` spellings, ``meta_key``
     sidecar key) are the ONLY divergence between the two families, so the
     branch / lead-in logic is spelled once and each ``_SidecarBindingSpec``
@@ -1711,8 +1712,8 @@ def _bind_filtersets() -> None:
     Subpass 3 - orphan validation. Compares the FilterSets passed to
     ``filter_input_type(...)`` (per Decision 11) against the set of
     FilterSets wired via ``Meta.filterset_class``. Orphans raise
-    ``ConfigurationError`` per spec-027 #"Bind the owner." with the actionable
-    suggestion to add the missing ``filterset_class = <Name>``. Runs
+    ``ConfigurationError`` per spec-027-filters-0_0_8.md #"Bind the owner." with the
+    actionable suggestion to add the missing ``filterset_class = <Name>``. Runs
     BEFORE materialization so an orphan failure leaves no partial
     state in ``_materialized_names`` /
     ``FilterArgumentsFactory.input_object_types``.

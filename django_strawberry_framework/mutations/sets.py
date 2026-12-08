@@ -118,13 +118,13 @@ _ALLOWED_MUTATION_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | fro
 
 
 # Per-finalize-pass build cache keyed by generated-input shape identity
-# (``(model, operation_kind, frozenset(effective field names))``, spec-036
-# Decision 6 #"Type identity and naming"). The key is the EFFECTIVE field set, NOT the raw
-# ``(fields, exclude)`` declaration: two declarations that resolve to the same
-# effective shape via different ``fields`` / ``exclude`` spellings (e.g.
+# (``(model, operation_kind, frozenset(effective field names))``, spec-036 Decision 6,
+# spec-036-mutations-0_0_11.md #"Type identity and naming"). The key is the EFFECTIVE
+# field set, NOT the raw ``(fields, exclude)`` declaration: two declarations that
+# resolve to the same effective shape via different ``fields`` / ``exclude`` spellings (e.g.
 # ``fields=("name",)`` vs the complementary ``exclude=(<the rest>)``, or a
 # ``fields`` list naming the full editable set vs an un-narrowed create) must
-# dedupe to one type (spec-036 Edge cases #"Two mutations over one model").
+# dedupe to one type (spec-036-mutations-0_0_11.md #"Two mutations over one model").
 # For a custom input, the override class is also part of the key.
 # Keying on the effective set mirrors
 # ``mutations/inputs.py::mutation_input_shape``'s identity tuple (cache_key /
@@ -193,8 +193,8 @@ def _validate_input_class(
     ``operation_kind`` is the generator kind of the operation the override
     customizes (``mutations/operations.py::NON_DELETE_OPERATION_INPUT_KIND``).
 
-    Two checks (spec-036 Decision 5 error-shapes + Decision 6
-    #"Custom inputs follow the generated field-naming scheme"):
+    Two checks (spec-036 Decision 5 error-shapes + Decision 6,
+    spec-036-mutations-0_0_11.md #"Custom inputs follow the generated field-naming scheme"):
 
     1. It is a ``@strawberry.input``-decorated type - a class carrying
        ``__strawberry_definition__`` with ``is_input`` True. A plain class or a
@@ -499,8 +499,9 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
             return None  # delete: id-only, no input.
         model = backing_model_of(meta)
         # ``mutation_input_shape`` single-sources the cache key (the EFFECTIVE field set, so two
-        # narrowings to one shape dedupe, spec-036 Edge cases #"Two mutations over one model")
-        # and the generated name; ``build_mutation_input`` takes it so it does not re-walk.
+        # narrowings to one shape dedupe,
+        # spec-036-mutations-0_0_11.md #"Two mutations over one model") and the generated
+        # name; ``build_mutation_input`` takes it so it does not re-walk.
         shape = mutation_input_shape(
             model,
             operation_kind,

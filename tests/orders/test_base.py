@@ -140,7 +140,7 @@ def test_meta_orderset_class_gate_uses_local_import() -> None:
 
 
 def test_related_order_orderset_setter_assigns_underscore_orderset() -> None:
-    """Covers ``orders/base.py::RelatedOrder.orderset`` #"self._set_target(value)".
+    """Covers orders/base.py::RelatedOrder.orderset #"self._set_target(value)".
 
     The setter delegates to
     ``sets_mixins.py::RelatedSetTargetMixin._set_target``, which assigns

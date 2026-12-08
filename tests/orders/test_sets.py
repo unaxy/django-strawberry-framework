@@ -1059,7 +1059,9 @@ def test_orderset_inactive_input_does_not_resolve_lazy_related_target() -> None:
 
 
 def test_orderset_expand_meta_fields_returns_empty_when_meta_has_no_fields_attr() -> None:
-    """Covers ``orders/sets.py::OrderSet._expand_meta_fields`` #"if meta_fields is None:".
+    """Covers the no-``fields`` early return of ``OrderSet._expand_meta_fields``.
+
+    orders/sets.py::OrderSet._expand_meta_fields #"if meta_fields is None and excluded is None:".
 
     Declaring ``Meta`` without a ``fields`` attribute -> the shared
     ``read_set_meta_fields(meta)`` reader returns ``None``; the helper
@@ -1076,14 +1078,14 @@ def test_orderset_expand_meta_fields_returns_empty_when_meta_has_no_fields_attr(
 
 
 def test_orderset_active_permission_leaf_paths_returns_empty_for_none_input() -> None:
-    """Covers ``utils/input_values.py::iter_active_fields`` #"is_inactive_value(input_value"."""
+    """Covers utils/input_values.py::iter_active_fields #"is_inactive_value(input_value"."""
     assert OrderSet._active_permission_targets(None)[0] == []
 
 
 def test_orderset_active_permission_leaf_paths_returns_empty_for_non_dataclass_non_dict_input() -> (
     None
 ):
-    """Covers ``utils/input_values.py::iter_active_fields`` #"if items is None:".
+    """Covers utils/input_values.py::iter_active_fields #"if items is None:".
 
     A plain object (no ``__dataclass_fields__``, not a ``dict``) makes
     ``iter_input_items`` return ``None``, so the walker yields nothing and
@@ -1093,7 +1095,7 @@ def test_orderset_active_permission_leaf_paths_returns_empty_for_non_dataclass_n
 
 
 def test_orderset_active_permission_leaf_paths_walks_dict_items() -> None:
-    """Covers ``utils/input_values.py::iter_input_items`` #"if isinstance(input_value, dict):".
+    """Covers utils/input_values.py::iter_input_items #"if is_real_instance(input_value, dict):".
 
     Dict-shaped inputs are walked through ``dict.items`` so the
     active-input walker treats a dict like a dataclass.
@@ -1145,10 +1147,10 @@ def test_orderset_apply_sync_returns_queryset_when_all_directions_filter_to_empt
 
     ``django_strawberry_framework/orders/sets.py::OrderSet._apply_orderings``
     #"if not expressions:". A subclass overrides ``_normalize_input`` to emit
-    ``[("title", None)]``: ``_resolve_order_expressions``'s
-    #"if direction is None:" skip drops the one term, leaving an empty
-    ``expressions`` list. Reached here through ``apply_sync``; the async
-    entry point reaches the same guard in
+    ``[("title", None)]``: the
+    orders/sets.py::OrderSet._active_order_terms #"if direction is None:" skip
+    drops the one term, leaving an empty ``expressions`` list. Reached here through
+    ``apply_sync``; the async entry point reaches the same guard in
     ``test_orderset_apply_async_returns_queryset_when_all_directions_filter_to_empty_expressions``.
     """
 

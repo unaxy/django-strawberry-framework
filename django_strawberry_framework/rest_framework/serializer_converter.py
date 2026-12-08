@@ -785,8 +785,8 @@ def require_one_segment_source(field: DRFField, *, field_label: str, must_map_to
     multi-element list for a dotted ``source``. Either has no single write-back
     attribute, so every schema-time path that needs one segment (model-column
     resolve and opted-in nested writes) routes through this helper - the one
-    detection of the fail-loud one-segment source policy (spec-039 Decision 7 /
-    Improvements #"Explicit opt-in nested serializer input support").
+    detection of the fail-loud one-segment source policy (spec-039 Decision 7,
+    spec-039-serializer_mutations-0_0_13.md #"Explicit opt-in nested serializer input").
     ``field_label`` / ``must_map_to`` keep the diagnostic nouns at
     each call site (column vs nested write) without a second predicate copy.
     """

@@ -5,8 +5,8 @@ that builds every reachable Strawberry input class via the named converter
 ``convert_filter_to_input_annotation``. ``DjangoConnectionField`` reads the
 wrapped type's already-resolved ``Meta.filterset_class`` sidecar directly;
 auto-generation of a ``FilterSet`` from ``Meta.fields`` without an explicit
-class is a standing deferred Non-goal (``spec-027`` Non-goals
-#"Auto-generation of `FilterSet`").
+class is a standing deferred Non-goal
+(spec-027-filters-0_0_8.md #"Auto-generation of `FilterSet`").
 
 The BFS factory consumes resolved ``django-filter`` filter instances --
 NOT a parallel ``FILTER_DEFAULTS`` map -- so the runtime filter shape

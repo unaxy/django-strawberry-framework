@@ -181,9 +181,9 @@ _FILTER_METHOD_PROPERTY = require_instance(introspection.mro_attr(Filter, "metho
 # contracts ever share one record (a single strategy table).
 FRAMEWORK_GLOBALID_STRATEGIES = MODEL_LABEL_STRATEGIES | TYPE_NAME_STRATEGIES
 # ``callable`` / ``custom`` are encode-only in the GlobalID system (there is
-# deliberately no decode path - see ``types/relay.py`` #"no ``{"callable",
-# "custom"}`` literal"). A typed filter input for such a target can never
-# validly consume the IDs its target emits, so the build-time audit
+# deliberately no decode path - see types/relay.py #"intentionally in neither set").
+# A typed filter input for such a target can never validly consume the IDs its
+# target emits, so the build-time audit
 # (``finalizer._audit_globalid_filter_strategies``) refuses every leaf a wired
 # filterset serves (its reached sets' included) that decodes against one, and
 # this runtime guard answers for what the audit does not ask: a filterset no
@@ -2381,9 +2381,9 @@ def _globalid_target(
 
     Reads the owner of the filter's runtime ``parent``: a filter set instance's class's
     own binding (``utils/permissions.py::set_bound_definition``, which the finalizer's
-    phase 2.5 wires, spec-027 #"Bind the owner."), or, for an undeclared hop's face,
-    the type registered for the face's model (``registry.get``), as the unwalked
-    relation's leaf resolves it (``related_target_for``), whichever type the face's
+    phase 2.5 wires, spec-027-filters-0_0_8.md #"Bind the owner."), or, for an
+    undeclared hop's face, the type registered for the face's model (``registry.get``),
+    as the unwalked relation's leaf resolves it (``related_target_for``), whichever type the face's
     rows answer for (a leaf ending on a re-entry's primary key names the relation's
     target type, never the type the walking set is bound to; ``foreign_rows`` records
     that the two differ), and resolves the LIVE ``field_name`` (a leaf
@@ -2423,10 +2423,9 @@ def _globalid_target(
        field name resolves through
        ``owner_definition.related_target_for(<base_field>)`` - where
        ``<base_field>`` is the parent-relation prefix in expanded child
-       filter names like ``"genres__id"`` (Django ``__`` source paths per
-       spec-027 #"rebuild ORM paths"); the relevant definition is the
-       target ``DjangoType`` (spec-027
-       #"the relation target (`owner_definition.related_target_for(field_name)`)").
+       filter names like ``"genres__id"`` (Django ``__`` source paths); the
+       relevant definition is the target ``DjangoType``
+       (spec-027-filters-0_0_8.md #"read through `owner_definition.related_target_for`").
 
     Returns the ``_GlobalIDTarget`` (definition, row path from the walk, and the
     off-pk id slot when its GlobalID is not its primary key), resolved once per ``filter()``
@@ -2758,14 +2757,14 @@ def _decode_and_validate_global_id(
     """Decode `value` to a node id and validate its type and target id per strategy.
 
     Accepts both raw `str` and `strawberry.relay.GlobalID` objects per
-    spec-027 #"Accepts both raw". The accepted `type_name` payload(s) are
+    spec-027-filters-0_0_8.md #"Accepts both raw". The accepted `type_name` payload(s) are
     strategy-aware (spec-031 Decision 13): under the resolved owner/target
     definition's recorded `effective_globalid_strategy`, an emitted model-label
     ID round-trips while the bare GraphQL type name is rejected (and vice
     versa for the `type` strategy). Raises `GraphQLError("GlobalID type
     mismatch: filter expects <expected> but received <actual>")` when the
     decoded `type_name` does not name the target for the three framework
-    strategies (spec-027 #"filter expects <expected> but received <actual>",
+    strategies (spec-027-filters-0_0_8.md #"filter expects <expected> but received <actual>",
     strategy-aware, spec-031 Decision 13): `_slot_names_target` resolves a
     type-name slot through the executing schema's published names exactly as
     decode does, and `<expected>` is `_accepted_globalid_type_names`. A received
@@ -2799,8 +2798,8 @@ def _decode_and_validate_global_id(
     handled by the callers) and an explicit `[]` (match-none, handled by
     `GlobalIDMultipleChoiceFilter`) remain non-error paths.
     `GlobalIDMultipleChoiceFilter` passes `index` so the rejected list element is
-    named in the mismatch, malformed, and empty-id messages per spec-027
-    #"validates every element of the list independently". The resolved target's
+    named in the mismatch, malformed, and empty-id messages per
+    spec-027-filters-0_0_8.md #"validates every element of the list". The resolved target's
     id slot owns the final coercion, the field the node field coerces against
     (``relay.py::_coerce_pk_or_none``): its ``models.Field`` primary key, or the
     column a consumer ``relay.NodeID[...]`` annotation names. An ID with a
@@ -3029,7 +3028,7 @@ class GlobalIDFilter(Filter):
     is used. Its cleaning passes the input through without CharField's text coercion.
 
     Accepts both raw `str` and `strawberry.relay.GlobalID` objects per
-    spec-027 #"Accepts both raw". Validates the decoded `type_name` against the
+    spec-027-filters-0_0_8.md #"Accepts both raw". Validates the decoded `type_name` against the
     strategy-aware accepted set (resolved through the parent filterset's bound owner's
     `related_target_for(field_name)`, or the owner itself when the filter targets the
     own PK; a `field_name` starting at a `FilteredRelation` alias of the queryset it
@@ -3115,7 +3114,7 @@ class _GlobalIDMultipleChoiceField(MultipleChoiceField):
     stock field rejected EVERY GlobalID at form-clean time before the
     filter's own decode/validate could run. GlobalID list elements are
     decoded and type-checked in `GlobalIDMultipleChoiceFilter.filter`
-    (per spec-027 #"validates every element of the list independently"), not against a
+    (per spec-027-filters-0_0_8.md #"validates every element of the list"), not against a
     fixed set, so this field's `validate` runs only `Field.validate` (the `required`
     check), never the per-member `valid_value`, and defers validation to the filter.
     Same contract as ``graphene_django/forms/forms.py::GlobalIDMultipleChoiceField`` minus its
@@ -3148,8 +3147,8 @@ class _GlobalIDMultipleChoiceField(MultipleChoiceField):
 class GlobalIDMultipleChoiceFilter(MultipleChoiceFilter):
     """Multi-value sibling of `GlobalIDFilter`.
 
-    Validates every list element independently per spec-027
-    #"validates every element of the list independently"; a single wrong-type element
+    Validates every list element independently per
+    spec-027-filters-0_0_8.md #"validates every element of the list"; a single wrong-type element
     rejects the whole input with the offending index named in the error
     message.
 

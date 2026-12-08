@@ -318,16 +318,19 @@ def test_factory_raises_when_reachable_related_orderset_is_empty() -> None:
 def test_factory_dedupes_double_enqueued_target_via_seen_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Covers ``utils/inputs.py::GeneratedInputArgumentsFactory._ensure_built`` #"if set_cls in seen:".
+    """Covers the pop-time ``seen`` skip of ``GeneratedInputArgumentsFactory._ensure_built``.
+
+    utils/inputs.py::GeneratedInputArgumentsFactory._ensure_built #"if id(set_cls) in seen:".
 
     The existing ``test_factory_handles_cycles_via_seen_set`` pins the same
-    helper's enqueue-time #"if target is not None and target not in seen:"
-    gate; this test counts the pop-time traversal reads. To force a double-enqueue, declare an
+    helper's enqueue-time gate
+    (utils/inputs.py::GeneratedInputArgumentsFactory._ensure_built #"id(target) not in seen:");
+    this test counts the pop-time traversal reads. To force a double-enqueue, declare an
     orderset with TWO ``RelatedOrder`` instances pointing to the SAME
     target -- both walk the ``related_orders.values()`` loop while the
     target is not yet in ``seen`` (the parent class is still in flight),
     so both enqueue. The first pop processes the target; the second pop
-    hits the ``if set_cls in seen: continue`` skip.
+    hits the ``if id(set_cls) in seen: continue`` skip.
     """
 
     class ChildOrderDedup(OrderSet):

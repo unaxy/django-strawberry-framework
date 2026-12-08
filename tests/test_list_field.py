@@ -159,7 +159,7 @@ pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 def test_djangolistfield_rejects_non_class_argument(non_class: object) -> None:
     """Non-class arguments trip the first guard.
 
-    Pins spec #"DjangoListField requires a DjangoType class; got <repr>".
+    Pins spec-020-list_field-0_0_7.md #"DjangoListField requires a DjangoType class; got <repr>".
     """
     with pytest.raises(
         ConfigurationError,
@@ -173,7 +173,7 @@ def test_djangolistfield_rejects_non_class_argument(non_class: object) -> None:
 def test_djangolistfield_rejects_non_djangotype_class() -> None:
     """A plain class that doesn't subclass ``DjangoType`` is rejected.
 
-    Pins spec #"DjangoListField requires a DjangoType subclass; got <name>".
+    Pins spec-020-list_field-0_0_7.md #"requires a DjangoType subclass; got <name>".
     """
 
     class NotADjangoType:
@@ -189,7 +189,7 @@ def test_djangolistfield_rejects_non_djangotype_class() -> None:
 def test_djangolistfield_rejects_djangotype_without_definition() -> None:
     """An abstract ``DjangoType`` base without ``Meta`` is rejected.
 
-    spec-020 Decision 5 #"is not a registered DjangoType. This usually means".
+    spec-020 Decision 5, spec-020-list_field-0_0_7.md #"is not a registered DjangoType. This".
     Per
     ``django_strawberry_framework/types/base.py::DjangoType.__init_subclass__ #"if meta is None:"``,
     the absence of a ``Meta`` makes
@@ -213,7 +213,7 @@ def test_djangolistfield_rejects_djangotype_without_definition() -> None:
 def test_djangolistfield_rejects_non_callable_resolver() -> None:
     """A non-callable ``resolver=`` is rejected after target-type guards pass.
 
-    Pins spec #"DjangoListField resolver must be callable".
+    Pins spec-020-list_field-0_0_7.md #"DjangoListField resolver must be callable".
     """
 
     class _T(DjangoType):

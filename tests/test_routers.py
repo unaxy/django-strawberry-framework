@@ -41,8 +41,8 @@ own Channels composition (and therefore ``AuthMiddlewareStack``) still lives.
 The WebSocket consumer-injection seam and the actor revalidation matrix (spec-046
 Decision 11 and Decision 16) also live here: the composition rows are
 structural, and the revalidation rows drive real sockets through
-``WebsocketCommunicator`` on BOTH subprotocols. Decision 13 #"Placement" pins
-them at this tier.
+``WebsocketCommunicator`` on BOTH subprotocols. Decision 13
+(spec-046-transport_security-0_0_14.md #"Placement") pins them at this tier.
 
 Revalidation has **two** checkpoints, and the rows are organized around that
 split:
@@ -584,7 +584,8 @@ GATED_SCHEMA = strawberry.Schema(
 # session lifecycle - ``SessionMiddleware`` load, ``django.contrib.auth.logout``,
 # the flush, and the ``Set-Cookie`` expiry - against the same session the open
 # socket is holding. Nothing GraphQL is served here; the socket stays
-# package-tier on the router (spec-046 Decision 13 #"Placement").
+# package-tier on the router (spec-046 Decision 13,
+# spec-046-transport_security-0_0_14.md #"Placement").
 # ---------------------------------------------------------------------------
 
 _LOGOUT_PROBE_PATH = "probe/logout/"
@@ -1740,7 +1741,8 @@ def test_websocket_branch_wraps_origin_validator_outside_the_auth_stack() -> Non
 
     The origin validator sits outside the auth stack, and the ``"http"`` value
     is no ``OriginValidator``; the walk crosses ONE outer layer, the package's own
-    Host validator (spec-046 Decision 19, Decision 13 #"gains an outer layer"). The
+    Host validator (spec-046 Decision 19, Decision 13,
+    spec-046-transport_security-0_0_14.md #"gains an outer layer"). The
     middle unwrap asserts the origin validator's position relative to the auth
     stack.
 
@@ -3645,7 +3647,8 @@ async def test_a_hostile_host_is_denied_before_the_auth_stack_and_the_consumer(
 ) -> None:
     """A hostile ``Host`` is denied before authentication and the consumer (two sentinels).
 
-    spec-046 Decision 19 #"before authentication and before the consumer is constructed**".
+    spec-046 Decision 19,
+    spec-046-transport_security-0_0_14.md #"before the consumer is constructed**".
     "Outermost" is a structural claim; this is the behavioral one. Two sentinels
     that MUST fire on an allowed ``Host`` and MUST NOT fire on a hostile one:
 

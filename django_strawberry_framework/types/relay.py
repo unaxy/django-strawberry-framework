@@ -109,7 +109,8 @@ def install_is_type_of(type_cls: type[DjangoType]) -> None:
     for a returned ORM instance. Without this check, an interface field
     that returns a Django model can fail Strawberry's isinstance check
     and surface as "Cannot determine type for object of model X" at
-    runtime (spec-015 Decision 6 #"injection (Decision-1 borrow) is added unconditionally").
+    runtime (spec-015 Decision 6,
+    spec-015-relay_interfaces-0_0_5.md #"injection (Decision-1 borrow) is added").
 
     A ``strawberry.cast(SomeType, obj)`` mark takes precedence over the
     isinstance fallback, as in upstream's branch: the type answers ``True``
@@ -148,16 +149,16 @@ def apply_interfaces(type_cls: type[DjangoType], definition: DjangoTypeDefinitio
     already inherits a listed interface directly (e.g. consumer wrote
     ``class Foo(DjangoType, relay.Node): class Meta: interfaces =
     (relay.Node,)``) sees no double-injection
-    (spec-015 #"A class that already inherits from one of the listed",
-    spec-015 #"only those not already present in",
-    spec-015 #"Inherited interfaces via parent").
+    (spec-015-relay_interfaces-0_0_5.md #"A class that already inherits from one of the listed",
+    spec-015-relay_interfaces-0_0_5.md #"only those not already present in",
+    spec-015-relay_interfaces-0_0_5.md #"Inherited interfaces via parent").
 
     Raises:
         ConfigurationError: the ``TypeError`` Python raises when the extended
             bases cannot form a consistent MRO or layout is wrapped with the
             offending interface named in the message so consumers see "cannot
-            add interface X" rather than a raw layout error
-            (spec-015 Decision 1 #"never as a raw layout error").
+            add interface X" rather than a raw layout error (spec-015 Decision 1,
+            spec-015-relay_interfaces-0_0_5.md #"never as a raw layout error").
 
     """
     # An MRO identity test, never ``issubclass`` or ``in``: neither an interface's own
@@ -185,7 +186,7 @@ def apply_interfaces(type_cls: type[DjangoType], definition: DjangoTypeDefinitio
 def _check_composite_pk_for_relay_node(type_cls: type[_RelayDjangoType]) -> None:
     """Raise ``ConfigurationError`` when a Relay-declared type has a composite pk.
 
-    Decision 2 (spec-015 #"Composite primary keys (Django 5.2+) are explicitly out of scope"):
+    Decision 2 (spec-015-relay_interfaces-0_0_5.md #"(Django 5.2+) are explicitly out of scope"):
     combining ``relay.Node`` with a composite-primary-key model is explicitly out of scope.
     Detection is Django's ``Options.is_composite_pk``, which reads the live
     ``_meta.pk`` (``Options.pk_fields`` is cached).

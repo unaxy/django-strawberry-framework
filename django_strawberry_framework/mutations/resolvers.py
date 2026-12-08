@@ -1878,7 +1878,7 @@ def coerce_lookup_id(
 
     ``DjangoMutationField`` declares ``id`` as ``strawberry.ID`` - the
     ``node(id: ID!)`` Relay-spec signature the shipped ``DjangoNodeField`` uses
-    (``relay.py::DjangoNodeField`` #"is the Relay-spec signature"), so the package
+    (relay.py::DjangoNodeField #"the Relay-spec signature"), so the package
     owns the id's interpretation **server-side** rather than letting Strawberry's
     argument coercion own it. Which interpretation applies is the target primary's
     Relay shape (``types/relay.py::implements_relay_node``, the same predicate that

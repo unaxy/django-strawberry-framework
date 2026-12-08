@@ -2852,7 +2852,8 @@ def test_the_spec_ordinal_sweep_reports_nothing_for_a_planted_permitted_form(
         "# hold; the spec-030 Decision 7 rule raises; step 3 below runs the decode\n"
         "# the Layer-4 expansion and finalizer subpass 4 materialize the classes\n"
         "# per spec-032 Decision 7. Stage 1 of the flow checks the shape\n"
-        '# (spec-010 #"Decision 2 step 7 defers it"); a queryset sliced 0:5; the goals\n'
+        "# (spec-010 #"
+        '"Decision 2 step 7 defers it"); a queryset sliced 0:5; the goals\n'
         "# DoDs, Goalpost 4, preslice 2 and the goal: keep 3 rows are not pointers\n"
         "# the step (spec-027 Decision 8) runs; Decision 3 rules a lot; Decision 8's rule a user\n"
         "# runs before step 2 (spec-027 Decision 8 orders it) and step 4 (Decision 10a holds it)\n"

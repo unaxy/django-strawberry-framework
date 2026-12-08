@@ -883,7 +883,7 @@ def test_normalize_input_value_returns_empty_for_non_dataclass_non_list_non_none
 
     ``utils/input_values.py::iter_input_items`` returns ``None`` for a
     non-list, non-None object that lacks ``__dataclass_fields__``, and
-    ``utils/input_values.py::iter_active_fields`` #"if items is None:"
+    utils/input_values.py::iter_active_fields #"if items is None:"
     then yields nothing, so ``normalize_input_value`` returns ``[]``. The
     orderset class is not consulted for this guard, so any existing
     ``OrderSet`` subclass works.
@@ -897,7 +897,7 @@ def test_normalize_input_value_returns_empty_for_non_dataclass_non_list_non_none
 
 
 def test_normalize_input_value_skips_attrs_with_no_field_spec_entry() -> None:
-    """Covers ``orders/inputs.py::normalize_input_value`` #"if field.spec is None:".
+    """Covers orders/inputs.py::normalize_input_value #"if field.spec is None:".
 
     The defensive skip: when the dataclass input carries an attribute
     that has no corresponding ``_field_specs`` entry for the orderset
@@ -981,7 +981,7 @@ def test_normalize_input_value_rejects_invalid_direction_type() -> None:
 
 @pytest.mark.usefixtures("_namespace_cleanup")
 def test_normalize_input_value_skips_related_branch_when_child_orderset_is_none() -> None:
-    """Covers ``orders/inputs.py::normalize_input_value`` #"if child_orderset is None:".
+    """Covers orders/inputs.py::normalize_input_value #"if child_orderset is None:".
 
     The placeholder-branch skip: when a ``RelatedOrder`` resolves to
     ``None``, the walker skips the branch silently rather than recursing
