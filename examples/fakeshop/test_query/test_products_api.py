@@ -1521,8 +1521,8 @@ def test_create_item_missing_model_perm_is_denied_no_write() -> None:
 def test_update_item_missing_change_perm_is_denied_no_write() -> None:
     """A caller holding ``add_item`` but lacking ``change_item`` is denied ``updateItem``, no write.
 
-    The live half of the per-operation codename matrix (spec-036 Decision 15 /
-    AR-H3): the actor is granted the explicit ``add_item`` and NOTHING else, so
+    The live half of the per-operation codename matrix (spec-036 Decision 15):
+    the actor is granted the explicit ``add_item`` and NOTHING else, so
     the row can only pass if ``DjangoModelPermission`` mapped ``update`` to
     ``change_item`` rather than to "any products write perm". Driven as
     ``staff_1`` (full visibility, NOT a superuser) against a row the happy-path

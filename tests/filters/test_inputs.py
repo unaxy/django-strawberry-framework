@@ -3162,8 +3162,8 @@ def test_filter_convert_and_normalize_ride_shared_kind_table(
 ) -> None:
     """Convert and normalize walk one most-specific-first filter-class table.
 
-    Two independent ``isinstance`` chains could drift apart (spec-055 C3), so
-    both pass their handlers to ``_dispatch_filter_kind``, which zips them with
+    Two independent ``isinstance`` chains could drift apart, so both pass their
+    handlers to ``_dispatch_filter_kind``, which zips them with
     ``_FILTER_INPUT_KIND_TYPES``; ``object`` is last (the catch-all arm).
     """
     names = function.__code__.co_names

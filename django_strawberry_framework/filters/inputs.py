@@ -1953,7 +1953,7 @@ def _json_value_of(scalar: object) -> str | None:
 
 # Most-specific-first filter-class order. Convert and normalize both walk this
 # via ``_dispatch_filter_kind`` so a new primitive cannot be typed on one ladder and
-# coerced on the other (spec-055 C3). The consumer model-choice pair sits after
+# coerced on the other. The consumer model-choice pair sits after
 # the package relation primitives and before ``BaseCSVFilter`` (its ``in``
 # wrapper is both) and ``ChoiceFilter`` (which ``ModelChoiceFilter``
 # subclasses). ``MultipleChoiceFilter`` (with django-filter's

@@ -14510,7 +14510,7 @@ def test_genre_books_connection_offset_alias_merge_composes_probe_and_marker() -
 def test_book_genres_connection_last_page_with_total_count_stays_counted() -> None:
     """Regression pin: ``last: N`` + ``totalCount`` keeps the count.
 
-    The A2 constant-False path applies ONLY when ``totalCount`` is not observed;
+    The constant-False path applies ONLY when ``totalCount`` is not observed;
     a reversed page that DOES select ``totalCount`` still annotates the partition
     count and serves its true value. Uses ``genresConnection`` (which exposes
     ``totalCount``) on a book with three genres.

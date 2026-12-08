@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 579 done, 93 to do. The CHANGELOG entries filed here moved to
+Progress: 580 done, 92 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3751,6 +3751,22 @@ Progress: 579 done, 93 to do. The CHANGELOG entries filed here moved to
   (both split shapes, six reads, sync / async; 16 rows fail at the parent); failability: the arm forced off and the
   through rows' visible-target filter dropped each fail 16. spec-027 states the served direction in all five homes.
   Postgres and the floor unverified locally. Two verifier rounds
+- [x] 1008. fixed: the thirteen hand-judged plan labels in first-party `.py` prose are restated by content: the
+  lateral-strategy `A1` / `A2` (`test_lateral_strategy_api.py`, `test_library_api.py`,
+  `tests/optimizer/test_lateral_fetch.py`) name the composed offset probe and the constant-False `hasNextPage` shapes;
+  `filters/inputs.py`'s and `tests/filters/test_inputs.py`'s "(spec-055 C3)" is dropped (no Decision owns it); the
+  audit ids `S1` / `S2` / `S4` (`tests/test_views.py` x2, `test_resource_policy_api.py`) cite spec-046 Decision 13,
+  spec-046 Decision 7 and spec-047 Decision 4 by content; `AR-H3` (`test_products_api.py`) keeps only spec-036 Decision
+  15. The plan-label row (`tests/test_ci_governance.py::test_no_comment_docstring_name_or_package_string_carries_a_plan_label`)
+  now reads `A<N>`, `C<N>` and spec-036's `AR-H<N>` / `AR-M<N>` (prose, wrapped at the hyphen, and names): its 25
+  collisions at `edc8c429` were the 13 labels, 10 shelf-code spans now quoted as literals (``"A1"``), the local test
+  serializers `C1` / `C2` in `tests/rest_framework/test_inputs.py` (renamed; the fingerprint never reads the class) and
+  the row's own docstring. `S<N>` stays judged by hand (the S3 storage backend, shelf codes and helper names spell it),
+  as START.md's Style sentence now says; START's rename bullet no longer gives `C<N>` as an ungated example. 21 refused
+  planted rows and widened permitted shapes pin it; failability: `A`, `C`, `AR-H` and `AR-M` each dropped fail exactly
+  their rows, the right boundary and the value-span blanking dropped fail the permitted and corpus rows. Docstring-
+  stripped ASTs unchanged in the 11 comment-only modules. Two verifier rounds plus a comment fix checked by the
+  coordinator
 
 ## To do: found along the way
 
@@ -3847,13 +3863,6 @@ reference only: main has been refactored since.
   answers wrong rows (7 relay cells; the raw tier refuses at build). Item 996's `exact` guard stays as it is, since a
   generalized guard flips a coincidentally right cell. Measured fixing item 1000
   (`.work/evidence/spike-i1000-repro/`), 2026-12-06
-- [ ] 1008. Plan labels of the hand-judged families still in first-party `.py` prose, measured by the plan-label row's
-  own reader at 928's landing: `A1` / `A2` (lateral-strategy work packages, 7 sites: the live
-  `test_lateral_strategy_api.py` x5, `test_library_api.py`, `tests/optimizer/test_lateral_fetch.py`), `spec-055 C3`
-  (`filters/inputs.py`, `tests/filters/test_inputs.py`), `S1` / `S2` / `S4` (`tests/test_views.py` x2,
-  `test_resource_policy_api.py`) and `AR-H3` (`test_products_api.py`): restate each by content, and decide whether the
-  row reads `A<N>` and `AR-H<N>` (no collision measured) while `C<N>` / `S<N>` stay by hand (`C1` / `C2` test classes in
-  `tests/rest_framework/test_inputs.py`, `S3` the storage backend). Found fixing 928
 - [ ] 1009. (robustness) A sliced `Prefetch` child without `to_attr` in a `get_queryset` result reaches Django's raw
   `TypeError` at fetch, where the seal's other `Prefetch`-child checks
   (`utils/querysets.py::_with_prefetch_children_served`: model, alias, window) answer a `ConfigurationError` naming

@@ -306,22 +306,22 @@ def test_reverse_fk_parity_across_pagination_shapes(
 @pytest.mark.parametrize(
     "arguments",
     [
-        # Bounded offset page: the composed probe + marker (A1 lateral half - the
+        # Bounded offset page: the composed probe + marker (its lateral half is the
         # ``fetch_upper_bound`` rn-filter bind, invisible on the SQLite tier).
         pytest.param(f'(first: 2, after: "{_MID_CURSOR}")', id="offset-probe"),
         # Offset overshoot: marker-only, hasNextPage False, no per-parent fallback.
         pytest.param(f'(first: 2, after: "{_OVERSHOOT_CURSOR}")', id="offset-overshoot"),
-        # Unbounded forward: constant-False hasNextPage (A2).
+        # Unbounded forward: constant-False hasNextPage.
         pytest.param("", id="unbounded-constant-false"),
-        # Reversed last:N: constant-False hasNextPage (A2).
+        # Reversed last:N: constant-False hasNextPage.
         pytest.param("(last: 2)", id="reverse-constant-false"),
     ],
 )
 def test_count_free_has_next_page_parity_across_shapes(arguments: str) -> None:
     """Count-free ``hasNextPage`` shapes page byte-identically with NO count.
 
-    The A1 composed offset probe (bounded offset page) and the A2 constant-False
-    shapes (unbounded forward, reversed ``last: N``, offset overshoot) all resolve
+    The composed offset probe (bounded offset page, overshoot included) and the
+    constant-False shapes (unbounded forward, reversed ``last: N``) all resolve
     ``hasNextPage`` without a ``COUNT(1) OVER`` window under BOTH strategies. The
     lateral half of the offset probe depends on the ``fetch_upper_bound``
     rn-filter bind (a raw ``upper_bound`` would read ``hasNextPage`` constantly

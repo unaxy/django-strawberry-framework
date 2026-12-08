@@ -135,7 +135,7 @@ def test_a_filter_relation_named_like_a_metaclass_attribute_filters_through_a_la
     declared: str,
     published: str,
 ) -> None:
-    """``filter: {<name>: {code: {exact: "A1"}}}`` keeps the branch holding shelf ``A1``."""
+    """``filter: {<name>: {code: {exact: "A1"}}}`` keeps the branch holding shelf ``"A1"``."""
     _world()
     schema, branch_filter, _ = _schema(declared)
     assert list(branch_filter.related_filters) == [declared]
@@ -236,7 +236,7 @@ def test_a_lazily_named_branch_filters_as_its_plain_spelling(
     field_name: object,
     predicate: str,
 ) -> None:
-    """The flat leaf and the nested branch both keep the branch holding shelf ``A1``."""
+    """The flat leaf and the nested branch both keep the branch holding shelf ``"A1"``."""
     _world()
     schema = _lazily_named_schema(field_name, gated=False)
     assert _names(schema, f"filter: {{ {predicate} }}") == _expected(["east"])

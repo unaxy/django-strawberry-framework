@@ -1608,16 +1608,16 @@ def test_materialize_collision_message_enriched_with_shape_description() -> None
 def test_schema_fingerprint_sensitive_to_choices_and_help_text() -> None:
     """The hook fingerprint changes when only choice members or help_text differ."""
 
-    class C1(serializers.Serializer[object]):
+    class RedColor(serializers.Serializer[object]):
         color = serializers.ChoiceField(choices=[("r", "R")])
 
-    class C2(serializers.Serializer[object]):
+    class BlueColor(serializers.Serializer[object]):
         color = serializers.ChoiceField(choices=[("b", "B")])
 
     assert serializer_schema_fingerprint(
-        dict(bound_fields(C1())),
+        dict(bound_fields(RedColor())),
     ) != serializer_schema_fingerprint(
-        dict(bound_fields(C2())),
+        dict(bound_fields(BlueColor())),
     )
 
     class H1(serializers.Serializer[object]):
@@ -1692,16 +1692,16 @@ def test_choice_fingerprint_folds_allow_blank(
 def test_schema_fingerprint_sensitive_to_listfield_choice_child_values() -> None:
     """A ``ListField`` choice child's values build its enum, so a hook changing them is drift."""
 
-    class C1(serializers.Serializer[object]):
+    class RedTags(serializers.Serializer[object]):
         tags = serializers.ListField(child=serializers.ChoiceField(choices=[("r", "R")]))
 
-    class C2(serializers.Serializer[object]):
+    class BlueTags(serializers.Serializer[object]):
         tags = serializers.ListField(child=serializers.ChoiceField(choices=[("b", "B")]))
 
     assert serializer_schema_fingerprint(
-        dict(bound_fields(C1())),
+        dict(bound_fields(RedTags())),
     ) != serializer_schema_fingerprint(
-        dict(bound_fields(C2())),
+        dict(bound_fields(BlueTags())),
     )
 
 

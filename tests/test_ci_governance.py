@@ -1782,25 +1782,29 @@ def test_the_release_pattern_widens_with_the_version() -> None:
 #: robustness guards). The Helper-reuse obligations of spec-040 to spec-044
 #: label their bullets ``D<N>``, ``D-N<N>`` (a deliberate non-reuse),
 #: ``D-P<N>`` (a shared helper's one home, or a prohibition) and ``P<N>`` (a
-#: second label on a ``D<N>`` bullet), and spec-055 its work packages ``D<N>``:
-#: at most two digits, so a code point such as ``U+D800`` is not one. Specs
-#: number their requirements ``R<N>`` (spec-035 Decision 6's), and a review
-#: round names its findings the same way: at most two digits, so a build tag
-#: such as ``R8339`` is not one. Case-sensitive: a lowercase ``b1`` or ``r1`` in
-#: prose is a seed value or a local, never a label.
-_PLAN_LABEL_UNHYPHENATED = r"B[1-8]|O[1-6]|G[1-3]|D\d{1,2}|P\d{1,2}|R\d{1,2}"
+#: second label on a ``D<N>`` bullet), spec-055 its work packages ``A<N>``,
+#: ``C<N>`` and ``D<N>``, and the lateral-strategy plan its ``A<N>``: at most
+#: two digits, so a code point such as ``U+D800`` is not one. Specs number their
+#: requirements ``R<N>`` (spec-035 Decision 6's), a review round names its
+#: findings the same way, and spec-036's review names its findings ``AR-H<N>``
+#: and ``AR-M<N>``: at most two digits, so a build tag such as ``R8339`` is not
+#: one. Case-sensitive: a lowercase ``b1``, ``a1`` or ``r1`` in prose is a seed
+#: value or a local, never a label.
+_PLAN_LABEL_UNHYPHENATED = r"B[1-8]|O[1-6]|G[1-3]|D\d{1,2}|P\d{1,2}|R\d{1,2}|A\d{1,2}|C\d{1,2}"
 
-#: The labels in prose: a ``D-N<N>`` / ``D-P<N>`` label wrapped at its hyphen
-#: across comment or docstring lines is still one label.
-_PLAN_LABEL = rf"{_PLAN_LABEL_UNHYPHENATED}|D-\s*[NP]\d{{1,2}}"
+#: The labels in prose: a ``D-N<N>``, ``D-P<N>``, ``AR-H<N>`` or ``AR-M<N>``
+#: label wrapped at its hyphen across comment or docstring lines is still one
+#: label.
+_PLAN_LABEL = rf"{_PLAN_LABEL_UNHYPHENATED}|D-\s*[NP]\d{{1,2}}|AR-\s*[HM]\d{{1,2}}"
 
 PLAN_LABEL_PATTERN = re.compile(rf"(?<!\w)(?:{_PLAN_LABEL})(?!\w)")
 
 #: The same labels in a def or class name, read with its underscores as spaces.
 #: A name holds no hyphen, so a ``D-N<N>`` label is spelled ``d_n<N>`` (read
-#: ``d n<N>``) or ``DN<N>`` (one camel-case word).
+#: ``d n<N>``) or ``DN<N>`` (one camel-case word), and an ``AR-H<N>`` label
+#: ``ar_h<N>`` or ``ARH<N>`` (``AR-M<N>`` likewise).
 PLAN_LABEL_NAME_PATTERN = re.compile(
-    rf"(?<!\w)(?:{_PLAN_LABEL_UNHYPHENATED}|D[-\s]?[NP]\d{{1,2}})(?!\w)",
+    rf"(?<!\w)(?:{_PLAN_LABEL_UNHYPHENATED}|D[-\s]?[NP]\d{{1,2}}|AR[-\s]?[HM]\d{{1,2}})(?!\w)",
     re.IGNORECASE,
 )
 
@@ -1866,25 +1870,25 @@ def test_no_comment_docstring_name_or_package_string_carries_a_plan_label() -> N
     process provenance, and a contract is cited by content, never by ordinal.
     Specs label their own items (``PLAN_LABEL_PATTERN``): the optimizer specs'
     headings and guards, the Helper-reuse obligations' bullets, a work package,
-    a requirement or a review round's finding.
-    Code names the behaviour instead (the plan cache, FK-id elision, the
-    password capture seam, the actor-not-lookup rule), and where exactly one
-    Decision owns the claim it is cited as ``spec-NNN Decision N``, the gated
-    pointer. This row reads every comment, string statement and def/class name
+    a requirement or a review round's finding (``R<N>``, ``AR-H<N>``,
+    ``AR-M<N>``). Code names the behaviour instead (the plan cache, FK-id
+    elision, the password capture seam, the actor-not-lookup rule), and where
+    exactly one Decision owns the claim it is cited as ``spec-NNN Decision N``,
+    the gated pointer. This row reads every comment, string statement and def/class name
     of the sweep corpus, plus every other ``str`` constant in
     ``django_strawberry_framework/``, and refuses a label.
 
     Deliberate limits. A label inside an inline code span that quotes more than
-    the label is not read: seed rows, branch codes, desk names and computed
-    values share the spelling, so a value is quoted as its literal (``"B1"``),
-    and a value written bare in prose is quoted, not exempted. A span holding a
-    bare label is read. A def or class name is read at its underscores and
-    camel-case boundaries (``TestB8Diffing``), never inside one word
-    (``O2OField``, ``P2PLink``). Only the families ``PLAN_LABEL_PATTERN`` lists
-    are read; another plan's labels (spec-055's ``C<N>`` and ``A<N>`` work
-    packages, ``S<N>`` shape ids, review-round ids such as ``AR-H3``) are
-    judged by hand. A non-statement string outside the package (test data,
-    fixtures) is not read.
+    the label is not read: seed rows, branch and shelf codes, desk names and
+    computed values share the spelling, so a value is quoted as its literal
+    (``"B1"``, ``"A1"``), and a value written bare in prose is quoted, not
+    exempted. A span holding a bare label is read. A def or class name is read
+    at its underscores and camel-case boundaries (``TestB8Diffing``), never
+    inside one word (``O2OField``, ``P2PLink``). Only the families
+    ``PLAN_LABEL_PATTERN`` lists are read; a security-audit finding id ``S<N>``
+    is judged by hand, since the S3 storage backend, shelf codes and helper
+    names spell the same letter and digit. A non-statement string outside the
+    package (test data, fixtures) is not read.
     """
     corpus = _sweep_corpus()
     violations, read = _plan_label_entries_in(corpus)
@@ -2072,6 +2076,132 @@ PLANTED_PLAN_LABEL_SHAPES = [
         "MESSAGE = 'see R5'\n",
         ["1: string: 'R5'"],
     ),
+    (
+        "work-package-a-comment",
+        "other",
+        "# the A1 composed probe\n",
+        ["1: comment: 'A1'"],
+    ),
+    (
+        "work-package-a-two-digit-docstring",
+        "other",
+        'def run():\n    """Run.\n\n    The A12 shapes stay count-free.\n    """\n',
+        ["4: docstring: 'A12'"],
+    ),
+    (
+        "work-package-a-test-name",
+        "other",
+        "def test_a2_constant_false():\n    pass\n",
+        ["1: name: 'a2'"],
+    ),
+    (
+        "work-package-a-camel-case-class-name",
+        "other",
+        "class TestA1Probe:\n    pass\n",
+        ["1: name: 'A1'"],
+    ),
+    (
+        "work-package-a-bare-label-code-span",
+        "other",
+        "# Pins ``A2``\n",
+        ["1: comment: 'A2'"],
+    ),
+    (
+        "work-package-a-package-message",
+        "package",
+        "MESSAGE = 'see A3'\n",
+        ["1: string: 'A3'"],
+    ),
+    (
+        "work-package-c-beside-a-spec",
+        "other",
+        "# one dispatch table (spec-055 C3)\n",
+        ["1: comment: 'C3'"],
+    ),
+    (
+        "work-package-c-docstring",
+        "other",
+        'def run():\n    """Run.\n\n    The C12 table zips the arms.\n    """\n',
+        ["4: docstring: 'C12'"],
+    ),
+    (
+        "work-package-c-class-name",
+        "other",
+        "class C1:\n    pass\n",
+        ["1: name: 'C1'"],
+    ),
+    (
+        "work-package-c-test-name",
+        "other",
+        "def test_c2_dispatch():\n    pass\n",
+        ["1: name: 'c2'"],
+    ),
+    (
+        "work-package-c-package-message",
+        "package",
+        "MESSAGE = 'see C4'\n",
+        ["1: string: 'C4'"],
+    ),
+    (
+        "review-finding-high-comment",
+        "other",
+        "# write authorization, AR-H3\n",
+        ["1: comment: 'AR-H3'"],
+    ),
+    (
+        "review-finding-high-wrapped-at-its-hyphen-in-a-docstring",
+        "other",
+        'def run():\n    """Run.\n\n    Denied before the write, AR-\n    H12.\n    """\n',
+        ["4: docstring: 'AR-\\n    H12'"],
+    ),
+    (
+        "review-finding-high-test-name",
+        "other",
+        "def test_ar_h3_denied():\n    pass\n",
+        ["1: name: 'ar h3'"],
+    ),
+    (
+        "review-finding-high-camel-case-class-name",
+        "other",
+        "class TestARH3Denied:\n    pass\n",
+        ["1: name: 'ARH3'"],
+    ),
+    (
+        "review-finding-high-bare-label-code-span",
+        "other",
+        "# Pins ``AR-H4``\n",
+        ["1: comment: 'AR-H4'"],
+    ),
+    (
+        "review-finding-high-package-message",
+        "package",
+        "MESSAGE = 'see AR-H5'\n",
+        ["1: string: 'AR-H5'"],
+    ),
+    (
+        "review-finding-medium-comment",
+        "other",
+        "# keyed to the all-fields sentinel, AR-M3\n",
+        ["1: comment: 'AR-M3'"],
+    ),
+    (
+        "review-finding-medium-wrapped-at-its-hyphen-in-a-comment",
+        "other",
+        "# a duplicate generated name, AR-\n# M6, raises\n",
+        ["1: comment: 'AR-\\nM6'"],
+    ),
+    (
+        "review-finding-medium-test-name",
+        "other",
+        "def test_ar_m2_input_names():\n    pass\n",
+        ["1: name: 'ar m2'"],
+    ),
+    (
+        "review-finding-medium-camel-case-class-name",
+        "other",
+        "class TestARM4Rollback:\n    pass\n",
+        ["1: name: 'ARM4'"],
+    ),
 ]
 
 
@@ -2103,28 +2233,31 @@ def test_the_plan_label_sweep_reports_nothing_for_a_planted_permitted_form(
     A value quoted as its literal in a double or single code span, a code span
     holding more than a label, a token outside the families, glued to a word or
     past two digits (``B9``, ``O7``, ``G4``, ``AB1``, ``B1a``, ``U+D800``,
-    ``P100``, ``R100``, ``D-4``, ``WD3``, ``TR002``, a build tag
-    ``1.4.15-R8339.1``, a base64 node id with an ``R`` between word
-    characters), a lowercase seed value or copy suffix in prose (``r1``,
-    ``-r2``), the gated
-    ``spec-035 Decision N`` / ``spec-040 Decision N`` pointer, a label-shaped run
-    inside one camel-case word of a class name, and a test-data string outside
-    the package.
+    ``P100``, ``R100``, ``A100``, ``C100``, ``AR-H100``, ``AR-M100``, ``D-4``,
+    ``WD3``, ``TR002``, a build tag ``1.4.15-R8339.1``, a base64 node id with an
+    ``R`` between word characters), a lowercase seed value or copy suffix in
+    prose (``r1``, ``a1``, ``-r2``), a security-audit finding id ``S<N>``
+    (judged by hand), the gated ``spec-035 Decision N`` / ``spec-040 Decision
+    N`` pointer, a label-shaped run inside one camel-case word of a class name,
+    and a test-data string outside the package.
     """
     planted = _plant_prose(
         tmp_path,
-        '# rows ``A1`` and ``"B1"``; the key `"G1"`, ``"G2"`` and ``B3 rows``\n'
+        '# rows ``"A1"`` and ``"B1"``; the key `"G1"`, ``"G2"`` and ``B3 rows``\n'
         '# desks ``"D1"`` and ``D2 desks``; the genre ``"P1"``; the row ``"R1"``\n'
         "# B9, O7, G4, AB1 and B1a are not labels; nor is the seed b2\n"
         "# U+D800, P100, R100, D-4 and WD3 are not labels; nor is the seed d1 or p1\n"
         "# TR002, 1.4.15-R8339.1 and Qm9va1R5cGU6MQ== are not labels; nor is r1 or a -r2 copy\n"
+        "# A100, C100, AR-H100, AR-M100 and the bytes ``C3 A9`` are not labels; nor is a1 or c2\n"
+        "# the S3 storage backend and shelf S1 are not labels\n"
         "# spec-035 Decision 3 and spec-040 Decision 6 are the pointers\n"
         "class O2OField:\n"
         "    pass\n"
         "class P2PLink:\n"
         "    pass\n"
         "FIXTURE = 'B1'\n"
-        "DESK = 'D1'\n",
+        "DESK = 'D1'\n"
+        "SHELF = 'A1'\n",
     )
     violations, read = _plan_label_entries_in([planted])
     assert read == 3, read

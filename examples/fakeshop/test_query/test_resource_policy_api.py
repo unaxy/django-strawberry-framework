@@ -1630,7 +1630,7 @@ def test_node_refetch_ids_at_the_bound_are_not_rejected() -> None:
 
 @pytest.mark.django_db
 def test_node_refetch_ids_over_the_bound_are_rejected_before_any_id_is_decoded() -> None:
-    """A tiny document with a large variable payload - the shape S4 names.
+    """A tiny document with a large variable payload, charged by spec-047 Decision 4.
 
     The rejection is charged from the variable list, so no GlobalID is decoded
     and no queryset is built; the query-count assertion is the evidence, since a

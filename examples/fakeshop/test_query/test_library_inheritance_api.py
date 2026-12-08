@@ -1716,8 +1716,8 @@ def test_shelf_labels_filter_shelf_key_matches_both_carriers_and_never_a_hidden_
 ) -> None:
     """``shelf: { exact }`` / ``{ in }`` match the shelf's ``(branch, code)``, hiding ``secret``.
 
-    ``Annex`` also holds an ``A1`` shelf, which no label names: ``central-a1``
-    matches only ``Central``'s ``A1``. The anonymous viewer's key naming the
+    ``Annex`` also holds an ``"A1"`` shelf, which no label names: ``central-a1``
+    matches only ``Central``'s ``"A1"``. The anonymous viewer's key naming the
     hidden ``secret`` shelf matches nothing, as a missing shelf would. Each answer
     is one ``library_shelflabel`` statement.
     """

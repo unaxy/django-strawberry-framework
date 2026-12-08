@@ -619,12 +619,13 @@ def test_sql_offset_shape_keeps_the_marker_row() -> None:
 def test_sql_offset_probe_composes_marker_and_fetch_upper_bound() -> None:
     """The bounded offset page binds ``fetch_upper_bound`` and keeps the marker.
 
-    The load-bearing lateral half of A1: the rn-filter upper bound is
-    ``fetch_upper_bound`` (page bound ``offset + limit`` plus the probe sentinel),
-    NOT the raw ``upper_bound`` - otherwise the lateral offset page would never
-    fetch the sentinel and ``hasNextPage`` would read constantly False on PG only.
-    ``after: 3``, ``first: 2`` with the probe: ``(rn > 3 AND rn <= 6) OR rn = 1``
-    (6 == upper_bound 5 + 1), no count window, byte-parity with the ORM Q.
+    The load-bearing lateral half of the composed offset probe: the rn-filter
+    upper bound is ``fetch_upper_bound`` (page bound ``offset + limit`` plus the
+    probe sentinel), NOT the raw ``upper_bound`` - otherwise the lateral offset
+    page would never fetch the sentinel and ``hasNextPage`` would read constantly
+    False on PG only. ``after: 3``, ``first: 2`` with the probe:
+    ``(rn > 3 AND rn <= 6) OR rn = 1`` (6 == upper_bound 5 + 1), no count window,
+    byte-parity with the ORM Q.
     """
     spec = _built_spec(
         _shelf_books_request(offset=3, limit=2, with_total_count=False, next_page_probe=True),

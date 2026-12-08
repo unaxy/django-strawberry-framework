@@ -1,7 +1,7 @@
 """Package-tier contracts for the package's Django GraphQL views.
 
 Deliberately narrow: this file holds only what a live request cannot express
-(spec-046 Decision 13, Placement). Every request-shaped S1 proof - project
+(spec-046 Decision 13, Placement). Every request-shaped proof - project
 middleware, ``ALLOWED_HOSTS``, CSRF, security headers, cache policy, exact
 routing, and the per-mount IDE / GET controls - is earned over fakeshop's real
 ``/graphql/`` in ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -305,11 +305,11 @@ def test_an_unknown_as_view_kwarg_is_rejected_by_djangos_class_attribute_guard(
 ) -> None:
     """Django's ``View.as_view`` admits only keywords that are already class attributes.
 
-    The consequence a later slice depends on: a view keyword the package wants to
-    accept (the S2 body cap's per-mount override) has to be declared as a CLASS
-    attribute on the package view, not merely handled in ``__init__``. The bogus
-    keyword here is deliberately unrelated to any planned one so this test never
-    has to change when that lands.
+    The consequence the body cap's per-mount override depends on: a view keyword
+    the package accepts (``max_request_body_bytes``, spec-046 Decision 7) has to
+    be declared as a CLASS attribute on the package view, not merely handled in
+    ``__init__``. The bogus keyword here is deliberately unrelated to any package
+    keyword, so this test does not change when the package's keywords do.
     """
     with pytest.raises(TypeError, match="invalid keyword"):
         view_class.as_view(schema=SCHEMA, not_a_view_kwarg=1)
