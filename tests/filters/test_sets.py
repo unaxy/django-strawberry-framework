@@ -6627,7 +6627,7 @@ def test_run_permission_checks_recurses_into_logical_branches(
     of one top-level call; a field appearing in multiple ``or`` arms
     fires its gate ONCE per call (the gate's logic is idempotent, so
     multi-firing is functionally harmless but produces duplicate audit
-    log entries - the R4 contract dedupes to avoid that).
+    log entries, which the per-call dedup avoids).
     """
     fired: list[str] = []
 

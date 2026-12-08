@@ -1783,10 +1783,12 @@ def test_the_release_pattern_widens_with_the_version() -> None:
 #: label their bullets ``D<N>``, ``D-N<N>`` (a deliberate non-reuse),
 #: ``D-P<N>`` (a shared helper's one home, or a prohibition) and ``P<N>`` (a
 #: second label on a ``D<N>`` bullet), and spec-055 its work packages ``D<N>``:
-#: at most two digits, so a code point such as ``U+D800`` is not one.
-#: Case-sensitive: a lowercase ``b1`` in prose is a seed value or a local, never
-#: a label.
-_PLAN_LABEL_UNHYPHENATED = r"B[1-8]|O[1-6]|G[1-3]|D\d{1,2}|P\d{1,2}"
+#: at most two digits, so a code point such as ``U+D800`` is not one. Specs
+#: number their requirements ``R<N>`` (spec-035 Decision 6's), and a review
+#: round names its findings the same way: at most two digits, so a build tag
+#: such as ``R8339`` is not one. Case-sensitive: a lowercase ``b1`` or ``r1`` in
+#: prose is a seed value or a local, never a label.
+_PLAN_LABEL_UNHYPHENATED = r"B[1-8]|O[1-6]|G[1-3]|D\d{1,2}|P\d{1,2}|R\d{1,2}"
 
 #: The labels in prose: a ``D-N<N>`` / ``D-P<N>`` label wrapped at its hyphen
 #: across comment or docstring lines is still one label.
@@ -1863,7 +1865,8 @@ def test_no_comment_docstring_name_or_package_string_carries_a_plan_label() -> N
     START.md "Style the maintainer cares about": plan and slice numbering is
     process provenance, and a contract is cited by content, never by ordinal.
     Specs label their own items (``PLAN_LABEL_PATTERN``): the optimizer specs'
-    headings and guards, the Helper-reuse obligations' bullets, a work package.
+    headings and guards, the Helper-reuse obligations' bullets, a work package,
+    a requirement or a review round's finding.
     Code names the behaviour instead (the plan cache, FK-id elision, the
     password capture seam, the actor-not-lookup rule), and where exactly one
     Decision owns the claim it is cited as ``spec-NNN Decision N``, the gated
@@ -1878,11 +1881,10 @@ def test_no_comment_docstring_name_or_package_string_carries_a_plan_label() -> N
     bare label is read. A def or class name is read at its underscores and
     camel-case boundaries (``TestB8Diffing``), never inside one word
     (``O2OField``, ``P2PLink``). Only the families ``PLAN_LABEL_PATTERN`` lists
-    are read; another plan's labels (requirement ids ``R<N>``, spec-055's
-    ``C<N>`` and ``A<N>`` work packages, ``S<N>`` shape ids, review-round ids
-    such as ``AR-H3``) share their letters with seed data and are judged by
-    hand. A non-statement string outside the package (test data, fixtures) is
-    not read.
+    are read; another plan's labels (spec-055's ``C<N>`` and ``A<N>`` work
+    packages, ``S<N>`` shape ids, review-round ids such as ``AR-H3``) are
+    judged by hand. A non-statement string outside the package (test data,
+    fixtures) is not read.
     """
     corpus = _sweep_corpus()
     violations, read = _plan_label_entries_in(corpus)
@@ -2034,6 +2036,42 @@ PLANTED_PLAN_LABEL_SHAPES = [
         "MESSAGE = 'see P4'\n",
         ["1: string: 'P4'"],
     ),
+    (
+        "requirement-range",
+        "other",
+        "# the entry contract, R1-R3\n",
+        ["1: comment: 'R1'", "1: comment: 'R3'"],
+    ),
+    (
+        "requirement-two-digit-docstring",
+        "other",
+        'def run():\n    """Run.\n\n    The R12 contract dedupes the gate.\n    """\n',
+        ["4: docstring: 'R12'"],
+    ),
+    (
+        "requirement-test-name",
+        "other",
+        "def test_r4_dedup():\n    pass\n",
+        ["1: name: 'r4'"],
+    ),
+    (
+        "requirement-camel-case-class-name",
+        "other",
+        "class TestR2Entry:\n    pass\n",
+        ["1: name: 'R2'"],
+    ),
+    (
+        "requirement-bare-label-code-span",
+        "other",
+        "# Pins ``R1``\n",
+        ["1: comment: 'R1'"],
+    ),
+    (
+        "requirement-package-message",
+        "package",
+        "MESSAGE = 'see R5'\n",
+        ["1: string: 'R5'"],
+    ),
 ]
 
 
@@ -2065,7 +2103,10 @@ def test_the_plan_label_sweep_reports_nothing_for_a_planted_permitted_form(
     A value quoted as its literal in a double or single code span, a code span
     holding more than a label, a token outside the families, glued to a word or
     past two digits (``B9``, ``O7``, ``G4``, ``AB1``, ``B1a``, ``U+D800``,
-    ``P100``, ``D-4``, ``WD3``), a lowercase seed value in prose, the gated
+    ``P100``, ``R100``, ``D-4``, ``WD3``, ``TR002``, a build tag
+    ``1.4.15-R8339.1``, a base64 node id with an ``R`` between word
+    characters), a lowercase seed value or copy suffix in prose (``r1``,
+    ``-r2``), the gated
     ``spec-035 Decision N`` / ``spec-040 Decision N`` pointer, a label-shaped run
     inside one camel-case word of a class name, and a test-data string outside
     the package.
@@ -2073,9 +2114,10 @@ def test_the_plan_label_sweep_reports_nothing_for_a_planted_permitted_form(
     planted = _plant_prose(
         tmp_path,
         '# rows ``A1`` and ``"B1"``; the key `"G1"`, ``"G2"`` and ``B3 rows``\n'
-        '# desks ``"D1"`` and ``D2 desks``; the genre ``"P1"``\n'
+        '# desks ``"D1"`` and ``D2 desks``; the genre ``"P1"``; the row ``"R1"``\n'
         "# B9, O7, G4, AB1 and B1a are not labels; nor is the seed b2\n"
-        "# U+D800, P100, D-4 and WD3 are not labels; nor is the seed d1 or p1\n"
+        "# U+D800, P100, R100, D-4 and WD3 are not labels; nor is the seed d1 or p1\n"
+        "# TR002, 1.4.15-R8339.1 and Qm9va1R5cGU6MQ== are not labels; nor is r1 or a -r2 copy\n"
         "# spec-035 Decision 3 and spec-040 Decision 6 are the pointers\n"
         "class O2OField:\n"
         "    pass\n"

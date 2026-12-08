@@ -5111,7 +5111,7 @@ def test_mutation_id_only_relation_still_records_elision() -> None:
 # TODO(BACKLOG polymorphic_interface_connections - the abstract-return optimizer entry card): add
 # the fragment-narrowing walker pins here. The named test roster is spec-035's deferred test
 # plan; the classifier they pin is spec-035 Decision 6, and they are unreachable until that card
-# builds the abstract-return production-entry contract (R1).
+# builds the abstract-return production-entry contract.
 # Pseudocode: synthesize interface/union-like selection trees and registered
 # DjangoType definitions; assert sibling concrete fragments are skipped whole,
 # inherited-interface fragments still inline, same-named sibling relations do

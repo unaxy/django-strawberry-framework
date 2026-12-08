@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 576 done, 94 to do. The CHANGELOG entries filed here moved to
+Progress: 577 done, 94 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3712,6 +3712,19 @@ Progress: 576 done, 94 to do. The CHANGELOG entries filed here moved to
   `tests/forms/test_resolvers.py::test_a_json_form_field_presenting_unreadable_text_refuses_only_a_value_sent`
   (`sent` / `omitted`; failability: the sent bind skipping the field's `prepare_value` fails `sent`, re-presenting an
   omitted field fails `omitted`). One verifier round plus a docs round checked by the coordinator. No package code
+- [x] 928. fixed: the five `R<N>` ids in first-party `.py` prose are restated by content: the four `(R1)` sites
+  (`optimizer/walker.py::_walk_selections`, `::_selected_scalar_names`, the `tests/optimizer/test_walker.py` and
+  `tests/optimizer/test_extension.py` module comments) name the abstract-return production-entry contract and cite
+  spec-035 Decision 6 where the sentence did not already; `tests/filters/test_sets.py`'s "the R4 contract" (a review
+  round's finding) states the once-per-call permission dedup. The plan-label row
+  (`tests/test_ci_governance.py::test_no_comment_docstring_name_or_package_string_carries_a_plan_label`) now refuses a
+  word-bounded `R<N>` of up to two digits (`_PLAN_LABEL_UNHYPHENATED`): its corpus (673 files, 68,815 texts) held no
+  other `R<N>`, so START.md's "share letters with seed data" premise was measured false and dropped; START.md's Style
+  sentence and the row's docstring list `R<N>` with the gated families. Six planted refused shapes and the permitted
+  `TR002`, `1.4.15-R8339.1`, a base64 id, ``"R1"``, `R100`, `r1` / `-r2` pin it; failability: `R` dropped fails the six,
+  the right boundary dropped or `R\d{1,3}` fails the permitted row. Docstring-stripped ASTs unchanged outside the
+  governance module. Markdown `R<N>` vocabularies (spec-035, BACKLOG, spec-060/070 reproductions) stay. One verifier
+  round plus a tests round checked by the coordinator. Filed 1008
 
 ## To do: found along the way
 
@@ -3758,11 +3771,6 @@ Progress: 576 done, 94 to do. The CHANGELOG entries filed here moved to
   `filters/sets.py::FilterSet._requires_bound_form` reads requiredness only from the set's own non-deferred filters
   (`extra["required"]`), never from a consumer form, while README says such a form "still validates it (a `required`
   one refuses the request)". Probe cell X2 `child_req=True flat=True form=dj` in the 852 research grid. Found fixing 852
-- [ ] 928. Requirement ids `R<N>` in first-party prose (spec-035 Decision 6's `R1`-`R3` at
-  `optimizer/walker.py` x2, `tests/optimizer/test_walker.py`, `tests/optimizer/test_extension.py`, and
-  `tests/filters/test_sets.py`'s "the R4 contract", a review-round id that resolves nowhere): restate each by content
-  and decide whether the plan-label row reads `R<N>` (no data collisions measured), after 766 lands its gate on the
-  beside-a-Decision form. Found fixing 767
 - [ ] 929. (robustness) The spec-section-ordinal row's Decision sub-ordinal reading
   (`tests/test_ci_governance.py::DECISION_SUB_ORDINAL_PATTERN`) misses spellings no corpus site uses yet: a line break
   after the separator punctuation (`spec-027 Decision 8,` then `step 3` on the next docstring line), a ` -- `
@@ -3825,6 +3833,13 @@ reference only: main has been refactored since.
   answers wrong rows (7 relay cells; the raw tier refuses at build). Item 996's `exact` guard stays as it is, since a
   generalized guard flips a coincidentally right cell. Measured fixing item 1000
   (`.work/evidence/spike-i1000-repro/`), 2026-12-06
+- [ ] 1008. Plan labels of the hand-judged families still in first-party `.py` prose, measured by the plan-label row's
+  own reader at 928's landing: `A1` / `A2` (lateral-strategy work packages, 7 sites: the live
+  `test_lateral_strategy_api.py` x5, `test_library_api.py`, `tests/optimizer/test_lateral_fetch.py`), `spec-055 C3`
+  (`filters/inputs.py`, `tests/filters/test_inputs.py`), `S1` / `S2` / `S4` (`tests/test_views.py` x2,
+  `test_resource_policy_api.py`) and `AR-H3` (`test_products_api.py`): restate each by content, and decide whether the
+  row reads `A<N>` and `AR-H<N>` (no collision measured) while `C<N>` / `S<N>` stay by hand (`C1` / `C2` test classes in
+  `tests/rest_framework/test_inputs.py`, `S3` the storage backend). Found fixing 928
 
 ## To do: holes found re-checking the fixes
 
