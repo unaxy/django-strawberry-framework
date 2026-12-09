@@ -1,17 +1,16 @@
 """The ``DjangoFormMutation`` / ``DjangoModelFormMutation`` bases + ``Meta`` validation + bind.
 
-The form-mutation write surface, riding the ``036`` mutation seams
+The form-mutation write surface uses the model mutation seams
 (``mutations/sets.py``). Two bases (spec-038 Decision 6):
 
 - ``DjangoModelFormMutation`` - subclasses ``DjangoMutation`` and overrides the
   seams (``_resolve_model`` -> ``Meta.form_class._meta.model``, ``_validate_meta``
   -> the ``ModelForm`` matrix, ``build_input`` -> the ``forms/inputs.py``
   generator, ``input_type_name`` / ``input_module_path`` -> the form-input
-  namespace, ``resolve_*`` -> the form pipeline). It rides the
+  namespace). It uses the
   ``DjangoMutation`` metaclass + declaration registry + ``bind_mutations()``
   unchanged, so a ``ModelForm`` mutation binds its model-backed ``<Name>Payload``
-  (``node`` / ``result`` slot) through the SAME phase-2.5 path as the ``036``
-  model mutation.
+  (``node`` / ``result`` slot) through the same phase-2.5 path as the model mutation.
 - ``DjangoFormMutation`` - the model-LESS sibling (a plain ``forms.Form``, no
   model, no ``DjangoType`` object slot). The shared ``DjangoMutationMetaclass``
   registering into its OWN declaration registry (via
@@ -19,25 +18,25 @@ The form-mutation write surface, riding the ``036`` mutation seams
   materializes its form-derived input + the pinned ``{ ok errors }`` payload
   (Decision 6 - no object slot).
 
-The two ``_validate_meta`` overrides are disjoint matrices (spec-038 Decision 6 /
-Decision 10): both require ``Meta.form_class``; the plain base checks
-``issubclass(form_class, forms.ModelForm)`` FIRST and rejects it naming
-``DjangoModelFormMutation`` (the targeted Edge-case message), then requires a
-``forms.Form``, and rejects ANY ``Meta.operation``; the ``ModelForm`` base
-requires a ``forms.ModelForm`` and ``Meta.operation in {"create", "update"}``
+The two ``_validate_meta`` overrides require ``Meta.form_class`` (spec-038
+Decisions 6 and 10). The plain base rejects any ``Meta.operation`` first. After
+checking that a form class was declared, it rejects a ``forms.ModelForm`` with a
+diagnostic naming ``DjangoModelFormMutation`` before the general ``forms.Form``
+subclass check. The model-form base requires a ``forms.ModelForm`` and
+``Meta.operation in {"create", "update"}``
 (``"delete"`` rejected - no form delete pipeline). Field narrowing
 (``Meta.fields`` / ``Meta.exclude`` mutual exclusion + fail-loud) reuses the
 ``forms/inputs.py::resolve_effective_form_fields`` machinery, never a
 re-spelled copy.
 
-**The resolver seams + the form-construction hooks.** The
-``resolve_sync`` / ``resolve_async`` overrides delegate to the
-``forms/resolvers.py`` pipeline; both flavors carry the overridable
-``get_form_kwargs`` / ``get_form`` construction hooks (the plain flavor adds
-``perform_mutate`` and binds ``DjangoMutation.check_permission``), the ``get_form_kwargs``
-waiver is wired into ``build_input`` (the create-required guard is skipped when a
-consumer overrides the construction hook), and the reverse-map
-``field_specs`` are stashed at bind (``_input_field_specs``) for the decode.
+**Resolver dispatch and form construction.** The model-form mutation inherits the model
+mutation's resolver entry methods and supplies the form resolver module and entry names.
+The plain form declares its own resolver entry methods without a row ID argument. Both
+flavors carry the overridable ``get_form_kwargs`` and ``get_form`` construction hooks.
+The plain flavor adds ``perform_mutate`` and binds ``DjangoMutation.check_permission``.
+Overriding either construction hook waives the applicable required-field guard when
+building the input. Bind stashes the reverse-map ``field_specs`` as ``_input_field_specs``
+for the decode.
 """
 
 from __future__ import annotations
@@ -151,8 +150,7 @@ register_subsystem_clear(clear_form_mutation_registry, owner="forms.declarations
 
 
 # Per-finalize-pass form-input build cache keyed by the form shape identity
-# ``(form_class, operation_kind, frozenset(effective field names),
-# ``forms/inputs.py::_form_basis_content_identity(form_class, form_fields))`` -
+# ``(form_class, operation_kind, frozenset(effective field names), basis content identity)`` -
 # the form twin of ``mutations/sets.py::_shape_build_cache``. Without it each
 # ``build_input`` call would build a FRESH ``@strawberry.input`` class object, so
 # two mutations over the same form + effective set would hand the materialize
@@ -161,11 +159,11 @@ register_subsystem_clear(clear_form_mutation_registry, owner="forms.declarations
 # object, so ``materialize_form_input_class`` dedupes idempotently (the same
 # dedupe contract the model flavor's ``_shape_build_cache`` provides) - and the
 # 4th component is what makes "identical shapes" decidable for a CUSTOM
-# ``get_form_fields`` hook: the basis CONTENT (per-field converter type,
-# requiredness, relation target) is the quantity the hook contributes on top of
-# the form class, so two mutations sharing ONE hook (an intermediate base) or
-# producing identical bases dedupe, while a stateful hook returning different
-# content builds separately and stays loud at the materialize ledger. The cache
+# ``get_form_fields`` hook. Each basis entry records the field name, field class,
+# effective requiredness, queryset model when present, and choice narrowing.
+# Identical bases reuse one class, including when mutations inherit a stable
+# hook. A stateful hook that returns a different basis builds separately. The
+# ledger reports a collision if the published names coincide. The cache
 # VALUE is the
 # ``(input_cls, field_specs)`` pair: the reverse-map
 # ``field_specs`` MUST survive the dedupe so the bind can stash them on the mutation
@@ -201,12 +199,11 @@ def _mutation_form_fields(
     mutation_cls: type[DjangoModelFormMutation | DjangoFormMutation],
     form_class: FormClass,
 ) -> dict[str, forms.Field]:
-    """Resolve a mutation's overridable form-field hook for one build pass.
+    """Resolve and normalize a mutation's form-field hook.
 
-    Both flavors' ``_validate_meta`` and ``build_input`` route through this one
-    call site, so the hook runs at class creation. Whatever the hook raises
-    propagates unchanged, and its return is validated by
-    ``normalize_form_field_basis``.
+    The same hook runs for class validation, input-name derivation and input building.
+    Hook exceptions propagate unchanged. ``normalize_form_field_basis`` validates and
+    copies the returned mapping.
     """
     return normalize_form_field_basis(form_class, mutation_cls.get_form_fields())
 
@@ -234,10 +231,10 @@ def _cached_build_form_input(
     dedupe onto one class object - the per-shape dedupe contract the module
     comment pins - while a stateful hook returning different content per class
     keys separately, builds separately, and stays LOUD at the materialize ledger
-    (never a silent share of a wrong shape). The create-required-narrowing guard
-    (``guard_create_required_fields``) runs PER declaration, BEFORE the cache
-    lookup, so a waiving mutation that materializes a narrowed shape first cannot
-    suppress the guard for a later non-waiving mutation reusing the cached shape
+    (never a silent share of a wrong shape). The per-declaration required-field guards
+    run before the cache lookup. Create checks all dropped required fields and update
+    checks dropped required column-less fields. A mutation that waives its guard and
+    builds a narrowed shape first cannot suppress a later declaration's guard
     (the cache key excludes ``guard_required`` - spec-038 Decision 7). The class-level
     model-choice refusal (``require_class_choice_models``) runs per declaration for the
     same reason: ``binds_class_fields`` (the form binds its class-level fields and the
@@ -246,9 +243,10 @@ def _cached_build_form_input(
     lets a later default-``get_form`` mutation skip the refusal. It reads every declared
     field for an update, whose bound form validates them all, and for a create only the
     input's own fields the input makes required, which every create sends.
-    Every kind then builds its own input through ``build_form_input_class`` (the
-    guard already ran); ``PARTIAL`` is never create-required guarded - it widens
-    model-backed fields optional.
+    Choice narrowing in the basis projection also reports a refusal for an emitted
+    field before lookup, including when a sibling already built the input shape.
+    The first build of each shape uses ``build_form_input_class`` after the guard.
+    ``PARTIAL`` widens model-backed fields to optional.
 
     Returns the ``(input_cls, field_specs)`` pair so the reverse-map specs
     survive the per-shape dedupe and reach the bind's ``_input_field_specs`` stash
@@ -263,18 +261,11 @@ def _cached_build_form_input(
     )
     effective = tuple(effective_fields)
 
-    # Run the create-required-narrowing guard PER declaration, BEFORE the per-shape
-    # cache lookup (the load-bearing ordering, spec-039 Decision 7): the
-    # cache key excludes ``guard_required``, so a waiving mutation
-    # (``guard_required=False``, having overridden ``get_form_kwargs`` / ``get_form``)
-    # that materializes this shape FIRST must not suppress the guard for a later
-    # non-waiving mutation reusing the same cached shape - the guard is tied to the
-    # declaration, not the built input shape (spec-038 Decision 7). The create
-    # shape rejects ANY dropped required field; the partial (update) shape rejects
-    # only dropped required COLUMN-LESS fields - a model-backed
-    # required field is widened optional and an omitted one is cleaned from the row, but
-    # a column-less extra has no stored value, so dropping it finalizes a form that
-    # can never validate.
+    # Run the required-field guard before cache lookup for each declaration
+    # (spec-038 Decision 7). The key excludes ``guard_required`` so an earlier
+    # declaration that waived its guard cannot suppress the next declaration's check.
+    # Creates check every dropped required field. Partial updates check dropped
+    # required column-less fields because only backed fields have a stored initial.
     if binds_class_fields:
         if operation_kind == PARTIAL:
             require_class_choice_models(form_class, form_fields)
@@ -298,11 +289,16 @@ def _cached_build_form_input(
             form_fields=form_fields,
         )
 
+    effective_field_names = frozenset(effective)
     cache_key = (
         form_class,
         operation_kind,
-        frozenset(effective),
-        _form_basis_content_identity(form_class, form_fields),
+        effective_field_names,
+        _form_basis_content_identity(
+            form_class,
+            form_fields,
+            effective_field_names=effective_field_names,
+        ),
     )
     return get_or_store_shape_build(_form_shape_build_cache, cache_key, _build)
 
@@ -343,12 +339,12 @@ def _build_and_stash_form_input(
 ) -> type[object]:
     """Build + materialize a form input and stash its reverse map (both flavors' ``build_input`` tail).
 
-    The shared body the two bases' ``build_input`` seams differ in only by their
+    The two bases select their
     ``operation_kind`` (``CREATE`` / ``PARTIAL`` for the ``ModelForm`` flavor, the
     ``FORM`` sentinel for the plain flavor) and their waiver ``base`` (the framework
     base whose default ``get_form_kwargs`` / ``get_form`` an override is detected
-    against). Routes through ``_cached_build_form_input`` (per-shape dedupe +
-    per-declaration create-required guard) and the shared
+    against). This helper calls ``_cached_build_form_input`` for shape reuse and
+    per-declaration required-field guards, then the shared
     ``write_mixins.py::build_and_stash_input``, which materializes
     the class into ``forms.inputs`` and stashes the reverse-map ``field_specs`` on
     the mutation (``cls._input_field_specs``) for the decode. The form's
@@ -447,7 +443,7 @@ class _FormConstructionHooks:
         ``instance`` is non-``None`` (the ``ModelForm`` update path binds the located
         row; create / plain pass ``None`` so no ``instance=`` kwarg is sent). A consumer
         overrides this to inject extra constructor kwargs (a kwarg-requiring form's
-        ``user=``), which waives the create-required guard.
+        ``user=``). Either construction hook can waive the applicable required-field guard.
         """
         del info  # the default ignores ``info``; an override may consult it.
         kwargs: dict[str, object] = {"data": data, "files": files}
@@ -557,7 +553,7 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
     @classmethod
     @override
     def _resolve_model(cls, meta: type[object]) -> object:
-        """Resolve the model from ``Meta.form_class._meta.model`` (the ``036`` seam override).
+        """Resolve the model from ``Meta.form_class._meta.model`` for the model mutation base.
 
         Returns ``None`` for a missing ``form_class`` / a form with no ``_meta`` /
         a ``ModelForm`` whose ``_meta.model`` is unset. ``_validate_meta`` has
@@ -663,9 +659,8 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
             select_for_update=select_for_update,
         )
 
-    # The form-input namespace (``forms.inputs``), overriding the ``036`` model
-    # default (``mutations.inputs``) so a ``ModelForm`` mutation's lazy ``data:``
-    # ref resolves the form-derived input, not a model-column input.
+    # The model-form mutation's lazy ``data:`` reference resolves its generated
+    # input in ``forms.inputs``.
     input_module_path: ClassVar[str] = FORMS_INPUTS_MODULE_PATH
 
     @classmethod
@@ -677,25 +672,18 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
     ) -> type[object] | None:
         """Build + materialize the operation's form-derived input (the seam override).
 
-        Mirrors the ``036`` ``DjangoMutation.build_input`` one-input-per-operation
-        shape: a ``create`` materializes the ``CREATE``-shaped ``<FormClass>Input``,
-        an ``update`` materializes the ``PARTIAL``-shaped
-        ``<FormClass>PartialInput``. The input comes from the form-input generator (the
-        form's ``base_fields``, the symmetric model-backed converters), NOT the
-        model's editable columns. Materialized into ``forms.inputs`` via
-        ``materialize_form_input_class`` so the lazy ``data:`` ref resolves there.
+        Like ``DjangoMutation.build_input``, create materializes ``<FormClass>Input``
+        and update materializes ``<FormClass>PartialInput``. The input generator uses
+        ``get_form_fields()`` as its basis, which defaults to the form's ``base_fields``.
+        The materializer stores the result in ``forms.inputs`` for the lazy ``data:``
+        reference.
 
-        The **create** path runs the create-required-narrowing guard (a
-        ``Meta.fields`` / ``Meta.exclude`` dropping a still-declared required form
-        field raises - a bound form could never validate without it); the **update**
-        path builds the partial directly (no create-required guard - the partial
-        widens model-backed fields optional). Routes through
-        ``_cached_build_form_input`` so two mutations over the same form + effective
-        set reuse one class object and dedupe idempotently at materialize.
+        The guard checks dropped required fields on create and dropped required
+        column-less fields on update. A partial input widens model-backed fields
+        to optional. ``_cached_build_form_input`` reuses one class for the same form,
+        operation shape, effective field names and basis content.
 
-        ``guard_required`` is waived (``False``) when the concrete mutation
-        overrides ``get_form_kwargs`` / ``get_form``: the
-        override injects whatever fields a narrowing dropped, so the guard trusts it.
+        An override of either ``get_form_kwargs`` or ``get_form`` waives the applicable guard.
         The reverse-map ``field_specs`` are stashed on the mutation
         (``cls._input_field_specs``) so the decode can produce a
         form-field-keyed payload (the decode reverse map).
@@ -794,7 +782,8 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
         - **unknown ``Meta`` key** - the typo guard over
           ``_ALLOWED_PLAIN_FORM_META_KEYS`` (no ``operation``, no ``model``).
         - **missing ``form_class``** - a clean error naming the key.
-        - **``form_class`` is a ``forms.ModelForm``** - checked FIRST, rejected
+        - **``form_class`` is a ``forms.ModelForm``** - rejected before the general
+          ``forms.Form`` subclass check,
           naming ``DjangoModelFormMutation`` as the correct base (the targeted
           Edge-case message: without this a bare ``forms.Form`` gate would reject a
           ``ModelForm`` with a confusing generic message, and a let-through
@@ -803,8 +792,6 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
           two-base split).
         - **``form_class`` not a ``forms.Form``** - the general type gate after the
           targeted ``ModelForm`` reject, via ``require_subclass``.
-        - **any ``Meta.operation``** - rejected outright (a model-less mutation has
-          no model operation - Decision 10).
         - **``fields`` + ``exclude`` both supplied / bare-string / duplicate /
           unknown-name** - via ``resolve_effective_form_fields``.
         - **``permission_classes``** - validated + normalized by the shared
@@ -916,13 +903,11 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
     def build_input(cls, meta: _ValidatedMutationMeta, primary_type: None = None) -> type[object]:
         """Build + materialize the plain form's model-less input (the ``"form"`` sentinel shape).
 
-        A plain form has ONE input (create-shaped, the ``FORM`` sentinel kind -
-        each field's requiredness from ``field.required``), so the bind builds the
-        single ``<FormClass>Input``. Runs the create-required-narrowing guard (a
-        narrowing dropping a required form field raises). Routes through
-        ``_cached_build_form_input`` so two plain mutations over the same form +
-        effective set reuse one class object and dedupe idempotently at materialize
-        (the ``"form"``-sentinel shape identity).
+        Bind builds one ``<FormClass>Input`` with the ``FORM`` operation shape.
+        Declared requiredness applies except that the exact ``NullBooleanField``
+        is optional without a column. The create-required guard checks any dropped
+        required form field. ``_cached_build_form_input`` reuses one class for the
+        same form, operation shape, effective field names and basis content.
 
         ``primary_type`` is the shared seam signature every flavor's
         ``build_input`` carries so ONE drain (``bind_write_declarations``) can

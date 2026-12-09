@@ -8,10 +8,11 @@ neither of which owns a widget:
   binds a range filter's bounds through it;
 - ``widget_keys`` / ``widget_entries`` - every key a widget reads, recursing into a
   ``MultiWidget``'s and PostgreSQL's ``SplitArrayWidget``'s sub-widgets, and the
-  form-data entries binding one value under them; the form flavors bind each field's
-  value through them (``forms/resolvers.py::_bind_under_form_keys``), and the filter
-  side names a flat copy and tells a supplied leaf from an absent one through
-  ``widget_keys`` (``filters/sets.py::_widget_keys``,
+  form-data entries binding one value under them. Form mutations bind values through
+  ``forms/resolvers.py::_bind_under_form_keys`` and filter forms through
+  ``filters/form_binding.py::NormalizedFormValue.render``. Filters use ``widget_keys``
+  to name a flat copy and tell a supplied leaf from an absent one
+  (``filters/sets.py::_widget_keys``,
   ``filters/sets.py::FilterSet._leaf_absent``);
 - ``reads_json_text`` - whether a form field parses the text its widget reads under one
   key as JSON (a ``forms.JSONField``), so a JSON value is bound as the field's
@@ -27,6 +28,7 @@ neither of which owns a widget:
 from __future__ import annotations
 
 import datetime
+import json
 from typing import TYPE_CHECKING
 
 from django import forms
@@ -73,7 +75,7 @@ _SPLIT_ARRAY_WIDGET = import_class_if_importable(
 )
 
 
-# Audited upstream, every published release from the floor to the latest:
+# Upstream widget definitions audited over the listed release ranges:
 #
 #   django-filter 21.1 -> 26.2   ``SuffixedMultiWidget`` reads ``suffixed(name, suffix)`` per
 #                                ``suffixes``: ``RangeWidget`` ``min`` / ``max``,
@@ -142,6 +144,15 @@ def widget_keys(widget: object, key: str) -> list[str]:
     if subs is None:
         return [key]
     return [read for sub_key, sub_widget in subs for read in widget_keys(sub_widget, sub_key)]
+
+
+def _json_value_signature(value: object) -> str | None:
+    """Identify a wire JSON value by content, including its JSON scalar types."""
+    try:
+        return json.dumps(value, sort_keys=True)
+    except (TypeError, ValueError):
+        # A consumer may bind a Python value that was never on the wire.
+        return None
 
 
 def reads_json_text(field: object) -> bool:
@@ -225,10 +236,10 @@ def _decompressed(
     Django's ``MultiWidget.decompress`` takes the field's compressed value, which it "can
     be assumed to be valid" (a ``datetime`` for ``SplitDateTimeWidget``): the value the
     package decodes and binds. Django calls it on an initial it renders or compares, never
-    on form data. A value it answers no list or tuple for has no parts the widget would
-    read: a ``ConfigurationError`` naming the key and the widget's part keys, raised while
-    the form is bound, before ``is_valid()``. Anything else ``decompress`` raises propagates
-    unchanged, a ``ValidationError`` as that value's own refusal.
+    on form data. A non-list, non-tuple answer raises ``ConfigurationError`` at widget
+    binding, naming the key and the widget's part keys. Form mutations bind before
+    validation. Filter forms bind when the bound widget is read, including during cleaning.
+    Exceptions apart from overflow propagate, including ``ValidationError`` for the value.
     An ``OverflowError`` splitting a ``datetime`` is that value's refusal only when
     Django's native ``to_current_timezone`` also overflows: its current-zone wall clock
     leaves years 1..9999, whether or not the database could store it. That is the
@@ -281,11 +292,11 @@ def _unsplittable(
 
 
 def bound_value(bound: Mapping[str, object], name: str) -> object:
-    """Return the value ``bound`` holds under ``name``: a ``MultiValueDict``'s values read whole.
+    """Return the value to bind from ``bound`` under ``name``.
 
-    A ``MultiValueDict`` (a ``QueryDict``) holding one value answers it; one holding several
-    (``setlist(name, [...])``, a ``doseq`` query string) answers the list of them, the
-    inverse of ``_bind_form_values``'s ``setlist``. Any other mapping answers its value.
+    For a ``MultiValueDict`` such as ``QueryDict``, return its single entry unchanged or
+    its full entry list when there are zero or multiple entries. Read other mappings with
+    direct key access.
     """
     if not isinstance(bound, MultiValueDict):
         return bound[name]

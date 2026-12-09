@@ -1618,9 +1618,9 @@ def test_single_value_fields_over_array_columns_update(
 ) -> None:
     """An update writes a named value wrapped, and an omitted one from the form's initial.
 
-    An omitted field binds the one value the form's ``__init__`` presents, so the stored
-    list is kept; a form presenting none binds the stored list, which the field refuses as
-    a field error, and nothing is written.
+    An omitted field cleans the one value ``get_form_kwargs`` supplies as its initial,
+    so the stored list is kept. Without a supplied initial, it cleans the stored list,
+    which the choice field refuses. The mutation reports a field error and writes nothing.
     """
     schema = _pg_one_value_schema(presents_initial=presents_initial)
     with _pg_tagged_note_table() as model:

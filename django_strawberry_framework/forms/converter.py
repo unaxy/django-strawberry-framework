@@ -1,47 +1,25 @@
 """Form-field -> Strawberry annotation conversion + the decode kinds the form resolver reads.
 
-This module is the machinery for the **model-less case**
-(spec-038 Decision 7): a plain ``forms.Form`` field (a ``captcha``, a
-``confirm_email``) has no Django model column and so no read-side equivalent in
-``types/converters.py``. ``convert_form_field`` is the ``forms.Field``-keyed
-registry that maps such a field to its Strawberry annotation + required-ness, in
-the graphene-django ``convert_form_field`` parity shape, raised through the
-package's own ``ConfigurationError``.
+The model-less registry maps declared form fields to Strawberry annotations
+and requiredness (spec-038 Decision 7). The input builder reuses the model
+converters when the input is typed by a resolved column. A column's choice
+enum may narrow to the form's admitted values.
 
-It is NOT a parallel copy of the read-side scalar table. A ``ModelForm`` field
-that HAS a backing model column routes through the read-side
-``convert_scalar`` / ``convert_choices_to_enum`` / ``relation_input_annotation``
-at the ``forms/inputs.py`` build site (keyed on the resolved ``models.Field``),
-so a ``choices`` form field resolves to the SAME generated enum the read
-``DjangoType`` synthesizes (the symmetric wire contract), unless its static choices
-admit fewer of the column's values, when it publishes the generated enum of the
-admitted values (``forms/inputs.py::_form_choice_narrowing``). The bound form still
-reads such a field by its class and widget, so its kind (``form_field_kind``) must agree with
-the column's (``forms/inputs.py::require_column_kind_agreement``). The two key spaces -
-``forms.Field`` here, ``models.Field`` on the read side - stay strictly separate.
+Selected column-backed shapes use the form-field registry too. This includes
+a single-value field over a JSON column holding values as given. The builder
+can choose the element enum when a single-choice form field reads one element
+of a choice array. The builder checks column-kind compatibility separately,
+including scalar form fields that receive a relation key.
 
-**Fail-loud dispatch.** The registry registers each supported class
-*individually* (so subclasses map via the MRO walk - ``EmailField`` /
-``SlugField`` / ``URLField`` / ``RegexField`` under ``CharField``), handles a
-bare ``forms.Field`` as an explicit exact-type special case -> ``str``, and the
-fallthrough (unregistered) default **raises** ``ConfigurationError`` naming the
-field and class. Crucially there is **no base-``forms.Field`` catch-all
-registration**: registering ``forms.Field`` -> ``str`` would shadow the raise so
-every custom ``forms.Field`` subclass silently became ``String`` (the
-graphene-django ``ImproperlyConfigured`` parity, lost). A custom
-``class CustomField(forms.Field)`` with no supported ancestor therefore hits the
-raising default.
+The upstream base field entry in graphene-django is a catch-all. This registry
+reserves its ``str`` conversion for the exact base class and raises
+``ConfigurationError`` for a field unmatched by a precheck or registered ancestor.
 
-**The reverse map.** The generated input GraphQL names follow the
-cross-flavor ``036`` convention (a ``ModelChoiceField`` named ``category`` emits
-``categoryId`` / python attr ``category_id``), but a bound Django form is keyed
-by FORM-field name (``ItemModelForm(data={"category": pk})``, never
-``{"category_id": pk}``). So ``forms/inputs.py`` retains, per generated input
-field, a ``utils/inputs.py::InputFieldSpec`` (``target_name`` = form field name)
-that ``forms/resolvers.py`` consults at decode to produce a
-form-field-keyed payload, where ``kind`` is one of the four module constants
-below. This module owns only the kind constants + ``convert_form_field``; the
-reverse-map record type is single-sited on ``InputFieldSpec``.
+The generated Python attribute for a ``ModelChoiceField`` named ``category``
+is ``category_id``, which becomes ``categoryId`` with the default schema name
+converter. The input builder records the original form key ``category`` in
+``utils/inputs.py::InputFieldSpec``. The resolver uses that key to bind the value.
+The shared decode kinds live in ``utils/inputs.py``.
 """
 
 from __future__ import annotations
@@ -63,9 +41,6 @@ from django_strawberry_framework.utils.converters import (
     make_kind_converter,
 )
 from django_strawberry_framework.utils.imports import import_class_if_importable
-
-# The four decode kinds the reverse-map record carries are single-sourced in
-# ``utils/inputs.py`` (one conceptual enum, not a per-flavor copy).
 from django_strawberry_framework.utils.inputs import (
     FILE,
     RELATION_MULTI,
@@ -74,11 +49,9 @@ from django_strawberry_framework.utils.inputs import (
     FieldConversionBase,
 )
 
-# The model-less conversion ``convert_form_field`` returns. ``required`` is the field's own
-# ``field.required``, except the exact built-in ``NullBooleanField``, always optional (its
-# ``validate`` is a no-op and GraphQL cannot express required-nullable inputs; a validating
-# subclass keeps its requiredness and a non-null ``bool``). Relation / file kinds carry
-# ``annotation=None``: the ``forms/inputs.py`` build site finalizes it.
+# The off-column conversion uses the field's declared requiredness except for the
+# exact built-in ``NullBooleanField``, which is optional without a column. The input
+# builder supplies relation and file annotations for conversions that carry ``None``.
 FormFieldConversion = FieldConversionBase
 
 
@@ -118,26 +91,18 @@ def form_field_kind(field: forms.Field) -> str:
 
 
 def form_field_required(field: forms.Field, *, column: object = None) -> bool:
-    """Return the effective GraphQL-input requiredness of any form field (the one rule).
+    """Return the effective GraphQL input requiredness of a form field.
 
-    An exact ``NullBooleanField`` has a no-op ``validate``, so its
-    ``field.required`` is normally meaningless (omit / ``None`` both pass).
-    Two shapes must retain declared requiredness, however:
+    The exact-type check identifies Django's built-in ``NullBooleanField``, whose
+    ``validate`` accepts omission and ``None``. A non-null backing column preserves
+    the field's declared requiredness because model validation can still reject
+    ``None``. An exact built-in with no backing column or a nullable backing column
+    is optional. Subclasses keep their declared flags because they can validate
+    differently.
 
-    - a custom subclass may override validation and genuinely reject omission;
-    - a ModelForm field backed by a non-null model column reaches model
-      validation after the form field's no-op and rejects ``None``.
-
-    GraphQL cannot express "required but nullable", but the non-null column
-    shape has a non-null ``bool`` annotation already, so keeping
-    ``required=True`` accurately rejects omission and null before execution.
-
-    This is the SINGLE requiredness decision, shared by ``convert_form_field``
-    (the annotation path) and ``forms/inputs.py``'s build site + create/partial
-    required-field discovery, so the column-backed and column-less paths cannot
-    drift. It is a pure attribute + ``isinstance`` read - it never converts - so
-    required-field discovery over the full declared field set never raises on an
-    excluded unsupported field.
+    The converter uses this rule without a column. Input publication and required
+    field discovery use the resolved column. Discovery can inspect excluded or
+    unsupported fields without invoking scalar conversion.
     """
     if type(field) is not forms.NullBooleanField:
         return field.required
@@ -147,13 +112,11 @@ def form_field_required(field: forms.Field, *, column: object = None) -> bool:
 
 
 def _null_boolean_converter(field: forms.Field) -> FormFieldConversion:
-    """Convert ``NullBooleanField`` with an annotation matching requiredness.
+    """Convert an off-column nullable Boolean field according to its requiredness.
 
-    The exact built-in field keeps ``bool | None`` + an optional input default
-    because its ``validate`` is a no-op. A subclass that restores real required
-    validation must instead produce ``bool`` + no default; otherwise the
-    generated GraphQL field is nullable while Strawberry's input dataclass still
-    requires the keyword, allowing omission to reach a constructor ``TypeError``.
+    The exact built-in and optional subclasses keep ``bool | None``. A required
+    subclass gets ``bool`` so GraphQL can reject omission and null before form
+    construction.
     """
     required = form_field_required(field)
     annotation = bool if required else bool | None
@@ -170,16 +133,15 @@ def _kind_converter(kind: str, annotation: object = None) -> FormFieldConverter:
     )
 
 
-# Each supported ``forms.Field`` class -> the scalar one value it cleans is published as.
+# Each table row supplies the registered scalar annotation for its form-field class.
 # Registered individually (not via a base-``Field`` catch-all) so subclasses map
 # through the MRO walk - ``EmailField`` / ``SlugField`` / ``URLField`` /
 # ``RegexField`` resolve under ``CharField``, the parity behavior. ``ChoiceField``
 # -> ``str`` is the model-less default; a ``ChoiceField`` over a ModelForm model's
 # ``choices`` is routed through the read-side enum (or the enum of the column values
-# it admits) at the build site instead. ``ModelChoiceField`` /
-# ``ModelMultipleChoiceField`` / ``MultipleChoiceField`` / ``FileField`` /
-# ``ImageField`` are deliberately NOT in this table - they resolve by ``kind`` in
-# ``convert_form_field`` before the walk reaches it.
+# it admits) at the build site instead. Full conversion handles relation and file
+# kinds first. It publishes the scalar list for ``MultipleChoiceField`` before
+# the scalar registry can match its ``ChoiceField`` ancestor.
 #
 # Resolution is a walk of the field class's real MRO against this table
 # (``form_field_scalar``, the same idiom ``types/converters.py::scalar_for_field``
@@ -243,44 +205,16 @@ _CONVERT_FILE = _CONVERT_KIND[FILE]
 
 
 def convert_form_field(field: forms.Field) -> FormFieldConversion:
-    """Map a model-less ``forms.Field`` to its Strawberry annotation + decode kind.
+    """Map a form field to its Strawberry annotation and decode kind without a column.
 
-    Returns a ``FormFieldConversion`` carrying the resolved scalar
-    ``annotation`` (``None`` for the relation / file kinds, finalized at the
-    build site), the decode ``kind``, and ``required`` from
-    ``form_field_required`` (forced ``False`` for ``NullBooleanField`` - see
-    ``FormFieldConversion``).
+    Check the relation and file kinds first. The exact base field maps to ``str``.
+    ``MultipleChoiceField`` publishes ``list[str]`` with scalar kind before the nearest
+    registered class in the field's MRO can match it as a single choice.
+    The shared dispatcher raises for an unmatched field.
 
-    Dispatch rides the shared ``utils/converters.py::convert_with_mro``
-    skeleton (ordered prechecks, then the scalar registry MRO walk, then a
-    raising fallthrough) with ``finish_field_conversion`` invoking a
-    ``make_kind_converter`` registry hit. It is NOT a
-    ``functools.singledispatch`` with a ``forms.Field`` -> ``str`` catch-all
-    (which would shadow the raise so every custom field silently became
-    ``String`` - spec-038 Decision 7):
-
-    - a relation / file field (``form_field_kind``) returns its kind first, its
-      annotation finalized at the build site (``ModelChoiceField`` subclasses
-      ``ChoiceField``, so it MUST win before the scalar walk reaches ``ChoiceField``
-      -> ``str``; ``FileField`` / ``ImageField`` likewise, and a field rendered with a
-      ``forms.FileInput`` is an ``Upload``: its form reads it from ``files``, which a
-      ``String`` input never reaches);
-    - then the explicit exact-type special case ``type(field) is forms.Field``
-      -> ``str`` (the listed "base ``Field`` -> ``str``", NOT a catch-all);
-    - then ``MultipleChoiceField`` -> ``list[str]`` (it subclasses ``ChoiceField``
-      and so must be checked before the scalar ``ChoiceField`` entry);
-    - then the scalar registry MRO walk (``EmailField`` resolves under
-      ``CharField``; ``FloatField`` / ``DecimalField`` resolve to their own
-      entries, NOT the ``IntegerField`` they subclass, because the walk visits
-      the field's own class first - the same reason ``UUIDField`` does not
-      collapse to its ``CharField`` parent);
-    - else the fallthrough **raises** ``ConfigurationError`` naming the field /
-      class.
-
-    The relation / multi checks run before the scalar walk because
-    ``ModelChoiceField`` / ``ModelMultipleChoiceField`` / ``MultipleChoiceField``
-    all subclass ``ChoiceField`` (which the scalar table maps to ``str``), so the
-    more-specific kind must win.
+    The conversion uses off-column requiredness from ``form_field_required``.
+    Relation and file kinds have an annotation of ``None`` until input publication
+    supplies it.
     """
     kind = form_field_kind(field)
     if kind != SCALAR:
@@ -345,15 +279,7 @@ def form_field_reads_one_value(field: forms.Field) -> bool:
 
 
 def _unsupported_form_field(field: forms.Field) -> ConfigurationError:
-    """Build the fail-loud ``ConfigurationError`` for an unmapped ``forms.Field``.
-
-    The fallthrough factory ``convert_with_mro`` raises when a field is matched by
-    neither a precheck nor the scalar registry: an unregistered ``forms.Field``
-    subclass with no supported ancestor (the graphene-django
-    ``ImproperlyConfigured`` parity, raised as the package's own
-    ``ConfigurationError``). Spelt as a factory so the no-catch-all contract -
-    raise, never silently coerce to ``str`` - stays in this module's wording.
-    """
+    """Build the ``ConfigurationError`` for a form field no precheck or registry row matches."""
     return ConfigurationError(
         f"Unsupported form field type {introspection.kind(field)!r} on form "
         f"field {field!r}. convert_form_field has no mapping "

@@ -334,7 +334,8 @@ package-internal; Slice 4 is the live consumer surface.
     `form_class(**get_form_kwargs(info, data=provided_data, files=provided_files))`;
     **update (partial):** `form_class(**get_form_kwargs(info, data=provided_data,
     files=provided_files, instance=<row>))`, then every field of the form's **full
-    declared** field set the input omitted is disabled on the bound form, so Django
+    declared** field set the input omitted and nothing bound, a file field excepted, is
+    disabled on the bound form, so Django
     cleans its initial, the stored value (omitted fields preserved; a `forms.JSONField`
     sent a value binds its `prepare_value` of it, so a JSON string is stored as that
     string); **bind**
@@ -2496,7 +2497,7 @@ Rationale companion: [Decision 14][rationale-d14].
   prefixed form and a plain `Form` alike; the field's decoder reads the presentation as it
   reads an HTML post. An update omitting it cleans the stored value as given (Django's
   `forms.JSONField` returns a disabled field's initial as is) and keeps every stored kind. A `disabled` field, a field an `__init__` rebuilds as a text field
-  and a value a hook binds are left as bound; over a text column listing no choices it is
+  and a value a hook changes are left as bound; over a text column listing no choices it is
   typed `String` and the text sent is parsed. A consumer `prepare_value` that does not
   round-trip through its `to_python` fails as Django's own edit form does.
 - **A form field whose widget reads several keys.** A `SplitArrayField` over an
@@ -3523,7 +3524,8 @@ The completion contract.
    data=provided_data, files=provided_files))`, `update` builds
    `form_class(**get_form_kwargs(…, instance=<located row>))` over the same provided
    data (a `forms.JSONField` sent a value binds its `prepare_value` of that value) and
-   disables every field of the form's full declared field set the input omitted, so
+   disables every field of the form's full declared field set the input omitted and
+   nothing bound (a file field excepted), so
    Django cleans its initial, the stored value — so omitted scalar / FK / M2M / file
    values are preserved (a scalar as stored, not as the form field cleans it) and
    `unique_item_per_category` validates on a one-field change. The built form's data is

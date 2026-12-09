@@ -97,10 +97,9 @@ and the form-specific invariants this module owns:
   (``_bound_form_value`` / ``_bind_form_values``). A
   failure maps ``form.errors`` onto the ``FieldError`` envelope via
   the reused ``validation_error_to_field_errors(ValidationError(
-  form.errors.as_data()), key_map)``: each form field name is re-keyed to the
-  GraphQL input field the client sent (``category`` -> ``categoryId``) through
-  the shared ``build_error_key_map`` over the request's published specs, a form field
-  the input does not expose keeps its form field name, and the form's
+  form.errors.as_data()), key_map)``: each exposed form field maps to its
+  schema-published GraphQL input name (``category`` -> ``categoryId``) through the
+  shared ``build_error_key_map``. An unexposed field keeps its form name, and the form's
   ``NON_FIELD_ERRORS`` bucket lands on the ``"__all__"`` sentinel - the same
   keying a model ``full_clean()`` failure gets. A valid ``ModelForm`` whose instance
   holds a date, datetime, time or duration the pinned alias cannot store (or, on
@@ -197,7 +196,6 @@ fields its input omitted.
 from __future__ import annotations
 
 import copy
-import json
 from contextlib import contextmanager, nullcontext
 from functools import partial
 from typing import TYPE_CHECKING, Literal
@@ -240,7 +238,7 @@ from django_strawberry_framework.utils.errors import (
     unstorable_value_errors,
     validation_error_to_field_errors,
 )
-from django_strawberry_framework.utils.inputs import FILE, published_input_specs
+from django_strawberry_framework.utils.inputs import FILE, RELATION_SINGLE, published_input_specs
 from django_strawberry_framework.utils.query_bind import date_checks_guarded
 from django_strawberry_framework.utils.querysets import sync_pipeline_recourse
 from django_strawberry_framework.utils.relations import (
@@ -249,13 +247,14 @@ from django_strawberry_framework.utils.relations import (
     is_single_column_foreign_key,
 )
 from django_strawberry_framework.utils.typing import _FieldAny, call_forwarded, object_result
-from django_strawberry_framework.utils.widgets import bound_value as _bound_value
 from django_strawberry_framework.utils.widgets import (
+    _json_value_signature,
     reads_json_text,
     split_array_reading,
     widget_entries,
     widget_keys,
 )
+from django_strawberry_framework.utils.widgets import bound_value as _bound_value
 from django_strawberry_framework.utils.write_transaction import (
     pinned_write_alias,
     pipeline_write_phase,
@@ -273,7 +272,6 @@ from django_strawberry_framework.write_mixins import backing_model_of
 from .converter import form_field_kind
 from .inputs import (
     _MODEL_CHOICE_FIELD,
-    _MODEL_MULTIPLE_CHOICE_FIELD,
     relation_target_model,
 )
 from .sets import DjangoFormMutation, DjangoModelFormMutation, _is_form_class
@@ -327,11 +325,9 @@ if TYPE_CHECKING:
         ) -> _FormT_co: ...
 
 
-# The async-pipeline recourse appended to a ``SyncMisuseError`` raised when an
-# async ``get_queryset`` is met inside the (sync) form pipeline. Mirrors the
-# ``036`` ``_MUTATION_ASYNC_RECOURSE`` wording: the whole pipeline runs
-# synchronously (under one ``sync_to_async`` worker on the async surface), so an
-# ``async def get_queryset`` can never be awaited here.
+# The async-pipeline recourse explains that the form pipeline runs synchronously,
+# including when the async entry calls it through one ``sync_to_async`` worker.
+# The pipeline cannot await an ``async def get_queryset``.
 _FORM_ASYNC_RECOURSE = sync_pipeline_recourse("form mutation")
 
 
@@ -584,16 +580,13 @@ def _form_errors_to_field_errors(
 ) -> list[FieldError]:
     """Map form-field-keyed errors onto the ``FieldError`` envelope.
 
-    ``errors`` is a failed form's ``form.errors.as_data()``, or the omitted relations
-    ``_disable_omitted`` could not resolve, in the same shape. Reuses the
-    ``036`` ``validation_error_to_field_errors`` over a ``ValidationError(errors)``: the
-    ``{field: [ValidationError, ...]}`` shape is what the mapper's ``error_dict`` branch
-    consumes, so the form's ``NON_FIELD_ERRORS`` bucket keys to the ``"__all__"``
-    sentinel exactly as a model ``full_clean()`` failure does (spec-038 Decision 8).
-    Each form field name is re-keyed to the GraphQL input field the client sent
-    through ``build_error_key_map`` over the request's published ``specs`` (a
-    form spec's ``target_name`` IS the form field name); a form field the input
-    does not expose keeps its form field name. No parallel mapper.
+    Form validation supplies ``form.errors.as_data()``. Binding errors collected before
+    validation use the same shape. Pass either to ``validation_error_to_field_errors``
+    as a ``ValidationError(errors)``, so ``NON_FIELD_ERRORS`` maps to ``"__all__"``
+    as it does for ``full_clean()`` (spec-038 Decision 8). Each exposed form field maps
+    to its schema-published GraphQL input name, whether or not the request supplied
+    the field. The map uses published ``specs`` through ``build_error_key_map``. A field
+    outside the input keeps its form name.
     """
     return validation_error_to_field_errors(ValidationError(errors), build_error_key_map(specs))
 
@@ -608,15 +601,12 @@ def _modelform_decode_step(
 ) -> _DecodedForm | StepFailure:
     """Run the form ``decode_step``: decode the input, and name what an update omits.
 
-    Decodes the bound input into a FORM-field-keyed ``(provided_data,
-    provided_files)`` (the ``038`` ``_decode_form_data`` contract: visibility on
-    every relation branch). Returns ``(provided_data, provided_files, omitted)`` for the
-    write step, ``omitted`` naming every declared form field (``get_form_fields``) an
-    update's input left out, which the write step disables on the bound form
-    (``_disable_omitted``) so a one-field change validates against the row's unchanged
-    values (none on a create or a plain form, which locate no row), or a ``StepFailure``
-    on a decode failure (the shared skeleton maps it to the error envelope; no form is
-    bound).
+    On success, return the form-field-keyed data and files from ``_decode_form_data``
+    with the declared names an update omitted. Creates and plain forms have no omitted
+    names. The write step checks those names against the actual bound form and disables
+    eligible fields so Django validates their initials. On a decode failure, return
+    ``StepFailure`` for the shared pipeline to map into the error envelope before binding
+    a form.
     """
     provided_data, provided_files, decode_error = _decode_form_data(
         mutation_cls,
@@ -723,15 +713,6 @@ def _assert_bound_choice_agreement(
                 "to_field_name get_form or the form's __init__ sets must name the column "
                 "get_form_fields() declares.",
             )
-
-
-def _json_value_signature(value: object) -> str | None:
-    """Identify a wire JSON value by content, including its JSON scalar types."""
-    try:
-        return json.dumps(value, sort_keys=True)
-    except (TypeError, ValueError):
-        # A consumer may bind a Python value that was never on the wire.
-        return None
 
 
 def _bind_provided_presentations(form: forms.BaseForm, provided: Mapping[str, str | None]) -> None:
@@ -1259,9 +1240,9 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
         return {name: [error]}
     form_field.disabled = True
     instance_state(bound)["initial"] = split_array_reading(widget, form.add_prefix(name), initial)
-    if not is_instance(form_field, _MODEL_CHOICE_FIELD) or is_instance(
+    if form_field_kind(form_field) != RELATION_SINGLE or not is_instance(
         form_field,
-        _MODEL_MULTIPLE_CHOICE_FIELD,
+        _MODEL_CHOICE_FIELD,
     ):
         return {}
     link = column if column is not None and is_single_column_foreign_key(column) else None
@@ -2147,8 +2128,10 @@ def _run_form_pipeline_sync(
     + the locate preamble + the authorize-before-decode security ordering + the
     payload tail are single-sited in the skeleton, and the two form flavors
     share the form ``decode_step`` (form decode, naming an update's omitted fields)
-    verbatim. The ONLY divergence is the ``write_step``, picked on
-    ``mutation_cls._primary_type``:
+    verbatim. The shared pipeline uses the primary type and operation to decide
+    whether to locate a row. The primary type also selects the payload shape.
+
+    The ``write_step`` dispatches on the mutation instance:
 
     - the ``ModelForm`` flavor (a real primary type) runs ``get_form`` ->
       ``is_valid`` -> ``form.save`` and the skeleton's optimizer re-fetch tail;
@@ -2188,8 +2171,8 @@ def _run_form_pipeline_sync(
     )
 
 
-# The form-flavor module entry points (spec-038 Decision 8), via the shared factory
-# (spec-039 - single-sourced with the model flavor). ``resolve_form_sync``
+# Publish the form entries through the shared ``make_resolver_entries`` factory
+# (spec-038 Decision 8). ``resolve_form_sync``
 # normalizes the ``UNSET``-default kwargs to ``_run_form_pipeline_sync`` (the plain
 # flavor never passes ``id``, so it defaults to ``UNSET`` and the plain body ignores
 # it); ``resolve_form_async`` is ``make_resolver_entries``' async entry, which runs the

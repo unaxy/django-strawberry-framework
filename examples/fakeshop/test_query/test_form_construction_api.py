@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+from typing import ClassVar
 
 import pytest
 import strawberry
@@ -32,6 +33,7 @@ from django_strawberry_framework import (
     ResourcePolicy,
     finalize_django_types,
 )
+from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import TestClient
 from django_strawberry_framework.testing.relay import global_id_for
@@ -1103,6 +1105,123 @@ def test_json_input_survives_a_copied_form_mapping(case: str) -> None:
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "order",
+    [
+        pytest.param(("text",), id="text-only"),
+        pytest.param(("text", "parts"), id="text-first"),
+        pytest.param(("parts", "text"), id="parts-first"),
+    ],
+)
+def test_json_presentation_is_stable_across_sibling_declarations(order: tuple[str, ...]) -> None:
+    """Sibling mutations share an input shape and clean JSON with their own widgets."""
+    seen: dict[bool, list[object]] = {False: [], True: []}
+
+    class TwoTextParts(forms.MultiWidget):
+        def __init__(self) -> None:
+            super().__init__((forms.TextInput(), forms.TextInput()))
+
+        @override
+        def decompress(self, value: object) -> list[None]:
+            return [None, None]
+
+    class SiblingJsonForm(forms.Form):
+        payload = forms.JSONField(required=False)
+
+    class Submit(DjangoFormMutation):
+        use_parts: ClassVar[bool]
+
+        @classmethod
+        def _payload_field(cls) -> forms.JSONField:
+            widget = TwoTextParts() if cls.use_parts else forms.Textarea()
+            return forms.JSONField(required=False, widget=widget)
+
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            return {"payload": cls._payload_field()}
+
+        @override
+        def get_form(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: models.Model | None = None,
+        ) -> forms.BaseForm:
+            form = super().get_form(info, data=data, files=files, instance=instance)
+            form.fields["payload"] = type(self)._payload_field()
+            return form
+
+        @override
+        def perform_mutate(
+            self,
+            form: forms.BaseForm,
+            info: strawberry.Info[object, object],
+        ) -> None:
+            seen[self.use_parts].append(dict_of(form.cleaned_data)["payload"])
+
+    def declare_text() -> type[DjangoFormMutation]:
+        class WriteJsonText(Submit):
+            use_parts = False
+
+            class Meta:
+                form_class = SiblingJsonForm
+                permission_classes = []
+
+        return WriteJsonText
+
+    def declare_parts() -> type[DjangoFormMutation]:
+        class SplitJsonParts(Submit):
+            use_parts = True
+
+            class Meta:
+                form_class = SiblingJsonForm
+                permission_classes = []
+
+        return SplitJsonParts
+
+    declare = {"text": declare_text, "parts": declare_parts}
+    mutations = {name: declare[name]() for name in order}
+    if "parts" in mutations:
+
+        @strawberry.type
+        class WithParts:
+            write = DjangoMutationField(mutations["text"])
+            split = DjangoMutationField(mutations["parts"])
+
+        finalize_django_types()
+        schema = _schema(WithParts)
+        parts = _post(
+            schema,
+            "mutation($value: JSON) { split(data:{payload:$value}){ ok errors{ field } } }",
+            {"value": ["north", "south"]},
+        )
+        assert parts == {"data": {"split": {"ok": True, "errors": []}}}
+        assert seen[True] == [["north", "south"]]
+        sdl = schema.as_str()
+        assert sdl.count("input SiblingJsonFormInput {") == 1
+        assert sdl.count("data: SiblingJsonFormInput!") == 2
+    else:
+
+        @strawberry.type
+        class TextOnly:
+            write = DjangoMutationField(mutations["text"])
+
+        finalize_django_types()
+        schema = _schema(TextOnly)
+
+    payload = _post(
+        schema,
+        "mutation($value: JSON) { write(data:{payload:$value}){ ok errors{ field } } }",
+        {"value": "null"},
+    )
+    assert payload == {"data": {"write": {"ok": True, "errors": []}}}
+    assert seen[False] == ["null"]
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("write_operation", ["create", "update"])
 @pytest.mark.parametrize(
     "sent",
@@ -1558,3 +1677,100 @@ def test_an_unchanged_empty_permitted_form_leaves_an_explicit_null_column_stored
     # The one row write stores the score the row held.
     assert len(updates) == 1
     assert '"score" = 1.5,' in updates[0]
+
+
+@pytest.mark.parametrize(
+    ("basis_choices", "include_status", "refused"),
+    [
+        pytest.param(("full", "full"), True, False, id="same-full-basis"),
+        pytest.param(("disjoint",), True, True, id="disjoint-cold"),
+        pytest.param(("full", "disjoint"), True, True, id="disjoint-after-full"),
+        pytest.param(("full", "disjoint"), False, False, id="disjoint-excluded"),
+    ],
+)
+def test_form_choice_cache_keeps_its_declaration_refusal(
+    basis_choices: tuple[str, ...],
+    *,
+    include_status: bool,
+    refused: bool,
+) -> None:
+    """A disjoint choice basis fails for an emitted field with a warm or cold cache."""
+
+    class BookStatusType(DjangoType):
+        class Meta:
+            model = library_models.Book
+            fields = ("id", "title", "circulation_status")
+            primary = True
+
+    class BookStatusForm(forms.ModelForm[library_models.Book]):
+        class Meta:
+            model = library_models.Book
+            fields = ("title", "circulation_status")
+
+    selected = ("title", "circulation_status") if include_status else ("title",)
+
+    class UpdateBookStatusBase(DjangoModelFormMutation):
+        choice_mode: ClassVar[str]
+
+        @classmethod
+        @override
+        def get_form_fields(cls) -> dict[str, forms.Field]:
+            choices = (
+                library_models.Book.CirculationStatus.choices
+                if cls.choice_mode == "full"
+                else [("retired", "Retired")]
+            )
+            return {
+                "title": forms.CharField(),
+                "circulation_status": forms.ChoiceField(choices=choices),
+            }
+
+    class FirstUpdateBookStatus(UpdateBookStatusBase):
+        choice_mode = basis_choices[0]
+
+        class Meta:
+            form_class = BookStatusForm
+            operation = "update"
+            fields = selected
+
+    second: type[DjangoModelFormMutation] | None = None
+    if len(basis_choices) == 2:
+
+        class SecondUpdateBookStatus(UpdateBookStatusBase):
+            choice_mode = basis_choices[1]
+
+            class Meta:
+                form_class = BookStatusForm
+                operation = "update"
+                fields = selected
+
+        second = SecondUpdateBookStatus
+
+    if refused:
+        with pytest.raises(
+            ConfigurationError,
+            match=(
+                r"field 'circulation_status' admits none of the non-empty values.*"
+                r"Book\.circulation_status"
+            ),
+        ):
+            finalize_django_types()
+        return
+
+    finalize_django_types()
+    assert registry.get(library_models.Book) is BookStatusType
+    assert second is not None
+
+    @strawberry.type
+    class Mutation:
+        first = DjangoMutationField(FirstUpdateBookStatus)
+        sibling = DjangoMutationField(second)
+
+    sdl = _schema(Mutation).as_str()
+    assert "first(" in sdl
+    assert "sibling(" in sdl
+    assert sdl.count("input BookStatusForm") == 1
+    _, _, definition = sdl.partition("input BookStatusForm")
+    suffix, fields = definition.split(" {", 1)
+    assert sdl.count(f"data: BookStatusForm{suffix}!") == 2
+    assert ("circulationStatus:" in fields.split("}", 1)[0]) is include_status

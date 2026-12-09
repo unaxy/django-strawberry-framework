@@ -435,8 +435,8 @@ def test_plain_form_permission_iterable_error_propagates() -> None:
                 permission_classes = BrokenPermissions()
 
 
-def test_modelform_unknown_field_name_routes_through_slice1_narrowing() -> None:
-    """An unknown ``Meta.fields`` name routes through the narrowing fail-loud."""
+def test_modelform_rejects_unknown_input_field_at_declaration() -> None:
+    """An unknown name in ``Meta.fields`` raises when the mutation is declared."""
     form_cls = _item_model_form()
     with pytest.raises(ConfigurationError, match="unknown form field"):
 
@@ -558,13 +558,10 @@ def test_modelform_update_over_only_the_primary_key_raises_at_class_creation() -
 def test_cached_build_form_input_runs_required_guard_per_declaration() -> None:
     """A cached narrowed shape does NOT let a later declaration bypass the create-required guard.
 
-    The per-shape build cache is keyed by ``(form_class, operation_kind, effective
-    set)`` - NOT by ``guard_required``. So a WAIVING mutation
-    (``guard_required=False``, having overridden ``get_form_kwargs`` / ``get_form``)
-    that materializes a narrowed shape FIRST must not poison the cache for a later
-    NON-waiving mutation over the same form + effective set: the guard is tied to
-    each declaration, not to whichever class built the shape first, so the
-    second call does not silently skip the guard by returning the cached value.
+    The per-shape build cache uses the form class, operation kind, effective
+    field set and basis content. The test builds with the guard waived, then
+    checks that the same shape still raises when a later declaration requires
+    the guard.
     """
 
     class _RequiredExtraForm(forms.ModelForm[product_models.Item]):

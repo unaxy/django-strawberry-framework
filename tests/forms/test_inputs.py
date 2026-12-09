@@ -5,9 +5,8 @@ substrate):
 
 - ``get_form_fields`` discovery from ``base_fields`` with NO instantiation (incl.
   a kwarg-requiring form);
-- the two generated inputs: ``<FormClass>Input`` (create; requiredness from
-  ``field.required``) and ``<FormClass>PartialInput`` (model-backed optional, a
-  non-model extra field still required);
+- the two generated inputs: ``<FormClass>Input`` uses requiredness from the shared
+  converter helper and ``<FormClass>PartialInput`` also makes model-backed fields optional;
 - the ``ModelChoiceField`` / ``ModelMultipleChoiceField`` id mapping (Relay-``GlobalID``
   vs raw pk by the target's primary ``DjangoType``, single + multi), the
   ``FileField`` -> ``Upload`` mapping, and the reverse map (``category`` ->
@@ -528,9 +527,8 @@ def test_plain_form_only_field_included_in_input() -> None:
 def test_null_boolean_field_is_optional_even_when_django_required() -> None:
     """Default ``NullBooleanField(required=True)`` is still optional + UNSET in the input.
 
-    Converter forces ``required=False`` (Django validate is a no-op; GraphQL cannot
-    express required-nullable). The build site must honor ``conversion.required``
-    so omitting the field does not TypeError after GraphQL validation allows it.
+    The builder uses ``form_field_required``. It makes this exact built-in over
+    no column optional, with a default of ``UNSET`` when GraphQL omits it.
     """
 
     class FlagForm(forms.Form):
@@ -2807,7 +2805,11 @@ def test_form_basis_content_identity_propagates_a_raw_requiredness_read_failure(
     _HostileRequiredField.armed = True
 
     with pytest.raises(RuntimeError, match="hostile requiredness read"):
-        _form_basis_content_identity(_PlainHostForm, {"confirm": field})
+        _form_basis_content_identity(
+            _PlainHostForm,
+            {"confirm": field},
+            effective_field_names=frozenset({"confirm"}),
+        )
 
 
 def test_basis_diagnostic_message_is_pinned() -> None:

@@ -10,7 +10,6 @@ them. Every refusal enters the actual form errors.
 from __future__ import annotations
 
 import contextlib
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
@@ -32,6 +31,7 @@ from django_strawberry_framework.utils._narrowing import (
 )
 from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.utils.widgets import (
+    _json_value_signature,
     bound_value,
     reads_json_text,
     widget_entries,
@@ -58,10 +58,9 @@ def present_json_value(field: forms.Field, value: object, *, members: bool = Fal
 def _json_container_contents(value: object) -> str | None:
     """Record ordinary JSON containers by value, with booleans distinct from numbers."""
     if type(value) in (dict, list, tuple):
-        # Like Django's JSONField.has_changed, compare JSON with sorted object keys.
-        # A programmatic value needing a custom field encoder keeps the identity path.
-        with contextlib.suppress(TypeError, ValueError, RecursionError):
-            return json.dumps(value, sort_keys=True)
+        # A programmatic value beyond the encoder's recursion depth keeps the identity path.
+        with contextlib.suppress(RecursionError):
+            return _json_value_signature(value)
     return None
 
 

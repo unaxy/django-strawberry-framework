@@ -101,14 +101,9 @@ def test_scalar_field_annotations(field: forms.Field, expected: object) -> None:
 
 
 def test_null_boolean_field_is_optional_bool() -> None:
-    """``NullBooleanField`` -> ``bool | None``, always optional (graphene parity).
+    """An exact column-less ``NullBooleanField`` publishes optional ``bool | None``.
 
-    Django's ``NullBooleanField.validate`` is a no-op, so ``field.required`` is
-    meaningless for form validation. GraphQL also cannot express a required
-    nullable input; baking ``bool | None`` with ``required=True`` (Django's
-    default) produced SDL ``Boolean`` without a default, so clients could omit
-    the field per the schema and then hit a Strawberry ``TypeError``. Force
-    ``required=False`` regardless of ``field.required``.
+    Optionality holds regardless of the field's declared required flag.
     """
     conversion = convert_form_field(forms.NullBooleanField())
     assert conversion.annotation == (bool | None)
