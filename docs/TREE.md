@@ -639,7 +639,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── orders/    # Package tests for the OrderSet subsystem.
 │   ├── test_base.py              # RelatedOrder binding and lazy-resolution tests plus Meta.orderset_class promotion and validation.
 │   ├── test_composition.py       # Filter and order finalization shares input namespaces, caches, and the neutral related-set mixin.
-│   ├── test_factories.py         # OrderArgumentsFactory tests for BFS generation, annotations, caching, idempotency, and validation.
+│   ├── test_factories.py         # Order factory tests for traversal, input annotations, cache identity, and validation.
 │   ├── test_finalizer.py         # Finalizer tests for order binding, Meta.orderset_class promotion, and orphan validation.
 │   ├── test_inputs.py            # Order input tests for Ordering enum, input materialization, reset, and normalization.
 │   └── test_sets.py              # OrderSet tests for Meta collection, validation, sync/async apply, and permission scope.
@@ -1044,7 +1044,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── orders/    # Package tests for the OrderSet subsystem.
 │   ├── test_base.py              # RelatedOrder binding and lazy-resolution tests plus Meta.orderset_class promotion and validation.
 │   ├── test_composition.py       # Filter and order finalization shares input namespaces, caches, and the neutral related-set mixin.
-│   ├── test_factories.py         # OrderArgumentsFactory tests for BFS generation, annotations, caching, idempotency, and validation.
+│   ├── test_factories.py         # Order factory tests for traversal, input annotations, cache identity, and validation.
 │   ├── test_finalizer.py         # Finalizer tests for order binding, Meta.orderset_class promotion, and orphan validation.
 │   ├── test_inputs.py            # Order input tests for Ordering enum, input materialization, reset, and normalization.
 │   └── test_sets.py              # OrderSet tests for Meta collection, validation, sync/async apply, and permission scope.

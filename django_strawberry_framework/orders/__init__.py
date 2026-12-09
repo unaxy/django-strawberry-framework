@@ -1,24 +1,10 @@
 """Ordering subsystem - declarative ``OrderSet`` classes that become GraphQL ``orderBy:`` arguments.
 
-Re-exports the foundational primitives from ``base.py``, the
-``OrderSet`` + ``OrderSetMetaclass`` pair from ``sets.py``, the
-``Ordering`` enum from ``inputs.py``, and the spec-028 Decision 11 consumer
-helper in its two spellings: the type-checkable annotation
-``OrderInput[MyOrder]`` and the call ``order_input_type(MyOrder)``. The
-finalizer's phase 2.5 wires
-the orphan check that compares ``_helper_referenced_ordersets``
-against the set of ``Meta.orderset_class``-wired ordersets.
-
-``INPUTS_MODULE_PATH`` is re-exported at module scope for consumers but
-NOT listed in ``__all__``. Mirrors ``django_strawberry_framework/filters/__init__.py``'s
-convention. ``OrderArgumentsFactory`` is **not** re-exported from this
-entry point: advanced consumers import it from
-``django_strawberry_framework.orders.factories`` directly, exactly as
-the filter side keeps ``FilterArgumentsFactory`` out of
-``filters/__init__.py`` (per spec-028 Decision 2). ``OrderSetMetaclass``
-IS in ``__all__`` because the filter twin keeps ``FilterSetMetaclass``
-in its ``__all__`` -- one-for-one parity with the shipped filter
-surface.
+Use ``OrderSet`` and ``RelatedOrder`` to declare ordering and ``Ordering`` for directions.
+``OrderInput[MyOrder]`` and ``order_input_type(MyOrder)`` annotate one element of a resolver's
+order argument. ``OrderSetMetaclass`` is available here as an advanced export. Import
+``OrderArgumentsFactory`` from ``django_strawberry_framework.orders.factories``.
+``INPUTS_MODULE_PATH`` is the internal address of the generated input namespace.
 """
 
 from __future__ import annotations
@@ -32,27 +18,16 @@ from .base import RelatedOrder
 from .inputs import INPUTS_MODULE_PATH, Ordering
 from .sets import OrderSet, OrderSetMetaclass
 
-# Ledger of ``OrderSet``s referenced through the spec-028 Decision 11
-# consumer helper (``OrderInput[...]`` or ``order_input_type(...)``). Cleared via the
-# ``register_subsystem_clear`` row below (owner
-# ``orders.helper_references``) so ``registry.clear()`` replays
-# the callback; ``TypeRegistry.clear`` imports nothing from this
-# subpackage, so the registry stays free of an import cycle back
-# into ``orders``. The finalizer's phase 2.5 orphan validation compares
-# this set against the set of ``Meta.orderset_class``-wired
-# ordersets and raises ``ConfigurationError`` for orphans.
+# Finalization checks recorded helper references against ``Meta.orderset_class`` assignments.
+# The registry clear resets these references through their own callback.
+# The before-bind input namespace callback resets generated-input bookkeeping.
 _helper_referenced_ordersets: set[type[OrderSet]] = set()
 
 register_subsystem_clear(_helper_referenced_ordersets.clear, owner="orders.helper_references")
 
 
 def _order_input_annotation(orderset_class: object, *, helper_spelling: str) -> object:
-    """Validate, ledger-record and annotate ``orderset_class`` for either helper spelling."""
-    # spec-028 Decision 11 consumer-helper body shared with ``filters/__init__.py::
-    # _filter_input_annotation`` via ``utils/inputs.py::build_lazy_input_annotation``
-    # The return is the **element type** -- consumers wrap as
-    # ``list[OrderInput[MyOrder]] | None``. The shared helper returns the
-    # ``strawberry.LazyType`` that resolves under deferred annotations too.
+    """Validate and record an order set and return its lazy input annotation."""
     return build_lazy_input_annotation(
         orderset_class,
         expected_base=OrderSet,
@@ -66,26 +41,21 @@ def _order_input_annotation(orderset_class: object, *, helper_spelling: str) -> 
 def order_input_type(orderset_class: type[OrderSet]) -> object:
     """Return the ``strawberry.LazyType`` naming an orderset's generated input class.
 
-    The returned annotation is the lazy reference Strawberry itself
-    resolves a ``strawberry.lazy(...)`` annotation into, for the
-    **element type** of an order argument:
-    ``strawberry.LazyType("<Name>OrderInputType", "django_strawberry_framework.orders.inputs")``.
-    Per spec-028, consumers wrap the helper's return as
-    ``list[order_input_type(MyOrder)] | None`` at the resolver site so
-    the GraphQL argument shape is ``orderBy: [MyOrderInputType!]``
-    (list-of-non-null per spec-028 Decision 5).
+    Both spellings return a ``strawberry.LazyType`` for one element of the order argument.
+    The input name is the order set's class name with ``InputType`` appended. For
+    ``MyOrder``, the reference is
+    ``strawberry.LazyType("MyOrderInputType", "django_strawberry_framework.orders.inputs")``.
+    Use ``list[OrderInput[MyOrder]] | None`` for an optional argument whose default GraphQL
+    spelling is ``orderBy: [MyOrderInputType!]``.
 
-    The annotation works eagerly or under ``from __future__ import
-    annotations``; Strawberry resolves it via
-    ``LazyType.resolve_type`` at schema-build time -- by which point
-    ``finalize_django_types()`` has materialized the input class as a
-    module global of ``django_strawberry_framework.orders.inputs``.
+    Each helper validates its argument when evaluated. Python evaluates eager annotations
+    at declaration. With deferred annotations, Strawberry evaluates the helper expression
+    in the resolver module's globals during type collection. During schema construction,
+    Strawberry resolves the returned reference from the inputs module, where
+    ``finalize_django_types()`` publishes the generated class.
 
     Args:
-        orderset_class: An ``OrderSet`` subclass. Validated eagerly --
-            the call raises ``TypeError`` for any non-``OrderSet``
-            argument so consumers catch misuse at the resolver-
-            declaration site instead of at schema-build time.
+        orderset_class: An ``OrderSet`` subclass.
 
     Raises:
         TypeError: ``orderset_class`` is not an ``OrderSet`` subclass.
@@ -100,16 +70,12 @@ _OrderSetT = TypeVar("_OrderSetT", bound=OrderSet)
 class OrderInput(Generic[_OrderSetT]):
     """Type-checkable annotation for one element of a resolver's ``order_by:`` argument.
 
-    ``OrderInput[MyOrder]`` evaluates to exactly what
-    ``order_input_type(MyOrder)`` returns (same ``TypeError`` for a
-    non-``OrderSet``, same ledger entry for the finalizer's orphan check),
-    so Strawberry builds the identical ``orderBy: [MyOrderInputType!]``
-    argument. It is the ELEMENT type: wrap it as
-    ``list[OrderInput[MyOrder]] | None``. A call is not a valid type
-    expression, so a type checker rejects ``order_input_type(MyOrder)`` in
-    an annotation; it reads this spelling as a generic class whose parameter
-    is bound to ``OrderSet``, and rejects ``OrderInput[NotAnOrderSet]``
-    statically::
+    ``OrderInput[MyOrder]`` and ``order_input_type(MyOrder)`` return the same lazy reference
+    and record the same order set for finalization. Both spellings reject an invalid
+    argument with ``TypeError`` and name the spelling that was evaluated.
+    Use the generic spelling in type-checked annotations. Its parameter is bound to
+    ``OrderSet``, so a type checker rejects ``OrderInput[NotAnOrderSet]`` statically.
+    Wrap the element as ``list[OrderInput[MyOrder]] | None``::
 
         def books(
             self,
@@ -117,11 +83,9 @@ class OrderInput(Generic[_OrderSetT]):
             order_by: list[OrderInput[BookOrder]] | None = None,
         ) -> ...: ...
 
-    Each element the resolver receives is a generated Strawberry input
-    object, not an ``OrderInput`` instance. To the type checker it is an
-    opaque handle whose one use is ``BookOrder.apply_sync(order_by,
-    queryset, info)`` / ``apply_async`` (their ``input_value`` parameter is
-    ``object``); read no attributes from it. The class is never instantiated.
+    Strawberry passes generated input objects to the resolver. Treat the elements as
+    opaque and pass the argument to ``BookOrder.apply_sync(order_by, queryset, info)``
+    or ``BookOrder.apply_async(order_by, queryset, info)``.
     """
 
     def __class_getitem__(cls, orderset_class: object) -> object:

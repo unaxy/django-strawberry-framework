@@ -3,8 +3,8 @@
 Covers:
 
 - ``Meta.filterset_class`` validation (positive + negative).
-- Four-subpass ordering (every owner bound BEFORE any
-  ``get_filters()`` runs across the whole registry).
+- Bind owners, expand declarations, audit the expanded sets, check for
+  orphan references, and materialize input classes in that order.
 - Strict multi-owner reuse: divergent own-PK Relay identity or custom
   ``get_queryset`` rejected; owners agreeing on every axis accepted; idempotent
   re-bind of the same ``(filterset, definition)`` pair accepted; owners over
@@ -1655,13 +1655,7 @@ def test_phase_2_5_unregistered_target_check_walks_transitive_filtersets() -> No
 
 
 def test_phase_2_5_non_import_get_filters_failure_propagates_unchanged() -> None:
-    """A consumer factory's own exception raised during ``get_filters()`` propagates.
-
-    Subpass 2 rewraps only an unresolved lazy target's ``ImportError``; any
-    other exception (here a ``RelatedFilter`` callable factory that raises
-    ``ValueError`` when evaluated) is consumer behaviour and reaches the
-    caller unchanged.
-    """
+    """A ``ValueError`` from a related target factory propagates unchanged during expansion."""
 
     def _broken_factory() -> NoReturn:
         raise ValueError("intentional factory failure")

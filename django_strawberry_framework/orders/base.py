@@ -1,21 +1,16 @@
 """``RelatedOrder`` - the nested-path ordering primitive.
 
-The lazy-reference layer of the spec-028 Decision 3 plan. ``RelatedOrder`` is the collapsed
-port of the cookbook's ``django_graphene_filters/orders.py::BaseRelatedOrder``
-+ ``::RelatedOrder`` pair (per spec-028 Decision 2 - single-symbol public
-surface). ``LazyRelatedClassMixin`` is reused from the neutral
-``django_strawberry_framework.sets_mixins`` module via sibling import
-(importing through ``filters.base`` would load the
-entire filter subsystem just to build orders, and would couple sibling
-Layer-3 packages).
+``RelatedOrder`` resolves an ordering branch's target ``OrderSet`` on first read.
+It combines the cookbook's ``django_graphene_filters/orders.py::BaseRelatedOrder``
+and ``::RelatedOrder`` in one public declaration (spec-028 Decision 2).
+``RelatedOrder`` inherits lazy resolution through ``RelatedSetTargetMixin``, imported
+from ``django_strawberry_framework.sets_mixins``. ``RelatedSetTargetMixin`` inherits
+the resolver from ``LazyRelatedClassMixin``. The shared import keeps order
+construction independent of the filter subsystem.
 
-The cookbook signature makes ``field_name`` required positional on the
-``RelatedOrder`` subclass; this port makes it optional as a purely
-ergonomic relaxation. The consumer-facing ``OrderSet.Meta.fields``
-surface always supplies one explicitly, and the input-field triples
-fall back to the declaration name (``entry.field_name or top_name``
-in ``orders/inputs.py::_build_input_fields``) when it is absent.
-Nothing assigns ``field_name`` after construction.
+Declare a ``RelatedOrder`` as an ``OrderSet`` class attribute. When
+``field_name`` is omitted, use the declaration name as the ORM relation path.
+``Meta.fields`` contributes ordinary ordering leaves.
 
 No operator-bag / form-cleaning machinery - the order side has no
 operator-bag (no ``and_`` / ``or_`` / ``not_``) and no form validation per
@@ -43,31 +38,18 @@ if TYPE_CHECKING:
 class RelatedOrder(RelatedSetTargetMixin["OrderSet"]):
     """Target another ``OrderSet`` to enable nested-relation ordering.
 
-    Collapsed port of ``django_graphene_filters/orders.py::BaseRelatedOrder``
-    + ``::RelatedOrder`` into a single consumer-facing class
-    per spec-028 Decision 2. The lazy-resolution logic (the ``.orderset``
-    property, string-resolution through the shared mixin) carries over from
-    the cookbook unchanged.
-
-    Target acceptance shapes:
+    Accepted targets are:
 
     - An ``OrderSet`` class.
     - An absolute import path (e.g. ``"apps.library.orders.ShelfOrder"``).
     - An unqualified class name resolved against the owning orderset's
       module (e.g. ``"ShelfOrder"`` when both ordersets live in the same
       file).
-    - ``None`` -- the placeholder form (the branch is skipped at input
-      emission and BFS enqueue).
+    - A zero-argument factory returning an ``OrderSet`` class or ``None``.
+    - ``None`` as a placeholder that omits the branch from the generated input.
 
-    A target that RESOLVES to anything else -- a ``FilterSet`` (the
-    cross-family twin), a plain class, or a factory returning a non-class
-    -- raises ``ConfigurationError`` at the ``.orderset`` read. Without the
-    gate the mis-wiring survives declaration, binding, and expansion and
-    first detonates inside the BFS input builder (its
-    ``target.type_name_for()`` call) -- at finalize subpass 4, OUTSIDE
-    the uniform subpass-2 rewrap, leaking a raw ``AttributeError`` (or,
-    for a structurally FilterSet-shaped target, silently walking the
-    filter family's fields through the order input builder).
+    Resolving a target to any other value raises ``ConfigurationError`` when
+    ``orderset`` is read.
     """
 
     # ``RelatedSetTargetMixin`` parameterization: the slots the shared
@@ -86,7 +68,7 @@ class RelatedOrder(RelatedSetTargetMixin["OrderSet"]):
     bound_orderset: type[OrderSet]
 
     def __init__(self, orderset: _OrderSetTarget, field_name: str | None = None) -> None:
-        """Store the (possibly-lazy) target orderset and the ORM field name."""
+        """Store the lazy or direct target and the optional ORM relation path."""
         super().__init__()
         self._orderset: _OrderSetTarget = orderset
         self.field_name: str | None = field_name
@@ -100,16 +82,10 @@ class RelatedOrder(RelatedSetTargetMixin["OrderSet"]):
 
     @property
     def orderset(self) -> type[OrderSet] | None:
-        """Resolve ``self._orderset`` lazily on first access.
+        """Resolve and validate the current target on access.
 
-        Re-stores the resolved class so the next access is a plain
-        attribute read; setter remains usable when a caller wants to
-        substitute the target. String / callable resolution is delegated
-        to ``LazyRelatedClassMixin.resolve_lazy_class`` via the shared
-        ``RelatedSetTargetMixin._resolved_target``, which also fires the
-        family's target-TYPE gate (``_validate_target``): a resolved value
-        must be ``None`` (the skip-silently placeholder) or an ``OrderSet``
-        subclass.
+        Return an ``OrderSet`` subclass or ``None``. Repeated reads reuse the validated
+        class. A replacement is resolved on its next read.
         """
         return self._resolved_target()
 

@@ -3,10 +3,8 @@
 Covers:
 
 - ``Meta.orderset_class`` promotion and validation (positive + negative).
-- Four-subpass ordering: bind owners -> expand fields -> orphan-validate ->
-  materialize. Subpass 1 completes across all owners before subpass 2 runs;
-  subpass 3 runs BEFORE subpass 4 so an orphan failure leaves no partial
-  state.
+- Bind owners, expand declarations, audit the expanded sets, check for
+  orphan references, and materialize input classes in that order.
 - First-bind model compatibility per spec-028 (rejects orderset
   wired to unrelated owner model; message names all four entities).
 - Multi-owner reuse: idempotent re-bind of the same ``(orderset, definition)`` pair accepted;
@@ -237,8 +235,34 @@ def test_phase_2_5_unresolved_related_order_raises_at_finalize() -> None:
     assert isinstance(exc_info.value.__cause__, ImportError)
 
 
+def test_related_order_with_an_explicit_empty_path_is_refused_at_finalize() -> None:
+    """Refuse an empty ORM path even when the declaration name names a relation."""
+
+    class ShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    class BookOrder(OrderSet):
+        shelf = RelatedOrder(ShelfOrder, field_name="")
+
+        class Meta:
+            model = Book
+            fields = ["title"]
+
+    class BookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ["title"]
+            orderset_class = BookOrder
+
+    assert registry.get(Book) is BookType
+    with pytest.raises(ConfigurationError, match=r"field_name '', but '' is not a relation"):
+        finalize_django_types()
+
+
 def test_phase_2_5_non_import_get_fields_failure_propagates_unchanged() -> None:
-    """A consumer factory's own exception raised during ``get_fields()`` propagates."""
+    """A ``ValueError`` from a related target factory propagates unchanged during expansion."""
 
     def _broken_factory() -> NoReturn:
         raise ValueError("intentional factory failure")

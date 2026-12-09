@@ -24,8 +24,8 @@ On top of that skeleton the module carries:
   ``_active_permission_targets`` / ``_request_from_info``) that drives
   active-input-only per-field ``check_<field>_permission`` dispatch per
   spec-028 Decision 8.
-- The cookbook-style ``get_flat_orders`` classmethod walking the
-  normalized data structure.
+- ``_normalize_input`` emits flat path and direction pairs. ``get_flat_orders``
+  copies the list before ``_resolve_order_expressions`` builds Django expressions.
 """
 
 from __future__ import annotations
@@ -202,15 +202,11 @@ def _order_join_path(
 
 
 class OrderSetMetaclass(type):
-    """Discover ``RelatedOrder`` declarations and bind them to the new class.
+    """Metaclass for collection and first-owner binding of ``RelatedOrder`` declarations.
 
-    Direct port of
-    ``django_graphene_filters/orderset.py::OrderSetMetaclass``. Inherited
-    ``related_orders`` are collected in MRO order with the current class's
-    own declarations overriding same-named inherited ones (standard Python
-    MRO semantics); every collected ``RelatedOrder`` is bound back to the
-    new class via ``RelatedSetTargetMixin._bind_owner``. ``Meta.fields`` has no cookbook synonym, so the
-    expansion reads it as declared (``OrderSet._expand_meta_fields``).
+    The collector gives class-local declarations precedence over inherited declarations
+    and carries shadowing across bases. Each declaration keeps its first owning class,
+    including when a subclass inherits it.
     """
 
     def __new__(
@@ -219,7 +215,7 @@ class OrderSetMetaclass(type):
         bases: tuple[type[object], ...],
         attrs: dict[str, object],
     ) -> OrderSetMetaclass:
-        """Build the class, collect ``RelatedOrder`` declarations, bind owner."""
+        """Collect and bind declarations during class construction."""
         # A class body declaring its own ``Meta`` declares only the keys the
         # expansion reads; a misspelt key (``fiels``) would otherwise narrow nothing.
         if "Meta" in attrs:
@@ -230,13 +226,7 @@ class OrderSetMetaclass(type):
             )
         new_class = super().__new__(cls, name, bases, attrs)
 
-        # Collect the ``RelatedOrder`` declarations and bind each to the new
-        # class via the shared set-family collector. The
-        # plain ``type`` metaclass does no MRO merge, so
-        # ``inherit_from_bases=True`` copies each base's ``related_orders``
-        # first (reverse iteration lets earlier bases win) before the class
-        # body's own ``attrs`` override - the behavior of
-        # ``django_graphene_filters/orderset.py::OrderSetMetaclass.__new__``.
+        # Collect bases in reverse so earlier bases take precedence, then apply class-local overrides.
         _ = collect_related_declarations(
             new_class,
             bases,
@@ -289,7 +279,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
     # Annotation only: the metaclass is the one writer.
     related_orders: ClassVar[dict[str, RelatedOrder]]
 
-    # Cache for fully-resolved fields (spec-028 Decision 3's expansion + cache).
+    # Cached field expansion for this class.
     _expanded_fields: ClassVar[OrderedDict[str, RelatedOrder | None] | None] = None
     # Expansion reentry-guard slot (named by ``_lifecycle.guard``):
     # ``sets_mixins.expanded_once`` sets it around ``get_fields``'s build and
@@ -327,17 +317,9 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
     def get_fields(cls) -> OrderedDict[str, RelatedOrder | None]:
         """Return ``Meta.fields`` expansion merged with ``related_orders``.
 
-        Direct port of
-        ``django_graphene_filters/orderset.py::AdvancedOrderSet.get_fields``
-        with the same two-condition cache write
-        gate the filter side uses at ``FilterSet.get_filters``:
-
-        - ``cls.__dict__.get("_expanded_fields")`` is checked directly
-          (NOT via ``getattr``) so a subclass does not inherit a parent's
-          completed cache via MRO.
-        - the cache is only written when ``related_orders`` is on this
-          class's ``__dict__`` AND every ``_orderset`` is a real class
-          (no unresolved string forward references remain).
+        Each class reads its own cached expansion. Cache publication requires the class's
+        own ``related_orders`` map and the absence of strings in the declarations' raw ``_orderset``
+        slots.
 
         ``Meta.fields = "__all__"`` expands via
         ``_get_concrete_field_names_for_order``
@@ -358,9 +340,6 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
                 reached_paths=lambda target: target._expand_meta_fields().keys(),
             )
 
-            # The two-condition cache-write gate (own ``related_orders`` +
-            # no unresolved string lazy targets) is single-sited in
-            # ``sets_mixins.should_cache_expansion``.
             if should_cache_expansion(cls, related_attr="related_orders", target_slot="_orderset"):
                 cls._expanded_fields = fields
             return fields
@@ -381,17 +360,13 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
     def _expand_meta_fields(cls) -> OrderedDict[str, RelatedOrder | None]:
         """Expand ``Meta.fields`` minus ``Meta.exclude`` into an ``OrderedDict`` keyed by field name.
 
-        Supports list / tuple form (``["title", "subtitle"]``) and the
-        ``"__all__"`` shorthand (``_get_concrete_field_names_for_order`` per
-        spec-028: every column-backed model field name plus each forward
-        ``ForeignObject`` link, which orders by its carrier columns -- forward
-        FK columns are included, M2M managers, reverse relations and generic
-        relations are excluded). Unordered ``set`` /
-        ``frozenset`` declarations expand in one canonical-key order under
-        every ``PYTHONHASHSEED`` (``read_set_meta_fields``; the key is
-        ``utils/canonical.py::canonical_sort_key``); dict-shaped
-        declarations iterate their keys (the django-filter lookup-bag shape
-        degrades to its field names).
+        The ``"__all__"`` shorthand (spec-028 Decision 3) includes every column-backed
+        model field and each forward ``ForeignObject`` link, which orders by its carrier
+        columns. The sweep covers forward FK columns and omits M2M managers, reverse
+        relations and generic relations. ``read_set_meta_fields`` expands unordered ``set``
+        and ``frozenset`` declarations in one order under every ``PYTHONHASHSEED``, using
+        ``utils/canonical.py::canonical_sort_key``. A mapping contributes its keys as field
+        names.
 
         ``Meta.exclude`` narrows the expansion the way it narrows the filter
         family's (``filters/sets.py::FilterSet.get_fields``): a name it lists
@@ -411,10 +386,7 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         - ``meta_fields`` must be a RE-READABLE collection (any
           ``collections.abc.Collection`` that is not a text atom: list /
           tuple / set / frozenset / dict / dict view / ``range`` / a custom
-          collection). The expansion re-runs whenever a lazy
-          ``RelatedOrder`` target keeps the ``get_fields`` cache gate from
-          writing, so a one-shot iterator would expand correctly once and
-          then silently rebuild to an empty or partial field set.
+          collection). An uncached expansion can re-read the collection.
         - Every entry is a field-name STRING, model or no model. A
           model-less related-only set defers path validation to the
           concrete ``queryset.model`` at apply time, but the entry type is
@@ -540,18 +512,10 @@ class OrderSet(ClassBasedTypeNameMixin, ActiveInputPermissionMixin, metaclass=Or
         cls,
         order_data: list[tuple[str, Ordering | None]],
     ) -> list[tuple[str, Ordering | None]]:
-        """Walk normalized order data into flat ``(field_path, direction)`` tuples.
+        """Return a list copy of the normalized order terms.
 
-        Port of
-        ``django_graphene_filters/orderset.py::AdvancedOrderSet.get_flat_orders``
-        with two adaptations:
-
-        - cookbook's DISTINCT ON tuple-half dropped (spec-028 Decision 12
-          -- no DISTINCT ON surface ships).
-        - return shape changed from ``list[str]`` (cookbook's
-          ``"-name"`` bare-string form) to
-          ``list[tuple[str, Ordering | None]]`` (spec-028 Decision 5's
-          ``OrderBy``-via-``Ordering.resolve`` discipline).
+        ``_normalize_input`` supplies flat path and direction pairs. The expression builder
+        turns those pairs into Django ordering expressions (spec-028 Decision 8).
         """
         return list(order_data)
 

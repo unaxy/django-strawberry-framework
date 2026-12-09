@@ -39,15 +39,11 @@ if TYPE_CHECKING:
 
 
 class OrderArgumentsFactory(GeneratedInputArgumentsFactory[OrderSet]):
-    """BFS-build every reachable Strawberry input class for an ``OrderSet``.
+    """Breadth-first input builder for an ``OrderSet``.
 
-    The BFS walk, per-class collision check, idempotent cache, and
-    subclass-rejection guard live in
-    ``utils/inputs.py::GeneratedInputArgumentsFactory`` (single-sited with
-    ``filters/factories.py::FilterArgumentsFactory`` and the cookbook's
-    ``order_arguments_factory.py`` BFS); this subclass supplies the order-family
-    caches and hooks. The two class-level caches keep their spec-028 Decision 9
-    names so ``registry.clear()`` and the test suite address them directly:
+    The walk, class-name collision check and input class cache live on
+    ``utils/inputs.py::GeneratedInputArgumentsFactory``; this class supplies the order-family
+    caches and hooks, under the names fixtures and namespace teardown address:
 
     - ``input_object_types`` -- class-name -> built input class, shared across
       factory instances so repeated builds of the same orderset converge on the
@@ -57,15 +53,11 @@ class OrderArgumentsFactory(GeneratedInputArgumentsFactory[OrderSet]):
       class-derived name (distinct from the materialization ledger's ``name ->
       input class`` keying in ``orders/inputs.py::_materialized_names``).
 
-    The factory does NOT materialize built classes as module globals; that is
-    the finalizer's phase-2.5 contract. ``arguments`` returns the built input
-    class for the root orderset.
+    The finalizer materializes built classes as module globals in phase 2.5.
+    ``arguments`` returns the built input class for the root orderset.
 
-    The shared base uses a FIFO queue (deterministic breadth-first build order
-    aligned with the filter side), where the cookbook's order factory used
-    LIFO; both reach the same set of classes for a finite graph.
-
-    Extend by composition (wrap an instance), not inheritance.
+    Use composition to extend the factory because subclasses inherit its
+    mutable caches.
     """
 
     input_object_types: ClassVar[dict[str, type[object]]] = {}

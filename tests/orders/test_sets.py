@@ -2,12 +2,12 @@
 
 Declaration surface: metaclass collection / override / binding,
 ``_owner_definition`` slot default, cache slot defaults, list-form
-``Meta.fields`` expansion, ``related_orders`` merge, and the cycle-safe
-cache write gate.
+``Meta.fields`` expansion, ``related_orders`` merge, and class-local
+cache eligibility.
 
 Apply surface: the ``"__all__"`` cookbook-parity expansion, the
 resolver-facing ``apply_sync`` / ``apply_async`` classmethods, the
-``get_flat_orders`` walker, the ``_request_from_info`` context
+flat terms emitted by ``_normalize_input``, the ``_request_from_info`` context
 resolver, and the per-field / per-branch ``check_*_permission``
 dispatch (active-input-only / double-dispatch / dedup contract).
 To-many ``MIN`` / ``MAX`` SQL and async to-many ``orderBy`` payload
@@ -109,7 +109,7 @@ def test_metaclass_collects_related_orders() -> None:
 
 
 def test_metaclass_binds_each_related_order_to_the_new_class() -> None:
-    """Every collected ``RelatedOrder`` is bound to the new class."""
+    """A new declaration is bound to the class that declares it."""
 
     class TargetOrder(OrderSet):
         pass
@@ -230,7 +230,7 @@ def test_orderset_is_expanding_fields_default_false() -> None:
 
 
 def test_orderset_meta_fields_list_form() -> None:
-    """List entries become ``key -> None`` per cookbook line 280."""
+    """The list publishes both names in declaration order as scalar ordering fields."""
 
     class BookOrder(OrderSet):
         class Meta:
@@ -260,7 +260,7 @@ def test_orderset_get_fields_merges_related_orders() -> None:
 
 
 def test_orderset_get_fields_caches_on_resolved_related_orders() -> None:
-    """The two-condition gate writes ``_expanded_fields`` for class-ref targets."""
+    """A class-backed declaration is cached and the next call returns the same field map."""
     ShelfOrder = _shelf_code_order("ShelfOrder")
 
     class BookOrder(OrderSet):
@@ -273,16 +273,13 @@ def test_orderset_get_fields_caches_on_resolved_related_orders() -> None:
     first = BookOrder.get_fields()
     assert BookOrder.__dict__.get("_expanded_fields") is first
     second = BookOrder.get_fields()
-    assert second is first  # cache hit returns the same OrderedDict instance.
+    assert second is first
 
 
 def test_orderset_get_fields_does_not_cache_with_unresolved_string_target() -> None:
-    """A pending string target leaves the cache slot empty so a later resolve writes it."""
+    """Expansion includes a string-backed declaration and leaves the class cache empty."""
 
     class BookOrder(OrderSet):
-        # Unresolvable absolute target; will not resolve to a real class
-        # until something updates ``_orderset``. The cache gate
-        # refuses to write while a string is still on the instance.
         shelf = RelatedOrder("tests.orders.test_sets.MissingOrder", field_name="shelf")
 
         class Meta:
@@ -290,8 +287,6 @@ def test_orderset_get_fields_does_not_cache_with_unresolved_string_target() -> N
             fields = ["title"]
 
     fields = BookOrder.get_fields()
-    # Result is well-formed (cookbook's behavior: the unresolved target
-    # is preserved as an OrderedDict value), but the cache is NOT written.
     assert list(fields) == ["title", "shelf"]
     assert BookOrder.__dict__.get("_expanded_fields") is None
 
@@ -309,7 +304,7 @@ def test_orderset_meta_fields_none_returns_only_related_orders() -> None:
 
 
 def test_orderset_expansion_shares_the_fields_reader() -> None:
-    """Layer-4 expansion reads ``Meta.fields`` through the shared fingerprint."""
+    """OrderSet uses the shared ``Meta.fields`` reader."""
     assert "read_set_meta_fields" in OrderSet._expand_meta_fields.__code__.co_names
     assert (
         OrderSet._expand_meta_fields.__func__.__globals__["read_set_meta_fields"]
@@ -991,12 +986,12 @@ def test_orderset_request_from_info_raises_when_info_context_is_none() -> None:
 
 
 # ---------------------------------------------------------------------------
-# _normalize_input delegate (smoke; full coverage in test_inputs)
+# Flat terms from generated inputs
 # ---------------------------------------------------------------------------
 
 
 def test_orderset_normalize_input_delegates_to_module_helper() -> None:
-    """The classmethod is a thin delegate to ``normalize_input_value``."""
+    """A generated input with title ASC yields one ascending title term."""
 
     class BookOrderNormalize(OrderSet):
         class Meta:
@@ -1059,14 +1054,7 @@ def test_orderset_inactive_input_does_not_resolve_lazy_related_target() -> None:
 
 
 def test_orderset_expand_meta_fields_returns_empty_when_meta_has_no_fields_attr() -> None:
-    """Covers the no-``fields`` early return of ``OrderSet._expand_meta_fields``.
-
-    orders/sets.py::OrderSet._expand_meta_fields #"if meta_fields is None and excluded is None:".
-
-    Declaring ``Meta`` without a ``fields`` attribute -> the shared
-    ``read_set_meta_fields(meta)`` reader returns ``None``; the helper
-    early-returns an empty ``OrderedDict``.
-    """
+    """An order set with no ``Meta.fields`` or ``Meta.exclude`` contributes an empty field map."""
 
     class NoFieldsOrder(OrderSet):
         class Meta:
@@ -1143,16 +1131,7 @@ def test_orderset_active_permission_leaf_paths_falls_back_to_python_attr_when_no
 def test_orderset_apply_sync_returns_queryset_when_all_directions_filter_to_empty_expressions() -> (
     None
 ):
-    """Covers the empty-expressions return through ``apply_sync``.
-
-    ``django_strawberry_framework/orders/sets.py::OrderSet._apply_orderings``
-    #"if not expressions:". A subclass overrides ``_normalize_input`` to emit
-    ``[("title", None)]``: the
-    orders/sets.py::OrderSet._active_order_terms #"if direction is None:" skip
-    drops the one term, leaving an empty ``expressions`` list. Reached here through
-    ``apply_sync``; the async entry point reaches the same guard in
-    ``test_orderset_apply_async_returns_queryset_when_all_directions_filter_to_empty_expressions``.
-    """
+    """Sync apply preserves the queryset when the only normalized direction is null."""
 
     class _NoneDirectionSyncOrder(OrderSet):
         class Meta:
@@ -1172,15 +1151,7 @@ def test_orderset_apply_sync_returns_queryset_when_all_directions_filter_to_empt
 
 @pytest.mark.django_db
 def test_orderset_apply_async_returns_queryset_when_data_is_empty() -> None:
-    """Covers the empty-expressions return for empty input through ``apply_async``.
-
-    ``django_strawberry_framework/orders/sets.py::OrderSet._apply_orderings``
-    #"if not expressions:". Calling ``apply_async`` with an empty list yields no order terms, so
-    the empty-``expressions`` return hands back ``queryset`` before any
-    ``order_by(...)`` clause is built. ``apply_sync`` and ``apply_async`` share the one
-    helper, so this row pins the async entry point reaching it, not a
-    second copy of the guard.
-    """
+    """Async apply preserves the queryset for an empty order list."""
 
     class _EmptyAsyncOrder(OrderSet):
         class Meta:
@@ -1197,13 +1168,7 @@ def test_orderset_apply_async_returns_queryset_when_data_is_empty() -> None:
 def test_orderset_apply_async_returns_queryset_when_all_directions_filter_to_empty_expressions() -> (
     None
 ):
-    """Covers the empty-expressions return through ``apply_async``.
-
-    ``django_strawberry_framework/orders/sets.py::OrderSet._apply_orderings``
-    #"if not expressions:". Symmetric of the sync-side row: a subclass overrides
-    ``_normalize_input`` to emit ``[("title", None)]`` and the async
-    entry point reaches the same shared guard.
-    """
+    """Async apply preserves the queryset when the only normalized direction is null."""
 
     class _NoneDirectionAsyncOrder(OrderSet):
         class Meta:

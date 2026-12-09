@@ -1,49 +1,12 @@
 """Mixins and lifecycle machinery shared by the ``FilterSet`` and ``OrderSet`` families.
 
-Ported from ``django_graphene_filters/mixins.py`` and refactored to this
-package's structure (Strawberry, not Graphene) and dependencies. This module
-lives at the package root so the shipped ``filters`` / ``orders`` subpackages
-and future ``aggregates`` / ``fieldsets`` subpackages all import shared
-set-machinery from one neutral home rather than from each other.
-
-The three foundational mixins the shipped ``FilterSet`` / ``OrderSet`` use:
-
-- ``ClassBasedTypeNameMixin`` -- class-derived GraphQL type naming
-  (``type_name_for``), the single naming rule every set's arguments factory
-  shares (the cookbook uses it for filterset, orderset, AND aggregateset).
-- ``LazyRelatedClassMixin`` -- string / callable class-reference resolution
-  used by ``RelatedFilter`` / ``RelatedOrder``.
-- ``ActiveInputPermissionMixin`` -- the spec-027 / spec-028 Decision 8 permission facade
-  (``_request_from_info`` / ``_run_permission_checks`` / active-field
-  walkers) parameterized by ``ActiveInputPermissionAttrs``. The gate-firing
-  mechanics live in ``utils/permissions.py``; this mixin is the one layer both
-  families share.
-
-Plus the set-family DECLARATION-LIFECYCLE substrate single-sited here, so a
-future set family does not copy the related-declaration +
-metaclass + expansion lifecycle a third time:
-
-- ``RelatedSetTargetMixin`` -- the idempotent owner-bind + lazy target-class
-  property machinery and the resolved-target gate, parameterized by the
-  per-family attr names, gate wording and family class.
-- ``collect_related_declarations`` -- the metaclass collect-and-bind step.
-- ``expanded_once`` -- the class-level expansion cache + reentry-guard skeleton
-  shared by ``FilterSet.get_filters`` / ``OrderSet.get_fields``.
-- ``require_field_names`` -- the ``Meta.fields`` / ``Meta.exclude`` shape and
-  entry gate both families run before their first consumption, since both
-  expansions may re-run and a one-shot declaration is exhausted by the first walk.
-- ``reject_unknown_exclude_names`` / ``require_sweep_model`` -- the refusal of an
-  exclude name it cannot remove (a declaration or an unknown name) and the
-  model-less sweep refusal, so both families refuse one declaration error in one
-  wording.
-- ``SetLifecycleAttrs`` -- the per-family binding-state descriptor naming the
-  ``registry.clear()`` reset attrs (owner / expansion cache / reentry guard) in
-  one place instead of re-spelled tuples.
-
-The cookbook's other shared helpers (``get_concrete_field_names``,
-``InputObjectTypeFactoryMixin``, ``ObjectTypeFactoryMixin``) are intentionally
-NOT ported: no set uses them, and the package's 100%-coverage gate would flag
-them as dead. They land with their consuming sets.
+Ported from ``django_graphene_filters/mixins.py`` and adapted to Strawberry
+and the package's dependencies. The filter and order families share input naming,
+related declaration resolution and expansion lifecycle here. Each family owns its
+apply pipeline. The permission mixin delegates gate calls to
+``utils/permissions.py``. The expansion helpers share class-local caching,
+reentry guards and the reset slots consumed by
+``utils/inputs.py::make_set_input_namespace``.
 """
 
 from __future__ import annotations
@@ -125,28 +88,20 @@ class ClassBasedTypeNameMixin:
 
     @classmethod
     def type_name_for(cls, field_path: str | None = None) -> str:
-        """Return the GraphQL type name for this class, or for a sub-field path.
+        """Return the GraphQL type name for this class or a sub-field path.
 
-        Raises ``ConfigurationError`` when ``field_path`` contains no
-        word-character tokens (e.g. ``""``, ``"_"``, ``"__"``); without the
-        guard the per-field segment would silently collapse to an empty
-        string and the resulting type name would collide with the root
-        ``f"{cls.__name__}{cls._root_type_suffix}"`` (or with a sibling
-        field's bag class). ``utils/strings.py::pascal_case`` splits on
-        ``"_"`` and drops empty tokens, so a ``LOOKUP_SEP`` (``"__"``)
-        boundary PascalCases each path segment, matching the cookbook's
-        per-segment split. Raising here surfaces the real cause at the
-        call site for every consumer (``_build_input_fields`` operator-bag
-        naming; the order side mints root names only, and a future
-        ``AggregateSet`` shares the per-field rule).
+        An empty or all-underscore path supplies no stem and raises
+        ``ConfigurationError``. The stem preserves edge underscores and a separator
+        before a digit-leading segment. See ``utils/strings.py::pascal_case`` for
+        the complete conversion.
 
-        The result is not unique per declaration: the class name and the
-        PascalCase stem concatenate, so ``BookFilter`` + ``set_code`` and
-        ``BookFilterSet`` + ``code`` both spell ``BookFilterSetCodeFilterInputType``,
-        and ``pascal_case`` drops letter case and collapses interior underscore
-        runs. The arguments factory claims every generated name through
-        ``utils/inputs.py::claim_generated_type_name``, which merges identical
-        fields and refuses two shapes in any schema that serves both.
+        The class name and stem concatenate. For example, ``BookFilter`` with
+        ``set_code`` and ``BookFilterSet`` with ``code`` both produce
+        ``BookFilterSetCodeFilterInputType``.
+        ``utils/inputs.py::claim_generated_type_name`` merges matching input shapes
+        that claim the same generated name.
+        Different shapes reached from one set fail at finalization. Different
+        shapes from separate sets fail when a schema serves both.
         """
         cls_name = cls.__name__
         if field_path is None:
@@ -166,9 +121,8 @@ class LazyRelatedClassMixin:
 
     Port of `django_graphene_filters/mixins.py::LazyRelatedClassMixin`, with upstream's
     resolution order.
-    Used by `RelatedFilter` to break cycles between filtersets declared in
-    the same module without forcing an `if TYPE_CHECKING` dance on the
-    consumer.
+    ``RelatedFilter`` and ``RelatedOrder`` use it for references between sets
+    declared in the same module or imported later.
     """
 
     def resolve_lazy_class(self, class_ref: object, bound_class: type[object] | None) -> object:
@@ -619,22 +573,14 @@ def expanded_once(
 def should_cache_expansion(cls: type[object], *, related_attr: str, target_slot: str) -> bool:
     """Return whether a set class's expansion result may be cached.
 
-    The two-condition cache-write gate ``FilterSet.get_filters`` and
-    ``OrderSet.get_fields`` share, single-sited beside
-    ``expanded_once`` so the string-lazy-target rule (a CORRECTNESS rule:
-    caching too early pins a half-resolved expansion) has one owner. Cache only
-    when:
+    Cache eligibility has two conditions:
 
-    1. ``related_attr`` (``related_filters`` / ``related_orders``) is on this
-       class's OWN ``__dict__`` - not inherited from the family base, which
-       carries the empty ``OrderedDict`` the metaclass sets on the in-flight
-       class AFTER ``super().__new__`` returns; and
-    2. every related entry's ``target_slot`` (``_filterset`` / ``_orderset``)
-       is a real class - no unresolved string forward references remain.
+    1. The class owns its related declaration map. The set metaclass
+       installs this map after the base class construction returns.
+    2. No raw target slot holds a real string. Target validation belongs to the related declaration.
 
-    What either family caches is the class's own expansion, rooted at that
-    class (``FilterSet._expand_along`` / ``OrderSet.get_fields``), so a cached
-    value never depends on which class expanded first.
+    The cached expansion is rooted at this class, so the result is
+    independent of which class expanded first.
     """
     own = class_namespace(cls)
     # The set metaclass stores ``related_attr`` as a name-keyed declaration map.
@@ -798,15 +744,14 @@ def require_sweep_model(
     fields_declared: bool,
     noun: str,
 ) -> _T:
-    """Return ``Meta.model`` for a whole-set sweep, or refuse the declaration naming the set.
+    """Return ``Meta.model`` for a whole-set sweep or raise an error naming the set.
 
-    Both families resolve ``Meta.fields = "__all__"``, and ``Meta.exclude`` with
-    no ``Meta.fields`` ("exclude with no fields implies all other fields"), to
-    every field of ``Meta.model``; without a model there is nothing to sweep.
-    The refusal runs where the sweep is expanded, never at class creation, so a
-    model-less base set whose subclass supplies the model still builds.
-    ``fields_declared`` says which spelling the set used and ``noun`` names the
-    family's field kind in the message.
+    ``Meta.fields = "__all__"`` and ``Meta.exclude`` without ``Meta.fields`` both
+    require a model when the sweep expands.
+    Each family selects its own eligible fields after the model check.
+    A model-less base may declare the sweep for a subclass that supplies a model.
+    ``fields_declared`` selects the declaration spelling and ``noun`` names the
+    family's field kind in the error.
     """
     if model is not None:
         return model
@@ -838,17 +783,12 @@ class SetLifecycleAttrs:
         str  # the completed-expansion cache slot (``_expanded_filters`` / ``_expanded_fields``).
     )
     guard: str  # the expansion reentry-guard slot (``_is_expanding_filters`` / ``_is_expanding_fields``).
-    # Family-specific EXTRA class-level slots published atomically alongside the
-    # expansion cache (empty for the order family). The filter family adds its
-    # expansion-snapshot slot (the published table and its routed names) here so
-    # ``registry.clear()`` resets both TOGETHER, by construction: a free-floating
-    # fourth class attribute would survive the clear that deletes ``cache`` and
-    # pair stale routed names with a rebuilt ``base_filters``.
+    # Keep the filter expansion snapshot in the same reset list as its cache.
     extra: tuple[str, ...] = ()
 
     @property
     def binding_attrs(self) -> tuple[str, ...]:
-        """The ``(owner, cache, guard, *extra)`` tuple ``make_set_input_namespace``'s clear resets."""
+        """Return the class slots cleared by the input namespace."""
         return (
             self.owner,
             self.cache,
@@ -879,24 +819,10 @@ def _fire_gate_on_class(
 class ActiveInputPermissionAttrs:
     """Per-family configuration for ``ActiveInputPermissionMixin``.
 
-    The gate walk is ``ActiveInputPermissionMixin._run_permission_checks``; the
-    gate primitives it calls are single-sited in ``utils/permissions.py``.
-    What ``FilterSet`` and ``OrderSet`` would otherwise re-spell as twin
-    thin wrappers is the family shape.
-
-    Five of its axes are not permission axes at all - they are the neutral
-    traversal shape ``utils/input_values.py::SetInputTraversal`` already
-    declares. This class CONTAINS that shape rather than re-declaring its axes
-    field-for-field and copying them across, so a sixth traversal axis is one edit rather
-    than three plus a declaration per family, and the gate-time and apply-time
-    classifications are the same object rather than two objects a copy keeps in
-    step.
-
-    What stays here are the two axes the traversal has no opinion on:
-    ``target_attr`` (the attribute on a declared related object that resolves
-    the child set - ``filterset`` / ``orderset``, used only by the permission
-    recursion) and ``family_label`` (the GraphQL family name
-    ``request_from_info`` puts in a ``ConfigurationError``).
+    The traversal carries the shared field grammar.
+    ``target_attr`` names the attribute that resolves a related declaration's
+    child set. ``family_label`` supplies the family name to the missing-request
+    diagnostic in ``utils/permissions.py::request_from_info``.
     """
 
     family_label: str
@@ -944,20 +870,13 @@ class ActiveInputPermissionMixin:
 
     @classmethod
     def _iter_active_related_branches(cls, input_value: object) -> list[RelatedBranch]:
-        """List ``(field_name, related_obj, child_input)`` for present related branches.
+        """Return supplied related branches in input order.
 
-        Active-branch scoping: a related branch is "active" when its key is present
-        in the input, regardless of the inner value's emptiness. Inactive branches
-        are skipped end-to-end so an empty branch does not exercise the child's
-        gates. The order side's top-level list is walked element by element, so the
-        parent gate fires once per active branch occurrence (the caller's ``_fired``
-        dedup collapses repeats per class).
-
-        The ``RELATED`` records of ``iter_active_fields`` over the family traversal,
-        in input-iteration order, which is immaterial here (the per-class ``_fired``
-        dedup, the AND-commutative ``_apply_related_constraints`` narrowing, and the
-        field-name-keyed visibility map are all order-independent). Field specs and
-        logic keys never classify a related branch, so the walk reads neither.
+        The walker skips ``None`` and ``UNSET`` values. A supplied empty object
+        still yields a branch record. The order family's list preserves the
+        occurrence order of its elements, including repeats.
+        The branch-only traversal uses an empty field-spec map and an empty
+        logic-key set.
         """
         traversal = replace(cls._permission.traversal, field_specs={}, logic_keys=frozenset())
         return [

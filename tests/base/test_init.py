@@ -253,12 +253,71 @@ def test_reexported_types_resolve_to_canonical_subpackage_definitions() -> None:
 
 
 def test_orders_submodule_not_imported_at_package_root() -> None:
-    """Verify importing django_strawberry_framework alone does not import orders submodule."""
+    """Leave the order package and set declaration mixins unloaded at package import."""
     run_in_fresh_process(
-        "import sys, django_strawberry_framework; "
-        "assert 'django_strawberry_framework.orders' not in sys.modules, "
-        "'django_strawberry_framework.orders leaked into package root import'",
+        textwrap.dedent(
+            """
+            import sys
+
+            import django_strawberry_framework
+
+            assert "django_strawberry_framework.orders" not in sys.modules
+            assert "django_strawberry_framework.sets_mixins" not in sys.modules
+            """,
+        ),
         fakeshop=False,
+    )
+
+
+def test_plain_type_finalization_leaves_sidecar_packages_unloaded() -> None:
+    """Keep both sidecar packages unloaded through ordinary type finalization and schema use."""
+    run_in_fresh_process(
+        textwrap.dedent(
+            r"""
+            import sys
+
+            import strawberry
+            from apps.library.models import Branch
+            from django_strawberry_framework import (
+                DjangoListField,
+                DjangoSchema,
+                DjangoType,
+                finalize_django_types,
+            )
+
+            families = ("django_strawberry_framework.filters", "django_strawberry_framework.orders")
+
+            def sidecar_modules():
+                return sorted(
+                    name for name in sys.modules
+                    if any(name == family or name.startswith(family + ".") for family in families)
+                )
+
+            class PlainBranch(DjangoType):
+                class Meta:
+                    model = Branch
+                    fields = ("name",)
+
+            @strawberry.type
+            class Query:
+                branches: list[PlainBranch] = DjangoListField(PlainBranch)
+
+                @strawberry.field
+                def status(self) -> str:
+                    return "ordinary"
+
+            assert not sidecar_modules()
+            finalize_django_types()
+            assert not sidecar_modules(), sidecar_modules()
+
+            schema = DjangoSchema(query=Query)
+            assert "type PlainBranch {\n  name: String!\n}" in schema.as_str()
+            result = schema.execute_sync("{ status }")
+            assert result.errors is None
+            assert result.data == {"status": "ordinary"}
+            assert not sidecar_modules(), sidecar_modules()
+            """,
+        ),
     )
 
 

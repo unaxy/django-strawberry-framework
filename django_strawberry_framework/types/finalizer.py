@@ -22,28 +22,19 @@ decoration touches a consumer-facing class:
   primary keys and receive the four ``resolve_*`` defaults Strawberry's Relay
   interface expects. ``_synthesize_relation_connections`` then attaches the
   ``<field>_connection`` siblings for eligible many-side relations per
-  ``Meta.relation_shapes`` (spec-032 Decision 6) before the sidecar binding
-  runs. ``_bind_filtersets`` then runs ordered subpasses (bind owners, expand
-  filtersets, audit the published tables, every filter's deep copy first,
-  reject orphan ``filter_input_type`` references, materialize input classes)
-  per spec-027 Decision 6 - every subpass MUST complete across all wired
-  types before the next subpass starts so cross-filterset references resolve
-  against bound owners regardless of registration order. Runs before Phase 3
-  so the ``strawberry.type`` decorator sees the mutated bases AND the
-  materialized input-class module globals.
+  ``Meta.relation_shapes`` (spec-032 Decision 6). Phase 2.5 binds write declarations
+  and then binds filtersets and ordersets. Each sidecar family binds every
+  pending owner before expanding its sets. It audits the expanded sets, checks
+  for orphan helper references, and publishes generated input classes before
+  the field-surface audit and Strawberry decoration.
 - Phase 3: ``strawberry.type(cls, name=..., description=...)`` decorates
   each type and sets ``definition.finalized = True``.
 
-The function entry-guards on ``registry.is_finalized()`` at the top of
-``finalize_django_types()`` so a second call is a no-op. The registry's
-finalized flag flips only after every type's Phase 3 call returns, via
-``registry.mark_finalized()`` as the last statement of
-``finalize_django_types()``: a raise inside Phase 2, 2.5, or 3 leaves
-the flag False and supports a fine-grained partial recovery on rerun.
-Each phase loop walks ``_unfinalized_definitions``, so already-decorated
-types are skipped on the rerun.
-``registry.clear()`` remains the recommended escape hatch only when the
-offending type cannot be fixed in place.
+A successful call marks the registry finalized, and a subsequent call is a no-op.
+After repairing a Phase 2, 2.5, or 3 failure in place, call
+``finalize_django_types()`` again. The retry re-enters the stages and skips types
+that completed decoration. Sidecar sets on those types still count as wired
+during orphan validation.
 """
 
 from __future__ import annotations
@@ -700,33 +691,22 @@ def finalize_django_types() -> None:
     raises ``ConfigurationError``, every collected class is left intact, its
     pending sentinels included, for a re-call.
 
-    Phase 2 attaches the framework's auto relation resolvers; Phase 2.5
-    applies declared interfaces to ``cls.__bases__``, gates Relay-node
-    types against composite primary keys, and injects the four
-    ``resolve_*`` defaults that ``relay.Node`` would otherwise inherit
-    from the upstream Strawberry interface; Phase 3 calls
-    ``strawberry.type(...)`` on each not-yet-finalized type. Phase 2.5
-    runs before Phase 3 so the ``strawberry.type(...)`` decorator sees
-    the mutated bases and the injected classmethods at decoration time.
+    Phase 2 attaches the framework's auto relation resolvers. Phase 2.5
+    applies declared interfaces, installs the Relay defaults, and synthesizes
+    relation connections. Phase 2.5 binds write declarations and then binds
+    filtersets and ordersets. Each sidecar family binds every pending owner
+    before expanding its sets, audits the expanded sets, checks for
+    orphan helper references, and publishes generated input classes before
+    Strawberry decorates the types. The field-surface audit follows sidecar
+    binding, and Phase 3 calls ``strawberry.type(...)`` on each remaining type.
 
-    Partial-failure recovery: if ``strawberry.type`` (or any earlier
-    Phase 2/2.5 step) raises mid-iteration, the call is partially
-    applied. Calling ``finalize_django_types()`` again is safe and
-    resumes from the failing entry - each phase loop walks
-    ``_unfinalized_definitions``, which skips already-decorated types on
-    the rerun, and
-    ``apply_interfaces`` re-mutating ``__bases__`` is a no-op because
-    it skips every interface already on ``type_cls.__mro__`` (by identity).
-    ``registry.clear()`` is the recommended path only when the consumer
-    cannot fix the offending type in place.
-
-    Lifecycle of the finalized flag: ``registry.mark_finalized()`` runs
-    as the last statement of this function and only on Phase 3 success.
-    The registry's ``is_finalized()`` flag therefore flips ONLY after
-    every collected type has been decorated via ``strawberry.type``; a
-    Phase 2/2.5/3 raise leaves the flag False and supports the
-    fine-grained rerun above. The function entry-guards on
-    ``registry.is_finalized()`` so a second successful call is a no-op.
+    After repairing a Phase 2, 2.5, or 3 failure in place, call
+    ``finalize_django_types()`` again. The retry re-enters the stages and skips
+    types that completed decoration. Sidecar sets on those types still count as
+    wired during orphan validation. The registry is marked finalized after
+    every type completes decoration. Use ``registry.clear()`` when the offending
+    declaration cannot be repaired in place. A call on a finalized registry is
+    a no-op.
     """
     if registry.is_finalized():
         return
@@ -859,38 +839,18 @@ def finalize_django_types() -> None:
     # time. Warn (do not raise) and point at the ``type`` opt-out.
     _warn_model_label_secondary_collapse(multi_type_models)
 
-    # Bind ``DjangoMutation`` declarations (spec-036 Decision 12) in this
-    # phase-2.5 window, after primary-type state is settled
-    # (``_warn_model_label_secondary_collapse`` above) and before Phase 3's
-    # ``strawberry.type`` freezes the schema classes - so each mutation's resolved
-    # primary type, generated ``Input`` / ``PartialInput``, and ``<Name>Payload``
-    # are materialized as module globals of ``mutations.inputs`` before
-    # ``strawberry.Schema(...)`` resolves them. Function-local import (cycle-safe:
-    # ``types/finalizer.py`` stays independent of the mutations package's
-    # module-load order), mirroring the order / filter local-import idiom; the bind
-    # only matters when the consumer has imported the mutations subsystem. A
-    # missing / ambiguous primary target raises ``ConfigurationError``; no
-    # ``DEFERRED_META_KEYS`` / ``ALLOWED_META_KEYS`` change (a mutation ``Meta`` is
-    # its own namespace).
-    # Reset the cross-pass materialization ledgers ONCE before the bind sequence so
-    # finalize is retry-idempotent. Mutation and form binders clear
-    # their own build caches; the pre-bind sweep clears the serializer build cache
-    # because it has no independent binder. The cross-pass materialization ledgers
-    # persist across passes: the ``ModelForm`` flavor rides ``bind_mutations`` yet
-    # writes the FORM ledger, while the plain-form payload writes the MUTATION ledger.
-    # Neither pass can soundly clear them itself because it would wipe the sibling
-    # pass's entries.
-    # Without this, a re-call after a fixable later-phase failure (the documented
-    # recover-in-place path) would hit a spurious distinct-class collision in
-    # ``materialize_generated_input_class`` that masks the original error even
-    # after the caller fixed it. Parked module globals are overwritten in place by
-    # the next ``setattr`` (the parked-globals lifecycle), so a ledger-only clear is
-    # safe. ``registry`` is NOT cleared here - this resets only the emit ledgers,
-    # not declarations.
-    # The pre-bind generated-state reset uses owner-registered callables. The
-    # phase filter selects emitted namespaces and per-pass caches, never declaration
-    # registries or full-clear-only state. Optional subsystems remain absent unless
-    # their owner was imported, so this does not pull DRF or auth into other schemas.
+    # Bind model-backed writes in Phase 2.5 before Strawberry decorates the types
+    # (spec-036 Decision 12). Model inputs publish in ``mutations.inputs``. ModelForm
+    # and plain-form inputs publish in ``forms.inputs``. Serializer inputs publish in
+    # ``rest_framework.inputs``. The model-backed and plain-form payloads publish in
+    # ``mutations.inputs``.
+    #
+    # Run the registered generated-state resets once before the bind sequence. The
+    # phase filter selects emitted namespaces and per-pass caches, including the
+    # serializer build cache. Each binder clears its own build cache. The binders
+    # share namespace ledgers across the sequence, so the reset precedes both.
+    # A retry replaces the parked module globals as it republishes generated types.
+    # Declaration registries survive the reset.
     from django_strawberry_framework.mutations.sets import bind_mutations  # noqa: PLC0415 - binds only a subsystem the consumer imported
 
     for clear in iter_subsystem_clears(before_bind=True):
@@ -934,10 +894,8 @@ def finalize_django_types() -> None:
     _bind_filtersets()
     _bind_ordersets()
 
-    # Field-surface audit: after relation/connection synthesis has settled each
-    # type's annotation set and before Phase 3 freezes it. Catches an empty
-    # surface (``Meta.fields = ()``), which Strawberry otherwise reports late and
-    # without DjangoType attribution.
+    # Audit the settled field surface before any Phase 3 decoration. Strawberry would
+    # otherwise report an empty type later without attributing it to the DjangoType.
     for type_cls, definition in _unfinalized_definitions():
         _audit_field_surface(type_cls, definition)
 
@@ -1290,22 +1248,16 @@ class _SidecarBindingSpec(Generic[_SetT]):
 
 
 def _expand_filterset(filterset_cls: type[FilterSet]) -> None:
-    """Layer-4 filterset expansion (resolves lazy ``RelatedFilter`` refs) and publication."""
+    """Expand the filterset and publish its filter table."""
     _ = filterset_cls._filter_table()
 
 
 def _expand_orderset(orderset_cls: type[OrderSet]) -> None:
-    """Layer-4 orderset expansion, resolving every target the set reaches.
+    """Expand an orderset and resolve every related target it reaches.
 
-    ``OrderSet.get_fields()`` stores ``RelatedOrder`` instances without eagerly
-    resolving their lazy class refs, except the targets an overlapping pair of
-    declarations makes ``sets_mixins.py::reject_captured_branches`` read (unlike
-    the filter side's ``get_filters()``, whose expansion reads ``f.filterset`` of
-    every set ``filters/sets.py::_reachable_filtersets`` reaches), so this also
-    reads ``related.orderset`` of every declaration the set reaches, transitively,
-    to force Layer-2 resolution at the subpass-2 boundary: an unresolved
-    ``RelatedOrder('...')`` anywhere in that reach rewraps as ``ConfigurationError``
-    naming this set, with ``__cause__`` preserved, as the filter side does.
+    The field map can retain unresolved declarations. Read each reachable
+    target here so its import failure is attributed to the wired root by
+    the expansion pass.
     """
     _ = orderset_cls.get_fields()
     pending, seen = [orderset_cls], {orderset_cls}
@@ -1344,7 +1296,7 @@ def _audit_related_order_targets(wired: list[type[OrderSet]]) -> None:
     while pending:
         orderset_cls, model = pending.pop()
         for name, related in orderset_cls.related_orders.items():
-            relation = str(related.field_name or name)
+            relation = name if related.field_name is None else str(related.field_name)
             reached = require_relation_path(
                 ("OrderSet", "RelatedOrder"),
                 orderset_cls,
@@ -1401,25 +1353,24 @@ def _bind_sidecar_sets(spec: _SidecarBindingSpec[_SetT]) -> None:
     """Run the ordered phase-2.5 subpasses for one sidecar family.
 
     Shared by ``_bind_filtersets`` / ``_bind_ordersets``.
-    The ordering is load-bearing: every subpass MUST complete across all wired
-    types before the next starts so cross-set references resolve against bound
-    owners regardless of registration order.
+    Finish each subpass across the pending owners' sets before starting the next.
+    Cross-set references then resolve against bound owners regardless of
+    registration order.
 
-    1. Bind every owner (``spec.bind_owner``) before any expansion runs.
-    2. Expand every set (``spec.expand``), resolving every related target it
-       reaches; ``ImportError`` from an unresolved lazy related target, at any
-       depth, rewraps as ``ConfigurationError`` naming the wired set whose
-       expansion reached it, ``from exc`` preserving ``__cause__``. Any other
-       exception is consumer behaviour (a ``get_filters`` / ``get_fields``
-       override, a lazy factory) and propagates unchanged.
+    1. Bind every pending owner (``spec.bind_owner``) before any expansion runs.
+    2. Expand the sets bound for pending owners and resolve every related target
+       they reach.
+       An ``ImportError`` raised during expansion is wrapped in ``ConfigurationError``
+       naming that wired set. The original exception remains available as
+       ``__cause__``. All other expansion exceptions propagate unchanged.
     2.5. ``spec.post_expand_audit`` -- the family's audits of every expanded
        set (``_audit_filterset_subpass_2_5``, ``_audit_related_order_targets``).
-    3. Orphan validation: helper-referenced sets not wired to any DjangoType
-       raise via ``spec.format_orphans``. Runs BEFORE materialization so a
-       failure leaves no half-materialized input classes in the namespace.
+    3. Orphan validation: compare helper references with the sets of both pending
+       and already decorated owners. A missing owner raises via
+       ``spec.format_orphans`` before any input classes are materialized.
     4. Materialize every built input class as a module global.
     """
-    # Subpass 1: bind every owner before any expansion runs.
+    # Subpass 1: bind every pending owner before any expansion runs.
     wired: list[_SetT] = []
     finalized_wired: list[_SetT] = []
     for _type_cls, definition in registry.iter_definitions():
@@ -1435,7 +1386,7 @@ def _bind_sidecar_sets(spec: _SidecarBindingSpec[_SetT]) -> None:
         spec.bind_owner(set_cls, definition)
         wired.append(set_cls)
 
-    # Subpass 2: expand every set; cross-references now resolve.
+    # Subpass 2: expand the pending owners' sets; cross-references now resolve.
     for set_cls in wired:
         # PERF203 (try/except in a loop) is intentional: the per-iteration try
         # attributes the failure to this specific set_cls.
@@ -1474,45 +1425,14 @@ def _bind_sidecar_sets(spec: _SidecarBindingSpec[_SetT]) -> None:
 def _bind_ordersets() -> None:
     """Run the ordered phase-2.5 subpasses for orderset binding.
 
-    Subpass 1 -- bind every owner. Walks every wired definition and
-    binds ``orderset_cls._owner_definition`` via
-    ``_bind_orderset_owner``. The first-bind model-compat check and
-    the multi-owner axis checks reject mis-wired orderset_class
-    assignments before any subsequent subpass runs.
-
-    Subpass 2 -- expand every orderset (``_expand_orderset``). Calls
-    ``orderset_cls.get_fields()`` and reads ``.orderset`` of every
-    ``RelatedOrder`` the set reaches, so Layer-2 resolution of every lazy
-    target runs here. ``ImportError`` from
-    ``LazyRelatedClassMixin.resolve_lazy_class`` is rewrapped as
-    ``ConfigurationError`` with ``__cause__`` preserving the
-    original. Any other exception propagates unchanged.
-
-    Subpass 2.5 -- ``_audit_related_order_targets``: every
-    ``RelatedOrder`` a wired set reaches names a path of relations and a
-    target its hop can scope by.
-
-    Subpass 3 -- orphan validation. Compares the OrderSets passed to
-    ``order_input_type(...)`` (per Decision 11) against the set of
-    OrderSets wired via ``Meta.orderset_class``. Orphans raise
-    ``ConfigurationError`` with the actionable suggestion to add the
-    missing ``orderset_class = <Name>``. Runs BEFORE materialization
-    so an orphan failure leaves no partial state in
-    ``_materialized_names`` /
-    ``OrderArgumentsFactory.input_object_types`` (the same ordering as
-    the filter side).
-
-    Subpass 4 -- materialize input classes. Reads
-    ``OrderArgumentsFactory(orderset_cls).arguments`` to trigger the
-    BFS build (idempotent through the factory's class-level cache),
-    then materializes EVERY built class from the factory's
-    ``input_object_types`` ledger as a real module global of
-    ``orders.inputs`` via ``materialize_input_class(name, cls)``.
+    Delegate owner binding, expansion, auditing, and orphan validation to
+    ``_bind_sidecar_sets``. It checks ``OrderInput[...]`` and ``order_input_type(...)``
+    references for a wired owner and publishes generated classes in ``orders.inputs``.
+    A loaded family enters the driver even when it has only helper references.
     """
-    # Local imports: keep ``types/finalizer.py`` independent of the orders
-    # package's module-load order. The phase-2.5 binding only runs when a
-    # definition declares ``orderset_class``, which only works when the orders
-    # subsystem has been imported by the consumer.
+    if loaded_attr("django_strawberry_framework.orders", "_helper_referenced_ordersets") is None:
+        return
+
     from django_strawberry_framework.orders import _helper_referenced_ordersets  # noqa: PLC0415 - binds only a subsystem the consumer imported
     from django_strawberry_framework.orders.factories import OrderArgumentsFactory  # noqa: PLC0415 - binds only a subsystem the consumer imported
     from django_strawberry_framework.orders.inputs import materialize_input_class  # noqa: PLC0415 - binds only a subsystem the consumer imported
@@ -1690,47 +1610,14 @@ def _audit_filterset_subpass_2_5(wired: list[type[FilterSet]]) -> None:
 def _bind_filtersets() -> None:
     """Run the ordered phase-2.5 subpasses for filterset binding.
 
-    Subpass 1 - bind every owner. Walks every wired definition and
-    binds ``filterset_cls._owner_definition`` via
-    ``_bind_filterset_owner``. The multi-owner axis checks
-    (``_check_set_owner_axes``) reject diverging multi-owner reuse
-    before any subsequent subpass runs.
-
-    Subpass 2 - expand every filterset. Publishes
-    ``filterset_cls._filter_table()`` so Layer-4 expansion resolves lazy
-    ``RelatedFilter`` refs and cycle guards apply uniformly. Owner
-    binding from subpass 1 is visible to every filterset's own-PK branch
-    in ``filter_for_field`` / ``filter_for_lookup`` regardless of which
-    type-cls is iterated first.
-
-    Subpass 2.5 - audit the published tables (``_audit_filterset_subpass_2_5``).
-    The first audit (``_audit_filter_copies``) copies every filter of every
-    table a wired set serves once and refuses the first a deep copy refuses,
-    naming the set, the key and the ``RelatedFilter`` path, before input
-    building or any request copies one.
-
-    Subpass 3 - orphan validation. Compares the FilterSets passed to
-    ``filter_input_type(...)`` (per Decision 11) against the set of
-    FilterSets wired via ``Meta.filterset_class``. Orphans raise
-    ``ConfigurationError`` per spec-027-filters-0_0_8.md #"Bind the owner." with the
-    actionable suggestion to add the missing ``filterset_class = <Name>``. Runs
-    BEFORE materialization so an orphan failure leaves no partial
-    state in ``_materialized_names`` /
-    ``FilterArgumentsFactory.input_object_types``.
-
-    Subpass 4 - materialize input classes. Reads the
-    ``FilterArgumentsFactory(filterset_cls).arguments`` property
-    (triggers BFS build, idempotent through the factory's class-level
-    cache) and materializes EVERY built class from the factory's
-    ``input_object_types`` ledger as a real module global of
-    ``filters.inputs`` via ``materialize_input_class(name, cls)``. A
-    second factory instance for a sibling root sees the cached build
-    via the class-level dict.
+    Delegate owner binding, expansion, auditing, and orphan validation to
+    ``_bind_sidecar_sets``. It checks ``FilterInput[...]`` and ``filter_input_type(...)``
+    references for a wired owner and publishes generated classes in ``filters.inputs``.
+    A loaded family enters the driver even when it has only helper references.
     """
-    # Local imports: keep ``types/finalizer.py`` independent of the filters
-    # package's module-load order. The phase-2.5 binding only runs when a
-    # definition declares ``filterset_class``, which only works when the filters
-    # subsystem has been imported by the consumer.
+    if loaded_attr("django_strawberry_framework.filters", "_helper_referenced_filtersets") is None:
+        return
+
     from django_strawberry_framework.filters import _helper_referenced_filtersets  # noqa: PLC0415 - binds only a subsystem the consumer imported
     from django_strawberry_framework.filters.factories import FilterArgumentsFactory  # noqa: PLC0415 - binds only a subsystem the consumer imported
     from django_strawberry_framework.filters.inputs import materialize_input_class  # noqa: PLC0415 - binds only a subsystem the consumer imported

@@ -136,11 +136,10 @@ def test_apply_pipelines_remain_family_owned() -> None:
 
 
 def test_sets_mixins_all_exports_are_complete() -> None:
-    """``__all__`` names every public symbol. A request cannot prove absence of extras.
+    """Every public module definition is listed and every listed export resolves.
 
-    The population is every public name the module's own top-level statements
-    bind (functions, classes, assignments), read from its source, so an
-    imported name such as ``TYPE_CHECKING`` is not mistaken for a definition.
+    The population is every public name bound by the module's top-level
+    definitions and assignments. The AST check excludes imported names.
     """
     assert "should_cache_expansion" in sm.__all__
     for symbol in sm.__all__:
@@ -248,11 +247,10 @@ class _BoundScope:
 
 
 def test_lazy_related_class_mixin() -> None:
-    """Resolve class / callable factory / absolute / relative string; ImportError.
+    """Resolve classes, zero-argument factories, and absolute and relative import paths.
 
-    Live related-filter rows use already-resolved shipped targets
-    (``test_book_genres_uses_absolute_import_path_related_filter`` is the
-    consumer path, not this resolver).
+    The shipped sets resolve their import paths during schema setup.
+    This test exercises the raw resolver before family validation.
     """
     mixin = LazyRelatedClassMixin()
     # Class object passed through
@@ -465,10 +463,9 @@ def test_both_families_supply_their_own_family_class() -> None:
 
 
 def test_collect_related_declarations() -> None:
-    """Metaclass collect/bind: inherit, own override, ``None`` tombstone.
+    """The collector keeps inherited entries, applies overrides and removes a tombstoned entry.
 
-    Declaration maps are class-creation; live related-filter/order rows use
-    already-collected shipped sets.
+    The resulting declaration map is stored on the set class.
     """
 
     class _Decl(RelatedSetTargetMixin[object]):
@@ -502,11 +499,7 @@ def test_collect_related_declarations() -> None:
 
 
 def test_expanded_once() -> None:
-    """Expansion cache hit, build-under-guard, and reentry fallback.
-
-    Class-level cache/guard; a request cannot tell a cached expansion from a
-    fresh one except by stale related-target bugs this gate exists to prevent.
-    """
+    """Expansion returns a cached value, guards a cold build and delegates reentry."""
 
     class _ProbeSet:
         # The slot ``cache_attr`` names; a bare annotation adds nothing to ``__dict__``.
@@ -1408,7 +1401,7 @@ def test_a_lazy_proxy_of_an_import_path_is_no_import_path() -> None:
 
 
 def test_should_cache_expansion_counts_a_lazy_proxy_target_as_resolved_unevaluated() -> None:
-    """A lazy-proxy target slot is no pending import-path ``str``, so the expansion caches."""
+    """The cache predicate accepts a non-string placeholder without evaluating it."""
     entry = types.SimpleNamespace(target=_unevaluated("apps.library.filters.ShelfFilter"))
     owner = type("_LazyTargetCache", (), {"related": {"shelves": entry}})
     assert should_cache_expansion(owner, related_attr="related", target_slot="target") is True

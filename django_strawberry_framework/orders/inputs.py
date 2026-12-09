@@ -55,11 +55,6 @@ if TYPE_CHECKING:
 
     from .sets import OrderSet
 
-# Module path the ``strawberry.lazy(...)`` marker references; pinned as a
-# single constant so the factory, every per-resolver
-# ``Annotated[..., strawberry.lazy(...)]`` reference, and
-# ``materialize_input_class`` all stay in sync. Mirrors
-# ``django_strawberry_framework/filters/inputs.py::INPUTS_MODULE_PATH``.
 INPUTS_MODULE_PATH: str = "django_strawberry_framework.orders.inputs"
 
 
@@ -78,8 +73,8 @@ class Ordering(enum.Enum):
     NULL placement to the backend - SQLite and MySQL sort NULLs first on
     ``ASC`` and last on ``DESC``; Postgres sorts them last on ``ASC`` and first
     on ``DESC`` - so the NULL partition (and thus the page boundaries of a
-    connection paged over a nullable column) differs across databases, and the
-    test suite runs on SQLite. This does NOT break cursor stability WITHIN one
+    connection paged over a nullable column) differs across databases.
+    This does NOT break cursor stability WITHIN one
     backend (positional cursors only need a stable order across requests on the
     same database); use the explicit ``ASC_NULLS_FIRST`` / ``ASC_NULLS_LAST``
     (and ``DESC_*``) variants for a backend-independent NULL partition.
@@ -94,15 +89,11 @@ class Ordering(enum.Enum):
 
     @property
     def is_ascending(self) -> bool:
-        """Whether this member is an ascending direction (including NULLS variants).
+        """Return whether the direction is ascending.
 
-        Single source for the ASC / DESC discrimination that ``resolve`` and
-        ``OrderSet._resolve_order_expressions`` (Min vs Max aggregate for
-        to-many terms) both need. Anchored on the member-name prefix so every
-        ``ASC_*`` variant classifies as ascending while every ``DESC_*``
-        variant classifies as descending, without a parallel membership table.
-        A prefix test (not substring membership) keeps the rule precise if
-        future members embed ``ASC`` elsewhere in the name.
+        ``resolve`` uses this decision to order an expression, and
+        ``OrderSet._resolve_order_expressions`` uses it to select Min or Max
+        for a to-many term.
         """
         return self.name.startswith("ASC")
 
@@ -125,23 +116,11 @@ class Ordering(enum.Enum):
         return expression.desc(nulls_first=nulls_first, nulls_last=nulls_last)
 
 
-# Provenance table populated by ``_build_input_fields`` and consulted at
-# runtime by ``normalize_input_value`` (and indirectly by
-# ``OrderSet._active_permission_targets``). Keyed by
-# ``(OrderSet subclass, python_attr)``; emptied by
-# ``clear_order_input_namespace``.
-#
-# Decision-9 namespace lifecycle. Mechanics live in
-# ``utils/inputs.py::make_set_input_namespace`` (heavy clear). This module
-# keeps the spec-named public callables and a ledger disjoint from
-# ``filters.inputs`` per spec-028 Decision 9. ``materialize_input_class(name, cls)``
-# sets ``cls`` as a real module global of ``orders.inputs``
-# (``utils/inputs.py::materialize_generated_input_class``).
-# ``clear_order_input_namespace()`` resets the ledger, ``_field_specs``, the
-# ``OrderArgumentsFactory`` caches and every ``OrderSet`` subclass's ``_lifecycle``
-# binding attrs, and leaves class objects parked in ``orders.inputs.__dict__``. It
-# does NOT touch ``_helper_referenced_ordersets``, which clears through its own
-# ``register_subsystem_clear`` row (owner ``orders.helper_references``).
+# The shared namespace reset clears this family's ledger and field specs.
+# A field spec is addressed by ``(OrderSet subclass, Python input name)``.
+# The shared reset leaves materialized classes in the module for lazy references.
+# ``OrderSet._active_permission_targets`` also reads the field specs.
+# The helper references clear through their own ``orders.helper_references`` registration.
 _materialized_names: dict[str, type[object]]
 _field_specs: dict[tuple[type[object], str], GeneratedInputFieldSpec]
 materialize_input_class: MaterializeFn
@@ -186,22 +165,12 @@ def _build_input_fields(
     orderset_cls: type[OrderSet],
     owner_definition: DjangoTypeDefinition | None = None,
 ) -> list[tuple[str, object, dict[str, object]]]:
-    """Return per-field input triples for an orderset's GraphQL input.
+    """Emit optional direction fields and related-input references for expanded members.
 
-    Walks ``orderset_cls.get_fields()`` (Layer-4 expansion). Each entry
-    is either a ``RelatedOrder`` instance (related branch) or ``None``
-    (leaf). For each entry emit one triple:
-
-    - ``RelatedOrder`` -> forward-reference ``Annotated[...,
-      strawberry.lazy(INPUTS_MODULE_PATH)] | None`` keyed on the target
-      orderset's class-derived input type name.
-    - leaf -> ``Ordering | None`` (spec-028 Decision 5).
-
-    Populates ``_field_specs`` so the runtime ``normalize_input_value``
-    walker can reconstruct the ORM path from each Strawberry input
-    dataclass attribute. The ``shelf__code`` flat-shorthand path (per
-    spec-028 Edge cases) maps python attr ``shelf_code`` ->
-    GraphQL alias ``shelfCode`` -> django source path ``shelf__code``.
+    A related branch whose target resolves to ``None`` is omitted. The shared emitter records
+    each published field's Python name and Django source path. For ``shelf__code`` these are
+    ``shelf_code`` and ``shelf__code``. Strawberry's default schema converter exposes
+    ``shelfCode``.
 
     Mirror of ``filters/inputs.py::_build_input_fields`` with three
     deliberate simplifications: no per-field operator-bag class build
@@ -210,17 +179,12 @@ def _build_input_fields(
     no ``HIDE_FLAT_FILTERS`` skip (the order side does not expose flat
     ``*__lookup`` paths through ``django-filter`` expansion).
     """
-    del owner_definition  # every leaf is ``Ordering | None`` (spec-028 Decision 5)
-    # The per-field emission scaffold (python-attr flatten ->
-    # optional kwargs -> related lazy-ref with the ``RelatedOrder(None, ...)``
-    # placeholder skip vs leaf -> triple + ``GeneratedInputFieldSpec``) is single-sited in
-    # ``utils/inputs.py::emit_set_input_field_triples``; the
-    # closures carry the order-family semantics (fixed ``Ordering | None``
-    # leaves, ``field_name or top_name`` related source paths).
+    # The shared factory hook accepts an owner definition. Order leaves have the fixed
+    # ``Ordering | None`` type (spec-028 Decision 5).
+    del owner_definition
     return emit_set_input_field_triples(
         orderset_cls,
         list(orderset_cls.get_fields().items()),
-        # A member is related exactly when its entry is a ``RelatedOrder`` (a leaf's is ``None``).
         related_of=lambda top_name, entry: (
             None if entry is None else (entry.orderset, entry.field_name or top_name)
         ),
@@ -234,26 +198,16 @@ def normalize_input_value(
     orderset_cls: type[OrderSet],
     input_value: object,
 ) -> list[tuple[str, Ordering | None]]:
-    """Flatten a Strawberry order input value into ``(field_path, direction)`` tuples.
+    """Flatten supplied order directions into ``(django_source_path, Ordering)`` pairs.
 
-    The function consumes the Strawberry input dataclass (post-
-    deserialization, post-Strawberry-type-coercion) and produces a flat
-    ``[(field_path, Ordering | None), ...]`` list. Per spec-028 Decision 5 (the
-    list-shaped argument), Decision 8 (active-input-only scope, the
-    nested-``RelatedOrder`` walk, term-less pass-through), and Edge
-    cases (the null-direction no-op):
+    Read a Strawberry input dataclass or a dictionary of Python input names.
+    Concatenate a top-level list in element order. A supplied related branch prefixes
+    each emitted child path with its declared Django relation path (spec-028 Decision 8).
+    Omitted fields, ``None`` and ``strawberry.UNSET`` contribute no term.
 
-    - top-level ``list[<T>OrderInputType] | None`` -> recurse on each
-      element and concatenate.
-    - per-element ``<T>OrderInputType`` -> walk the dataclass's fields
-      via the ``_field_specs`` map; ``None`` attribute values short-
-      circuit (active-input-only scope per spec-028 Decision 8). Thus
-      an omitted field and an explicit GraphQL ``null`` direction have
-      identical no-op semantics: neither contributes an ordering term
-      nor fires that field's permission gate.
-    - ``RelatedOrder`` branch -> recurse into the child orderset with
-      the django source path as a prefix (e.g. ``shelf`` ->
-      ``shelf__code``).
+    An omitted field and an explicit GraphQL ``null`` direction have
+    identical no-op semantics: neither contributes an ordering term
+    nor fires that field's permission gate.
 
     Mirror of ``filters/inputs.py::normalize_input_value`` with the
     operator-bag layer removed (no ``GlobalIDFilter`` /
@@ -262,22 +216,17 @@ def normalize_input_value(
     per spec-028 Decision 5).
 
     The dataclass-vs-dict walk, the top-level ``list[<T>]`` flattening, the
-    ``None`` active-input skip, the ``_field_specs`` lookup, and the
+    inactive-value skip, the ``_field_specs`` lookup, and the
     leaf-vs-related classification are the shared traversal mechanics owned by
     ``utils/input_values.py::iter_active_fields``, driven by the family's ONE
     canonical traversal config, ``OrderSet._permission.traversal`` -- the same
     object the permission walkers classify through. This function
-    keeps only the order-side leaf semantics: a ``RelatedOrder`` branch recurses into
-    the target orderset with the django source path as a prefix (e.g. ``shelf`` ->
-    ``shelf__code``); a leaf appends ``(django_source_path, Ordering | None)``.
+    owns the order-specific recursion and direction handling.
     ``handle_top_level_list`` is set on the family config because the
     resolver-facing order argument shape is ``list[<T>OrderInputType] | None``.
     """
-    # Direct callers may provide the mapping shape without first constructing
-    # an ``OrderArgumentsFactory`` input class. Build the provenance entries
-    # lazily so path-shorthand fields (``shelf_code`` -> ``shelf__code``)
-    # and related branches still normalize correctly instead of being
-    # silently discarded when ``field.spec`` is absent.
+    # Direct input can arrive before the factory emits field metadata. Build it on
+    # the first supplied value so shorthand and related paths can be expanded.
     _ensure_field_specs(orderset_cls, input_value)
 
     result: list[tuple[str, Ordering | None]] = []
@@ -312,7 +261,8 @@ def normalize_input_value(
 def _ensure_field_specs(orderset_cls: type[OrderSet], input_value: object) -> None:
     """Populate provenance before direct normalization or permission checks.
 
-    The "is anything supplied?" warm-up gate is answered THROUGH the family
+    Specs are built only when a supplied field has none, so a published owner reads no
+    other owner's entries. The supplied-value gate is answered THROUGH the family
     classifier -- ``orderset_cls._permission.traversal`` drives
     ``iter_active_fields`` here exactly as it drives ``normalize_input_value``
     and the permission walkers -- so every grammar fact (the top-level-list
@@ -320,12 +270,10 @@ def _ensure_field_specs(orderset_cls: type[OrderSet], input_value: object) -> No
     disagreed with the normalizer would skip spec building and silently
     discard the very fields the gates fired for.
     """
-    traversal = orderset_cls._permission.traversal
-    if not any(iter_active_fields(orderset_cls, input_value, traversal)):
+    fields = iter_active_fields(orderset_cls, input_value, orderset_cls._permission.traversal)
+    if all(field.spec is not None for field in fields):
         return
-    if callable(getattr(orderset_cls, "get_fields", None)) and orderset_cls not in (
-        owner for owner, _ in _field_specs
-    ):
+    if callable(getattr(orderset_cls, "get_fields", None)):
         _ = _build_input_fields(orderset_cls)
 
 

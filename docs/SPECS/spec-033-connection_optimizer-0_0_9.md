@@ -241,7 +241,7 @@ Rationale companion — this Decision's justification and its rejected alternati
 
 ### Decision 3 — Walker recognition is definition-metadata-driven, not name-pattern guessing
 
-[`types/finalizer.py::_synthesize_relation_connections`][finalizer] records a `relation_connections: dict[str, str]` slot on the declaring type's [`DjangoTypeDefinition`][definition] — generated Python attribute name → underlying relation field name (`{"books_connection": "books"}`) — at the moment it synthesizes each sibling. The walker consults that slot (via the `definition` it already resolves per level, the model's primary type) to recognize a nested connection selection and to find the relation it paginates.
+[`types/finalizer.py::_synthesize_relation_connections`][finalizer] records a `relation_connections: dict[str, str]` slot on the declaring type's [`DjangoTypeDefinition`][definition] — generated Python attribute name → underlying relation field name (`{"books_connection": "books"}`) — at the moment it synthesizes each sibling. The walker consults that slot to recognize a nested connection selection and find the relation it paginates. The entry walk uses the supplied concrete return type when available. Recursive levels use the model's registered primary.
 
 Rationale companion — this Decision's justification and its rejected alternatives: [Decision 3][rationale-d3].
 

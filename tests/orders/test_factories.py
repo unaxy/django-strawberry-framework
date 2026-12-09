@@ -1,14 +1,9 @@
-"""OrderArgumentsFactory tests for BFS generation, annotations, caching, idempotency, and validation.
+"""Order factory tests for traversal, input annotations, cache identity, and validation.
 
-Covers ``OrderArgumentsFactory``'s BFS walk, per-class collision check,
-idempotency, subclass rejection, the leaf / related-branch annotation
-shape produced by ``_build_class_type``, and set-shaped ``Meta.fields``
-expansion order.
-
-Factory construction and collision guards have no wire shape. Published
-``orderBy`` argument types live in
-``examples/fakeshop/test_query/test_library_api.py`` and
-``examples/fakeshop/test_query/test_list_field_api.py``.
+The factory walks reachable ``RelatedOrder`` declarations and builds fields
+from the expanded set. The fakeshop list introspection test checks the published
+``orderBy`` argument type in
+``examples/fakeshop/test_query/test_list_field_api.py::test_shipped_branches_introspection_arguments``.
 """
 
 from __future__ import annotations
@@ -67,7 +62,7 @@ def test_factory_visits_every_reachable_relatedorder_target_via_bfs() -> None:
 
 
 def test_factory_handles_cycles_via_seen_set() -> None:
-    """Mutual ``A -> B -> A`` ``RelatedOrder``s do not blow the BFS stack."""
+    """Mutually related ordersets both register their input classes."""
 
     class AOrderCycle(OrderSet):
         # A zero-arg factory target closes the cycle onto the class declared below.
@@ -85,10 +80,9 @@ def test_factory_handles_cycles_via_seen_set() -> None:
             fields = ["title"]
 
     factory = OrderArgumentsFactory(AOrderCycle)
-    _ = factory.arguments  # must not recurse forever
+    _ = factory.arguments
     assert "AOrderCycleInputType" in OrderArgumentsFactory.input_object_types
     assert "BOrderCycleInputType" in OrderArgumentsFactory.input_object_types
-    # Each class is built exactly once (no duplicate-build).
     assert OrderArgumentsFactory._type_orderset_registry["AOrderCycleInputType"] is AOrderCycle
     assert OrderArgumentsFactory._type_orderset_registry["BOrderCycleInputType"] is BOrderCycle
 
@@ -220,11 +214,9 @@ def test_factory_input_object_types_shared_across_factory_instances() -> None:
 
 
 def test_factory_skips_related_order_with_none_target() -> None:
-    """``RelatedOrder(None, ...)`` placeholders are skipped silently in the BFS."""
+    """The factory builds the root input with a ``RelatedOrder(None, ...)`` placeholder."""
 
     class BookOrderNone(OrderSet):
-        # ``None`` target is the cookbook's placeholder shape per
-        # cookbook lines 124-130 (factory skips the target enqueue).
         ghost = RelatedOrder(None, field_name="ghost")
 
         class Meta:
@@ -232,33 +224,14 @@ def test_factory_skips_related_order_with_none_target() -> None:
             fields = ["title"]
 
     factory = OrderArgumentsFactory(BookOrderNone)
-    _ = factory.arguments  # must not raise on the None target
+    _ = factory.arguments
     assert "BookOrderNoneInputType" in OrderArgumentsFactory.input_object_types
 
 
-# ---------------------------------------------------------------------------
-# Empty-orderset guard -- a zero-field OrderSet must fail loud at the factory
-# boundary (a ConfigurationError naming the set), never reach schema build as a
-# raw Strawberry ``ValueError: Input Object type ... must define one or more
-# fields``. The order family is the only set family that can be empty: filters
-# always carry the ``and_`` / ``or_`` / ``not_`` operator bag, so their input is
-# never zero-field. Mirrors the write-side empty-input guards in
-# ``mutations`` / ``forms`` / ``rest_framework`` ``inputs.py``.
-# ---------------------------------------------------------------------------
-
-
 def test_factory_raises_on_orderset_with_no_orderable_fields() -> None:
-    """An ``OrderSet`` whose expansion is empty raises ``ConfigurationError``.
-
-    A zero-field ``@strawberry.input`` would only blow up later at
-    ``strawberry.Schema(...)`` with a raw ``ValueError`` naming the GENERATED
-    type (``EmptyOrderInputType``) rather than the consumer's class, so the
-    guard fails loud at the framework boundary instead.
-    """
+    """The factory rejects an empty order input and names the generated type in the error."""
 
     class EmptyOrder(OrderSet):
-        # Omitted ``Meta.fields`` and no ``RelatedOrder`` -> ``get_fields()``
-        # expands to nothing -> zero input-field triples.
         class Meta:
             model = library_models.Book
 
@@ -268,13 +241,12 @@ def test_factory_raises_on_orderset_with_no_orderable_fields() -> None:
     message = str(excinfo.value)
     assert "EmptyOrderInputType" in message
     assert "no fields" in message
-    # Family-specific wording is preserved through the shared BFS substrate.
     assert "OrderArgumentsFactory" in message
     assert "OrderSet" in message
 
 
 def test_factory_raises_on_orderset_with_empty_fields_list() -> None:
-    """``Meta.fields = []`` is also rejected at the factory boundary."""
+    """An explicit empty ``Meta.fields`` list yields a named input error."""
 
     class EmptyListOrder(OrderSet):
         class Meta:
@@ -288,7 +260,7 @@ def test_factory_raises_on_orderset_with_empty_fields_list() -> None:
 
 
 def test_factory_raises_when_reachable_related_orderset_is_empty() -> None:
-    """The BFS rejects an empty related target, not only an empty root."""
+    """The factory rejects an empty related target and names its input type."""
 
     class EmptyChildOrder(OrderSet):
         class Meta:
@@ -310,28 +282,10 @@ def test_factory_raises_when_reachable_related_orderset_is_empty() -> None:
     assert "no fields" in message
 
 
-# ---------------------------------------------------------------------------
-# Pop-time ``if set_cls in seen: continue`` skip
-# ---------------------------------------------------------------------------
-
-
 def test_factory_dedupes_double_enqueued_target_via_seen_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Covers the pop-time ``seen`` skip of ``GeneratedInputArgumentsFactory._ensure_built``.
-
-    utils/inputs.py::GeneratedInputArgumentsFactory._ensure_built #"if id(set_cls) in seen:".
-
-    The existing ``test_factory_handles_cycles_via_seen_set`` pins the same
-    helper's enqueue-time gate
-    (utils/inputs.py::GeneratedInputArgumentsFactory._ensure_built #"id(target) not in seen:");
-    this test counts the pop-time traversal reads. To force a double-enqueue, declare an
-    orderset with TWO ``RelatedOrder`` instances pointing to the SAME
-    target -- both walk the ``related_orders.values()`` loop while the
-    target is not yet in ``seen`` (the parent class is still in flight),
-    so both enqueue. The first pop processes the target; the second pop
-    hits the ``if id(set_cls) in seen: continue`` skip.
-    """
+    """A shared target's declarations are read once when two branches reach it."""
 
     class ChildOrderDedup(OrderSet):
         class Meta:
@@ -339,9 +293,6 @@ def test_factory_dedupes_double_enqueued_target_via_seen_check(
             fields = ["code"]
 
     class ParentOrderDedup(OrderSet):
-        # Two RelatedOrders on two relations reaching the SAME target -- the BFS
-        # walks both at the same outer iteration, enqueueing ChildOrderDedup
-        # twice before either is popped.
         child_a = RelatedOrder(ChildOrderDedup, field_name="shelves")
         child_b = RelatedOrder(ChildOrderDedup, field_name="alt_shelves")
 
@@ -349,9 +300,8 @@ def test_factory_dedupes_double_enqueued_target_via_seen_check(
             model = library_models.Branch
             fields = ["name"]
 
-    # Count the BFS's map reads, delegating every real build and read. The
-    # input cache also prevents duplicate builds, so final registry cardinality
-    # alone cannot prove that a twice-enqueued target was visited only once.
+    # Count declaration reads outside class construction to observe scheduler
+    # visits even when the input cache prevents a second build.
     visits: list[object] = []
     building = False
     build = OrderArgumentsFactory._build_class_type
@@ -374,9 +324,8 @@ def test_factory_dedupes_double_enqueued_target_via_seen_check(
     monkeypatch.setattr(introspection, "mro_attr", tracked_read)
 
     factory = OrderArgumentsFactory(ParentOrderDedup)
-    _ = factory.arguments  # must not raise; the pop-time guard fires.
+    _ = factory.arguments
     assert visits == [ChildOrderDedup]
-    # The target was built exactly once (the registry has one entry).
     assert (
         OrderArgumentsFactory._type_orderset_registry["ChildOrderDedupInputType"]
         is ChildOrderDedup
@@ -416,7 +365,7 @@ def test_orderset_set_shaped_meta_fields_expand_in_canonical_order() -> None:
 
 
 def test_factory_handles_diamond_dependency_graph() -> None:
-    """A -> B -> D and A -> C -> D diamond graph builds D once and all 4 classes exist."""
+    """The diamond builds all four input classes and maps the shared name to its orderset."""
 
     class DOrder(OrderSet):
         class Meta:
@@ -460,7 +409,7 @@ def test_factory_handles_diamond_dependency_graph() -> None:
 
 
 def test_factory_handles_4_tier_deep_chain() -> None:
-    """Book -> Shelf -> Branch -> TaggedItem chain builds all 4 input classes in BFS order."""
+    """A four-level related chain registers all four input classes."""
 
     class DOrder(OrderSet):
         class Meta:

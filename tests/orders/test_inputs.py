@@ -148,7 +148,7 @@ def test_ordering_resolve_wraps_value_in_f_expression() -> None:
 
 @pytest.fixture
 def _namespace_cleanup() -> Iterator[None]:
-    """Put back the module globals a test materialized; ``registry.clear()`` empties the rest."""
+    """Restore the input module globals after the test."""
     module = sys.modules[INPUTS_MODULE_PATH]
     namespace_before: dict[str, object] = dict(vars(module))
     try:
@@ -176,7 +176,7 @@ def test_materialize_input_class_writes_to_module_global() -> None:
 
 @pytest.mark.usefixtures("_namespace_cleanup")
 def test_materialize_input_class_is_idempotent_on_same_pair() -> None:
-    """Second call with the same ``(name, cls)`` short-circuits to no-op."""
+    """Re-publishing the same pair keeps the recorded class."""
 
     class Foo:
         pass
@@ -265,7 +265,7 @@ def test_normalize_input_value_skips_null_direction_leaves() -> None:
 
 
 def test_normalize_input_value_handles_top_level_list_of_dataclass_elements() -> None:
-    """Multi-element top-level lists are flattened in declaration order."""
+    """A top-level list emits its populated terms in list-element order."""
 
     class BookOrderMulti(OrderSet):
         class Meta:
@@ -309,9 +309,6 @@ def test_normalize_input_value_raw_dict_matches_dataclass_form() -> None:
     must produce the same flattened ``(field_path, direction)`` tuples.
     """
 
-    # Distinct class names so the ``OrderArgumentsFactory`` collision registry
-    # (not reset between tests in this module) does not clash with the sibling
-    # ``BookOrder`` / ``ShelfOrder`` fixtures above.
     class ShelfOrderDictEq(OrderSet):
         class Meta:
             model = Shelf
@@ -347,10 +344,9 @@ def test_normalize_input_value_raw_dict_matches_dataclass_form() -> None:
 
 
 def test_build_strawberry_input_class_decorates_with_strawberry_input() -> None:
-    """The returned class carries Strawberry's ``__strawberry_definition__``."""
+    """The Strawberry definition contains the generated title field."""
     cls = build_strawberry_input_class("FooOrderInputType", [("title", Ordering | None, None)])
     assert hasattr(cls, "__strawberry_definition__")
-    # The annotation is preserved.
     fields = {f.python_name: f for f in cls.__strawberry_definition__.fields}
     assert "title" in fields
 
@@ -473,7 +469,7 @@ def test_clear_order_input_namespace_clears_factory_class_level_caches() -> None
 
 @pytest.mark.usefixtures("_namespace_cleanup")
 def test_clear_order_input_namespace_resets_orderset_subclass_binding_state() -> None:
-    """Every ``OrderSet`` subclass's phase-2.5 binding slots are reset."""
+    """Clearing removes the subclass's own binding attributes."""
 
     class BindStateOrder(OrderSet):
         pass
@@ -863,13 +859,7 @@ def test_registry_clear_works_without_orders_imported() -> None:
 
 
 def test_build_strawberry_input_class_threads_description_through_strawberry_field() -> None:
-    """Covers the ``description`` kwarg threading through ``strawberry.field``.
-
-    ``utils/inputs.py::build_strawberry_input_class`` pops
-    ``description`` from the field kwargs and forwards it to
-    ``strawberry.field(description=...)`` so the GraphQL SDL carries the
-    description.
-    """
+    """The generated Strawberry input field retains its description."""
     cls = build_strawberry_input_class(
         "DescribedOrderInputType",
         [("foo", Ordering | None, {"description": "the foo direction"})],
@@ -879,15 +869,7 @@ def test_build_strawberry_input_class_threads_description_through_strawberry_fie
 
 
 def test_normalize_input_value_returns_empty_for_non_dataclass_non_list_non_none_input() -> None:
-    """Covers the non-walkable-input short-circuit to an empty list.
-
-    ``utils/input_values.py::iter_input_items`` returns ``None`` for a
-    non-list, non-None object that lacks ``__dataclass_fields__``, and
-    utils/input_values.py::iter_active_fields #"if items is None:"
-    then yields nothing, so ``normalize_input_value`` returns ``[]``. The
-    orderset class is not consulted for this guard, so any existing
-    ``OrderSet`` subclass works.
-    """
+    """A plain top-level object yields an empty result."""
 
     class _NormalizeNoDataclassOrder(OrderSet):
         pass
@@ -897,12 +879,7 @@ def test_normalize_input_value_returns_empty_for_non_dataclass_non_list_non_none
 
 
 def test_normalize_input_value_skips_attrs_with_no_field_spec_entry() -> None:
-    """Covers orders/inputs.py::normalize_input_value #"if field.spec is None:".
-
-    The defensive skip: when the dataclass input carries an attribute
-    that has no corresponding ``_field_specs`` entry for the orderset
-    class, the walker skips it silently.
-    """
+    """An input field with no field spec contributes no term."""
 
     class _OrderWithSpecificFields(OrderSet):
         class Meta:
@@ -981,12 +958,7 @@ def test_normalize_input_value_rejects_invalid_direction_type() -> None:
 
 @pytest.mark.usefixtures("_namespace_cleanup")
 def test_normalize_input_value_skips_related_branch_when_child_orderset_is_none() -> None:
-    """Covers orders/inputs.py::normalize_input_value #"if child_orderset is None:".
-
-    The placeholder-branch skip: when a ``RelatedOrder`` resolves to
-    ``None``, the walker skips the branch silently rather than recursing
-    into it.
-    """
+    """A related branch with no target contributes no prefixed term."""
 
     class _TargetNoneChildOrder(OrderSet):
         class Meta:
@@ -1018,14 +990,11 @@ def test_normalize_input_value_skips_related_branch_when_child_orderset_is_none(
 
     parent = _ParentStub(shelf=_ChildStub(title=Ordering.ASC))
     result = normalize_input_value(_ParentNoneChildOrder, parent)
-    # The shelf branch is skipped (child orderset is None); only the
-    # leaf entry (title=None) would emit, and it's skipped by the value-
-    # is-None guard above the spec check.
     assert all(not path.startswith("shelf") for path, _ in result)
 
 
 def test_clear_order_input_namespace_tolerates_unimportable_submodules() -> None:
-    """Covers both best-effort submodule lookups in ONE test.
+    """Clearing succeeds when both optional submodules are unavailable.
 
     ``clear_order_input_namespace`` is a thin wrapper over
     ``utils/inputs.py::make_set_input_namespace``'s clear, which resolves
