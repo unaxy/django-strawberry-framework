@@ -1,21 +1,18 @@
 """Join graphql-core-owned concurrent completion before returning to its owner."""
 
-import ast
 import asyncio
 import functools
-import hashlib
 import inspect
 import textwrap
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import FunctionType, MappingProxyType
-from typing import TYPE_CHECKING, NamedTuple, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from strawberry.schema.schema import StrawberryGraphQLCoreExecutionContext
 from typing_extensions import override
 
 from .utils import introspection
-from .utils._narrowing import is_list_or_tuple
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterable
@@ -145,7 +142,9 @@ def owned_completion(context: object) -> "Generator[_Settling]":
     Yields the window's settle list, which the owner drains (``drain_settling``) before
     the window closes.
     """
-    _ = _completion_methods()
+    _ = _completion_method(StrawberryGraphQLCoreExecutionContext.execute_fields)
+    _ = _completion_method(_LIST_COMPLETION.complete_async_iterator_value)
+    _ = _completion_method(_LIST_COMPLETION.complete_iterable_value)
     settling: _Settling = []
     token = _owner.set(context)
     settling_token = _settling.set(settling)
@@ -157,12 +156,11 @@ def owned_completion(context: object) -> "Generator[_Settling]":
 
 
 async def drain_settling(settling: "_Settling") -> None:
-    """Await every sibling the owned window settled in the background.
+    """Await the background futures recorded during this completion window.
 
-    A bubbling synchronous error leaves its already-started siblings to graphql-core's
-    background settling, which would otherwise outlive the window's transaction. They run
-    to completion here, across any cancellation of the awaiting task; a cancellation
-    cancels them first and is re-raised once they have ended.
+    When collection raises, graphql-core can settle pending fields or list items in the
+    background. The owner waits for that work before the transaction exits. Cancellation
+    cancels the current future and is re-raised once the recorded work finishes.
     """
     cancelled = False
     while settling:
@@ -215,8 +213,8 @@ async def _gather_with_cancel(*awaitables: "Awaitable[object]") -> list[object]:
         raise
 
 
-# Complete stable support census (docstring-free syntax, not version-only approval):
-# 3.3.1. Comments, formatting and private docstrings do not affect the audited dependency.
+# Each accepted body is keyed by its docstring-free syntax digest. graphql-core 3.3.1
+# and 3.3.2 share these bodies. Formatting and comments do not affect the digest.
 _AUDITED = MappingProxyType(
     {
         "execute_fields": frozenset(
@@ -241,41 +239,6 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
-def _syntax_shape(node: object) -> object:
-    """Serialize syntax consistently across supported Python AST schema versions."""
-    if isinstance(node, ast.AST):
-        # ast.iter_fields yields each syntax value as Any; the list holds them as object,
-        # since none is interpreted here.
-        fields: list[tuple[str, object]] = list(ast.iter_fields(node))
-        return (
-            type(node).__name__,
-            tuple(
-                (name, _syntax_shape(value))
-                for name, value in fields
-                # Python 3.12 adds this field; retain any actual type parameters.
-                if name != "type_params" or value
-            ),
-        )
-    if is_list_or_tuple(node):
-        return tuple(_syntax_shape(value) for value in node)
-    return node
-
-
-def _source_digest(source: str) -> str:
-    """Hash the docstring-free syntax (sha256) of the one function ``source`` defines."""
-    function = ast.parse(source).body[0]
-    for node in ast.walk(function):
-        if (
-            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and ast.get_docstring(node) is not None
-        ):
-            del node.body[0]
-    return hashlib.sha256(repr(_syntax_shape(function)).encode()).hexdigest()
-
-
-# The installed graphql-core 3.3.1 Executor methods run as installed: the rebuilt
-# function keeps their code object and swaps only its gather global, under the audited
-# digest allowlist. No upstream source is stored here.
 @functools.lru_cache(maxsize=8)
 def _completion_method(method: "Callable[_P, _R]") -> "Callable[_P, _R]":
     """Rebuild the installed upstream method with only its gather dependency replaced.
@@ -302,7 +265,7 @@ def _completion_method(method: "Callable[_P, _R]") -> "Callable[_P, _R]":
             "do not require this adapter",
         ) from error
     method_name = introspection.name(method)
-    if _source_digest(source) not in _AUDITED.get(method_name, frozenset()):
+    if introspection.source_digest(source) not in _AUDITED.get(method_name, frozenset()):
         raise RuntimeError(
             f"Cannot start async generated-mutation completion: unaudited graphql-core "
             f"{method_name} implementation. Use a supported release or audit its completion "
@@ -323,22 +286,6 @@ def _completion_method(method: "Callable[_P, _R]") -> "Callable[_P, _R]":
     return adapted
 
 
-class _CompletionMethods(NamedTuple):
-    """The three installed methods that join siblings, audited lazily for an owned window."""
-
-    execute_fields: "_ExecuteFields"
-    complete_async_iterator_value: "_CompleteAsyncIteratorValue"
-    complete_iterable_value: "_CompleteIterableValue"
-
-
-def _completion_methods() -> _CompletionMethods:
-    return _CompletionMethods(
-        _completion_method(StrawberryGraphQLCoreExecutionContext.execute_fields),
-        _completion_method(_LIST_COMPLETION.complete_async_iterator_value),
-        _completion_method(_LIST_COMPLETION.complete_iterable_value),
-    )
-
-
 class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
     """Use the installed engine's completion with owned concurrent-child cleanup."""
 
@@ -356,7 +303,10 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
     ) -> "AwaitableOrValue[dict[str, object]]":
         """Supervise concurrent completion only inside its generated mutation owner."""
         if self._owns_completion():
-            return _completion_methods().execute_fields(
+            execute_fields: _ExecuteFields = _completion_method(
+                StrawberryGraphQLCoreExecutionContext.execute_fields,
+            )
+            return execute_fields(
                 self,
                 parent_type,
                 source_value,
@@ -392,7 +342,10 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
                 async_iterator,
                 position_context,
             )
-        return await _completion_methods().complete_async_iterator_value(
+        complete_async_iterator: _CompleteAsyncIteratorValue = _completion_method(
+            _LIST_COMPLETION.complete_async_iterator_value,
+        )
+        return await complete_async_iterator(
             self,
             item_type,
             field_details_list,
@@ -414,7 +367,10 @@ class CompletionExecutionContext(StrawberryGraphQLCoreExecutionContext):
     ) -> "AwaitableOrValue[list[object]]":
         """Join an iterable's items under the owner's sibling rule."""
         if self._owns_completion():
-            return _completion_methods().complete_iterable_value(
+            complete_iterable: _CompleteIterableValue = _completion_method(
+                _LIST_COMPLETION.complete_iterable_value,
+            )
+            return complete_iterable(
                 self,
                 item_type,
                 field_details_list,

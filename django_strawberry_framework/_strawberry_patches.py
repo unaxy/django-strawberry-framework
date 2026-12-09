@@ -40,10 +40,8 @@ from .conf import upstream_patches_enabled
 from .connection import _page_requested
 from .utils._narrowing import class_namespace, read_attr
 
-# The ``strawberry.relay.types`` global ``ListConnection.resolve_connection`` calls to
-# decide whether a page's rows are selected: imported there from
-# ``strawberry.relay.utils`` and read by name at call time, so rebinding it in
-# ``strawberry.relay.types`` reaches that call and nothing else.
+# The synchronous resolver reads this name from Relay types.
+# Relay utils keeps its original binding.
 _EDGES_CHECK = "should_resolve_list_connection_edges"
 
 

@@ -20,7 +20,6 @@ from django.core.exceptions import EmptyResultSet, FullResultSet, ValidationErro
 from django.db import connections, models
 from django.db.models.sql.where import WhereNode
 
-from django_strawberry_framework._completion import _source_digest
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._array_field import array_leaf_field
 from django_strawberry_framework.utils._narrowing import (
@@ -350,7 +349,7 @@ _DATE_CHECKS = "_perform_date_checks"
 # ``date_checks_guarded`` depends on WHICH ``Model._perform_date_checks`` body runs: it hands
 # each check a stand-in model whose only attribute is ``_default_manager.filter``, the one
 # read every audited body makes of ``model_class``. The audited bodies, by the sha256 of their
-# docstring-free syntax (``_completion.py::_syntax_shape``), and the releases carrying them:
+# docstring-free syntax (``utils/introspection.py::source_digest``), and their releases:
 #
 # ======================================  ==================================================
 # Django release                          ``_perform_date_checks`` body (comments may differ)
@@ -512,4 +511,4 @@ def _date_checks_digest(method: object) -> str | None:
         source = textwrap.dedent(inspect.getsource(require(method, inspect.isfunction)))
     except (OSError, TypeError):
         return None
-    return _source_digest(source)
+    return introspection.source_digest(source)

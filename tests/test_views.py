@@ -1254,15 +1254,12 @@ def test_a_non_seekable_under_limit_body_is_handed_back_as_a_rewound_stream(
     property short-circuit on its cache, which silently disables Django's own
     ``DATA_UPLOAD_MAX_MEMORY_SIZE`` ceiling for every request that took this
     branch. A package cap must add a ceiling, never remove one, so the consumed
-    stream is replaced with a rewound ``BytesIO`` and ``_read_started`` is reset to
-    the value the request was built with - a state that is true again, because the
-    installed stream is complete and unread.
+    stream is replaced with a complete, rewound ``BytesIO``, and
+    ``_read_started`` is reset to ``False`` so Django can read it.
 
-    ``_body`` absent afterwards is therefore the assertion that matters: Django's
-    property has not run yet and will run in full. The live proof that its ceiling
-    still fires is
-    ``test_transport_api.py::test_the_two_body_ceilings_are_distinguishable_by_the_response_they_produce``,
-    which caught exactly this when the cache was pre-filled.
+    With ``_body`` unset, Django's property still applies its upload rules.
+    ``test_transport_api.py::test_the_two_body_ceilings_are_distinguishable_by_the_response_they_produce``
+    verifies that Django's ceiling still applies on a live request.
     """
     view = _capped_view(_PROBE_CAP, view_class=view_class)
     stream = _RecordingNonSeekableStream(_UNDER_LIMIT_BODY)

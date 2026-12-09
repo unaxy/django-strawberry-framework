@@ -13,15 +13,12 @@ pinnable to one documented contract.
 Why the public API cannot do this
 ---------------------------------
 
-``HttpRequest.body`` is the public way to obtain a request body, and it is
-structurally unusable for a *cap*: it performs an unbounded ``self.read()`` that
-copies the whole request into one ``bytes`` value and only then returns it, so
-``len(request.body) > limit`` detects an over-limit body strictly *after* the
-attacker-sized allocation the limit exists to prevent. On ASGI that allocation
-also re-reads a ``SpooledTemporaryFile`` which
-``django.core.handlers.asgi.ASGIHandler.read_body`` may already have rolled to
-disk past ``FILE_UPLOAD_MAX_MEMORY_SIZE`` - synchronously, on the event loop, for
-the async view.
+Accessing ``HttpRequest.body`` asks Django to materialize the request body under
+Django's upload rules. By the time ``len(request.body)`` can compare against the
+package limit, Django has already materialized the body. On ASGI that read uses
+a ``SpooledTemporaryFile`` which ``django.core.handlers.asgi.ASGIHandler.read_body``
+may already have rolled to disk past ``FILE_UPLOAD_MAX_MEMORY_SIZE``. For the async
+view, accessing the property reads the spool synchronously on the event loop.
 
 Django's own ``HttpRequest.body`` narrows that window, unevenly across the
 supported range: every release compares ``CONTENT_LENGTH`` against
@@ -89,20 +86,15 @@ What this module deliberately does not do
 
 It never raises ``HTTPException`` and never looks at settings: the cap's policy -
 which limit applies, and what the ``413`` says - stays in
-``views.py::_RequestBodyBoundaryMixin``. It also never touches a multipart
-request; ``views.py`` returns before calling here, because reading a multipart
-body would defeat Django's streaming upload handlers: a multipart body is bounded
-by its declared length and Django's own parser (spec-046 Decision 7).
+``views.py::_RequestBodyBoundaryMixin``. It never sees a multipart form POST either:
+the view applies only the declared-length check to one and returns before calling
+here, leaving the body to Django's streaming upload handlers (spec-046 Decision 7).
 
-A request stream that fails mid-read is a broken or aborted client, so the
-bounded read in :func:`body_exceeds_limit` reports it as this module's
-fail-closed ``True`` rather than letting the ``OSError`` from the socket (which
-Django's own ``HttpRequest.read`` re-raises as ``UnreadablePostError``) escape the
-boundary and become a ``500`` and an error log for a request the package simply
-could not measure. That refusal is the one this module records, as a ``WARNING``
-(:data:`_UNREADABLE_STREAM_LOG_MESSAGE`): its *reason* is deliberately invisible
-to the client and therefore invisible to an operator too, and the record changes
-nothing on the wire.
+Django's ``HttpRequest.read`` translates a stream ``OSError`` into
+``UnreadablePostError``. When the bounded read cannot complete,
+:func:`body_exceeds_limit` returns ``True`` and the client receives the ordinary
+body-limit response; the server records a ``WARNING`` with the traceback
+(:data:`_UNREADABLE_STREAM_LOG_MESSAGE`).
 """
 
 from __future__ import annotations
@@ -146,10 +138,9 @@ _UNREADABLE_STREAM_LOG_MESSAGE = (
 
 
 def body_exceeds_limit(request: HttpRequest, limit: int) -> bool:
-    """Whether ``request``'s body is longer than ``limit`` bytes.
+    """Measure a request body against the byte limit.
 
-    Answers in the cheapest way the request's actual state allows, in
-    descending order of preference:
+    Choose the cheapest available measurement in this order.
 
     1. **Already materialized** (``_body`` present, e.g. a urlencoded body some
        consumer middleware read on the way in). The allocation happened before
@@ -163,15 +154,12 @@ def body_exceeds_limit(request: HttpRequest, limit: int) -> bool:
        precede.
     2. **Measurable without reading** (a seekable stream, which is what ASGI's
        spooled body file is). The size is probed with ``seek`` / ``tell``, the
-       original position is restored, and nothing is read or copied. This is the
-       branch that makes an over-limit ASGI request cost no allocation at all.
-    3. **Neither** (a genuinely non-seekable stream: WSGI's ``LimitedStream``,
-       the async test client, a custom stream - or a seekable one whose probe
-       came out at zero or less, which is a measurement failure rather than an
-       empty body, see :func:`_measured_remaining`). The body is read in bounded
-       chunks up to ``limit + 1`` bytes - one byte more than the largest legal
-       body, which is the least information that can distinguish "at the limit"
-       from "over it" - and no further. An allowed body is handed back as a
+       original position is restored, and nothing is read or copied. The probe
+       leaves the existing ASGI spool in place.
+    3. **Bounded read** (a non-seekable stream or a probe that needs
+       confirmation, see :func:`_measured_remaining`). The body is read in
+       chunks up to ``limit + 1`` bytes. That last byte distinguishes a body
+       exactly at the limit from one over it. An allowed body is handed back as a
        rewound stream, so ``HttpRequest.body`` still runs normally over the
        original bytes and Django's own ceiling still applies. A read that cannot
        complete answers ``True`` without a measurement, and logs one ``WARNING``.
@@ -179,10 +167,9 @@ def body_exceeds_limit(request: HttpRequest, limit: int) -> bool:
     Returns ``False`` without measuring anything in two states the package
     cannot bound and must not pretend to: no ``_stream`` at all (a synthetic
     ``HttpRequest``), and a stream some earlier component already read from
-    without caching ``_body``. In the second state ``HttpRequest.body`` itself
-    raises ``RawPostDataException``, so the request cannot be processed by
-    anything downstream either; measuring is impossible and translating another
-    component's error into a misleading ``413`` would be worse than deferring.
+    without caching ``_body``. Django's ``request.body`` raises
+    ``RawPostDataException`` in the second state. Deferring preserves the property's
+    error for the component that accesses it.
     """
     if hasattr(request, "_body"):
         return len(request._body) > limit
@@ -224,8 +211,8 @@ def body_exceeds_limit(request: HttpRequest, limit: int) -> bool:
         # short-circuit on it and disable Django's own ``DATA_UPLOAD_MAX_MEMORY_SIZE`` ceiling
         # (a ``CONTENT_LENGTH`` comparison, plus a seekable-size check on the releases that
         # have one, which the ``BytesIO`` satisfies); the package adds a ceiling, never
-        # removes one. ``_read_started`` goes back to the ``False`` the request was
-        # constructed with, true again because the installed stream is complete and unread.
+        # removes one. The new stream contains the complete body at position zero.
+        # Reset ``_read_started`` to ``False`` so Django can materialize it.
         _ = call_method(stream, "close")
         request._stream = BytesIO(b"".join(chunks))
         # basedpyright: django-stubs omits HttpRequest._read_started, which HttpRequest.read
@@ -243,19 +230,14 @@ def _measured_remaining(stream: object) -> int | None:
     A stream that declares ``seekable()`` false is believed without being poked.
     One with no ``seekable`` method at all - the Python 3.10
     ``SpooledTemporaryFile``, the ASGI body file at the supported floor - is asked
-    for its position instead, and a ``tell()`` raising ``io.UnsupportedOperation``
-    (a pipe-backed stream) sends it to the bounded read. Otherwise the stream is
-    sought to its end and back to where it started, and nothing is read.
+    for its position instead. A ``tell()`` raising ``OSError``, including
+    ``io.UnsupportedOperation`` on a pipe-backed stream, sends it to the bounded
+    read. Otherwise the stream is sought to its end and back to where it
+    started, and nothing is read.
 
-    A probed count of zero or less is a measurement FAILURE, never "the body is
-    empty": :func:`body_exceeds_limit` would read it as "within the limit" and the
-    request would go straight to ``HttpRequest.body`` with **no package bound at
-    all**, whose only ceiling on Django 6.0.0 through 6.0.3 is the
-    ``CONTENT_LENGTH`` this cap exists precisely not to trust. A
-    ``seek(0, SEEK_END)`` that under-reports (a stream that can report a position
-    but not take one) produces it, so ``None`` is returned and the bounded read
-    supplies the bound; a genuinely empty body still ends up allowed, by one
-    ``read`` call.
+    A non-positive count is left for the bounded read to confirm. A stream can
+    under-report its end position. A genuinely empty stream reaches end-of-stream
+    on the first read.
     """
     if hasattr(stream, "seekable") and not call_method(stream, "seekable"):
         return None

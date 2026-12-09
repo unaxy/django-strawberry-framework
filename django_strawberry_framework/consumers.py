@@ -197,8 +197,8 @@ every concurrent operation waiting to emit on that socket waits for that read,
 and a same-connection ``logout`` waits behind an in-flight protected frame (as
 that frame's successor waits behind the ``logout``). That head-of-line behavior is
 accepted because it is the mechanism that makes "no payload escapes after
-revocation is observed" true, and THE LEASE serializes exactly one connection -
-never a keep-alive, never a frame on an unrelated connection.
+revocation is observed" true. The lease serializes one connection only; that
+connection's control sends (which read no session) wait on it too.
 
 **The lock's scope is not the whole blocking story**, which matters when sizing a
 deployment. ``channels.auth.get_user`` is thread-sensitive, so every connection's
@@ -256,15 +256,8 @@ therefore override ``handle`` (not ``handle_message``: the ``RecursionError`` a
 pathologically nested document raises inside ``iter_json`` unwinds the loop
 itself, where no per-message wrapper can run) to contain every non-cancellation
 escape. The guard is a general exception boundary, not a list of confirmed
-shapes: whatever escapes is refused and the connection ends, fail-closed. The
-CLOSE, though, names the actual cause. A frame-shape escape (``TypeError`` /
-``KeyError`` / ``RecursionError``) gets upstream's own invalid-message refusal -
-``4400`` / "Failed to parse message", the close the transport-ws handler already
-spends for an undecodable frame, supplied by the package on the legacy protocol
-where upstream spends no invalid-message close at all. Any other escape is a
-server-side bug that unwound the loop, and gets ``1011`` / "Internal error"
-instead, with the traceback logged server-side and nothing about it on the wire:
-a server defect reported as a parse failure would blame the client for it.
+shapes: whatever escapes is refused and the connection ends, fail-closed.
+The close it spends is ``_contain_message_loop_failure``'s.
 Cancellation propagates untouched. The HTTP views' ``RecursionError``
 translation does not reach this path - it lives in
 ``views.py::_RequestBodyBoundaryMixin.parse_json``, and the WebSocket decodes
@@ -282,15 +275,11 @@ point of the Host boundary below), this package's logger, the decode helper in
 ``_json_decode.py`` (whose own imports add ``strawberry.http.base``, a HARD
 dependency), ``exceptions.ConfigurationError``, the readers in
 ``utils/introspection.py`` and ``utils/_narrowing.py``, and the connection-actor-lease helpers from
-``utils/sessions.py`` - a module whose own imports are ``__future__``, ``asyncio``,
-``contextlib``, ``dataclasses`` and typing names, so it adds nothing to the import
-graph. ``channels.auth.get_user`` and the package's session-store resolver are
-imported **inside** the revalidation coroutine (the
-``auth/mutations.py::_channels_http_login_establish`` precedent),
-``channels.security.websocket.WebsocketDenier`` **inside** the Host validator's
-denial arm, and neither the two protocol handler base classes nor upstream's
-WebSocket adapter are imported at all - all three are read off the base consumer
-class the factory is handed, so an upstream re-point is tracked for free.
+``utils/sessions.py``. The session utilities can be imported independently of Channels
+and the opt-in auth package. The transport imports the session-store resolver from shared
+session utilities. The revalidation coroutine imports Channels' actor reader on demand.
+The Host validator imports Channels' denier in its denial arm. The factory reads the two
+protocol handler bases and the WebSocket adapter from its base consumer class.
 ``views.py`` does not import this module, so the package's Django GraphQL view stays
 adoptable without the soft dependency.
 
@@ -539,23 +528,13 @@ _REVOCATION_ABANDONED = "abandoned"
 #: with the connection's revocation decision.
 _INFORMATION_BEARING_FRAME_TYPES = frozenset({"next", "data", "error"})
 
-#: The close the message-loop containment spends on a frame the protocol could
-#: not even dispatch: upstream's own ``graphql-transport-ws`` invalid-message
-#: refusal (``handle_invalid_message``), reused verbatim on BOTH protocols so a
-#: malformed frame is refused identically whichever subprotocol carried it.
-#: This is deliberately NOT the revocation close: the frame was invalid, not
-#: unauthorized - the actor was never in question, so ``4403`` would misstate
-#: the refusal. It is spent ONLY for the client-shape escapes below; a
-#: server-side failure gets the internal-error close instead, so the reason the
-#: client reads is never a false accusation against its own frame.
+#: Both protocols use the transport-ws invalid-message close for exceptions in
+#: the frame-shape family. Revocation has its own close path.
 _INVALID_MESSAGE_CLOSE_CODE = 4400
 _INVALID_FRAME_CLOSE_REASON = "Failed to parse message"
 
-#: The close spent when the loop escape was NOT a frame-shape problem: RFC 6455's
-#: own ``1011``, which ``graphql-transport-ws`` adopts unchanged for a server that
-#: failed to fulfil a request. The reason is a fixed string carrying no exception
-#: text, type name, or path: the client learns that the server broke, never how,
-#: while the full traceback is logged server-side where it belongs.
+#: Other ordinary loop exceptions use RFC 6455's ``1011``. The client gets a
+#: fixed reason and the server log gets the traceback.
 _INTERNAL_ERROR_CLOSE_CODE = 1011
 _INTERNAL_ERROR_CLOSE_REASON = "Internal error"
 
@@ -567,11 +546,8 @@ _INTERNAL_ERROR_CLOSE_REASON = "Internal error"
 #: reads unconditionally - no ``type``, no ``payload``, no ``id``), and
 #: ``RecursionError`` (a document nested past the parser's stack budget, raised
 #: inside the ``async for`` over ``iter_json``).
-#: Membership is what the close code is chosen by, so an escape outside this set
-#: is reported as the server's fault rather than dressed up as a parse failure.
-#: The classification is deliberately coarse in one direction only: a server-side
-#: bug that happens to raise one of these three is still reported as an invalid
-#: frame, which understates the server's fault but never overstates the client's.
+#: The type determines the refusal. A server-side exception in the frame-shape
+#: family receives the invalid-message refusal too.
 _CLIENT_FRAME_SHAPE_ESCAPES = (TypeError, KeyError, RecursionError)
 
 #: The private scope key holding the last successful revalidation's monotonic
@@ -734,26 +710,17 @@ class _ConnectionRevocation:
     read at all, at either checkpoint, however many frames a client pipelines
     behind the close.
 
-    The outcome is recorded by the task that awaited ``close`` to completion, after
-    its own await returned - never before it, and never by a bystander. That is
-    the whole correction: an ASGI ``send`` is asynchronous and unacknowledged, so
-    "a close was decided" and "a close reached the transport" are different facts,
-    and a single flag set before the await records the first as the second. An
-    attempt that raised is not a success: the state returns to ``DECIDED`` and the
-    next permitted checkpoint starts exactly one new attempt.
+    The connection-owned attempt records its outcome. It records success after the
+    adapter's close returns. An ordinary failure returns the state to ``DECIDED``
+    only while another attempt remains available. Otherwise the state becomes
+    ``ABANDONED``.
 
-    **Mid-connection, a cancellation delivered to whichever checkpoint is waiting
-    never touches the attempt; at final teardown it ENDS it.** The two are
-    different questions, and only the first one is about the close's outcome. While
-    the connection is live, ASGI's ``send`` returns ``None`` and offers no
-    acknowledgement, so a cancellation arriving while the close is suspended says
-    nothing about whether the frame was committed: the attempt is shielded, the
-    cancelled waiter goes away, and some later waiter records the outcome. That is
-    why the ordinary success path can never put two ``4403`` frames on the wire -
-    exactly one attempt is ever in flight, and only a RAISE reopens the door.
+    A cancelled checkpoint can leave the wait while the shielded attempt continues.
+    A later checkpoint can wait for that attempt. The connection permits one
+    in-flight attempt at a time and retries only after an ordinary failure.
 
-    ``settle()`` is the other question. It runs once, from the connection's
-    ``disconnect``, and it is the attempt's LAST owner rather than one more waiter,
+    ``settle()`` runs once from the connection's ``disconnect`` and owns the
+    attempt through final teardown,
     so a cancellation delivered there (an ASGI server shutting the application
     down, or an application-close timeout) cannot be answered by leaving the task
     running: an attempt that outlived its connection would hold the adapter, the
@@ -1115,16 +1082,10 @@ async def _actor_is_current(consumer: _RevalidatedConsumer) -> bool:
 async def _revoke_connection(websocket: _GatedSocket) -> None:
     """Publish the revocation decision, then drive the connection's close.
 
-    The ONE entry point both checkpoints take into
-    ``_ConnectionRevocation``, so the decision and the close can never be
-    published out of order or by different rules: the transition is set BEFORE any
-    await, so a sibling task that acquires the connection's actor lease next
-    observes "revoked" immediately and takes neither a second session read nor a
-    second close attempt, and the close itself is the connection's own bounded
-    attempt. Both halves are idempotent, which is not a nicety: both checkpoints
-    call this, on every frame a client pipelines behind the close, and a socket
-    closed twice would put a second ``websocket.close`` on the wire after the
-    first.
+    Publishing revocation is idempotent and precedes the first await. A later
+    checkpoint skips session revalidation once the decision is set. It can await
+    an in-flight close or start the single permitted retry after an ordinary
+    failure.
     """
     revocation = websocket.ws_consumer._revocation
     revocation.decide()
@@ -1187,11 +1148,8 @@ class _StopAwareSchema:
     wrapper does not cover, or a misspelled internal one - is an ``AttributeError``
     rather than a delegation to the real schema.
 
-    Both result-source names' signatures are deliberately positional-and-keyword
-    pass-through: the arguments are upstream's, and re-spelling them here would be a
-    second declaration of two upstream parameter lists to keep in step. Neither call
-    awaits anything before returning its generator, so the ``await`` in each adds no
-    suspension point to an operation's start.
+    The wrapper awaits the real schema method before returning the result generator.
+    Both methods forward the supplied arguments.
     """
 
     __slots__: tuple[str, ...] = ("_consumer", "_schema")
@@ -1252,24 +1210,11 @@ async def _contain_message_loop_failure(
     then sits OPEN with nothing reading it: no close, no frames, no teardown -
     a client-controlled dead connection the ASGI server will never reclaim.
 
-    The CONTAINMENT is general - whatever ordinary (``Exception``) failure
-    escapes the loop is refused and the connection ends, fail-closed - but the
-    CLOSE it spends is not, because the two escape families are not the same
-    event and must not be described to the client as though they were:
-
-    - a **client frame-shape** escape (``_CLIENT_FRAME_SHAPE_ESCAPES``: the
-      ``TypeError`` / ``KeyError`` / ``RecursionError`` a hostile or malformed
-      frame raises out of the dispatcher) takes ``4400`` /
-      ``"Failed to parse message"`` - upstream's own invalid-message shape,
-      spent by the transport-ws handler itself for a frame it cannot dispatch,
-      and supplied by the package on the legacy protocol where upstream spends
-      no invalid-message close at all;
-    - **anything else** is a package or consumer bug that unwound the loop, and
-      takes ``1011`` / ``"Internal error"`` instead. Reporting a server bug as a
-      parse failure would blame the client for the server's defect and send its
-      operator hunting a malformed frame that does not exist. The close reason
-      still carries no exception text - the traceback is logged here, named by
-      protocol, and never put on the wire.
+    An exception in ``_CLIENT_FRAME_SHAPE_ESCAPES`` receives ``4400`` /
+    ``"Failed to parse message"`` on either protocol. Other ordinary exceptions
+    receive ``1011`` / ``"Internal error"``. The close reason is fixed and the
+    traceback is logged with the protocol name. A server failure reported as a
+    parse failure would blame the client's frame.
 
     Two upstream exceptions do NOT reach here because neither handler lets
     them escape: transport-ws closes ``4400`` on a ``NonTextMessageReceived`` /
@@ -1277,9 +1222,8 @@ async def _contain_message_loop_failure(
     never raises the latter (``ignore_parsing_errors=True`` drops a
     malformed-JSON frame outright).
 
-    Why neither close is a revocation: the frame was invalid or the server
-    broke, and in neither case was the actor in question, so ``4403`` would
-    misstate the refusal. Cancellation and the other process-level exceptions
+    These close codes report message-loop failures. Actor revocation has its own
+    close path. Cancellation and the other process-level exceptions
     never arrive at all - the arm is ``except Exception``, so
     ``CancelledError``, ``KeyboardInterrupt``, ``SystemExit``, and
     ``GeneratorExit`` all bypass BY INHERITANCE rather than by a hard-coded name
@@ -1385,7 +1329,7 @@ async def _refreshed_actor(scope: Mapping[str, object]) -> object:
 
 
 def _declares_hooks(base: object, hooks: tuple[str, ...]) -> bool:
-    """Return whether ``base`` - a class, or a subscripted generic alias of one - defines ``hooks``.
+    """Return whether a class or its generic origin provides each named callable hook.
 
     Upstream's handler attributes are subscripted generic aliases
     (``BaseGraphQLTransportWSHandler[Context, RootValue]``); a class statement derives
@@ -1425,12 +1369,10 @@ def build_revalidating_consumer_class(
 ) -> type[RevalidatingGraphQLWSConsumer]:
     """Return a ``base_consumer_cls`` subclass that revalidates at both checkpoints.
 
-    A pure factory: no cache, no soft-dependency guard, and no import of
-    ``channels`` or ``strawberry``. ``routers.py`` calls it once inside the
-    ``try: from strawberry.channels import GraphQLWSConsumer`` block that already
-    owns both, so a degraded install still raises that module's single
-    ``_STRAWBERRY_CHANNELS_BROKEN_HINT`` and this module needs no guard of its
-    own.
+    The router imports Channels and Strawberry before building the package consumer.
+    The router owns the optional-dependency diagnostics. This factory checks the
+    required callable hooks and derives the classes without importing or caching
+    their bases.
 
     All three bases are read off ``base_consumer_cls`` - the two handler classes
     from ``graphql_transport_ws_handler_class`` / ``graphql_ws_handler_class``,
@@ -1593,9 +1535,9 @@ def build_revalidating_consumer_class(
         Three ``super()``-delegating hooks - one per protocol for operation
         admission, one on the shared adapter seam for outbound
         information-bearing frames - all resolving through the module's shared
-        decision function. Everything else (the handshake, the subprotocol
-        negotiation, the message loop, the operation lifecycle, the teardown) is
-        upstream's, unchanged. This is deliberately not a second GraphQL protocol
+        decision function. Strawberry owns negotiation, dispatch and operation execution;
+        the package adds message-loop containment, the stop-aware result sources and the
+        close settle on disconnect. This is deliberately not a second GraphQL protocol
         engine (spec-046 Decision 11).
 
         ``revalidation_window`` rides as an ``as_asgi()`` initkwarg rather than a
@@ -1830,11 +1772,8 @@ class DjangoWebSocketHostValidator:
             # Channels' own consumer rather than a package-authored close, so a
             # refused ``Host`` is byte-identical on the wire to a refused
             # ``Origin`` - the wire cannot tell which of the two checks fired.
-            # Imported here, in the arm that needs it: this module stays
-            # ``channels``-free at import time so ``routers.py`` can import it
-            # above its own soft-dependency guard, and by the time any handshake
-            # arrives ``routers.py`` has already imported this very module
-            # (``AllowedHostsOriginValidator`` lives in it) to build the router.
+            # Import Channels' denier only when the refusal runs. The router can
+            # import this module before its optional-dependency checks.
             from channels.security.websocket import WebsocketDenier  # noqa: PLC0415 - channels is optional
 
             # basedpyright: channels-stubs types every channels application's scope as its private

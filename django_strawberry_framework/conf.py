@@ -7,11 +7,10 @@ User-provided settings live in a top-level Django settings dict named
     from django_strawberry_framework.conf import settings
     settings.SOME_KEY
 
-Missing keys raise ``AttributeError``.  Every read takes the dict from
-``django.conf.settings`` at that moment and keeps no copy, so
-``override_settings``, ``pytest-django``'s ``settings`` fixture (its ``del``
-included) and a direct assignment all show on the next read, and a reference
-bound via ``from .conf import settings`` is the one module object throughout.
+Missing keys raise ``AttributeError``. Every read takes the current value from
+``django.conf.settings``. No snapshot is retained between reads.
+``override_settings``, assignment and deletion are visible on the next read.
+``from .conf import settings`` always refers to the same module-level accessor.
 
 ``django_setting(name)`` is the package's one read of a plain Django setting
 (``DEBUG``, ``MIDDLEWARE``, ``SESSION_ENGINE``, ...): ``django.conf.settings`` read
@@ -68,10 +67,8 @@ APPLY_UPSTREAM_PATCHES_KEY = "APPLY_UPSTREAM_PATCHES"
 
 # Canonical ``APPLY_UPSTREAM_PATCHES`` mapping keys - one name per patch
 # module, matching the package's one-module-per-dependency organizing rule.
-# ``strawberry`` owns the Relay connection-page rebind. Disabling it at startup
-# restores upstream's empty renamed pages on package offset connections under the
-# synchronous executor (the keyset page decides itself). The package views'
-# request-body refusals are not gated by this setting.
+# ``strawberry`` owns the Relay connection-page rebind (``_strawberry_patches.py``); the package
+# views' request-body refusals do not read this setting.
 UPSTREAM_PATCH_DEPENDENCIES = frozenset({"strawberry"})
 
 # Default nested-connection fetch strategy for ``DjangoOptimizerExtension``
@@ -132,24 +129,15 @@ RELAY_GLOBALID_STRATEGY_KEY = "RELAY_GLOBALID_STRATEGY"
 # Cumulative request-body ceiling, IN BYTES, for the GraphQL HTTP path served
 # by ``views.py``'s two views (spec-046 Decision 7; resolved and validated in
 # ``views.py::_resolved_max_request_body_bytes``, overridable per mount with
-# ``as_view(max_request_body_bytes=...)``). The bound is on bytes the
-# application actually RECEIVED, not on the client's ``Content-Length``
-# declaration - EXCEPT for a multipart POST, whose bound is the declaration
-# plus Django's own ``MultiPartParser`` and nothing else. The carve-out is
-# POST-scoped (``views.py::_is_multipart_form_post``): a multipart content
-# type on any other method is counted like any other body, which is the
-# stricter direction. A multipart body is deliberately never materialized
-# here: reading it would defeat Django's streaming upload handlers and break
-# the ``Upload``-scalar path this package ships, so per-file count, per-file
-# size, and aggregate size are NOT bounded by this key. Defaults to
-# ``1_048_576`` (1 MiB): a GraphQL request body is a query document, whose
-# legitimate size is orders of magnitude below Django's upload-shaped
-# ``DATA_UPLOAD_MAX_MEMORY_SIZE``, which is why the endpoint does not inherit
-# that project-wide knob. ``None`` disables the package cap and leaves only
-# Django's ``DATA_UPLOAD_MAX_MEMORY_SIZE`` and the deployment-layer
-# (reverse-proxy / ASGI-server) cap - and that deployment cap is REQUIRED
-# ALONGSIDE this one, never an alternative to it, because no application-level
-# ceiling can stop the bytes from being received (spec-046 Decision 8).
+# ``as_view(max_request_body_bytes=...)``). GET skips the cap. The declared-size check runs first.
+# The package then measures Django's stream except for a multipart form POST
+# (``views.py::_is_multipart_form_post``). This multipart exception is POST-scoped. Django owns
+# parsing for those uploads. The package leaves their bodies unread here so Django can stream
+# uploads, and this key imposes no per-file count, per-file size or aggregate upload limit.
+# Defaults to ``1_048_576`` (1 MiB) for GraphQL documents. A project setting of ``None`` disables
+# the package cap. A mount value of ``None`` uses the project setting. Django applies its own
+# upload settings. A deployment-layer cap is required because the server receives the bytes before
+# this application check (spec-046 Decision 8).
 MAX_REQUEST_BODY_BYTES_KEY = "MAX_REQUEST_BODY_BYTES"
 
 # The deployment's execution resource budget, as a mapping of
@@ -185,13 +173,10 @@ class Settings:
     def user_settings(self) -> dict[object, object]:
         """Read the user-defined settings from ``django.conf.settings`` on every access.
 
-        Missing or ``None`` top-level configuration is treated the same as an empty
-        mapping (the module-level ``None`` stance). A non-mapping value raises
-        ``ConfigurationError`` naming its type, so a string or list assigned by mistake
-        fails before attribute lookup instead of reading as "no settings". A ``dict`` is
-        returned as itself; any other ``Mapping`` is copied into a plain ``dict`` through
-        its own iteration, whose exceptions propagate. Keys are not validated (a
-        non-string key is simply never matched by ``__getattr__``).
+        Missing or ``None`` configuration returns a fresh empty dictionary. An exact ``dict``
+        is returned as itself. Other mappings are copied with ``dict(value)``. Exceptions
+        raised during conversion propagate from this property. A non-mapping value raises
+        ``ConfigurationError`` naming its type.
         """
         value: object = getattr(django_settings, DJANGO_SETTINGS_KEY, None)
         if value is None:
@@ -210,14 +195,10 @@ class Settings:
         introspection tools (``copy``, ``deepcopy``, ``inspect``) get
         readable traces instead of the "Invalid setting" message.
 
-        Only ``KeyError`` is caught and converted to ``AttributeError``; a
-        malformed ``DJANGO_STRAWBERRY_FRAMEWORK`` value (non-mapping) makes
-        the ``self.user_settings`` read raise ``ConfigurationError``,
-        which propagates through ``hasattr`` and ``getattr(default=...)``
-        probes by design - bad configuration should fail loud rather than
-        masquerade as a missing attribute. ``user_settings`` is always a plain
-        ``dict`` (``Settings.user_settings`` copies every other mapping), so
-        the lookup has no other failure of its own.
+        A ``KeyError`` while reading or looking up the mapping becomes
+        ``AttributeError``. If ``DJANGO_STRAWBERRY_FRAMEWORK`` has an invalid
+        shape, ``ConfigurationError`` propagates through ``hasattr`` and
+        ``getattr(default=...)`` so those probes still report bad configuration.
         """
         if name == "user_settings" or name.startswith("__"):
             raise AttributeError(name)

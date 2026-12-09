@@ -642,7 +642,7 @@ urlpatterns = [
 
 ### The Channels router
 
-The router is only needed for **subscriptions over WebSocket**; an HTTP-only deployment serves `get_asgi_application()` (or WSGI) with just the `urlpatterns` entry above.
+Use the Channels router for GraphQL operations over WebSocket, including subscriptions. An HTTP-only deployment serves `get_asgi_application()` (or WSGI) with just the `urlpatterns` entry above.
 
 ```python
 # myproject/asgi.py

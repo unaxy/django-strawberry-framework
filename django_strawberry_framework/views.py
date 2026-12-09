@@ -1119,6 +1119,9 @@ def _evaluate_request_user(request: HttpRequest) -> None:
     _ = getattr(user, "is_authenticated", None)
 
 
+_evaluate_request_user_async = sync_to_async(_evaluate_request_user)
+
+
 class DjangoGraphQLView(_RequestBodyBoundaryMixin, GraphQLView[Context, RootValue]):
     """The package's synchronous Django GraphQL view.
 
@@ -1241,8 +1244,8 @@ class AsyncDjangoGraphQLView(_RequestBodyBoundaryMixin, AsyncGraphQLView[Context
     boundary (:func:`_evaluate_request_user`), so code that reads the request actor
     on the event loop - a plain sync resolver, an ``async def get_queryset`` - never
     performs the session and user lookup there. A synchronous ``get_queryset`` runs
-    in a sync worker on both views. The sync view needs nothing: its resolvers
-    already run in a sync context.
+    in a thread-sensitive worker on this view and inline on the sync view, whose
+    resolvers already run in a sync context.
     """
 
     @classonlymethod
@@ -1269,7 +1272,7 @@ class AsyncDjangoGraphQLView(_RequestBodyBoundaryMixin, AsyncGraphQLView[Context
         session or user lookup.
         """
         self._enforce_request_boundary_once(request)
-        await sync_to_async(_evaluate_request_user)(request)
+        await _evaluate_request_user_async(request)
         return await _csrf_protected_async_run(request, super().run, args, kwargs)
 
     @override

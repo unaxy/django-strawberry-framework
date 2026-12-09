@@ -120,7 +120,7 @@ async def fast() -> NoReturn:
 
 
 async def late() -> str:
-    """Finish normal asynchronous I/O after the early sibling completes."""
+    """Wait at the I/O barrier, then produce the selected error or ORM outcome."""
     task = asyncio.current_task()
     assert task is not None
     task.add_done_callback(lambda _completed: CURRENT.state.drained.set())
@@ -284,7 +284,7 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
         @strawberry.field
         @staticmethod
         def refused() -> str:
-            """Fail synchronously on a non-null field once its asynchronous sibling started."""
+            """Raise a synchronous non-null field error."""
             raise GraphQLError("SYNC_FAILURE")
 
         @strawberry.field
@@ -912,11 +912,11 @@ async def test_live_completed_siblings_keep_upstream_results(
 async def test_live_synchronous_failure_drains_the_started_sibling_inside_the_window(
     private_registry: None,
 ) -> None:
-    """A sibling graphql-core settles in the background still runs inside the transaction.
+    """A pending sibling runs inside the transaction after a synchronous field failure.
 
-    ``refused`` fails synchronously after ``survives`` has started, so graphql-core hands
-    ``survives`` to its background settling; the window awaits it before closing, so its
-    write runs inside the atomic block and is rolled back with the mutation's own row.
+    By the time ``refused`` raises, graphql-core has collected the ``survives`` awaitable.
+    The engine schedules it for background settlement. The window awaits it, so the sibling
+    writes inside the transaction and its row rolls back with the mutation's own row.
     """
     assert private_registry is None
     CURRENT.state = CompletionState(work="success", shape="mutation")

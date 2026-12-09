@@ -58,14 +58,7 @@ def test_djangostrawberryframeworkconfig_defines_no_extra_appconfig_attributes(
     attribute: str,
     why: str,
 ) -> None:
-    """The AppConfig class body omits ``label``, ``default_auto_field``, and ``default``.
-
-    ``ready`` is deliberately absent from this set: it is required on this class,
-    not forbidden. The package ships a ``ready()`` body that dispatches the
-    Strawberry patch module's ``apply()``, and the ``ready`` tests below pin it
-    positively. See ``django_strawberry_framework/apps.py`` ``ready()``
-    docstring and the ``_strawberry_patches`` module docstring.
-    """
+    """The AppConfig class body omits ``label``, ``default_auto_field``, and ``default``."""
     assert attribute not in DjangoStrawberryFrameworkConfig.__dict__, (
         f"{attribute!r} is forbidden on DjangoStrawberryFrameworkConfig: {why}"
     )
@@ -74,13 +67,10 @@ def test_djangostrawberryframeworkconfig_defines_no_extra_appconfig_attributes(
 def test_ready_dispatches_the_patch_applier_and_refires_safely(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``ready()`` itself rebinds the connection-page check; a re-fire is safe.
+    """The registered config installs the page check and preserves it on a second call.
 
-    The direct ``apply()`` calls in ``tests/test_strawberry_patches.py`` would mask
-    a ``ready()`` that lost its dispatch line, so this row restores upstream's
-    check, drives ``ready()`` through the registered AppConfig, and asserts the
-    rebind. A second ``ready()`` pins dispatch-layer idempotence (some Django test
-    runners fire it more than once).
+    The test restores Strawberry's check before the first call so an existing
+    binding cannot satisfy the assertion.
     """
     monkeypatch.setattr(
         relay_types,

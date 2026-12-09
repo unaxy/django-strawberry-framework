@@ -5,8 +5,8 @@ read from ``django.conf.settings``, dunder probes,
 the recursion guard, wrong-shape rejection, and the thin reader
 helpers' Python return values. Request-shaped consequences of keys a query
 can turn live in ``examples/fakeshop/test_query/test_transport_api.py`` (body
-cap, a non-mapping project dict on GET, ``None`` as empty settings,
-``APPLY_UPSTREAM_PATCHES``), ``test_library_api.py`` (``HIDE_FLAT_FILTERS``),
+cap, a non-mapping project dict on GET and ``None`` as empty settings),
+``test_library_api.py`` (``HIDE_FLAT_FILTERS``),
 ``test_single_parent_fastpath_api.py``, ``test_client_api.py``
 (``TESTING_ENDPOINT``), and ``test_products_api.py``
 (``RELAY_GLOBALID_STRATEGY``). ``test_error_policy_api.py`` and
@@ -14,6 +14,8 @@ cap, a non-mapping project dict on GET, ``None`` as empty settings,
 which outranks ``ERROR_POLICY`` / ``RESOURCE_POLICY``; those settings keys
 have no live pin. Constructor precedence lives in
 ``tests/test_error_policy.py`` and ``tests/test_resource_policy.py``.
+``test_strawberry_patches.py`` covers installation opt-out, and ``test_apps.py``
+covers repeat Django app initialization.
 ``MAX_FLAT_FILTERS`` is read when a filter set's expansion builds, not per
 request; its limit and validation rows live in ``tests/filters/test_sets.py``.
 """
@@ -208,13 +210,9 @@ def test_upstream_patches_enabled_rejects_a_malformed_mapping(
 def test_upstream_patches_enabled_rejects_non_string_mapping_key(
     settings: pytest_django.Settings,
 ) -> None:
-    """A non-string mapping key gets the ``ConfigurationError`` framing, not a ``TypeError``.
+    """A non-string mapping key raises ``ConfigurationError``.
 
-    Mixed unorderable key types (``{1: False, "x": False}``) once leaked
-    ``TypeError: '<' not supported`` from the unknown-name framing's
-    ``sorted()`` while building the error message; the key-type guard runs
-    first (the ``types/base.py::_validate_relation_shapes`` precedent) so the
-    docstring-promised ``ConfigurationError`` fires instead.
+    Mixed key types are rejected before dependency names are sorted.
     """
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {"APPLY_UPSTREAM_PATCHES": {1: False, "x": False}}
     with pytest.raises(ConfigurationError, match="dependency name strings"):

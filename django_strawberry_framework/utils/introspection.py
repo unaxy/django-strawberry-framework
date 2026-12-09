@@ -14,6 +14,8 @@
 - ``describe`` spells the ``got`` tail of a refusal: the kind, then the value's ``repr``.
 - ``name`` names a C callable or a callable instance, which may carry no ``__name__`` of its
   own.
+- ``source_digest`` hashes one function's docstring-free syntax, the identity the
+  audited-upstream-body checks compare.
 
 ``kind``, ``name``, ``mro_entry`` and ``overrides`` ask a value's real class, never
 ``isinstance``: a Django ``SimpleLazyObject`` forwards ``__class__``, so an ``isinstance``
@@ -22,6 +24,8 @@ check would run its factory, and a lazy proxy is not the class it wraps.
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import inspect
 import types
 from typing import TYPE_CHECKING, TypeVar
@@ -29,6 +33,7 @@ from typing import TYPE_CHECKING, TypeVar
 from django_strawberry_framework.utils._narrowing import (
     class_namespace,
     is_class,
+    is_list_or_tuple,
     is_real_instance,
     is_str,
     read_attr,
@@ -48,6 +53,7 @@ __all__ = (
     "name",
     "overrides",
     "plain_str",
+    "source_digest",
     "text",
 )
 
@@ -185,3 +191,35 @@ def name(obj: object) -> str:
         if isinstance(declared, str) and declared:
             return declared
     return fallback
+
+
+def _syntax_shape(node: object) -> object:
+    """Serialize syntax consistently across supported Python AST schema versions."""
+    if isinstance(node, ast.AST):
+        # ast.iter_fields yields each syntax value as Any; the list holds them as object,
+        # since none is interpreted here.
+        fields: list[tuple[str, object]] = list(ast.iter_fields(node))
+        return (
+            type(node).__name__,
+            tuple(
+                (field, _syntax_shape(value))
+                for field, value in fields
+                # Python 3.12 adds this field; retain any actual type parameters.
+                if field != "type_params" or value
+            ),
+        )
+    if is_list_or_tuple(node):
+        return tuple(_syntax_shape(value) for value in node)
+    return node
+
+
+def source_digest(source: str) -> str:
+    """Hash the docstring-free syntax (sha256) of the one function ``source`` defines."""
+    function = ast.parse(source).body[0]
+    for node in ast.walk(function):
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and ast.get_docstring(node) is not None
+        ):
+            del node.body[0]
+    return hashlib.sha256(repr(_syntax_shape(function)).encode()).hexdigest()
