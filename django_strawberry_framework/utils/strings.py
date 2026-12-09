@@ -1,12 +1,9 @@
 """GraphQL/Django naming helpers for case conversion and lookup-path flattening.
 
-Every name transform the package applies at the GraphQL/Django boundary:
-
-- ``pascal_case`` builds ``PascalCase`` type-name stems from field names and
-  lookup paths (``<TypeName><FieldName>Enum`` choice enums, per-field filter
-  and order input types).
-- ``flatten_lookup_path`` collapses a ``LOOKUP_SEP`` path into one identifier
-  token.
+``pascal_case`` builds type-name stems for generated filter operator bags
+and choice enums. ``flatten_lookup_path`` flattens Django paths for generated
+Python field attributes, permission method names, and ordering annotation
+aliases. The schema's name converter owns the published GraphQL field spelling.
 """
 
 import re
@@ -39,56 +36,26 @@ def _plain_text(value: object) -> str:
 def pascal_case(name: str) -> str:
     """Convert a ``snake_case`` field name or ``LOOKUP_SEP`` path to ``PascalCase``.
 
-    Leading and trailing underscore runs are preserved verbatim
-    (``"_leading"`` -> ``"_Leading"``, ``"status_"`` -> ``"Status_"``):
-    members of one set whose names differ only at the underscore edges
-    (``price`` / ``price_`` / ``_price``) are distinct Python attrs, so their
-    generated type-name stems must stay distinct too -- otherwise
-    two members' operator-bag / enum classes would claim one GraphQL
-    type name and the set could not be served (a set whose two members mint
-    one input type name of different fields is refused at finalize; two enums
-    under one name fail Strawberry's duplicate-name check at schema build).
+    Preserve leading and trailing underscore runs. Join the nonempty
+    segments after applying ``str.capitalize()`` to each, with one
+    exception. A digit-leading segment after the first keeps one
+    preceding underscore and its original text. For example,
+    ``field_2HTTP`` yields ``Field_2HTTP``, and ``field_2`` and ``field2``
+    yield distinct stems.
 
-    Interior underscore runs collapse (``"double__underscore"`` ->
-    ``"DoubleUnderscore"``), so a ``LOOKUP_SEP`` path PascalCases segment by
-    segment (``"category__name"`` -> ``"CategoryName"``, the stem
-    ``ClassBasedTypeNameMixin.type_name_for`` builds); the digit rule below
-    pins the one interior boundary capitalization cannot encode.
+    Capitalizing segments can fold case, so ``my_HTTP`` and ``my_http``
+    both yield ``MyHttp``. Collapsing interior separators can also
+    produce the same stem, as ``category_name`` and ``category__name``
+    both yield ``CategoryName``.
 
-    A separator before a digit-leading segment is retained (``"field_2"``
-    -> ``"Field_2"``, not ``"Field2"``) because capitalization cannot encode
-    that boundary: without it, ``field_2`` and ``field2`` both become
-    ``Field2``, so per-field operator-bag / enum type names would
-    collide and the set could not be served.
+    For generated inputs, ``utils/inputs.py::claim_generated_type_name``
+    handles shared names. Matching shapes merge. Conflicting shapes
+    reached from one set fail at finalization. Conflicting shapes from
+    separate declarations fail when a schema serves both.
 
-    Per-segment ``str.capitalize()`` lower-cases every character after the
-    first, so acronyms are not preserved (``"my_HTTP_response"`` ->
-    ``"MyHttpResponse"``) and names differing only in letter case share a stem
-    (``my_HTTP`` / ``my_http`` -> ``MyHttp``); Django and DRF accept
-    upper-case field names, so the stem is injective only over lowercase
-    input. A generated input name two declarations still share is handled by
-    ``utils/inputs.py::claim_generated_type_name``: classes of identical fields
-    merge into one type, two shapes reached from one set raise
-    ``ConfigurationError`` at finalize, and any other pair of shapes fails
-    only the schema that serves both (``schema.py::DjangoSchema`` names the
-    two declarations).
-
-    An input with no word-character tokens (``""``, ``"_"``, ``"__"``)
-    returns ``""``; ``sets_mixins.py::ClassBasedTypeNameMixin.type_name_for`` turns
-    that into a typed error rather than letting an empty stem collide with the root
-    type name.
-
-    Examples:
-        ``"is_active"`` -> ``"IsActive"``;
-        ``"status"`` -> ``"Status"``;
-        ``"payment_method"`` -> ``"PaymentMethod"``;
-        ``"field_2"`` -> ``"Field_2"``;
-        ``"field2"`` -> ``"Field2"``;
-        ``"_leading"`` -> ``"_Leading"``;
-        ``"trailing_"`` -> ``"Trailing_"``;
-        ``"___x_foo"`` -> ``"___XFoo"``;
-        ``"double__underscore"`` -> ``"DoubleUnderscore"``.
-
+    Return an empty stem for an empty or all-underscore name.
+    ``sets_mixins.py::ClassBasedTypeNameMixin.type_name_for`` raises
+    ``ConfigurationError`` for that stem.
     """
     name = _plain_text(name)
     parts = [part for part in name.split("_") if part]
@@ -106,13 +73,11 @@ def pascal_case(name: str) -> str:
 def flatten_lookup_path(name: str) -> str:
     """Flatten a Django ``LOOKUP_SEP`` path into a single identifier token.
 
-    ``category__name`` -> ``category_name``: every run of two or more
-    underscores becomes one. The one owner of this mangle behind (a)
-    python-attr derivation for the generated filter / order input fields, (b)
-    the ``check_<field>_permission`` method-name mangle, and (c) the order
-    side's aggregate-alias mangle. ``LOOKUP_SEP`` must never survive into a
-    generated attribute or alias: Django's ``prefetch_related`` / ``order_by``
-    machinery splits on it, the reason generated ``Prefetch`` ``to_attr`` names
-    escape it too.
+    Replace every run of two or more underscores with one, so
+    ``category__name`` becomes ``category_name``. Generated filter and
+    order field specs retain the original Django path alongside the
+    flattened Python attribute. The flattened name also supplies the
+    field part of ``check_<field>_permission`` and the path part of an
+    ordering aggregate annotation alias.
     """
     return re.sub(r"_{2,}", "_", _plain_text(name))

@@ -16,29 +16,25 @@ that path the loop is running while the synchronous executor holds the
 operation. A field that read the loop there would build exactly the value that
 executor cannot complete.
 
-**So the mode is carried, not sampled.** ``schema.py::DjangoSchema.get_extensions``
-is handed the authoritative ``sync`` flag for every operation and puts it in the
-chain; the runner binds it for the operation's whole lifetime
-(``extensions/operation_state.py::DjangoExtensionsRunner``), around result
-collection, around every streamed frame and around every stream resume. The
-binding is a token, so a nested operation restores its caller's mode on the way
-out.
+``schema.py::DjangoSchema.get_extensions`` receives the executor's ``sync``
+flag at the managed entry points and places a mode marker in the chain.
+``extensions/operation_state.py::DjangoExtensionsRunner`` binds that mode for
+the operation scope, around result collection, and around each stream resume.
+Resetting the token restores the caller's mode when a nested scope exits. An
+async operation's binding can also be inherited by a worker thread with no
+running loop.
 
 Two questions are asked of that one fact, and they are different questions:
 
-- :func:`operation_is_async` is the fact itself - which executor is driving -
-  for code that has its own answer to every outcome.
-- :func:`async_execution` is the dispatch decision: may this resolver hand back
-  a value only the asynchronous executor can complete? It refuses the one
-  combination where the honest answer is neither branch - the synchronous
-  executor driving while a loop runs - rather than returning a coroutine the
-  caller cannot await or driving the ORM on the event-loop thread.
+- :func:`operation_is_async` reads the executor mode for code that handles its
+  own dispatch.
+- :func:`async_execution` decides whether a resolver may hand back a value
+  that requires asynchronous completion. It refuses a bound sync mode when
+  the current thread has a running loop.
 
-**A plain ``strawberry.Schema`` never creates the package runner and is not
-promised what it cannot be given.** Nothing binds a mode there, both readers
-fall back to ambient dispatch, and the disagreement above remains reachable on
-that schema exactly as upstream leaves it. ``DjangoSchema`` is the spelling that
-makes the mode authoritative.
+A plain ``strawberry.Schema`` or a markerless runner installs no mode.
+An enclosing binding remains visible.
+With no binding, both readers use the current thread's running-loop state.
 """
 
 from __future__ import annotations
@@ -71,8 +67,7 @@ class OperationMode(Enum):
     ASYNC = "async"
 
 
-#: The mode bound for the operation running in this task, or ``None`` outside
-#: every package runner.
+#: The executor mode bound in the current context, or ``None`` if there is no binding.
 _OPERATION_MODES: ContextVar[OperationMode | None] = ContextVar(
     "django_strawberry_framework_operation_mode",
     default=None,
@@ -84,25 +79,21 @@ def bind_operation_mode(
 ) -> tuple[ContextVar[OperationMode | None], Token[OperationMode | None]]:
     """Bind ``mode`` here and hand the owner back the variable and token that undo it.
 
-    The runner that owns the operation resets the token in the task that made it.
-    Nothing here decides when that is.
+    The scope owner resets the token in the context where it bound the mode.
     """
     return _OPERATION_MODES, _OPERATION_MODES.set(mode)
 
 
 def current_operation_mode() -> OperationMode | None:
-    """Return the executor driving the operation here, or ``None`` when nothing bound one.
-
-    ``None`` means no package runner is involved.
-    """
+    """Return the executor mode bound in this context, or ``None`` if there is no binding."""
     return _OPERATION_MODES.get()
 
 
 def operation_is_async() -> bool:
-    """Whether the asynchronous executor is driving the operation here.
+    """Return whether the bound mode is asynchronous, with an ambient fallback.
 
-    Falls back to the ambient loop when no mode is bound, which is a plain
-    ``strawberry.Schema`` and nothing else.
+    An existing mode binding takes precedence. Without a binding, use the
+    current thread's running-loop state.
     """
     mode = current_operation_mode()
     if mode is None:
@@ -111,17 +102,14 @@ def operation_is_async() -> bool:
 
 
 def async_execution() -> bool:
-    """Whether this resolver may hand back a value only the async executor completes.
+    """Return whether this resolver may hand back a value that requires asynchronous completion.
 
-    True under the asynchronous executor. False under the synchronous one, which
-    is the branch that finishes the work itself.
+    A bound async mode returns true. A bound sync mode returns false when the
+    current thread has no running loop and raises ``SyncMisuseError`` when it
+    does. With no bound mode, dispatch follows the ambient loop.
 
-    The third state is a misuse rather than a branch: the synchronous executor
-    driving while an event loop runs in this thread. Neither answer is available
-    there - a coroutine or an async-only iterable is cancelled unawaited by that
-    executor, and the synchronous branch would drive the ORM on the event-loop
-    thread, which Django refuses further down with an error naming none of this.
-    So it is refused here, where the call that caused it is still nameable.
+    The synchronous executor cannot complete an awaitable or an async-only
+    iterable.
     """
     if current_operation_mode() is OperationMode.SYNC and in_async_context():
         raise SyncMisuseError(

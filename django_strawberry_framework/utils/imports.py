@@ -1,21 +1,9 @@
 """Import helpers for best-effort, loaded-only, and guarded optional-dependency lookups.
 
 The single owner for the package's "reach into a module that may not be
-importable / may not be loaded" patterns. Call sites that share this
-shape route through here:
-
-- ``registry.py::TypeRegistry.unregister`` (best-effort per-type co-clear);
-- ``types/finalizer.py`` auth bind (opt-in-preserving ``loaded_attr``);
-- ``utils/inputs.py::make_set_input_namespace`` (generated-input
-  namespace clearing via ``import_attr_if_importable``);
-- ``types/converters.py`` (postgres-only soft symbols via ``import_attr_if_importable``),
-  ``forms/converter.py`` and ``utils/widgets.py`` (via its
-  class-narrowing ``import_class_if_importable``);
-- soft-dependency ``require_*`` guards (``require_optional_module``).
-
-New optional-import handling (a partially-installed extra, a sidecar
-package absent from a build) belongs here, not inline at a new call
-site.
+importable / may not be loaded" patterns. New optional-import handling (a
+partially-installed extra, a sidecar package absent from a build) belongs
+here, not inline at a new call site.
 """
 
 from __future__ import annotations
@@ -66,17 +54,11 @@ CRYPTOGRAPHY_FLOOR = "44.0.0"
 
 
 def import_attr_if_importable(module_path: str, attr_name: str) -> object | None:
-    """Import ``module_path`` best-effort and return its ``attr_name``; ``None`` on ImportError.
+    """Return an attribute from a best-effort module import.
 
-    The cycle-safe best-effort import owner: a partial-load environment (one
-    submodule reachable, another not) returns ``None`` for the unreachable
-    module so the caller can skip it and continue. A ``None`` entry in
-    ``sys.modules`` (the test-isolation shape for simulating an unimportable
-    submodule) raises ``ImportError`` inside ``import_module``, as an inline
-    ``from .submodule import X`` does, and so also returns ``None``. The ``getattr`` has
-    NO default - a missing attribute on an importable module is a real bug
-    and fails loud (``AttributeError``), matching the registry co-clear
-    semantics.
+    An ``ImportError`` from importing the module returns ``None``, including
+    for a ``None`` entry in ``sys.modules``. Attribute lookup on a successfully
+    imported module propagates ``AttributeError`` for a missing name.
     """
     try:
         module = importlib.import_module(module_path)
@@ -93,19 +75,16 @@ def import_class_if_importable(
     attr_name: str,
     base: type[_T],
 ) -> type[_T] | None:
-    """``import_attr_if_importable`` for a ``base`` subclass: anything else, or absence, is ``None``."""
+    """``import_attr_if_importable`` narrowed to a ``base`` subclass, else ``None``."""
     cls = import_attr_if_importable(module_path, attr_name)
     return cls if is_class(cls) and issubclass(cls, base) else None
 
 
 def loaded_attr(module_path: str, attr_name: str) -> object | None:
-    """Return ``module_path``'s ``attr_name`` only when the module is ALREADY loaded.
+    """Return an attribute from a module already present in ``sys.modules``.
 
-    The opt-in-preserving variant: it never imports on behalf of a consumer
-    who skipped the module. A module absent from ``sys.modules`` returns
-    ``None`` (nothing loaded means nothing to reach); a loaded module's
-    ``getattr`` has NO default and fails loud on a missing attribute, same
-    as ``import_attr_if_importable``.
+    An absent key or a ``None`` entry returns ``None`` without importing.
+    A loaded module missing the name raises ``AttributeError``.
     """
     module = sys.modules.get(module_path)
     if module is None:
@@ -114,21 +93,12 @@ def loaded_attr(module_path: str, attr_name: str) -> object | None:
 
 
 def require_optional_module(module_name: str, *, install_hint: str) -> ModuleType:
-    """Import + return an optional module, or raise ``ImportError`` carrying ``install_hint``.
+    """Return the imported module or raise ``ImportError`` with an install hint.
 
-    The RAISING optional-dependency primitive (spec-041 Decision 5): soft-dependency
-    guards (``routers.py::require_channels()``) wrap this instead of hand-rolling a
-    fourth import-handling pattern beside the best-effort helpers above. On success
-    the imported module object is returned unchanged; on ``ImportError`` a new
-    ``ImportError`` carrying the caller's ``install_hint`` is raised with the
-    original chained (``from exc``), so the consumer sees an actionable install
-    message with the real failure preserved underneath.
-
-    No memoization - each call re-runs the import so eviction-simulated absence
-    tests can evict ``sys.modules`` entries and re-hit the guard in one process.
-    There is deliberately NO ``feature_label`` parameter: the feature-specific
-    text lives entirely in the caller's ``install_hint`` (the ``require_drf()``
-    shape), and hint strings stay single-sited at the feature owner.
+    Each call invokes ``importlib.import_module`` and uses Python's current module cache.
+    The optional-dependency guard supplies its feature's ``install_hint``
+    (spec-041 Decision 5). If the import raises ``ImportError``, the new
+    ``ImportError`` carries that hint and chains the original exception.
     """
     try:
         return importlib.import_module(module_name)

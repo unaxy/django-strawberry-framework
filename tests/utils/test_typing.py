@@ -122,9 +122,8 @@ class _MethodHolder:
     async def async_cls(cls) -> None: ...
 
 
-# The RAW descriptor objects (as seen when a ``@staticmethod async def`` resolver
-# is referenced by name INSIDE its own class body, e.g. ``resolver=async_static``);
-# attribute access via the class would unwrap these to the underlying function.
+# Read the descriptors from the class namespace. Class attribute access would
+# bind each descriptor before inspection.
 _async_static_obj = require(class_namespace(_MethodHolder)["async_static"], callable)
 _sync_static_obj = class_namespace(_MethodHolder)["sync_static"]
 _async_cls_obj = class_namespace(_MethodHolder)["async_cls"]
@@ -157,14 +156,11 @@ def test_is_async_callable_sees_through_supported_wrappers(
     *,
     expected: bool,
 ) -> None:
-    """The predicate sees through supported async callable wrappers.
+    """Classify ordinary functions and the supported callable wrapper shapes.
 
-    These are the shapes ``inspect.iscoroutinefunction`` alone misses; both the
-    public field factories and the GlobalID-callable validator depend on the
-    shared predicate catching them at construction time. The raw ``staticmethod``
-    case is reachable when a class-body resolver references the decorated method
-    by name. The classmethod case pins the opposite boundary: its raw descriptor
-    is not callable, even when its underlying function is async.
+    Direct functions and partials of plain functions control for the standard
+    detector's behavior. A class-body resolver can reference a raw ``staticmethod``
+    by name. A raw ``classmethod`` remains outside the callable contract.
     """
     assert is_async_callable(value) is expected
 
@@ -227,14 +223,14 @@ def test_peel_strawberry_containers_accepts_exact_wrapper_depth() -> None:
 
 
 def test_callable_inspection_target_accepts_exact_wrapper_depth() -> None:
-    """The configured depth is inclusive for partial/staticmethod chains."""
+    """The configured depth is inclusive for staticmethod chains."""
 
     def inner() -> int:
         return 42
 
     wrapped = inner
     for _ in range(MAX_TYPE_WRAPPER_DEPTH):
-        wrapped = functools.partial(wrapped)
+        wrapped = staticmethod(wrapped)
 
     assert _callable_inspection_target(wrapped) is inner
 
@@ -271,19 +267,10 @@ def test_is_async_callable_raises_on_cyclic_wrapper_stack() -> None:
 
 
 def test_is_async_callable_sees_through_an_async_call_metaclass() -> None:
-    """A class whose metaclass carries ``async def __call__`` is async to CALL.
+    """Classify a class by the coroutine flag on its metaclass's call method.
 
-    Calling a class dispatches through ``type(target).__call__`` -- the
-    metaclass -- not the class body's ``__call__`` (that one is instance-call
-    semantics). A predicate that hard-returned ``False`` for every class would
-    violate the "calling ``value`` yields a coroutine" contract for a
-    metaclass-async class, which yields a coroutine when called, and such a
-    class passed as a ``globalid_strategy`` encoder would slip past the
-    build-time sync-ness gate (``types/base.py::_validate_globalid_callable``)
-    to fail per request.
-    Plain classes keep the pinned "instantiation is sync" answer because
-    ``type.__call__`` is sync, and a class body's ``__call__`` never answers
-    for the class itself.
+    Ordinary classes use the synchronous ``type.__call__`` when instantiated.
+    A class body's ``__call__`` governs calls to its instances.
     """
 
     class _AsyncMeta(type):

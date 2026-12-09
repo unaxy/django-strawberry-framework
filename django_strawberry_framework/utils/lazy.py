@@ -13,7 +13,7 @@ its existing typed error, as ``Meta.model``, ``Meta.name``,
 ``OptimizerHint.strategy``, ``strictness=`` and ``SESSION_ENGINE`` do, while a
 gate that only iterates, compares or asks ``isinstance`` reads through what the
 proxy forwards, as ``Meta.interfaces`` and ``Meta.globalid_strategy`` do. Only
-Django's own ``LazyObject`` is unwrapped, recognised by its real class; any
+a ``LazyObject`` (any subclass) is unwrapped, recognised by its real class; any
 other object that forwards ``__class__`` (a ``Mock(spec=...)``, a hand-written
 stand-in) wraps no real object and is never unwrapped, so an ``isinstance``
 gate takes it for the class it claims, as Python does.

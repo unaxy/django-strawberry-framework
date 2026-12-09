@@ -164,6 +164,7 @@ from django.contrib.auth.models import AbstractUser, AnonymousUser, UserManager
 from django.contrib.sessions.backends.base import SessionBase
 from django.core.exceptions import DisallowedHost
 from django.core.handlers.asgi import ASGIRequest
+from django.db.models import TextChoices
 from django.http import HttpRequest, JsonResponse
 from django.test import AsyncClient, RequestFactory, override_settings
 from django.urls import URLPattern, path
@@ -777,12 +778,10 @@ def _ws_url_router(router: ProtocolTypeRouter) -> URLRouter:
 
 
 def _graphql_post(application: ProtocolTypeRouter, query: str) -> HttpCommunicator:
-    """A well-formed GraphQL POST envelope aimed at ``/graphql`` over HTTP.
+    """Build a GraphQL POST communicator for the HTTP branch.
 
-    The envelope is still spelled in full because the HTTP delegation test's
-    subject is that a *GraphQL-shaped* request reaches the supplied Django
-    application unintercepted - a bare GET would not distinguish that from a
-    router with no GraphQL route left.
+    The full request envelope checks that GraphQL-shaped traffic reaches the
+    supplied Django application.
     """
     body = json.dumps({"query": query}).encode()
     headers = [
@@ -1760,7 +1759,14 @@ def test_websocket_branch_wraps_origin_validator_outside_the_auth_stack() -> Non
     assert not isinstance(router.application_mapping["http"], OriginValidator)
 
 
-def test_custom_websocket_url_pattern_reaches_only_the_websocket_re_path() -> None:
+class _WebSocketPaths(TextChoices):
+    """A project that keeps its WebSocket route in a ``TextChoices``."""
+
+    GRAPHQL = "^api/graphql"
+
+
+@pytest.mark.parametrize("pattern", ["^api/graphql", _WebSocketPaths.GRAPHQL])
+def test_custom_websocket_url_pattern_reaches_only_the_websocket_re_path(pattern: str) -> None:
     """Spec-046 Decision 4, structural half: the pattern is WebSocket-only.
 
     ``websocket_url_pattern=`` governs one branch; the HTTP value stays the
@@ -1773,7 +1779,7 @@ def test_custom_websocket_url_pattern_reaches_only_the_websocket_re_path() -> No
     django_application = _RecordingDjangoApplication()
     router = _router(
         django_application=django_application,
-        websocket_url_pattern="^api/graphql",
+        websocket_url_pattern=pattern,
     )
     ws_router = _ws_url_router(router)
     assert _route_patterns(ws_router) == ["^api/graphql"]
@@ -1801,14 +1807,10 @@ def test_malformed_websocket_url_pattern_fails_at_construction(pattern: object) 
 
 
 def test_the_websocket_pattern_is_keyword_only_with_no_legacy_url_pattern_alias() -> None:
-    """Spec-046 Decision 4: both NEGATIVE halves of the rename.
+    """Only the documented keyword names the WebSocket pattern.
 
-    Decision 4 renames rather than aliases - "a single parameter that no longer
-    affects HTTP would be a name that lies" - and makes the replacement
-    keyword-only. The revalidation keywords reopen this exact signature to add
-    two more keywords, so both halves of the rename are pinned
-    here: a compatibility alias or a relaxed positional boundary has to fail
-    loudly instead of arriving as a convenience edit.
+    The constructor rejects the old keyword and a positional pattern
+    (spec-046 Decision 4).
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -2068,27 +2070,18 @@ def test_an_injected_consumer_class_still_sits_inside_all_three_wrappers() -> No
 
 
 async def _valid_asgi_application(_scope: object, _receive: object, _send: object) -> NoReturn:
-    """The ASGI application a CORRECT factory returns: an async callable.
+    """Fail if a construction-only test invokes this callback.
 
-    Module-level so the four factory rows below mount the same object and assert
-    identity against it. Never driven - every row that mounts it asserts identity
-    or the wrapper nesting - so reaching the body would itself be the bug.
+    Use the same object in factory tests that check callback identity.
     """
     raise AssertionError("no row drives the injected ASGI application")
 
 
 def test_an_injected_consumer_factory_is_called_with_the_schema_and_mounted() -> None:
-    """Spec-046 Decision 11: the factory shape's calling convention.
+    """Mount the returned callback by identity.
 
-    A non-class callable is a factory, invoked as ``factory(schema=schema)``, and
-    whatever it returns is what gets mounted - by identity, so the router adds no
-    ``as_asgi`` hop of its own.
-
-    Also the ACCEPTED half of the validation matrix: a synchronous
-    factory returning an async ASGI callable still passes, and it passes
-    *unwrapped* - ``_mounted_ws_app`` asserts ``AllowedHostsOriginValidator``
-    and ``AuthMiddlewareStack`` are still the two layers above the route, so the
-    new validation neither moves nor unwraps them.
+    The router calls ``factory(schema=schema)`` and mounts the async callable at
+    the WebSocket route inside the existing middleware (spec-046 Decision 11).
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
@@ -2531,13 +2524,9 @@ def test_injecting_a_consumer_class_with_a_window_is_a_construction_error() -> N
 
 
 def test_the_two_new_websocket_keywords_are_keyword_only() -> None:
-    """All three WebSocket keywords are KEYWORD_ONLY, with their defaults.
+    """The three WebSocket options are keyword-only.
 
-    The sibling of the row whose subject is the ``url_pattern`` rename: this one
-    extends the keyword-only contract to the two revalidation parameters, so a
-    later convenience edit that relaxes one of them into a positional has to fail
-    loudly. Read off ``inspect.signature`` rather than probed with a call, so the
-    contract is asserted on the signature itself.
+    Inspect the signature for the keyword-only kinds and defaults.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.

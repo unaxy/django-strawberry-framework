@@ -4,12 +4,9 @@ Subpackage structure follows the convention both `graphene_django/utils/`
 and `strawberry_django/utils/` converge on: focused submodules per
 concern rather than a single 500-line `utils.py`.
 
-This leaf re-exports nothing (``__all__`` below is empty, pinned by
-``tests/utils/test_init.py``): the architecture notes below name what the
-architecturally notable submodules OWN, and for a submodule's full public
-surface you read its own ``__all__`` where it defines one. Every caller
-imports the submodule directly (``from ..utils.querysets import ...``) so
-the layering stays legible at every call site.
+The package leaves ``__all__`` empty, as pinned by ``tests/utils/test_init.py``.
+Call sites import each helper from its owning submodule. A submodule's
+``__all__``, where defined, lists its exports.
 
 - ``relations`` - Django relation-shape classification
   (``relation_kind``, ``RelationKind``, ``is_many_side_relation_kind``).
@@ -25,7 +22,8 @@ the layering stays legible at every call site.
   It lives out here precisely so the transport layer can reach the resolver
   without importing the structurally opt-in ``auth`` package.
 - ``inputs`` / ``permissions`` - the generated-input and active-input
-  permission substrates shared by the filter / order families.
+  permission substrates shared by the filter / order families; ``inputs``
+  also builds the model, form and serializer write inputs.
 - ``input_values`` - the neutral set-input traversal substrate
   (``iter_active_fields`` / ``is_inactive_value`` / ``iter_input_items``)
   the filter / order normalizers and the permission walkers all consume. It

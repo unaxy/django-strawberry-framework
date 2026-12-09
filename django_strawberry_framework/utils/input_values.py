@@ -1,18 +1,9 @@
 """Set-input traversal substrate shared by the FilterSet and OrderSet families.
 
-FilterSet and OrderSet run the SAME walk over a generated
-Strawberry input value: detect dict vs input-dataclass shape, decide which values
-are active (``None`` / ``strawberry.UNSET``), resolve the per-field ``GeneratedInputFieldSpec``
-provenance, and classify each supplied top-level field as a leaf, a related
-branch, or a logical operator. That classification serves four
-correctness-sensitive call sites -- the filter normalizer
-(``filters/sets.py::FilterSet._normalize_input``), the order normalizer
-(``orders/inputs.py::normalize_input_value``), and the permission walk
-(``sets_mixins.py::ActiveInputPermissionMixin._active_permission_targets`` and
-``_iter_active_related_branches``). A drift between any two of them in the active-input
-decision would be a real bug class -- a filter applied without its permission gate, a
-related visibility hook skipped, work done on inactive input -- so the neutral
-mechanics are single-sited here.
+The walker reads dictionaries and generated Strawberry input dataclasses, skips
+``None`` and ``strawberry.UNSET``, and classifies the remaining fields as leaves,
+related branches, or logical operators. It looks up each active field's
+``GeneratedInputFieldSpec``.
 
 This module owns the *traversal mechanics* only; the family-specific *leaf
 semantics* stay at the call sites:
@@ -60,13 +51,9 @@ if TYPE_CHECKING:
 # neutral default.
 DEFAULT_SET_INPUT_TRAVERSAL_DEPTH = 8
 
-# ``ActiveField.kind`` markers. A supplied top-level field is exactly one of:
-# a logical operator key (filter ``and_`` / ``or_`` / ``not_``), a related
-# branch (a ``RelatedFilter`` / ``RelatedOrder`` declaration), or a leaf. The
-# three are mutually exclusive -- the logical-operator attrs are never related
-# names and related names are never logical -- so classification order between
-# the logic and related checks is immaterial; ``iter_active_fields`` tests logic
-# first.
+# Each yielded field has one ``ActiveField.kind`` marker for a logical operator
+# key (filter ``and_`` / ``or_`` / ``not_``), a related branch (a ``RelatedFilter`` /
+# ``RelatedOrder`` declaration), or a leaf.
 LOGIC = "logic"
 RELATED = "related"
 LEAF = "leaf"
@@ -86,15 +73,12 @@ def _field_name(value: object, *, input_value: object) -> str:
 
 
 def iter_input_items(input_value: object) -> list[tuple[str, object]] | None:
-    """Walk a dict or Strawberry-input dataclass into ``(name, value)`` pairs.
+    """Return ``(name, value)`` pairs in input field order.
 
-    Returns ``None`` when ``input_value`` is neither a dict nor an object
-    carrying ``__dataclass_fields__`` (the Strawberry-input sniff used
-    package-wide -- faster than ``dataclasses.is_dataclass`` and matching the
-    shape upstream uses to introspect input classes). Returns ``[]`` for a
-    walkable-but-empty input.
-
-    Single-sited here as the lowest-level traversal primitive.
+    Dictionaries use insertion order. For a Strawberry input dataclass, the
+    field mapping supplies names in dataclass field order and the instance
+    supplies their values. Return ``[]`` for an empty dictionary or dataclass
+    field mapping and ``None`` for other input shapes.
     """
     if is_real_instance(input_value, dict):
         pairs = base_container_values(input_value)

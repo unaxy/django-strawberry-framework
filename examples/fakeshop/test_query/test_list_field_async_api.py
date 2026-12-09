@@ -812,6 +812,57 @@ async def test_async_http_classified_resolver_still_applies_visibility(
     assert names == ["Alpha"]
 
 
+class _StaticCallResolver:
+    @staticmethod
+    async def __call__(
+        _root: object,
+        _info: strawberry.Info[object, object],
+    ) -> list[library_models.Branch]:
+        return []
+
+
+class _ClassCallResolver:
+    @classmethod
+    async def __call__(
+        cls,
+        _root: object,
+        _info: strawberry.Info[object, object],
+    ) -> list[library_models.Branch]:
+        return []
+
+
+class _SyncStaticCallResolver:
+    @staticmethod
+    def __call__(
+        _root: object,
+        _info: strawberry.Info[object, object],
+    ) -> list[library_models.Branch]:
+        return []
+
+
+@pytest.mark.parametrize(
+    "resolver",
+    [_StaticCallResolver(), _ClassCallResolver(), _SyncStaticCallResolver()],
+    ids=["async-static", "async-class", "sync-static"],
+)
+async def test_async_http_classifies_a_descriptor_call_method(resolver: ListResolver) -> None:
+    """A ``__call__`` declared ``@staticmethod`` or ``@classmethod`` is classified by its function."""
+
+    @strawberry.type
+    class _CallableQuery:
+        branches: list[library_schema.BranchType] = DjangoListField(
+            library_schema.BranchType,
+            resolver=resolver,
+        )
+
+    payload = await _post_async(
+        DjangoSchema(query=_CallableQuery, config=strawberry_config()),
+        "{ branches { name } }",
+    )
+
+    assert payload == {"data": {"branches": []}}
+
+
 @pytest.mark.django_db(transaction=True)
 async def test_async_http_staticmethod_resolver_still_applies_visibility() -> None:
     """A class-body ``@staticmethod async def`` resolver is unwrapped as async.

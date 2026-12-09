@@ -1490,10 +1490,11 @@ question - a relation that is already loaded needs no query whatever executor is
 question is asked FIRST, so the executor is consulted only where a coroutine would actually be
 built.
 
-A plain `strawberry.Schema` binds no mode, both readers fall back to ambient dispatch, and the
-disagreement stays reachable there exactly as upstream leaves it. `DjangoSchema` is the spelling
-that makes execution mode authoritative. See the [rationale][rationale-d18] for the rejected
-ambient-predicate, field-local, loop-blocking, and silent-sync-fallback designs.
+A plain `strawberry.Schema` binds no mode of its own: outside an enclosing binding both readers
+fall back to ambient dispatch, and the disagreement stays reachable there exactly as upstream
+leaves it. `DjangoSchema` is the spelling that makes execution mode authoritative. See the
+[rationale][rationale-d18] for the rejected ambient-predicate, field-local, loop-blocking, and
+silent-sync-fallback designs.
 
 ### Decision 19 — application code is trusted, the wire is not; a finding is admitted by reachability
 

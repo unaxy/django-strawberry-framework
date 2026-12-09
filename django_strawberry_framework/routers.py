@@ -5,10 +5,9 @@
 consumer's own Django ASGI application, dispatched directly with no wrapper.
 Every HTTP request therefore traverses the project's real ``MIDDLEWARE`` - the
 ``ALLOWED_HOSTS`` host check, CSRF, security headers, cache policy, and every
-consumer-authored middleware - exactly as it does under WSGI. The router does
-not serve GraphQL over HTTP at all: the GraphQL HTTP endpoint is
-``views.py::DjangoGraphQLView``, declared in the consumer's own URLconf
-(spec-046 Decisions 2, 3 and 6).
+consumer-authored middleware - exactly as it does under WSGI. The GraphQL HTTP
+endpoint is ``views.py::DjangoGraphQLView`` or ``views.py::AsyncDjangoGraphQLView``,
+declared in the consumer's own URLconf (spec-046 Decisions 2, 3 and 6).
 
 The ``"websocket"`` value is the package's Channels composition:
 ``consumers.py::DjangoWebSocketHostValidator`` (the Host check, which calls
@@ -61,7 +60,7 @@ from .consumers import (
 )
 from .exceptions import ConfigurationError
 from .utils import introspection
-from .utils._narrowing import is_class, is_real_instance
+from .utils._narrowing import is_class, is_real_instance, is_str
 from .utils.imports import CHANNELS_FLOOR, STRAWBERRY_FLOOR, require_optional_module
 from .utils.querysets import _dispose_sync_awaitable
 
@@ -116,9 +115,7 @@ __all__ = ("DjangoGraphQLProtocolRouter",)
 
 # This module's single channels-ABSENT install hint (spec-041 Decision 5). The
 # auth transport carries its own feature-keyed twin (``auth/sessions.py``). The
-# floor itself is ``utils/imports.py::CHANNELS_FLOOR``, which owns where else it
-# is written. One floor covers the package's whole advertised Django range
-# through 6.1.
+# shared dependency floor is ``utils/imports.py::CHANNELS_FLOOR``.
 _CHANNELS_INSTALL_HINT = (
     "DjangoGraphQLProtocolRouter requires channels, which is not installed. Install it "
     f"with `pip install 'channels>={CHANNELS_FLOOR}'` (the package's verified Channels floor)."
@@ -239,25 +236,23 @@ def _require_django_application(value: object) -> None:
 def _validated_websocket_url_pattern(value: object) -> str:
     """Validate the WebSocket URL regex before Django installs a route.
 
-    Django's ``re_path`` stringifies non-string values when it lazily compiles a
-    ``RegexPattern``.  That makes ``None``, a number, or an arbitrary object
-    silently install a route matching the stringified value instead of the
-    intended pattern (and runs an arbitrary object's ``__str__`` later, during
-    the first handshake).  The router's public annotation is a string, so reject every
-    other type at construction and compile the string now to turn malformed regexes into
-    the same typed configuration boundary.
+    The pattern must be a ``str`` that compiles as a regular expression.
+    String subclasses use their underlying text. Django defers route pattern
+    compilation, so validate at construction and raise ``ConfigurationError``
+    for an invalid type or expression.
     """
-    if type(value) is not str:
+    if not is_str(value):
         raise ConfigurationError(
             f"{_INVALID_WEBSOCKET_URL_PATTERN_HINT}{introspection.describe(value)}.",
         )
+    pattern = introspection.text(value)
     try:
-        _ = re.compile(value)
+        _ = re.compile(pattern)
     except (re.error, OverflowError, RecursionError) as exc:
         raise ConfigurationError(
             f"{_INVALID_WEBSOCKET_URL_PATTERN_HINT}{introspection.describe(value)}.",
         ) from exc
-    return value
+    return pattern
 
 
 def require_channels() -> ModuleType:
@@ -277,48 +272,15 @@ def _factory_application(
     *,
     schema: BaseSchema,
 ) -> Callable[..., object]:
-    """Invoke the injection seam's factory and validate what it handed back.
+    """Invoke a consumer factory and validate its result at construction.
 
-    The factory shape's whole contract is enforced here, at CONSTRUCTION, because
-    the alternative is a value that is not an ASGI application being installed as
-    a URL route callback and failing on the first matching handshake, deep inside
-    Channels' routing, with no mention of the seam that produced it. Two rejections, both
-    ``ConfigurationError``:
+    Bind the schema keyword against the signature reported by
+    ``inspect.signature``. A bind error becomes a ``ConfigurationError`` with
+    the original ``TypeError`` as its cause. If inspecting the signature raises
+    ``TypeError`` or ``ValueError``, proceed directly to the call. The separate
+    call lets exceptions raised by the factory itself propagate.
 
-    1. **The calling convention.** Bound with ``inspect.signature(...).bind``
-       BEFORE the call rather than by catching ``TypeError`` around it: a
-       ``TypeError`` raised by the call cannot be told apart from one raised
-       INSIDE a correct factory's body, and converting the latter into a
-       configuration error would mask a consumer bug behind the wrong diagnosis.
-       Pre-binding uses the same algorithm the call itself would, so it accepts
-       exactly what the call accepts; a callable whose signature cannot be read
-       (a C callable) skips the pre-check and is judged
-       by the call, which is why this is not a new source of false rejections.
-       The originating ``TypeError`` is preserved as ``__cause__``.
-    2. **The returned object.** What "a valid ASGI application" means at
-       construction time is deliberately narrow, and stated rather than implied:
-       the only honest, false-positive-free check is that the object is
-       CALLABLE. ``callable`` reads the type's call slot, so it dispatches
-       into no consumer code; the coroutine check reads the real class.
-       ASGI conformance - accepting ``(scope, receive, send)``,
-       awaiting, emitting the right event dicts - is observable only by running a
-       real connection through it, which construction must not do. So this is a
-       floor, not a conformance proof: it converts every shape that CANNOT be an
-       ASGI application (``None``, a scalar, a mapping, a coroutine object, an
-       object whose ``__class__`` cannot be read) into an actionable construction
-       error, and leaves a callable that merely misbehaves to fail at the
-       handshake, where its own traceback is the useful signal. Rejected
-       alternative: arity-checking the RESULT with
-       ``bind(scope, receive, send)``. ``bind`` accepts ``*args`` shapes and
-       ``functools.partial`` mounts exactly as the call does, so the check
-       would only fire on wrong-arity callables - which fail at the handshake
-       with their own traceback anyway - while an un-introspectable result (a
-       C-defined ``__call__``) would force the same pass-through the
-       convention check already grants: a real cost for no security gain.
-
-    The factory's OWN exceptions are never normalized. A factory that raises from
-    its body is a consumer bug whose traceback is the most useful thing the
-    package can hand back, and wrapping it would only bury it.
+    Construction requires a callable result. The mounted application handles the ASGI exchange.
     """
     try:
         signature = inspect.signature(factory)
@@ -534,10 +496,6 @@ def _build_router_class_uncached() -> type[ProtocolTypeRouter]:
             websocket_consumer_class: object = None,
             websocket_revalidation_window: float = _DEFAULT_REVALIDATION_WINDOW,
         ) -> None:
-            # One guard for both failure shapes Error shapes gives one message:
-            # ``callable(None)`` is already False, so a caller passing
-            # ``django_application=None`` lands on the prose
-            # here rather than on a bare ``TypeError``.
             _require_django_application(django_application)
 
             websocket_url_pattern = _validated_websocket_url_pattern(websocket_url_pattern)

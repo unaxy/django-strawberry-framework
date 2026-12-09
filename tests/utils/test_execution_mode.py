@@ -32,7 +32,7 @@ from django_strawberry_framework.utils.execution_mode import (
 
 @strawberry.type
 class _Query:
-    """A schema whose one field reports what the readers answer inside it."""
+    """Query fields that report executor mode and dispatch."""
 
     @strawberry.field
     def readings(self) -> str:
@@ -56,12 +56,7 @@ def _schema() -> DjangoSchema:
 
 
 def test_nothing_is_bound_outside_every_operation() -> None:
-    """The readers answer for no operation where no runner owns one.
-
-    Not a default of "sync": a caller outside an operation is not inside an
-    operation of either color, and a reader that guessed one would answer a caller
-    outside any operation as though it were inside one.
-    """
+    """Read the raw mode with no enclosing operation."""
     assert current_operation_mode() is None
 
 
@@ -120,14 +115,7 @@ async def test_a_synchronous_operation_inside_a_running_loop_stays_synchronous()
 
 @pytest.mark.asyncio
 async def test_a_plain_strawberry_schema_falls_back_to_the_ambient_loop() -> None:
-    """Nothing binds a mode there, and nothing pretends one was bound.
-
-    A plain ``strawberry.Schema`` never creates the package runner, so both
-    readers answer from the loop exactly as upstream leaves them - the
-    disagreement included, which stays reachable on that schema.
-    ``DjangoSchema`` is the spelling that makes the mode authoritative, and this
-    row is what makes the fallback a stated boundary rather than an accident.
-    """
+    """Observe ambient loop dispatch on a plain schema with no enclosing binding."""
     plain = strawberry.Schema(query=_Query)
 
     assert plain.execute_sync("{ readings }").data == {"readings": "None|True|True"}

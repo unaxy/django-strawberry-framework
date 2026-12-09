@@ -707,7 +707,7 @@ Consumer-visible behavior:
 - **A `websocket_url_pattern` that is not a `str`, or does not compile** — a
   [`ConfigurationError`][glossary-configurationerror] at construction
   ([`routers.py::_validated_websocket_url_pattern`][routers]), never a route installed
-  that silently matches nothing.
+  that silently matches nothing. A `str` subclass installs its plain text.
 - **Cross-origin WebSocket** — the handshake is denied by
   `AllowedHostsOriginValidator` (connection closed before the GraphQL protocol
   starts); this is Channels' behavior, surfaced here because the router opts into

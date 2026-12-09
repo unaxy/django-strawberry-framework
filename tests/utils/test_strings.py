@@ -1,7 +1,7 @@
 """String utility tests for Pascal case conversion and Django lookup-path flattening.
 
-Case conversion is a pure function; the GraphQL type names it produces are asserted
-live via introspection in ``examples/fakeshop/test_query/test_schema_composition_api.py``.
+The live naming test checks generated operator bag names by introspection. See
+``examples/fakeshop/test_query/test_filter_declarations_api.py::test_filter_input_names_preserve_digit_and_underscore_boundaries_over_http``.
 """
 
 from collections.abc import Callable
@@ -47,13 +47,11 @@ def test_pascal_case_handles_snake_case_inputs() -> None:
     assert pascal_case("http2_server") == "Http2Server"
     assert pascal_case("field2") == "Field2"
     # Underscore-before-digit is retained so ``field_2`` / ``field2`` stay distinct
-    # GraphQL type-name stems (operator bags, range inputs, choice enums).
+    # GraphQL type-name stems for operator bags and choice enums.
     assert pascal_case("field_2") == "Field_2"
     assert pascal_case("my_HTTP_response") == "MyHttpResponse"
-    # Leading / trailing underscore runs are preserved verbatim: collapsing them
-    # would make ``price`` / ``price_`` / ``_price`` members of one set mint the same
-    # generated type-name stem (operator bag / range / enum), and two shapes
-    # under one name cannot share a schema.
+    # Preserving edge underscores keeps ``price``, ``price_``, and ``_price``
+    # distinct when used to name generated operator bags and choice enums.
     assert pascal_case("_leading") == "_Leading"
     assert pascal_case("trailing_") == "Trailing_"
     assert pascal_case("_price_") == "_Price_"
@@ -64,10 +62,8 @@ def test_pascal_case_handles_snake_case_inputs() -> None:
 
 
 def test_pascal_case_empty_output_edges() -> None:
-    # Pin the silent-empty contract: every segment filtered out by ``if part``
-    # collapses to ``""``.  Unreachable through the documented call chain
-    # (Django field names are never empty and never ``"_"``); pinning prevents
-    # a future filter "fix" from silently changing generated enum names.
+    # The helper returns an empty stem. The set type-name builder raises
+    # ConfigurationError when it receives that stem.
     assert pascal_case("") == ""
     assert pascal_case("_") == ""
 

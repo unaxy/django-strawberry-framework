@@ -76,12 +76,10 @@ if TYPE_CHECKING:
 
     # The package's shared type aliases (type-checking only, except the two the ``else:``
     # arm binds to their bare classes).
-    #: A concrete or forward-relation model ``Field`` of any column class. The read
-    #: type is covariant, so ``object`` admits every column; the contravariant set
-    #: type has no such bound (``Never`` makes basedpyright type a dataclass slot
-    #: holding the field as a ``__set__`` descriptor accepting only ``Never``).
-    # basedpyright: the stub's contravariant setter parameter has no universal value: Never
-    # types a dataclass slot holding the field as rejecting every write, object every column
+    #: A concrete or forward-relation model field. The getter type is covariant,
+    #: so ``object`` covers every column's read type.
+    # basedpyright: the contravariant setter type varies by field class. This
+    # read-oriented alias leaves it unconstrained with ``Any``.
     ConcreteField: TypeAlias = models.Field[Any, object]  # pyright: ignore[reportExplicitAny]
     #: Every field ``Model._meta.get_field`` / ``get_fields`` returns: a
     #: ``ConcreteField`` or a reverse ``ForeignObjectRel`` (django-stubs' own
@@ -168,15 +166,13 @@ def call_forwarded(
     args: tuple[object, ...],
     kwargs: "Mapping[str, object]",
 ) -> _T:
-    """Call ``method`` with arguments a caller handed an override, forwarded verbatim.
+    """Forward positional and keyword arguments to the installed callable.
 
-    The override that spells its parameters ``*args: object, **kwargs: object``
-    takes whatever the installed upstream version accepts, so a parameter
-    upstream adds later passes through, and the arguments are checked where they
-    belong: by ``method`` itself when it runs. The same holds for a keyword mapping a
-    consumer-overridable hook composes (``get_form_kwargs``, ``get_serializer_kwargs``)
-    for a consumer-supplied class. Only for those forwards: a call the package composes
-    itself spells its arguments, so the checker sees them.
+    Variadic overrides, keyword mappings from consumer hooks such as ``get_form_kwargs``
+    and ``get_serializer_kwargs``, and public passthrough APIs use the callable's
+    runtime signature. A passthrough can add a package-owned argument before forwarding,
+    as ``strawberry_config`` does with the merged scalar map. Use explicit arguments
+    for calls with a known signature that the package constructs in full.
     """
     return method(*args, **kwargs)
 
@@ -219,27 +215,15 @@ def published_argument(
 ) -> "tuple[str, GraphQLArgument] | None":
     """Return the ``(wire name, GraphQLArgument)`` the executing schema published for a parameter.
 
-    Strawberry fixes every GraphQL name once, while it builds the schema:
-    ``GraphQLCoreConverter.from_field`` keys the ``GraphQLField.args`` map by the
-    converter's answer and ``from_argument`` stores the ``StrawberryArgument``
-    under ``DEFINITION_BACKREF`` in each entry's ``extensions`` (an input object's
-    ``fields`` map is keyed and back-referenced the same way, which
-    ``published_python_name`` reads). That map is the only name a client could
-    have sent, so a request-time reader reads it back instead of running the
-    schema's shared ``NameConverter`` a second time - a converter is consumer
-    code, may be stateful, and is not the framework's to invoke concurrently.
-    One input class can serve several schemas whose converters spell it
-    differently, so the answer belongs to the executing schema and is never
-    stored.
+    The executing schema's ``GraphQLField.args`` map is keyed by published wire name.
+    Strawberry stores the source argument under ``DEFINITION_BACKREF`` in each entry's
+    ``extensions``. Input field maps carry equivalent source metadata. Read the map
+    to recover the client's spelling without invoking the schema's ``NameConverter``.
 
-    The entry is matched by the back-referenced argument's Python name, never by
-    identity with ``Info.get_argument_definition``: a field object outlives a
-    schema build, and Strawberry's ``ConnectionExtension.apply`` appends
-    ``before`` / ``after`` / ``first`` / ``last`` to ``field.arguments`` on every
-    build, so after a second build over the same types that lookup returns the
-    first build's argument while the executing schema's map back-references its
-    own. The map belongs to the executing schema and holds one argument per
-    Python name.
+    Match the back-reference by Python name. Strawberry's ``ConnectionExtension.apply``
+    appends fresh pagination argument declarations when shared fields are reused in
+    a schema build, so ``Info.get_argument_definition`` can return a different object
+    from the one back-referenced by the executing schema's map.
 
     ``None`` when ``info`` carries no executable-schema metadata (a direct-call
     stub) or its field declares no ``parameter_name``, so the caller keeps the
@@ -317,12 +301,8 @@ def wrapped_resolver(field: "GraphQLField | None") -> object:
     return read_attr(read_attr(backref, "base_resolver", None), "wrapped_func", None)
 
 
-# A type- or callable-wrapper stack (``GraphQLNonNull`` / ``GraphQLList`` / a
-# Strawberry ``of_type`` object / nested ``partial`` or ``staticmethod`` wrappers)
-# nests only as deep as the declared shape - realistically a handful of layers.
-# This ceiling sits far above any real construct, so the only way to exceed it is a
-# cyclic or corrupt chain. Capping the peel gives the loops a fixed, statically-checkable
-# upper bound (NASA Power-of-Ten Rule 2) and turns a would-be hang into a loud failure.
+# Maximum wrapper layers for the callable and Strawberry container peels. A leaf
+# at exactly this depth succeeds. Longer chains raise, and the cap terminates cycles.
 MAX_TYPE_WRAPPER_DEPTH = 64
 
 
@@ -336,9 +316,8 @@ def _callable_inspection_target(value: object) -> object:
     reached. This handles both ``partial(staticmethod_obj)`` and
     ``staticmethod(partial(callable_instance))``.
 
-    The peel is bounded by ``MAX_TYPE_WRAPPER_DEPTH`` rather than looping
-    unconditionally: a chain longer than that ceiling can only be cyclic or
-    corrupt, so it raises ``RuntimeError`` instead of spinning forever.
+    A leaf at exactly ``MAX_TYPE_WRAPPER_DEPTH`` layers succeeds. A longer chain
+    raises ``RuntimeError``. The same cap terminates cycles.
     """
     target = value
     for _ in range(MAX_TYPE_WRAPPER_DEPTH + 1):
@@ -354,48 +333,27 @@ def _callable_inspection_target(value: object) -> object:
 def is_async_callable(
     value: object,
 ) -> TypeGuard["Callable[..., Coroutine[object, Never, object]]"]:
-    """Return whether calling ``value`` yields a coroutine.
+    """Return whether the callable or its effective call target is a coroutine function.
 
-    ``inspect.iscoroutinefunction`` only reports on the value handed to it
-    directly; it misses four realistic wrapper shapes the field factories and the
-    GlobalID-callable validator both must see through:
+    Peel ``functools.partial`` and raw ``staticmethod`` wrappers before testing
+    the target. ``inspect.iscoroutinefunction`` already handles a partial of a
+    plain coroutine function. Peeling also exposes callable instances and raw
+    static method descriptors referenced inside a class body.
 
-    1. a callable *instance* whose ``__call__`` is ``async def`` -- the instance
-       itself is not a coroutine function, so its ``__call__`` is checked too;
-    2. a ``functools.partial`` around either of the above -- ``iscoroutinefunction``
-       only unwraps a partial whose ``.func`` is itself an ``async def`` function,
-       not a partial around an async callable instance;
-    3. a raw ``staticmethod`` descriptor -- a ``@staticmethod async def`` referenced
-       by name inside its own class body is the descriptor object, not the function.
-       Since Python 3.10 that descriptor is directly callable, but
-       ``iscoroutinefunction`` still reads it as sync; ``.__func__`` recovers the
-       underlying coroutine function. A raw ``classmethod`` is not callable and is
-       therefore outside this predicate's contract.
-    4. a class whose *metaclass* carries ``async def __call__`` -- calling the class
-       dispatches through ``type(target).__call__``, so the metaclass path is what
-       is inspected (a plain class's ``type.__call__`` keeps the pinned
-       "instantiation is sync" answer, and a class body's own ``__call__`` is
-       instance-call semantics that never answers for the class itself).
+    Inspect the ``__call__`` selected by the target's type MRO for callable
+    instances and classes with an asynchronous metaclass call. Read the underlying
+    function when the selected entry is a ``staticmethod`` or ``classmethod``.
+    A raw ``classmethod`` passed as ``value`` is outside the callable contract.
 
-    Resolvers whose sync entry point returns an awaitable from elsewhere remain
-    undetected -- the contract is to signal async-ness through the standard
-    coroutine-function flag, not an opaque awaitable return. An ``async def`` that
-    ``yield``s is an async *generator* function and is intentionally False here:
-    the field wrappers classify an async-generator resolver's return by VALUE at
-    resolve time, so no declared-shape predicate is needed for it.
+    A synchronous callable can return a coroutine without being classified as
+    async. Field wrappers handle async-generator functions by inspecting the
+    iterable returned when the field resolves.
     """
     target = _callable_inspection_target(value)
     if inspect.iscoroutinefunction(target):
         return True
-    # Inspecting ``__call__``'s async-ness, not testing callability -- so
-    # ``callable()`` is the wrong tool here. The interpreter looks ``__call__``
-    # up in the real MRO of the CLASS of whatever is called, never that class's
-    # metaclass, so that is where it is read (each MRO class's own namespace): calling a
-    # class runs its metaclass's ``__call__`` (a plain class resolves to the
-    # sync ``type.__call__`` slot wrapper, a metaclass carrying ``async def
-    # __call__`` is genuinely async to call), and calling an instance runs its
-    # class's (an instance whose class declares no ``__call__`` is not callable,
-    # whatever its class's metaclass carries).
+    # Python selects the special method on the target's type MRO. For a class
+    # target that selects its metaclass's call method.
     call = next(
         (
             namespace["__call__"]
@@ -404,6 +362,8 @@ def is_async_callable(
         ),
         None,
     )
+    if issubclass(type(call), (staticmethod, classmethod)):
+        call = read_attr(call, "__func__")
     return inspect.iscoroutinefunction(call)
 
 
@@ -473,17 +433,15 @@ def return_type_of(info: "GraphQLResolveInfo[object]") -> "GraphQLType":
 def peel_strawberry_containers(
     strawberry_type: _T,
 ) -> "tuple[int, _T | StrawberryType | type[object]]":
-    """Peel Strawberry ``StrawberryContainer`` layers, bounded; return ``(list_depth, core)``.
+    """Return the list depth and the unchanged resolved leaf of a Strawberry field type.
 
-    For resolved Strawberry field types (``list[Edge[Node]]`` -> ``(1, Edge)``,
-    ``list[strawberry.ID] | None`` -> ``(1, strawberry.ID)``): every
-    ``StrawberryList`` layer counts one level of list depth, while
-    ``StrawberryOptional`` (and its ``StrawberryMaybe`` subclass) is nullability and
-    peels without counting. The ``isinstance(StrawberryContainer)`` gate is
-    load-bearing - a concrete leaf class that happens to expose an ``of_type``
-    attribute must NOT be peeled (a bare ``of_type`` read would descend into it) -
-    and the peel carries the ``MAX_TYPE_WRAPPER_DEPTH`` Power-of-Ten cap with a loud
-    cyclic-chain failure, instead of an unbounded loop living raw at a call site.
+    Only ``StrawberryList`` increments the depth. ``StrawberryOptional`` and
+    ``StrawberryMaybe`` peel without counting, so ``list[ID] | None`` peels to
+    ``(1, ID)``. Checking ``StrawberryContainer`` protects concrete leaf classes
+    that expose an unrelated ``of_type`` attribute.
+
+    A leaf at exactly ``MAX_TYPE_WRAPPER_DEPTH`` layers succeeds. A longer chain
+    raises ``RuntimeError``. The same cap terminates cycles.
     """
     peeled: _T | StrawberryType | type[object] = strawberry_type
     depth = 0
