@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 591 done, 85 to do. The CHANGELOG entries filed here moved to
+Progress: 592 done, 84 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3897,6 +3897,12 @@ Progress: 591 done, 85 to do. The CHANGELOG entries filed here moved to
   `::test_gc_keeps_a_marked_copy_whose_landing_pins_are_not_its_own` (`unrecorded`, `foreign`, `moved`) and a live
   copy silent in `::test_gc_removes_only_what_is_finished`; failability: the marker read back, the unattributed pin
   read back, a `landed`-only attribution and a widened gc entry each fail rows. Two verifier rounds
+- [x] 1004. (robustness) not a defect: the shape fails the FIX gate. A related model column named `in` cannot be
+  declared in a class body (`in` is a Python keyword); only a `type()`-built model or `add_to_class` /
+  `contribute_to_class` (Django internals no document presents as a way to declare a field) produce one, and no real
+  library does, so it is no feasible project shape under supported public API (AGENTS defect rule, GOAL "Trust
+  boundary" and its non-goal "a framework that supports every shape Python permits"). The legal look-alikes, columns
+  named `exact` and `isnull`, are item 1000's and fixed
 
 ## To do: found along the way
 
@@ -3916,11 +3922,6 @@ reference only: main has been refactored since.
   `exact`) over a field without `range` leaks a raw `FieldError: Unsupported lookup 'range'` from the served schema
   build (`filters/inputs.py::_refuse_form_serving_no_value`'s sample probe; `_PREPARATION_REFUSALS` does not catch
   `FieldError`). Measured verifying 974 (`.work/evidence/fix-i974-bounds/verify/width.json`), 2026-12-06
-- [ ] 1004. (robustness) A related model column named `in` (reachable only through `type()` or `add_to_class`, since
-  `in` is a Python keyword) still shadows a relation `in` filter: Django reads `<relation>__in` as that column and
-  answers wrong rows (7 relay cells; the raw tier refuses at build). Item 996's `exact` guard stays as it is, since a
-  generalized guard flips a coincidentally right cell. Measured fixing item 1000
-  (`.work/evidence/spike-i1000-repro/`), 2026-12-06
 - [ ] 1009. (robustness) A sliced `Prefetch` child without `to_attr` in a `get_queryset` result reaches Django's raw
   `TypeError` at fetch, where the seal's other `Prefetch`-child checks
   (`utils/querysets.py::_with_prefetch_children_served`: model, alias, window) answer a `ConfigurationError` naming
