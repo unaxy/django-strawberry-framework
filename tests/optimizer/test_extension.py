@@ -30,6 +30,7 @@ from collections.abc import (
     Iterator,
     Mapping,
 )
+from contextvars import Context, copy_context
 from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, NoReturn, TypeGuard
 
@@ -3250,7 +3251,7 @@ def test_stash_on_dict_subclass_writes_mapping_before_attributes() -> None:
 def test_clear_optimizer_context_removes_all_keys_from_object_and_dict(
     make: Callable[[], object],
 ) -> None:
-    """Start-of-execution clearing removes every optimizer key from each writable context shape."""
+    """Clear the optimizer keys from both an attribute-backed object and a dict."""
     context = make()
     stash_on_context(context, DST_OPTIMIZER_PLAN, object())
     stash_on_context(context, DST_OPTIMIZER_FK_ID_ELISIONS, frozenset({"k"}))
@@ -3299,13 +3300,7 @@ def test_clear_optimizer_context_none_and_frozen_are_noops() -> None:
 
 
 def test_clear_optimizer_context_locked_querydict_is_noop() -> None:
-    """A locked ``QueryDict`` (immutable ``dict`` subclass) clears without raising.
-
-    ``QueryDict`` subclasses ``dict``, so a ``.pop()``-based dict fast-path
-    would satisfy ``isinstance(ctx, dict)`` and raise the immutable
-    ``AttributeError`` uncaught. The guarded mapping-delete tail must swallow
-    it - matching how ``stash_on_context`` tolerates the same object on write.
-    """
+    """The shared context delete leaves a locked QueryDict's optimizer key intact."""
     locked = QueryDict("dst_optimizer_plan=x")  # immutable by default
     assert not locked._mutable
     clear_optimizer_context(locked)  # must not raise
@@ -5067,6 +5062,101 @@ async def test_strictness_reaches_every_subscription_event(
         else:
             assert "Unplanned N+1: category" not in messages
             assert warned
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "outer_schema",
+    [strawberry.Schema, DjangoSchema],
+    ids=["plain", "django"],
+)
+@pytest.mark.parametrize(
+    "inner_schema",
+    [strawberry.Schema, DjangoSchema],
+    ids=["plain", "django"],
+)
+async def test_nested_query_preserves_subscription_event_plan(
+    outer_schema: type[strawberry.Schema],
+    inner_schema: type[strawberry.Schema],
+) -> None:
+    """A nested query preserves its subscription event's published plan.
+
+    Package tier: the plan is read off the context object a nested in-process
+    execution shares, which no wire response carries, and fakeshop publishes no
+    subscription whose resolver runs a nested execution.
+    """
+    await sync_to_async(services.seed_data)(1)
+
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def ping(self) -> str:
+            return "pong"
+
+    inner = inner_schema(query=Query, extensions=[DjangoOptimizerExtension])
+    plans: list[tuple[object, object]] = []
+    field_contexts: list[Context] = []
+
+    async def _read_plan(info: strawberry.Info[dict[str, object], None]) -> str:
+        before = info.context.get(DST_OPTIMIZER_PLAN)
+        result = await inner.execute("{ ping }", context_value=info.context)
+        assert result.errors is None
+        assert result.data == {"ping": "pong"}
+        plans.append((before, info.context.get(DST_OPTIMIZER_PLAN)))
+        field_contexts.append(copy_context())
+        return "pong"
+
+    class ItemType(DjangoType):
+        plan_probe = strawberry.field(resolver=_read_plan)
+
+        class Meta:
+            model = Item
+            fields = ("name",)
+
+    async def _items() -> AsyncGenerator[QuerySet[Item], None]:
+        yield Item.objects.order_by("id")
+
+    @strawberry.type
+    class Subscription:
+        items: AsyncGenerator[QuerySet[Item], None] = strawberry.subscription(
+            resolver=_items,
+            graphql_type=list[ItemType],
+        )
+
+    finalize_django_types()
+    outer = outer_schema(
+        query=Query,
+        subscription=Subscription,
+        extensions=[DjangoOptimizerExtension],
+    )
+    context: dict[str, object] = {}
+    stream = await outer.subscribe(
+        "subscription { items { name planProbe } }",
+        context_value=context,
+    )
+    assert isinstance(stream, AsyncGenerator)
+    async with contextlib.aclosing(stream):
+        event = await asyncio.create_task(anext(stream))
+        assert event.errors is None, event.errors
+        assert plans
+        assert all(before is not None and before is after for before, after in plans)
+        assert context[DST_OPTIMIZER_PLAN] is plans[0][0]
+
+    if outer_schema is strawberry.Schema:
+        # A plain operation's copied field context has no native runner.
+        # The completed resolver can no longer claim plan publication.
+        later = await field_contexts[0].run(
+            asyncio.create_task,
+            inner.execute("{ ping }", context_value=context),
+        )
+        assert later.errors is None
+        assert later.data == {"ping": "pong"}
+        assert DST_OPTIMIZER_PLAN not in context
+
+    later = await inner.execute("{ ping }", context_value=context)
+    assert later.errors is None
+    assert later.data == {"ping": "pong"}
+    assert DST_OPTIMIZER_PLAN not in context
 
 
 @pytest.mark.django_db(transaction=True)

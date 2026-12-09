@@ -3,7 +3,7 @@
 The shape-agnostic read / write / delete dispatch lives in
 ``utils/context.py`` and is shared with the request resource policy
 (``resource_policy.py``); this module owns the optimizer's key vocabulary, its
-start-of-execution reset, and the per-execution frame every other module in the
+request-context mirror reset, and the per-execution frame every other module in the
 subpackage reads its own scratch out of. ``get_context_value`` and
 ``stash_on_context`` are re-exported so the whole hand-off is addressable from
 this module.
@@ -188,9 +188,9 @@ _NO_KEYS: frozenset[object] = frozenset()
 #: optimizer hook happens to be running: an operation started from a consumer
 #: extension's teardown or from result collection begins after the outer
 #: optimizer's own executing hook has closed its frame, and is still inside the
-#: outer operation. The live-frame check answers the one case the runner cannot,
-#: a plain ``strawberry.Schema`` nesting an execution inside a resolver, where
-#: no package runner exists on either side.
+#: outer operation. A live matching execution frame covers plain Strawberry
+#: nesting. A live subscription resolver scope can also enclose a nested call
+#: after the subscription's execution frame has closed.
 
 
 @dataclass(slots=True, kw_only=True)
@@ -220,9 +220,7 @@ class _ExecutionFrame:
         selections, a built plan - is emptied rather than left holding a
         request's querysets for as long as that caller lives.
 
-        ``stashes`` is not emptied. It belongs to the extension's operation
-        state, which the runner owns for the whole request and which result
-        collection still reads; it ends when the runner does.
+        Preserve the supplied ``stashes`` mapping for its owning operation.
         """
         self.scoped_relations.clear()
         self.planned_windows.clear()
@@ -245,11 +243,7 @@ _execution_frames: ContextVar[_ExecutionFrame | None] = ContextVar(
 
 
 def _active_frame() -> _ExecutionFrame | None:
-    """Return the frame of the execution running here, or ``None``.
-
-    ``None`` for a caller outside every managed execution - a direct call into a
-    generated resolver, a test invoking a helper on its own.
-    """
+    """Return the execution frame when its runner matches the current runner."""
     frame = _execution_frames.get()
     return frame if frame is not None and frame.runner is operation_scope() else None
 
@@ -264,14 +258,20 @@ def begin_execution_frame(
 ) -> _FrameScope:
     """Open this execution's frame; returns the scope :func:`end_execution_frame` closes.
 
-    ``nested`` is the runner's answer, and an execution that opens a frame while
-    another one is still live is nested whatever the runner says. Either way the
-    request context object stays the outer operation's medium.
+    The runner can mark the operation nested. A matching execution frame
+    also covers plain Strawberry nesting. A live enclosing subscription
+    resolver keeps ownership of the mirror even when the inner runner is
+    already bound. The new frame always uses its own operation's stashes.
     """
+    enclosing_resolver = _resolver_reads.get()
     frame = _ExecutionFrame(
         stashes=stashes,
         runner=operation_scope(),
-        publishes_to_context=not (nested or _active_frame() is not None),
+        publishes_to_context=not (
+            nested
+            or _active_frame() is not None
+            or (enclosing_resolver is not None and enclosing_resolver.live)
+        ),
         optimizer=optimizer,
         strategy=strategy,
         strictness=strictness,
@@ -300,6 +300,7 @@ class _ResolverReadScope:
     strictness: str
     publishes_to_context: bool
     runner: object | None
+    live: bool = True
 
 
 _resolver_reads: ContextVar[_ResolverReadScope | None] = ContextVar(
@@ -338,6 +339,8 @@ def resolver_read_scope(
     try:
         yield
     finally:
+        # A task can retain a copy of the context after the resolver returns.
+        scope.live = False
         _resolver_reads.reset(token)
 
 
@@ -414,13 +417,11 @@ def relation_is_optimizer_scoped(key: str) -> bool:
 
 
 def operation_publishes_to_context() -> bool:
-    """Return whether the operation running here is the request context's own.
+    """Return whether the active frame or resolver scope publishes to context.
 
-    ``False`` outside a managed execution, which has no operation to publish
-    for: a direct call into a generated resolver reads and writes the context
-    object because that is the only store it has, and does so through
-    :func:`optimizer_value` and :func:`stash_for_optimizer` rather than through
-    this.
+    A direct caller with neither a runner nor a scope uses the context through
+    :func:`optimizer_value` and :func:`stash_for_optimizer`. A runner without
+    an optimizer scope reads defaults and makes no optimizer mirror write.
     """
     scope = _active_read_scope()
     return scope is not None and scope.publishes_to_context
@@ -496,10 +497,7 @@ def stash_for_optimizer(context: object, key: str, value: object) -> None:
         stash_on_context(context, key, value)
 
 
-# Every key ``stash_on_context`` / ``_publish_plan_to_context`` may leave on a
-# request context. ``clear_optimizer_context`` removes exactly this set at the
-# start of each ``on_execute`` so a reused ``context_value`` cannot carry
-# FK-id elisions or planned-resolver sentinels into a later operation.
+# The optimizer keys mirrored onto the request context for introspection.
 DST_OPTIMIZER_KEYS: tuple[str, ...] = (
     DST_OPTIMIZER_PLAN,
     DST_OPTIMIZER_FK_ID_ELISIONS,
@@ -510,25 +508,19 @@ DST_OPTIMIZER_KEYS: tuple[str, ...] = (
 
 
 def clear_optimizer_context(context: object) -> None:
-    """Remove every optimizer stash key from ``context`` (start-of-execution reset).
+    """Remove the optimizer keys from the request context mirror.
 
-    ``DjangoOptimizerExtension.on_execute`` calls this before the operation
-    runs, and only for the operation the context object describes, so
-    sequential ``execute`` / ``execute_sync`` calls that reuse the same
-    ``context_value`` object cannot show a consumer inspecting it a prior
-    operation's plan, FK-id elisions or planned-relation keys as this one's -
-    while an operation nested inside another one erases nothing the outer
-    operation published there.
+    The owning ordinary operation resets the mirror on execution entry. An
+    owning subscription also resets it at each event root, where the optimizer
+    separately clears the operation stash. Nested executions preserve what
+    the enclosing operation published.
 
-    The package itself never reads these back off the context object during a
-    managed execution: ``optimizer_value`` answers from the running operation's
-    own frame, which starts empty, so a retained stash cannot reach the FK-id
-    stub path or ``_check_n1``. The clear protects consumer-visible context
-    introspection only.
+    During execution and subscription resolution, ``optimizer_value`` reads
+    the active operation's stashes. A direct call without a runner or scope
+    can read the context mirror. This reset affects only that mirror.
 
-    Per-key deletion is delegated to ``utils/context.py::clear_context_key``,
-    whose dispatch mirrors ``stash_on_context``; missing keys and read-only
-    contexts are silently skipped there.
+    ``utils/context.py::clear_context_key`` handles each deletion and skips
+    missing keys and read-only contexts.
     """
     for key in DST_OPTIMIZER_KEYS:
         clear_context_key(context, key)

@@ -386,7 +386,7 @@ class ShelfType(DjangoType):
         model = Shelf
         fields = "__all__"
         optimizer_hints = {
-            # Force the Postgres LATERAL backend for this field only.
+            # Request the Postgres lateral strategy for this field.
             "books": OptimizerHint.strategy("lateral"),
         }
 ```

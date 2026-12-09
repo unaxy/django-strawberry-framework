@@ -78,7 +78,7 @@ def test_forward_m2m_classifies_through_table() -> None:
     descriptor = classify_relation_join(Book._meta.get_field("genres"))
     assert descriptor.kind == "many"
     assert descriptor.windowable is True
-    # The reverse query name, NOT the accessor (related_name="books" here).
+    # This fixture uses "books" as its reverse query name.
     assert descriptor.partition_expr == "books"
     # The join table owns the attach; the child only needs its pk.
     assert descriptor.parent_join_columns == (Genre._meta.pk.attname,)
@@ -150,16 +150,11 @@ def test_windowable_kind_without_partition_classifies_unwindowable() -> None:
 
 
 def test_generic_relation_classifies_direct_fk_partitioned_by_object_id() -> None:
-    """GenericRelation (analog B, morph): partition/attach on the child ``object_id`` column.
+    """Partition the generic window by object ID and project both attach values.
 
-    The content type is a constant WHERE, never part of the partition -
-    supplied ALIAS-LATE at fetch time by Django's
-    ``GenericRelatedObjectManager.get_prefetch_querysets`` (the planner performs
-    no plan-time ``ContentType`` lookup; see
-    ``nested_planner.py::plan_connection_relation``). ``parent_link_field``
-    STAYS ``None`` so the lateral backend refuses at ``_build_lateral_spec`` and
-    the strategy degrades to the windowed body - there is no
-    ``LateralJoinShape.GENERIC`` arm.
+    The names are child ORM attnames. Django's generic manager supplies
+    the content-type predicate on the effective alias at fetch time.
+    Without a resolved FK link, lateral delegates to the windowed strategy.
     """
     descriptor = classify_relation_join(Branch._meta.get_field("tags"))
     object_id_field = TaggedItem._meta.get_field("object_id")
@@ -172,9 +167,8 @@ def test_generic_relation_classifies_direct_fk_partitioned_by_object_id() -> Non
     assert descriptor.windowable is True
     assert descriptor.partition_expr == object_id_attname
     assert descriptor.parent_join_columns == (object_id_attname,)
-    # The morph column rides the descriptor so the composite-index advisory can
-    # recommend the ``(content_type_id, object_id, ...)`` prefix (never object_id
-    # alone) even though the content type is a constant WHERE, not a partition.
+    # Both attnames map to this child table, so the index advisory can prefix
+    # the object-ID column with the content-type column.
     assert descriptor.content_type_column == content_type_attname
     # Attach-complete projection writers take both halves of Django's
     # ``(object_id, content_type_id)`` key from one derived property.

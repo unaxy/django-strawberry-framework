@@ -64,7 +64,7 @@ The stub cannot be built when a consumer projection has deferred the FK column o
 
 What this slice buys, and why each guard exists, are in the [rationale file][spec-004-rationale].
 
-**Depends on.** O5 (`only()` projection) for the `<fk_name>_id` inclusion in the column set. O6 (visibility downgrade) for the `has_custom_get_queryset` guard. B5 (plan introspection via context) for the elision-flag stashing mechanism — the resolver reads the elision flag from `info.context` at call time, which is B5's stashing pattern.
+**Depends on.** O5 (`only()` projection) for the `<fk_name>_id` inclusion in the column set. O6 (visibility downgrade) for the `has_custom_get_queryset` guard. B5 (plan introspection via context) for the elision-flag stashing mechanism — the resolver reads the elision flag through `django_strawberry_framework/optimizer/_context.py::optimizer_value`. A direct call without an active runner or optimizer scope can read the flag from `info.context`.
 
 ### B3 — N+1 detection in dev mode
 
@@ -99,23 +99,23 @@ What this slice buys, and the API shape it rejected, are in the [rationale file]
 
 ### B4 — [`Meta.optimizer_hints`][glossary-metaoptimizer-hints]
 
-**Mechanism.** [`DjangoType`][glossary-djangotype] accepts an optional `Meta.optimizer_hints` dict. Keys are field names; values are [`OptimizerHint`][glossary-optimizerhint] instances that override the walker's automatic dispatch for that field.
+**Mechanism.** [`DjangoType`][glossary-djangotype] accepts an optional `Meta.optimizer_hints` dict. Keys are field names; values are [`OptimizerHint`][glossary-optimizerhint] instances that control how the optimizer plans that field.
 
 **`OptimizerHint` typed wrapper.** A small typed class gives every hint a uniform shape and one validation path:
 
 - `OptimizerHint.SKIP` — exclude this relation from the plan (no JOIN, no `Prefetch`; the consumer manages it). The parent row still loads the relation's link columns (`django_strawberry_framework/optimizer/walker.py::_record_relation_carriers`), since the per-row access reads them before it queries the relation.
-- `OptimizerHint.select_related()` — force `select_related` regardless of cardinality.
-- `OptimizerHint.prefetch_related()` — force `prefetch_related` regardless of cardinality.
-- `OptimizerHint.prefetch(Prefetch(...))` — use this specific `Prefetch` object instead of the auto-generated one. When the target type overrides `get_queryset`, the hook narrows the hinted queryset exactly as it narrows the generated one (`django_strawberry_framework/optimizer/walker.py::_scoped_hint_prefetch`): a hint chooses how the relation is fetched, never which rows it admits.
+- `OptimizerHint.select_related()` — request `select_related` for a single-valued ordinary relation. A type can declare this hint on a many-valued relation, and selecting that ordinary relation raises `ConfigurationError` at plan time.
+- `OptimizerHint.prefetch_related()` — request `prefetch_related` for ordinary relation planning.
+- `OptimizerHint.prefetch(Prefetch(...))` — use this specific `Prefetch` object for ordinary relation planning. When the target type overrides `get_queryset`, the hook narrows the hinted queryset exactly as it narrows the generated one (`django_strawberry_framework/optimizer/walker.py::_scoped_hint_prefetch`): a hint chooses how the relation is fetched, never which rows it admits.
 - `OptimizerHint.strategy(...)` — select the fetch backend for one nested Relay connection. The backends and their selection rules belong to the nested-connection fetch seam, documented under "Nested connection indexing" in `docs/README.md`; this slice owns only the hint that carries the override.
 
 `OptimizerHint` is a frozen dataclass in the optimizer subpackage (`optimizer/hints.py`), re-exported from the top-level `__init__.py`. The API surface is one import: `from django_strawberry_framework import OptimizerHint`.
 
-The walker consults `optimizer_hints` before its default cardinality dispatch. If a hint exists for the current field, it takes precedence.
+The walker consults `optimizer_hints` before its default cardinality dispatch. The ordinary fetch hints take precedence where they apply. The nested connection planner selects the fetch backend independently of these prefetch hints, as described in [spec-033 Decision 6][spec-033-hints].
 
-**Walker needs registry lookup.** The walker receives `model` (a Django model class), not the registered `DjangoType`. It resolves the model's registered type definition and reads `optimizer_hints` from it — `optimizer/walker.py::_resolve_field_map` performs the lookup, `::_walk_selections` reads the hints. When no `DjangoType` is registered for the model (e.g., an unregistered intermediate model), the walker skips the hints check and falls through to default cardinality dispatch. The same lookup serves B7's field map.
+**Walker needs registry lookup.** The walker uses the supplied concrete return type at the entry level and resolves the registered primary type on recursive levels. It reads `optimizer_hints` from that definition — `optimizer/walker.py::_resolve_field_map` performs the lookup, `::_walk_selections` reads the hints. When no `DjangoType` is registered for the model (e.g., an unregistered intermediate model), the walker skips the hints check and falls through to default cardinality dispatch. The same lookup serves B7's field map.
 
-**Validation.** `Meta.optimizer_hints` is shape-checked while the rest of `Meta` is validated (`types/base.py::_validate_meta`), and its contents by the sibling `types/base.py::_validate_optimizer_hints`, called from the same `__init_subclass__`. A key naming no field on the model is rejected the way an unknown `fields`/`exclude` entry is. A key naming a field the type does not expose as a relation — excluded by `Meta.fields`/`Meta.exclude`, or selected but scalar — is rejected too: the walker only reads hints after entering the relation branch, so such a hint would silently drop the consumer's intent. Hint values must be `OptimizerHint` instances. Every rejection raises [`ConfigurationError`][glossary-configurationerror] at schema-build time so typos and shape errors surface early, and `OptimizerHint` itself rejects incompatible flag combinations at construction, so no hint can carry two directives at once.
+**Validation.** `Meta.optimizer_hints` is shape-checked while the rest of `Meta` is validated (`types/base.py::_validate_meta`), and its contents by the sibling `types/base.py::_validate_optimizer_hints`, called from the same `__init_subclass__`. A key naming no field on the model is rejected the way an unknown `fields`/`exclude` entry is. A key naming a field the type does not expose as a relation — excluded by `Meta.fields`/`Meta.exclude`, or selected but scalar — is rejected too: the walker only reads hints after entering the relation branch, so such a hint would silently drop the consumer's intent. Hint values must be `OptimizerHint` instances. Every rejection raises [`ConfigurationError`][glossary-configurationerror] at schema-build time so typos and shape errors surface early, and `OptimizerHint` itself rejects contradictory directives at construction (a strategy may ride with the redundant `force_prefetch=True`).
 
 **Test surface.** `SKIP` suppresses a relation from the plan, and beside a selected sibling scalar the relation costs one query per row, not two (`examples/fakeshop/test_query/test_library_api.py::test_library_skip_relation_keeps_its_link_column_beside_a_sibling_scalar`). `.prefetch(Prefetch(...))` appears in the plan instead of a plain string. `.select_related()` on a many-side relation raises `ConfigurationError` at plan time. Unknown field name raises `ConfigurationError`; so does a hint on an excluded or scalar field. Non-`OptimizerHint` value raises `ConfigurationError`.
 
@@ -127,7 +127,7 @@ What this slice buys, and the untyped hint-value shapes the typed wrapper was ch
 
 **Mechanism.** Once the plan is reconciled (B8), `DjangoOptimizerExtension.apply_to` publishes it. Every stash lands in the running operation's own mapping, which is what the package reads back (`django_strawberry_framework/optimizer/_context.py::optimizer_value`), and is also written to `info.context` by the operation that context describes, so a consumer inspecting their own request sees it. The context write is shape-defensive, because consumers pass different context shapes: a `dict` (or `dict` subclass) is written through the mapping path so it round-trips to the same read, and any other context — Strawberry's default context is an object, not a dict — is written with `setattr` first and `__setitem__` as the fallback. A context that refuses assignment (a frozen mapping, a locked `QueryDict`) is skipped rather than aborting the resolver chain. That shape-agnostic read/write dispatch is a shared utility rather than optimizer-private; `docs/SPECS/spec-047-resource_policy-0_0_14.md` is its other consumer. Consumers and test code read the key directly. The plan is a frozen snapshot — mutating it after the fact has no effect on the already-applied queryset.
 
-The key name is `dst_optimizer_plan` (short for django-strawberry-framework) to avoid collision with consumer keys. B3 and B2 ride on this same stashing mechanism for their sentinel and elision flags respectively, so the optimizer's context keys are a family rather than one key. The whole family is cleared at the start of each execution, so a reused `context_value` cannot leak one operation's elisions or planned keys into the next. The set-valued keys accumulate across stashes rather than clobbering — `dst_optimizer_plan` alone stays last-wins — because a nested-connection fallback stashes a second batch for the same execution; that fallback belongs to `docs/SPECS/spec-033-connection_optimizer-0_0_9.md`.
+The key name is `dst_optimizer_plan` (short for django-strawberry-framework) to avoid collision with consumer keys. B3 and B2 ride on this same stashing mechanism for their sentinel and elision flags respectively, so the optimizer's context keys are a family rather than one key. The operation the context describes clears the whole family when it starts (a subscription also at each event root), while a nested execution clears nothing its enclosing operation published, so a reused `context_value` cannot leak one operation's elisions or planned keys into the next. The set-valued keys accumulate across stashes rather than clobbering — `dst_optimizer_plan` alone stays last-wins — because a nested-connection fallback stashes a second batch for the same execution; that fallback belongs to `docs/SPECS/spec-033-connection_optimizer-0_0_9.md`.
 
 What this slice buys is in the [rationale file][spec-004-rationale].
 
@@ -159,7 +159,7 @@ What this slice buys is in the [rationale file][spec-004-rationale].
 
 **Mechanism.** In `DjangoType.__init_subclass__`, after `_select_fields(...)` computes the field list, a `dict[str, FieldMeta]` is built **keyed by the Django field name** (`f.name`), where `FieldMeta` (`optimizer/field_meta.py::FieldMeta`) is a frozen dataclass snapshot of a Django field's optimizer-relevant attributes: `is_relation`, the cardinality flags, `related_model`, and `attname` (the FK column name for forward FKs), plus the further slots the later relation work needed. The map is stored on the type's registered `DjangoTypeDefinition` as `field_map` — one canonical store, no class-attribute mirror of it anywhere — and the walker reads it from there instead of calling `model._meta.get_fields()`.
 
-**Walker needs registry lookup.** Same as B4: the walker receives `model`, not `type_cls`, so it resolves the registered definition and reads its `field_map` (`optimizer/walker.py::_resolve_field_map`). When no type is registered (unregistered model), the walker falls back to a fresh `model._meta.get_fields()` walk and stamps each descriptor with `FieldMeta.from_django_field`, keyed by raw `f.name`. Both paths yield `FieldMeta` values.
+**Walker needs registry lookup.** Same as B4: the walker reads `field_map` from the supplied concrete return type at entry or the registered primary on recursive levels (`optimizer/walker.py::_resolve_field_map`). When no type is registered (unregistered model), the walker falls back to a fresh `model._meta.get_fields()` walk and stamps each descriptor with `FieldMeta.from_django_field`, keyed by raw `f.name`. Both paths yield `FieldMeta` values.
 
 What this slice buys, and its relationship to B1's plan cache, are in the [rationale file][spec-004-rationale].
 
@@ -239,6 +239,7 @@ graphql-core AST node types: `graphql/language/ast.py` — `FieldNode`, `InlineF
 
 <!-- docs/SPECS/ -->
 [spec-004-rationale]: appx/spec-004-optimizer_beyond-0_0_3-rationale.md
+[spec-033-hints]: spec-033-connection_optimizer-0_0_9.md#decision-6--refusal-arms-divergent-aliases-hints-and-scalar-only-connections
 
 <!-- docs/builder/ -->
 

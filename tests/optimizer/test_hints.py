@@ -297,19 +297,9 @@ class TestStrategyFactory:
         assert str(direct_exc.value) == message
 
     def test_public_annotations_resolve_at_runtime(self) -> None:
-        """``typing.get_type_hints(OptimizerHint)`` resolves ``StrategySelection``.
-
-        The public dataclass annotates ``nested_strategy`` (and the
-        ``strategy()`` factory) with ``StrategySelection``, whose name must live
-        in ``hints``' runtime globals so a docs generator / runtime-validation
-        library / IDE bridge doing an ordinary ``get_type_hints`` introspection
-        (no custom ``globalns``) does not hit ``NameError``. Regression against
-        the ``TYPE_CHECKING``-only import that resolved for static checkers but
-        left the postponed annotation unevaluable at runtime.
-        """
+        """Ordinary introspection resolves the public dataclass and factory annotations."""
         resolved = typing.get_type_hints(OptimizerHint)
         assert resolved["nested_strategy"] == (str | NestedConnectionStrategy | None)
-        # The factory signature resolves too (no custom globalns workaround).
         factory_hints = typing.get_type_hints(OptimizerHint.strategy)
         assert factory_hints["name"] == (str | NestedConnectionStrategy)
 
@@ -350,12 +340,7 @@ class TestEquality:
 
 
 class TestInvalidStatesRejected:
-    """``__post_init__`` rejects states the walker would silently misread.
-
-    Combining flags beyond the four directives, or the empty no-op form, would
-    let the walker's priority order silently swallow the lower-priority directive. Each
-    rejected state raises ``ConfigurationError`` at construction time.
-    """
+    """Non-boolean flags and incompatible directives raise ``ConfigurationError``."""
 
     @pytest.mark.parametrize(
         "kwargs",

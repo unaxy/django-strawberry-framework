@@ -1,39 +1,16 @@
 """Selection-tree traversal substrate - the AST and converted-selection adapters.
 
-The optimizer reads GraphQL selections in two shapes: graphql-core **AST** nodes
-(``optimizer/extension.py`` - plan-cache key construction, cache-relevant
-variable extraction) and Strawberry's **converted**
-selection objects (``optimizer/walker.py`` + the connection optimizer seam -
-plan building, nested connection windows). Both shapes repeat the same
-concepts: child-selection iteration, fragment descent, ``@skip`` / ``@include``
-directive handling, response-key preservation, and ``edges { node { ... } }``
-unwrapping. The plan cache and nested-connection windows depend on those rules
-being aligned across the two shapes; a directive or fragment fix landing on one
-traversal but not the other produces wrong cached plans, missed nested
-prefetches, false strictness warnings, or extra ``COUNT`` work.
+The AST child accessor exposes a node's own selection set to the cache-key
+walk and the stamping pass. The cache walk in ``optimizer/extension.py``
+follows spread definitions and collects cache-relevant variables, including
+those referenced by directives at the spread site.
 
-This module is the single home for both, deliberately split into two explicit
-adapters rather than one over-generic polymorphic walker: the adapters stay
-explicit, while the recursion and directive/fragment policies are shared so the
-contracts cannot drift:
-
-- **AST adapter** (``ast_child_selections``) - operates on graphql-core AST
-  nodes for ``optimizer/extension.py``.
-- **Converted-selection adapter** (``should_include`` / ``is_fragment`` /
-  ``response_key`` / ``response_keys`` / ``included_field_selections`` /
-  ``named_children`` / ``with_runtime_prefix`` /
-  ``node_children_with_runtime_prefix`` / ``connection_node_children`` /
-  ``direct_child_selected``) - operates on Strawberry converted selections
-  (and the ``SimpleNamespace`` shapes the walker synthesizes). The fragment,
-  include and response-key rules for converted selections live here and
-  nowhere else, so none can drift.
-
-Cycle-safe: ``walker.py`` and ``extension.py`` both import from here; this
-module imports neither. Beyond graphql-core and the stdlib it reaches
-``utils/typing.py`` for the published-name reads the converter stamps
-(``published_python_name``), ``utils/connections.py`` for the sidecar argument
-names, and ``_context.py`` for the execution frame its converted-selection memo
-lives on - all below it in the dependency order.
+The converted adapter calls Strawberry's converter and stamps names and
+arguments from the executing schema. It filters directives, inlines fragments
+and preserves response paths for plan construction and Relay selection
+observers. It also reads and clones the selection shapes the walker builds.
+The converted-selection memo belongs to the active optimizer execution
+frame.
 """
 
 from __future__ import annotations
@@ -89,11 +66,10 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 #: The marker a converted field selection carries its arguments under, keyed by
-#: the Python name each was declared with and coerced by graphql-core.
-#: ``ast_to_converted_selections`` writes it beside Strawberry's own
-#: ``arguments`` (which keep the wire names and the raw literal tokens),
-#: ``with_runtime_prefix`` and the walker's merge copy it, and
-#: ``python_arguments`` reads it.
+#: their declared Python names and coerced by graphql-core, including defaults.
+#: Strawberry's own ``arguments`` map carries converted explicit arguments under
+#: wire names, including resolved variables. ``with_runtime_prefix`` and the
+#: walker's merge copy the stamp, and ``python_arguments`` reads it.
 PYTHON_ARGUMENTS_ATTR = "_optimizer_python_arguments"
 
 #: The marker a converted field selection carries the Python name of the field
@@ -104,14 +80,12 @@ PYTHON_ARGUMENTS_ATTR = "_optimizer_python_arguments"
 #: ``selection_python_name`` reads it.
 PYTHON_NAME_ATTR = "_optimizer_python_name"
 
-#: The marker a converted field selection carries the printed document text of
-#: its ``filter`` / ``order_by`` arguments under when that text reads a variable
-#: (as the whole value or inside a literal), else ``None``. The plan cache keys
-#: such a variable by whether it is supplied, never by its value (spec-033
-#: Decision 7), so two occurrences of one response key with differing text
-#: compare payloads the key does not decide, while equal text means equal values.
-#: ``ast_to_converted_selections`` writes it, ``with_runtime_prefix`` copies it,
-#: and ``sidecar_variable_text`` reads it.
+#: A converted field selection carries the combined printed text of the supplied,
+#: declared ``filter`` and ``order_by`` arguments when that text contains a dollar
+#: sign, including one inside a string literal. Differing stamped text on repeated
+#: response keys can make a plan ineligible for the shared cache. The AST
+#: cache-key walk separately tracks direct sidecar variable suppliedness
+#: (spec-033 Decision 7).
 SIDECAR_TEXT_ATTR = "_optimizer_sidecar_variable_text"
 
 
@@ -131,7 +105,7 @@ def selection_python_name(selection: object) -> str | None:
 
 
 def sidecar_variable_text(selection: object) -> str | None:
-    """Return a converted field selection's sidecar text when it reads a variable."""
+    """Return the stamped combined sidecar argument text, if present."""
     text = read_attr(selection, SIDECAR_TEXT_ATTR, None)
     return text if is_str(text) else None
 
@@ -140,10 +114,10 @@ def python_arguments(selection: object) -> Mapping[str, object]:
     """Return a converted field selection's arguments by Python name, coerced.
 
     The map ``ast_to_converted_selections`` stamped on the selection: the value
-    graphql-core coerced for each argument the field declares (a literal and a
-    variable alike), keyed by the Python name the schema published it from, so
-    no reader depends on the names a ``NameConverter`` gave the arguments on the
-    wire. Empty for a selection whose field Strawberry did not declare.
+    graphql-core coerced for each supplied or defaulted field argument, keyed
+    by the declared Python name. Strawberry's own arguments carry explicit
+    values under wire names. The stamp is empty for a selection without a
+    Strawberry field declaration.
     """
     arguments = read_attr(selection, PYTHON_ARGUMENTS_ATTR, None)
     if not is_dict(arguments):
@@ -159,12 +133,12 @@ def _coerced_python_arguments(
     """Coerce ``node``'s arguments against ``field_def``; key each by its Python name.
 
     ``graphql.execution.values.get_argument_values`` is the executor's own
-    coercion (literal tokens to values, variables and defaults resolved) and keys
-    its answer by the published name; ``published_python_name`` reads the
-    declaration each published argument was built from back off the schema. It
-    reads only a ``VariableValues``' ``coerced`` dict, which is what Strawberry's
-    resolve info carries (``get_variable_values``); ``sources`` serves
-    ``replace_variables`` alone, so it is left empty.
+    coercion, including resolved variables and argument defaults. It keys
+    each value by the argument's ``out_name`` when present, or its wire name
+    otherwise. The stamp uses the Python name ``published_python_name`` reads
+    from the schema declaration. Coercion reads the variable values Strawberry
+    exposes through ``get_variable_values``. The ``sources`` map is only used
+    for variable replacement, so it can be empty here.
 
     Empty when the arguments do not coerce: the executor raises that same error as
     the field's own error when it resolves the field, and a field a ``@skip`` /
@@ -185,27 +159,15 @@ def _coerced_python_arguments(
     return by_python_name
 
 
-# Per-execution memo for the converted-selection tree, keyed by the field
-# nodes' ids. ``connection.py::_connection_field_requested`` runs the full AST
-# -> ``SelectedField`` conversion on every connection resolution, and a nested
-# FALLBACK connection resolves once per parent row with a fresh Strawberry
-# ``Info`` each time - but graphql-core's executor caches collected sub-fields
-# per execution (``ExecutionContext._subfields_cache``), so every row's
-# ``info.field_nodes`` is the SAME node group, and the conversion depends only
-# on per-execution constants (``info.fragments`` / ``info.variable_values``).
-# Reusing the first row's converted list collapses N per-row conversions to
-# one. The key mirrors graphql-core's own subfields-cache shape (the ids of the
-# individual field nodes, NOT the id of the wrapping list, which may be rebuilt
-# or reused): AST node ids are stable for the memo's whole lifetime because the
-# document is owned by the execution context that spans the same ``on_execute``
-# lifecycle. The memo belongs to the execution frame
-# ``DjangoOptimizerExtension.on_execute`` opens
-# (``_context.py::_ExecutionFrame``), so it ends when that execution does and a
-# task that copied the binding reads nothing. ``None`` outside a managed
-# execution disables the memo, so direct / test callers see unchanged behavior.
-# Consumers treat the converted list as read-only (the walker clones before
-# mutating; Strawberry's ``selected_fields`` readers only iterate), so sharing
-# one list across rows is safe.
+# A connection observer calls the conversion entry point when its field
+# resolves. Fallback connections can invoke it once per parent row, and
+# graphql-core can build a fresh wrapper list around the same field nodes.
+# The package memo keys the ordered node identities, which stay alive for
+# the execution. Fragment definitions and variable values also belong to
+# that execution. The ``on_execute`` frame owns the memo, so each group
+# converts once while the frame is active. An unmanaged call converts fresh.
+# Readers share the result as read-only data, and the walker clones before
+# mutating it.
 
 
 def ast_to_converted_selections(
@@ -223,7 +185,7 @@ def ast_to_converted_selections(
     schema publishes the Python name of its field (``PYTHON_NAME_ATTR``, read through
     ``selection_python_name``) and its arguments by Python name, coerced by graphql-core
     (``PYTHON_ARGUMENTS_ATTR``, read through ``python_arguments``), plus its sidecar
-    arguments' text when that reads a variable (``SIDECAR_TEXT_ATTR``, read through
+    arguments' text when that text contains ``$`` (``SIDECAR_TEXT_ATTR``, read through
     ``sidecar_variable_text``). The markers sit beside the dataclass fields, so what
     Strawberry's own readers see is unchanged.
 
@@ -236,9 +198,7 @@ def ast_to_converted_selections(
     memo = converted_selections_memo()
     memo_key: ConvertedMemoKey | None = None
     if memo is not None:
-        # One-node groups are the overwhelmingly common shape; key on the single
-        # node's id directly to skip the tuple build (graphql-core's own
-        # subfields cache makes the same trade).
+        # A single-node group uses its node id directly to skip the tuple build.
         memo_key = id(field_nodes[0]) if len(field_nodes) == 1 else tuple(map(id, field_nodes))
         converted = memo.get(memo_key)
         if converted is not None:
@@ -321,12 +281,9 @@ def _stamp(
 def ast_child_selections(node: Node) -> tuple[SelectionNode, ...]:
     """Return the AST node's selection-set children as a tuple, or ``()``.
 
-    Centralizes the ``getattr(node, "selection_set", None)`` plus
-    ``selections or ()`` shape for the AST cache-key walk
-    (``optimizer/extension.py::_walk_cache_relevant_vars``).
-    ``FragmentSpreadNode`` has
-    no ``selection_set``, so this returns ``()`` and the caller's
-    per-child loop becomes a no-op.
+    The cache-key walk and ``_stamp`` use this accessor. A fragment spread
+    occurrence has no selection set of its own. The caller follows the
+    fragment definition to visit its children.
     """
     # Every graphql-core node that has a ``selection_set`` types it as a
     # ``SelectionSetNode`` (optional on ``FieldNode``).
@@ -383,10 +340,14 @@ def response_key(selection: FieldSelection) -> str:
     return getattr(selection, "alias", None) or selection.name
 
 
+#: Ordered response keys carried on a merged field selection.
+RESPONSE_KEYS_ATTR = "_optimizer_response_keys"
+
+
 def response_keys(selection: FieldSelection) -> tuple[str, ...]:
     """Return all response keys represented by a possibly merged selection."""
     return tuple(
-        getattr(selection, "_optimizer_response_keys", None) or (response_key(selection),),
+        getattr(selection, RESPONSE_KEYS_ATTR, None) or (response_key(selection),),
     )
 
 
@@ -450,10 +411,7 @@ def named_children(selection: ConvertedSelection, name: str) -> list[FieldSelect
     return [s for s in included_field_selections(members) if selection_python_name(s) == name]
 
 
-#: Attribute naming the runtime-path prefixes a walker clone carries:
-#: ``with_runtime_prefix`` and the walker's merge write it, and the walker's
-#: ``_selection_runtime_prefixes`` reads it with a ``None`` default, so a
-#: misspelled site would read "no prefixes" silently.
+#: Runtime-path prefixes carried on converted field clones.
 RUNTIME_PREFIXES_ATTR = "_optimizer_runtime_prefixes"
 
 

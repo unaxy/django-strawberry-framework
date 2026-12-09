@@ -113,15 +113,8 @@ def test_from_django_field_reverse_fk() -> None:
     assert fm.one_to_many is True
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is False
-    # Reverse FK resolves to a manager (queryset-like) that may be empty
-    # but is never ``None``. Django's ``ManyToOneRel`` descriptor inherits
-    # ``null = True`` as a class-level default from ``ForeignObjectRel``
-    # (which proxies the forward FK's ``null`` flag), but ``FieldMeta``
-    # forces ``nullable=False`` for many-side cardinalities so the flag
-    # stays self-consistent - a future consumer that reads ``nullable``
-    # without first gating on ``one_to_many`` / ``many_to_many`` will
-    # still produce the right GraphQL annotation (``list[target_type]``,
-    # not ``list[target_type] | None``).
+    # Many-side metadata forces false even though Django's reverse
+    # descriptor has ``null=True``.
     assert fm.nullable is False
     # ``related_name="items"`` makes the accessor coincide with the name;
     # the no-``related_name`` divergence is pinned in the test below.
@@ -148,15 +141,7 @@ def test_from_django_field_populates_accessor_name_for_unnamed_reverse_fk() -> N
 
 
 def test_from_django_field_reverse_many_to_many() -> None:
-    """Reverse M2M descriptor sets ``many_to_many=True`` with ``nullable=False``.
-
-    Genre is the target of ``Book.genres = models.ManyToManyField(Genre)``,
-    so iterating ``Genre._meta.get_fields()`` surfaces the reverse-side
-    ``ManyToManyRel`` descriptor. Like reverse FK, the descriptor inherits
-    ``null = True`` from ``ForeignObjectRel``; ``FieldMeta`` must override
-    that for many-side cardinalities so the rendered GraphQL annotation
-    stays ``list[target_type]`` (a manager is never ``None``).
-    """
+    """Stamp reverse M2M as many-to-many with ``nullable=False``."""
     reverse_m2m_field = None
     for f in Genre._meta.get_fields():
         if f.is_relation and getattr(f, "many_to_many", False) and f.related_model is Book:
@@ -184,8 +169,7 @@ def test_from_django_field_many_to_many() -> None:
     assert fm.one_to_one is False
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is False
-    # M2M renders as ``list[target_type]`` (not nullable); the rule defaults to
-    # ``False`` when the field's ``null`` flag is unset/False.
+    # Forward M2M also gets the forced many-side nullability value.
     assert fm.nullable is False
 
 
@@ -196,12 +180,9 @@ def test_from_django_field_non_column_relations_stamp_attname_none() -> None:
     ``ManyToManyField``, a ``GenericRelation``, and a ``GenericForeignKey``
     (``set_attributes_from_name`` runs on every named field). Django 6.1
     also sets ``concrete = False`` on those shapes; Django 5.2 reports a
-    forward M2M as ``concrete = True`` with the same poisoned attname.
-    The ``attname`` slot promises a real DB column or ``None``, and the
-    walker appends it to ``plan.only_fields`` verbatim - a poisoned value
-    emitted dead projection entries Django silently drops at compile time.
-    The stamp must drop the value on every supported Django; healthy
-    shapes keep their real columns.
+    forward M2M as ``concrete = True`` with the same relation name.
+    Stamped ``attname`` supplies the stored instance attribute used for FK-id
+    reads. The walker's projection gets its connector names from the link.
     """
     gfk = next(
         field
@@ -211,7 +192,7 @@ def test_from_django_field_non_column_relations_stamp_attname_none() -> None:
     assert FieldMeta.from_django_field(Book._meta.get_field("genres")).attname is None
     assert FieldMeta.from_django_field(Branch._meta.get_field("tags")).attname is None
     assert FieldMeta.from_django_field(gfk).attname is None
-    # Healthy shapes keep their real columns.
+    # An FK and a scalar keep their stored instance attributes.
     assert FieldMeta.from_django_field(Item._meta.get_field("category")).attname == "category_id"
     assert FieldMeta.from_django_field(Item._meta.get_field("name")).attname == "name"
 
@@ -513,13 +494,10 @@ def test_definition_field_map_respects_fields_filter() -> None:
 def test_walker_plan_never_projects_non_column_relation_names() -> None:
     """``plan.only_fields`` carries no non-column relation names.
 
-    The unregistered fallback path stamps the same ``FieldMeta`` the
-    definition-backed map uses, so the walker audit exercises the real
-    projection writers: before the stamp fix, selecting a forward M2M
-    (``genres``) or a ``GenericRelation`` (``tags``) appended those relation
-    names to ``plan.only_fields`` (``walker.py::_record_relation_carriers``
-    reads the attname verbatim), producing dead entries Django drops at
-    compile time. A forward FK keeps its real connector column.
+    The unregistered fallback stamps the same ``FieldMeta`` shape as a
+    registered definition. The walker projects ``source_link_attnames``:
+    ``genres`` and ``tags`` need no extra source column, while a forward FK
+    retains its connector.
     """
 
     def sel(name: str, children: Iterable[SimpleNamespace] = ()) -> SimpleNamespace:
@@ -720,11 +698,11 @@ _LINK_COLUMN_ROWS = {
 
 @pytest.mark.parametrize("row", list(_LINK_COLUMN_ROWS), ids=list(_LINK_COLUMN_ROWS))
 def test_from_django_field_stamps_reverse_link_columns(row: str) -> None:
-    """A reverse FK / O2O stamps its child carriers and its non-pk parent targets.
+    """Stamp child carriers and non-key source targets for reverse links.
 
-    Primary-key targets (an ordinary pk, each ``CompositePrimaryKey`` member) are
-    omitted because every projection loads them; the parent row must carry
-    exactly those targets (``source_link_attnames``).
+    The rows cover reverse FKs and ``ForeignObject`` links. The source
+    projection includes only targets beyond its already-loaded key,
+    including when that key is composite.
     """
     owner, field_name, carriers, targets = _LINK_COLUMN_ROWS[row]
     model = {
@@ -752,12 +730,11 @@ def test_from_django_field_stamps_forward_link_carriers(
     field_name: str,
     carriers: tuple[str, ...],
 ) -> None:
-    """A forward relation's source row carries its link's carriers, never its ``attname``.
+    """Read forward carriers from the link.
 
-    A one-column ``ForeignObject``'s ``attname`` is the relation name and its
-    carrier ``p_id`` exists only in the link, so both slots come from
-    ``utils/relations.py::relation_link``; a forward relation has no reverse
-    targets.
+    A conventional FK's carrier can match its ``attname``. A one-column
+    ``ForeignObject`` descriptor uses its relation name as the raw
+    ``attname``, while the link supplies ``p_id`` for the projection.
     """
     model = {"Item": Item, "LnkColumnChild": LnkColumnChild, "LnkSlugChild": LnkSlugChild}[owner]
     meta = FieldMeta.from_django_field(model._meta.get_field(field_name))
@@ -767,12 +744,10 @@ def test_from_django_field_stamps_forward_link_carriers(
 
 
 def test_from_django_field_multi_column_forward_foreign_object_has_no_single_target() -> None:
-    """A two-column forward ``ForeignObject`` stamps without raising and names no target column.
+    """Keep both link targets without a single-target lookup.
 
-    Its target columns come from ``utils/relations.py::relation_link`` (Django's
-    single-target ``target_field`` accessor raises for it): several targets
-    name no single target column, the carriers still stamp, and FK-id
-    elision stays off.
+    The link supplies both target columns and both source carriers.
+    FK-id elision stays disabled.
     """
     meta = FieldMeta.from_django_field(LnkPairChild._meta.get_field("parent"))
     assert meta.relation_kind == "forward_single"

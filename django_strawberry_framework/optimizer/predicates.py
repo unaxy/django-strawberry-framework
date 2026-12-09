@@ -1,24 +1,18 @@
 """Row-preserving ORM predicate primitives.
 
-A pure ORM utility that compiles to-many relational predicates as a correlated
-``EXISTS`` subquery instead of the row-multiplying ``JOIN`` + ``DISTINCT`` idiom.
-It knows NOTHING about django-filter or Strawberry selections, builds NO
-predicate bodies, does NO ``OR`` grouping, and never calls ``.filter()``,
-``.exclude()``, ``.alias()`` or ``.distinct()`` on the outer queryset: the caller
-filters by the ``Exists`` it builds. Predicate meaning stays with the caller: the FilterSet
-flat-leaf applicator (``filters/sets.py::FilterSet._apply_flat_leaves``) applies
-one original filter invocation inside the outer-side correlated root
-(``correlated_inner_root``, correlated on the outer pk), and the search-fields
-feature (docs/SPECS/spec-062-search_fields-0_1_2.md) builds its own same-value search
-disjunctions. Keeping those semantics outside this module also keeps request
-values out of the selection optimizer's cross-request ``OptimizationPlan`` cache.
+These builders supply ORM correlation for to-many relational filters. The
+FilterSet flat-leaf applicator (``filters/sets.py::FilterSet._apply_flat_leaves``)
+runs routed generated filters inside ``correlated_inner_root``, correlated
+to the outer row by primary key. It attaches an ``Exists`` test when the
+filter returns a different queryset and skips the test when it returns
+the inner root unchanged. The target-side builder adds link predicates to
+the supplied related queryset. The optimizer's cross-request
+``OptimizationPlan`` cache holds no request filter values.
 
-Multiset contract: attaching an existence test does not multiply outer rows, so
-a caller composing framework-generated relational predicates preserves the outer
-queryset's row multiplicity (no framework fan-out, no injected ``DISTINCT``, and
-no framework dedup of consumer duplicates). That is the production row-semantics
-contract the applicator and live tiers assert. Generated to-many leaves are
-never globally deduplicated.
+Multiset contract: attaching an existence test preserves each matching
+occurrence in the outer queryset without adding fan-out or root ``DISTINCT``.
+Each constraining routed leaf has its own existence test, so different
+related rows can satisfy different leaves.
 
 ``related_rows_exist`` is the target-side sibling: "the outer row reaches a row
 of THIS queryset through a relation path", built from the given rows and
@@ -139,12 +133,12 @@ def resolving_filtered_relations(
     rows: QuerySet[_M],
     source: QuerySet[models.Model, object],
 ) -> QuerySet[_M]:
-    """Return a copy of ``rows`` resolving every ``FilteredRelation`` alias ``source`` holds.
+    """Clone ``rows`` with the source's filtered relations and additional annotations.
 
-    A filter written against ``source`` may start its path at one of its aliases; over the
-    copy it joins the alias as over ``source``, its condition included, an ``F()`` naming
-    one of ``source``'s annotations too: the copy holds each annotation ``rows`` lacks,
-    unselected.
+    Source filtered relations replace same-named aliases and carry their join
+    conditions. The clone keeps the annotations and selected annotation names
+    from ``rows``. Additional source annotations can resolve an ``F()``
+    expression and stay unselected.
     """
     # Adapted from django/db/models/sql/query.py::Query.split_exclude (BSD; LICENSE.django):
     # Django's own subquery for an exclude across a relation resolves the outer query's
@@ -486,20 +480,20 @@ def related_rows_exist(
 ) -> Exists:
     """Return ``EXISTS`` "the outer ``model`` row reaches a row of ``rows`` through ``relation_path``".
 
-    Built from ``rows`` (the target side) and correlated to the outer row by
-    each link's own columns (``_correlation_steps``): the outer table is never
-    re-scanned and nothing the outer queryset already applied is embedded, so
-    every restriction an outer queryset carries costs one semi-join on its own.
-    A multi-link path nests one ``EXISTS`` per link. ``via`` is empty or holds,
-    index for index, the rows each segment before the last may pass through
+    The builder nests ``rows`` (the target side) and correlates each link by
+    its own columns (``_correlation_steps``). The incoming outer queryset and
+    its existing conditions stay outside the subquery.
+    Each link adds a nested ``EXISTS``. A reverse generic link adds a separate
+    content-type existence test. ``via`` is empty or holds, index for index,
+    the rows each segment before the last may pass through
     (the intermediate rows a visibility hook lets the request see); a segment
     whose entry is ``None``, every segment when ``via`` is empty, and a
     many-to-many's join table are read through ``_base_manager`` on ``using``
     (a join applies no manager either).
-    The test is row-preserving and keeps any ``DISTINCT`` ``rows`` carry inside
-    the subquery, where it changes no answer. Negated (``~``), it is the
-    relation's ``NOT EXISTS``, which a ``NULL`` link column cannot empty the way
-    it empties a ``NOT IN``.
+    Any ``DISTINCT`` on ``rows`` stays inside its subquery. Matching outer rows
+    keep their existing multiplicity. Negated (``~``), the test is the relation's
+    ``NOT EXISTS``, which a ``NULL`` link column cannot empty the way it empties a
+    ``NOT IN``.
     """
     *outer_steps, last = _correlation_steps(model, relation_path, correlated=True)
     query = _correlated(rows, last)
@@ -516,17 +510,17 @@ def correlates_related_rows(
     relation_path: str,
     rows_model: type[models.Model],
 ) -> bool:
-    """Return whether ``related_rows_exist`` reads rows of ``rows_model`` as rows ``relation_path`` reaches.
+    """Check whether ``rows_model`` can supply target rows for the path's final link.
 
-    The test keeps the given rows whose target-side columns of the path's last
-    link equal the outer row's, each named ``pk`` or by its attname
-    (``_column_ref``). Rows of ``rows_model`` answer for the rows the link
-    reaches when both hold:
+    The compatibility check uses model ancestry and stored field metadata.
+    Each column pair in the final link connects a target column to one on the
+    preceding row in the path. The builder names each column by ``pk`` or its
+    attname (``_column_ref``). The model qualifies when both conditions hold:
 
     - each row is one of the link's target rows: ``rows_model`` is the target,
       a proxy on its table, or a multi-table-inheritance descendant of it. An
       ancestor's rows include rows no target row extends, so it qualifies only
-      when the outer row references the target by a key the database enforces
+      when the preceding row references the target by a key the database enforces
       (``_CorrelationStep.referenced``: a forward link, or a many-to-many's join
       row), which proves the target row exists; on a reverse link its own row
       would match itself, and an unconstrained key may name a missing target row.

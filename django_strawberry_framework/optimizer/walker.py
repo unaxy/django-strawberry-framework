@@ -22,7 +22,6 @@ from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     get_item,
     is_list,
-    list_of,
     read_attr,
     require,
     require_instance,
@@ -69,6 +68,7 @@ from .plans import (
 from .selections import (
     PYTHON_ARGUMENTS_ATTR,
     PYTHON_NAME_ATTR,
+    RESPONSE_KEYS_ATTR,
     RUNTIME_PREFIXES_ATTR,
     included_field_selections,
     python_arguments,
@@ -457,21 +457,11 @@ def _walk_selections(
             python_name = _RELAY_ID_DECLARED_NAME
         if python_name is None:
             continue
-        # Resolve the selection by the Python name the schema published its
-        # field from: a synthesized connection's generated attribute name (a key
-        # of ``relation_connections``) outranks a model field of the same name
-        # (a key of ``field_map``). It recognizes a
-        # synthesized nested connection BEFORE the field namespace and BEFORE
-        # the unknown-name guard below: ``books_connection`` /
-        # ``line_2_connection`` name no model field, so without this branch the
-        # unknown-name guard silently ``continue``s and the nested connection
-        # is never planned (the gap spec-033 closes). The ``relation_connections`` slot (Phase-2.5
-        # synthesis metadata) maps the generated attr name to the underlying
-        # relation field name; recognition is metadata-driven, never
-        # name-pattern guessing (Decision 3). The ``definition`` resolved above
-        # is the model's PRIMARY type, so a divergent secondary type's
-        # connection is out of scope for windowed planning and falls through to
-        # per-parent (Decision 3 primary contract).
+        # Resolve generated connection names against the active definition before
+        # visiting model fields (spec-033 Decision 3). A supplied concrete return
+        # type owns the entry-level metadata. Recursive levels use the registered
+        # primary type, so a connection declared only on a secondary is outside
+        # recursive recognition.
         relation_field_name = relation_connections.get(python_name)
         if relation_field_name is not None:
             _plan_connection_relation(
@@ -497,27 +487,11 @@ def _walk_selections(
             append_unique(plan.only_fields, f"{prefix}{django_name}")
             continue
 
-        # Consumer-assigned relation fields are FULLY unplanned without an
-        # explicit hint (the strawberry-django #697 bug class). The consumer
-        # replaced the generated relation resolver
-        # (``finalizer.py::finalize_django_types`` skips attaching one via this
-        # same frozenset), so the walker cannot know what their resolver
-        # fetches: a speculative model-shaped ``Prefetch`` may pay a query
-        # nobody consumes, and - worse - recording ``planned_resolver_keys``
-        # for the walked subtree would short-circuit
-        # ``types/resolvers.py::_check_n1`` for every generated resolver under
-        # the consumer's OWN returned instances, silencing a real N+1 under
-        # strictness. Leaving the selection unplanned (no
-        # ``Prefetch``, no resolver keys) is the
-        # spec-033 Decision 6 fallback discipline: strictness SEES the per-parent
-        # accesses, and a delegating resolver opts back in with an explicit
-        # ``OptimizerHint`` (``force_select`` / ``force_prefetch`` /
-        # ``prefetch(...)``) - the hint dispatch below runs when one is
-        # declared. Consumer-assigned SCALAR shadows are unaffected (the
-        # scalar branch above projects columns, which is harmless). The
-        # relation's link columns on the parent row are the one thing recorded:
-        # the consumer's resolver reaches the relation from that row, and a
-        # deferred carrier would refetch per parent before it does.
+        # Consumer-assigned relation fields leave traversal to their own resolver
+        # when no hint is declared. Keep the source link columns for that read.
+        # Skipping speculative prefetch also keeps the unplanned subtree out of
+        # resolver accounting. An explicit OptimizerHint() enters ordinary
+        # cardinality dispatch with no fetch or strategy override.
         consumer_assigned = (
             definition is not None and django_name in definition.consumer_assigned_relation_fields
         )
@@ -853,8 +827,8 @@ def _apply_hint(
     refuses ``force_select`` on a many-side relation. Every other hint returns
     ``False`` to the caller's cardinality dispatch, which reads
     ``force_prefetch`` itself; a ``force_select`` on a single relation selects
-    there unless the target's custom ``get_queryset`` downgrades it, and an
-    ``OptimizerHint()`` with no flag set plans as no hint.
+    there unless the target's custom ``get_queryset`` downgrades it. An empty
+    ``OptimizerHint()`` enters ordinary cardinality dispatch with no override.
     ``OptimizerHint.__post_init__`` already rejects conflicting flag
     combinations, so the priority order is documentation, not collision arbitration.
 
@@ -896,9 +870,6 @@ def _apply_hint(
         # never actually planned, which any future caller catching
         # ``ConfigurationError`` at this layer would consume. Compute the
         # rebased Prefetch first, mutate only on success.
-        # The rebase TARGET is the accessor path (what Django's
-        # prefetch_related resolves via getattr); the consumer-facing
-        # lookup vocabulary in the match below stays ``django_name``.
         rebased_prefetch = _prefetch_hint_for_path(
             _scoped_hint_prefetch(
                 hint.prefetch_obj,
@@ -1016,13 +987,10 @@ def _prefetch_hint_for_path(
     full_path: str,
     type_name: str,
 ) -> _PrefetchAny:
-    """Return ``prefetch`` adapted from a type-relative lookup to ``full_path``.
+    """Keep a rooted hint or rebase its relative lookup onto the accessor path.
 
-    The type-relative lookup names the hinted relation in either of Django's
-    spellings (``utils/relations.py::RelationSpelling``): its ``accessor``, the
-    one ``prefetch_related`` takes, or its query name ``django_name``, the
-    GraphQL field's. Either is rebased onto ``full_path``, which is spelled in
-    accessors through every JOIN above it.
+    Accept a relative prefix by accessor or query name. Preserve any descendant
+    segments, the queryset and the attachment attribute.
     """
     lookup: str | None = getattr(prefetch, "prefetch_through", None)
     if lookup is None:
@@ -1069,14 +1037,7 @@ def _selected_scalar_names(
     """
     if model is None:
         return None
-    # Nested-only: do NOT thread source_type here. The only caller is
-    # _plan_select_relation for FK-id elision; the model argument is
-    # django_field.related_model, never the resolver's root return type.
-    # Nested relation targets correctly route through the primary via
-    # registry.get(model), which is what the default _resolve_field_map(model)
-    # call already does. The scalar-only secondary-type case is
-    # exercised through the root _walk_selections path, not through this
-    # helper. (An audit invariant.)
+    # Use the registered primary at this child-only FK-id elision lookup.
     type_cls, _definition, field_map = _resolve_field_map(model)
     relay_type = type_cls if type_cls is not None and implements_relay_node(type_cls) else None
     # TODO(BACKLOG polymorphic_interface_connections - the abstract-return optimizer entry card): audit
@@ -1169,8 +1130,9 @@ def _ensure_connector_only_fields(
 
 
 class _MergedSelection(SimpleNamespace):
-    """A field selection merged across duplicate response names, carrying per-key payloads."""
+    """Selections for one GraphQL field, with ordered response keys and their payloads."""
 
+    selections: list[ConvertedSelection]
     _optimizer_response_key_arguments: dict[str, Mapping[str, object]]
     _optimizer_response_key_sidecar_texts: dict[str, str | None]
 
@@ -1204,35 +1166,29 @@ def _merge_aliased_selections(selections: Sequence[FieldSelection]) -> Sequence[
         key = sel.name
         if key in seen:
             merged = seen[key]
-            merged.selections = list_of(read_attr(merged, "selections")) + list(sel.selections)
+            merged.selections.extend(sel.selections)
             key_name = response_key(sel)
             # The first-seen branch below built this as a list of response keys.
-            merged_keys = require(read_attr(merged, "_optimizer_response_keys"), is_list)
+            merged_keys = require(read_attr(merged, RESPONSE_KEYS_ATTR), is_list)
             if key_name not in merged_keys:
                 merged_keys.append(key_name)
             _merge_runtime_prefixes(merged, sel)
-            # Preserve per-response-key argument payloads so a synthesized
-            # connection sibling's pagination/sidecar arguments stay
-            # comparable AFTER the merge (spec-033 Decision 6): identical
-            # arguments across aliases are window-planned together (one shared
-            # ``to_attr``), while divergent aliases (``a: books(first:2)`` +
-            # ``b: books(first:5)``, or differing filter/order_by) plan ONE
-            # WINDOW PER RESPONSE KEY under per-key ``to_attr``s
-            # (O(aliases) batched queries). The first occurrence's
-            # ``arguments`` stays the merged selection's primary value (the
-            # first-args-win contract for non-connection fields); the
-            # per-response-key map is the side-channel ``_plan_connection_relation``
-            # reads to select the scheme and derive each key's window.
-            _record_response_key_arguments(merged, sel)
+            # Matching aliases offer one shared window candidate. Divergent keys
+            # offer separate candidates, with a separate attachment for each
+            # accepted window. Conflicting payloads on one key take the per-parent
+            # path (spec-033 Decision 6). The first occurrence supplies the merged
+            # argument views. The per-key map lets the planner compare aliases.
+            _record_response_key_arguments(merged, sel, key_name)
         else:
+            key_name = response_key(sel)
             merged = _MergedSelection(
                 name=sel.name,
                 alias=getattr(sel, "alias", None),
                 directives=getattr(sel, "directives", None) or {},
                 arguments=getattr(sel, "arguments", None) or {},
                 selections=list(getattr(sel, "selections", None) or []),
-                _optimizer_response_keys=[response_key(sel)],
                 **{
+                    RESPONSE_KEYS_ATTR: [key_name],
                     RUNTIME_PREFIXES_ATTR: _selection_runtime_prefixes(sel),
                     PYTHON_NAME_ATTR: selection_python_name(sel),
                     PYTHON_ARGUMENTS_ATTR: python_arguments(sel),
@@ -1240,9 +1196,9 @@ def _merge_aliased_selections(selections: Sequence[FieldSelection]) -> Sequence[
                 # Per-response-key argument payloads (spec-033 Decision 6), by
                 # Python name; see the merge branch above and
                 # ``_aliased_arguments_diverge``.
-                _optimizer_response_key_arguments={response_key(sel): python_arguments(sel)},
+                _optimizer_response_key_arguments={key_name: python_arguments(sel)},
                 _optimizer_response_key_sidecar_texts={
-                    response_key(sel): sidecar_variable_text(sel),
+                    key_name: sidecar_variable_text(sel),
                 },
             )
             seen[key] = merged
@@ -1250,37 +1206,25 @@ def _merge_aliased_selections(selections: Sequence[FieldSelection]) -> Sequence[
     return result
 
 
-def _record_response_key_arguments(merged: _MergedSelection, selection: FieldSelection) -> None:
-    """Record a duplicate selection's arguments under its response key.
+def _record_response_key_arguments(
+    merged: _MergedSelection,
+    selection: FieldSelection,
+    key: str,
+) -> None:
+    """Record a repeated field occurrence's arguments under its response key.
 
-    The merged selection carries ``_optimizer_response_key_arguments``: a map
-    from response key to that occurrence's argument payload by Python name
-    (``selections.py::python_arguments``). Kept off
-    the inline merge branch so ``_merge_aliased_selections`` (a control-flow
-    hotspot) does not grow another branch (spec-033 Decision 6).
+    Children from independently valid parent aliases can merge under the same
+    response key. Flag a conflict when its coerced payloads differ. The map
+    retains the latest payload, and the merged field keeps the first
+    occurrence's argument views.
 
-    ONE response key arriving twice with DIFFERENT payloads is flagged as a
-    conflict (``_optimizer_response_key_argument_conflict``). graphql-core's
-    field-merging validation forbids that within one selection set, but the
-    walker also merges the same-named CHILDREN of different parent-alias
-    subtrees (``a: books(first: 1) { loans(first: 1) }`` + ``b: books(first:
-    3) { loans(first: 2) }`` union their node children), where two payloads
-    under one key are legal - and unservable by any single child plan, since
-    the resolve side routes by response key alone (a silent overwrite here
-    planned ONE nested window from the first payload and served the other
-    alias a wrong page). ``_plan_connection_relation`` treats the flag as a
-    fully-unplanned fallback. Payloads are graphql-core-coerced, so an inline
-    literal and an equal resolved variable compare equal.
-
-    A response key that repeats with differing ``filter`` / ``order_by`` text, at
-    least one occurrence reading a variable (``selections.py::sidecar_variable_text``),
-    is flagged too (``_optimizer_response_key_compares_variables``): the conflict
-    verdict then depends on the variables' values, which the plan cache never
-    keys (spec-033 Decision 7), so ``plan_connection_relation`` leaves that plan
-    out of the shared cache. Equal text means equal values, and entirely literal
-    payloads decide from the document text, so both stay cacheable.
+    Compare each occurrence's optional combined sidecar stamp with the first
+    stamp for that response key and flag any mismatch. The stamp uses a
+    lexical dollar check, including string literals, because the shared cache
+    omits resolved sidecar values (spec-033 Decision 7). The nested connection
+    planner alone reads these flags. A payload conflict leaves the connection
+    unplanned. A stamp mismatch makes the plan request-local.
     """
-    key = response_key(selection)
     payload = python_arguments(selection)
     per_key = merged._optimizer_response_key_arguments
     if key in per_key and per_key[key] != payload:

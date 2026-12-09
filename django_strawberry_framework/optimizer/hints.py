@@ -32,25 +32,9 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import is_real_instance, is_str, read_attr
 
-# The shared public strategy-selection type (and the validator it feeds) are
-# owned by ``nested_fetch`` beside ``NestedConnectionStrategy``. They are
-# imported at RUNTIME, not under ``TYPE_CHECKING``: ``StrategySelection``
-# annotates the public ``nested_strategy`` field / ``strategy()`` factory, and a
-# runtime consumer calling ``typing.get_type_hints(OptimizerHint)`` (a docs
-# generator, a runtime-validation library, an IDE bridge) must be able to
-# resolve that name from this module's globals - a ``TYPE_CHECKING``-only import
-# leaves the postponed annotation unresolvable and raises ``NameError``. There
-# is NO import cycle to guard against: ``nested_fetch`` and its transitive
-# imports (``plans`` / ``join_taxonomy`` / ``utils.connections`` /
-# ``exceptions``) never import this module, so a plain runtime import is the
-# smallest correct fix.
+# Runtime annotation evaluation on ``OptimizerHint`` resolves ``StrategySelection``
+# from this module's globals.
 from .nested_fetch import StrategySelection, resolve_strategy
-
-# ``Prefetch`` is imported at runtime (not under ``TYPE_CHECKING``) because
-# ``_require_prefetch`` performs a real-class ``Prefetch`` validation;
-# the field annotation ``Prefetch | None`` is also string-deferred by
-# ``from __future__ import annotations``, but the runtime check is the
-# load-bearing surface here.
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -105,11 +89,8 @@ def _require_strategy(name: object) -> StrategySelection:
     its name-or-class test asks the real type and never reads ``__class__``,
     so a non-``str`` lookalike takes the typed ``ConfigurationError``; what the
     value's own ``__repr__`` or a strategy's ``plan`` read raises propagates
-    unchanged. This factory check keeps only its own
-    contract: an
-    explicit ``None`` must reject here rather than resolve the
-    ``NESTED_CONNECTION_STRATEGY`` setting the way ``resolve_strategy(None)``
-    legitimately does.
+    unchanged. An explicit ``None`` is invalid for this factory.
+    ``resolve_strategy(None)`` reads the ``NESTED_CONNECTION_STRATEGY`` setting.
     """
     if name is None:
         raise ConfigurationError(
@@ -126,29 +107,28 @@ def _require_strategy(name: object) -> StrategySelection:
 class OptimizerHint:
     """Typed optimization directive for a single relation field.
 
-    Instances are created via the class-level sentinel ``SKIP`` or the
-    factory classmethods ``select_related()``, ``prefetch_related()``,
-    and ``prefetch(obj)``. Direct construction is intentionally possible
-    (the dataclass is not hidden) but the factories are the documented
-    consumer API.
+    Declare a hint with the ``SKIP`` sentinel or the factory classmethods
+    ``select_related()``, ``prefetch_related()``, ``prefetch(obj)`` and
+    ``strategy(name)``. An empty ``OptimizerHint()`` sets no override; declared on
+    a relation with a consumer-assigned resolver, it opts that relation into
+    ordinary cardinality dispatch.
 
     Attributes:
-        force_select: Force ``select_related`` regardless of cardinality.
-        force_prefetch: Force ``prefetch_related`` regardless of cardinality.
+        force_select: Request ``select_related`` when planning an ordinary
+            single-valued relation. Selecting a many-valued ordinary
+            relation with this hint raises ``ConfigurationError`` at plan time.
+        force_prefetch: Request ``prefetch_related`` in ordinary relation
+            planning. A nested connection selects its own fetch backend.
         prefetch_obj: A specific ``django.db.models.Prefetch`` instance
-            to use instead of the auto-generated lookup string.
-        skip: Exclude this relation from the optimization plan (no JOIN, no
-            ``Prefetch``); the parent row still loads the relation's link columns.
-        nested_strategy: Override the nested-connection fetch strategy for a
-            Relay connection field (a registered strategy name such as
-            ``"windowed"`` / ``"lateral"``, ``"auto"``, or a
-            ``NestedConnectionStrategy`` instance). Validated at construction
-            time through ``optimizer/nested_fetch.py::resolve_strategy``, so a
-            typo raises ``ConfigurationError`` at ``Meta.optimizer_hints`` build
-            time. The knob is schema-static and needs NO plan-cache-key change:
-            the plan cache is instance-bound (spec-029 Decision 3), so strategy
-            selection never depends on request-varying data. Strategy selection
-            MUST never depend on request-varying data outside the cache key.
+            to use in ordinary relation planning.
+        skip: Exclude this relation from the optimization plan. The parent
+            row still loads the relation's link columns.
+        nested_strategy: Override the fetch strategy for a nested Relay
+            connection with ``"windowed"``, ``"lateral"``, ``"auto"``, or a
+            ``NestedConnectionStrategy`` instance. The constructor validates
+            this choice through ``optimizer/nested_fetch.py::resolve_strategy``.
+            The extension instance's plan cache scopes this schema-static
+            choice. A strategy choice must stay independent of request data.
 
     """
 
@@ -158,27 +138,16 @@ class OptimizerHint:
     skip: bool = False
     nested_strategy: StrategySelection | None = None
 
-    # ------------------------------------------------------------------
-    # Class-level sentinel
-    # ------------------------------------------------------------------
-
-    # Populated after the class body via ``OptimizerHint(skip=True)``.
-    # Declared here as a ClassVar so the dataclass decorator ignores it.
     SKIP: ClassVar[OptimizerHint]
 
     def __post_init__(self) -> None:
         """Reject invalid flag types and conflicting directives.
 
-        Construction-time rejection is the load-bearing contract: any
-        shape beyond the four directives and the empty no-op form raises
-        ``ConfigurationError`` at ``OptimizerHint(...)`` time. This surfaces
-        mistakes at ``Meta.optimizer_hints`` build time instead of query time.
-        The walker's own priority order
-        (``skip`` -> ``prefetch_obj`` -> ``force_select`` -> ``force_prefetch``
-        in ``optimizer/walker.py::_apply_hint`` and its caller) is therefore documentation
-        of the dispatch sequence, not collision arbitration - every
-        conflict the priority order would have arbitrated has already
-        been rejected here.
+        Rejecting at construction surfaces a conflicting hint at
+        ``Meta.optimizer_hints`` build time, so the walker's priority order
+        (``skip`` -> ``prefetch_obj`` -> ``force_select`` -> ``force_prefetch``,
+        ``optimizer/walker.py::_apply_hint``) documents the dispatch sequence and
+        arbitrates no collision.
         """
         flag_names = ("force_select", "force_prefetch", "skip")
         invalid_flags = [name for name in flag_names if type(read_attr(self, name)) is not bool]
@@ -216,8 +185,6 @@ class OptimizerHint:
                     "with SKIP (skip=True), prefetch(obj), or select_related(); force_prefetch "
                     "is redundant but allowed.",
                 )
-            # Route the name through ``_require_strategy`` for typo-loud
-            # ConfigurationError parity (module-level import above; no cycle).
             _ = _require_strategy(self.nested_strategy)
 
     # ------------------------------------------------------------------
@@ -240,29 +207,27 @@ class OptimizerHint:
 
     @classmethod
     def select_related(cls) -> OptimizerHint:
-        """Force ``select_related`` for this field."""
+        """Request ``select_related`` when planning a single-valued relation."""
         return cls(force_select=True)
 
     @classmethod
     def prefetch_related(cls) -> OptimizerHint:
-        """Force ``prefetch_related`` for this field."""
+        """Request ``prefetch_related`` when planning this ordinary relation."""
         return cls(force_prefetch=True)
 
     @classmethod
     def prefetch(cls, obj: _PrefetchAny) -> OptimizerHint:
         """Use a specific ``Prefetch`` object for this field.
 
-        This is a leaf operation. The consumer-provided queryset is the
-        source of truth, and nested selections under this field are not
-        walked by the optimizer. On a ``Prefetch`` without ``to_attr``, its
-        queryset's model must be the lookup's target model or a proxy of it,
-        because Django builds the prefetched rows from that model;
-        ``Meta.optimizer_hints`` refuses any other seed at type build
-        (``types/base.py::_validate_optimizer_hints``).
+        This is a leaf operation in ordinary relation planning. The
+        optimizer uses the supplied object and stops walking below the field.
 
-        Type-and-message ownership lives in ``_require_prefetch``; the
-        factory must invoke it before construction so ``None`` cannot
-        collapse into the empty no-op hint (see that helper's docstring).
+        For a ``Prefetch`` with a queryset, no ``to_attr`` and a target
+        resolvable from Django model metadata, type construction checks that
+        both the query's model and the queryset's model are the lookup target
+        or a proxy of it (``types/base.py::_validate_optimizer_hints``).
+        Django handles lookup traversal when this check cannot establish
+        the target.
         """
         return cls(prefetch_obj=_require_prefetch(obj))
 
@@ -282,7 +247,4 @@ def hint_is_skip(hint: OptimizerHint | None) -> bool:
     return hint is not None and bool(hint.skip)
 
 
-# Sentinel instance - must be created after the class body so the
-# dataclass decorator has finished installing ``__init__`` and
-# ``__setattr__``.
 OptimizerHint.SKIP = OptimizerHint(skip=True)

@@ -1,21 +1,11 @@
 """``FieldMeta`` - precomputed Django field metadata for the optimizer walker.
 
-``FieldMeta`` is the canonical single source of truth for relation
-shape across the package: ``is_relation``, cardinality flags
-(``many_to_many`` / ``one_to_many`` / ``one_to_one``), ``attname``,
-``nullable``, ``related_model``, and the FK target columns. Every consumer of
-"relation cardinality + nullable + attname" should read from a
-``FieldMeta`` instance (via ``DjangoTypeDefinition.field_map`` or a
-fresh ``FieldMeta.from_django_field(...)`` call) rather than
-re-deriving the shape through raw ``getattr`` on a Django field
-descriptor.
-
-Built once per ``DjangoType`` at class-creation time (in
-``__init_subclass__``) and stored canonically on
-``DjangoTypeDefinition.field_map``. The walker reads that cached map
-for registered types; the unregistered fallback stamps the same
-``FieldMeta`` shape via ``from_django_field`` rather than leaking raw
-Django descriptors into the walk.
+A ``DjangoType`` builds its canonical ``DjangoTypeDefinition.field_map``
+at class creation. Consumers reuse its snapshots when a registered
+definition supplies them. For an unregistered model, the walker builds
+the same snapshot shape from Django descriptors. Callers read attributes
+absent from the snapshot, such as the forward M2M reverse query name,
+from the Django descriptor that owns them.
 """
 
 from __future__ import annotations
@@ -31,6 +21,7 @@ from django_strawberry_framework.utils.relations import (
     RelationLink,
     instance_accessor,
     is_many_side_relation_kind,
+    is_row_key_column,
     is_source_carried_relation_kind,
     relation_bool,
     relation_kind,
@@ -42,7 +33,7 @@ if TYPE_CHECKING:
     from django.db import models
 
     from django_strawberry_framework.utils.relations import RelationKind
-    from django_strawberry_framework.utils.typing import ConcreteField, ModelField
+    from django_strawberry_framework.utils.typing import ModelField
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,65 +45,48 @@ class FieldMeta:
             key of ``DjangoTypeDefinition.field_map``.
         is_relation: Whether the field is a relation.
         many_to_many: ``True`` for M2M fields.
-        one_to_many: ``True`` for reverse FK fields.
+        one_to_many: Django's flag for reverse FK and forward
+            ``GenericRelation`` descriptors.
         one_to_one: ``True`` for OneToOne fields (forward or reverse).
-        nullable: Single-relation nullability rule, cardinality-gated.
-            Many-side cardinalities (forward M2M, reverse FK, reverse
-            M2M) short-circuit to ``False`` because a manager / queryset
-            is never ``None`` - the rendered GraphQL annotation is
-            ``list[target_type]`` regardless of any underlying Django
-            ``null`` flag. Reverse OneToOne short-circuits to ``True``
-            because the related row may legitimately be absent. Every
-            other single-relation shape follows Django's ``field.null``
-            flag (with ``getattr`` defaulting to ``False`` for
-            descriptors that omit it). The cardinality gate is applied
-            in ``from_django_field`` so consumers can read ``nullable``
-            directly without re-checking ``many_to_many`` /
-            ``one_to_many`` first; this defends future
-            schema work against corruption from ``ForeignObjectRel``'s class-level
-            ``null=True`` default leaking through.
+        nullable: ``False`` for many-side relations, including forward
+            ``GenericRelation``. ``True`` for reverse one-to-one, where the
+            related row may be absent. Other fields, including scalars,
+            follow Django's ``null`` flag and default to ``False`` when the
+            descriptor omits it. Schema finalization and consumer annotations
+            determine the published GraphQL shape.
         related_model: The target model class for relations, or ``None``.
-        attname: The DB column name (e.g., ``category_id`` for a FK).
-            ``None`` for reverse relations, non-FK fields, and every
-            relation that stores no column of its own (forward M2M,
-            ``GenericRelation``, ``GenericForeignKey`` - Django fills their
-            ``attname`` with the relation name, which the stamp drops so
-            every non-``None`` value is a real column).
-        target_pk_name: The related model's concrete primary-key field
-            name, or ``None`` for non-relations / unresolved relation
-            targets.
+        attname: Django's Python attribute for a stored value, such as
+            ``category_id`` for a foreign key or ``title`` for a scalar.
+            A non-concrete or many-to-many relation leaves it unset.
+            The FK-id stub uses it to check and read the instance attribute.
+        target_pk_name: The related model's primary-key field name,
+            including a composite key field's name, or ``None`` for an
+            unresolved target.
         fk_id_elision_eligible: Whether a forward single relation can
             satisfy an id-only child selection from the source row's
             local FK column without loading the related object. This is
             false for many-side relations, reverse relations, non-PK
             ``to_field`` relations, unresolved targets, and composite
             primary keys.
-        link_carrier_attnames: The columns that carry the relation's key,
-            read from its link (``utils/relations.py::relation_link``): for a
-            forward FK / one-to-one / ``ForeignObject``, its own carriers on the
-            source row (``("category_id",)``, a one-column ``ForeignObject``'s
-            ``("p_id",)`` although its ``attname`` is the relation name), and
-            for the reverse ``GenericRel`` of a ``GenericRelation``, the source
-            row's ``object_id`` column; for a
-            reverse FK / reverse one-to-one, the child's carriers (one entry per
-            ``from_fields`` member of a reverse ``ForeignObject``). ``()`` for
-            every other shape. Django's prefetch attach reads every one of them.
-        link_target_attnames: The columns those carriers reference, index for
-            index, for the same shapes: a forward relation's target columns on
-            the related model (its pk, a ``to_field``, every ``to_fields``
-            member, where Django's single-target ``target_field`` has nothing
-            for a multi-column ``ForeignObject``), a reverse relation's columns
-            on the source row. ``()`` for every other shape.
-        source_target_attnames: For a relation whose link targets the SOURCE
-            row - a reverse FK / reverse one-to-one, or an M2M in either
-            direction through its through table's source-side FK - the source
-            columns the link targets that are not part of the source's primary
-            key (a non-pk ``to_field``, a ``ForeignObject``'s ``to_fields``, a
-            through FK's ``to_field``); ``()`` when every target is a
-            primary-key member (always loaded) and for a relation carried
-            by the source row (a forward single relation, a reverse
-            ``GenericRel``). Django's prefetch attach and per-parent filter read them
-            on each source row.
+        link_carrier_attnames: Django attribute names of the link carriers.
+            For a forward single relation or reverse ``GenericRel``, the source
+            row carries them. A one-column ``ForeignObject`` can carry
+            ``("p_id",)`` even though the raw descriptor's ``attname`` is the
+            relation name. For a reverse FK or reverse one-to-one, the
+            related row carries them, one per link field. Other shapes
+            store ``()`` here.
+        link_target_attnames: Django attribute names of the columns those
+            carriers reference, in link order. For a forward single relation
+            or reverse ``GenericRel``, they belong to the related row.
+            For a reverse FK or reverse one-to-one, they belong to the source
+            row. A multi-column ``ForeignObject`` retains all link targets
+            here even though Django's ``target_field`` has no single target.
+        source_target_attnames: When a link targets the source row, the
+            Django attribute names of the non-primary-key columns it targets.
+            This covers reverse FK, reverse one-to-one, M2M through its
+            source-side FK in either direction, and forward ``GenericRelation``.
+            Primary-key columns are already loaded. Source-carried links
+            and links targeting only the source key store ``()`` here.
         auto_created: Django's auto-created flag. ``True`` for reverse
             descriptors and concrete MTI parent links.
         accessor_name: The attribute name relation rows are reached
@@ -165,23 +139,22 @@ class FieldMeta:
 
     @property
     def relation_kind(self) -> RelationKind:
-        """Return this relation's GraphQL/runtime cardinality classifier."""
+        """Classify this relation for optimizer traversal."""
         return relation_kind(self)
 
     @property
     def is_many_side(self) -> bool:
-        """Return whether this relation resolves as a GraphQL list."""
+        """Return whether this relation has many-side cardinality."""
         return is_many_side_relation_kind(self.relation_kind)
 
     @property
     def source_link_attnames(self) -> tuple[str, ...]:
-        """Columns the SOURCE row must carry so traversing this relation reads no deferred field.
+        """Return source-row attribute names the walker keeps in the projection.
 
-        A relation carried by the source row (a forward single relation, a
-        reverse ``GenericRel``): its own carrier columns (``link_carrier_attnames``);
-        for every other relation, the non-pk source columns its link targets
-        (``source_target_attnames``). ``()`` for every relation that needs only
-        the source pk.
+        Joins, prefetch attachment and per-row traversal can read these links.
+        Source-carried relations use their carrier columns. Other relations
+        use the non-primary-key columns the link targets on the source row.
+        An empty tuple means the relation needs no extra source columns.
         """
         if is_source_carried_relation_kind(self.relation_kind):
             return self.link_carrier_attnames
@@ -205,8 +178,7 @@ class FieldMeta:
         # ``GenericRel``'s related pk) comes from the link itself: Django's
         # single-target ``target_field`` accessor raises on a multi-column
         # ``ForeignObject``, which has no single target column (``None`` here).
-        # Every other shape keeps Django's ``target_field``, which names one
-        # column for each of them (a reverse rel's child pk, an M2M's target pk).
+        # Other shapes use Django's ``target_field`` where available.
         target_field: object
         if is_source_carried_relation_kind(kind) and link.targets:
             target_field = link.targets[0] if len(link.targets) == 1 else None
@@ -229,11 +201,8 @@ class FieldMeta:
         # ``GenericForeignKey`` via ``set_attributes_from_name``). Django 5.2
         # reports the same forward M2M as ``concrete = True`` with
         # ``attname == name``, so ``concrete is False`` alone misses the floor.
-        # The walker appends ``attname`` to ``plan.only_fields`` verbatim
-        # (``walker.py::_record_relation_carriers``); a non-column name poisons
-        # the projection Django silently drops at compile time. Drop the
-        # poisoned value when the field POSITIVELY declares itself non-concrete
-        # OR is many-to-many (no source-table column on any supported Django).
+        # Keep stored instance attributes for FK-id reads. The walker
+        # projects the link columns through ``source_link_attnames``.
         if is_relation and (getattr(field, "concrete", None) is False or is_m2m):
             attname = None
         content_type_field_name = relation_name(field, "content_type_field_name")
@@ -250,7 +219,9 @@ class FieldMeta:
         # A source-carried relation's carriers (a forward single relation's, a
         # reverse ``GenericRel``'s ``object_id``) sit on the source row; every other
         # link (reverse FK / one-to-one, M2M through its through table's source
-        # FK, ``GenericRelation``) targets the source row instead.
+        # FK, ``GenericRelation``) targets the source row instead. Every ``.only()``
+        # projection loads the primary key, so only the other target columns need
+        # projecting.
         link_carrier_attnames: tuple[str, ...] = ()
         link_target_attnames: tuple[str, ...] = ()
         source_target_attnames: tuple[str, ...] = ()
@@ -259,7 +230,9 @@ class FieldMeta:
             link_carrier_attnames = link.carrier_attnames
             link_target_attnames = link.target_attnames
         if not source_carried:
-            source_target_attnames = _non_pk_attnames(link.targets)
+            source_target_attnames = tuple(
+                target.attname for target in link.targets if not is_row_key_column(target)
+            )
 
         accessor_name = instance_accessor(field)
 
@@ -295,27 +268,10 @@ class FieldMeta:
 
 
 def _target_pk_name(model: type[models.Model] | None) -> str | None:
-    """Return ``model``'s concrete primary-key field name, or ``None``.
+    """Return the model's primary-key field name, including a composite key.
 
-    ``None`` for a relation with no target model (``related_model`` is
-    ``None``), which disables FK-id elision for it.
+    An unresolved target returns ``None``.
     """
     if model is None:
         return None
     return model._meta.pk.name
-
-
-def _non_pk_attnames(fields: tuple[ConcreteField, ...]) -> tuple[str, ...]:
-    """Attnames of ``fields`` that are not members of their model's primary key.
-
-    Every ``.only()`` projection loads the primary key (each member of a
-    ``CompositePrimaryKey`` included), so only the remaining columns need an
-    explicit projection entry.
-    """
-    attnames: list[str] = []
-    for field in fields:
-        meta = field.model._meta
-        pk_attnames = {pk_field.attname for pk_field in meta.pk_fields}
-        if field.attname not in pk_attnames:
-            attnames.append(field.attname)
-    return tuple(attnames)

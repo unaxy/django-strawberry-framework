@@ -1,10 +1,10 @@
 """Parent/child join-condition taxonomy for nested-connection fetch planning.
 
-The shared vocabulary for HOW a child row joins back to its parent, classified
-once per relation field instead of re-derived from ``relation_kind`` string
-checks at each consumer. Modeled on graph-node's join-condition taxonomy (its
-RFC-0001 "types A-D": derived vs stored x scalar vs list), translated to the
-four Django relation shapes the package plans:
+The classifier owns the join metadata for window partitions, child projections
+and correlated fetches. The topology follows graph-node's join-condition
+taxonomy (RFC-0001 "types A-D", derived or stored, scalar or list). Reverse FK,
+reverse O2O, M2M and generic relations are window candidates. A single-valued
+forward relation contributes projection metadata.
 
 ======================  =====================  ==========================
 Django relation          graph-node analog      join shape
@@ -19,42 +19,21 @@ forward FK / O2O         D (parent stores the   ``UNSUPPORTED`` - single-
 ``GenericRelation``      B (child stores a      ``DIRECT_FK`` - the child
 (``generic``)            parent id + a morph    ``object_id`` column carries
                          content type)          the parent id; the content
-                                                type is a constant WHERE, and
-                                                ``parent_link_field`` stays
-                                                ``None`` so lateral degrades
-                                                to the windowed body
+                                                type is a constant WHERE.
+                                                Without an FK link, lateral
+                                                delegates to the window.
 ======================  =====================  ==========================
 
-One classification (``classify_relation_join``) carries every join-derived
-fact the fetch strategies need:
+``classify_relation_join`` returns the ORM partition expression, the related-row
+projection entries and any link fields needed to correlate a child query.
+Projection writers use ``prefetch_attach_columns`` for the complete tuple.
+Django's through-table lookup supplies its own M2M attach values.
 
-- ``windowable`` + ``partition_expr`` - the windowed-prefetch strategy's
-  ``PARTITION BY`` input.
-- ``parent_join_columns`` - the child columns a prefetch ``.only()`` must
-  load so Django can attach prefetched rows to parents (the window's
-  ``PARTITION BY`` column is ``partition_expr``, not this slot).
-- ``lateral_shape`` - the Postgres LATERAL strategy's
-  join-SQL selector (``optimizer/lateral_fetch.py``: a ``DIRECT_FK`` shape
-  correlates the child table directly; a ``THROUGH_TABLE`` shape joins the
-  M2M through table inside the lateral subquery; ``UNSUPPORTED`` never
-  plans).
-
-A ``DIRECT_FK`` link's columns come from one reader,
-``utils/relations.py::relation_link``: a relation's ``attname`` is its carrier
-column only for a ``ForeignKey``, never for a plain ``ForeignObject``, so the
-partition, the attach columns and the correlated-fetch link field all derive
-from the link's carrier fields instead, and a forward relation's attach
-columns from the link's target fields (never Django's single-target
-``target_field``, which a multi-column ``ForeignObject`` does not have).
-
-The planner classifies the RAW Django relation field (or rel descriptor): the
-forward-M2M reverse query name lives only on ``field.remote_field``. A
-``FieldMeta`` classifies too (the projection writers hand one in), reading its
-precomputed ``link_carrier_attnames`` / ``link_target_attnames`` slots; it
-carries no link field, so its ``parent_link_field`` stays ``None``. The field
-is Django's (or a synthetic test double), so its metadata is read plainly
-through ``read_attr(value, name, None)``: an attribute a shape omits reads as
-``None``, and nothing is guarded.
+The nested planner classifies the raw Django relation. The ordinary projection writer can
+classify a ``FieldMeta`` snapshot. It can read the stamped carrier and target
+attnames or project the related pk for M2M. The M2M window path and through
+links require the raw relation. Optional partition and link metadata can
+be absent. Recognized shapes can still require related-model metadata.
 """
 
 from __future__ import annotations
@@ -93,9 +72,7 @@ class LateralJoinShape(enum.Enum):
     UNSUPPORTED = "unsupported"
 
 
-# The relation kinds a windowed prefetch can partition: every many-valued
-# shape plus the reverse one-to-one (whose child row also carries the parent
-# id). Single-valued FORWARD relations have no windowable parent partition.
+# Candidate kinds for windowed prefetch. Each also needs a resolved partition.
 WINDOWABLE_RELATION_KINDS: frozenset[RelationKind] = frozenset(
     {
         "many",
@@ -108,38 +85,26 @@ WINDOWABLE_RELATION_KINDS: frozenset[RelationKind] = frozenset(
 
 @dataclass(frozen=True)
 class RelationJoinDescriptor:
-    """Everything join-shaped one relation field implies for fetch planning.
+    """Describe the resolved metadata for one relation join.
 
-    ``partition_expr`` is the parent-side partition the windowed strategy
-    hands to ``PARTITION BY`` (``None`` when not ``windowable``) and the one
-    column the composite-index advisory equality-constrains;
-    ``parent_join_columns`` are the child columns a prefetch ``.only()`` must
-    load for the attach (one per link carrier for a reverse link, the related
-    pk for an M2M, the link's target columns for a forward relation; ``()``
-    when none resolves - the caller logs and degrades).
+    ``partition_expr`` is the ORM name or path supplied to the window's
+    ``PARTITION BY``. ``parent_join_columns`` contains the related-row projection
+    entries: carrier attnames for a reverse link, the related pk for M2M,
+    target attnames for a forward link, or the object-ID attname for a
+    generic relation. It is empty when no entries resolve.
 
-    ``parent_link_field`` / ``through_child_field`` are the resolved LINK
-    FIELD OBJECTS a correlated fetch joins on (the lateral backend today;
-    any future strategy or the polymorphic work reads the same resolved
-    facts instead of re-walking ``remote_field`` / ``m2m_field_name``):
-    for ``DIRECT_FK`` the child-side FK whose column carries the parent id
-    (``through_child_field`` is ``None``), set only when that link passes
-    ``utils/relations.py::is_single_column_foreign_key`` (a ``ForeignObject``
-    link of any width has no single ``column`` / ``db_type`` to join or cast on,
-    so the correlated strategies refuse it and the windowed body serves it); for
-    ``THROUGH_TABLE`` the through table's parent-side FK and child-side FK
-    respectively; ``None`` when the shape is ``UNSUPPORTED``.
+    The correlated strategies use the resolved ``parent_link_field`` and,
+    for ``THROUGH_TABLE``, ``through_child_field``. For ``DIRECT_FK``, a resolved
+    link is the child-side FK accepted by ``utils/relations.py::is_single_column_foreign_key``.
+    A reverse ``ForeignObject`` with one carrier can window on that carrier.
+    It has no eligible correlated link. Multiple carriers leave the
+    nested connection to per-parent resolution.
 
-    ``content_type_column`` is the child ``content_type_id`` attname a
-    ``GenericRelation`` needs alongside the ``object_id`` partition column:
-    Django's prefetch attach key is ``(object_id, content_type_id)``, and the
-    composite-index advisory recommends ``(content_type_id, object_id, ...)``
-    because every generic query also carries a constant morph WHERE. ``None``
-    for every non-generic shape.
-
-    ``prefetch_attach_columns`` is the derived attach-complete set projection
-    writers must ``.only()`` (every connector, plus morph when present) so
-    attach never deferred-refetches any part of the key.
+    For a ``GenericRelation``, ``content_type_column`` is the child attname
+    paired with the object ID in Django's attach key. Django constrains
+    the content type at fetch time. When both columns belong to the child
+    table, the index advisory can use the content-type prefix before the
+    object-ID column.
     """
 
     kind: RelationKind
@@ -153,14 +118,12 @@ class RelationJoinDescriptor:
 
     @property
     def prefetch_attach_columns(self) -> tuple[str, ...]:
-        """Child columns a prefetch ``.only()`` must load for the attach.
+        """Return the related-row attnames a prefetch projection must include.
 
-        Every ``parent_join_columns`` entry (a multi-column ``ForeignObject``
-        attaches on all of its carriers); for a ``GenericRelation`` also
-        ``content_type_column`` - ``GenericRelatedObjectManager.
-        get_prefetch_querysets`` builds ``rel_obj_attr`` as
-        ``(object_id, content_type_id)``. Empty when neither resolves (callers
-        log and degrade). Order matches the attach key.
+        Include each compound link component and both values of a generic
+        attach key, in object-ID then content-type order. An M2M contributes
+        the related pk. Django supplies the M2M attach values from the
+        through table. Return an empty tuple when there are no entries.
         """
         if self.content_type_column is None:
             return self.parent_join_columns
@@ -168,13 +131,12 @@ class RelationJoinDescriptor:
 
 
 def _partition_expr(field: object) -> str | None:
-    """Return the parent-side partition expression Django's M2M prefetch attach uses.
+    """Return the ORM path for the parent's M2M window partition.
 
-    ``remote_field.attname or remote_field.name`` - exactly what upstream's
-    ``_optimize_prefetch_queryset`` partitions by (spec-033 Decision 4): the
-    child's forward M2M field name for a reverse M2M (``"genres"``), and the
-    target's reverse query name for a forward M2M (``"books"`` - NOT the
-    accessor when ``related_name`` is absent).
+    Strawberry-Django's ``_get_hints_from_django_relation`` selects the name
+    used by ``_optimize_prefetch_queryset`` (spec-033 Decision 4). A reverse
+    M2M uses the child's forward M2M field name. A forward M2M uses the
+    target's reverse query name, which can differ from its accessor.
     """
     remote_field = read_attr(field, "remote_field", None)
     return optional_instance(
@@ -225,37 +187,27 @@ def _forward_join_columns(field: object) -> tuple[str, ...]:
 
 
 def _generic_child_attname(field: object, name_attr: str) -> str:
-    """Return the child column attname a ``GenericRelation`` names via ``name_attr``.
+    """Resolve a GenericRelation's named child field to its ORM attname.
 
-    A ``GenericForeignKey`` stores the parent id in an ordinary column
-    (``object_id`` by default) and pairs it with a content-type FK; the
-    ``GenericRelation`` names both via ``object_id_field_name`` /
-    ``content_type_field_name``, and this resolves either name to the child
-    column's attname. The windowed prefetch partitions by the ``object_id``
-    attname (the content type is a constant WHERE, not part of the partition -
-    Laravel morphMany precedent) and constrains the ``content_type`` attname by
-    EQUALITY (Django's alias-late morph WHERE), so the content-type column
-    belongs ahead of ``object_id`` in a covering composite index even though it
-    is not part of the partition.
-    ``get_field`` resolves for a genuine ``GenericRelation``, so no defensive
-    ``FieldDoesNotExist`` swallow is needed once both inputs exist.
+    The relation must name both the object-ID field and the content-type
+    FK. Django's ``Options.get_field`` resolves each declared name on the
+    related model.
     """
     related_model = read_attr(field, "related_model")
     child_field_name = read_attr(field, name_attr)
-    # A resolved child field's ``attname`` is its column name, a string.
     child = call_method(read_attr(related_model, "_meta"), "get_field", child_field_name)
     return require(read_attr(child, "attname"), is_str)
 
 
 def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescriptor:
-    """Classify one raw Django relation field into its join descriptor.
+    """Describe one Django relation field or optimizer field snapshot.
 
-    Pure and side-effect-free; safe to call at plan time on every nested
-    connection (the field flag reads are attribute lookups). An unwindowable
-    or unresolvable shape classifies as
-    ``windowable=False`` / ``partition_expr=None`` and the caller decides the
-    fallback posture (``nested_planner.py::plan_connection_relation`` leaves an
-    unwindowable relation unplanned for per-parent resolution).
+    The reads use model metadata and perform no queries. Unsupported kinds
+    and candidate relations without a single resolved partition return
+    ``windowable=False`` with no partition. The planner leaves those
+    relations to per-parent resolution. Recognized kinds still require
+    their model metadata, including the related pk for M2M and both named
+    child fields for a generic relation.
     """
     kind = relation_kind(field)
     is_m2m = kind == "many"
@@ -265,15 +217,10 @@ def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescrip
     content_type_column = None
     partition: str | None = None
     if kind == "generic":
-        # GenericRelation: partition by the child ``object_id`` COLUMN and
-        # attach on the same column; the content type is an alias-late WHERE
-        # Django's ``GenericRelatedObjectManager.get_prefetch_querysets`` adds at
-        # fetch time (never the planner - resolving it early is wrong-alias DB I/O;
-        # see ``nested_planner.py::plan_connection_relation``), never part of the
-        # partition. ``parent_link_field``
-        # STAYS None so the lateral backend refuses at ``_build_lateral_spec``
-        # and the strategy degrades to the windowed body - no
-        # ``LateralJoinShape.GENERIC`` arm exists (or is wanted).
+        # The object ID partitions the window. Django's generic manager
+        # constrains the content type at fetch time on the effective alias and
+        # reads both values to attach each row. Without a resolved FK link,
+        # lateral delegates this direct join to the windowed strategy.
         partition = _generic_child_attname(field, "object_id_field_name")
         parent_join_columns = (partition,)
         content_type_column = _generic_child_attname(field, "content_type_field_name")

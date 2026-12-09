@@ -238,11 +238,9 @@ def test_scalar_only_generic_connection_has_no_per_row_refetch() -> None:
 
 @pytest.mark.django_db
 def test_lateral_strategy_generic_connection_degrades_to_windowed() -> None:
-    """A generic connection under the lateral strategy degrades to the windowed body.
+    """The lateral strategy delegates a generic relation to the windowed strategy.
 
-    ``parent_link_field`` is ``None`` for the generic join, so the lateral
-    backend refuses at ``_build_lateral_spec`` and the auto strategy runs the
-    already-windowed ORM query - no error, correct rows.
+    The generic relation has no resolved FK link for lateral correlation.
     """
     branch = Branch.objects.create(name="Central")
     for index in range(3):

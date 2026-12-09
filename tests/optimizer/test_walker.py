@@ -2227,15 +2227,7 @@ def test_plan_force_select_hint_raises_for_many_side_relation() -> None:
 
 
 def test_plan_no_flag_hint_falls_through_to_default_dispatch() -> None:
-    """``OptimizerHint()`` with no flag set is a no-op: the walker falls back to default cardinality dispatch.
-
-    Pins the ``_apply_hint`` ``return False`` branch.  The four documented
-    factories (``SKIP``, ``select_related()``, ``prefetch_related()``,
-    ``prefetch(...)``) all set exactly one flag, but a consumer who
-    constructs ``OptimizerHint()`` with no args lands here.  The walker
-    must treat it as if no hint were present, not silently skip the
-    field or do something unexpected.
-    """
+    """An empty hint preserves the default single-relation join and projection."""
     ItemType = _item_stand_in()
     _register_type_definition(Item, ItemType, optimizer_hints={"category": OptimizerHint()})
     plan = plan_optimizations([_sel("category", selections=[_sel("name")])], Item)
@@ -2632,16 +2624,11 @@ def test_generic_connection_node_selection_projects_content_type_column() -> Non
 
 
 def test_optimizer_walker_plans_root_from_resolver_return_type_when_secondary() -> None:
-    """A root resolver returning a secondary plans from the secondary's hints.
+    """Plan the secondary type's declared prefetch when the root returns that type.
 
-    Register an ``ItemType`` primary with ``OptimizerHint.SKIP`` on
-    ``category`` and an ``AdminItemType`` secondary with
-    ``OptimizerHint.force_prefetch()`` on ``category``. With
-    ``source_type=AdminItemType``, the planner must use the secondary's
-    hint (force_prefetch), not the primary's SKIP. Without the
-    origin-type threading, ``_resolve_field_map(Item)`` would route through
-    ``registry.get(Item)`` -> ``ItemType``, and the SKIP would suppress
-    the relation entirely.
+    The planner uses the secondary's ``OptimizerHint.prefetch_related()`` on
+    ``category``. The primary type excludes the same relation with
+    ``OptimizerHint.SKIP``.
     """
 
     class ItemType(DjangoType):
@@ -3306,20 +3293,15 @@ def test_nested_connection_first_page_total_count_keeps_count_and_skips_probe() 
 def test_nested_connection_offset_window_count_free_unless_total_selected() -> None:
     """An ``after``-offset window is count-free unless ``totalCount`` is selected.
 
-    The fetch-mode policy forces no ``_dst_total_count`` onto an ``offset > 0``
-    window by its shape: an offset page composes the count-free hasNextPage
-    probe with the abs-first marker. The single ``WindowRangePlan.fetch_mode``
-    decision resolves an edges-only / hasNextPage-only offset page to ``PROBED``
-    (``with_total_count=False``), so it carries NO ``_dst_total_count``
-    annotation; selecting ``totalCount`` resolves it to ``COUNTED`` and keeps the
-    annotation.
+    The edges-only offset page carries no ``_dst_total_count`` annotation; selecting
+    ``totalCount`` keeps it.
     """
     after_offset_1 = to_base64("arrayconnection", "1")
 
     types = _connection_relay_types()
     genre_model, genre_type = types["Genre"]
 
-    # Edges-only offset page -> count-free (probe + marker composed).
+    # Edges-only offset page -> count-free.
     edges_only = plan_optimizations(
         [
             _conn_sel(
@@ -3581,8 +3563,8 @@ def test_nested_connection_two_level_recursion() -> None:
     assert "_dst_genres_connection" in inner_to_attrs
 
 
-def test_child_plan_projections_include_connector_and_ordering_columns() -> None:
-    """The windowed child ``.only()`` includes the connector column from the edge selection."""
+def test_child_plan_projects_the_reverse_fk_connector() -> None:
+    """Load the reverse FK shelf_id for attachment when the node selects only title."""
     types = _connection_relay_types()
     shelf_model, shelf_type = types["Shelf"]
     plan = plan_optimizations(
@@ -5161,17 +5143,10 @@ def _shelf_types_with_consumer_books(
 
 
 def test_consumer_assigned_relation_left_fully_unplanned() -> None:
-    """A consumer-owned relation gets NO prefetch, NO resolver keys, only its link columns.
+    """Keep sibling projection and skip relation planning when no hint is declared.
 
-    The #697-class gap: a walker that trusted the model shape for a relation whose
-    generated resolver the consumer REPLACED (``finalizer.py`` skips attaching one
-    via ``consumer_assigned_relation_fields``) would pay a speculative Prefetch the
-    consumer's resolver may never consume AND record ``planned_resolver_keys`` for
-    the walked subtree, silencing the subtree's real N+1 under strictness. The
-    spec-033 Decision 6 fallback discipline applies instead: fully unplanned,
-    strictness-visible. Sibling scalars keep their projection, and the parent row
-    keeps the relation's link columns (``FieldMeta.source_link_attnames``; none
-    for this reverse FK over the pk).
+    The plan leaves prefetch and resolver keys empty. The reverse FK in this
+    fixture needs only the parent primary key as its source link.
     """
     shelf_model, shelf_type = _shelf_types_with_consumer_books()
     plan = plan_optimizations(

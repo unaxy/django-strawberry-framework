@@ -10901,18 +10901,12 @@ def test_anonymous_inline_fragment_with_total_count_resolves() -> None:
 
 @pytest.mark.django_db
 def test_anonymous_inline_fragment_sibling_of_edges_resolves() -> None:
-    """An anonymous inline fragment SIBLING of ``edges`` (wrapping ``totalCount``) resolves.
+    """An anonymous fragment beside ``edges`` preserves the total and page.
 
-    Distinct from ``test_anonymous_inline_fragment_with_total_count_resolves`` (which
-    keeps ``totalCount`` a bare connection child and puts the anonymous fragment at the
-    NODE level): here the anonymous fragment (``... { totalCount }``, ``type_condition=
-    None``) is a direct connection child sitting BESIDE a plain ``edges { node { name } }``
-    selection, with ``first: 2`` paginating; the anonymous ``InlineFragment`` shell
-    carries ``name=None``.
-
-    The walker descends fragment shells via ``is_fragment`` before reading any
-    name, so the COUNT still fires through the fragment (``totalCount == 3``) while
-    the page stays bounded to ``first: 2``.
+    Strawberry's inline fragment for ``... { totalCount }`` has no type
+    condition. The adapter recognizes it by the ``type_condition``
+    attribute. It includes the total of three while ``first: 2`` limits
+    the page to two rows.
     """
     _seed_genres("Alpha", "Beta", "Gamma")
 
@@ -10937,13 +10931,12 @@ def test_anonymous_inline_fragment_sibling_of_edges_resolves() -> None:
 
 @pytest.mark.django_db
 def test_anonymous_inline_fragment_with_directive_around_node_field_resolves() -> None:
-    """A directive-bearing anonymous inline fragment around a node-level field resolves.
+    """Skipping a typeless node fragment leaves only genre names on the page.
 
-    Second report shape: ``edges { node { name ... @skip(if: true) { id } } }`` - the
-    anonymous inline fragment (``name=None``) wraps a node-level ``id`` under
-    ``@skip(if: true)``. The walker evaluates ``should_include`` and descends fragments
-    via ``is_fragment`` before any name read, so the skipped ``id`` is pruned and the
-    page resolves to the genre names alone (bounded to ``first: 2``).
+    Strawberry carries an absent ``type_condition`` on the inline fragment.
+    The adapter recognizes that attribute and applies the fragment's
+    ``@skip`` before reading its children. The response omits ``id`` and
+    keeps the two rows selected by ``first: 2``.
     """
     _seed_genres("Alpha", "Beta", "Gamma")
 
