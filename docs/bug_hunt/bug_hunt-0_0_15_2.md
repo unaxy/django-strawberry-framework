@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 594 done, 82 to do. The CHANGELOG entries filed here moved to
+Progress: 595 done, 81 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3934,6 +3934,13 @@ Progress: 594 done, 82 to do. The CHANGELOG entries filed here moved to
   (`utils/querysets.py::_with_prefetch_children_served`) exist for the hazards Django passes silently (a child over
   another model's rows, Django ticket #37267; a child routed off the outer alias; a combinator child); restating a
   loud Django refusal as a `ConfigurationError` is behaviour no spec Decision names (AGENTS defect rule: scope growth)
+- [x] 1011. (robustness) not a defect: the resolver mirrors django-graphene-filters.
+  `sets_mixins.py::LazyRelatedClassMixin.resolve_lazy_class` tries the string as an absolute path, then on
+  `ImportError` retries it prefixed with the owner's module, and lets the retry's error propagate, exactly as
+  `django_graphene_filters/mixins.py::LazyRelatedClassMixin.resolve_lazy_class` does (START: mirror the shape of files
+  translated from django-graphene-filters); the first attempt's error stays on the retry's `__context__`, and the
+  finalize `ConfigurationError` names the wired set (item 867). No doc promises the message names the path as written;
+  restating it is behaviour no spec Decision names
 
 ## To do: found along the way
 
@@ -3946,10 +3953,6 @@ reference only: main has been refactored since.
   from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
   models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels
   would name a column the through table lacks on Postgres. Needs a Postgres run. Seen fixing 977, 2026-12-06
-- [ ] 1011. (robustness) An unresolvable dotted lazy `RelatedOrder` / `RelatedFilter` target (`"pkg.sets.NoSuchOrder"`)
-  reports, inside the finalize `ConfigurationError`, the `ModuleNotFoundError` of
-  `sets_mixins.py::LazyRelatedClassMixin.resolve_lazy_class`'s module-prefixed retry (`No module named
-  '<owner module>.pkg'; ... is not a package`), not the path the consumer wrote. Found fixing 867
 - [ ] 1015. (robustness) The `unread-head` refusal of item 930 reads first-party `.py` only: in `KANBAN.md` (its DB
   render), the spec corpus and standing docs a `#"..."` pinpoint behind a head `scripts/check_citations.py` cannot
   read (a code span closed before `#"`, `` `path` #"..." ``, `[`path`][ref] #"..."`, a spec file name in backticks) is
