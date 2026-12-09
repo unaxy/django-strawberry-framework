@@ -324,6 +324,7 @@ def _node_values(
     id_attr: str,
     node_ids: Iterable[object],
     *,
+    alias: str,
     required: bool,
 ) -> tuple[list[object], ModelField | None]:
     """Coerce each of ``node_ids`` to its id-slot value (``None`` where it names no row).
@@ -333,8 +334,9 @@ def _node_values(
     ``DjangoNodesField`` alike, per Strawberry's ``node_id: str`` contract - so the
     default resolver coerces it itself (a ``relay.GlobalID`` is unwrapped first),
     against the concrete field behind ``resolve_id_attr()`` through the same
-    ``relay.py::_coerce_pk_or_none`` rule the root fields' uncoercible-id check
-    uses. The coerced value both filters the queryset and keys the reorder, so an
+    ``relay.py::_coerce_pk_or_none`` rule the root fields use before calling a
+    consumer override. The default prepares values on the visibility queryset's
+    alias. The coerced value both filters the queryset and keys the reorder, so an
     id spelling a row's value differently (``"007"`` for pk ``7``, an upper-case
     UUID) still finds it, and a literal the column rejects identifies no row
     instead of leaking Django's ``ValueError`` from the filter.
@@ -355,6 +357,7 @@ def _node_values(
         _coerce_pk_or_none(
             cls,
             node_id.node_id if isinstance(node_id, relay.GlobalID) else node_id,
+            alias=alias,
         )
         for node_id in raw_ids
     ]
@@ -1112,11 +1115,10 @@ def _resolve_nodes_default(
     id_attr = cls.resolve_id_attr()
     if async_execution():
         return _resolve_nodes_async(cls, id_attr, node_ids, info=info, required=required)
-    if node_ids is None:
-        return apply_type_visibility_sync(cls, initial_queryset(cls), info, _RELAY_ASYNC_RECOURSE)
-    values, field = _node_values(cls, id_attr, node_ids, required=required)
     qs = apply_type_visibility_sync(cls, initial_queryset(cls), info, _RELAY_ASYNC_RECOURSE)
-    qs = qs.filter(**{f"{id_attr}__in": [value for value in values if value is not None]})
+    if node_ids is None:
+        return qs
+    qs, values, field = _filter_node_ids(cls, qs, id_attr, node_ids, required=required)
     return _order_nodes(cls, list(qs), values, id_attr, field=field, required=required)
 
 
@@ -1136,13 +1138,36 @@ async def _resolve_nodes_async(
     ``async for``); when ``node_ids`` is provided, materializes via
     ``async for`` and returns the order-preserving list shape.
     """
-    if node_ids is None:
-        return await apply_type_visibility_async(cls, initial_queryset(cls), info)
-    values, field = _node_values(cls, id_attr, node_ids, required=required)
     qs = await apply_type_visibility_async(cls, initial_queryset(cls), info)
-    qs = qs.filter(**{f"{id_attr}__in": [value for value in values if value is not None]})
+    if node_ids is None:
+        return qs
+    qs, values, field = _filter_node_ids(cls, qs, id_attr, node_ids, required=required)
     results = [obj async for obj in qs]
     return _order_nodes(cls, results, values, id_attr, field=field, required=required)
+
+
+def _filter_node_ids(
+    cls: type[_RelayDjangoType],
+    queryset: models.QuerySet[models.Model],
+    id_attr: str,
+    node_ids: Iterable[object],
+    *,
+    required: bool,
+) -> tuple[models.QuerySet[models.Model], list[object], ModelField | None]:
+    """Filter the visible rows on the same database used to prepare the id values."""
+    alias = queryset.db
+    values, field = _node_values(cls, id_attr, node_ids, alias=alias, required=required)
+    # Keep one alias for preparation and execution, including when a router chose it.
+    filtered = queryset.using(alias).filter(
+        **{f"{id_attr}__in": [value for value in values if value is not None]},
+    )
+    return filtered, values, field
+
+
+def uses_default_resolve_nodes(cls: type[_RelayDjangoType]) -> bool:
+    """Return whether the type uses the framework's default batch resolver."""
+    method = cls.resolve_nodes
+    return read_attr(method, "__func__", method) is _resolve_nodes_default
 
 
 # Single source of truth for the Relay resolver method names the package
@@ -1178,11 +1203,10 @@ def install_relay_node_resolvers(type_cls: type[relay.Node]) -> None:
     - When they differ, the consumer's override wins and is preserved.
 
     Same contract as ``strawberry_django/type.py::_process_type``
-    (the ``if issubclass(cls, relay.Node)`` branch). The stored-function
-    discriminator is structurally distinct from the ``__dict__``
-    membership discriminator (``is_type_of`` injection) and the
-    tuple-membership discriminator (``relay.Node in interfaces``) - the
-    three answer different questions at three lifecycle phases.
+    (the ``if issubclass(cls, relay.Node)`` branch). This installer compares
+    the inherited resolver's stored function. The ``is_type_of`` installer
+    checks class-local ``__dict__`` membership. The declaration check tests
+    whether the class or any validated interface entry subclasses ``relay.Node``.
     """
     _ = _stamp_relay_id_attr(type_cls)
     for attr, default_impl in _RELAY_RESOLVER_DEFAULTS:

@@ -100,6 +100,7 @@ from .types.relay import (
     published_node_type_name,
     require_published_node,
     require_returned_node,
+    uses_default_resolve_nodes,
 )
 from .utils import introspection
 from .utils._narrowing import (
@@ -144,10 +145,8 @@ _ResultT = TypeVar("_ResultT")
 __all__ = ("DjangoNodeField", "DjangoNodesField")
 
 
-# Module-level ledger backing the finalize-time no-Node-types check
-# (spec-032 Decision 8; the ``_helper_referenced_filtersets`` precedent -
-# ``registry.clear()`` co-clears it). Appended by BOTH factories on every
-# call; only emptiness is load-bearing, the factory-name entries aid debugging.
+# Record validated node-field declarations for the finalizer's Node-type check
+# (spec-032 Decision 8). The registry clears the ledger.
 _node_fields_declared: list[str] = []
 register_subsystem_clear(_node_fields_declared.clear, owner="relay.node_fields")
 
@@ -159,9 +158,7 @@ class _NodeTarget(NamedTuple):
     target: type[DjangoType]
 
 
-# Stamped on a typed ``DjangoNodeField`` / ``DjangoNodesField`` resolver: the factory
-# cannot see its assignment site, so ``refuse_unreturnable_node_targets`` reads the
-# target back through the built field (the ``MUTATION_CLASS_MARKER`` precedent).
+# A typed resolver carries its target for the published-field check at schema construction.
 NODE_TARGET_MARKER = "_dsf_node_target"
 
 
@@ -410,9 +407,9 @@ class GlobalIDDecode(Enum):
 class DecodeOk(NamedTuple):
     """The ``GlobalIDDecode.OK`` result of ``decode_model_global_id``.
 
-    ``pk`` is the resolved real primary-key value - the actual ``model._meta.pk``
-    value, mapped from the decoded NodeID attr where those diverge
-    (``_resolve_real_pks_batched``); ``resolved_type`` is the decoded ``DjangoType``.
+    ``pk`` is the primary-key value mapped from the decoded NodeID attribute by
+    ``_resolve_real_pks_batched``. A NodeID with no model field keeps its literal value.
+    ``resolved_type`` is the decoded ``DjangoType``.
     """
 
     status: Literal[GlobalIDDecode.OK]
@@ -494,24 +491,16 @@ def _resolve_real_pks_batched(
 ) -> list[object]:
     """Map coerced NodeID-attr values to real pks with one query per ``(type, id_attr)``.
 
-    ``_coerce_pk_or_none`` coerces a node id against ``resolve_id_attr()``: ``"pk"`` for
-    the default, a non-pk column for a consumer ``id: relay.NodeID[...]`` annotation. The
-    READ node field filters ``{id_attr: value}`` and works off the row, so it never needs
-    the pk; every WRITE consumer of ``decode_model_global_id`` and of the set decode
-    (``utils/write_values.py::decode_visible_relation_ids``) uses the value as an actual
-    primary key (``locate_instance``'s ``get(pk=...)``, the relation ``pk__in`` visibility
-    query), so a NodeID-attr value (a ``slug``) handed there would look up the wrong
-    column. ``pending`` carries one ``(resolved_type, coerced)`` pair per id. The default
-    (``id_attr == "pk"``: the coerced value already IS the pk) and a NodeID naming no model
-    field (no column to filter, the ``_node_id_slot`` fall-through) pass through with no
-    query; every other group resolves in ONE ``id_attr__in`` query through
-    ``_real_pk_source``, ordered as ``QuerySet.first()`` orders, and each value maps to the
-    pk of the first row holding it by the column's own value (``identity_key``), so a row
-    the lookup matched only through the column's collation names no row, as ``node(id:)``
-    reads it. A value matching no row maps to ``None``, which the caller reports as the SAME
-    ``UNCOERCIBLE_PK`` not-found surface an uncoercible literal yields. Visibility is
-    enforced downstream by every consumer, so a value naming a hidden row maps to its pk
-    and is then refused there, indistinguishable from missing (no existence leak).
+    Write consumers use the result as an actual primary key (``get(pk=...)``, a relation
+    ``pk__in``), so a NodeID over a non-pk column must map to the row's pk.
+    ``pending`` carries one ``(resolved_type, coerced)`` pair per successful
+    ``_decode_and_coerce`` result. The default primary-key and no-model-field
+    shapes pass through without a query. Each remaining group reads via
+    ``_real_pk_source`` in one ``id_attr__in`` query. Each requested slot takes
+    the primary key of the first fetched row holding the requested field
+    value by ``identity_key``, in queryset order. An unmatched value maps to
+    ``None`` and the caller reports ``UNCOERCIBLE_PK``. Callers apply the
+    visibility check downstream.
     """
     results: list[object] = [None] * len(pending)
     groups: dict[tuple[type[_RelayDjangoType], str, ModelField], list[int]] = {}
@@ -541,31 +530,21 @@ def decode_model_global_id(
     *,
     schema: Schema | None = None,
 ) -> DecodeResult:
-    """Decode a typed ``GlobalID`` against ``expected_model``, non-raising.
+    """Decode a typed GlobalID for a model and return its lookup status.
 
-    The single-id entry of the mutation typed-id contract; the batched set
-    decode shares its query-free half (``_decode_and_coerce``) and its real-pk
-    step (``_resolve_real_pks_batched``). Decode the value via ``decode_global_id`` (shape-only,
-    under ``schema`` - the executing schema whose published type names a
-    ``type``-strategy slot carries; every write path threads it from its
-    resolver ``info``), verify the resolved type's model **is**
-    ``expected_model``, and coerce ``node_id`` through the resolved type's id
-    field via ``_coerce_pk_or_none`` (the SAME coercer the node field uses, so
-    an uncoercible literal never reaches the ORM as a raw ``ValueError``). The
-    coerced value is then mapped to the model's real primary key via
-    ``_resolve_real_pks_batched`` (through the active write pipeline's alias): unlike the READ
-    node field - which filters
-    ``{id_attr: value}`` and never needs the pk - every WRITE consumer here uses the
-    result as an actual pk (``get(pk=...)`` / ``pk__in`` / FK-M2M assignment), so a
-    consumer ``id: relay.NodeID[...]`` over a non-pk column must be resolved to the
-    real pk rather than handed its NodeID-attr value. Returns a :class:`DecodeResult`
-    whose :class:`GlobalIDDecode` status the caller maps to its own error surface
-    (this helper never raises a ``GraphQLError`` - the node-field raising behavior
-    stays in the node field).
+    The optional executing ``schema`` supplies the published names used by the
+    ``type`` strategy. The decoded model must match ``expected_model``. The id
+    slot is coerced through ``_coerce_pk_or_none`` and a non-pk model field is
+    resolved through ``_resolve_real_pks_batched`` on the active write
+    pipeline's alias when one is bound. A NodeID without a model field
+    keeps its literal value.
 
-    Reconsideration triggers: a write ``id`` decode bypassing this
-    primitive, a fifth ``GlobalIDDecode`` status (both status mappers add
-    arms), or a new GlobalID wire shape (``decode_global_id`` owns the parse).
+    A decode failure, a different model, or a key that identifies no row returns
+    a ``GlobalIDDecode`` status for the caller to translate.
+    Coercion and database exceptions outside the decode call can propagate.
+
+    The batched set decoder uses the same query-free ``_decode_and_coerce``
+    step, followed by ``_resolve_real_pks_batched``.
     """
     intermediate = _decode_and_coerce(value, expected_model, schema=schema)
     if intermediate.status is not GlobalIDDecode.OK:
@@ -604,11 +583,12 @@ def _interleave(
 ) -> list[object]:
     """Reassemble per-type result lists into input order with ``null`` holes.
 
-    ``positions`` carries one entry per input id: ``None`` for an
-    uncoercible-pk hole, otherwise ``(decoded_type, within-group index)``.
-    Missing/hidden positions are already ``None`` inside each per-type list
-    (``_order_nodes`` under ``required=False``). One implementation serves
-    both the sync branch and the gathering coroutine.
+    ``positions`` has one entry per input id. Each grouped id records its
+    decoded type and within-group index. A fallback coercion refusal for a
+    consumer override leaves a hole in ``positions`` represented by ``None``.
+    The default places its uncoercible, hidden, and missing results inside
+    the per-type list via ``_order_nodes`` under ``required=False``. The sync
+    branch and the gathering coroutine share this reassembly.
 
     Indexing by ``within-group index`` is what makes the per-type
     ``resolve_nodes`` return contract load-bearing - see
@@ -655,17 +635,10 @@ def _check_and_stamp_nodes(
 def _stamp_node_type(resolved_type: type[_RelayDjangoType], node: object) -> object:
     """``strawberry.cast`` a fetched node instance to the decode-resolved ``DjangoType``.
 
-    The bare ``node``/``nodes`` fields hand graphql-core a raw model
-    instance under the abstract ``Node`` annotation; concrete-type
-    selection then runs every candidate type's ``is_type_of``. For a
-    model with two registered Relay types, plain
-    ``isinstance(obj, (type_cls, model))`` answers ``True`` on BOTH
-    candidates and iteration order picks the ``__typename`` - regardless
-    of which type the GlobalID named. The cast carries the decode-routing
-    decision through to type resolution; ``install_is_type_of``'s closure
-    honors it before the isinstance fallback. The GlobalID names the type,
-    so the cast replaces any cast a consumer ``resolve_node(s)`` override
-    put on the row (on the copy; the override's object keeps its own).
+    Strawberry's abstract-type resolver honors the cast before falling back to
+    candidate checks. Without a cast, the installed ``is_type_of`` predicate can
+    accept several Relay types that share one model. The cast selects the type
+    named by the GlobalID and replaces any consumer cast on the copy.
 
     ``None`` (hidden/missing/uncoercible -> ``null``) passes through. Model
     instances are shallow-copied before stamping so a consumer that reuses
@@ -697,14 +670,10 @@ def _stamp_nodes(resolved_type: type[_RelayDjangoType], rows: Iterable[object]) 
     one shared list of weak references to those rows, so a deferred-field or
     relation load on one row loads it for all of them in one query
     (``django/db/models/query.py::ModelIterable.__iter__``); Django sets that
-    list on no other row. ``_stamp_node_type`` stamps a copy, which carries no
-    peers, and the original rows die once stamped. So a copy rejoins its
-    original's peers whenever the original had peers: the copies of rows that
-    shared one peers list get one fresh list of weak references to those
-    copies, in result order. The re-link runs no project code; it restores what
-    the copy lost. A row with no peers list (another fetch mode, a release
-    without fetch modes, a row copied or unpickled since its iteration) and a
-    row the stamp did not copy keep the state they have.
+    list on no other row. A shallow copy loses its peer list. Copies of rows
+    that shared a list get a fresh list of weak references to those copies, in
+    result order. Rows with no original peer list and rows returned without a
+    copy keep their existing state.
     """
     stamped: list[object] = []
     # Keyed by the identity of each original peers list, which the entry holds alive.
@@ -824,9 +793,7 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
         # BEFORE the resolver runs, so malformed ids would never reach the package.
         id_: Annotated[strawberry.ID, strawberry.argument(name="id")],
     ) -> object:
-        # The cooperative deadline (spec-047 Decision 9) before the decode: a refetch is a
-        # visibility-scoped query, and the decode is the step that makes one
-        # inevitable.
+        # Check the cooperative deadline before the decode and refetch work (spec-047 Decision 9).
         check_deadline(info)
         schema = info.schema
         resolved, node_id = _decode_or_graphql_error(id_, schema)
@@ -834,12 +801,14 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
         # ``SyncMisuseError`` surfaces as itself (see ``_decode_or_graphql_error``).
         _check_typed_match(pinned, resolved, schema)
         _require_published(resolved, id_, schema, info)
-        if _coerce_pk_or_none(resolved, node_id) is None:
-            # Uncoercible literal -> null with no query issued.
+        single_override = introspection.overrides(resolved, relay.Node, "resolve_node")
+        # A consumer override receives the original id after the fallback bind check.
+        custom = single_override or not uses_default_resolve_nodes(resolved)
+        if custom and _coerce_pk_or_none(resolved, node_id) is None:
             return None
         # Mode first: an async override called before a refusal leaves its coroutine unawaited.
         is_async = async_execution()
-        if not introspection.overrides(resolved, relay.Node, "resolve_node"):
+        if not single_override:
             # Strawberry's ``Node.resolve_node`` reads one id as ``resolve_nodes`` and takes
             # a bare ``next(iter(...))``; the field makes that call itself, under the guards
             # ``DjangoNodesField`` applies to it.
@@ -855,7 +824,7 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
         # (Edge cases "Async end-to-end") - the stamp then rides inside
         # ``_await_then``. It receives the decoded ``node_id`` string, exactly what
         # Strawberry's own ``relay.node()`` field passes (``Node.resolve_node(node_id:
-        # str)``); the coercion above only gates.
+        # str)``).
         result = resolved.resolve_node(node_id, info=info, required=False)
         if not is_async and inspect.isawaitable(result):
             result = reject_async_in_sync_context(
@@ -921,22 +890,17 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
     the WHOLE field - the ``[Node]!`` non-null nulls the enclosing ``data``
     (Decision 5). Every id decodes before any type check, so a malformed id
     answers ahead of an earlier unpublished, unreturnable or wrong-type one.
-    Duplicate ids resolve per position, and resolution is batched per distinct
-    decoded type (one ``resolve_nodes`` call each - Decision 4).
+    Duplicate ids resolve per position. Each dispatched type group calls
+    ``resolve_nodes`` once (Decision 4).
 
-    Consumer ``resolve_nodes`` override contract: this field calls the
-    ``resolve_nodes`` *classmethod* (preserving consumer overrides), then
-    re-assembles results by position. An override MUST return a list
-    input-ordered and 1:1 with the ``node_ids`` it received, with ``None`` for
-    missing ids - the ``_resolve_nodes_default`` / ``_order_nodes`` shape (and
-    the same positional assumption Strawberry's native batch resolver makes).
-    The obvious ``get_queryset().filter(pk__in=node_ids)`` spelling violates
-    this (unordered, shrunk for missing ids, IndexError on duplicates); the
-    ``AwaitableOrValue`` return (sync list or coroutine) is accepted in async
-    execution; a coroutine returned under ``schema.execute_sync`` is rejected
-    with ``SyncMisuseError``. A wrong-length return is rejected with a
-    ``ConfigurationError`` naming the type rather than producing silently
-    wrong rows.
+    A consumer ``resolve_nodes`` override returns an input-ordered iterable with
+    one result per requested id and ``None`` for a missing row. A raw
+    ``get_queryset().filter(pk__in=node_ids)`` can omit missing or duplicate
+    positions and does not follow the requested order. The field materializes
+    iterators before checking length and reports a wrong length with a
+    ``ConfigurationError`` naming the type. The async executor also accepts an
+    awaitable of the iterable. The sync executor refuses an awaitable with
+    ``SyncMisuseError``.
     """
     pinned = (
         None
@@ -954,29 +918,26 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
         ids: list[strawberry.ID],
     ) -> object:
         if not ids:
-            # Zero database access (spec-032 Edge cases, the nodes(ids: []) rule).
             return []
-        # The cooperative deadline (spec-047 Decision 9), after the empty-list short
-        # circuit so a request that asks for nothing is never rejected for it,
-        # and before the batch decode that leads to one query per decoded type.
+        # The cooperative deadline (spec-047 Decision 9), after the empty batch and before decode.
         check_deadline(info)
-        # Decode every id BEFORE any query - a malformed id anywhere fails the
-        # whole field (Decision 5 "Batch decode failures fail the whole field").
+        # A decode error anywhere takes precedence over type admission (spec-032 Decision 5).
         schema = info.schema
         decoded = [_decode_or_graphql_error(raw_id, schema) for raw_id in ids]
+        uses_default: dict[type[_RelayDjangoType], bool] = {}
         for raw_id, (resolved, _) in zip(ids, decoded, strict=True):
+            if resolved in uses_default:
+                continue
             _check_typed_match(pinned, resolved, schema)
             _require_published(resolved, raw_id, schema, info)
-        # Group coercible ids by decoded type - insertion-ordered, ids in input
-        # order with duplicates preserved; uncoercible positions are reserved
-        # null holes that never poison the batch ``pk__in``. Each group carries
-        # the decoded ``node_id`` strings, exactly what Strawberry's own
-        # ``relay.node()`` batch passes (``Node.resolve_nodes(node_ids:
-        # Iterable[str])``); the coercion only gates.
+            uses_default[resolved] = uses_default_resolve_nodes(resolved)
+        # Default groups coerce on the visibility queryset's alias. For an override,
+        # the fallback bind check only records null holes. It leaves the submitted id
+        # strings intact for Strawberry's ``Node.resolve_nodes`` contract.
         groups: dict[type[_RelayDjangoType], list[str]] = {}
         positions: list[tuple[type[_RelayDjangoType], int] | None] = []
         for resolved, node_id in decoded:
-            if _coerce_pk_or_none(resolved, node_id) is None:
+            if not uses_default[resolved] and _coerce_pk_or_none(resolved, node_id) is None:
                 positions.append(None)
                 continue
             node_ids = groups.setdefault(resolved, [])
@@ -990,9 +951,7 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
             # gathering coroutine".
 
             async def _gather() -> list[object]:
-                # ``resolve_nodes`` is AwaitableOrValue: the framework default returns a
-                # coroutine in async context, but a valid synchronous consumer override
-                # returns the list directly.
+                # A synchronous override can return its iterable immediately.
                 per_type = {
                     resolved_type: _check_and_stamp_nodes(
                         resolved_type,

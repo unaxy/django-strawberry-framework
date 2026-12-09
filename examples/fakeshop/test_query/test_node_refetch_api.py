@@ -51,7 +51,7 @@ from apps.library.schema import Named
 from apps.products import services
 from apps.products.models import Category, Item, Property
 from asgiref.sync import async_to_sync, sync_to_async
-from django.db import connection, models
+from django.db import connection, connections, models, router
 from django.db.models import Model, QuerySet
 from django.db.models.functions import Length
 from django.test import override_settings
@@ -96,6 +96,7 @@ from tests._idioms import (
 if TYPE_CHECKING:
     from typing import TypeAlias
 
+    from django.db.backends.base.base import BaseDatabaseWrapper
     from django.db.models.expressions import Combinable
 
     _AwareStamp: TypeAlias = models.DateTimeField[
@@ -106,8 +107,10 @@ if TYPE_CHECKING:
 # The stubs make ``TextField`` generic; the runtime class takes no subscript.
 if TYPE_CHECKING:
     _CommaListBase = models.TextField[str | list[str] | Combinable, list[str]]
+    _RoutedKeyBase = models.CharField[str | Combinable, str]
 else:
     _CommaListBase = models.TextField
+    _RoutedKeyBase = models.CharField
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -1093,6 +1096,122 @@ async def test_default_resolvers_under_upstream_fields_keep_uncoercible_id_holes
         else await _post_async(schema, query, variables=variables)
     )
     assert payload == {"data": {"node": None, "nodes": [None, {"name": row.name}]}}
+
+
+class _RoutedRefetchKey(_RoutedKeyBase):
+    """A key whose storage adapter accepts the library shard's encoding."""
+
+    @override
+    def get_db_prep_value(
+        self,
+        value: object,
+        connection: "BaseDatabaseWrapper",
+        prepared: bool = False,
+    ) -> object:
+        if connection.alias != "shard_b":
+            raise ValueError("The key's encoding belongs to shard_b.")
+        return object_result(super().get_db_prep_value, value, connection, prepared=prepared)
+
+
+@pytest.fixture(scope="module")
+def routed_refetch_model() -> type[Model]:
+    """Declare a test-only model whose key preparation depends on the database."""
+
+    class RefetchRow(Model):
+        code: _RoutedRefetchKey = _RoutedRefetchKey(primary_key=True, max_length=24)
+        name: "models.CharField[str | Combinable, str]" = models.CharField(max_length=24)
+
+        class Meta:
+            app_label = "library"
+            managed = False
+            db_table = "refetch_routed_row"
+
+        @override
+        def __str__(self) -> str:
+            return self.name
+
+    return RefetchRow
+
+
+@pytest.fixture
+def routed_refetch_row(routed_refetch_model: type[Model]) -> Iterator[Model]:
+    """Store a row with a connection-dependent key in a temporary shard table."""
+    shard = connections["shard_b"]
+    with shard.schema_editor() as editor:
+        editor.create_model(routed_refetch_model)
+    try:
+        yield routed_refetch_model._default_manager.using(shard.alias).create(
+            code="a-17",
+            name="Atlas",
+        )
+    finally:
+        with shard.schema_editor() as editor:
+            editor.delete_model(routed_refetch_model)
+
+
+@pytest.mark.skipif("shard_b" not in connections, reason="requires the sharded database layout")
+@pytest.mark.django_db(transaction=True, databases=["default", "shard_b"])
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.parametrize("root", ["node", "nodes", "native"])
+def test_refetch_coerces_on_the_visibility_queryset_alias(
+    root: str,
+    executor: str,
+    routed_refetch_row: Model,
+) -> None:
+    """An emitted id round-trips through the database its visibility hook selects."""
+    model = type(routed_refetch_row)
+    shard = connections["shard_b"]
+    assert router.db_for_read(model) == "default"
+    pk = read_attr(routed_refetch_row, "pk")
+    assert model._default_manager.using(shard.alias).get(pk=pk) == (routed_refetch_row)
+    hook_calls: list[str] = []
+
+    def get_queryset(
+        cls: type[DjangoType],
+        queryset: QuerySet[Model],
+        info: strawberry.Info[object, object],
+    ) -> QuerySet[Model]:
+        del cls, info
+        hook_calls.append(shard.alias)
+        return queryset.using(shard.alias)
+
+    node_type = make_django_type(
+        "RoutedRefetchNode",
+        model,
+        ("name",),
+        meta_extra={"globalid_strategy": "type"},
+        namespace_extra={"get_queryset": classmethod(get_queryset)},
+    )
+
+    @strawberry.type
+    class Query:
+        node: relay.Node | None = DjangoNodeField()
+        nodes: list[relay.Node | None] = DjangoNodesField()
+        native: relay.Node | None = relay.node()
+        stored: Model = strawberry.field(
+            graphql_type=node_type,
+            resolver=lambda: routed_refetch_row,
+        )
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    emitted = _post(schema, "{ stored { id name } }")
+    assert json_str(emitted, "data", "stored", "name") == "Atlas"
+    gid = json_str(emitted, "data", "stored", "id")
+    selection = "nodes(ids: [$id])" if root == "nodes" else f"{root}(id: $id)"
+    document = f"query ($id: ID!) {{ {selection} {{ ... on RoutedRefetchNode {{ name }} }} }}"
+    post = _post if executor == "sync" else async_to_sync(_post_async)
+    with (
+        CaptureQueriesContext(connection) as default_queries,
+        CaptureQueriesContext(shard) as shard_queries,
+    ):
+        payload = post(schema, document, variables={"id": gid})
+
+    answer = {"name": "Atlas"}
+    assert payload == {"data": {root: [answer] if root == "nodes" else answer}}
+    assert hook_calls == [shard.alias]
+    assert not any('"refetch_routed_row"' in entry["sql"] for entry in default_queries)
+    assert sum('FROM "refetch_routed_row"' in entry["sql"] for entry in shard_queries) == 1
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2491,8 +2610,9 @@ def test_strawberry_schema_typed_field_annotated_with_another_type_refuses_its_t
 def test_an_uncoercible_literal_outside_the_annotation_is_refused_not_null(field: str) -> None:
     """The refusal runs before the key coercion that nulls an uncoercible literal.
 
-    ``products.item:abc`` under a ``CatNode`` annotation is refused; ``products.category:abc``
-    is the documented null.
+    ``products.item:abc`` under a ``CatNode`` annotation is refused before any hook;
+    ``products.category:abc`` is the documented null, coerced on the alias of the hook's
+    queryset with no query.
     """
     services.seed_data(1)
     calls: list[str] = []
@@ -2510,10 +2630,11 @@ def test_an_uncoercible_literal_outside_the_annotation_is_refused_not_null(field
         "errors": [_unreturnable_refusal("products.item", field, column)],
     }, refused
     assert statements == 0
+    assert calls == []
     held, statements = _counted_post(
         schema,
         *_refetch_document(field, str(relay.GlobalID("products.category", "abc"))),
     )
     assert held == {"data": {"node": None} if field == "node" else {"nodes": [None]}}, held
     assert statements == 0
-    assert calls == []
+    assert calls == ["CatNode"]

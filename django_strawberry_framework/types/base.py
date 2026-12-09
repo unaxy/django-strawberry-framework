@@ -249,16 +249,15 @@ def _validate_cursor_field(
 ) -> tuple[str, ...] | None:
     """Validate ``Meta.cursor_field`` SHAPE and the Relay-Node gate (keyset cursors).
 
-    Class-creation stage of the spec-030 ``## Keyset cursors`` two-stage validation
-    (the spec-029 two-stage precedent): ``None``-short-circuits when unset;
-    otherwise requires a non-empty string sequence whose entries parse as
-    Django ``order_by`` strings over LOCAL columns (one optional leading
-    ``-``; no ``__`` relation traversal; no duplicate columns), then applies
-    the same Relay-Node gate as ``Meta.connection`` - keyset cursors only
-    mean anything on a connection-capable type. Column-level checks
-    (existence, concreteness, non-nullability, unique terminal) need the
-    settled model field surface and run at finalization via
-    ``keyset.validate_cursor_field_columns``.
+    At type creation, an unset value returns ``None``. A declaration requires a
+    non-empty, non-string sequence of Django ``order_by`` strings. Each entry
+    may have one leading ``-`` and cannot use ``__`` relation traversal. Field
+    names must be distinct after removing the direction marker. The same
+    Relay-Node gate as ``Meta.connection`` applies.
+
+    At finalization, ``django_strawberry_framework/keyset.py::validate_cursor_field_columns``
+    checks that the names resolve to distinct local concrete non-nullable columns with
+    supported ordering types and that the terminal column is unique.
     """
     if value is None:
         return None
@@ -493,9 +492,8 @@ def _id_annotation_is_relay_node_id(cls: "type[DjangoType]") -> bool:
 def _is_relay_shaped(cls: "type[DjangoType]", interfaces: tuple[type[object], ...]) -> bool:
     """Return True when ``cls`` or any entry in ``interfaces`` is a Relay-Node-shaped type.
 
-    Single source of truth for the Relay-shape predicate: every reader computes
-    the same boolean from the same inputs at its own timing, so the contract
-    stays single-sited.
+    Inspect the class and its validated interface declarations before base
+    assembly. Finalization checks the assembled class through ``implements_relay_node``.
     """
     return any(issubclass(i, relay.Node) for i in interfaces) or issubclass(cls, relay.Node)
 
@@ -1752,10 +1750,9 @@ def _select_fields(
     Called once from ``DjangoType.__init_subclass__`` and the resulting
     list is reused by ``_build_annotations`` (in this module) and
     ``_attach_generated_resolvers`` (in ``types.resolvers``) so the field
-    walk does not happen twice. Iteration order follows
-    Django's ``_meta.get_fields()`` so the generated GraphQL type's field
-    order matches Django's declared order, with reverse-side relations
-    appended at the end.
+    walk does not happen twice. Selection preserves the relative order returned
+    by ``model._meta.get_fields()``, including the placement of inherited and
+    reverse fields. A sequence in ``Meta.fields`` selects members by name.
 
     The caller threads ``fields_spec`` and ``exclude_spec`` from the
     ``_ValidatedMeta`` snapshot produced by ``_validate_meta`` so the
@@ -1896,12 +1893,9 @@ def _build_annotations(
         source_model: The Django model the type wraps. The primary-key name
             is resolved from it when ``relay.Node`` suppression is active.
         meta_name: The validated ``Meta.name`` (``None`` when unset). With
-            ``cls`` it gives the published type name
-            (``types/definition.py::surface_type_name``) that threads into
-            ``convert_field_output`` (and on to ``convert_scalar``) as the
-            generated choice enums' prefix, so a ``Meta.name``'d type's enum
-            carries the name the type publishes, whichever of its read or its
-            filterset reaches the column first.
+            ``cls``, it gives the declaration name (``types/definition.py::surface_type_name``)
+            used as the prefix when read-side synthesis first creates the
+            column's choice enum. The schema may publish a different name.
         consumer_authored_fields: Names of fields whose annotation /
             ``StrawberryField`` assignment is owned by the consumer. The
             synthesized annotation is skipped for these names so consumer

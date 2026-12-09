@@ -12,6 +12,7 @@ from strawberry.relay.exceptions import NodeIDAnnotationError
 from strawberry.utils.str_converters import to_camel_case
 
 from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import class_namespace, read_attr
 
@@ -57,20 +58,14 @@ def _check_graphql_name(name: str, subject: str) -> None:
 
 
 def surface_type_name(origin: type, name: str | None) -> str:
-    """Return the GraphQL type name ``origin`` publishes: ``name`` when set, else its re-cased class name.
+    """Return the declaration name from ``Meta.name`` or the re-cased class name.
 
-    ``name`` is the type's ``Meta.name`` (``_validate_meta`` checks it when declared).
-    Strawberry derives the surface name the same way under the default
-    ``NameConverter``: an unnamed class publishes ``to_camel_case(__name__)``
-    (``strawberry/types/object_type.py``), so ``Cat_Node`` publishes ``CatNode`` and
-    the connection, filter inputs and enums named from it follow. Derivation only:
-    the class-name fallback is not checked against the GraphQL Name grammar here,
-    since a schema's converter may publish
-    another name for a class name the grammar refuses;
-    ``DjangoTypeDefinition.graphql_type_name`` checks the result. It and the
-    read-side choice-enum prefix (``types/base.py::_build_annotations``, which runs
-    before the definition exists) both derive the name here, so a ``Meta.name``'d
-    type names its enums after the name it publishes.
+    Strawberry gives an unnamed ``Cat_Node`` class the definition name
+    ``CatNode``. Read-side annotation synthesis passes this spelling as the
+    prefix for a new choice enum before a definition or schema exists. If
+    an enum is already cached for the model field, synthesis reuses it.
+    This helper derives the name. ``DjangoTypeDefinition.graphql_type_name``
+    validates it.
     """
     return name if name is not None else to_camel_case(origin.__name__)
 
@@ -103,25 +98,14 @@ class DjangoTypeDefinition:
           ``consumer_authored_fields``, is the short-circuit input
           ``_build_annotations`` reads to skip auto-synthesis for any
           name the consumer authored.
-        - ``filterset_class`` is the per-owner ``FilterSet`` sidecar
-          populated by ``DjangoType.__init_subclass__`` from
-          ``Meta.filterset_class``; consumed by
-          ``finalize_django_types()`` phase 2.5 to bind the owning
-          ``DjangoTypeDefinition`` on the FilterSet and to materialize
-          the generated Strawberry input class as a module global of
-          ``django_strawberry_framework.filters.inputs``.
-        - ``orderset_class`` is the per-owner ``OrderSet`` sidecar
-          populated by ``DjangoType.__init_subclass__`` from
-          ``Meta.orderset_class``; consumed by
-          ``finalize_django_types()`` phase 2.5 to bind the owning
-          ``DjangoTypeDefinition`` on the OrderSet and to materialize
-          the generated Strawberry input class as a module global of
-          ``django_strawberry_framework.orders.inputs``.
-        - ``fields_class`` is the forward-reserved ``FieldSet`` sidecar
-          slot for spec-061. It intentionally stays
-          ``None`` while ``Meta.fields_class`` remains in
-          ``DEFERRED_META_KEYS``; spec-061 promotes the key and
-          populates this slot when resolver binding applies end-to-end.
+        - ``filterset_class`` and ``orderset_class`` come from the
+          corresponding ``Meta`` declarations. Finalization binds each set
+          class to its first owner. Compatible owners can reuse the class
+          with that binding. The finalizer materializes all generated input
+          classes in the corresponding ``filters.inputs`` or ``orders.inputs``
+          module.
+        - ``fields_class`` is reserved. Declaration validation rejects
+          ``Meta.fields_class``, so the definition leaves the slot empty.
         - ``connection`` is the normalized ``Meta.connection`` value
           (``{"total_count": bool} | None``) populated by
           ``DjangoType.__init_subclass__`` from the validated ``Meta``
@@ -140,23 +124,12 @@ class DjangoTypeDefinition:
           to resolve each eligible many-side relation's shape (absent keys
           default to ``DEFAULT_RELATION_SHAPE`` from ``types/base.py``,
           currently ``"connection"`` per spec-047 Decision 5).
-        - ``relation_connections`` maps each synthesized relation
-          connection's GENERATED Python attribute name to the UNDERLYING
-          relation field name (``{"books_connection": "books"}``). Written
-          once per attached sibling by the Phase-2.5 synthesis
-          (``types/finalizer.py::_synthesize_relation_connections``); the
-          suppressed shapes (``"list"`` narrowing, non-Node target,
-          consumer-authored) record nothing, so the slot's keys are exactly
-          the connections that genuinely exist. Read by
-          ``optimizer/walker.py::_walk_selections`` to recognize a nested
-          ``<field>Connection`` selection through definition metadata - the
-          same channel it uses for ``field_map`` / ``optimizer_hints`` -
-          without reaching into ``connection.py`` internals or the
-          ``_dst_synthesized_relation_connection`` field marker (spec-033
-          Decision 3). The walker resolves connection and model-field names
-          through the same boundary: an exact reverse lookup first, then an
-          authoritative forward match through the active Strawberry name
-          converter when reversal is lossy or impossible.
+        - ``relation_connections`` maps a synthesized connection's Python
+          attribute name to its Django relation field name, for example
+          ``{"books_connection": "books"}``. Finalization records an entry
+          for each attachment and can re-record it when finalization retries.
+          The optimizer matches the selected field's declared Python name
+          against this mapping (spec-033 Decision 3).
         - ``globalid_strategy`` is the raw normalized ``Meta.globalid_strategy``
           value (``"model"`` / ``"type"`` / ``"type+model"`` / a callable /
           ``None``) populated by ``DjangoType.__init_subclass__`` from the
@@ -186,14 +159,8 @@ class DjangoTypeDefinition:
           therefore no strategy - at all: no owner, an unbound set's own key,
           or a path into a model no ``DjangoType`` exposes (spec-031
           Decision 13).
-        - ``related_target_for(field_name)`` resolves the
-          ``(target_definition, model_field)`` pair the GlobalID filter's
-          request-time path walk consults segment by segment; the lookup walks
-          ``self.model._meta`` and resolves the target ``DjangoType``
-          via ``registry.get(target_model)`` (which itself honors
-          ``Meta.primary`` as its first return state, then falls back
-          to the single-registered-type rule). Returns ``None`` for
-          non-relation fields and for fields not present on the model.
+        - The optimizer and the GlobalID filter consult
+          ``related_target_for`` for registered relation target metadata.
         - ``has_custom_id_resolver_for(pk_name, pk_is_relation=...)``
           memoizes the custom id resolver check used by the optimizer's
           FK-id elision guard. It reports both an ``origin`` MRO-level id
@@ -236,10 +203,6 @@ class DjangoTypeDefinition:
     # {"list", "connection", "both"} (spec-032 Decision 7). See the
     # invariants docstring above.
     relation_shapes: dict[str, str] | None = None
-    # Walker-readable synthesis slot (spec-033 Decision 3): maps each
-    # synthesized connection's GENERATED Python attribute name to the
-    # UNDERLYING relation field name (``{"books_connection": "books"}``).
-    # See the invariants docstring above for the full read/write contract.
     relation_connections: dict[str, str] | None = None
     globalid_strategy: GlobalIDStrategy | None = None
     # Finalization-set encode/decode classification (spec-031 Decision 10).
@@ -250,16 +213,6 @@ class DjangoTypeDefinition:
     # Relay-Node type.
     effective_globalid_strategy: str | None = None
     finalized: bool = False
-    # Per-instance memoization of ``related_target_for(field_name)``
-    # results. Cache stores the full
-    # ``(target_definition, model_field) | None`` tuple keyed by field
-    # name (a ``None`` value IS a valid cached result; no in-band
-    # sentinel is required). Populated lazily on first call. Definitions are
-    # created fresh by ``DjangoType.__init_subclass__`` after every
-    # ``registry.clear()`` so stale-cache contamination is bounded to
-    # consumer code holding references to discarded definitions -
-    # which would surface the same staleness on any direct attribute
-    # read.
     _related_target_cache: dict[str, tuple[DjangoTypeDefinition, ModelField] | None] = field(
         default_factory=dict,
         repr=False,
@@ -278,17 +231,13 @@ class DjangoTypeDefinition:
 
     @property
     def graphql_type_name(self) -> str:
-        """Return the GraphQL type name Strawberry emits for this definition.
+        """Return the validated GraphQL type name for the default ``NameConverter``.
 
-        That is the name under the default ``NameConverter``; a schema's converter
-        can publish another name (``types/relay.py::published_node_type_name``).
-        Strawberry derives the surface name as ``self.name`` when set,
-        falling back to the origin class's re-cased name; the derivation is
-        ``surface_type_name``, which every call site needing it reads
-        (``finalizer.py``, ``filters/base.py``, ``filters/inputs.py`` through
-        this property, ``types/base.py::_build_annotations`` directly) so the
-        copies cannot diverge across renames. This property also checks the
-        name is a GraphQL Name.
+        Explicit ``Meta.name`` wins. Otherwise the name is the re-cased Python
+        class name. Generated types can take their prefix from this declaration
+        name. An executing schema's custom converter controls the name it
+        publishes. Validation enforces GraphQL's Name grammar and reserves
+        the introspection prefix.
         """
         published = surface_type_name(self.origin, self.name)
         _check_graphql_name(published, f"GraphQL type name for {introspection.kind(self.origin)}")
@@ -298,37 +247,18 @@ class DjangoTypeDefinition:
         self,
         field_name: str,
     ) -> tuple[DjangoTypeDefinition, ModelField] | None:
-        """Return ``(target_definition, model_field)`` for a relation field.
+        """Return the registered target definition and the Django relation field.
 
-        Walks ``self.model._meta.get_field(field_name)``; returns
-        ``None`` when the field does not exist on the model (caught
-        ``FieldDoesNotExist``) and ``None`` when the resolved field is
-        not a relation. For a relation, resolves the target model via
-        ``field.related_model`` (the canonical attribute on every
-        Django relation field - forward FK / OneToOne / M2M, reverse FK
-        / OneToOne / M2M). The target ``DjangoType`` is resolved via
-        ``registry.get(target_model)`` - the registry's own first
-        return state honors ``Meta.primary`` declarations, and the
-        fallback path preserves the single-type-no-primary rule.
-        Returns ``None`` when no ``DjangoType`` is registered for the
-        target model.
+        Django's field metadata supplies the related model. The registry
+        selects its declared ``Meta.primary`` type or its sole registered type.
+        Return ``None`` if the field is missing or has no related model, or if
+        the registry cannot resolve a target definition, including an ambiguous
+        target without a primary during collection.
+
+        Cache both results and misses on this definition after registry
+        finalization. While declarations can still change the answer, look
+        up the field and target on each call.
         """
-        # In-function import: ``registry`` stays a method-local edge so this
-        # module does not depend on it at import time (no load cycle exists
-        # either way -- ``registry.py`` keeps its ``types.*`` edges
-        # ``TYPE_CHECKING``-only). Do NOT hoist to module top.
-        from django_strawberry_framework.registry import registry  # noqa: PLC0415 - keeps registry off this module's import edges
-
-        # Memoize the lookup per field name. ``_meta.get_field`` is
-        # cheap but not free, and the registry lookup is two calls
-        # (``registry.get`` for the target type, then
-        # ``get_definition``); on the filter-evaluation hot path this
-        # adds up. Cache only valid post-finalize: pre-finalize the
-        # registry can still mutate (consumer declares more
-        # DjangoTypes), so populating the cache with a transient
-        # ``None`` would lock in a wrong answer. ``finalized`` flips
-        # exactly once and is the package's "registry is stable now"
-        # signal.
         cache_ok = registry.is_finalized()
         if cache_ok and field_name in self._related_target_cache:
             return self._related_target_cache[field_name]

@@ -975,14 +975,7 @@ def test_empty_field_surface_raises() -> None:
     assert "no GraphQL fields" in message
 
 
-# ---------------------------------------------------------------------------
-# Annotation-only scalar override matrix completion (spec-015).
-#
-# Four core override tests pin the new annotation-only scalar override
-# path; four converter-bypass tests pin Decision 7a's "consumer is
-# authoritative" contract; eleven Relay-collision tests pin Decision 7's
-# collision guard (five reject + six accept).
-# ---------------------------------------------------------------------------
+# Annotation-only scalar overrides and converter bypass.
 
 
 def test_annotation_only_scalar_field_override_wins_over_synthesized() -> None:
@@ -1004,7 +997,7 @@ def test_annotation_only_scalar_field_override_wins_over_synthesized() -> None:
 
 
 def test_annotation_only_scalar_override_populates_definition_metadata() -> None:
-    """``DjangoTypeDefinition`` carries the new ``consumer_annotated_scalar_fields`` set."""
+    """A scalar annotation belongs to the annotated and authored sets."""
 
     class CategoryType(DjangoType):
         description: int

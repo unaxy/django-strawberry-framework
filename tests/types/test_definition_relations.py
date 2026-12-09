@@ -3,15 +3,12 @@
 Three surfaces, all reached through a directly constructed or
 registry-resolved ``DjangoTypeDefinition``:
 
-- ``related_target_for``: the per-segment lookup the GlobalID filter's
-  request-time path walk and the optimizer walker consult. Covers forward FK, forward M2M, reverse FK (via
-  ``Book.loans`` -> ``Loan.book`` with ``related_name="loans"``),
-  OneToOne in both directions, scalar non-relation field, missing field,
-  ``GenericForeignKey``, unregistered target, primary-wins target
-  resolution, the post-finalize memo cache, and malformed lookup names
-  degrading to ``None``.
-- ``graphql_type_name``: the shared name-derivation rule, including the
-  origin-name fallback and the empty / invalid-name rejections.
+- ``related_target_for``: the lookup used by the GlobalID filter's path
+  walk and the nested optimizer's relation-target resolution. The tests
+  cover ordinary relation directions, missing and unregistered targets,
+  primary selection, memoization after finalization, and metadata errors.
+- ``graphql_type_name``: the default declaration name and rejection of
+  invalid GraphQL names or the reserved introspection prefix.
 - custom Relay ID-resolver detection (``has_custom_id_resolver_for`` /
   ``_is_framework_relay_id_resolver``):
   memoization, the framework-default exemptions, ``relay.NodeID``
@@ -178,12 +175,7 @@ def _malformed_definition(
     model: object = Book,
     name: str | None = None,
 ) -> DjangoTypeDefinition:
-    """Build a directly constructed definition carrying malformed metadata.
-
-    The constructor takes eleven arguments of which only three vary across
-    the malformed-metadata tests, so every such test declares its variation
-    here rather than re-inlining the full call.
-    """
+    """Build a directly constructed definition carrying malformed metadata."""
     return DjangoTypeDefinition(
         origin=origin,
         # basedpyright: the malformed model callers pass is the hostile input under test;

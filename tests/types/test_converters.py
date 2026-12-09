@@ -2141,17 +2141,9 @@ def test_relation_target_with_multiple_no_primary_surfaces_audit_error_at_finali
 
 
 # ---------------------------------------------------------------------------
-# spec-029 - convert_scalar force_nullable tri-state
-#
-# These are direct ``convert_scalar`` unit tests (the tri-state seam fires at
-# conversion time, unreachable from a live query without the override
-# machinery). ``None`` must reproduce the column-native ``field.null`` result
-# exactly (regression guard); ``True`` always widens; ``False`` always
-# narrows. The choice / Array / HStore branches each read the same single
-# ``effective_null`` value, so the override applies uniformly. Synthetic
-# models reuse the existing ``_unique_app_label`` namespacing + the
-# ``FakeArrayField`` / ``FakeHStoreField`` doubles and their monkeypatch
-# pattern.
+# Scalar nullability defaults to the column. Explicit overrides replace outer
+# nullability for scalars, choice enums and containers. Array elements keep
+# their own nullability.
 # ---------------------------------------------------------------------------
 
 
@@ -2491,7 +2483,7 @@ def test_unsupported_field_message_names_the_field_class_and_label() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _generated_owner(**columns: models.GeneratedField) -> type[models.Model]:
+def _generated_owner(**columns: "models.Field[Never, object]") -> type[models.Model]:
     """Return a fresh model declaring ``source`` (text), ``amount`` (integer) and ``columns``."""
     attrs: dict[str, object] = {
         "__module__": __name__,
@@ -2517,6 +2509,38 @@ def _length_of_source(
         null=null,
         choices=choices,
     )
+
+
+def _empty_choice_text() -> "models.TextField[str | Combinable, str]":
+    return models.TextField(choices=[])
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param(_empty_choice_text, id="scalar"),
+        pytest.param(
+            lambda: _length_of_source(models.IntegerField(choices=[(1, "O")]), choices=[]),
+            id="generated",
+        ),
+    ],
+)
+def test_selected_column_with_explicit_empty_choices_is_refused(
+    column: "Callable[[], models.Field[Never, object]]",
+) -> None:
+    """A selected read column refuses an explicit empty choice list (a generated one its outer list)."""
+    owner = _generated_owner(computed=column())
+    message = (
+        "GeneratedOwner.computed declares choices but the sequence is empty; choices must "
+        "be a non-empty flat sequence of (value, label) pairs."
+    )
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
+
+        @definition_raises
+        class EmptyChoiceType(DjangoType):
+            class Meta:
+                model = owner
+                fields = ("computed",)
 
 
 @pytest.mark.parametrize(

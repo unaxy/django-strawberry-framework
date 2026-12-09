@@ -167,7 +167,7 @@ def _build_fk_id_stub(root: object, field_meta: "FieldMeta") -> object:
 
 
 def _will_lazy_load_single(root: object, field_name: str) -> bool:
-    """Return ``True`` if a single-valued relation access would trigger a query.
+    """Return whether the instance lacks a cached single-valued relation.
 
     Forward FK, forward OneToOne, and reverse OneToOne. Django's
     descriptor populates ``root._state.fields_cache`` after a load or an
@@ -179,13 +179,7 @@ def _will_lazy_load_single(root: object, field_name: str) -> bool:
 
 
 def _will_lazy_load_many(root: object, field_name: str) -> bool:
-    """Return ``True`` if a many-side relation access would trigger a query.
-
-    Reverse FK and M2M. The only Django-supported cache for the many
-    side is ``root._prefetched_objects_cache``; setting
-    ``root.<field_name>`` directly does not populate any cache and
-    accessing the descriptor still hits the database.
-    """
+    """Return whether the current instance lacks the many-side prefetch cache entry."""
     prefetch_cache = getattr(root, "_prefetched_objects_cache", {})
     return field_name not in prefetch_cache
 
@@ -455,10 +449,9 @@ def _make_relation_resolver(
 
     - Many-side (M2M, reverse FK): ``list(getattr(root, name).all())``,
       row-bounded by ``resource_policy.py::bounded_rows``.
-      ``manager.all()`` is prefetch-aware (returns the cached list when
-      the optimizer has prefetched) so the same shape works on or off
-      the optimizer. ``list(...)`` materializes the queryset to a Python
-      list, matching strawberry-graphql-django's ``get_result`` shape.
+      Read materialized rows from the current instance's prefetch cache
+      to skip the manager lookup and list copy. On a miss, Django's manager
+      can still return an already-evaluated queryset from an ancestor.
       A raw relation list has no cursor and therefore no Relay cap of its
       own, so the request policy's ``max_list_rows`` is its only ceiling.
       The deadline check rides the bound: every path through it reaches
@@ -476,8 +469,9 @@ def _make_relation_resolver(
       the related instance, or ``None`` if the FK is nullable and unset,
       or ``None`` when the FK does not resolve to a row (the same
       absence-containment class the reverse OneToOne branch applies:
-      the descriptor raises the target's ``DoesNotExist`` for a dangling
-      FK column or an unsaved instance's unset non-null FK). The catch is
+      a populated dangling key raises the target's ``DoesNotExist``; an
+      unset non-null key raises the descriptor's ``RelatedObjectDoesNotExist``
+      subclass). The catch is
       the target's ``DoesNotExist`` ONLY - never a bare ``AttributeError``
       - so a consumer's own descriptor or property raising one keeps
       raising: that is a programming error, not an absent row. On a
@@ -505,6 +499,11 @@ def _make_relation_resolver(
     relation that needs no query is answered directly whatever executor is
     driving, and the executor is only consulted where a coroutine would
     actually be built.
+
+    A loaded NULL nullable forward FK answers ``None`` with no probe and no hop (Django's
+    descriptor answers it in memory). Without a hook, an unprefetched many-side read builds
+    the manager queryset and evaluates it in one ``sync_to_async`` hop under async: building
+    it can read a deferred ``to_field`` key.
     """
     field_name = field.name
     # Instance reads go through the accessor; ``field_name`` stays the
@@ -545,6 +544,17 @@ def _make_relation_resolver(
             else accessor_name
         )
 
+        def read_many(root: object, info: Info[object, object]) -> object:
+            source = require(read_attr(root, accessor_name), is_manager).all()
+            # Django can serve evaluated rows from a cache the instance does not own
+            # (from Django 6.0, an MTI ancestor's many-to-many prefetch): no query.
+            fetched_rows = materialized_rows(source)
+            if fetched_rows is not None:
+                return bounded_rows(fetched_rows, info)
+            # Bound the queryset, not the list, so the LIMIT reaches SQL
+            # (``resource_policy.py::bounded_rows``).
+            return list(bounded_rows(source, info))
+
         def many_resolver(root: object, info: Info[object, object]) -> object:
             _check_n1(
                 info,
@@ -581,35 +591,22 @@ def _make_relation_resolver(
                 result_cache = materialized_rows(cached)
                 cached_rows = result_cache if result_cache is not None else cached
                 return bounded_rows(cached_rows, info)
-            # The bound is applied to the QUERYSET, before ``list(...)``, so the
-            # unprefetched path carries it into SQL as a ``LIMIT`` rather than
-            # materializing the whole relation and discarding the tail
-            # (``resource_policy.py::bounded_rows``). Building the queryset is
-            # lazy, so it is safe to do before the async branch below.
-            source = require(read_attr(root, accessor_name), is_manager).all()
-            # A relation the optimizer planned is prefetched on the queryset that
-            # produced this very instance, so Django keeps it in the instance's own
-            # cache and the key read above serves it. Whatever reaches this line
-            # was therefore never offered to the target's hook for this instance -
-            # it is unprefetched, or Django serves it from a cache the instance
-            # does not own (from Django 6.0 a many-to-many manager also answers
-            # from the prefetch of an MTI ancestor the instance was reached
-            # through) - so with a hook it is re-read through the boundary.
             if visibility_type is not None:
+                # A relation the optimizer planned is prefetched on the queryset that
+                # produced this very instance, so Django keeps it in the instance's own
+                # cache and the key read above serves it. Whatever reaches this line
+                # was therefore never offered to the target's hook for this instance -
+                # it is unprefetched, or Django serves it from a cache the instance
+                # does not own (from Django 6.0 a many-to-many manager also answers
+                # from the prefetch of an MTI ancestor the instance was reached
+                # through) - so with a hook it is re-read through the boundary.
+                source = require(read_attr(root, accessor_name), is_manager).all()
                 return _visible_many_rows(source, visibility_type, info)
-            # Without a hook, the queryset itself is asked whether Django served it
-            # from such a cache: an evaluated one is bounded from the rows it holds,
-            # with no query, as the prefetched branch bounds a cache entry.
-            fetched_rows = materialized_rows(source)
-            if fetched_rows is not None:
-                return bounded_rows(fetched_rows, info)
+            # Building the manager queryset can read a deferred key column, so under
+            # async the whole read takes one worker hop.
             if async_execution():
-                # Unprefetched many-side under async: ``list(...)`` would execute
-                # the query on the event-loop thread, so the bound is iterated
-                # asynchronously - the same rows in the same order. The evaluated
-                # case was routed above.
-                return _bounded_list(source, info)
-            return list(bounded_rows(source, info))
+                return sync_to_async(read_many)(root, info)
+            return read_many(root, info)
 
         return many_resolver
 
@@ -666,8 +663,16 @@ def _make_relation_resolver(
 
         return reverse_one_to_one_resolver
 
+    # Django's descriptor answers a loaded NULL key with ``None`` and no query; a key
+    # missing from ``__dict__`` is deferred (``Model.get_deferred_fields``).
+    null_fk_attname = (
+        field.attname if isinstance(field, models.ForeignKey) and field.null else None
+    )
+
     def forward_resolver(root: object, info: Info[object, object]) -> object:
         check_deadline(info)
+        if null_fk_attname is not None and vars(root).get(null_fk_attname, ...) is None:
+            return None
         context = getattr(info, "context", None)
         # FK-id elision (spec-015 Decision 7) and the N+1 probe both key off the
         # resolver key, which requires an ``info.path`` walk. Read both sentinels

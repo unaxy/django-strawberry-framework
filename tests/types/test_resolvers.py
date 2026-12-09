@@ -415,12 +415,10 @@ def test_check_n1_warns_for_unplanned_lazy_load(caplog: pytest.LogCaptureFixture
 
 
 def test_check_n1_planned_absent_is_silent() -> None:
-    """No planned sentinel on context -> optimizer is not engaged."""
+    """Without an active or stashed strictness value, an absent plan is silent."""
     ItemType = _parent_type(Item, "ItemType")
 
     fake_info = SimpleNamespace(context={}, path=response_path("allItems", 0, "category"))
-    # No exception, no log, no side effect - strictness is irrelevant when the
-    # optimizer never set DST_OPTIMIZER_PLANNED.
     _check_n1(
         fake_info,
         SimpleNamespace(),
@@ -487,21 +485,13 @@ def test_check_n1_raise_strictness_raises_on_lazy_load() -> None:
 def test_check_n1_many_side_kind_treats_consumer_set_attribute_as_lazy(
     kind: Literal["many", "reverse_many_to_one"],
 ) -> None:
-    """Many-side ignores ``__dict__`` short-circuit.
-
-    A consumer (or test double) setting ``root.<field>`` directly does
-    not populate Django's prefetch cache, so the many-side resolver
-    must still treat the access as lazy. Pinned via strictness=raise.
-    """
+    """A plain items attribute leaves the many-side prefetch cache empty."""
     CategoryType = _parent_type(Category, "CategoryType")
 
     fake_info = SimpleNamespace(
         context={"dst_optimizer_planned": set(), "dst_optimizer_strictness": "raise"},
         path=response_path("allCategories", 0, "items"),
     )
-    # ``items`` is set directly on the root - that would short-circuit the
-    # single-valued cache check via ``__dict__`` membership but must NOT
-    # short-circuit the many-side check.
     root = SimpleNamespace(items=["not-a-real-prefetch"])
     with pytest.raises(OptimizerError, match="Unplanned N\\+1: items"):
         _check_n1(fake_info, root, "items", CategoryType, kind=kind)
@@ -755,10 +745,9 @@ async def test_reverse_one_to_one_async_contains_missing_row() -> None:
 def test_forward_resolver_nullable_dangling_fk_resolves_to_none() -> None:
     """Direct resolver: a nullable dangling FK swallows the target's ``DoesNotExist``.
 
-    The non-nullable dangling case raises ``RelatedObjectDoesNotExist`` (an
-    ``AttributeError`` subclass); the nullable one lets the target's plain
-    ``Model.DoesNotExist`` out of ``get_object()``. A planned JOIN on the
-    shipped schema never takes this arm. Wire ``parent: null`` with the column
+    A populated dangling key triggers a lookup whose target model exception
+    the resolver contains. An unset non-null key raises the descriptor's
+    ``RelatedObjectDoesNotExist`` subclass instead. Wire ``parent: null`` with the column
     still set lives in
     ``examples/fakeshop/test_query/test_scalars_api.py``
     (``test_nullable_self_fk_dangling_parent_resolves_to_null_over_http``).
@@ -786,9 +775,7 @@ def test_forward_resolver_nullable_dangling_fk_resolves_to_none() -> None:
     try:
         with db_connection.cursor() as cursor:
             cursor.execute("DELETE FROM scalars_scalarspecimen WHERE id = %s", [saved_pk(parent)])
-        # Re-read so the instance carries the dangling column with an EMPTY
-        # relation cache: the row created above still holds the parent object
-        # in ``_state.fields_cache`` and would answer from it without a query.
+        # Re-reading leaves a populated dangling key and no cached parent.
         dangling = ScalarSpecimen.objects.get(pk=saved_pk(child))
         assert dangling.parent_id == saved_pk(parent)
         assert resolver(dangling, fake_info) is None
@@ -1647,13 +1634,10 @@ def test_resolver_helpers_edge_cases() -> None:
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-@pytest.mark.parametrize("visibility_hook", [False, True], ids=["no-hook", "visibility-hook"])
 async def test_async_many_side_refuses_a_bound_that_is_not_a_queryset(
     monkeypatch: pytest.MonkeyPatch,
-    *,
-    visibility_hook: bool,
 ) -> None:
-    """The async many side iterates the bound as a queryset and refuses any other value.
+    """The async hooked many side iterates the bound as a queryset and refuses any other value.
 
     An unevaluated queryset's bound is always a queryset slice, so no real relation
     reaches the refusal; the bound is replaced by a ``list`` to pin that the iteration
@@ -1671,13 +1655,11 @@ async def test_async_many_side_refuses_a_bound_that_is_not_a_queryset(
             model = Item
             fields = ("id", "name")
 
-        if visibility_hook:
-
-            @classmethod
-            @override
-            def get_queryset(cls, queryset: QuerySet[Item], info: object) -> QuerySet[Item]:
-                # The hook hides nothing; its presence routes the rows through visibility.
-                return queryset
+        @classmethod
+        @override
+        def get_queryset(cls, queryset: QuerySet[Item], info: object) -> QuerySet[Item]:
+            # The hook hides nothing; its presence routes the rows through visibility.
+            return queryset
 
     assert registry.get(Item) is ItemRowsType
     finalize_django_types()

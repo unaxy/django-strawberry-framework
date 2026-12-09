@@ -28,11 +28,12 @@ Public surface:
   convention; the MRO walk, not dict order, decides the hit) and
   ``FileField`` to their output object. Consulted only through the shared
   ``_field_output_type_for`` MRO walk; never by ``scalar_for_field``.
-- ``convert_scalar(field, type_name)`` - scalar columns
-  (``CharField`` -> ``str`` etc.). Branches on ``scalar_route(field)``: the
-  ``ArrayField`` / ``HStoreField`` arms, else the ``SCALAR_MAP`` match, then
-  delegates to ``convert_choices_to_enum`` when ``field.choices`` is set, then
-  widens to ``T | None`` on ``field.null``.
+- ``convert_scalar`` - scalar columns (``CharField`` -> ``str`` etc.). Uses
+  ``scalar_route`` for PostgreSQL containers and the nearest ``SCALAR_MAP``
+  match, with a choice enum replacing the scalar for a choice-bearing map
+  field. An explicit ``force_nullable`` override sets outer nullability.
+  By default it follows the column's ``null``, including either null flag
+  for a generated column.
 - ``scalar_route(field)`` - which ``convert_scalar`` arm converts a column:
   ``ArrayRoute`` (with the element field), ``HStoreRoute``, or ``MapRoute``
   (the matched ``SCALAR_MAP`` key class, its scalar, and whether the choice
@@ -574,6 +575,7 @@ def convert_scalar(
     type_name: str,
     *,
     force_nullable: bool | None = None,
+    reject_empty_choices: bool = False,
 ) -> object:
     """Map a Django scalar field to a Python / Strawberry type.
 
@@ -596,8 +598,9 @@ def convert_scalar(
     1. Otherwise the route is the ``SCALAR_MAP`` arm: the nearest class in
        ``type(field).__mro__`` that keys ``SCALAR_MAP`` (an unsupported field
        already raised ``ConfigurationError`` in ``scalar_route``).
-    2. If the field declares ``choices``, replace the scalar type with a
-       generated ``Enum`` via ``convert_choices_to_enum(field, type_name)``.
+    2. For the mapped scalar, delegate to ``convert_choices_to_enum`` when the
+       column lists choices or the read-output caller validates an explicit
+       empty choice declaration.
     3. If ``effective_null``, widen to ``T | None``.
 
     Order matters: choices replaces ``py_type`` *before* null widening so
@@ -608,23 +611,24 @@ def convert_scalar(
 
     Args:
         field: A bound Django model field.
-        type_name: The choice-enum prefix: the published GraphQL name of the
-            ``DjangoType`` reading the column (``Meta.name``, else the class
-            name; ``types/definition.py::surface_type_name``), or what a filter
-            leaf names (``filters/inputs.py::_enum_prefix``). Threaded through so
-            the choice-enum path can build a stable
-            ``<TypeName><FieldName>Enum`` GraphQL name. Also threaded into
-            the recursive ``base_field`` call on ``ArrayField``, so an
-            inner choice-bearing element resolves under the outer field's
-            name.
-        force_nullable: Keyword-only nullability override tri-state.
-            ``None`` (default) honors ``field.null``. ``True`` emits ``T | None`` regardless of the
-            column (force nullable). ``False`` emits ``T`` regardless (force
-            required). Sourced per field from ``Meta.nullable_overrides`` /
-            ``Meta.required_overrides`` by ``types/base.py::_build_annotations``.
-            Only the OUTER field's nullability is affected; the recursive
-            ``ArrayField.base_field`` call is left unset, so the inner
-            element nullability follows ``base_field.null``.
+        type_name: The choice-enum prefix for a column without a cached enum.
+            The read-output caller supplies ``Meta.name`` or the recased class
+            name (``types/definition.py::surface_type_name``). A model-backed
+            write caller supplies its write input type name. Filter choice
+            leaves call ``convert_choices_to_enum`` directly. The first caller
+            to build the column's enum determines its
+            ``<TypeName><FieldName>Enum`` name for later callers. Array element
+            conversion keeps this prefix and the array field's name.
+        force_nullable: Override the column's outer nullability.
+            ``None`` follows the column's nullability, including either null flag
+            for a generated column. ``True`` makes the annotation nullable and
+            ``False`` makes it required. ``types/base.py::_build_annotations``
+            derives the override from ``Meta.nullable_overrides`` and
+            ``Meta.required_overrides``. Array elements keep their own
+            ``base_field.null``.
+        reject_empty_choices: Apply the enum builder's empty-choice validation
+            to a mapped read-output scalar. A generated scalar uses the
+            ``GeneratedField``'s own choice declaration.
 
     Raises:
         ConfigurationError: triggered by any of the following:
@@ -643,11 +647,18 @@ def convert_scalar(
             - ``<Model>.<field> uses Django's grouped-choices form`` -
               raised from ``convert_choices_to_enum`` for nested-tuple
               choice declarations.
+            - ``<Model>.<field> declares choices but the sequence is empty`` -
+              the declaration supplies no enum values.
 
     """
     generated = generated_output_field(field)
     if generated is not None:
-        return convert_scalar(generated, type_name, force_nullable=force_nullable)
+        return convert_scalar(
+            generated,
+            type_name,
+            force_nullable=force_nullable,
+            reject_empty_choices=reject_empty_choices,
+        )
     # The tri-state collapses to a single boolean computed once: the
     # override (``force_nullable``) wins when set, otherwise the column's
     # ``field.null`` drives the decision. Every outer widening site below
@@ -689,7 +700,7 @@ def convert_scalar(
     # The ``SCALAR_MAP`` arm resolved through the lookup the filter-input
     # converter shares, so a column resolves to the same scalar on both sides.
     py_type: object = route.scalar
-    if route.choices:
+    if route.choices or (reject_empty_choices and field.choices is not None):
         py_type = convert_choices_to_enum(field, type_name)
     if effective_null:
         py_type = optional_annotation(py_type)
@@ -731,9 +742,10 @@ def convert_field_output(
       must be nullable to match. ``force_nullable`` still wins when set, so
       ``Meta.required_overrides`` (``force_nullable=False``) is the explicit
       opt-in for a caller asserting a stronger non-empty invariant.
-    - Every other column delegates unchanged to ``convert_scalar`` -- keeping
-      ``convert_scalar`` / ``scalar_for_field`` / ``SCALAR_MAP`` scalar-only so
-      the shared filter-input path never sees an output object.
+    - Every other column delegates to ``convert_scalar`` with ``reject_empty_choices=True``
+      (an explicit empty ``choices`` refuses, spec-001), keeping ``convert_scalar`` /
+      ``scalar_for_field`` / ``SCALAR_MAP`` scalar-only so the shared filter-input path
+      never sees an output object.
 
     ``force_nullable`` carries the same ``Meta.nullable_overrides`` /
     ``Meta.required_overrides`` tri-state as ``convert_scalar``, threaded
@@ -748,7 +760,12 @@ def convert_field_output(
     """
     output_type = _field_output_type_for(field)
     if output_type is None:
-        return convert_scalar(field, type_name, force_nullable=force_nullable)
+        return convert_scalar(
+            field,
+            type_name,
+            force_nullable=force_nullable,
+            reject_empty_choices=True,
+        )
     if expose_filesystem_path:
         output_type = FILESYSTEM_PATH_OUTPUT_TYPE_MAP[output_type]
     # A non-null SDL would turn the generated resolver's empty-file ``None`` into a top-level
@@ -807,32 +824,17 @@ def _graphql_refuses_enum_value(name: str) -> bool:
 def _sanitize_member_name(value: object, *, enum_name: str | None = None) -> str:
     """Produce a Strawberry / GraphQL-safe enum member from a Django choice value.
 
-    The choice value (DB-side, not the human label) is the input. We coerce
-    to ``str`` so ``IntegerChoices`` work, replace any non-ASCII
-    identifier characters with ``_``, name the empty string ``BLANK``,
-    prefix with ``MEMBER_`` if the result starts with a digit, and prefix
-    with an underscore if it collides with a Python keyword. A name
-    graphql-core refuses as an enum value (exactly ``true``, ``false`` or
-    ``null``), introspection-prefixed
-    names, and names Python's ``enum`` reserves are also prefixed so Strawberry
-    can build the schema without a raw ``enum`` crash or a silently dropped
-    member. ``enum_name`` enables detection of the class-specific
-    ``_<enum_name>__private`` namespace used by Python's name mangling.
-    Sanitization is a function of the raw value, not the label, so schema
-    member names stay stable when consumers edit human-readable labels.
+    Convert the stored value to text and replace runs of characters outside
+    ASCII identifier syntax with underscores. Use ``BLANK`` for the empty
+    string and prefix a leading digit with ``MEMBER_``. Prefix Python
+    keywords with an underscore. Prefix the resulting name with ``MEMBER_``
+    if graphql-core refuses it, it starts with ``__``, or Python's enum
+    namespace reserves it. The optional enum name identifies the
+    class-specific private namespace.
 
-    Rules apply in this order: (1) ASCII non-identifier characters
-    rewritten to ``_``; (2) the empty string becomes ``BLANK`` and a
-    leading-digit result is prefixed with ``MEMBER_``; (3) Python-keyword
-    result prefixed with ``_``;
-    (4) refused by graphql-core (see :func:`_graphql_refuses_enum_value`),
-    ``__``-prefixed, or Python-``enum``-reserved (``mro``, ``_sunder_``, or the
-    generated class's private namespace; see :func:`_is_enum_reserved_member`)
-    result prefixed with ``MEMBER_``.
-    The order is load-bearing because the keyword-and-reserved rewrites in
-    steps 3 and 4 cannot collapse into a single condition without changing
-    how downstream collision detection (see ``convert_choices_to_enum``)
-    categorises ambiguous values.
+    The stored value determines the member name, so display-label edits
+    preserve the schema. The choice builder checks for collisions on the
+    final member name.
     """
     sanitized = _NON_IDENT.sub("_", str(value))
     if not sanitized:
@@ -1034,14 +1036,12 @@ def _insert_blank_pair(
 
 
 def _column_admits_empty_string(field: "ConcreteField") -> bool:
-    """Return whether a column admits ``""``: Django's own text-column blank predicate.
+    """Return whether blank metadata adds the empty string to a choice column.
 
-    ``blank=True`` on a type that stores empty strings; an ``IntegerChoices`` column with
-    ``blank=True`` admits only ``None``, never ``""``. It is the ``include_blank`` a choice
-    column's read enum (``convert_choices_to_enum``) is built with. A ``GeneratedField``
-    reads as the column it computes (``generated_output_field``): Django forces its
-    ``blank=True``, and whether the expression can compute ``""`` is the output class's
-    ``empty_strings_allowed`` (a text output admits it, an integer one never does).
+    The column must be blank and its type must allow empty strings. A generated
+    column uses its output field's ``empty_strings_allowed`` because Django
+    requires ``blank=True`` on the generated field. Nullability is decided
+    separately and does not add an enum member.
     """
     column = generated_output_field(field) or field
     return bool(column.blank and column.empty_strings_allowed)
@@ -1100,13 +1100,10 @@ def choice_column_is_grouped(field: "ConcreteField") -> bool:
 def choice_enum_name(type_name: str, field_name: str) -> str:
     """Return the generated choice-enum name ``<TypeName><FieldName>Enum``.
 
-    ``<TypeName>`` is the prefix the caller names: a model column's is the published
-    name of the type that reads it (``Meta.name``, else the class name), or, for a
-    filter leaf no type owns, its set's class name.
-
-    Every flavor (read-side model column, serializer choice field, form choice field) publishes
-    its generated choice enum into the one schema namespace under this name, so enums for the
-    same type and field name collide or dedupe by the same rule.
+    The caller supplies the prefix: a read type's ``Meta.name`` or recased class
+    name, an unowned filter set's class name, or the owning write input's name.
+    The field name is converted to Pascal case. Each caller owns enum reuse
+    under that name.
     """
     return f"{type_name}{pascal_case(field_name)}Enum"
 
@@ -1121,10 +1118,10 @@ def convert_choices_to_enum(field: "ConcreteField", type_name: str) -> type[Enum
        sanitization, sanitize-collision guard, ``Enum`` build).
     4. Cache via ``registry.register_enum`` and return the enum class.
 
-    The first caller to read a given ``(model, field_name)`` (a ``DjangoType``
-    under its published name, or a ``FilterSet`` leaf under its owner's published
-    name, else its set's class name) wins the enum's GraphQL name; sibling types
-    and filters pointing at the same column receive the cached enum unchanged.
+    The first caller for a model field supplies the generated enum's declaration
+    prefix. A read type or bound filter leaf uses its type's declaration name.
+    An unbound filter uses the set's class name. Later callers reuse the cached
+    enum. The schema's converter determines its published name.
     The build rules are single-sited in ``build_enum_from_choices`` so the
     serializer-only ``ChoiceField`` path applies the identical grouped-form /
     sanitization / collision contract.

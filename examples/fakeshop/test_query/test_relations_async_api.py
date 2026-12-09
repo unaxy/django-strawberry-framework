@@ -5,8 +5,8 @@ lazy-load a relation through ``sync_to_async(getattr, thread_sensitive=True)``
 when the row arrives unfetched inside a running event loop --
 ``types/resolvers.py::forward_resolver``,
 ``types/resolvers.py::reverse_one_to_one_resolver`` and
-``types/resolvers.py::many_resolver`` (the last through its
-``bounded_rows_async`` no-visibility branch). Before those arms existed the
+``types/resolvers.py::many_resolver`` (the last runs its whole manager read in one
+``sync_to_async`` hop). Before those arms existed the
 relation read raised ``SynchronousOnlyOperation`` and surfaced as a top-level
 error, so ``errors is None`` plus an exact ``data`` match IS the regression
 assertion here; weakening either half to a bare status check discards the
@@ -55,16 +55,21 @@ The shipped fakeshop mount at ``examples/fakeshop/config/urls.py`` is the SYNC
 view, so -- exactly as ``test_products_visibility_api.py`` does -- this module
 supplies its own ``AsyncDjangoGraphQLView`` mount over the app's registered
 types rather than inventing throwaway ones.
+
+The strictness and deferred-key cases declare local ``DjangoType`` classes over library
+models under materialized list roots the optimizer cannot plan.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 
 import pytest
 import strawberry
 from apps.library import models
 from apps.library import schema as library_schema
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from config import schema as config_schema
+from django.db import connection
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -74,10 +79,17 @@ from graphql_client import (
     response_json,
 )
 
-from django_strawberry_framework import DjangoOptimizerExtension, DjangoSchema, strawberry_config
+from django_strawberry_framework import (
+    DjangoOptimizerExtension,
+    DjangoSchema,
+    DjangoType,
+    finalize_django_types,
+    strawberry_config,
+)
+from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 
-_MOUNT = SchemaMount(__name__, async_route="graphql-async/")
+_MOUNT = SchemaMount(__name__, "graphql/", async_route="graphql-async/")
 urlpatterns = _MOUNT.urlpatterns
 
 
@@ -156,11 +168,9 @@ async def test_async_forward_fk_lazy_loads_over_http() -> None:
 
 @pytest.mark.django_db(transaction=True)
 async def test_async_many_side_lazy_loads_over_http() -> None:
-    """A reverse-FK many side on an unfetched row lazy-loads inside the event loop.
+    """An uncached reverse FK list resolves over async HTTP.
 
-    ``Patron.loans`` targets ``LoanType``, which declares no ``get_queryset``,
-    so ``many_resolver`` reaches its ``bounded_rows_async`` branch rather than
-    the ``_visible_many_rows`` one -- the arm no other live case touches.
+    The worker reads the ``Patron.loans`` manager and evaluates its queryset.
     """
     await sync_to_async(_seed_loan_graph)()
 
@@ -490,3 +500,120 @@ async def test_async_withdrawn_badges_and_sponsors_are_absent_over_http(
             {"name": "Depot", "venuebadge": None, "venuesponsor": [{"name": "Acme"}]},
         ],
     }
+
+
+@contextmanager
+def _completed_selects() -> Generator[list[str]]:
+    """Record every SELECT the default connection completes inside the block."""
+    statements: list[str] = []
+
+    def record(execute: Callable[..., object], sql: str, *args: object) -> object:
+        result = execute(sql, *args)
+        if sql.lstrip().upper().startswith("SELECT "):
+            statements.append(sql)
+        return result
+
+    with connection.execute_wrapper(record):
+        yield statements
+
+
+@pytest.mark.parametrize("mode", ["warn", "raise"])
+@pytest.mark.parametrize("shape", ["loaded-null", "deferred-fk"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
+    mode: str,
+    shape: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A loaded NULL nullable FK answers null with no query and no report; a deferred key is reported."""
+    venue = models.Venue.objects.create(name="Empty")
+    deferred = shape == "deferred-fk"
+    venues = models.Venue.objects.defer("lead_ticket_id") if deferred else models.Venue.objects
+    row = venues.get(pk=venue.pk)
+
+    class OrdinaryTicketType(DjangoType):
+        class Meta:
+            model = models.RepairTicket
+            fields = ("code",)
+
+    assert registry.get(models.RepairTicket) is OrdinaryTicketType
+
+    class OrdinaryVenueType(DjangoType):
+        class Meta:
+            model = models.Venue
+            fields = ("name", "lead_ticket")
+
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        rows: list[models.Venue] = strawberry.field(
+            resolver=lambda: [row],
+            graphql_type=list[OrdinaryVenueType],
+        )
+
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: DjangoOptimizerExtension(strictness=mode)],
+        error_policy={"enabled": False},
+    )
+    with (
+        caplog.at_level("WARNING", logger="django_strawberry_framework"),
+        _completed_selects() as sql,
+    ):
+        payload = _MOUNT.payload(schema, "{ rows { leadTicket { code } } }")
+
+    warnings = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
+    assert warnings == (["Potential N+1 on lead_ticket"] if deferred and mode == "warn" else [])
+    if deferred and mode == "raise":
+        assert [
+            (json_at(error, "message"), json_at(error, "path"))
+            for error in json_list(payload, "errors")
+        ] == [("Unplanned N+1: lead_ticket", ["rows", 0, "leadTicket"])]
+        assert not sql
+    else:
+        assert payload == {"data": {"rows": [{"leadTicket": None}]}}
+        assert len(sql) == int(deferred)
+
+
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_reverse_fk_over_a_deferred_to_field_key_reads_over_http(executor: str) -> None:
+    """An unprefetched reverse FK whose ``to_field`` key the root deferred loads the key, then the rows."""
+    branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1")
+    _ = models.InterlibraryLoan.objects.create(lender=branch, title="Lent volume")
+    row = models.Branch.objects.defer("isil").get(pk=branch.pk)
+
+    class OrdinaryLoanType(DjangoType):
+        class Meta:
+            model = models.InterlibraryLoan
+            fields = ("title",)
+
+    assert registry.get(models.InterlibraryLoan) is OrdinaryLoanType
+
+    class OrdinaryBranchType(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("loans_lent",)
+
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        branches: list[models.Branch] = strawberry.field(
+            resolver=lambda: [row],
+            graphql_type=list[OrdinaryBranchType],
+        )
+
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    with _completed_selects() as sql:
+        payload = post(schema, "{ branches { loansLent { title } } }")
+
+    assert payload == {"data": {"branches": [{"loansLent": [{"title": "Lent volume"}]}]}}
+    tables = ("library_branch", "library_interlibraryloan")
+    assert len(sql) == len(tables)
+    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))

@@ -76,7 +76,6 @@
 "django_strawberry_framework/types/base.py::DjangoType.get_queryset" = { ANN401 = 1 }
 "django_strawberry_framework/types/base.py::_validate_meta" = { PLC0415 = 2 }
 "django_strawberry_framework/types/base.py::auto" = { PYI042 = 1 }
-"django_strawberry_framework/types/definition.py::DjangoTypeDefinition.related_target_for" = { PLC0415 = 1 }
 "django_strawberry_framework/types/finalizer.py::_audit_filter_copies" = { PLC0415 = 2 }
 "django_strawberry_framework/types/finalizer.py::_audit_globalid_filter_strategies" = { PLC0415 = 3 }
 "django_strawberry_framework/types/finalizer.py::_audit_related_order_targets" = { PLC0415 = 1 }

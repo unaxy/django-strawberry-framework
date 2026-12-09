@@ -433,14 +433,10 @@ def test_node_field_rejects_bare_string_directives(
     factory: Callable[..., object],
     bare: str | bytes,
 ) -> None:
-    """A bare str / bytes ``directives`` is rejected at the construction line.
+    """A bare string or bytes is refused before Strawberry builds the field.
 
-    Both root Relay factories forwarded ``directives`` to ``strawberry.field()``
-    unvalidated, so a bare string was iterated character-wise into a field whose
-    "directives" are chars without ``__strawberry_directive__`` (raw
-    AttributeError at schema build) and a bytes built silently then crashed SDL
-    render. The containment is
-    ``utils/directives.py::validated_field_directives``.
+    The factory validates directive instances before forwarding the sequence. A
+    string or bytes would otherwise be iterated into characters or integers.
     """
     with pytest.raises(
         ConfigurationError,
