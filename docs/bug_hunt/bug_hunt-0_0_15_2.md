@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 593 done, 83 to do. The CHANGELOG entries filed here moved to
+Progress: 594 done, 82 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3927,6 +3927,13 @@ Progress: 593 done, 83 to do. The CHANGELOG entries filed here moved to
   `test_range_filter_over_an_override_aliased_relation_compares_the_relation`,
   `test_range_filter_over_a_multi_column_relation_is_refused_at_publication`, the relation-key rows); failability:
   each ask removed or widened, and the rewrite decided over `qs.query`, fail their rows. Two verifier rounds
+- [x] 1009. (robustness) not a defect: Django's own refusal, as item 991 settled. A sliced `Prefetch` child without
+  `to_attr` in a `get_queryset` result raises Django's `TypeError` ("Cannot filter a query once a slice has been
+  taken.") from `prefetch_one_level` with or without the package, and the package hands the child over unchanged: no
+  row a hook hid is served and no answer is wrong. The seal's `Prefetch`-child checks
+  (`utils/querysets.py::_with_prefetch_children_served`) exist for the hazards Django passes silently (a child over
+  another model's rows, Django ticket #37267; a child routed off the outer alias; a combinator child); restating a
+  loud Django refusal as a `ConfigurationError` is behaviour no spec Decision names (AGENTS defect rule: scope growth)
 
 ## To do: found along the way
 
@@ -3939,12 +3946,6 @@ reference only: main has been refactored since.
   from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
   models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels
   would name a column the through table lacks on Postgres. Needs a Postgres run. Seen fixing 977, 2026-12-06
-- [ ] 1009. (robustness) A sliced `Prefetch` child without `to_attr` in a `get_queryset` result reaches Django's raw
-  `TypeError` at fetch, where the seal's other `Prefetch`-child checks
-  (`utils/querysets.py::_with_prefetch_children_served`: model, alias, window) answer a `ConfigurationError` naming
-  the remedy; a `prefetch`-coded arm on `child.query.is_sliced` without `to_attr` would name `to_attr` or a ranked
-  `pk__in` subquery. `optimizer/plans.py::_sealed_consumer_prefetch` lets a sliced seed win unsealed, so the arm must
-  run before it. Found fixing 991
 - [ ] 1011. (robustness) An unresolvable dotted lazy `RelatedOrder` / `RelatedFilter` target (`"pkg.sets.NoSuchOrder"`)
   reports, inside the finalize `ConfigurationError`, the `ModuleNotFoundError` of
   `sets_mixins.py::LazyRelatedClassMixin.resolve_lazy_class`'s module-prefixed retry (`No module named
