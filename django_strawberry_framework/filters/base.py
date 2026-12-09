@@ -32,6 +32,7 @@ primitives (spec-027 Decision 4):
 
 from __future__ import annotations
 
+import contextlib
 import copy
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
@@ -1961,11 +1962,13 @@ class RangeFilter(_ColumnCleanedFilter):
         lookup) as ``gte`` + ``lte`` in one predicate (``IntegerRangeFilter.filter``), so a
         bound past the column's range never reaches the backend. A relation itself (raw form
         data; GraphQL publishes no range over one) is compared on the column its values are
-        compared on (``_compared_value_column``: its ``to_field``, else the target's primary
+        compared on (``_range_comparison``: its ``to_field``, else the target's primary
         key), so both shapes apply the compared column's ``gte`` / ``lte`` (two integer bounds
         as its ``gte`` + ``lte``) and a held bound past it widens or matches nothing, where
         the relation's own lookups would bind it raw and Django registers no ``range`` on
-        a relation. Every shape goes through
+        a relation. ``refuse_unresolvable_lookup`` asks the lookups ``_range_comparison``
+        decides, so a field missing one is refused when the set publishes. Every shape goes
+        through
         `_apply_lookups` (``distinct`` and ``exclude`` honoured). A lone bound, the ``range``
         and the ``gte`` + ``lte`` pair name the column the path resolves to
         (``_ResolvedField.path``), so over a relation-valued primary key they apply the stored
@@ -1987,25 +1990,60 @@ class RangeFilter(_ColumnCleanedFilter):
             actual_field := _query_path_field(qs.query, field_name)
         ) is not None:
             resolved = _ResolvedField(actual_field, field_name)
-        path = field_name if resolved is None else resolved.path
-        field = None if resolved is None else resolved.field
-        # A relation compares the column its values are compared on, holding past it.
-        if (
-            field is not None
-            and field.is_relation
-            and (column := _compared_value_column(self, field)) is not None
-        ):
-            path, field = LOOKUP_SEP.join((path, column.name)), column
-        # Every transform ahead of the declared lookup stays (the value each bound is
-        # cleaned as); the lookup itself gives way to ``gte`` / ``lte`` / ``range``.
-        bound_path = _lookup_lhs_path(qs.query, LOOKUP_SEP.join((path, lookup_expr)))
+        bound_path, paired = _range_comparison(
+            self,
+            qs.query,
+            _ResolvedField(None, field_name) if resolved is None else resolved,
+            lookup_expr,
+        )
         if end is None:
             return _apply_lookups(self, qs, {f"{bound_path}__gte": start})
         if start is None:
             return _apply_lookups(self, qs, {f"{bound_path}__lte": end})
-        if bound_path == path and isinstance(field, models.IntegerField):
-            return _apply_lookups(self, qs, {f"{path}__gte": start, f"{path}__lte": end})
+        if paired:
+            return _apply_lookups(
+                self,
+                qs,
+                {f"{bound_path}__gte": start, f"{bound_path}__lte": end},
+            )
         return _apply_lookups(self, qs, {f"{bound_path}__range": (start, end)})
+
+
+def _range_comparison(
+    filter_instance: Filter,
+    query: Query,
+    resolved: _ResolvedField,
+    lookup_expr: str,
+    *,
+    compares_itself: bool | None = None,
+) -> tuple[str, bool]:
+    """Return the path a ``RangeFilter``'s bounds compare, and whether two apply as ``gte`` + ``lte``.
+
+    A relation Django applies ``lookup_expr`` to itself compares the one column its values
+    are compared on (``_compared_value_column``, ``compares_itself`` passed on), so the path
+    continues to that column. Every
+    transform Django's query applies ahead of the lookup stays (``_lookup_lhs_path``: the
+    value each bound is cleaned as); the lookup itself gives way: a lone bound applies
+    ``gte`` / ``lte`` there, two bounds ``range``, or ``gte`` + ``lte`` over an integer
+    column with no transform between. ``RangeFilter.filter`` applies these and
+    ``refuse_unresolvable_lookup`` asks them. Raises ``_lookup_lhs_path``'s refusals.
+    """
+    path, field = resolved.path, resolved.field
+    if (
+        field is not None
+        and field.is_relation
+        and (
+            column := _compared_value_column(
+                filter_instance,
+                field,
+                compares_itself=compares_itself,
+            )
+        )
+        is not None
+    ):
+        path, field = LOOKUP_SEP.join((path, column.name)), column
+    bound_path = _lookup_lhs_path(query, LOOKUP_SEP.join((path, lookup_expr)))
+    return bound_path, bound_path == path and isinstance(field, models.IntegerField)
 
 
 def _django_prepares(lookup: type[models.lookups.Lookup] | None) -> bool:
@@ -3502,7 +3540,12 @@ def _relation_key_target(field: ModelField) -> ConcreteField | None:
     return targets[0] if len(targets) == 1 and not targets[0].primary_key else None
 
 
-def _compared_value_column(filter_instance: Filter, field: ModelField) -> ModelField | None:
+def _compared_value_column(
+    filter_instance: Filter,
+    field: ModelField,
+    *,
+    compares_itself: bool | None = None,
+) -> ModelField | None:
     """Return the column one value ``filter_instance`` compares on ``field`` is a value of.
 
     A column answers itself. A relation whose lookup Django applies to the relation
@@ -3519,14 +3562,18 @@ def _compared_value_column(filter_instance: Filter, field: ModelField) -> ModelF
     apply to the relation itself (``range``; a crossing pair on a filter holding a
     ``filter`` of its own, which reads its pair as declared, compares the crossed column,
     not the relation), and for a ``method=`` filter, whose method receives the value and
-    applies no lookup of the filter's to the relation.
+    applies no lookup of the filter's to the relation. ``compares_itself``, when given, is
+    whether the lookup applies to the relation itself, read by a caller holding no bound
+    filter (``refuse_unresolvable_lookup``, over a fresh query of the model).
     """
     if not field.is_relation:
         return field
     if read_attr(filter_instance, "method", None) is not None:
         return None
-    field_name = _bound_field_name(filter_instance)
-    if _bound_lookup_lhs_path(filter_instance, field_name) != field_name:
+    if compares_itself is None:
+        field_name = _bound_field_name(filter_instance)
+        compares_itself = _bound_lookup_lhs_path(filter_instance, field_name) == field_name
+    if not compares_itself:
         return None
     columns = _compared_columns(filter_instance, field)
     return columns[0] if len(columns) == 1 else None
@@ -3844,8 +3891,7 @@ def refuse_unresolvable_lookup(
 ) -> None:
     """Refuse a filter whose ``field_name`` and ``lookup_expr`` Django resolves on no queryset.
 
-    The filter's predicate is the argument ``field_name__lookup_expr`` (a ``RangeFilter``'s
-    ``field_name`` read as the column path it applies, ``_ResolvedField.path``), split as
+    The filter's predicate is the argument ``field_name__lookup_expr``, split as
     ``Query.build_filter`` splits it (``utils/querysets.py::split_lookup``, over a fresh
     ``Query`` of the model) into the names walked as a path and the transforms and lookup
     left over, each asked of where the path ends (``Field.get_transform`` /
@@ -3860,9 +3906,15 @@ def refuse_unresolvable_lookup(
     (``filters/sets.py::FilterSet._leaf_chain``: a to-one key folds into them, a to-many
     key's predicate is built as declared before the target's key answers it), so one those
     refuse is refused (``parent`` or ``children`` with ``icontains``; the target's key is
-    spelled ``children__id``); django-filter's ``RangeFilter``, applying a relation's ``range``
-    as a lone bound, is asked for a bound's ``gte``. An ``IntegerRangeFilter`` is asked the
-    ``gte`` and ``lte`` its ``filter`` applies on any path (``_range_bounds``).
+    spelled ``children__id``). A range filter is asked the lookups its ``filter`` applies:
+    an ``IntegerRangeFilter`` the ``gte`` and ``lte`` on its path, transforms kept, never its
+    final lookup (``_range_bounds``); the package's ``RangeFilter`` ``gte``, ``lte`` and,
+    unless two bounds apply as that pair, ``range``, where its bounds compare
+    (``_range_comparison``: a relation's compared column, the transforms kept), and its
+    declared lookup where that walk refuses it (the walk reads it on every request);
+    django-filter's ``RangeFilter`` its declared ``lookup_expr`` (the published key, the
+    bounds typed through it) and ``gte``, ``lte`` and ``range`` on its ``field_name`` alone,
+    a relation's ``range`` asked as a lone bound's ``gte``.
     ``filters/sets.py::FilterSet._publish_filters`` asks this of every
     leaf a set publishes whose ``filter`` is shipped code
     (``_runs_shipped_filter``), as ``refuse_identityless_relation`` is
@@ -3894,16 +3946,33 @@ def refuse_unresolvable_lookup(
     # ``field_name`` or ``lookup_expr`` is read as the text it renders.
     field_name = _declared_field_name(filter_instance)
     lookup_expr = introspection.text(filter_instance.lookup_expr)
-    path = (
-        _model_resolved_field(model, field_name).path
-        if isinstance(filter_instance, RangeFilter)
-        else field_name
-    )
-    lookups = (
-        _range_bounds(lookup_expr)
-        if isinstance(filter_instance, IntegerRangeFilter)
-        else (lookup_expr,)
-    )
+    path, lookups = field_name, (lookup_expr,)
+    if isinstance(filter_instance, IntegerRangeFilter):
+        lookups = _range_bounds(lookup_expr)
+    elif isinstance(filter_instance, DjangoFilterRangeFilter):
+        lookups = (
+            lookup_expr,
+            "gte",
+            "lte",
+            "range",
+        )
+    elif isinstance(filter_instance, RangeFilter):
+        path = _model_resolved_field(model, field_name).path
+        walked_name, walked_lookup = _filterset_walked_lookup(filterset_cls, filter_instance)
+        # A path or lookup the walk refuses is asked as declared: refused, or not judged.
+        resolved = _model_resolved_field(model, walked_name)
+        query = Query(model)
+        with contextlib.suppress(FieldError, LookupValidationError):
+            path, paired = _range_comparison(
+                filter_instance,
+                query,
+                resolved,
+                walked_lookup,
+                compares_itself=(
+                    _query_lookup_lhs_path(query, resolved.path, walked_lookup) == resolved.path
+                ),
+            )
+            lookups = ("gte", "lte") if paired else ("gte", "lte", "range")
     bounds = isinstance(filter_instance, DjangoFilterRangeFilter)
     refused = next(
         (r for part in lookups if (r := _unresolvable_lookup(model, path, part, bounds=bounds))),

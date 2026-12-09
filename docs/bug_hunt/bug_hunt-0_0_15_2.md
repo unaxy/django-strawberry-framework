@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 592 done, 84 to do. The CHANGELOG entries filed here moved to
+Progress: 593 done, 83 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3903,6 +3903,30 @@ Progress: 592 done, 84 to do. The CHANGELOG entries filed here moved to
   library does, so it is no feasible project shape under supported public API (AGENTS defect rule, GOAL "Trust
   boundary" and its non-goal "a framework that supports every shape Python permits"). The legal look-alikes, columns
   named `exact` and `isnull`, are item 1000's and fixed
+- [x] 998. (robustness) fixed in part: a range filter's publication asks every lookup it reads.
+  `filters/base.py::refuse_unresolvable_lookup` asks the package `RangeFilter` the `gte` / `lte` / `range` its
+  `filter` applies where its bounds compare (`range` unless the column is an integer one with no transform between),
+  through `::_range_comparison`, which `RangeFilter.filter` shares (a relation continues to its compared column,
+  decided over the query `_compared_value_column` reads, so an alias only a `filter_queryset` override adds is still
+  compared as the relation itself, the documented limit of 909 / 1013), plus its declared final lookup through the
+  walk; django-filter's `RangeFilter` is asked its declared `lookup_expr` (the input key it publishes) and `gte`,
+  `lte`, `range` on its `field_name`. So a field missing a lookup the filter applies is refused at publication naming
+  it (it built and every request failed, masked over GraphQL and raw under raw form data), and django-filter's leaked
+  `FieldError` from the served schema build is unreachable (`filters/inputs.py::_answers_sample` and
+  `_PREPARATION_REFUSALS` unchanged); a `ForeignObject` on several columns (`ShelfLabel.shelf`) is refused naming
+  `range`. Not a defect (ruling from the rules): the item's "refused though every request would answer" for
+  `lookup_expr="range"` over a field without `range` (and `exact` without `exact`), since the package `RangeFilter`'s
+  own walk reads its declared final lookup on every request. Parent vs change at `e7623458` over 216 grid, 96 relation
+  and 5 stock cases: every transition is a refusal of a field lacking a read lookup; nothing refused before publishes;
+  a misspelled django-filter `lookup_expr` stays refused. Census over the filter tests and 15 fakeshop modules: no
+  existing declaration changes verdict. spec-027's five homes and the GLOSSARY `FilterSet` entry say so. Pinned by
+  `examples/fakeshop/test_query/test_list_filter_range_bounds_api.py`
+  (`test_range_filter_missing_a_lookup_it_reads_is_refused_at_publication`,
+  `test_range_filter_over_an_integer_column_publishes_without_a_range_lookup`,
+  `test_a_django_filter_range_declaring_a_misspelled_lookup_is_refused`,
+  `test_range_filter_over_an_override_aliased_relation_compares_the_relation`,
+  `test_range_filter_over_a_multi_column_relation_is_refused_at_publication`, the relation-key rows); failability:
+  each ask removed or widened, and the rewrite decided over `qs.query`, fail their rows. Two verifier rounds
 
 ## To do: found along the way
 
@@ -3915,13 +3939,6 @@ reference only: main has been refactored since.
   from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
   models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels
   would name a column the through table lacks on Postgres. Needs a Postgres run. Seen fixing 977, 2026-12-06
-- [ ] 998. (robustness) The same ask-versus-apply mismatch as 974 on the other range filters, hand-written
-  `get_lookup` fields only. The package `RangeFilter` with `lookup_expr="range"` over an integer field without `range`
-  is refused at publication though every request would answer (it applies `gte` + `lte` there), and over a field
-  missing `gte` it builds and each request fails with a masked `FieldError`. django-filter's `RangeFilter` (default
-  `exact`) over a field without `range` leaks a raw `FieldError: Unsupported lookup 'range'` from the served schema
-  build (`filters/inputs.py::_refuse_form_serving_no_value`'s sample probe; `_PREPARATION_REFUSALS` does not catch
-  `FieldError`). Measured verifying 974 (`.work/evidence/fix-i974-bounds/verify/width.json`), 2026-12-06
 - [ ] 1009. (robustness) A sliced `Prefetch` child without `to_attr` in a `get_queryset` result reaches Django's raw
   `TypeError` at fetch, where the seal's other `Prefetch`-child checks
   (`utils/querysets.py::_with_prefetch_children_served`: model, alias, window) answer a `ConfigurationError` naming

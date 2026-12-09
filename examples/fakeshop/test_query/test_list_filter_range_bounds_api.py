@@ -19,6 +19,13 @@ declared in these rows, applies its two bounds as ``gte`` and ``lte``, so its se
 those two lookups when it publishes: over a test-local field answering both without ``range``
 it publishes and answers as Django, on the column and through a transform, and over one missing
 either it is refused, naming the missing lookup (``filters/base.py::refuse_unresolvable_lookup``).
+The package's ``RangeFilter`` and django-filter's are asked every lookup they read: those their
+``filter`` applies and their declared one (the package's walk reads it on every request,
+django-filter's input publishes it as the key). A field missing only ``range`` under the
+package's integer pair publishes and answers every bound shape, one missing a lookup the filter
+reads is refused naming it, never Django's raw ``FieldError``, and a relation is asked its
+compared key column's, except a relation alias only a ``filter_queryset`` override adds and a
+relation compared on several columns, both compared as the relation itself.
 """
 
 import datetime
@@ -28,24 +35,28 @@ from typing import NamedTuple, TypeVar
 
 import pytest
 import strawberry
+from apps.library import models as library
 from apps.scalars import models as scalars
 from asgiref.sync import sync_to_async
 from django.core.exceptions import FieldError
 from django.db import connection, models
-from django.db.models import F, Model, QuerySet, Transform
+from django.db.models import F, FilteredRelation, Model, Q, QuerySet, Transform
 from django.db.models.expressions import Combinable
 from django.db.models.lookups import Lookup
 from django.forms.utils import ErrorDict
 from django.http import QueryDict
 from django.test.utils import CaptureQueriesContext, isolate_apps
 from django_filters import Filter
+from django_filters import RangeFilter as DjangoRangeFilter
 from graphql_client import (
     JSONObject,
     SchemaMount,
     graphql_payload,
     json_list,
+    json_object,
     json_str,
     response_json,
+    saved_pk,
 )
 from strawberry import relay
 from strawberry.scalars import JSON
@@ -61,7 +72,13 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
-from django_strawberry_framework.filters import FilterInput, FilterSet, ListFilter, RelatedFilter
+from django_strawberry_framework.filters import (
+    FilterInput,
+    FilterSet,
+    ListFilter,
+    RangeFilter,
+    RelatedFilter,
+)
 from django_strawberry_framework.testing import AsyncTestClient
 from django_strawberry_framework.utils._narrowing import require_instance
 
@@ -713,4 +730,332 @@ def test_integer_range_refuses_either_missing_actual_bound_at_publication(
         "registers (a column's lookups belong in lookup_expr, not field_name), register a "
         "project lookup at startup (Field.register_lookup in AppConfig.ready), or read the "
         "value in `method=`."
+    )
+
+
+#: A range's bounds and the labels each shape keeps: two bounds, a start alone, an end alone.
+_RANGE_SHAPES: dict[str, tuple[JSONObject, dict[str, str], list[str]]] = {
+    "two-bounds": ({"start": 20, "end": 40}, {"0": "20", "1": "40"}, _BETWEEN),
+    "start": (
+        {"start": 20},
+        {"0": "20"},
+        [
+            "b",
+            "c",
+            "d",
+            "e",
+        ],
+    ),
+    "end": (
+        {"end": 40},
+        {"1": "40"},
+        [
+            "a",
+            "b",
+            "c",
+            "d",
+        ],
+    ),
+}
+
+
+def _declared_range(kind: str, field_name: str, lookup_expr: str) -> Filter:
+    """Return the package's ``RangeFilter`` or django-filter's, as declared."""
+    filter_class = RangeFilter if kind == "package" else DjangoRangeFilter
+    return filter_class(field_name=field_name, lookup_expr=lookup_expr)
+
+
+def _raw_keys(kind: str, bounds: dict[str, str]) -> dict[str, str]:
+    """Return ``span``'s raw form keys: ``span_0`` / ``span_1``, django-filter's ``_min`` / ``_max``."""
+    suffixes = {"0": "0", "1": "1"} if kind == "package" else {"0": "min", "1": "max"}
+    return {f"span_{suffixes[index]}": bound for index, bound in bounds.items()}
+
+
+def _unserved_answer(selected: type[FilterSet], data: dict[str, str]) -> JSONObject:
+    """Construct ``selected`` (no type serves it) on ``data`` over HTTP: its labels or refusal."""
+    source = selected._meta.model
+    assert source is not None
+
+    def _answer(self: object) -> JSONObject:
+        del self
+        try:
+            filterset = selected(data=data, queryset=source._default_manager.all())
+        except ConfigurationError as error:
+            return {"refused": str(error)}
+        return {"rows": _comparison_labels(filterset.qs)}
+
+    @strawberry.type
+    class Query:
+        answer: JSONObject = strawberry.field(resolver=_answer, graphql_type=JSON)
+
+    finalize_django_types()
+    payload, _statements = _post(
+        DjangoSchema(query=Query, config=strawberry_config()),
+        "{ answer }",
+        {},
+    )
+    assert "errors" not in payload, payload
+    return json_object(payload, "data", "answer")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", sorted(_RANGE_SHAPES))
+@pytest.mark.parametrize("served", [False, True], ids=["unserved", "served"])
+@isolate_apps("apps.scalars")
+def test_range_filter_over_an_integer_column_publishes_without_a_range_lookup(
+    shape: str,
+    *,
+    served: bool,
+) -> None:
+    """The package's ``RangeFilter`` over an integer column is never asked ``range``.
+
+    Its ``filter`` applies two bounds as ``gte`` + ``lte`` and a lone one as ``gte`` /
+    ``lte`` there, so over a field answering both without ``range`` its set publishes, served
+    or not, and every bound shape answers as Django.
+    """
+    _seed_specimens()
+    source = _comparison_model(frozenset({"range"}), transformed=False)
+    bounds, raw, expected = _RANGE_SHAPES[shape]
+    selected = _comparison_set(source, _declared_range("package", "value", "exact"))
+    if served:
+        payload, statements = _post(
+            _comparison_schema(selected),
+            "query($where: ComparisonFilterInputType) { rows(filter: $where) "
+            "{ edges { node { label } } } }",
+            {"where": {"span": {"exact": bounds}}},
+        )
+        assert "errors" not in payload, payload
+        assert _labels(payload) == expected
+        assert statements == 1
+    else:
+        assert _unserved_answer(selected, _raw_keys("package", raw)) == {"rows": expected}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("served", [False, True], ids=["unserved", "served"])
+@pytest.mark.parametrize(
+    (
+        "kind",
+        "refused",
+        "location",
+        "final",
+    ),
+    [
+        pytest.param("package", "gte", "column", "exact", id="package-without-gte"),
+        pytest.param("package", "lte", "column", "range", id="package-without-lte"),
+        pytest.param(
+            "package",
+            "range",
+            "lookup-transform",
+            "exact",
+            id="package-transform-output-without-range",
+        ),
+        pytest.param("package", "range", "column", "range", id="package-without-declared-range"),
+        pytest.param("package", "exact", "column", "exact", id="package-without-declared-exact"),
+        pytest.param(
+            "django-filter",
+            "range",
+            "column",
+            "exact",
+            id="django-filter-without-range",
+        ),
+        pytest.param(
+            "django-filter",
+            "exact",
+            "column",
+            "exact",
+            id="django-filter-without-declared-exact",
+        ),
+        pytest.param(
+            "django-filter",
+            "range",
+            "lookup-transform",
+            "range",
+            id="django-filter-transform-output-without-declared-range",
+        ),
+    ],
+)
+@isolate_apps("apps.scalars")
+def test_range_filter_missing_a_lookup_it_reads_is_refused_at_publication(
+    kind: str,
+    refused: str,
+    location: str,
+    final: str,
+    *,
+    served: bool,
+) -> None:
+    """A range filter over a field missing a lookup it reads is refused when its set publishes.
+
+    The refusal names the lookup, never Django's raw ``FieldError``, when the schema serving
+    the set builds and at an unserved set's first construction. A lookup it reads is one its
+    ``filter`` applies (``gte``, ``lte``, and ``range`` where two bounds compare as a range,
+    a transform's output included) or its declared one: the package's ``RangeFilter`` walks
+    it on every request to keep the transforms ahead of it, and django-filter's publishes it
+    as the input key and types the bounds through it.
+    """
+    _seed_specimens()
+    transformed = location != "column"
+    source = _comparison_model(frozenset({refused}), transformed=transformed)
+    field_name, lookup_expr, _wire_lookup = _comparison_path(location, final)
+    compared = "value__magnitude" if transformed else "value"
+    with pytest.raises(FieldError, match=refused):
+        _ = list(source._default_manager.filter(**{f"{compared}__{refused}": [20, 40]}))
+    selected = _comparison_set(source, _declared_range(kind, field_name, lookup_expr))
+    if served:
+        with pytest.raises(ConfigurationError) as error:
+            _comparison_schema(selected)
+        message = str(error.value)
+    else:
+        message = json_str(_unserved_answer(selected, {}), "refused")
+    column = "BigIntegerField" if transformed else "ComparisonField"
+    assert message == (
+        "FilterSet _comparison_set.<locals>.ComparisonFilter: RangeFilter 'span' has "
+        f"field_name {field_name!r} and lookup_expr {lookup_expr!r}, but Django resolves no "
+        f"transform or lookup {refused!r} on ComparisonRow.value ({column}), so every request "
+        "naming the filter would be refused. Spell the transforms and lookup the field "
+        "registers (a column's lookups belong in lookup_expr, not field_name), register a "
+        "project lookup at startup (Field.register_lookup in AppConfig.ready), or read the "
+        "value in `method=`."
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("served", [False, True], ids=["unserved", "served"])
+def test_a_django_filter_range_declaring_a_misspelled_lookup_is_refused(*, served: bool) -> None:
+    """django-filter's ``RangeFilter`` declaring a lookup no field registers is refused naming it.
+
+    Its input publishes the declared ``lookup_expr`` as the key and types the bounds through
+    it, so ``excat`` past ``occurred_on__year`` is refused, served and unserved.
+    """
+    _seed_specimens()
+    meta = type("Meta", (), {"model": scalars.ScalarSpecimen, "fields": ()})
+    span = DjangoRangeFilter(field_name="occurred_on__year", lookup_expr="excat")
+    selected = type("ComparisonFilter", (FilterSet,), {"span": span, "Meta": meta})
+    if served:
+        with pytest.raises(ConfigurationError) as error:
+            _comparison_schema(selected)
+        message = str(error.value)
+    else:
+        message = json_str(_unserved_answer(selected, {}), "refused")
+    assert message == (
+        "FilterSet ComparisonFilter: RangeFilter 'span' has field_name 'occurred_on__year' and "
+        "lookup_expr 'excat', but Django resolves no transform or lookup 'excat' on "
+        "ScalarSpecimen.occurred_on (DateField), so every request naming the filter would be refused. "
+        "Spell the transforms and lookup the "
+        "field registers (a column's lookups belong in lookup_expr, not field_name), register a "
+        "project lookup at startup (Field.register_lookup in AppConfig.ready), or read the value "
+        "in `method=`."
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", sorted(_RANGE_SHAPES))
+def test_range_filter_over_a_relation_compares_its_key_column(shape: str) -> None:
+    """The package's ``RangeFilter`` over a relation is asked its key column's lookups.
+
+    Its ``filter`` compares the column the relation's values are compared on (the target's
+    primary key), so the set publishes and raw form bounds answer the children whose
+    parent's key lies between them, as ``parent__pk`` does. GraphQL types no range over a
+    relation, so only an unserved set holds one.
+    """
+    _seed_parented()
+    keys = [
+        saved_pk(row.pk)
+        for row in scalars.ScalarSpecimen.objects.filter(parent__isnull=True).order_by("label")
+    ]
+    _bounds, raw, expected = _RANGE_SHAPES[shape]
+    # ``20`` and ``40`` name the second and fourth parent.
+    data = {
+        key: str(keys[int(bound) // 10 - 1]) for key, bound in _raw_keys("package", raw).items()
+    }
+    native = {"span_0": "parent__pk__gte", "span_1": "parent__pk__lte"}
+    assert (
+        _comparison_labels(
+            scalars.ScalarSpecimen.objects.filter(
+                **{native[key]: int(bound) for key, bound in data.items()},
+            ),
+        )
+        == expected
+    )
+    meta = type("Meta", (), {"model": scalars.ScalarSpecimen, "fields": ()})
+    selected = type(
+        "ParentKeyRangeFilter",
+        (FilterSet,),
+        {"span": RangeFilter(field_name="parent"), "Meta": meta},
+    )
+    assert _unserved_answer(selected, data) == {"rows": expected}
+
+
+def _override_aliased_parent_set() -> type[FilterSet]:
+    """A set whose ``filter_queryset`` override aliases ``parent`` as ``par`` for its leaves."""
+    meta = type("Meta", (), {"model": scalars.ScalarSpecimen, "fields": ()})
+
+    def filter_queryset(
+        self: FilterSet,
+        queryset: QuerySet[scalars.ScalarSpecimen],
+    ) -> QuerySet[scalars.ScalarSpecimen]:
+        aliased = queryset.annotate(
+            par=FilteredRelation("parent", condition=Q(parent__signed_big__gte=0)),
+        )
+        return FilterSet.filter_queryset(self, aliased)
+
+    return type(
+        "OverrideAliasRangeFilter",
+        (FilterSet,),
+        {"span": RangeFilter(field_name="par"), "Meta": meta, "filter_queryset": filter_queryset},
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", sorted(_RANGE_SHAPES))
+def test_range_filter_over_an_override_aliased_relation_compares_the_relation(shape: str) -> None:
+    """A relation alias only a ``filter_queryset`` override adds is compared as the relation.
+
+    The package's ``RangeFilter`` reads no such alias when deciding whether a relation's key
+    column is compared (``filters/base.py::_compared_value_column``): a lone bound compares
+    the relation itself, and two bounds ask the relation for ``range``, which Django
+    registers on no relation (the documented limit of a path only that override holds).
+    """
+    _seed_parented()
+    keys = [
+        saved_pk(row.pk)
+        for row in scalars.ScalarSpecimen.objects.filter(parent__isnull=True).order_by("label")
+    ]
+    _bounds, raw, expected = _RANGE_SHAPES[shape]
+    data = {
+        key: str(keys[int(bound) // 10 - 1]) for key, bound in _raw_keys("package", raw).items()
+    }
+    filterset = _override_aliased_parent_set()(
+        data=data,
+        queryset=scalars.ScalarSpecimen.objects.all(),
+    )
+    if shape == "two-bounds":
+        with pytest.raises(FieldError, match="Unsupported lookup 'range'"):
+            _ = list(filterset.qs)
+    else:
+        assert _comparison_labels(filterset.qs) == expected
+
+
+@pytest.mark.django_db
+def test_range_filter_over_a_multi_column_relation_is_refused_at_publication() -> None:
+    """A relation compared on more than one column has no one column a bound compares.
+
+    The package's ``RangeFilter`` over ``ShelfLabel.shelf`` (a ``ForeignObject`` over a
+    branch and a code) applies ``range`` to the relation itself, which Django registers on no
+    relation, so the set is refused at its first construction, naming ``range``.
+    """
+    meta = type("Meta", (), {"model": library.ShelfLabel, "fields": ()})
+    selected = type(
+        "ShelfLabelRangeFilter",
+        (FilterSet,),
+        {"span": RangeFilter(field_name="shelf"), "Meta": meta},
+    )
+    assert json_str(_unserved_answer(selected, {}), "refused") == (
+        "FilterSet ShelfLabelRangeFilter: RangeFilter 'span' has field_name 'shelf' and "
+        "lookup_expr 'exact', but Django resolves no transform or lookup 'range' on "
+        "ShelfLabel.shelf (ForeignObject), so every request naming the filter would be refused. "
+        "Spell the transforms and lookup the "
+        "field registers (a column's lookups belong in lookup_expr, not field_name), register a "
+        "project lookup at startup (Field.register_lookup in AppConfig.ready), or read the value "
+        "in `method=`."
     )

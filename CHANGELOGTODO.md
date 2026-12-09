@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 262 to do.
+Progress: 0 done, 263 to do.
 
 ## From dry-0_0_15_3
 
@@ -1278,6 +1278,12 @@ Progress: 0 done, 262 to do.
   to, reached through a wired set, now fails `finalize_django_types()` with the same `ConfigurationError` naming the
   wired set (the import error on `__cause__`) as a direct one, where it raised a bare `ImportError`; a bad target on a
   wired middle set is reported under the first wired set reaching it, as `RelatedFilter` already was
+- [ ] 1016. CHANGELOG entry for item 998: a range filter whose field lacks a lookup it applies is refused when its set
+  publishes, naming the lookup: the package `RangeFilter` is asked `gte`, `lte` and (unless its bounds compare an
+  integer column with no transform) `range` where its bounds compare, plus its declared final lookup; django-filter's
+  `RangeFilter` its declared `lookup_expr` and `gte`, `lte`, `range` on its `field_name`. Such a filter built and
+  every request failed, and django-filter's leaked Django's `FieldError` from the served schema build; only a custom
+  field overriding `get_lookup` (or a relation on several columns) reaches it
 
 ## From dry-upstream-0_0_15
 
