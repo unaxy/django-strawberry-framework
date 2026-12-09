@@ -131,10 +131,10 @@ __all__ = ("DjangoExtensionsRunner", "OperationState")
 class OperationState:
     """One operation's mutable state, for one extension answering it.
 
-    The engine context is the state every operation-bound extension needs; a
-    subclass adds the scratch its own extension keeps for the operation, and
-    nothing else may: state that outlives the operation is configuration and
-    belongs on the extension instead.
+    The engine context is common to all operation-bound extension state.
+    Subclasses can add data scoped to this operation.
+    Configuration and intentionally shared caches keep their own
+    lifetimes on the extension or schema.
 
     ``__slots__`` rather than a plain namespace, because this object is reached
     from every hook of the operation it belongs to and a typo that silently
@@ -227,10 +227,9 @@ class _RunnerScope(NamedTuple):
     ``mode`` is the opposite kind of fact and is settled at construction: which
     executor is driving this operation is decided by the entry point the caller
     chose, before anything runs, and the schema puts it in the chain
-    (:class:`_OperationModeMarker`). ``None`` is a runner built for a chain
-    carrying no marker, which is a schema that is not a ``DjangoSchema`` or one
-    whose subclass builds its own chain; the readers then fall back to ambient
-    dispatch, exactly as upstream leaves it.
+    (:class:`_OperationModeMarker`). A chain without a marker does not install a new mode
+    binding. Its runner's mode is ``None``. Mode readers use ambient dispatch when no
+    mode is bound.
 
     One object per runner, identity included: a scope already bound to this
     exact object is this runner's own, which is how a scope inside the runner's
@@ -336,24 +335,19 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
     @property
     @override
     def execution_context(self) -> ExecutionContext | None:
-        """The engine context of the operation this extension is answering here.
+        """Return the engine context from the extension's current state.
 
-        Two answers in one order: the state the package runner bound for this
-        operation, else the state a plain ``strawberry.Schema`` left on this
-        instance. ``None`` when an extension is asked outside any operation,
-        which is what a direct caller and a half-built request both are - the
-        window between the engine's assignment and the runner's binding
-        included, because an assignment names a context and confers nothing.
+        Prefer state bound by the package runner. A plain
+        ``strawberry.Schema`` supplies state on the instance until the engine
+        replaces or clears it. Return ``None`` when neither source supplies state.
         """
         state = self._operation_state()
         return None if state is None else state.execution_context
 
     def _hook_context(self) -> ExecutionContext:
-        """Return the engine context of the operation a hook is running for.
+        """Return the engine context used by the hook.
 
-        A hook runs inside an operation, so ``execution_context`` answers there.
-        Read anywhere else there is no operation to answer for, and the read is
-        refused rather than handed ``None``.
+        Raise ``ConfigurationError`` when neither state source supplies a context.
         """
         context = self.execution_context
         if context is None:
@@ -403,10 +397,10 @@ class _OperationBoundExtension(SchemaExtension, Generic[_StateT_co]):
         return cast("_StateT_co", OperationState(execution_context))
 
     def _operation_state(self) -> _StateT_co | None:
-        """Return the state this extension may write this operation's scratch on.
+        """Return the bound state, falling back to the plain-schema instance state.
 
-        ``None`` outside an operation. The bound reference stops resolving when the
-        runner itself is gone.
+        The runner owns the bound state. The extension holds a weak reference
+        to it. Instance state lasts until the engine replaces or clears it.
         """
         binding = self._operation_carrier.get()
         # The carrier is only ever set to a reference to the state this extension's own

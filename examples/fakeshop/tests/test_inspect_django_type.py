@@ -394,7 +394,7 @@ def test_inspect_reads_resolved_annotation_not_field_null() -> None:
 def test_inspect_connection_only_relation_shape_renders_row(
     selector: str,
 ) -> None:
-    """``PeriodicalType.issues`` is connection-only: the list form is absent from the table.
+    """Render a connection-only relation from its generated connection field.
 
     ``relation_shapes = {"issues": "connection"}`` pops the generated list
     annotation while leaving the Django field in ``selected_fields``. The row

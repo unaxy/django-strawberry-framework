@@ -1,46 +1,32 @@
 """manage.py inspect_django_type - print a DjangoType's per-field GraphQL resolution table.
 
-Diagnostic command that walks a finalized ``DjangoTypeDefinition`` and prints,
-per selected field, the Django field name, the Django field type, the resolved
-GraphQL type, its nullability, and which converter row fired. It reads the
-existing introspection surface rather than re-deriving types, and the
-authoritative record differs by field origin:
+Each selected Django field has a row with the field name and class, the resolved
+GraphQL type, nullability, and the converter label.
 
-- **Auto-synthesized fields** read the resolved GraphQL annotation from
-  ``origin.__annotations__`` (the post-finalize record that already reflects
-  ``Meta.nullable_overrides`` / ``required_overrides``) rather than re-running
-  ``convert_scalar``, and name which converter row fired from
-  ``types/converters.py::scalar_route``, the dispatch ``convert_scalar`` itself
-  branches on (``SCALAR_MAP[<Class>]``, ``choice enum``,
-  ``ArrayField -> list[<element label>]``, ``HStoreField -> JSON``).
-- **Consumer-authored fields** (an annotation or ``strawberry.field`` override)
-  read the resolved type from the finalized Strawberry field metadata
-  (``origin.__strawberry_definition__``). That is authoritative for both override
-  kinds and resolves forward references, whereas ``origin.__annotations__`` holds
-  a ``StrawberryAnnotation`` for an assigned field and an unresolved forward-ref
-  string for an annotated relation. A forward reference that ``finalize_django_types()``
-  could not resolve surfaces as Strawberry's ``UNRESOLVED`` sentinel and raises
-  ``CommandError`` rather than printing a bogus type.
-- **Consumer annotations Strawberry treats as private** (``relay.NodeID[...]``,
-  ``strawberry.Private[...]``, ``ClassVar[...]``) leave no field in
-  ``origin.__strawberry_definition__``. On a Relay-Node-shaped type's
-  non-relation primary key the schema still publishes the interface's
-  ``id: ID!``, so the row is the ``relay.Node id`` row; any other such column
-  prints ``-`` for type and nullability and ``(not a GraphQL field)``.
+Generated scalar types and nullability come from the synthesized annotation,
+including configured scalar nullability overrides. The shared
+``types/converters.py::scalar_route`` supplies scalar converter labels. Generated
+file and image labels name the Python output class selected by
+``convert_field_output``. The GraphQL type column uses the schema's naming
+configuration.
 
-The positional ``type`` argument dispatches by shape: a dotted object path
-(``apps.library.schema.BookType``) resolves via Django's ``import_string`` and a
-dotted import failure raises ``CommandError`` carrying the original error; a bare
-name resolves via a unique registry match on either the authoritative SDL type
-name (the active schema ``NameConverter`` applied to the type, which honors both
-a custom converter's renames and ``Meta.name``) or the Python class ``__name__``
-- so an operator can paste the SDL name they see in the schema (``PublicPatron``,
-or ``ApiPublicPatron`` under a prefixing converter) or the class name
-(``PublicPatronType``). The optional
-``--schema <selector>`` is imported first (via Strawberry's
-``import_module_symbol``, mirroring ``export_schema``) to register and finalize
-every type before resolution and supply the schema's scalar registry and name
-converter - required for a cold CLI process and exact schema-specific names.
+A generated relation uses its resolved annotation for the type and relation
+metadata for nullability. A connection-only relation uses the recorded sibling's
+finalized Strawberry field. A consumer annotation or ``strawberry.field`` override
+uses its finalized Strawberry field type. The command raises ``CommandError``
+when Strawberry still reports ``UNRESOLVED``. A private consumer field normally
+leaves a placeholder row. A non-relation Relay primary key uses the interface's
+ID when the generated field is suppressed or Strawberry publishes no field for
+a consumer override. A published consumer override uses its own field type.
+
+A dotted positional type is resolved through Django's object importer. A bare
+name requires a unique registered match on the schema-applied SDL name or
+Python class name. The optional ``--schema module[:symbol]`` imports the specified
+module first and defaults to the ``schema`` symbol. In a cold process, point it
+at the project schema module whose import registers and finalizes the selected
+type. The schema supplies its naming configuration and scalar registry. Without
+the option, the selected type must already be finalized and the command uses
+the package's naming and scalars.
 """
 
 import typing
@@ -59,6 +45,7 @@ from strawberry.types.base import (
     get_object_definition,
 )
 from strawberry.types.field import UNRESOLVED
+from strawberry.types.lazy_type import LazyType
 from strawberry.types.object_type import StrawberryObjectDefinition
 from strawberry.utils.typing import is_union
 from typing_extensions import TypeIs, override
@@ -113,11 +100,8 @@ _ScalarNamer = Callable[[object], str]
 #: it converts every leaf ``is_scalar`` accepts, ``NewType`` scalars included.
 _from_scalar: "Callable[..., GraphQLScalarType]" = GraphQLCoreConverter.from_scalar
 
-# Friendly converter-column labels for relation rows, mirroring the spec's
-# illustrative output (``M2M`` / ``forward FK`` / ``reverse FK``); a forward
-# ``ForeignObject`` that is not a ``ForeignKey`` reads ``forward ForeignObject``.
-# ``FieldMeta.relation_kind`` returns the internal cardinality token; this maps
-# it to the consumer-facing name. Unmapped kinds fall back to the raw token.
+# Map relation cardinality tokens to the converter column's labels.
+# Unmapped kinds use the token itself.
 _RELATION_KIND_LABELS: dict[str, str] = {
     "many": "M2M",
     "forward_single": "forward FK",
@@ -330,22 +314,17 @@ class Command(BaseCommand):
         field_meta: "FieldMeta",
         scalar_namer: _ScalarNamer,
     ) -> tuple[str, str, str]:
-        """Build the row for a relation field from its resolved annotation + cardinality.
+        """Build the row for a generated relation.
 
-        Most relations keep their generated ``list[T]`` annotation, so the row
-        reads the resolved GraphQL type from ``origin.__annotations__``. The one
-        exception is the ``relation_shapes = {<rel>: "connection"}`` shape: the
-        Phase-2.5 synthesizer pops the list annotation
-        (``types/finalizer.py::_suppress_relation_list_form``) while leaving the
-        Django field in ``selected_fields``, so the list form is gone from
-        ``origin.__annotations__`` yet the field still reaches this method. That
-        case is detected via ``definition.relation_connections`` (the synthesizer's
-        own ``<rel>_connection -> <rel>`` record) and rendered from the synthesized
-        connection sibling instead - never indexing the deleted annotation: its type read
-        from the finalized Strawberry field metadata (the source ``_consumer_authored_row``
-        reads), non-null (``<Target>Connection!``), and a converter column naming the
-        connection-only shape, so the operator sees the list form was dropped.
+        Use the resolved annotation for the type and use ``FieldMeta`` for the
+        relation kind and the nullability cell. When the connection synthesizer
+        removes a connection-only relation's list annotation, use the finalized
+        Strawberry field for the sibling recorded in
+        ``definition.relation_connections``. The row retains the original Django
+        field name and labels it connection-only.
         """
+        kind = field_meta.relation_kind
+        label = _RELATION_KIND_LABELS.get(kind, kind)
         if field.name not in definition.origin.__annotations__:
             connections = definition.relation_connections or {}
             generated = next((gen for gen, rel in connections.items() if rel == field.name), None)
@@ -354,13 +333,10 @@ class Command(BaseCommand):
                 # published field raises ``TypeError``.
                 field_type = require(_strawberry_field_type(definition, generated), _is_published)
                 graphql_type = _render_strawberry_type(field_type, scalar_namer)
-                kind = field_meta.relation_kind
-                converter = f"relation: {_RELATION_KIND_LABELS.get(kind, kind)} (connection-only)"
+                converter = f"relation: {label} (connection-only)"
                 return graphql_type, _consumer_nullable(field_type), converter
         annotation: object = definition.origin.__annotations__[field.name]
         graphql_type = _render_annotation(annotation, scalar_namer)
-        kind = field_meta.relation_kind
-        label = _RELATION_KIND_LABELS.get(kind, kind)
         if kind == "forward_single" and not is_single_column_foreign_key(field):
             # A forward ``ForeignObject`` that is not a ``ForeignKey`` joins on
             # its link's carrier columns, not on a column of its own.
@@ -379,15 +355,8 @@ class Command(BaseCommand):
         annotation: object = definition.origin.__annotations__[field.name]
         graphql_type = _render_annotation(annotation, scalar_namer)
         nullable = _yes_no(value=_annotation_is_optional(annotation))
-        # A FileField / ImageField column is converted on the read side by
-        # ``convert_field_output`` (``FIELD_OUTPUT_TYPE_MAP``, then
-        # ``FILESYSTEM_PATH_OUTPUT_TYPE_MAP`` for a ``Meta.filesystem_path_fields``
-        # column), NOT by ``SCALAR_MAP`` (whose file rows stay ``str`` for the
-        # filter-input path). The shared MRO walk selects the arm; the output
-        # object the label names is read off the same post-swap annotation the
-        # type column renders, so the label names the object the converter
-        # produced (``DjangoFilePathType`` for a path opt-in) and the two
-        # columns cannot disagree.
+        # Name the Python output class from the resolved annotation. The schema's
+        # name converter can give that class a different GraphQL name.
         if _field_output_type_for(field) is not None:
             output_name = _render_annotation(annotation, introspection.name).rstrip("!")
             return graphql_type, nullable, f"convert_field_output -> {output_name}"
@@ -400,30 +369,14 @@ class Command(BaseCommand):
         field_type: object,
         scalar_namer: _ScalarNamer,
     ) -> tuple[str, str, str]:
-        """Build the row for a consumer-authored field (annotation / ``strawberry.field`` override).
+        """Build the row from a consumer-authored Strawberry field.
 
-        ``_build_annotations`` skips auto-synthesis for any name in
-        ``definition.consumer_authored_fields``, so the resolved GraphQL type is
-        read from the finalized Strawberry field metadata
-        (``origin.__strawberry_definition__``) rather than ``origin.__annotations__``.
-        The Strawberry field's ``.type`` is the single authoritative post-finalize
-        record for BOTH override kinds and already resolves forward references,
-        whereas ``origin.__annotations__`` holds a ``StrawberryAnnotation`` for an
-        assigned field and an unresolved forward-reference string for an annotated
-        relation - neither renderable here. ``field_type`` is that read
-        (``_strawberry_field_type``), made once by ``_resolve_row``.
-
-        ``_NOT_PUBLISHED`` (Strawberry treats a ``relay.NodeID[...]``,
-        ``strawberry.Private[...]`` or ``ClassVar[...]`` annotation as private and
-        publishes no field) renders ``-`` for type and nullability and
-        ``(not a GraphQL field)`` as the converter.
-
-        An annotation-only relation whose forward reference is not resolvable from
-        the type's module namespace stays Strawberry's ``UNRESOLVED`` sentinel after
-        ``finalize_django_types()`` alone (``finalize`` does not force field-type
-        resolution; building a ``strawberry.Schema`` does). Reporting the sentinel as
-        a GraphQL type would be a lie - Strawberry itself raises on it at schema-build
-        time - so it raises ``CommandError`` with a concrete recovery hint instead.
+        The finalized Strawberry field type is the authoritative read for a plain
+        annotation and a ``strawberry.field`` override. A forward reference
+        ``finalize_django_types()`` left unresolved reads as ``UNRESOLVED`` (only
+        schema construction resolves it) and raises ``CommandError``. A private
+        field has no published field and renders ``-`` for type and nullability and
+        ``(not a GraphQL field)`` as its label.
         """
         if field_type is _NOT_PUBLISHED:
             return _NOT_A_FIELD_ROW
@@ -453,11 +406,8 @@ def _strawberry_field_type(definition: "DjangoTypeDefinition", python_name: str)
     """
     # ``handle`` refused an unfinalized type, and finalization is what attaches
     # ``origin.__strawberry_definition__``; ``strict`` raises ``TypeError`` without it.
-    strawberry_fields = get_object_definition(definition.origin, strict=True).fields
-    return next(
-        (sf.type for sf in strawberry_fields if sf.python_name == python_name),
-        _NOT_PUBLISHED,
-    )
+    field = get_object_definition(definition.origin, strict=True).get_field(python_name)
+    return field.type if field is not None else _NOT_PUBLISHED
 
 
 def _is_published(field_type: object) -> TypeIs[object]:
@@ -501,11 +451,8 @@ def _scalar_route_label(field: "ConcreteField") -> str:
 def _render_strawberry_type(field_type: object, scalar_namer: _ScalarNamer) -> str:
     """Render a finalized Strawberry field type as a GraphQL-shaped string.
 
-    The Strawberry-wrapper analogue of ``_render_annotation`` (which renders
-    Python typing annotations): ``StrawberryOptional`` is the nullable ``Name``
-    form (strip the trailing ``!``), ``StrawberryList`` is ``[Inner!]!`` (a
-    non-null list whose element keeps its own rendered nullability), and a
-    concrete leaf scalar / type is ``Name!`` via ``scalar_namer``.
+    A leaf renders as ``Name!`` through ``scalar_namer``; an optional wrapper drops
+    the outer ``!``; a list renders as ``[<rendered element>]!``.
     """
     if isinstance(field_type, StrawberryOptional):
         return _render_strawberry_type(field_type.of_type, scalar_namer).rstrip("!")
@@ -645,15 +592,16 @@ def _scalar_converter(schema: object) -> GraphQLCoreConverter:
 
 
 def _scalar_name(scalar: object, *, converter: GraphQLCoreConverter) -> str:
-    """Return the GraphQL name for a resolved scalar / type.
+    """Return the GraphQL name for a resolved scalar or type.
 
-    A scalar is named by Strawberry's own ``from_scalar``, whose ``GraphQLScalarType``
-    carries the name the SDL prints (``GlobalID`` reads ``ID`` unless the config sets
-    ``relay_use_legacy_global_id``). Object and enum classes expose
-    ``__strawberry_definition__``; finalized Strawberry fields may contain a
-    definition or union directly. The converter's name converter renders every one
-    of those metadata forms. Only definition-less leaves fall back to ``__name__``.
+    Resolve a lazy leaf through Strawberry before naming it. Strawberry's
+    ``from_scalar`` returns the SDL name for a scalar, including the configured
+    name of ``GlobalID``. The schema name converter renders Strawberry object,
+    enum and union definitions. A leaf without Strawberry metadata uses its
+    declared name when available, then its text representation.
     """
+    if isinstance(scalar, LazyType):
+        scalar = scalar.resolve_type()
     if is_scalar(scalar, converter.scalar_registry):
         return _from_scalar(converter, scalar).name
     strawberry_type: object = introspection.mro_attr(scalar, "__strawberry_definition__", scalar)
@@ -666,11 +614,12 @@ def _scalar_name(scalar: object, *, converter: GraphQLCoreConverter) -> str:
 
 
 def _render_annotation(annotation: object, scalar_namer: _ScalarNamer) -> str:
-    """Render a resolved GraphQL annotation as a GraphQL-shaped string.
+    """Render a resolved Python annotation as a GraphQL-shaped display string.
 
-    Mirrors how Strawberry renders the SDL: a non-``None`` scalar / type is
-    ``Name!``; a ``T | None`` union is ``Name``; a ``list[T]`` is ``[Inner!]!``
-    (the many-side list itself is non-null and its elements are non-null).
+    A leaf renders as ``Name!``. An optional annotation removes the outer ``!``.
+    A list adds ``!`` to the container and retains the element's rendered
+    nullability. A multi-member union displays the member names joined by
+    `` | ``.
     """
     if is_union(annotation):
         union_args: tuple[object, ...] = typing.get_args(annotation)

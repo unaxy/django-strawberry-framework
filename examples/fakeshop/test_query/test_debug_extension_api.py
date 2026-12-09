@@ -1,12 +1,10 @@
 """Live GraphQL HTTP tests for the ``DjangoDebugExtension`` request-visible contract.
 
-The request-visible half of the debug extension's coverage: every case posts a
-real operation over HTTP to a debug-enabled probe schema mounted on this
-module's URLconf (the ``test_multi_db.py`` holder plumbing precedent,
-deliberately copied, not promoted: that module is import-gated by
-``FAKESHOP_SHARDED`` and this one is always collected), built over the
-freshly-reloaded fakeshop apps, seeded through ``seed_data`` /
-``create_users``, and posted through the package ``TestClient``.
+The ordinary opt-in HTTP cases use this module's probe URLconf. They build
+schemas over the reloaded fakeshop apps and send requests through the package
+``TestClient``. Database-backed catalog cases use the seed helpers
+``seed_data`` or ``create_users``.
+The default endpoint check uses the project URLconf.
 
 Covered live here: happy-path SQL capture through the forced debug cursor, the
 optimizer composition (the visibility-safe two-query prefetch shape as the
@@ -350,12 +348,7 @@ def _grant_add_item_and_visible_category_gid() -> tuple[User, str]:
 
 
 def _debug(response: "Response[_MonkeyPatchedWSGIResponse]") -> JSONObject:
-    """Validate-and-return the debug payload for executed-operation happy paths.
-
-    Never used by the absence scenarios (5's unknown-field half, both halves of
-    7, and the spec-048 gate's withheld-payload half) - those assert the
-    missing key explicitly.
-    """
+    """Validate and return the debug payload from an executed operation."""
     extensions = response.extensions or {}
     assert "debug" in extensions, extensions
     payload = json_object(extensions, "debug")

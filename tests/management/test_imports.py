@@ -131,11 +131,10 @@ def test_import_module_symbol_or_command_error_wraps_import_error() -> None:
     assert isinstance(exc_info.value.__cause__, ImportError)
 
 
-def test_import_module_symbol_or_command_error_does_not_mask_module_body_valueerror(
+def test_import_module_symbol_or_command_error_preserves_symbol_lookup_valueerror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A ValueError raised while importing a *valid* module must surface unchanged:
-    # the guard only validates the selector string, it never broadens the catch.
+    # A ValueError raised during symbol lookup on the imported object reaches the caller unchanged.
     name = "imports_valueerror_module"
 
     class _Raiser:

@@ -8,7 +8,7 @@ Every entry names the spec decision or section it belongs to by heading and anch
 
 ### [Decision 1 — Module location & no public export][spec-022-d1]
 
-Django's `manage.py` walks `<app>.management.commands.*` for every `<app>` in `INSTALLED_APPS`, so both `management` and `management.commands` must be importable packages — the `__init__.py` files are not optional. On the public-export half: Django's discovery resolves the command through its dotted module path, so consumers never write `from django_strawberry_framework.management.commands.export_schema import Command`; adding a name to `__all__` for something nobody imports is noise-only API widening; and the posture is symmetric with [`spec-021`][spec-021]'s [Decision 3][spec-021-decision-3--no-public-export] and with strawberry-django, which does not re-export its `Command` either.
+Django discovers command names by scanning each installed app's `management/commands/` directory and imports the selected command by dotted name when requested. The framework ships regular package markers for `management` and `management.commands`, each with a one-line docstring. Consumers invoke the command through Django, so the package root and its `__all__` omit the `Command` class. The same convention appears in [spec-021][spec-021] [Decision 3][spec-021-decision-3--no-public-export] and strawberry-django.
 
 **Alternatives rejected:**
 
@@ -61,7 +61,7 @@ The Decision marks the scope of the two newline suppressions because, read toget
 
 **Alternatives rejected:**
 
-- **Catch `Exception` and wrap it.** A broad except masks real bugs — a `KeyError` inside the consumer's `Schema(...)` constructor would surface as a confusing `CommandError`. The write-failure catch is `(OSError, ValueError)` rather than `Exception` for the same reason, and `tests/management/test_imports.py::test_import_or_command_error_does_not_swallow_other_exceptions` and `tests/management/test_imports.py::test_import_module_symbol_or_command_error_does_not_mask_module_body_valueerror` pin the resolution side: a `ValueError` raised by the consumer's *module body* must not be translated, even though a `ValueError` raised by `pathlib` must be.
+- **Catch `Exception` and wrap it.** A broad catch would hide errors such as a `KeyError` in the consumer's `Schema(...)` constructor behind `CommandError`. `tests/management/test_imports.py::test_import_or_command_error_does_not_swallow_other_exceptions` checks propagation from an importer, and `tests/management/test_imports.py::test_import_module_symbol_or_command_error_preserves_symbol_lookup_valueerror` checks that a `ValueError` raised during symbol lookup on the imported object reaches the caller unchanged. The file-write path wraps only `OSError` and `ValueError` from `pathlib`.
 - **Distinguish "module not found" from "attribute not found" with different messages.** The upstream does not, and `__cause__` carries the distinction for anyone who wants it.
 - **Let the isinstance failure fall through to a `TypeError` inside `print_schema`.** The explicit check produces an attributable `CommandError` instead of a deep Strawberry-internal traceback.
 

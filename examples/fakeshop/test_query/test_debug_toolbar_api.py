@@ -353,9 +353,12 @@ class TestToolbarPresent:
         assert response.status_code == 200
         assert _content_type(response) == "application/json"
         payload = response_json(response)
-        # The operation's own result is intact beside the injected key.
-        assert json_at(payload, "data", "allItems", "edges")
-        _assert_injected_panel_payload(payload)
+        # Keep the operation's field order and append the toolbar member.
+        assert tuple(payload) == ("data", "debugToolbar")
+        node = json_object(payload, "data", "allItems", "edges", 0, "node")
+        assert tuple(node) == ("name", "category")
+        toolbar_payload = _assert_injected_panel_payload(payload)
+        assert tuple(toolbar_payload) == ("panels", "requestId")
         _assert_content_length_matches_body(response)
 
     def test_introspection_query_is_skipped(self, toolbar_client: Client) -> None:

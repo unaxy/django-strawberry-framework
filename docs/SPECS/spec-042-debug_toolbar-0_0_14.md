@@ -475,22 +475,21 @@ Per the [`START.md`][start] "do both libraries provide it?" test this card is
 [`middlewares/debug_toolbar.py`][upstream-middleware] + its
 [template asset][upstream-template]; `graphene-django` ships no toolbar
 integration (its debug story is the in-response `DjangoDebug` subsystem — the
-sibling card's territory). The upstream module is 101 lines and every behavior
-below is taken from it directly. Upstream's own header credits `django-graphiql-debug-toolbar` (the
+sibling card's territory). The upstream module supplies the two overrides and payload assembly described below. Upstream's own header credits `django-graphiql-debug-toolbar` (the
 origin project) — the lineage is toolbar-side, not GraphQL-side, which
 is consistent with the module's shape: everything hard lives in
 `django-debug-toolbar`; the integration is two overrides.
 
 ### From `strawberry-graphql-django` — borrow the mechanism, verbatim
 
-[`middlewares/debug_toolbar.py`][upstream-middleware] is, in full:
+The package adapts these parts of [`middlewares/debug_toolbar.py`][upstream-middleware].
 
 - **`_HTML_TYPES = {"text/html", "application/xhtml+xml"}`** — the
   content-type sniff set for the HTML injection path.
 - **`_get_payload(request, response, toolbar) -> dict | None`** — module-level
   helper: bail (`None`) when the toolbar assigned no `request_id`; otherwise
-  decode the JSON response body (`force_str` with the response charset,
-  `object_pairs_hook=OrderedDict`), **bail (`None`) again on any response-shape
+  decode the JSON response body (`force_str` with the response charset; plain
+  `dict`s keep JSON member order, so upstream's `object_pairs_hook=OrderedDict` is dropped), **bail (`None`) again on any response-shape
   failure** — undecodable bytes, unparseable text, or a decoded body that is not
   a JSON object (see below), attach
   `payload["debugToolbar"] = {"panels": {...}, "requestId": toolbar.request_id}`,
@@ -507,24 +506,21 @@ is consistent with the module's shape: everything hard lives in
   the parse and the type together instead of only the non-object case.
 - **`DebugToolbarMiddleware(debug_toolbar.middleware.DebugToolbarMiddleware)`**
   with exactly two methods:
-  - `process_view` — `request._is_graphiql = isinstance(view, type) and
-    issubclass(view, BaseView)` where `view = getattr(view_func, "view_class",
-    None)` and `BaseView` is `strawberry.django.views.BaseView`. The
-    `isinstance(view, type)` guard is a deliberate, narrow divergence from
-    upstream's `bool(view and issubclass(...))` — see
-    [Decision 7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned).
+  - `process_view` — read the resolved callable's `view_class` statically with
+    `django_strawberry_framework/utils/introspection.py::mro_attr`. Use
+    `django_strawberry_framework/utils/_narrowing.py::is_class` to check its real
+    type before `issubclass(view, BaseView)`. The target is
+    `strawberry.django.views.BaseView`
+    ([Decision 7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned)).
   - `_postprocess` (decorated `@override`) — call `super()._postprocess(...)`
     first (the stock toolbar does its own work: handle insertion into the
     GraphiQL HTML page, history tracking); return early for
-    `response.streaming`; sniff `Content-Type` (first segment); **HTML path**:
-    when HTML + Strawberry-view-tagged (`_is_graphiql`) + status 200, `render_to_string` the template
-    asset, `response.write(template)`, refresh `Content-Length` if present;
-    **JSON path**: when the request is Strawberry-view-tagged and the content type is
-    `application/json`, read `operationName` from `json.loads(request.body)`
-    (any exception → `None`), skip the payload entirely for
-    `"IntrospectionQuery"`, else `_get_payload(...)` and re-encode the body
-    with `json.dumps(payload, cls=DjangoJSONEncoder)` + `Content-Length`
-    refresh.
+    streaming or encoded responses. Sniff the first segment of `Content-Type`.
+    **HTML path**: render and append the bridge to tagged 200 responses.
+    **JSON path**: for a tagged `application/json` response, read
+    `operationName` from the request JSON envelope (any exception → `None`).
+    Unless the name is `"IntrospectionQuery"`, re-encode the body when
+    `_get_payload(...)` returns a document. Both body writes then refresh an existing `Content-Length`.
 - **The [template asset][upstream-template]** — a `<script>` appended to the
   GraphiQL HTML page that patches `JSON.parse` and `Response.prototype.json`:
   every JSON body the IDE decodes is passed through `update(data)`, which — when
@@ -539,7 +535,7 @@ The mechanism is borrowed as-is
 ([Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types));
 the deltas are the module path, the template's render path
 (`django_strawberry_framework/debug_toolbar.html`), the soft-dependency guard
-upstream does not need, and the documented robustness divergences — **three**
+upstream does not need, plain `dict`s where upstream uses `OrderedDict`, and the documented robustness divergences — **three**
 Python-middleware ones plus the template-side guard family, all enumerated
 below.
 
@@ -732,29 +728,20 @@ Consumer-visible behavior:
 - **The GraphiQL page carries the toolbar.** A GET of the GraphQL endpoint
   (the GraphiQL IDE HTML) renders with the stock toolbar handle — that part is
   the stock middleware's own work — plus the package's appended script asset.
-- **Every GraphQL JSON response gets the panel payload — and the injection is
-  view-scoped, not IDE-scoped.** This is the one contract subtlety worth stating
-  plainly: the borrowed gate marks a request when its resolved view is a
-  Strawberry Django view (`issubclass(view, BaseView)`), **not** when the
-  request came from the GraphiQL IDE. So while the toolbar is enabled, *every*
-  JSON response from that view — the IDE's own `fetch`, but equally a
-  programmatic `POST /graphql/` from an API client, `curl`, a Django test, or
-  frontend code — receives the extra top-level `debugToolbar` key (panel titles
-  / subtitles + the toolbar `requestId`), unless skipped by the introspection
-  rule below. The appended template strips the key **only in the GraphiQL page**
-  where that script has run — updating the toolbar DOM and hiding the key from
-  the IDE's response pane; a non-IDE client that does not load the template sees
-  the raw extra key. This is verbatim upstream behavior (the
-  `strawberry-graphql-django` port has the same side effect), accepted as the
-  price of the one-settings-string migration
-  ([Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types)).
-  Clicking a panel in the IDE lazily fetches its full content from the toolbar's
-  panel routes ([`debug_toolbar_urls()`](#user-facing-api)) via the request id —
-  SQL, timing, everything the stock toolbar records.
-- **Introspection is skipped.** GraphiQL and IDE tooling poll
-  `IntrospectionQuery` constantly; a JSON response whose `operationName` is
-  `"IntrospectionQuery"` is left untouched so the toolbar's request history is
-  not flooded
+- **Eligible GraphQL JSON responses carry the panel payload.** The middleware
+  identifies Strawberry Django views via their resolved `view_class`. With a
+  toolbar request ID, the package adds a top-level `debugToolbar` member to
+  unencoded, non-streaming `application/json` responses that decode to JSON
+  objects. The member includes the toolbar `requestId` and panel titles and
+  subtitles. GraphiQL and programmatic clients receive the same eligible
+  payloads. The GraphiQL bridge uses the member to update the toolbar DOM and
+  removes it from the IDE response. Clicking a panel lazily fetches its
+  full content through the stock toolbar routes
+  ([`debug_toolbar_urls()`](#user-facing-api)) using the request ID.
+- **The request name controls the introspection skip.** When the JSON request
+  envelope names `IntrospectionQuery`, the package skips the JSON rewrite and
+  the bridge receives no panel update. Stock toolbar history and panel
+  storage still run
   ([Decision 8](#decision-8--the-introspection-query-skip-is-preserved-verbatim)).
 - **Non-GraphQL traffic is untouched.** The overrides tag only requests whose
   resolved view is a Strawberry Django view; everything else flows through the
@@ -1042,30 +1029,18 @@ Alternatives rejected: [rationale][rationale-d5].
 
 The middleware **subclasses** `debug_toolbar.middleware.DebugToolbarMiddleware`
 and overrides exactly two methods; the module carries the `_get_payload` helper
-and `_HTML_TYPES` constant at module level. Every behavior is upstream's,
-verbatim (the card's architectural posture: "Not a from-scratch middleware...
-we do not re-implement the panel-rendering logic that `django-debug-toolbar`
-already owns"):
+and `_HTML_TYPES` constant at module level. The borrowed integration delegates
+panel rendering and storage to the stock toolbar. The package's response
+guards and native dictionary handling are described in
+[Borrowing posture](#borrowing-posture).
 
-- **`process_view(request, view_func, *args, **kwargs)`** — resolve
-  `view = getattr(view_func, "view_class", None)` (the attribute Django's
-  `View.as_view()` sets on the returned callable) and tag
-  `request._is_graphiql = isinstance(view, type) and issubclass(view,
-  BaseView)`. The override does not chain to `super()` — and does not need to:
-  the stock `debug_toolbar.middleware.DebugToolbarMiddleware` defines no
-  `process_view` of its own (it is a `__call__` / `__acall__`-style
-  middleware), so there is no stock hook to
-  preserve. This method's one deliberate divergence from upstream (the first of
-  the module's three — the others are `_get_payload`'s response-shape bails and
-  `_postprocess`'s `Content-Encoding` bail) is the
-  `isinstance(view, type)` guard in front of `issubclass`: upstream writes
-  `bool(view and issubclass(...))`, which raises `TypeError` if a `view_class`
-  attribute is ever a non-class, and this middleware runs `process_view` for
-  **all** global traffic (see
-  [Decision 7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned)).
-  Otherwise mirroring upstream. (Verified against the upstream source: its
-  `process_view` body is the two lines above modulo that guard, no `super()`
-  call — and against the toolbar sources: no stock `process_view` to chain to.)
+- **`process_view(request, view_func, *args, **kwargs)`** — read the attribute
+  Django's `View.as_view()` sets on the callable via
+  `django_strawberry_framework/utils/introspection.py::mro_attr`. Tag the
+  request when `django_strawberry_framework/utils/_narrowing.py::is_class`
+  confirms a class and `issubclass(view, BaseView)` confirms a Strawberry
+  view ([Decision 7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned)).
+  The stock toolbar defines no `process_view` hook to chain to.
 - **`_postprocess(request, response, toolbar)`** — chain to
   `super()._postprocess(...)` **first**. What the stock method does at 7.0.0,
   in order: generates stats and server timing for **every** enabled panel;
@@ -1092,19 +1067,21 @@ already owns"):
   - **HTML path** — `Content-Type`'s first segment in `_HTML_TYPES`, request
     tagged `_is_graphiql`, status 200: append
     `render_to_string("django_strawberry_framework/debug_toolbar.html")` via
-    `response.write(...)` and refresh `Content-Length` when the header is
-    present. This is what arms the GraphiQL page: the stock `_postprocess`
+    `response.write(...)`. The stock `_postprocess`
     injected the toolbar UI; the appended script teaches it to update from
     fetch responses.
   - **JSON path** — request tagged `_is_graphiql` and `Content-Type` is
     `application/json`: read `operationName` from `json.loads(request.body)`
     (**any** exception → `None` — malformed bodies, multipart bodies, GET
-    queries with no body all degrade to "inject"); skip entirely when it is
+    queries with no body leave the payload eligible); skip the package JSON
+    rewrite when the name is
     `"IntrospectionQuery"`
     ([Decision 8](#decision-8--the-introspection-query-skip-is-preserved-verbatim));
     otherwise `_get_payload(request, response, toolbar)` and — when it returns
     a payload — re-encode `response.content = json.dumps(payload,
-    cls=DjangoJSONEncoder)` and refresh `Content-Length`.
+    cls=DjangoJSONEncoder)`.
+  - After either package body write, refresh `Content-Length` when the header
+    is present.
 - **`_get_payload`** — `None` when the toolbar assigned no `request_id`
   (nothing to reference); `None` again on any **response-shape** failure — the
   bytes cannot be decoded with the response's declared charset, the decoded text
@@ -1155,53 +1132,39 @@ Three mechanical notes the implementation carries:
   `strawberry-graphql` floor — read at gate time from
   [`pyproject.toml`][pyproject] and [`docs/builder/BUILD.md`][build]
   `## Floor verification`, never from a version restated here (a floor written
-  into a spec rots the moment the floor moves). It is imported at module level
-  *after* the guard — it needs Django configured but nothing optional.
+  into a spec rots the moment the floor moves). `BaseView` is imported at
+  module level with the normal dependencies. The stock toolbar middleware
+  import follows the optional-package import and Django app-registry checks.
 - The `view_class` attribute survives decoration: `View.as_view()` sets it on
   the returned function, and Django's stacked decorators
   (`ensure_csrf_cookie`, which fakeshop's URLconf actually applies) copy
   function `__dict__` via `functools.wraps` — so the mounted view is detected
   through its decorator, and the test plan pins exactly that path (the tests
   drive fakeshop's real decorated URL).
-- **The `issubclass` call is guarded with `isinstance(view, type)`** —
-  `process_view`'s one deliberate divergence from upstream's verbatim `bool(view and
-  issubclass(view, BaseView))`, added because this middleware is installed
-  globally and `process_view` runs for **every** request, GraphQL or not.
-  `view = getattr(view_func, "view_class", None)` is normally `None` (function
-  views) or a class (`View.as_view()`), but nothing forbids an unrelated
-  decorator or helper from attaching a **non-class** `view_class`; a bare
-  `issubclass(non_class, BaseView)` raises `TypeError`, which — on the global
-  middleware path — would 500 an unrelated view. `isinstance(view, type)`
-  short-circuits to `False` first (reproduced: `issubclass("x", BaseView)`
-  raises `TypeError: issubclass() arg 1 must be a class`). This is a strict
-  robustness improvement, not a detection change: `None` and every real view
-  class resolve identically to upstream, so no legitimate Strawberry view's
-  detection differs. It joins the module's other documented divergences (the
-  `middleware/` rename, the `>=7.0.0` floor, the
-  `_get_payload` response-shape bails, the `Content-Encoding` bail, and the
-  template hook's guard family) rather than silently breaking the "borrow
-  verbatim" posture, and Test 14a pins the non-class case the real-request tests
-  cannot reach.
+- **Static lookup and real-type check.**
+  `django_strawberry_framework/utils/introspection.py::mro_attr` reads
+  `view_class` via `inspect.getattr_static`.
+  `django_strawberry_framework/utils/_narrowing.py::is_class` checks the
+  returned object's real type before `issubclass`. A missing or non-class
+  attribute therefore leaves the request untagged, while a Strawberry class
+  is detected through the same `BaseView` target. Test 14a pins the non-class
+  case separately from the real decorated URL coverage.
 
 Alternatives rejected: [rationale][rationale-d7].
 
 ### Decision 8 — The introspection-query skip is preserved, verbatim
 
-When a Strawberry-view JSON request's `operationName` is
-`"IntrospectionQuery"`, no payload is computed and the response passes through
-untouched. The reason is upstream's, kept in the module as a comment: IDEs
-(Apollo Sandbox, GraphiQL's own schema poller) issue introspection constantly
-in the background; injecting per-introspection payloads floods the toolbar's
-request history and evicts the developer's actual operations from it. The
-detection reads the request body's `operationName` field — the standard GraphQL
-POST envelope — with the broad-exception fallback to `None` (a body that
-cannot be parsed is by definition not the IDE's introspection poll).
+When the Strawberry view's JSON request envelope has
+`operationName: "IntrospectionQuery"`, the package skips payload computation
+and leaves the JSON response body as returned by the stock method. The
+GraphiQL bridge receives no panel update from that response. Stock toolbar
+history and panel storage have already run. The comparison uses the standard
+GraphQL POST envelope field and falls back to `None` if the name cannot be read.
 
-The skip is **name-based, not content-based**: a consumer who issues an
-introspection query under a different `operationName` gets a payload, and a
-consumer who names a data query `IntrospectionQuery` loses its payload. The
-contract is identical to upstream's, which is what the one-settings-string
-migration ([Goal 3](#goals)) rests on.
+An introspection document with a different name can receive an eligible
+payload. A data document named `IntrospectionQuery` skips it. These outcomes
+preserve the upstream exact name check for the one-settings-string migration
+([Goal 3](#goals)). The reason is upstream's, kept as the module comment: IDEs such as Apollo Sandbox poll introspection constantly and would otherwise drop older results from their own history.
 
 Alternatives rejected: [rationale][rationale-d8].
 
@@ -1807,8 +1770,8 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
     `view_func` whose `view_class` attribute is the string `"not-a-class"` and assert
     `request._is_graphiql` is `False` with **no exception**
     (`test_process_view_tolerates_non_class_view_class`). The
-    `isinstance(view, type)` guard short-circuits before `issubclass`, which would
-    otherwise raise `TypeError`. No live request reaches it: a string `view_class`
+    real-type check in `django_strawberry_framework/utils/_narrowing.py::is_class`
+    short-circuits before `issubclass`. No live request reaches it: a string `view_class`
     still 500s later inside stock `RequestPanel.generate_stats`, and with every panel
     disabled inside Django's own `URLPattern.lookup_str`, which the toolbar's render
     reaches by reversing `djdt` URLs against the same URLconf, so the guard has no
@@ -1878,8 +1841,8 @@ nothing):
 
 Coverage: the package gate is `fail_under = 100`, and each branch has a named owner.
 Reached by the **live tier (1–8a)**: the guard's success path, both `_postprocess`
-main branches (HTML — Test 1; JSON — Tests 3/5), both header-present
-`Content-Length` refreshes (Tests 1, 3, 5, 6), the `Content-Encoding` early-out
+main branches (HTML — Test 1; JSON — Tests 3/5), the header-present
+`Content-Length` refresh after each writer (Tests 1, 3, 5, 6), the `Content-Encoding` early-out
 (Test 8a), the non-GraphiQL HTML and untagged-JSON early-outs (Tests 7, 8), the
 introspection skip (Test 4), the `operationName` except-branch (Test 5), the
 `TemplatesPanel` skip and both `has_content` outcomes (Test 3), and the panel-route
@@ -1888,7 +1851,7 @@ the **absence / guard tests (9–12a)**: the guard's raise path, the import-surf
 matrix, the raw-`ImportError` propagation for a present-but-broken install, and the
 `apps.is_installed` wiring gate's `ImproperlyConfigured` raise. Reached **only by the
 package-tier units (13–14a)**: the streaming early-out, the no-`request_id` bail, the
-callable title / subtitle arm, and the `isinstance(view, type)` detection guard. The
+callable title / subtitle arm, and the `is_class` detection guard. The
 non-object / undecodable / unparseable branches of `_get_payload` are reached live
 (14, 14b) through holder mounts beside fakeshop's `/graphql/`. The template-port
 guard (16) earns no Python coverage — the asset is markup and JavaScript, not counted
@@ -2033,10 +1996,11 @@ each is in the [rationale][rationale-risks].
       reloaded inside that override so its `DEBUG`-gated `djdt` routes populate
       and restored outside it so they cannot leak
       ([User-facing API](#user-facing-api) / [Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)).
-- [ ] The injection contract is stated honestly: injection is view-scoped
-      (every JSON response from a Strawberry Django view while the toolbar is
-      enabled, minus `IntrospectionQuery`), **not** IDE-scoped — no wording
-      promises "only the IDE's own fetches"
+- [ ] The injection contract covers both GraphiQL and programmatic clients.
+      The package adds the payload to unencoded, non-streaming
+      `application/json` object responses from Strawberry Django views
+      when a toolbar request ID exists and the request envelope name
+      differs from `IntrospectionQuery`
       ([Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types) / [User-facing API](#user-facing-api)).
 - [ ] The spec states plainly this is a Django HTTP-middleware integration
       around Strawberry's Django views, **not** a Channels/ASGI toolbar for the

@@ -102,7 +102,7 @@ class _Probe(_OperationBoundExtension[OperationState]):
 
     @override
     def get_results(self) -> dict[str, object]:
-        """Record what result collection sees, which upstream runs after teardown."""
+        """Record the context available during extension result collection."""
         self.seen.append(("results", self.execution_context))
         return {}
 
@@ -204,7 +204,10 @@ def test_result_collection_reads_the_operations_own_state() -> None:
 
 @pytest.mark.asyncio
 async def test_result_collection_reads_the_operations_own_state_on_the_async_path() -> None:
-    """The async twin, whose collection can also run inside an early-return scope."""
+    """Record result collection for a successful async query.
+
+    The probe has no bound context after the operation returns.
+    """
     probe_holder: list[_Probe] = []
 
     class _Recording(_Probe):
@@ -960,13 +963,9 @@ def _mode_schema(seen: dict[str, object]) -> tuple[DjangoSchema, type]:
 
 
 def test_a_chain_that_declares_no_mode_binds_none() -> None:
-    """The runner is a class, and a chain it did not build declares nothing.
+    """A chain with no mode marker leaves the mode unchanged.
 
-    ``DjangoSchema`` puts the executor mode in every chain it assembles, but the
-    runner can be constructed over any list - a ``strawberry.Schema`` subclass
-    that installs it, or a ``DjangoSchema`` subclass that builds its own chain.
-    There is no mode to carry there, so none is bound and the readers fall back
-    to ambient dispatch, which is what upstream would have done anyway.
+    This fixture has no enclosing mode, so the read returns ``None``.
     """
     runner = DjangoExtensionsRunner(
         execution_context=make_execution_context(),

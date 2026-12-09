@@ -39,26 +39,13 @@ wiring gate, spec-042 Error shapes): the ``debug_toolbar.middleware`` import
 below defines a Django model, and an unregistered app would otherwise surface
 Django's cryptic ``HistoryEntry`` app-label ``RuntimeError`` instead.
 
-The Python middleware keeps narrow, deliberate robustness divergences from the
-verbatim upstream borrow, each documented in spec-042 and named here rather
-than counted: ``process_view`` guards ``issubclass`` with
-``isinstance(view, type)`` (this middleware runs for ALL global traffic, and a
-non-class ``view_class`` must not ``TypeError``/500 an unrelated view);
-``_get_payload`` bails to ``None`` on any response-shape failure - a
-declared-JSON body whose bytes will not decode under its own charset, whose
-text will not parse, or which parses to something other than an object (a
-dev-only tool must not turn an unusual response into a 500); and
-``_postprocess`` returns an already-encoded response untouched, since appending
-the bridge script to a compressed body - or re-encoding one as JSON - corrupts
-it. The injected GraphiQL bridge template carries a guard family of its own,
-enumerated in spec-042 ``## Borrowing posture``: defensive DOM guards that keep
-``debugToolbar`` payload scrubbing mandatory while treating the toolbar DOM
-updates as best-effort.
+Each robustness divergence from the upstream borrow is documented on the method
+that carries it (``process_view``, ``_get_payload``, ``_postprocess``); the
+GraphiQL bridge template's DOM guards are listed in spec-042 ``## Borrowing posture``.
 """
 
 from __future__ import annotations
 
-import collections
 import json
 from http import HTTPStatus
 from typing import TYPE_CHECKING
@@ -117,18 +104,12 @@ _DEBUG_TOOLBAR_APP_HINT: str = (
 
 
 def require_debug_toolbar() -> ModuleType:
-    """Import + return the top-level ``debug_toolbar`` package, or raise the install hint.
+    """Import the top-level ``debug_toolbar`` package or raise an install-hint error.
 
-    A thin wrapper over ``utils/imports.py::require_optional_module`` (spec-042 --
-    never a fourth hand-rolled import pattern): present, the
-    imported ``debug_toolbar`` module is returned; absent, the ``ImportError``
-    is re-raised carrying the single ``_DEBUG_TOOLBAR_INSTALL_HINT`` string with
-    the original chained (``__cause__``). Only the TOP-LEVEL package is guarded:
-    a present-but-broken install whose ``debug_toolbar.middleware`` submodule
-    fails propagates its own raw ``ImportError`` from the statement imports
-    below, naming the real missing module (spec-042 Error shapes). No
-    memoization - each call re-runs the import so eviction-simulated absence
-    tests can re-hit the guard in one process.
+    ``utils/imports.py::require_optional_module`` converts an ``ImportError``
+    during that import into a new ``ImportError`` with the install hint and the
+    original exception as its cause. Later toolbar submodule imports propagate
+    their own errors. The wrapper runs the import on each call.
     """
     return require_optional_module("debug_toolbar", install_hint=_DEBUG_TOOLBAR_INSTALL_HINT)
 
@@ -201,19 +182,15 @@ def _get_payload(
 
     try:
         content = force_str(response.content, encoding=response.charset)
-        payload = _load_json(content, object_pairs_hook=collections.OrderedDict)
+        payload = _load_json(content)
     except (json.JSONDecodeError, LookupError, UnicodeError):
         return None
     if not is_dict(payload):
         return None
     document = payload
 
-    panels: collections.OrderedDict[str, dict[str, object]] = collections.OrderedDict()
-    debug_toolbar: collections.OrderedDict[str, object] = collections.OrderedDict(
-        [("panels", panels)],
-    )
-    debug_toolbar["requestId"] = toolbar.request_id
-    document["debugToolbar"] = debug_toolbar
+    panels: dict[str, dict[str, object]] = {}
+    document["debugToolbar"] = {"panels": panels, "requestId": toolbar.request_id}
 
     for panel in reversed(toolbar.enabled_panels):
         if panel.panel_id == "TemplatesPanel":
@@ -239,8 +216,8 @@ class DebugToolbarMiddleware(_DebugToolbarMiddleware):
     both upstream and the stock toolbar deliberately - a Django middleware's
     public identity is its dotted path, and the class name is the ecosystem
     convention (spec-042 Decision 3). Injection is view-scoped, not IDE-scoped:
-    while the toolbar is enabled, EVERY JSON response from a Strawberry Django
-    view gets the ``debugToolbar`` key (minus ``IntrospectionQuery``), whether
+    while the toolbar is enabled, every JSON object response from a Strawberry
+    Django view gets the ``debugToolbar`` key (``_postprocess`` lists the exclusions), whether
     the request came from GraphiQL or a programmatic client; the bridge
     template strips the key only inside the GraphiQL page.
     """
@@ -284,12 +261,13 @@ class DebugToolbarMiddleware(_DebugToolbarMiddleware):
         (spec-042 Risks). The stock method generates per-panel stats/timing,
         renders and stores the toolbar for every processed response (the
         mechanism the panel-content routes ride), adds headers, and inserts the
-        handle into processable HTML. This override then: returns streaming
-        responses untouched; appends the GraphiQL bridge template to tagged
-        200 HTML responses; and re-encodes tagged ``application/json``
-        operation responses with the ``_get_payload`` injection (skipping
-        ``IntrospectionQuery``), refreshing ``Content-Length`` on both mutation
-        paths only when the header is already present.
+        handle into processable HTML. The package leaves streaming and encoded
+        responses as returned by the stock method. It appends the bridge to
+        tagged 200 HTML responses and adds a payload to tagged
+        ``application/json`` object responses with a toolbar request ID.
+        The request envelope name ``IntrospectionQuery`` skips the addition.
+        After either package body write, an existing ``Content-Length`` is
+        refreshed.
         """
         response = super()._postprocess(request, response, toolbar)
 
@@ -307,32 +285,31 @@ class DebugToolbarMiddleware(_DebugToolbarMiddleware):
         is_html = content_type in _HTML_TYPES
         is_graphiql = _is_graphiql_request(request)
 
-        if is_html and is_graphiql and response.status_code == HTTPStatus.OK:
+        if not is_graphiql:
+            return response
+
+        if is_html and response.status_code == HTTPStatus.OK:
             template = render_to_string("django_strawberry_framework/debug_toolbar.html")
             response.write(template)
-            if "Content-Length" in response:
-                response["Content-Length"] = len(response.content)
+        elif content_type == "application/json":
+            try:
+                operation_name = call_method(_load_json(request.body), "get", "operationName")
+            except Exception:  # noqa: BLE001 - upstream verbatim: any unreadable body degrades to "inject"
+                operation_name = None
 
-        if is_html or not is_graphiql or content_type != "application/json":
+            # Do not return the payload for introspection queries, otherwise IDEs
+            # such as apollo sandbox that query the introspection all the time will
+            # remove older results from the history (spec-042 Decision 8).
+            if operation_name == "IntrospectionQuery":
+                return response
+            payload = _get_payload(request, response, toolbar)
+            if payload is None:
+                return response
+
+            response.content = json.dumps(payload, cls=DjangoJSONEncoder)
+        else:
             return response
 
-        try:
-            operation_name = call_method(_load_json(request.body), "get", "operationName")
-        except Exception:  # noqa: BLE001 - upstream verbatim: any unreadable body degrades to "inject"
-            operation_name = None
-
-        # Do not return the payload for introspection queries, otherwise IDEs
-        # such as apollo sandbox that query the introspection all the time will
-        # remove older results from the history (spec-042 Decision 8).
-        payload = (
-            _get_payload(request, response, toolbar)
-            if operation_name != "IntrospectionQuery"
-            else None
-        )
-        if payload is None:
-            return response
-
-        response.content = json.dumps(payload, cls=DjangoJSONEncoder)
         if "Content-Length" in response:
             response["Content-Length"] = len(response.content)
 

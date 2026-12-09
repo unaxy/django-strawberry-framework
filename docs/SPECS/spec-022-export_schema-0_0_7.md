@@ -246,12 +246,12 @@ The final shape is Django's argparse layer doing its job; the test plan asserts 
 
 **Module location.** The command lives at **`django_strawberry_framework/management/commands/export_schema.py`**, matching Django's `management/commands/` discovery convention.
 
-Two `__init__.py` markers are required — Django's `manage.py` walks `<app>.management.commands.*` for every `<app>` in `INSTALLED_APPS`, so both `management` and `management.commands` must be importable Python packages:
+Django discovers command names by scanning the `management/commands/` directory under each installed app's filesystem path. When a caller requests a command, Django imports the selected module by its dotted name. The framework ships these two regular package markers with one-line docstrings.
 
-- `django_strawberry_framework/management/__init__.py` — empty marker (one-line module docstring required by `D100`).
-- `django_strawberry_framework/management/commands/__init__.py` — empty marker (one-line module docstring required by `D100`).
+- `django_strawberry_framework/management/__init__.py` — regular package marker with a one-line package docstring.
+- `django_strawberry_framework/management/commands/__init__.py` — regular package marker with a one-line package docstring.
 
-**Public-export surface.** `django_strawberry_framework/__init__.py` does not export `Command` and `__all__` does not name it. Django's command-discovery resolves the command through its dotted module path; consumers never import `Command`. The posture is symmetric with [`docs/SPECS/spec-021-apps-0_0_7.md`][spec-021] [Decision 3][spec-021-decision-3--no-public-export].
+**Public-export surface.** `django_strawberry_framework/__init__.py` does not export `Command` and `__all__` does not name it. Consumers invoke the command by name through Django. The posture is symmetric with [`docs/SPECS/spec-021-apps-0_0_7.md`][spec-021] [Decision 3][spec-021-decision-3--no-public-export].
 
 Rejected alternatives: [the rationale companion][rationale-d1].
 
@@ -539,7 +539,7 @@ Package tier; system-under-test is `django_strawberry_framework.management.comma
 The shared helper's own tier: every branch of `_imports.py`, and in particular the two negative contracts that keep the catches narrow:
 
 - `::test_import_or_command_error_does_not_swallow_other_exceptions` — an exception that is neither `ImportError` nor `AttributeError` propagates as itself.
-- `::test_import_module_symbol_or_command_error_does_not_mask_module_body_valueerror` — a `ValueError` raised by the *consumer's module body* during import is not relabelled a `CommandError`, even though a `ValueError` raised by `pathlib` during the write is ([Decision 5](#decision-5--commanderror-is-the-commands-only-failure-surface) shape 8). The two are different failures and must report differently.
+- `::test_import_module_symbol_or_command_error_preserves_symbol_lookup_valueerror` — a `ValueError` raised during symbol lookup on the imported object reaches the caller unchanged. The file-write path wraps `ValueError` from `pathlib` in `CommandError` ([Decision 5](#decision-5--commanderror-is-the-commands-only-failure-surface) shape 8).
 - `::test_import_module_symbol_or_command_error_applies_default_symbol_name` — pins the `default_symbol_name="schema"` fallback at the helper, so a refactor dropping the kwarg fails here as well as in the live tier.
 
 ### `examples/fakeshop/tests/test_export_schema.py`

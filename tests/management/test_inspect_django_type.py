@@ -6,7 +6,8 @@ and ``Meta.name`` bare lookup (including the Python class-name lookup) live
 in ``examples/fakeshop/tests/test_inspect_django_type.py``. What stays here has no
 fakeshop shape: argparse ``--schema`` help; a custom ``NameConverter`` (prefixing
 every SDL name would break the live GraphQL suite); empty-registry unfinalized /
-no-Meta bases; function-local UNRESOLVED forward refs; direct ``relay.Node``
+no-Meta bases; function-local UNRESOLVED forward refs; a cross-module
+``strawberry.lazy`` relation (no fakeshop type declares one); direct ``relay.Node``
 inheritance; a ``Meta.name`` / ``__name__`` collision; the ``ImageField`` path opt-in
 (no shipped type opts an image column in); helper rendering
 (``_sdl_type_name``, ``_render_annotation``, ``_scalar_name``); and the
@@ -18,12 +19,13 @@ Relay-shaped types; the only Django models this module declares are the
 unmanaged hosts of the ``tests/_postgres_fields.py`` container doubles.
 """
 
+import importlib
 import sys
 import types
 from enum import Enum
 from functools import partial
 from io import StringIO
-from typing import ClassVar, NewType
+from typing import TYPE_CHECKING, Annotated, ClassVar, NewType
 
 import pytest
 import strawberry
@@ -54,6 +56,9 @@ from django_strawberry_framework.types.base import _is_suppressed_relay_pk
 from tests._idioms import stub_module
 from tests._postgres_fields import FakeArrayField, FakeHStoreField, patch_array_field
 from tests.optimizer import _link_models
+
+if TYPE_CHECKING:
+    from tests.types.fixtures.lazy_relation_target_module import LazyItemType
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
@@ -408,6 +413,47 @@ def test_inspect_unresolved_forward_ref_relation_raises_command_error() -> None:
     finalize_django_types()
     with pytest.raises(CommandError, match=r"unresolved Strawberry forward reference"):
         call_command("inspect_django_type", "CatType")
+
+
+def test_inspect_uses_sdl_name_for_cross_module_lazy_relation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Match the field table to the published type of a cross-module lazy relation."""
+    target_module = "tests.types.fixtures.lazy_relation_target_module"
+    monkeypatch.delitem(sys.modules, target_module, raising=False)
+    _ = importlib.import_module(target_module)
+
+    class LazyCategoryType(DjangoType):
+        items: list[Annotated["LazyItemType", strawberry.lazy(target_module)]]
+
+        class Meta:
+            model = Category
+            fields = ("id", "items")
+
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def categories(self) -> list[LazyCategoryType]:
+            return []
+
+    schema = strawberry.Schema(query=Query, config=strawberry_config())
+    _make_test_module(monkeypatch, schema=schema)
+    output = StringIO()
+    call_command(
+        "inspect_django_type",
+        "LazyCategoryType",
+        "--schema",
+        "test_module:schema",
+        stdout=output,
+    )
+
+    row = _connection_row(output.getvalue(), "items")
+    graphql_type = row.split()[2]
+    assert "items: [LazyItemType!]!" in schema.as_str()
+    assert graphql_type == "[LazyItemType!]!"
+    assert row.endswith("consumer annotation (relation)")
 
 
 def _connection_row(text: str, field_name: str) -> str:

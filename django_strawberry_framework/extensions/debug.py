@@ -13,8 +13,8 @@ instance constructed without the ``allow_unsafe_production=True``
 acknowledgement withholds the whole payload on a non-debug deployment and logs
 the misconfiguration, so a single production schema-list entry withholds the payload unless the
 deployment acknowledged the disclosure. The payload is also capped - bounded row
-counts and a bounded serialized size, with deterministic marked truncation - so
-the diagnostic cannot amplify a large operation into an enormous response.
+counts and a bounded total of row string characters, with deterministic marked
+truncation - so the diagnostic cannot amplify a large operation into an enormous response.
 
 The opt-in is passing the **class** in ``DjangoSchema``'s
 ``extensions=`` list (one fresh instance per operation - requires the
@@ -406,11 +406,10 @@ def _truncate(text: str, limit: int) -> str:
 
 
 def _row_cost(row: "Mapping[str, object]") -> int:
-    """Return the serialized character cost of one row, counting its string values only.
+    """Return the total characters in one row's string values.
 
-    The numeric and boolean values are bounded by their own types, so the
-    variable cost of a row is exactly its strings. Counting anything else would
-    make the budget depend on the repr of a float.
+    Numbers and booleans are bounded by their types, so a row's variable cost is its
+    strings; counting them would make the budget depend on the repr of a float.
     """
     return sum(len(value) for value in row.values() if isinstance(value, str))
 
@@ -421,32 +420,18 @@ def _apply_payload_caps(
 ) -> _DebugPayload:
     """Bound the assembled rows to the payload caps, deterministically (Decision 6).
 
-    Three passes, in this fixed order, so the same operation always yields the
-    same payload:
+    For the same assembled rows this yields the same payload.
 
-    1. **Per-row truncation.** Each row's variable-length strings are cut to
-       their own limit and marked.
-    2. **Row-count caps.** The EARLIEST rows are kept and the tail dropped: the
-       first queries are the ones that explain how the operation started, and a
-       tail-drop is stable under a re-run in a way that sampling is not.
-    3. **One shared text budget.** Exception rows are admitted first because
-       they explain a failure, then SQL rows, each row admitted whole while the
-       running total of string characters stays within
-       ``_MAX_PAYLOAD_TEXT_CHARS``. Admission STOPS at the first row that would
-       exceed the budget rather than skipping it and trying the next - skipping
-       would make the payload's content depend on individual row sizes rather
-       than on their order.
+    1. Keep the earliest rows in each list up to its row-count cap. The
+       first queries explain how the operation started.
+    2. Truncate the selected SQL, message, and traceback fields as needed
+       and append the marker to each truncated field.
+    3. Admit whole rows within ``_MAX_PAYLOAD_TEXT_CHARS``, counting every
+       string value in each row. Exception rows draw from the shared budget
+       first because they explain a failure. SQL rows use the remainder.
+       Admission stops at the first unaffordable row in each list.
 
-    The two orderings are independent and both are contractual: the row-count
-    cap keeps the EARLIEST rows within each list, and the budget spends itself on
-    EXCEPTION rows before SQL rows. So a failing operation whose tracebacks
-    exhaust the budget publishes no SQL at all, which is the intended trade - the
-    exception rows are the ones that explain the failure the reader came for.
-    Pass 1 also guarantees no single row can be refused on its own: the per-row
-    limits cap one row's text far below the whole budget.
-
-    Both lists are always present in the returned map, cap or no cap, so the
-    wire contract is unchanged.
+    The returned map always contains both lists.
     """
     truncated_sql: list[_DebugSQLRow] = [
         {**row, "sql": _truncate(row["sql"], _MAX_SQL_TEXT_CHARS)}
@@ -518,14 +503,11 @@ def _build_payload(
     are never put at risk by a diagnostic. The two degrades are deliberately not
     symmetric, because what survives a failure differs:
 
-    - **SQL collection degrades per ROW where it can**, through
-      ``_serialized_sql_row_or_dropped``. A row that cannot be serialized (the
-      non-finite duration ``_serialize_sql_row`` refuses, a backend log entry
-      with an unusable ``sql``/``time``) costs only itself: it is dropped, and
-      every other row - including the ones logged AFTER it - still reaches the
-      payload in log order. A failure DRAINING a connection's query log is not
-      per-row and cannot be resumed, so it degrades the coarser way, to the rows
-      serialized so far.
+    - **SQL collection recovers per candidate** through
+      ``_serialized_sql_row_or_dropped``. A serialization failure drops only
+      that candidate. Successful candidates keep their log order and remain subject to the
+      payload caps. If draining a connection's query log fails, collection
+      keeps the rows serialized so far.
     - **Exception collection degrades to an EMPTY list.** ``_collect_exceptions``
       builds and returns its own list, so a failure inside it leaves nothing to
       salvage; there is no partial list to adopt.
