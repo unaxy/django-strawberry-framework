@@ -135,15 +135,10 @@ def _validate_mutation_target(mutation_cls: object) -> None:
 def _lazy_ref(type_name: str, module_path: str) -> object:
     """Return ``Annotated[<type_name>, strawberry.lazy(module_path)]``.
 
-    The forward-ref shape ``orders/inputs.py`` uses for its generated classes: a
-    string type name resolved through ``<module_path>.__dict__`` at schema build,
-    after the phase-2.5 bind materializes the named class as a module global.
-    ``module_path`` is a parameter (NOT a hardcoded ``INPUTS_MODULE_PATH``) so the
-    ``data:`` ref can name the per-flavor input namespace
-    (``mutation_cls.input_module_path``: ``mutations.inputs`` for the model flavor,
-    ``forms.inputs`` for the form flavors) while the PAYLOAD-return ref always names
-    ``mutations.inputs`` (both flavors materialize their payload there - spec-038
-    Decision 5, the load-bearing namespace divergence).
+    Strawberry resolves the name through the supplied module's namespace at
+    schema build. The phase-2.5 bind publishes mutation input classes in
+    ``mutations.inputs``, ``forms.inputs``, or ``rest_framework.inputs`` and all
+    generated write payloads in ``mutations.inputs`` (spec-038 Decision 5).
 
     Shared field-factory machinery:
     the auth fixed-field factories (``login_mutation`` / ``logout_mutation`` /
@@ -160,22 +155,15 @@ def build_lazy_field_signature(
 ) -> inspect.Signature:
     """Build the ``__signature__`` a fixed root-field dispatcher needs.
 
-    The signature-injection idiom as shared machinery: a root field whose return
-    type only materializes at phase 2.5 cannot annotate its class attribute, so its
-    synthesized resolver carries an injected ``inspect.Signature`` with a
-    ``strawberry.lazy`` return forward-ref (Strawberry's resolver reads its arguments
-    and return type from the signature).
-    ``DjangoMutationField`` (via
-    ``_synthesized_mutation_signature``) AND the auth fixed-field factories both use
-    this ONE builder so the reserved ``info`` + the keyword-only GraphQL argument shape
-    cannot drift between the write factory and the auth factories. The dispatcher reads
-    nothing off its parent, so it declares no ``root`` and Strawberry binds none.
+    Prepend Strawberry's reserved keyword-only ``info`` to the caller's
+    ordered ``(name, annotation)`` pairs. The remaining parameters are
+    keyword-only GraphQL arguments. The caller supplies the return annotation
+    and assigns the result as its dispatcher's ``__signature__``.
 
-    ``arguments`` is the ordered ``(name, annotation)`` list of GraphQL args (a
-    mutation's ``id`` / ``data`` lazy refs; auth's ``username`` / ``password``; an
-    empty list for ``logout`` / ``me``); ``return_ref`` is the resolver's return
-    annotation (a ``_lazy_ref(...)`` payload ref, or an ``Optional[...]`` of one).
-    The caller assigns it as its dispatcher's ``__signature__``.
+    ``DjangoMutationField`` supplies ``strawberry.ID`` or a lazy ``data:`` reference
+    as needed, and a lazy payload return annotation. The auth fixed-field
+    factories supply their own arguments and return annotation. These
+    dispatchers read nothing from a parent, so the signature omits ``root``.
     """
     params: list[inspect.Parameter] = [
         inspect.Parameter("info", inspect.Parameter.KEYWORD_ONLY, annotation=Info),
@@ -197,28 +185,19 @@ def _synthesized_mutation_signature(mutation_cls: WriteMutationClass) -> inspect
     - ``update``: ``id: ID!`` + ``data: <Model>PartialInput!``.
     - ``delete``: ``id: ID!`` only.
 
-    For a form flavor: a plain ``DjangoFormMutation`` (the ``"form"``
-    operation sentinel) has ``data:`` but NO ``id``; a ``DjangoModelFormMutation``
-    create / update follows the model create / update shape. So ``id`` is built for
-    ``operation in ("update", "delete")`` and ``data`` for every operation that is
-    not ``"delete"`` (create / update / the ``"form"`` sentinel all take ``data:``).
+    These are the model input names. Model-form and serializer declarations
+    follow the argument shape for their supported operations. A plain
+    ``DjangoFormMutation`` takes only ``data:`` (spec-038 Decision 5).
 
-    ``data`` is a ``strawberry.lazy`` forward-ref to the generated input class -
-    named via the seams ``mutation_cls.input_type_name(meta)`` +
-    ``mutation_cls.input_module_path`` (the model default = ``mutations.inputs`` /
-    the model input name; the form flavors override to ``forms.inputs`` + the form-input
-    name; the serializer flavor names its ``<Mutation>Data`` slot in
-    ``rest_framework.inputs``, which its bind fills), so the form ``data:`` ref
-    resolves the form-derived input. The seams run here, before
-    ``finalize_django_types``, so a name they return may not depend on anything
-    finalization changes. ``id`` is the raw ``strawberry.ID`` string (the
-    ``DjangoNodeField`` server-side-decode precedent). The **return** annotation is
-    a ``strawberry.lazy`` forward-ref to the generated ``<Name>Payload`` (non-null -
-    the field always returns a payload; the object slot inside is nullable). The
-    payload ref ALWAYS names ``mutations.inputs`` (``INPUTS_MODULE_PATH``): both
-    flavors materialize their payload there, even though the form ``data:`` input
-    lives in ``forms.inputs`` (the spec-038 Decision 5 namespace divergence - do not
-    conflate them).
+    ``id`` uses ``strawberry.ID``. For ``data:``, ``mutation_cls.input_type_name(meta)``
+    and ``mutation_cls.input_module_path`` select a lazy Python reference before
+    finalization. Model, form and serializer declarations use
+    ``mutations.inputs``, ``forms.inputs`` and ``rest_framework.inputs``, respectively.
+    The serializer's Python slot name can differ from the emitted GraphQL name.
+
+    All generated ``<Name>Payload`` return types resolve from ``mutations.inputs``
+    and are non-null. Model-backed payloads have a nullable object slot.
+    Plain-form payloads have ``ok`` and ``errors``.
     """
     meta = mutation_cls._mutation_meta
     operation = meta.operation
@@ -241,28 +220,20 @@ def DjangoMutationField(  # noqa: N802 - PascalCase like the other field factori
     deprecation_reason: str | None = None,
     directives: Sequence[object] = (),
 ) -> object:
-    """Expose a ``DjangoMutation`` on the schema's ``Mutation`` type (spec-036 Decision 5).
+    """Mount a generated field on the schema's ``Mutation`` type (spec-036 Decision 5).
 
-    The write-side sibling of ``DjangoConnectionField``. Validates the target at
-    the construction line (a concrete ``DjangoMutation`` subclass with a bound
-    ``_mutation_meta``), synthesizes the per-operation argument signature + the
-    lazy ``data:`` / payload-return refs, and returns ``strawberry.field(
-    resolver=...)`` - assigned with **no** class-attribute annotation
-    (``create_item = DjangoMutationField(CreateItem)``).
+    Pass a concrete, registered ``DjangoMutation``, ``DjangoModelFormMutation``,
+    ``DjangoFormMutation``, or ``SerializerMutation`` declaration with its own
+    validated snapshot. Assign the field without a class-attribute annotation
+    (``create_item = DjangoMutationField(CreateItem)``). The factory supplies
+    the operation's arguments and the lazy payload return annotation.
 
-    The resolver dispatches sync-vs-async per call via ``async_execution()`` (the
-    runtime half of the ``DjangoListField`` asymmetry; there is no consumer
-    ``resolver=`` to inspect at construction), so one factory output works under
-    both ``schema.execute_sync`` and ``await schema.execute``.
+    The synthesized resolver uses ``async_execution()`` on each call to select
+    the declaration's synchronous or asynchronous entry point.
     """
     _validate_mutation_target(mutation_cls)
-    # The plain ``DjangoFormMutation`` (the ``"form"`` operation sentinel) has a
-    # model-LESS resolver seam whose signature is ``resolve_sync(info, *, data)`` -
-    # NO ``id`` param - so passing ``id=`` would be a TypeError. Every model /
-    # ``ModelForm`` operation (create / update / delete) DOES take ``id=`` (create
-    # passes ``UNSET``, exactly as the ``036`` model dispatch always did), so the
-    # only flavor that omits ``id`` is the plain ``"form"`` sentinel (spec-038
-    # ``_resolve`` id-kwarg gating).
+    # The model-backed resolver takes an ID keyword even for create, which
+    # supplies UNSET. The plain-form resolver's only input keyword is data.
     takes_id = mutation_cls._mutation_meta.operation != "form"
 
     def _resolve(info: Info[object, object], **kwargs: object) -> object:
@@ -279,11 +250,7 @@ def DjangoMutationField(  # noqa: N802 - PascalCase like the other field factori
     # through the built field's ``strawberry-definition`` extension and wraps the field's
     # execution in the completion-spanning transaction.
     setattr(_resolve, MUTATION_CLASS_MARKER, mutation_cls)
-    # The directives shape check, shared with every other field factory in the package
-    # (``utils/directives.py::validated_field_directives`` owns the one check and its
-    # rationale): a bare string would be iterated character-wise at schema build - or,
-    # for the byte flavors, silently build then crash SDL render.
-    # Validate before handing to Strawberry so the factory fails loud HERE.
+    # Validate directives during field declaration, before Strawberry builds the schema.
     directives = validated_field_directives("DjangoMutationField", directives)
     return strawberry.field(
         resolver=_resolve,

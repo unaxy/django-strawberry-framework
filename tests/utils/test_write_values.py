@@ -314,7 +314,7 @@ def test_raw_choice_value_unwraps_list_elements() -> None:
 
 
 def test_raw_choice_value_unwraps_one_level_only() -> None:
-    """A nested list is a JSON value, which never carries a member: it passes through untouched."""
+    """Choice unwrapping preserves the inner list and its member."""
     nested = [[_Flag.on]]
     decoded = raw_choice_value(nested)
     assert isinstance(decoded, list)

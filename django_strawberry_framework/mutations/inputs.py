@@ -1,38 +1,14 @@
 """Generated mutation-input namespace, the public ``FieldError`` envelope, and the payload wrapper.
 
-This is the generation substrate for the write side. It is
-pure, finalizer-free machinery: given a Django model + an operation kind + an
-effective field set + the resolved primary ``DjangoType``, it produces the
-``<Model>Input`` / ``<Model>PartialInput`` ``@strawberry.input`` classes and a
-generated ``<Name>Payload`` ``@strawberry.type`` whose ``errors`` member is the
-public ``FieldError`` (defined in ``utils/errors.py`` with ``NON_FIELD_ERROR_KEY``).
-No metaclass, no resolver, no finalizer wiring lives here
-- those live in ``sets.py`` (the base + the phase-2.5 bind) and in
-``resolvers.py`` + ``fields.py``. The generators here are callable and
-unit-testable in isolation; the bind calls them.
+This module selects and builds generated model inputs and the shared payload
+types. The phase-2.5 binder publishes both in this module so references such
+as ``strawberry.lazy("django_strawberry_framework.mutations.inputs")`` can resolve.
+The namespace registers its ledger clear for the pre-bind reset and registry
+clear. See ``utils/inputs.py::make_input_namespace`` for the parked module globals.
 
-Generated input classes MUST become real globals of this module because
-``strawberry.lazy("django_strawberry_framework.mutations.inputs")`` resolves
-through ``module.__dict__`` (the same contract ``filters/inputs.py`` /
-``orders/inputs.py`` rely on). The ``materialize_mutation_input_class`` /
-``clear_mutation_input_namespace`` pair owns that lifecycle; the
-phase-2.5 bind is the only caller of ``materialize_mutation_input_class`` and
-``registry.clear()`` is the only caller of ``clear_mutation_input_namespace``.
-
-The materialize / build / collision mechanics are single-sited in
-``utils/inputs.py``; this module is a thin domain wrapper,
-in the spirit of ``orders/inputs.py`` (the ``mutations/`` module names differ
-from ``orders/`` per spec-036 Decision 4). The divergence from the set families:
-mutation inputs derive from one model's editable columns, not a related-set BFS,
-so there is no ``GeneratedInputArgumentsFactory`` subclass and no per-set
-``_lifecycle`` binding state - ``clear_mutation_input_namespace`` clears only the
-module-level ledger it owns (it is NOT ``make_set_input_namespace``'s clear,
-which assumes a factory + a set-base ``_lifecycle``).
-
-The scalar / relation mapping routes through the SAME read-side converters
-(``types/converters.py``), so a column resolves to the identical GraphQL scalar /
-enum on the read ``DjangoType`` and the write input - the wire contract is
-symmetric by construction (spec-036 Decision 6).
+Scalar and choice columns reuse the read-side converters. Relations use the
+target's ID scalar and collection shape. File and image columns use ``Upload``
+(spec-036 Decision 6 and spec-037 Decision 6).
 """
 
 from __future__ import annotations
@@ -132,14 +108,7 @@ def _operation_kind_display_word(operation_kind: str) -> str:
     return "create" if operation_kind == CREATE else "update"
 
 
-# The mutation-input namespace lifecycle trio, single-sited via
-# ``utils/inputs.py::make_input_namespace`` (spec-039 - the one-ledger shape
-# the mutation, form, and serializer flavors share). ``_materialized_names`` is
-# the ``name -> input_class`` ledger ``materialize_mutation_input_class`` writes
-# (called only by the phase-2.5 bind; ``owner`` names the ``DjangoMutation`` or auth
-# mutation the input belongs to); ``registry.clear()`` routes through
-# ``clear_mutation_input_namespace`` to reset it, leaving module globals parked per
-# the shared parked-globals lifecycle. Both public names are the factory's own callables.
+# The shared namespace ledger records the input and payload classes the binder publishes.
 _materialized_names, _materialize_input, _clear_input_namespace = make_input_namespace(
     INPUTS_MODULE_PATH,
     "DjangoMutation",
@@ -200,8 +169,8 @@ def editable_input_fields(
     ``ForeignObject`` that is not a ``ForeignKey`` (one carrier column or
     several): its value lives in its carrier fields, so the relation has no
     column of its own to write. Each carrier is an input exactly when this
-    basis keeps it on its own terms (a carrier that is the primary key or
-    ``editable=False`` is not). Naming the relation in ``fields`` or ``exclude``
+    basis keeps it on its own terms, including the editable client-assigned key
+    case on create. Naming the relation in ``fields`` or ``exclude``
     raises a ``ConfigurationError`` naming its carrier and target columns and,
     under ``fields``, the carrier fields that are inputs.
 
@@ -215,12 +184,10 @@ def editable_input_fields(
     a model with no editable columns) raises the flavor's "has no fields"
     ``ConfigurationError`` here, the one place the model flavor decides emptiness.
 
-    Routing through the spine also means this generator normalizes its
-    sequences the way the metaclass path does: a bare string and a
-    duplicate name are rejected here too. That matters because this is a PUBLIC
-    generator the auth and form adapters call directly, bypassing
-    ``mutations/sets.py::DjangoMutation._validate_meta`` - so without this check a
-    malformed declaration reaching it would iterate as characters or collapse silently.
+    Model declarations and the auth adapter call this selector directly.
+    The selector applies the same sequence validation as
+    ``mutations/sets.py::DjangoMutation._validate_meta`` even when the caller
+    bypasses that method. It rejects a bare string or a duplicate name.
     """
     selected: list[ConcreteField] = []
     carrier_links: dict[str, RelationLink] = {}
@@ -447,8 +414,7 @@ def model_column_input_attr(field: ModelField) -> str:
     A single-valued relation (forward FK / OneToOne) -> ``<field.name>_id``; a scalar,
     a file or a collection-valued relation -> the plain field name. Which relation is
     single-valued is ``model_column_write_kind``'s ``relation_single`` rule, read here
-    rather than restated. Single-sourced so the generator
-    (``model_column_input_annotation``) and the bind-time reverse map
+    rather than restated. The model and form generators and the bind-time reverse map
     (``mutation_input_field_specs``) spell the scheme once: the class-creation
     validator (``mutations/sets.py::_validate_input_class``) and the relation-override
     lock already compose the generator by name, and the reverse map is the other half
@@ -612,39 +578,24 @@ def model_column_input_annotation(
 ) -> tuple[str, object]:
     """Return ``(python_attr, annotation)`` for a model column.
 
-    ``build_mutation_input`` and form ``_field_triple_and_spec`` (column arm)
-    both type a backing ``models.Field`` the same way: kind via
-    ``model_column_write_kind``, relation via ``relation_input_annotation``,
-    ``FileField`` / ``ImageField`` via ``Upload`` (spec-037; a file column is a
-    SCALAR input so the python attr is the plain field name, never
-    ``<name>_id``). File columns then ride the same override-skip / requiredness
-    / ``| None``-widening tail as any scalar. Else
-    ``convert_scalar(..., force_nullable=False)`` so the generator owns
-    nullability (spec-036 Decision 6). ``primary_of`` is the flavor's
-    related-primary lookup (``registry.get`` for model and form). Serializer
-    naming, source, and primary-required policy stay at
-    ``resolve_serializer_field``.
+    The write kind selects the annotation. Relations use the related primary
+    lookup ``primary_of`` and the target ID shape. File and image columns use
+    ``Upload`` with the plain field name. Scalar and choice columns use
+    ``convert_scalar(..., force_nullable=False)`` so the caller applies
+    optionality (spec-036 Decision 6). The generated model input uses both
+    helpers separately to skip conversion for consumer-authored attributes.
     """
     annotation = model_column_write_annotation(field, type_name, primary_of=primary_of)
     return model_column_input_attr(field), annotation
 
 
 class MutationInputShape(NamedTuple):
-    """The single derived identity of a generated input shape (spec-036 Decision 6).
+    """A generated model input's ordered field selection, name, and cache identity.
 
-    Bundles every value that derives from the shape identity tuple ``(model,
-    operation_kind, frozenset(effective field names))`` so the generator, the
-    bind cache, and the merge path all read ONE computation instead of each
-    re-walking ``editable_input_fields`` and reassembling the name / key
-    independently (the drift point: a divergent re-spelling could make the
-    bind cache key disagree with the generated type name).
-
-    - ``selected`` - the selected editable ``models.Field`` objects (narrowed by
-      ``fields`` / ``exclude``), in declaration order, the generator emits from.
-    - ``type_name`` - the generated GraphQL/class name (canonical ``<Model>Input``
-      for the full shape, deterministic shape-derived name when narrowed).
-    - ``cache_key`` - ``(model, operation_kind, frozenset(selected names))``, the
-      ``_shape_build_cache`` key the bind dedupes identical shapes on.
+    ``selected`` follows explicit ``fields`` order or the model's editable basis
+    order. ``type_name`` follows the full or narrowed shape naming rule, and
+    ``cache_key`` includes the model, operation kind, and an order-independent
+    set of the selected names.
     """
 
     operation_kind: str
@@ -660,21 +611,11 @@ def mutation_input_shape(
     fields: Iterable[str] | None = None,
     exclude: Iterable[str] | None = None,
 ) -> MutationInputShape:
-    """Compute the one shape descriptor the generator + bind + merge all consume.
+    """Derive the generated input name and identity from one editable field basis.
 
-    Single-sources the editable-field walk (``editable_input_fields`` for the
-    selected set AND the full set), the effective-name frozenset, the generated
-    ``type_name`` (via ``utils/inputs.py::name_set_input_type_name``), and the
-    ``_shape_build_cache`` key. ``build_mutation_input`` reads its selected
-    fields + name from it; ``mutations/sets.py``'s bind calls it for the cache key
-    and the merged-input name; ``DjangoMutation.input_type_name`` returns
-    ``.type_name`` for the field's lazy ``data:`` ref - so the name, the key, the
-    seam, and the spec identity tuple can never drift apart.
-
-    ``fields`` / ``exclude`` are read exactly once, by the narrowed
-    ``editable_input_fields`` walk, which normalizes any iterable to a tuple;
-    every later value derives from that walk's result, so a one-shot iterator
-    narrows the shape the same way as the equivalent tuple.
+    Signature naming and binding derive their own descriptors with this
+    helper. The input builder uses the descriptor supplied at bind.
+    Narrowing consumes each supplied iterable once.
     """
     selected = tuple(
         editable_input_fields(
@@ -726,16 +667,12 @@ def build_mutation_input(
     RELATED model's primary inside ``relation_input_annotation`` via the registry.
 
     ``overrides`` names python attrs a consumer ``input_class`` supplies
-    (spec-036 relation-override / spec-010 contract): a column whose generated
-    python attr is in ``overrides`` is SKIPPED so the consumer-authored field is
-    honored, not clobbered. ``mutations/sets.py`` wires it from
-    ``Meta.input_class`` / ``Meta.partial_input_class`` as a ``frozenset``.
-    File/image columns participate in this skip like any
-    scalar. ``overrides`` never decides emptiness: an empty
-    selection is refused by ``editable_input_fields`` (through ``shape``) before
-    any override is read, and a consumer ``input_class`` can only name members of
-    that selection, so an empty generated remainder here means every selected
-    column is overridden.
+    (spec-036 relation-override / spec-010 contract). The builder counts their
+    generated names for collision checks and skips annotation conversion for
+    those fields. ``mutations/sets.py`` supplies these names from
+    ``Meta.input_class`` or ``Meta.partial_input_class``.
+    Shape selection refuses an empty input before binding reads any overrides.
+    An empty generated remainder means the consumer supplies every selected field.
 
     Returns an UNMATERIALIZED ``@strawberry.input`` class. The phase-2.5
     bind calls ``materialize_mutation_input_class`` to pin it as a module global.
@@ -748,14 +685,12 @@ def build_mutation_input(
     triples: list[tuple[str, object, dict[str, object]]] = []
     selected_names: list[_GeneratedInputFieldName] = []
     for field in selected:
-        python_attr, annotation = model_column_input_annotation(
-            field,
-            type_name,
-            primary_of=registry.get,
-        )
+        python_attr = model_column_input_attr(field)
         selected_names.append(_GeneratedInputFieldName(python_attr, field.name))
         if python_attr in overrides:
             continue
+
+        annotation = model_column_write_annotation(field, type_name, primary_of=registry.get)
 
         # M2M is ALWAYS optional, even in the create input: a parent row cannot
         # carry M2M rows until it has a pk, and the resolver contract is
@@ -807,33 +742,13 @@ def build_payload_type(
     *,
     object_type: type[DjangoType] | None,
 ) -> type[WithStrawberryObjectDefinition]:
-    """Build the ``<Name>Payload`` ``@strawberry.type`` wrapper (spec-036 Decision 7 / spec-038 Decision 6).
+    """Build the shared payload with an explicit published GraphQL name.
 
-    Two payload shapes from ONE builder + ONE materialize ledger (the
-    single-source choice, spec-038 Decision 6):
-
-    - **model-backed** (``object_type`` is non-``None``): the object field is
-      the UNIFORM slot ``payload_object_slot(object_type)`` names - ``"node"``
-      for a Relay-Node target, ``"result"`` otherwise. It is
-      NEVER model-derived, so a ``Property`` payload exposes ``node`` / ``result``,
-      never a ``property``-named field. Fields: ``<slot>: object_type | None``
-      (nullable - ``null`` on a validation failure) and ``errors:
-      list[FieldError]`` (the non-null list of non-null ``FieldError`` the spec
-      writes ``[FieldError!]!``). ``object_type`` is referenced directly: by the
-      time the phase-2.5 bind calls this, the read ``DjangoType`` is a real
-      class, so a direct ``object_type | None`` annotation resolves at schema build
-      (the genuine import-time forward-ref hazard is the ``DjangoMutationField``
-      resolver return).
-    - **model-less** (``object_type`` is ``None``, the plain ``DjangoFormMutation``
-      flavor, spec-038 Decision 6, and auth ``logout``): NO object slot at all - a
-      model-less mutation has no ``DjangoType`` to return. Fields: ``ok: bool`` (``Boolean!`` - the
-      success flag) and the SAME ``errors: list[FieldError]`` envelope. The None
-      branch serves the model-less payloads (the plain form flavor and auth
-      ``logout``); every model-backed flavor passes a non-``None`` ``object_type``.
-
-    The class is published under ``payload_type_name`` verbatim (``name=`` pinned):
-    Strawberry re-cases a class ``__name__`` that carries an underscore, so an
-    unpinned ``Create_Category`` would publish ``CreateCategorypayload``.
+    A model-backed payload has a nullable object slot, ``node`` for Relay or
+    ``result`` otherwise, defaulting to ``None``. A model-less payload has an
+    ``ok`` flag defaulting to ``False``. Both give each instance a fresh empty
+    ``errors`` list. Pinning the name prevents Strawberry from recasing a
+    payload class name that contains an underscore.
     """
     if object_type is None:
         namespace: dict[str, object] = {

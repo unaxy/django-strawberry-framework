@@ -1,28 +1,18 @@
-"""``DjangoMutation`` base + metaclass + ``Meta`` validation + phase-2.5 bind.
+"""``DjangoMutation`` declarations, model-backed validation, and phase-2.5 binding.
 
-The write-side declarative surface, in the spirit of ``filters/sets.py`` /
-``orders/sets.py`` (a base class with a nested ``class Meta``, never a decorator -
-spec-036 Decision 3 / START.md). This module owns four concerns:
+Concrete subclasses declare a nested ``Meta`` (spec-036 Decisions 3 and 5).
+``write_mixins.py::DjangoMutationMetaclass`` calls the concrete class's validation
+hook and registers it. This module supplies the model-based validation matrix
+and the model-backed declaration registry. ``register_mutation`` rejects
+declarations after ``registry.mark_finalized()`` (spec-036 Edge cases).
 
-- ``DjangoMutation`` - the consumer-facing base. A concrete subclass declares a
-  nested ``Meta`` (``model`` + ``operation`` + optional ``input_class`` /
-  ``partial_input_class`` / ``fields`` / ``exclude`` / ``permission_classes``);
-  the metaclass validates it at class creation and registers the declaration.
-- ``write_mixins.py::DjangoMutationMetaclass`` - collects + validates ``Meta`` at
-  class creation and registers the concrete subclass through the base's
-  ``_register_declaration`` hook (the abstract base carries no ``Meta`` and is
-  skipped, the same in-flight-base-class guard the set metaclasses rely on); the
-  plain-form flavor shares the lifecycle over its own ledger.
-- the declaration registry (``register_mutation`` / ``clear_mutation_registry`` /
-  ``iter_mutations``) the finalizer bind drains. ``register_mutation`` rejects a
-  late declaration after ``registry.mark_finalized()`` (spec-036 Edge cases).
-- ``bind_mutations()`` - the phase-2.5 entry point the finalizer calls. For each
-  registered mutation it resolves the model's primary ``DjangoType`` (spec-036
-  Decision 11), builds + materializes the generated ``Input`` / ``PartialInput``
-  classes (``create`` / ``update``) and the ``<Name>Payload`` (every operation)
-  as module globals of ``mutations.inputs`` before ``strawberry.Schema(...)`` runs
-  (spec-036 Decision 12), raising ``ConfigurationError`` on a no-primary target or
-  a duplicate generated GraphQL name.
+At phase 2.5, ``bind_mutations`` resolves each declaration's primary
+``DjangoType`` (spec-036 Decision 11). Each flavor publishes its create or
+update data input in its own namespace. Model-column inputs use
+``mutations.inputs``, ModelForm inputs use ``forms.inputs``, and serializer
+inputs use ``rest_framework.inputs``. Delete takes only an ID. The shared
+bind drain publishes every mutation payload in ``mutations.inputs``
+before schema construction (spec-036 Decision 12).
 
 Deliberate divergence from ``_bind_sidecar_sets`` (spec-036 Decision 5): a
 ``DjangoMutation`` is NOT a ``DjangoType`` sidecar (it has its own ``Meta.model``,
@@ -84,6 +74,7 @@ from .inputs import (
     build_mutation_input,
     editable_input_fields,
     materialize_mutation_input_class,
+    model_column_input_attr,
     mutation_input_field_specs,
     mutation_input_shape,
     relation_input_annotation,
@@ -117,26 +108,16 @@ _ALLOWED_MUTATION_META_KEYS: frozenset[str] = MODEL_BACKED_WRITE_META_KEYS | fro
 )
 
 
-# Per-finalize-pass build cache keyed by generated-input shape identity
-# (``(model, operation_kind, frozenset(effective field names))``, spec-036 Decision 6,
-# spec-036-mutations-0_0_11.md #"Type identity and naming"). The key is the EFFECTIVE
-# field set, NOT the raw ``(fields, exclude)`` declaration: two declarations that
-# resolve to the same effective shape via different ``fields`` / ``exclude`` spellings (e.g.
-# ``fields=("name",)`` vs the complementary ``exclude=(<the rest>)``, or a
-# ``fields`` list naming the full editable set vs an un-narrowed create) must
-# dedupe to one type (spec-036-mutations-0_0_11.md #"Two mutations over one model").
-# For a custom input, the override class is also part of the key.
-# Keying on the effective set mirrors
-# ``mutations/inputs.py::mutation_input_shape``'s identity tuple (cache_key /
-# type_name), so the cache key, the generated name, the field name seam, and the
-# spec identity are single-sourced and cannot drift - two mutations with the same
-# effective shape reuse one class object so the materialize ledger dedupes
-# idempotently instead of seeing two distinct same-named classes.
+# The model, input kind, and effective field set derive the generated name
+# (spec-036 Decision 6). The cache also keys on the override class, or
+# ``None`` for a generated input. Equivalent field selections share a
+# class when the override matches. The materialization ledger rejects
+# distinct classes claiming the same name, including a generated and a
+# merged representation of the same shape.
 #
-# The forms and serializer caches take the same dict-plus-bound-``clear`` shape, each
-# its own dict. Cleared at the start of ``bind_mutations()`` AND co-cleared from
-# ``registry.clear()`` so a stale class from a prior (failed or re-run) finalize
-# never leaks across a clear that does not itself re-bind.
+# ``bind_mutations`` clears the build cache before draining declarations.
+# ``registry.clear()`` resets it as well. The emitted-name ledger is cleared
+# separately.
 _shape_build_cache: dict[
     tuple[type[models.Model], str, frozenset[str], type[object] | None],
     type[object],
@@ -147,14 +128,8 @@ register_subsystem_clear(clear_mutation_shape_build_cache, owner="mutations.shap
 
 # The model-flavor declaration registry: every concrete ``DjangoMutation`` records
 # itself here at class creation; ``bind_mutations`` drains it at phase 2.5 and
-# ``registry.clear()`` resets it via ``clear_mutation_registry``. The list +
-# callables come from ``make_declaration_registry`` (spec-038 Decision 13) so the
-# plain-form flavor (``forms/sets.py``) instantiates the SAME mechanics over a
-# SECOND, disjoint list - the dedup / reject / clear logic is single-sourced while
-# the two ledgers stay separate. ``register_mutation`` / ``clear_mutation_registry``
-# / ``iter_mutations`` stay the importable public names ``registry.py`` (the
-# co-clear), ``DjangoMutation._register_declaration``, ``mutations/fields.py``, and the
-# tests reference.
+# ``registry.clear()`` resets it via ``clear_mutation_registry``. The plain-form
+# flavor instantiates the same factory over its own list (spec-038 Decision 13).
 _mutation_declaration_registry: DeclarationRegistry[type[DjangoMutation]] = (
     make_declaration_registry("DjangoMutation")
 )
@@ -167,11 +142,7 @@ register_subsystem_clear(clear_mutation_registry, owner="mutations.declarations"
 
 
 def _is_input_type(value: object) -> TypeGuard[type[WithStrawberryObjectDefinition]]:
-    """Whether ``value`` is a ``@strawberry.input``-decorated class.
-
-    ``TypeGuard``: a decorated OUTPUT type is a ``WithStrawberryObjectDefinition`` too,
-    and answers ``False``.
-    """
+    """Return whether the value is a Strawberry input class."""
     if not is_class(value):
         return False
     definition = introspection.mro_attr(value, "__strawberry_definition__")
@@ -200,13 +171,12 @@ def _validate_input_class(
        ``__strawberry_definition__`` with ``is_input`` True. A plain class or a
        non-class value raises ``ConfigurationError``.
     2. Its field names do not diverge from the generated naming scheme. The scheme
-       is single-sourced with the generator: the expected python-attr set is
-       ``editable_input_fields(model, ...)`` mapped through the SAME
-       ``relation_input_annotation`` the generator uses (``<field>_id`` for
-       forward FK / OneToOne, the plain field name for a scalar / M2M), so the
-       validator's notion of "the scheme" cannot drift from
-       ``build_mutation_input``. A field whose python-name is not in that set
-       raises ``ConfigurationError`` naming the divergence + the expected scheme.
+       comes from ``model_column_input_attr`` for each selected editable field.
+       Forward foreign keys and one-to-one relations use ``<field>_id``.
+       Scalars and many-to-many relations use the model field name. This check
+       only needs names. Bind determines relation annotations from the
+       published targets. A field outside the expected set raises
+       ``ConfigurationError`` naming the divergence and expected names.
     """
     if not _is_input_type(input_class):
         raise ConfigurationError(
@@ -214,12 +184,8 @@ def _validate_input_class(
             f"@strawberry.input-decorated type; got {input_class!r}.",
         )
 
-    # The full ``relation_input_annotation`` (not only its python attr) also resolves each
-    # related model's raw pk scalar, so an unsupported one raises here at class creation.
     expected = {
-        relation_input_annotation(field, related_primary_type=None)[0]
-        if getattr(field, "is_relation", False)
-        else field.name
+        model_column_input_attr(field)
         for field in editable_input_fields(
             model,
             fields=fields,
@@ -275,12 +241,9 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         register_mutation,
     )
 
-    # Bind outputs. The phase-2.5 bind
-    # stashes the resolved primary type, the materialized input class (create /
-    # update; ``None`` for delete), and the materialized payload class name here;
-    # ``DjangoMutationField`` reads them to synthesize the resolver signature +
-    # the ``strawberry.lazy`` payload return-ref. Left ``None`` until the bind runs;
-    # a type checker sees the bound types, since only a bound mutation is resolved.
+    # Bind outputs store the resolved primary type, the operation's input
+    # class, and the materialized payload name. Field mounting derives its
+    # lazy references before bind through the declaration's naming hooks.
     if TYPE_CHECKING:
         _primary_type: ClassVar[type[DjangoType]]
     else:
@@ -301,13 +264,12 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     def _resolve_model(cls, meta: type[object]) -> object:
         """Resolve the mutation's Django model from ``Meta`` (the model-resolution seam).
 
-        The model flavor's source is ``Meta.model``. This is the overridable hook
-        the form flavor (``Meta.form_class._meta.model``) and the
-        serializer flavor (``Meta.serializer_class.Meta.model``) replace so they
-        supply the model WITHOUT a literal ``Meta.model``, without re-opening the
-        base validation (spec-036 Decision 5). A subclass overrides this
-        classmethod to change the resolved model. The answer is the declaration
-        as written (``None`` when absent); ``_validate_meta`` type-gates it.
+        The model default reads ``Meta.model`` and returns ``None`` if absent.
+        The ModelForm and serializer flavors override both this hook and
+        ``_validate_meta``. Their validators resolve the model from
+        ``Meta.form_class._meta.model`` or ``Meta.serializer_class.Meta.model``
+        respectively (spec-036 Decision 5). Each validator checks its resolved
+        value before registering the declaration.
         """
         return introspection.mro_attr(meta, "model")
 
@@ -316,10 +278,9 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         """Validate a concrete mutation's nested ``Meta`` at class creation (spec-036 Decision 5).
 
         The overridable validation seam the metaclass invokes
-        (``DjangoMutationMetaclass.__new__``). This default is the **model flavor**;
-        the spec-038 form flavors override it with
-        their own matrix (``forms/sets.py``). The validation matrix (raising
-        ``ConfigurationError`` naming the offending key, all at class-creation):
+        (``DjangoMutationMetaclass.__new__``). The ModelForm and serializer
+        flavors have their own matrices. The model default raises
+        ``ConfigurationError`` at class creation for the following declarations:
 
         - **unknown ``Meta`` key** - the typo guard over
           ``_ALLOWED_MUTATION_META_KEYS`` (own keys only, no MRO walk), mirroring
@@ -334,9 +295,8 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         - **bad ``operation``** - missing or not in
           ``{"create", "update", "delete"}``.
         - **``fields`` + ``exclude`` both supplied** - mutual exclusion.
-        - **unknown / empty ``fields`` / ``exclude`` on create/update** - the
-          ``editable_input_fields`` walk the bind uses, so a typo'd name or an
-          empty narrowing fails at class creation (not deferred to finalize).
+        - **unknown field names or a selection leaving no fields** on create or
+          update, checked by ``editable_input_fields``.
         - **inapplicable consumer input override** - ``input_class`` on anything
           other than create, or ``partial_input_class`` on anything other than
           update; delete accepts neither because it has no input.
@@ -406,13 +366,9 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
                 "takes no input; remove the inapplicable Meta.fields / Meta.exclude.",
             )
 
-        # Create / update materialize an input from the editable column set. Run the
-        # SAME ``editable_input_fields`` walk the bind / generator use NOW so an
-        # unknown / non-editable name and an empty narrowing (the walk owns both
-        # refusals) fail at class creation (the form flavor's posture via
-        # ``resolve_effective_form_fields``), not as a deferred finalize-time
-        # ``ConfigurationError`` after the class already registered. Delete is
-        # excluded above (it takes no input).
+        # Validate the narrowed create or update fields at class creation through
+        # the same selector used at bind. An invalid name or empty selection raises
+        # before the class registers. Delete takes no input.
         if operation != "delete":
             _ = editable_input_fields(
                 model,
@@ -465,11 +421,9 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
             select_for_update=select_for_update,
         )
 
-    # Module path the generated input class is materialized into - the
-    # ``strawberry.lazy`` target ``DjangoMutationField`` references for
-    # the ``data:`` argument. The model default is ``mutations.inputs``; the form
-    # flavors override it to ``forms.inputs`` (a disjoint namespace). A class
-    # attribute (not a classmethod) because it has no per-``Meta`` dependence.
+    # Namespace of the lazy ``data:`` reference. Model-column inputs use
+    # ``mutations.inputs``, ModelForm inputs use ``forms.inputs``, and serializer
+    # inputs use ``rest_framework.inputs``.
     input_module_path: ClassVar[str] = INPUTS_MODULE_PATH
 
     @classmethod
@@ -484,9 +438,9 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         phase 2.5. The **model default** builds the model-column ``<Model>Input``
         (create) / ``<Model>PartialInput`` (update) from the editable columns, or returns
         ``None`` for a ``delete`` (id-only, spec-036 Decision 14), then stashes
-        ``_input_field_specs`` + ``_model_fields_by_attr`` for the decode; the form flavors
-        override it to build the form-derived input from ``forms/inputs.py`` instead
-        (spec-038 Decision 13).
+        ``_input_field_specs`` and ``_model_fields_by_attr`` for decoding.
+        ModelForm and serializer declarations override this hook to publish
+        inputs from their own flavor (spec-038 Decision 13 and spec-039 Decision 6).
 
         A consumer ``input_class`` / ``partial_input_class`` is **merged** with the
         generated input, not a wholesale replacement (the spec-010 relation-override
@@ -498,10 +452,9 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         if operation_kind is None:
             return None  # delete: id-only, no input.
         model = backing_model_of(meta)
-        # ``mutation_input_shape`` single-sources the cache key (the EFFECTIVE field set, so two
-        # narrowings to one shape dedupe,
-        # spec-036-mutations-0_0_11.md #"Two mutations over one model") and the generated
-        # name; ``build_mutation_input`` takes it so it does not re-walk.
+        # The descriptor supplies the generated name and the shape portion
+        # of the cache key. Pass it to the remainder builder to reuse the
+        # selected fields.
         shape = mutation_input_shape(
             model,
             operation_kind,
@@ -604,19 +557,10 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
     def input_type_name(cls, meta: _ValidatedMutationMeta) -> str:
         """Return the generated input class name for a create / update mutation (the name seam).
 
-        The overridable input-name seam ``mutations/fields.py`` consults
-        to synthesize the lazy ``data:`` forward-ref. The **model default** reads
-        ``mutation_input_shape(...).type_name`` - the SAME descriptor the bind /
-        ``build_mutation_input`` path uses for the materialize name and the shape
-        cache key, so the field's lazy ``data:`` ref can never disagree
-        with the class the bind pins. The form flavors override it with
-        ``forms/inputs.py::form_input_type_name``.
-
-        ``mutations/fields.py::_synthesized_mutation_signature`` consults this
-        seam, so this is the single source for the model ``data:``
-        lazy-ref name. A delete is id-only and materializes no input, so the field
-        factory never consults this seam for one (that signature's operation test gates the
-        ``data:`` ref).
+        The field factory uses this name for its lazy ``data:`` reference.
+        The model naming and bind hooks independently derive their descriptors
+        with ``mutation_input_shape``. ModelForm and serializer declarations
+        override the naming hook. Delete has no ``data:`` argument.
         """
         return mutation_input_shape(
             backing_model_of(meta),
@@ -728,7 +672,7 @@ def _resolve_primary_type(
     Distinguishes the two finalize-time error cases (spec-036 Error shapes):
 
     - **no registered type at all** (``types_for(model)`` empty) -> "no type to
-      return" - the return payload + relation-id strategy cannot be resolved.
+      return" because the payload object type cannot be resolved.
     - **multiple types, no declared primary** (``get`` returns ``None`` but
       ``types_for`` is non-empty) -> the ``Meta.primary`` ambiguity error.
 
@@ -757,12 +701,12 @@ def _resolve_primary_type(
 def bind_mutations() -> None:
     """Bind every registered ``DjangoMutation`` (the finalizer phase-2.5 entry point).
 
-    The model-backed rider of ``bind_write_declarations``: each declaration's
-    payload object type is its resolved primary ``DjangoType``
-    (``_resolve_primary_type`` raises for no-primary / ambiguous), so the bind
-    materializes the operation's input class (``create`` / ``update``) and the
-    per-mutation ``<Name>Payload`` as module globals of ``mutations.inputs``
-    before ``strawberry.Schema(...)`` runs.
+    Resolve the declaration model's primary type for the payload object slot.
+    The shared drain calls the flavor's input hook for create or update. Model
+    data inputs publish in ``mutations.inputs``, ModelForm inputs in
+    ``forms.inputs``, and serializer inputs in ``rest_framework.inputs``.
+    Delete has no data input. The shared drain publishes each payload in
+    ``mutations.inputs`` before the schema is constructed.
     """
     bind_write_declarations(
         cache=_shape_build_cache,

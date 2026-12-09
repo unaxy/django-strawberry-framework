@@ -282,13 +282,19 @@ _COMPOSITE_UPDATE = (
 )
 
 
-def _composite_update_schema() -> DjangoSchema:
-    """A holder ``updateComposite`` over ``RpCompositeParent``, located by its JSON-list key."""
+def _composite_write_schema() -> DjangoSchema:
+    """Mount create and update over the existing composite-key test model."""
 
     class RpParentRow(DjangoType):
         class Meta:
             model = RpCompositeParent
             fields = ("tenant_id", "code", "label")
+
+    class CreateComposite(DjangoMutation):
+        class Meta:
+            model = RpCompositeParent
+            operation = "create"
+            permission_classes = []
 
     class UpdateComposite(DjangoMutation):
         class Meta:
@@ -298,6 +304,7 @@ def _composite_update_schema() -> DjangoSchema:
 
     @strawberry.type
     class Mutation:
+        create_composite = DjangoMutationField(CreateComposite)
         update_composite = DjangoMutationField(UpdateComposite)
 
     del RpParentRow
@@ -327,6 +334,43 @@ def _composite_rows() -> list[tuple[int, str, str]]:
     return sorted(RpCompositeParent.objects.values_list("tenant_id", "code", "label"))
 
 
+@pytest.mark.django_db(transaction=True)
+def test_composite_key_create_reports_django_duplicate_before_insert_over_http() -> None:
+    """Distinct key pairs save and a duplicate reports Django's pre-save validation code."""
+    schema = _composite_write_schema()
+    document = (
+        "mutation($d: RpCompositeParentInput!) {"
+        " createComposite(data: $d) { result { label } errors { field codes } } }"
+    )
+    with relation_fixture_tables(connection):
+        for code, label in (("X", "first"), ("Y", "second")):
+            written = _post(schema, document, {"d": {"tenantId": 1, "code": code, "label": label}})
+            assert written == {
+                "data": {"createComposite": {"result": {"label": label}, "errors": []}},
+            }
+
+        with CaptureQueriesContext(connection) as captured:
+            duplicate = _post(
+                schema,
+                document,
+                {"d": {"tenantId": 1, "code": "X", "label": "duplicate"}},
+            )
+
+        assert duplicate == {
+            "data": {
+                "createComposite": {
+                    "result": None,
+                    "errors": [{"field": "__all__", "codes": ["unique_together"]}],
+                },
+            },
+        }
+        assert not any(
+            query["sql"].startswith('INSERT INTO "products_rpcompositeparent"')
+            for query in captured.captured_queries
+        )
+        assert _composite_rows() == [(1, "X", "first"), (1, "Y", "second")]
+
+
 _COMPOSITE_MEMBERS = pytest.mark.parametrize("member", ["tenantId", "code"])
 
 
@@ -340,7 +384,7 @@ def test_composite_key_update_input_offers_no_key_member_over_http(member: str) 
     a member fails validation with both rows untouched, and the same update without it
     writes the located row only.
     """
-    schema = _composite_update_schema()
+    schema = _composite_write_schema()
     with relation_fixture_tables(connection):
         RpCompositeParent.objects.create(tenant_id=1, code="X", label="OLD")
         RpCompositeParent.objects.create(tenant_id=2, code="Y", label="OTHER")
@@ -368,7 +412,7 @@ async def test_async_composite_key_update_input_offers_no_key_member_over_http(
     member: str,
 ) -> None:
     """The async view serves the same composite update input: no key member, one row written."""
-    schema = await sync_to_async(_composite_update_schema)()
+    schema = await sync_to_async(_composite_write_schema)()
     tables = contextlib.ExitStack()
     await sync_to_async(tables.enter_context, thread_sensitive=True)(
         relation_fixture_tables(connection),

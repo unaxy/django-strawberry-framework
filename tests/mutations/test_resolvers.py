@@ -22,10 +22,10 @@ Other consumer writes live in
 naive datetimes and JSON text preflight live in
 ``examples/fakeshop/test_query/test_scalars_mutation_api.py``. A decimal past PostgreSQL
 ``numeric``'s format in a column with no ``max_digits``, which fakeshop cannot declare on
-the Django floor, is written here through an alias that reads as PostgreSQL. No fakeshop
-model has a ``clean()`` rewriting a column or a ``DurationField`` mapped to text, so the
-storability rule over the values ``clean_fields()`` and a model ``clean()`` leave is held
-here too.
+the Django floor, is written here through an alias that reads as PostgreSQL. These
+package tests pin storability after their ``clean_fields()`` and model ``clean()``
+hooks. Fakeshop's text-mapped duration and date checks are covered by
+``examples/fakeshop/test_query/test_dated_entry_writes_api.py``.
 """
 
 from __future__ import annotations

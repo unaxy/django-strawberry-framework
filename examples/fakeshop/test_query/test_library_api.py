@@ -19551,14 +19551,12 @@ def test_serializer_error_envelope_carries_codes_and_path_over_http() -> None:
 
 @pytest.mark.django_db
 def test_serializer_injected_field_contract_over_http() -> None:
-    """A required field narrowed away + declared in ``Meta.injected_fields`` is supplied by the override.
+    """Save a shelf with a declared ``topic`` supplied by the serializer hook.
 
-    ``CreateShelfWithInjectedTopic`` narrows the input to ``code`` + ``branchId`` (dropping the
-    ``OwnerStampShelfSerializer``-required ``topic``) and declares ``Meta.injected_fields =
-    ("topic",)`` with a ``get_serializer_kwargs`` override that supplies ``topic`` into the
-    serializer data. The create-required guard SUBTRACTS the declared injected field (so the
-    narrowing binds), and the write succeeds with the injected ``topic`` - the auditable,
-    per-field injection path.
+    ``CreateShelfWithInjectedTopic`` publishes only ``code`` and ``branchId`` as input.
+    The ``get_serializer_injected_data`` hook supplies the declared ``topic``.
+    The required-create-field check excludes ``Meta.injected_fields``, so the
+    serializer can validate and save the server-supplied topic.
     """
     branch = models.Branch.objects.create(name="InjectBranch", city="Boston")
 

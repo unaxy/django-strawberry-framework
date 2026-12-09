@@ -249,10 +249,10 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── mutations/    # Mutations subsystem - the write side.
 │   ├── fields.py                 # ``DjangoMutationField`` - the write-side field factory.
 │   ├── inputs.py                 # Generated mutation-input namespace, the public ``FieldError`` envelope, and the payload wrapper.
-│   ├── operations.py             # Canonical mutation operation vocabulary: ``create``, ``update``, ``delete``, and ``form``.
+│   ├── operations.py             # Operation vocabulary for generated model-backed mutations.
 │   ├── permissions.py            # Shared mutation authorization: permission execution, model permissions, and model-less deny-by-default.
 │   ├── resolvers.py              # The sync + async create / update / delete write pipeline + the skeleton every flavor rides.
-│   └── sets.py                   # ``DjangoMutation`` base + metaclass + ``Meta`` validation + phase-2.5 bind.
+│   └── sets.py                   # ``DjangoMutation`` declarations, model-backed validation, and phase-2.5 binding.
 ├── optimizer/    # Optimizer subsystem - selection-driven queryset planning via ``DjangoOptimizerExtension`` (N+1 prevention).
 │   ├── _context.py               # Optimizer <-> resolver context hand-off: the optimizer's stash keys and its per-execution frame.
 │   ├── extension.py              # ``DjangoOptimizerExtension`` - Strawberry schema extension solving N+1 via queryset plans.
@@ -391,10 +391,10 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── mutations/    # Mutations subsystem - the write side.
 │   ├── fields.py                 # ``DjangoMutationField`` - the write-side field factory.
 │   ├── inputs.py                 # Generated mutation-input namespace, the public ``FieldError`` envelope, and the payload wrapper.
-│   ├── operations.py             # Canonical mutation operation vocabulary: ``create``, ``update``, ``delete``, and ``form``.
+│   ├── operations.py             # Operation vocabulary for generated model-backed mutations.
 │   ├── permissions.py            # Shared mutation authorization: permission execution, model permissions, and model-less deny-by-default.
 │   ├── resolvers.py              # The sync + async create / update / delete write pipeline + the skeleton every flavor rides.
-│   └── sets.py                   # ``DjangoMutation`` base + metaclass + ``Meta`` validation + phase-2.5 bind.
+│   └── sets.py                   # ``DjangoMutation`` declarations, model-backed validation, and phase-2.5 binding.
 ├── optimizer/    # Optimizer subsystem - selection-driven queryset planning via ``DjangoOptimizerExtension`` (N+1 prevention).
 │   ├── _context.py               # Optimizer <-> resolver context hand-off: the optimizer's stash keys and its per-execution frame.
 │   ├── extension.py              # ``DjangoOptimizerExtension`` - Strawberry schema extension solving N+1 via queryset plans.

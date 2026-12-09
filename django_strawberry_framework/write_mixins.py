@@ -3,10 +3,10 @@
 The write-side twin of ``sets_mixins.py``. This module lives at the package root
 so the model (``mutations/sets.py``), form (``forms/sets.py``) and serializer
 (``rest_framework/sets.py``) flavors and the auth holders (``auth/mutations.py``)
-import their shared class-creation and bind substrate from one neutral home
-rather than from one flavor's module. Each flavor keeps its own declaration
-ledger, register hook, allowed-key set and bind entry point in its own
-``sets.py``; only the mechanics they share live here:
+import shared class creation and binding helpers.
+Model-backed mutations share one declaration registry. Plain-form and auth
+declarations have their own registries and binders. Each flavor defines its
+own allowed keys. The shared machinery covers:
 
 - the ``Meta`` vocabulary and validation primitives each ``_validate_meta``
   composes (``COMMON_WRITE_META_KEYS`` / ``MODEL_BACKED_WRITE_META_KEYS``,
@@ -33,7 +33,6 @@ from dataclasses import dataclass
 from importlib import import_module
 from typing import TYPE_CHECKING, Generic, TypeVar
 
-from django.db import models
 from typing_extensions import override
 
 from .exceptions import ConfigurationError
@@ -61,6 +60,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from typing import Protocol, TypeAlias
 
+    from django.db import models
     from strawberry.types import Info
     from strawberry.types.base import WithStrawberryObjectDefinition
 
@@ -93,11 +93,9 @@ MODEL_BACKED_WRITE_META_KEYS: frozenset[str] = COMMON_WRITE_META_KEYS | frozense
 def require_non_delete_operation(base_label: str, name: str, meta: type[object]) -> str:
     """Return ``Meta.operation`` if it is create/update, else raise the shared reject.
 
-    The getattr + membership check both model-backed form and serializer
-    ``_validate_meta`` share after their type-gates. The error body is
-    ``non_delete_operation_error``; this owns the lookup so a new non-delete
-    verb cannot leave one flavor still spelling the membership test. The
-    model-less plain form does NOT call this (it rejects ANY ``operation`` key).
+    Read the declared operation through static attribute lookup. Model-backed
+    forms and serializers share this check after validating their backing classes.
+    Plain forms reject any ``operation`` declaration at their own boundary.
     """
     raw_operation = introspection.mro_attr(meta, "operation")
     if (
@@ -113,15 +111,13 @@ def normalize_meta_field_selection(
     *,
     flavor: str,
 ) -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
-    """Return ``(fields, exclude)`` after the shared sequence-shape normalize.
+    """Normalize ``Meta.fields`` and ``Meta.exclude`` into field-name tuples.
 
-    Every write-flavor ``_validate_meta`` runs this pair so a new flavor cannot
-    normalize one key and forget the other (the serializer flavor included -
-    ``rest_framework/sets.py`` materializes its selectors at class creation and
-    re-normalizes inside ``resolve_effective_serializer_fields`` at the bind).
-    Existence / mutual-exclusion / empty-set checks stay at the
-    caller: the model flavor's delete-inapplicable rule and the form flavor's
-    ``resolve_effective_form_fields`` walk are different jobs.
+    ``None`` denotes an unset selector. Fields require an ordered declaration,
+    and exclusions also accept unordered collections. Materializing the
+    declaration consumes one-shot iterables once.
+    The serializer bind narrows the stored tuples through the shared helper.
+    Callers check field existence, mutual exclusion, and an empty effective set.
     """
     fields = normalize_field_name_sequence(
         introspection.mro_attr(meta, "fields"),
@@ -147,15 +143,10 @@ def build_and_stash_input(
 ) -> type[object]:
     """Materialize a built input + stash its reverse map on the mutation.
 
-    The materialize-then-stash tail the form + serializer ``build_input`` seams
-    share: ``build()`` returns ``(input_cls, payload)`` (the per-flavor stash value),
-    ``materialize(input_cls.__name__, input_cls, owner)`` pins it as a module global
-    of the flavor's input namespace (``owner`` names ``cls`` for the cross-family
-    type-name claim's collision message), ``cls._input_field_specs = specs_of(payload)`` records
-    the reverse map for the decode, and the class is returned.
-    ``specs_of`` extracts the reverse-map specs from the per-flavor payload (the form
-    payload IS the specs list - identity; the serializer payload is the shape, from
-    which ``shape.field_specs`` is read), so the one tail serves both flavors.
+    ``build()`` returns the input class and a flavor-specific value. Materialize
+    the class in the flavor's input namespace, then store the reverse map
+    ``specs_of`` returns on the declaration. The owner label identifies ``cls``
+    in a name collision.
     """
     input_cls, payload = build()
     materialize(input_cls.__name__, input_cls, f"the input of {cls.__module__}.{cls.__qualname__}")
@@ -235,7 +226,7 @@ def require_model_class(name: str, model: object, *, base_label: str) -> type[mo
     ``DjangoMutation {name} resolved model must be a Django model class``
     message stays byte-identical.
     """
-    if is_class(model) and issubclass(model, models.Model):
+    if is_model_class(model):
         return model
     raise ConfigurationError(
         f"{base_label} {name} resolved model must be a Django model class; got {model!r}.",
@@ -528,9 +519,9 @@ class _ValidatedMutationMeta:
     # class validation, so the phase-2.5 bind can raise on a nondeterministic hook that
     # drifted.
     schema_fingerprint: tuple[tuple[object, ...], ...] | None = None
-    # The serializer flavor's ``Meta.injected_fields``: the required fields a
-    # ``get_serializer_kwargs`` override supplies into ``data``, subtracted from the
-    # create-required guard and verified present at runtime.
+    # Writable fields declared in ``Meta.injected_fields`` stay out of GraphQL input.
+    # ``get_serializer_injected_data`` supplies their values. The declaration
+    # excludes these fields from the required-create-field check.
     injected_fields: tuple[str, ...] | None = None
     # ``Meta.select_for_update``: the base-manager ``SELECT ... FOR UPDATE`` row lock on the
     # update / delete locate and every relation-target check. Every model-backed flavor
@@ -750,8 +741,7 @@ def bind_write_declarations(
     ``DjangoMutationField`` reads after finalize (``_primary_type`` / ``_input_class``
     / ``_payload_type_name``). A model-backed payload carries ``payload_object_slot``;
     a model-less one is the pinned ``{ ok errors }`` shape. Payload classes ride the
-    SAME ``materialize_mutation_input_class`` ledger as the input classes (one
-    ledger, one collision check, one ``registry.clear()`` co-clear). Auth's
+    ``materialize_mutation_input_class`` ledger the model-column inputs use. Auth's
     login/logout holders use a fixed payload *name* and stash no ``_input_class``,
     so they stay local.
 
@@ -762,13 +752,10 @@ def bind_write_declarations(
     flavor's ``build_input`` carries the same ``(meta, primary_type)`` signature
     so this one call reaches all of them.
 
-    ``cache`` is the caller's own PER-PASS build cache, cleared at the top so
-    each input is rebuilt fresh. The cross-pass materialization ledgers
-    (``mutations.inputs`` / ``forms.inputs`` - the ``ModelForm`` flavor rides
-    the model pass but writes the FORM ledger) are reset ONCE by
-    ``finalize_django_types`` before the bind sequence so a recover-in-place
-    re-finalize is retry-idempotent; they are NOT reset here, where a per-pass
-    clear would wipe the sibling pass's already-materialized entries.
+    The supplied build cache is cleared once at the start of this drain.
+    Each flavor's builder can reuse identical input shapes during the pass.
+    ``finalize_django_types`` calls the registered model, form, and serializer
+    namespace resets before the bind sequence.
     """
     cache.clear()
     for mutation_cls in iterate():

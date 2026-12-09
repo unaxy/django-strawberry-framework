@@ -137,30 +137,17 @@ def unstorable_text_error(field_name: str, value: object) -> FieldError | None:
 
 
 def raw_choice_value(value: object) -> object:
-    """Unwrap a choice-enum member to its raw Django choice value (spec-036 Decision 6).
+    """Unwrap a choice member or the members in a flat list to their raw values.
 
-    A ``choices`` column resolves to the SAME generated Strawberry ``Enum`` on the
-    read ``DjangoType`` and the write input (the symmetric wire contract), so the
-    client's enum value arrives here as the ENUM MEMBER (e.g.
-    ``BookCirculationStatusEnum.available``), not the raw string. The member's
-    ``.value`` IS the Django choice value (``convert_choices_to_enum`` maps each
-    member to its choice value), so setting the member directly onto the model
-    would make ``full_clean()`` reject a perfectly valid choice (the member is not
-    ``== "available"``). Unwrapping to ``.value`` feeds Django the raw choice value
-    it stores and validates against. A non-enum scalar is passed through unchanged;
-    an explicit ``None`` (a provided null) stays ``None``.
+    A submitted choice arrives as a member of the input's enum. Its ``.value`` is
+    the raw choice validated by the receiving model, form or serializer. Model input
+    enum publication follows spec-036 Decision 6. Explicit ``None`` passes through,
+    and strings are normalized to base ``str`` instances.
 
-    A list value is unwrapped element-wise: every list-of-choices input (a
-    ``MultipleChoiceField`` / ``ListField(child=ChoiceField)`` serializer field, an
-    ``ArrayField`` whose ``base_field`` declares choices) publishes ``list[<enum>]``, so
-    its elements arrive as members the same way. Unwrapping them here, rather than
-    trusting each validator to accept a member, keeps the ``BLANK`` member honest:
-    DRF's ``ChoiceField.to_internal_value`` tests ``data == ""`` for ``allow_blank``
-    BEFORE it unwraps an ``Enum``, so a ``BLANK`` member reaching it is refused as an
-    invalid choice while the unwrapped ``""`` is admitted. One level only: a scalar list
-    input is a flat list of members, and the only deeper list (a ``JSON`` value, which is
-    client-controlled nesting) never carries a member. The list is rebuilt, never mutated
-    in place.
+    A list is rebuilt with its immediate members unwrapped. Nested containers
+    keep their contents and identity. DRF's ``ChoiceField.to_internal_value``
+    tests ``data == ""`` for ``allow_blank`` before unwrapping an ``Enum``. Giving
+    it the raw ``""`` lets it admit a submitted ``BLANK`` when blank is allowed.
     """
     if is_list(value):
         return [_raw_choice_scalar(element) for element in value]
@@ -505,12 +492,11 @@ def decoded_into(
     dest: dict[str, object],
     decode: Callable[[InputFieldSpec, object], tuple[object, FieldError | None]],
 ) -> _FieldHandler:
-    """Build a kind handler: ``decode(spec, value)``, then store the value under ``target_name``.
+    """Build a handler that decodes and stores one successful value in ``dest``.
 
-    The primitive SCALAR / FILE / RELATION / nested handlers all specialize.
-    ``decode`` returns ``(decoded, None)`` or ``(None, FieldError)``: a ``FieldError``
-    short-circuits the walk without writing ``dest``; otherwise the value lands under the
-    flavor's bound-data key (form field name / serializer field name).
+    Store the value under ``spec.target_name``, the receiving field name or model
+    attribute. A failed decode returns its ``FieldError`` before the store. Entries
+    from earlier handlers remain in the destination.
     """
 
     def handler(spec: InputFieldSpec, value: object) -> FieldError | None:

@@ -11,8 +11,8 @@ Covers the spec-036 surface (``django_strawberry_framework/mutations/sets.py``):
   rejected);
 - the phase-2.5 bind - the finalize-time materialize trigger:
   generated ``<Model>Input`` / ``<Model>PartialInput`` / ``<Name>Payload`` become
-  module globals of ``mutations.inputs``, identical shapes dedupe, distinct shapes
-  colliding on one generated name raise ``ConfigurationError``, and the
+  module globals of ``mutations.inputs``. Matching shapes and overrides reuse
+  a class. Distinct classes claiming one name raise ``ConfigurationError``, and the
   ``registry.clear()`` co-clear resets both the input/payload ledger and the
   declaration registry;
 - the ambiguous vs zero-type primary-type finalize phrasings;
@@ -734,7 +734,7 @@ def test_bind_materializes_input_and_payload_globals() -> None:
     # The materialized class is also a real module global (the lazy-ref contract).
     assert module_binding(inputs_module, "ItemInput") is _materialized_names["ItemInput"]
 
-    # The bind stashes forward-compat refs for the resolver pipeline.
+    # The bind records the input class and payload name for the resolver.
     assert CreateItem._input_class is _materialized_names["ItemInput"]
     assert CreateItem._payload_type_name == "CreateItemPayload"
     assert DeleteItem._input_class is None  # delete is id-only

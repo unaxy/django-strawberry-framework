@@ -4,12 +4,12 @@ A six-module subpackage in the spirit of ``filters/`` / ``orders/`` (spec-036 De
 ``inputs`` / ``sets`` / ``resolvers`` / ``fields`` quartet plus ``permissions.py``
 for Decision 15 write-auth and ``operations.py`` for the canonical operation vocabulary):
 
-- ``operations.py`` - the canonical operation-key mappings and
-  operation predicates (``create``, ``update``, ``delete``, ``form``).
-- ``inputs.py`` - generated ``<Model>Input`` / ``<Model>PartialInput`` classes,
-  the public ``FieldError`` envelope, and the ``<Name>Payload`` wrapper.
-- ``sets.py`` - the ``DjangoMutation`` base, its metaclass ``Meta`` validation,
-  and the finalizer phase-2.5 bind.
+- ``operations.py`` - the model-backed operation tables for ``create``,
+  ``update``, and ``delete``. ``forms.inputs`` owns the plain-form ``FORM`` sentinel.
+- ``inputs.py`` - generated model inputs and the shared ``<Name>Payload``
+  builder. ``utils.errors`` defines the public ``FieldError`` envelope.
+- ``sets.py`` - the ``DjangoMutation`` base, its ``Meta`` validation hook, and
+  its phase-2.5 bind entry. ``write_mixins`` owns the shared metaclass.
 - ``permissions.py`` - ``DjangoModelPermission``, the DRF-shaped default
   write-authorization class.
 - ``resolvers.py`` - the sync + async create / update / delete pipeline.

@@ -15,7 +15,9 @@ model's primary ``DjangoType``:
   ``errors: [FieldError!]!`` list either way.
 
 Holder schemas mounted beside fakeshop publish the shapes no shipped mutation
-writes: a forward one-to-one to a Relay-Node primary (``MembershipCard.patron``),
+writes: an authored ``token`` override over a column with no automatic scalar beside the
+generated ``label``, an authored or Relay relation input whose target key has no automatic
+scalar, a forward one-to-one to a Relay-Node primary (``MembershipCard.patron``),
 two columns differing only by an underscore before a digit (``field_2`` /
 ``field2``), refused where the schema's converter names them alike and written
 under ``auto_camel_case=False``, with narrowings over them, and two merged
@@ -27,8 +29,10 @@ from typing import TYPE_CHECKING
 import pytest
 import strawberry
 from apps.library import models as library_models
+from apps.scalars import models as scalar_models
 from django import forms
 from django.db import connection, models
+from django.test.utils import isolate_apps
 from graphql_client import (
     JSONObject,
     SchemaMount,
@@ -54,6 +58,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
+from django_strawberry_framework.types.converters import SCALAR_MAP
 from django_strawberry_framework.utils._narrowing import dict_of
 from tests._idioms import PingQuery
 
@@ -313,6 +318,145 @@ def _holder_input_fields(
     return {
         json_str(field, "name"): json_object(field, "type")
         for field in json_list(payload, "data", "__type", "inputFields")
+    }
+
+
+@pytest.mark.usefixtures("private_registry")
+def test_consumer_scalar_override_skips_default_conversion_over_http() -> None:
+    """Publish an authored token over an unmapped column beside the generated label."""
+
+    class OverrideSpecimenType(DjangoType):
+        class Meta:
+            model = scalar_models.OverrideSpecimen
+            fields = ("label",)
+
+    @strawberry.input
+    class TokenInput:
+        token: str
+
+    class CreateOverrideSpecimen(DjangoMutation):
+        class Meta:
+            model = scalar_models.OverrideSpecimen
+            operation = "create"
+            fields = ("label", "token")
+            input_class = TokenInput
+
+    @strawberry.type
+    class Mutation:
+        create_override_specimen = DjangoMutationField(CreateOverrideSpecimen)
+
+    del OverrideSpecimenType
+    finalize_django_types()
+    fields = _holder_input_fields(
+        DjangoSchema(query=PingQuery, mutation=Mutation),
+        "OverrideSpecimenLabelTokenInput",
+    )
+
+    assert fields == {"label": _non_null(_scalar("String")), "token": _non_null(_scalar("String"))}
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("target_is_relay", [False, True], ids=["authored", "relay"])
+@isolate_apps("apps.scalars")
+def test_relation_input_naming_does_not_require_a_raw_key_scalar_over_http(
+    *,
+    target_is_relay: bool,
+) -> None:
+    """Publish an authored relation or a generated Relay ID without raw key conversion."""
+    assert scalar_models.Base36Field not in SCALAR_MAP
+
+    class TokenTarget(models.Model):
+        token = scalar_models.Base36Field(primary_key=True)
+        title: "models.TextField[str, str]" = models.TextField()
+
+        class Meta:
+            app_label = "scalars"
+            managed = False
+
+        @override
+        def __str__(self) -> str:
+            return self.token
+
+    class TokenHolder(models.Model):
+        target: "models.ForeignKey[TokenTarget, TokenTarget]" = models.ForeignKey(
+            TokenTarget,
+            on_delete=models.CASCADE,
+        )
+        label: "models.TextField[str, str]" = models.TextField()
+
+        class Meta:
+            app_label = "scalars"
+            managed = False
+
+        @override
+        def __str__(self) -> str:
+            return self.label
+
+    if target_is_relay:
+
+        class RelayTarget(DjangoType):
+            token: relay.NodeID[str]
+
+            class Meta:
+                model = TokenTarget
+                fields = ("title",)
+                interfaces = (relay.Node,)
+
+        @strawberry.input
+        class LabelInput:
+            label: str = strawberry.field(description="Authored label")
+
+        del RelayTarget
+        authored_input = LabelInput
+    else:
+
+        class PlainTarget(DjangoType):
+            class Meta:
+                model = TokenTarget
+                fields = ("title",)
+
+        @strawberry.input
+        class KeyInput:
+            target_id: str = strawberry.field(description="Authored key")
+
+        del PlainTarget
+        authored_input = KeyInput
+
+    class HolderType(DjangoType):
+        class Meta:
+            model = TokenHolder
+            fields = ("label",)
+
+    class CreateHolder(DjangoMutation):
+        class Meta:
+            model = TokenHolder
+            operation = "create"
+            fields = ("target", "label")
+            input_class = authored_input
+
+    @strawberry.type
+    class Mutation:
+        create_holder = DjangoMutationField(CreateHolder)
+
+    del HolderType
+    finalize_django_types()
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation)
+    payload = _holder_payload(
+        schema,
+        '{ __type(name: "TokenHolderInput") { inputFields '
+        f"{{ name description type {{ {_TYPE_REF} }} }} }} }}",
+    )
+    assert "errors" not in payload, payload
+    fields = {
+        json_str(field, "name"): (json_at(field, "description"), json_object(field, "type"))
+        for field in json_list(payload, "data", "__type", "inputFields")
+    }
+    assert fields == {
+        "label": ("Authored label" if target_is_relay else None, _non_null(_scalar("String"))),
+        "targetId": (
+            None if target_is_relay else "Authored key",
+            _non_null(_scalar("ID" if target_is_relay else "String")),
+        ),
     }
 
 

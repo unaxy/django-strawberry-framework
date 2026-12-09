@@ -1,11 +1,8 @@
-"""Canonical mutation operation vocabulary: ``create``, ``update``, ``delete``, and ``form``.
+"""Operation vocabulary for generated model-backed mutations.
 
-Single authoritative home for the write-side operation keys (``create``,
-``update``, ``delete``, plus the plain form ``form`` sentinel) and what each maps to:
-- input generator kinds (``CREATE``, ``PARTIAL``);
-- consumer input override attributes (``input_class``, ``partial_input_class``);
-- GraphQL argument structure (``id``, ``data``);
-- Django model permission action codenames (``add``, ``change``, ``delete``).
+The create, update, and delete tables identify root ID arguments, input kinds,
+consumer input override attributes, and permission action codenames. The
+plain-form sentinel belongs to the form input module.
 """
 
 from __future__ import annotations
@@ -32,7 +29,7 @@ _OPERATION_INPUT_OVERRIDE_ATTR: dict[str, str] = {
 NON_DELETE_WRITE_OPERATIONS: frozenset[str] = frozenset(NON_DELETE_OPERATION_INPUT_KIND)
 
 #: The three valid model-flavor ``Meta.operation`` values (``create``, ``update``, ``delete``).
-_VALID_OPERATIONS: frozenset[str] = frozenset({"create", "update", "delete"})
+_VALID_OPERATIONS: frozenset[str] = NON_DELETE_WRITE_OPERATIONS | {"delete"}
 
 #: Mapping of operation name to Django model permission action codename (``add``, ``change``, ``delete``).
 _OPERATION_PERMISSION_ACTION: dict[str, str] = {
@@ -43,16 +40,10 @@ _OPERATION_PERMISSION_ACTION: dict[str, str] = {
 
 
 def non_delete_operation_error(base_label: str, name: str, got: object) -> ConfigurationError:
-    """Build the shared "operation must be create/update" reject.
+    """Return the shared error for a rejected model-form or serializer operation.
 
-    Single-sites the create/update-only operation reject message both the form and
-    serializer ``_validate_meta`` raise for a bad / ``"delete"`` ``Meta.operation``:
-    the SET (``NON_DELETE_WRITE_OPERATIONS``) is single-sourced AND the message
-    string is too, so the two flavors cannot drift on the wording. ``base_label``
-    names the offending base (``"DjangoModelFormMutation"`` /
-    ``"SerializerMutation"``); ``got`` is the rejected value. Names the no-delete
-    reason so a consumer who copied a ``036`` ``Meta.operation = "delete"`` gets a
-    clear redirect rather than a bare allowed-values list.
+    The message names the base, declaration, rejected value, and accepted
+    operations. It points to the model-backed delete operation.
     """
     return ConfigurationError(
         f"{base_label} {name}.Meta.operation must be one of "

@@ -7,11 +7,10 @@ The write-side runtime: one pipeline per operation, in a sync and an async form
 
 and the load-bearing invariants this module owns:
 
-- **One ``transaction.atomic()`` boundary** wraps (update) locate -> snapshot, and the
-  **async path runs the whole sync ORM pipeline in a single**
-  ``sync_to_async(thread_sensitive=True)`` **call**: the write,
-  its M2M ``.set(...)`` calls, and the payload snapshot are atomic and never
-  interleave ORM work with ``await``s.
+- **The resolver's nested atomic block** runs the ORM pipeline on the managed
+  write alias from locate through snapshot. The outer ``DjangoSchema`` mutation
+  transaction also covers response completion. The async entry runs the entire
+  synchronous ORM body in one thread-sensitive call.
 - **Relation ``GlobalID`` decode is type-checked against the relation's Django
   target model**: a Relay target's relation input is the raw ``ID`` string the
   package decodes, so a malformed id, or a well-formed id for the wrong model, is a
@@ -47,10 +46,10 @@ and the load-bearing invariants this module owns:
   an exception at the GraphQL boundary, each error keyed to the GraphQL input
   field the client sent (the model field name re-keyed through
   ``utils/errors.py::build_error_key_map``; a field the input does not expose
-  keeps its model field name); ``clean_fields()`` / ``clean()`` exclude every
-  unprovided field, while ``validate_unique()`` / ``validate_constraints()``
-  exclude the unprovided field set MINUS any unprovided field co-participating in
-  a check with a provided field (``CleanExcludes``), so a ``UniqueConstraint``
+  keeps its model field name). Django skips unprovided fields in
+  ``clean_fields()`` and calls the model-wide ``clean()`` without an exclusion
+  argument. The later checks keep an unprovided member of a uniqueness or
+  constraint group that a provided field joins (``CleanExcludes``), so a ``UniqueConstraint``
   duplicate or a failed ``CheckConstraint`` is caught here as a ``ValidationError``
   before ``save()``; a multi-field constraint keys to the ``"__all__"`` sentinel. A
   provided column ``clean_fields()`` or a model ``clean()`` leaves holding a value the
@@ -114,6 +113,7 @@ from django.core.exceptions import NON_FIELD_ERRORS, ObjectDoesNotExist, Validat
 from django.db import IntegrityError, transaction
 from django.db.models import (
     BaseConstraint,
+    CompositePrimaryKey,
     DurationField,
     GeneratedField,
     Model,
@@ -306,12 +306,11 @@ _MUTATION_ASYNC_RECOURSE = sync_pipeline_recourse("DjangoMutation")
 class CleanExcludes:
     """The two ``exclude`` sets the model write validates a decoded row with (spec-036 Decision 8).
 
-    ``fields`` (every model field the input did not provide) is what ``clean_fields()``
-    and ``clean()`` skip: an unprovided column keeps its stored value or its model
-    default and is not validated. ``checks`` is ``fields`` minus every unprovided
-    member of a check a provided field joins (``_unprovided_exclude``), what
-    ``validate_unique()`` and ``validate_constraints()`` skip, so those checks still
-    run against the row.
+    ``fields`` lists the unprovided fields passed as ``exclude`` to ``full_clean()``.
+    Django uses it in ``clean_fields()`` and calls the model-wide ``clean()`` without
+    an exclusion argument. ``checks`` omits unprovided co-members of a check a
+    provided field joins, so the later uniqueness and constraint checks can
+    still use those values.
     """
 
     fields: list[str]
@@ -376,7 +375,7 @@ def run_write_pipeline_sync(
 
     The order is the ``036`` / ``038`` security invariant, in ONE place:
 
-    1. open one ``transaction.atomic()`` (via ``open_write_pipeline``);
+    1. open a nested atomic on the managed write alias (via ``open_write_pipeline``);
     2. (update / delete) ``coerce_lookup_id`` -> ``locate_instance`` ->
        ``not_found_error`` through the target type's visibility ``get_queryset``
        (a malformed id is a ``FieldError`` on ``id``; a hidden / missing row is
@@ -604,8 +603,8 @@ def run_write_pipeline_sync(
                 force_load=False,
             )
             if obj is None:
-                # The written row vanished between the save and the pk re-fetch (a
-                # concurrent delete this transaction could not see): a success payload
+                # The written row is gone at the pk re-fetch (a save hook or receiver
+                # deleted it in this transaction): a success payload
                 # would lie, so it is the in-band ``conflict`` envelope - which also
                 # rolls this transaction back (the disappearing-row contract).
                 return _error_payload([conflict_error()])
@@ -989,8 +988,8 @@ def _constraint_groups(model: type[models.Model]) -> list[set[str]]:
     so a proxy and a multi-table child are validated against them), each field's
     ``unique_for_date`` / ``unique_for_month`` / ``unique_for_year`` pair (the field
     and the date field it names, skipped by ``_get_unique_checks`` when either is
-    excluded), and each single-field ``field.unique`` column (a 1-element group). A
-    constraint's group is
+    excluded), each composite primary key with its member columns, and each
+    single-field ``field.unique`` column (a 1-element group). A constraint's group is
     every field its ``validate`` tests against ``exclude`` (``_constraint_members``).
     The exclude carve-out keeps any unprovided member of a group whose other members
     were provided.
@@ -1004,6 +1003,9 @@ def _constraint_groups(model: type[models.Model]) -> list[set[str]]:
             _member_field_names(declarer, together) for together in declarer._meta.unique_together
         )
         groups.extend(_date_check_groups(declarer))
+        pk_field = declarer._meta.pk
+        if isinstance(pk_field, CompositePrimaryKey):
+            groups.append({pk_field.name, *(field.name for field in declarer._meta.pk_fields)})
     groups.extend(
         {field.name}
         for field in model._meta.get_fields()
@@ -1159,13 +1161,11 @@ def build_payload(
     obj: object,
     errors: list[FieldError],
 ) -> object:
-    """Instantiate a ``<Name>Payload`` with ``obj`` in the uniform slot + ``errors`` (spec-036 Decision 7).
+    """Instantiate a bound payload with an object slot and its errors.
 
-    The single source for the success (``obj`` set, ``errors`` empty) and error
-    (``obj`` ``None``, ``errors`` populated) envelope returns. ``slot`` is
-    ``payload_object_slot(primary_type)`` - ``"node"`` for a Relay-Node target,
-    ``"result"`` otherwise (recomputed, never re-derived - the discretion-item
-    choice).
+    The caller supplies the object slot, ``node`` for a Relay target or ``result``
+    otherwise (spec-036 Decision 7). The shared pipeline constructs model-less
+    form payloads separately with ``ok`` and ``errors``.
     """
     return payload_cls(**{slot: obj, "errors": errors})
 
@@ -1176,10 +1176,10 @@ def _run_pipeline_sync(
     data: object,
     id_: object,
 ) -> object:
-    """Run the synchronous decode -> ... -> payload pipeline inside one ``transaction.atomic()``.
+    """Run the synchronous model write in the shared pipeline's nested atomic.
 
-    The single sync body the async path wraps in ``sync_to_async(...,
-    thread_sensitive=True)``. Dispatches on ``meta.operation``: create / update
+    The async entry submits this same ORM body in one thread-sensitive call.
+    Dispatches on ``meta.operation``: create / update
     ride ``run_write_pipeline_sync`` with the model decode/write callbacks;
     delete rides the same skeleton with a snapshot-before-delete ``write_step``
     and a snapshot ``tail_step`` (no data, no decode, the re-fetch happens
@@ -1233,11 +1233,10 @@ def _model_decode_step(
     then either CONSTRUCTS a fresh ``model(**attrs)`` (create, ``instance is
     None``) or sets the provided attrs on the located row (update). Returns the
     ``_ModelDecoded`` the write step reads, or a ``StepFailure`` on a decode failure
-    (the skeleton maps it to a null-object payload). ``exclude`` is the ``CleanExcludes`` pair for BOTH create
-    and update - create excludes unprovided fields so their model defaults are not
-    validated (mirroring ``Model.objects.create()``), update excludes unprovided fields
-    so an unsent column keeps its stored value, both keep running every uniqueness and
-    constraint check an unprovided field joins with a provided one.
+    (the skeleton maps it to a null-object payload). Create and update both compute
+    the same two exclusion lists. Field cleaning skips unsent columns. Uniqueness
+    and constraint checks keep co-members of a provided field and read their current
+    row values, including changes from the model-wide ``clean()``.
 
     Specs with kind ``EXCLUDED`` are the spec-040 Decision 6 exclusion seam (the register
     flavor's ``password``): those provided attrs are captured OUT of the model
@@ -1520,8 +1519,9 @@ def forced_save_or_field_errors(
     alias = require_write_pipeline().alias
 
     def save() -> None:
-        # The save gets its OWN savepoint: Django's ``save_base`` wraps the write
-        # in ``atomic(savepoint=False)``, so the zero-row exception escaping it
+        # The save gets its OWN savepoint: Django's ``save_base`` runs the write under
+        # ``atomic(savepoint=False)`` (multi-table) or ``mark_for_rollback_on_error``
+        # (one table), so the zero-row exception escaping it
         # flags ``needs_rollback`` on the PIPELINE transaction - which would both
         # poison the absence probe (queries refuse to run) and misread as "the
         # transaction is unusable". Containing the failure to a savepoint keeps
@@ -1591,10 +1591,9 @@ def _delete_write_step(
     ``pk`` / ``id`` intact for the delete payload's cache-eviction contract
     (the deleted id must survive in the payload). ``instance`` is
     the visibility-located row (guaranteed present here); the snapshot is only the
-    optimizer-shaped response object. The delete itself is guarded by
-    ``_delete_or_field_errors``: a ``PROTECT`` / ``RESTRICT`` refusal returns the
-    ``FieldError`` envelope (with a ``None`` payload object) instead of leaking a
-    raw top-level ``GraphQLError``.
+    optimizer-shaped response object. ``_delete_or_field_errors`` maps the delete
+    result and supported exceptions to field errors; a failure has a null payload
+    object.
     """
     primary_type = mutation_cls._primary_type
     pipeline_context = require_write_pipeline()
@@ -1627,19 +1626,12 @@ def _delete_write_step(
 
 
 def _delete_or_field_errors(instance: models.Model) -> list[FieldError] | None:
-    """Run ``instance.delete()``; map a protected-reference refusal to the envelope else ``None``.
+    """Delete the located instance and return its field errors, or ``None`` on success.
 
-    The delete-side counterpart of ``save_or_field_errors``: a row referenced
-    through ``on_delete=PROTECT`` / ``on_delete=RESTRICT`` makes ``delete()``
-    raise ``ProtectedError`` / ``RestrictedError``, and without this catch that
-    surfaced as a raw top-level ``GraphQLError`` carrying Django's internal
-    message (model and relation names - an information leak) instead of the
-    payload's ``FieldError`` envelope. Both exceptions are raised by Django's
-    deletion collector in Python BEFORE any SQL runs, so the enclosing
-    ``transaction.atomic()`` is still healthy and returning the envelope is
-    safe. The message names no models: like ``integrity_error_field_errors``
-    it keys to the model-level ``""`` (``"__all__"``) bucket, since the refusal
-    is about OTHER rows referencing this one, not about the ``id`` input.
+    The collector may read related rows before ``PROTECT`` or ``RESTRICT`` stops
+    the operation ahead of delete writes. The refusal uses the model-level
+    ``__all__`` bucket. Other ``IntegrityError`` exceptions use the shared
+    constraint envelope.
 
     A ``ValidationError`` out of a consumer ``delete()`` override or a
     ``pre_delete`` / ``post_delete`` receiver maps to the envelope through the
@@ -1735,20 +1727,19 @@ def _full_clean_or_field_errors(
     """Run ``Model.full_clean``'s sequence with two excludes; return the mapped errors or ``None``.
 
     ``instance.full_clean(exclude=exclude.fields, validate_unique=False,
-    validate_constraints=False)`` runs ``clean_fields()`` and ``clean()`` (a model's own
-    ``full_clean`` override included) with every unprovided field excluded, each provided
-    column the instance then holds a value of that the write alias cannot store is its
-    ``invalid`` error, then
+    validate_constraints=False)`` passes every unprovided field to ``clean_fields()``
+    under Django's implementation and still calls ``clean()`` model-wide. The model's
+    own ``full_clean`` override remains in effect. A provided column that then holds
+    a value the write alias cannot store reports ``invalid``. Next,
     ``validate_unique()`` and ``validate_constraints()`` run with ``exclude.checks``
     plus every field an earlier step failed, exactly as ``Model.full_clean`` adds them,
     and the errors merge through ``ValidationError.update_error_dict`` in the order
-    ``full_clean`` merges them. Each ``unique_for_date`` / ``unique_for_year`` date check
-    runs under ``utils/query_bind.py::date_checks_guarded``: a year the current time zone
-    cannot bound is the date field's ``invalid`` error (the validated field's, when the
-    input omits the date field), never the query's ``OverflowError``. So a check a
-    provided field joins is validated against the row while an unprovided co-member's
-    own value is never field-validated (a column ``save()`` fills, or a stored value
-    outside the field's current choices).
+    ``full_clean`` merges them. For an audited date-check implementation,
+    ``utils/query_bind.py::date_checks_guarded`` maps an unbindable year lookup to
+    an ``invalid`` error on the provided date field or, if it was omitted, on the
+    field being checked. Other date-check implementations run without that guard.
+    An unprovided co-member can participate in a check without being cleaned by
+    ``clean_fields()``.
     A ``UniqueConstraint`` duplicate or failed ``CheckConstraint`` is therefore caught
     here as a ``ValidationError`` BEFORE ``save()``; its field-keyed messages populate
     the envelope (multi-field constraint -> ``"__all__"`` sentinel), each model field
@@ -1961,19 +1952,11 @@ def not_found_error() -> FieldError:
 
 
 def payload_cls_for(mutation_cls: _AuthorizedClass) -> type[_GeneratedPayload]:
-    """Return the materialized ``<Name>Payload`` class for a bound mutation (all three pipelines).
+    """Look up the bound payload class in the module that owns its lazy name.
 
-    The bind stashes the payload class name on the mutation
-    (``_payload_type_name``) and materializes the class as a module global of
-    ``mutations.inputs``; the resolver reads it from there so the payload type the
-    field's lazy ref resolves to and the type the resolver instantiates are the
-    same object.
-
-    Public so the form pipeline reuses it BY CALL rather than
-    re-spelling it: both form flavors materialize their ``<Name>Payload`` into
-    ``mutations.inputs`` too (the ``ModelForm`` via the model-flavor ``bind_mutations``,
-    the plain via ``bind_form_mutations``), so this one ``getattr`` serves the model,
-    ``ModelForm``, and plain-form pipelines alike.
+    Bind publishes the class in ``mutations.inputs`` and records its name on the
+    mutation. The shared pipeline uses this lookup for the write flavors, and
+    delete also uses it for its snapshot tail.
     """
     # An auth permission holder reaching a pipeline is a bound ``login`` / ``logout``
     # holder, whose payload name the auth bind stashed; the bind materialized that
