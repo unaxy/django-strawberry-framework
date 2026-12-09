@@ -9,13 +9,11 @@ Opt-in at schema construction::
         extensions=[lambda: _optimizer],
     )
 
-The extension hooks Strawberry's ``resolve`` middleware. At the
-operation's **root resolver** (detected via ``info.path.prev is None``)
-it walks the entire selection tree once using the selection-tree walker, builds an
-``OptimizationPlan``, and applies ``select_related`` /
-``prefetch_related`` to the root queryset. Non-root resolvers pass
-through untouched - Django's ``prefetch_related`` with ``__``-chained
-paths handles nested optimization in a single pass.
+The extension hooks Strawberry's ``resolve`` middleware. It plans the merged
+child selections of each eligible root queryset and applies the plan's
+``select_related`` and ``prefetch_related`` paths. Non-root fields skip this
+planning step. Subscription resolvers enter their operation scope before
+dispatch, including while awaiting an asynchronous result.
 
 Load-bearing rule: when a related field's target ``DjangoType``
 defines a non-default ``get_queryset``, generate a
@@ -365,22 +363,16 @@ def _collect_cache_relevant_var_names(
     pagination_wire_names: frozenset[str],
     sidecar_wire_names: frozenset[str],
 ) -> tuple[frozenset[str], frozenset[str]]:
-    """Return one operation's cache-relevant variable names and its nested sidecar variables.
+    """Collect the variable names used by the plan cache in one AST traversal.
 
-    Combines the ``@skip`` / ``@include`` directive variable names with the
-    non-root pagination variable names -- in ONE AST traversal
-    (``_walk_cache_relevant_vars``) -- so ``_build_cache_key`` folds one name
-    set through its single ``(name, value)`` comprehension. Directive names hold
-    only the variables inside a ``@skip`` / ``@include`` ``if`` argument: every
-    other variable leaves the selection tree unchanged and stays out of the cache
-    key to avoid cardinality explosion. Pagination names hold the variables under
-    a pagination argument (``pagination_wire_names``) on a non-root field node,
-    which the planner bakes into windowed prefetch querysets; the collection is
-    a syntactic SUPERSET by design, since over-collection costs a duplicate cache
-    entry while under-collection would serve wrong data (spec-033 Decision 7).
-    The sidecar names (``sidecar_wire_names``) key by whether each is supplied,
-    never by value. The result is what ``_doc_cache_entry`` memoizes cross-request
-    alongside the rendered document key (both are pure functions of the document text).
+    Variable values contribute through the ``if`` argument of ``@skip`` and
+    ``@include`` or through a published pagination argument on a non-root
+    field. A direct variable in a published non-root sidecar argument
+    contributes only whether its resolved value is active. Missing values,
+    ``None`` and Strawberry ``UNSET`` are inactive. A non-null GraphQL variable
+    default is active. The collector walks the operation and its reachable
+    fragments under the executing schema's wire names. ``_doc_cache_entry``
+    memoizes both name sets beside the printed key.
     """
     names: set[str] = set()
     sidecar_names: set[str] = set()
@@ -457,22 +449,19 @@ def _print_operation_with_reachable_fragments(
 
 _MAX_DOC_KEY_CACHE_SIZE = 256
 
-# Cross-request memo for the three document-derived cache-key ingredients - the
-# rendered document key, the cache-relevant variable-NAME frozenset and the nested
-# sidecar variable names - keyed by the operation's raw source text, its name, and
-# the executing schema's pagination and sidecar wire names (``_SchemaCacheRecord``).
-# All three are pure functions of those: two requests with byte-identical document
-# text parse to structurally identical ASTs, so the printed key and both name sets
-# are identical under one wire vocabulary. Caching them together means a
-# hot query neither ``print_ast``s NOR re-walks its full operation AST
-# (``_collect_cache_relevant_var_names`` is a full AST descent) after first sight.
-# The per-execution cache-key-parts memo only dedupes within ONE request (keyed on
-# ``id(operation)``); this module-level LRU carries the far more valuable
-# cross-request reuse. Correctness-neutral under concurrency exactly like
-# ``_plan_cache`` - the cached value is deterministic, so a dropped or double
-# insert only changes hit rate. Bounded LRU so a long-lived process with many
-# distinct documents does not grow without limit.
-_doc_key_cache: "OrderedDict[_DocCacheKey, _DocCacheEntry]" = OrderedDict()
+
+class _DocCacheRecord(NamedTuple):
+    """One candidate's executed AST and the memoized values derived from it."""
+
+    operation: "OperationDefinitionNode"
+    fragments: "tuple[tuple[str, FragmentDefinitionNode], ...]"
+    entry: "_DocCacheEntry"
+
+
+# Source text, operation name, and the schema's wire names select a candidate.
+# The candidate is usable only when graphql-core's actual ASTs compare equal.
+# Parser extensions can transform the AST while retaining source locations.
+_doc_key_cache: "OrderedDict[_DocCacheKey, _DocCacheRecord]" = OrderedDict()
 
 
 def clear_document_key_cache() -> None:
@@ -494,22 +483,14 @@ def _doc_cache_entry(
     pagination_wire_names: frozenset[str],
     sidecar_wire_names: frozenset[str],
 ) -> "_DocCacheEntry":
-    """Return ``(doc_key, var_names, sidecar_var_names)``, memoized cross-request by source text.
+    """Memoize the selected printed document and its two variable-name sets.
 
-    Keys on ``(operation.loc.source.body, operation_name, *wire names)``:
-    the source body is the WHOLE document text (every operation and fragment
-    definition), so any difference in a reachable fragment body is already
-    reflected in it, the operation name disambiguates the operations of a
-    multi-operation document (which share one body), and the wire names keep
-    one document executed against two schemas' vocabularies apart. A document
-    parsed without locations (``graphql.parse(..., no_location=True)`` in a
-    consumer extension's ``on_parse``) carries no source text, so its entry is
-    computed every request and never memoized; the plan cache still keys it by
-    the printed document.
-
-    ``_collect_cache_relevant_var_names`` is called through the module global
-    (not captured) so a test spy patched onto the module still intercepts the
-    miss-path collection.
+    For located operations, the raw source, operation name and published
+    wire names identify a candidate. Reuse requires matching graphql-core
+    operation and ordered fragment nodes. Including the fragment mapping's
+    keys preserves the collector's lookup inputs. An operation without a
+    location computes the entry directly. The plan cache still keys it by
+    the printed operation and its reachable fragments.
     """
     name = operation.name.value if operation.name is not None else None
     loc = operation.loc
@@ -523,13 +504,16 @@ def _doc_cache_entry(
             sidecar_wire_names,
         )
     )
-    if key is not None and (cached := _doc_key_cache.get(key)) is not None:
-        # ``move_to_end`` is the LRU promotion; guard the concurrent-eviction
-        # race the same way the plan cache does (one module cache is shared
-        # across all extension instances and threads).
+    fragment_items = tuple(fragments.items()) if key is not None else ()
+    if (
+        key is not None
+        and (cached := _doc_key_cache.get(key)) is not None
+        and cached.operation == operation
+        and cached.fragments == fragment_items
+    ):
         with suppress(KeyError):
             _doc_key_cache.move_to_end(key)
-        return cached
+        return cached.entry
     entry = (
         _print_operation_with_reachable_fragments(operation, fragments),
         *_collect_cache_relevant_var_names(
@@ -541,7 +525,7 @@ def _doc_cache_entry(
     )
     if key is None:
         return entry
-    _doc_key_cache[key] = entry
+    _doc_key_cache[key] = _DocCacheRecord(operation, fragment_items, entry)
     if len(_doc_key_cache) > _MAX_DOC_KEY_CACHE_SIZE:
         with suppress(KeyError):
             _ = _doc_key_cache.popitem(last=False)
@@ -767,10 +751,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
 
     - ``on_execute`` - opens the execution frame that marks the optimizer
       as active for the operation's lifetime, and closes it at the end.
-    - ``resolve`` - gates on ``info.path.prev is None`` (root resolver
-      only). Calls ``_next``, checks ``isinstance(QuerySet)``, traces
-      the Django model from the graphql-core return type, runs the
-      selection-tree walker, applies the plan.
+    - ``resolve`` - dispatches the resolver, entering the operation scope
+      for subscription fields. It plans the merged child selections for each
+      eligible root queryset using the model from the graphql-core return type.
 
     Resolver-shape contract: a root resolver that returns a Django
     ``Manager`` (e.g. ``Model.objects`` shorthand) is coerced to a
@@ -817,15 +800,12 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         if accepted_strictness is None:
             msg = f"strictness must be 'off', 'warn', or 'raise', got {strictness!r}"
             raise ValueError(msg)
-        # The nested-connection fetch strategy is fixed per extension INSTANCE
-        # at construction (``None`` reads the ``NESTED_CONNECTION_STRATEGY``
-        # setting, defaulting to windowed). The plan cache below is
-        # instance-bound, so pinning the strategy here guarantees one cache
-        # never mixes plans from two strategies. ``"auto"`` itself is one
-        # backend-neutral strategy whose lateral-capable windowed queryset
-        # selects by its fetch-time alias (``optimizer/nested_fetch.py``);
-        # cached plans therefore remain valid across router decisions. Unknown
-        # names raise ``ConfigurationError`` at construction, not at query time.
+        # Construction fixes the extension's default strategy. ``None`` reads
+        # ``NESTED_CONNECTION_STRATEGY``, with windowed as the built-in default.
+        # One cached plan can use this default alongside schema-static field
+        # overrides. An auto-planned lateral wrapper chooses its SQL at fetch
+        # time using the effective database alias (``optimizer/nested_fetch.py``).
+        # Unknown names raise ``ConfigurationError`` at construction.
         self.strictness: str = accepted_strictness
         self.nested_connection_strategy: NestedConnectionStrategy = resolve_strategy(
             nested_connection_strategy,
@@ -925,26 +905,19 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         *args: object,
         **kwargs: object,
     ) -> object:
-        """Root-gated resolver hook.
+        """Dispatch the resolver and plan eligible root querysets.
 
-        Only root-level resolvers (``info.path.prev is None``) trigger
-        the optimization pass. All other resolvers pass through
-        unchanged - the prefetch chain applied at the root handles
-        nested relations via Django's ``__``-chain support.
+        Only root-level resolvers enter ordinary planning. Each eligible
+        root queryset gets one plan for its merged selections. Subscription
+        fields enter their operation scope for resolver dispatch and for any
+        await of the result.
 
-        Handles both sync and async resolvers: when ``_next`` returns a
-        coroutine (async resolver), returns an async wrapper that awaits
-        the result and then builds a plan off the event loop. Strawberry's
-        ``SchemaExtension.resolve`` returns ``AwaitableOrValue`` for
-        exactly this reason. Which thread builds a plan follows the executor,
-        not the resolver's color: under the asynchronous executor a plain
-        ``def`` root runs on the event loop too, so a plan its queryset needs
-        is built in the same sync boundary, and a cached plan is applied on the
-        loop, by the one predicate both colors ask (``_needs_sync_boundary``).
-        The synchronous executor never hops. Either way this hook returns the
-        planned queryset unevaluated; under the asynchronous executor list
-        completion fetches its rows off the loop (graphql-core completes a value
-        exposing ``__aiter__`` through it).
+        Under either synchronous or asynchronous resolvers, the async
+        executor applies the same boundary: it builds a missing plan off
+        the event loop and applies a reused plan there if consumer-prefetch
+        reconciliation calls a target hook. Other reused plans apply on the
+        event loop. The hook returns the planned queryset unevaluated, so
+        async list completion fetches its rows separately.
         """
         if info.operation.operation is not OperationType.SUBSCRIPTION:
             return self._resolve(_next, root, info, *args, **kwargs)
@@ -1063,25 +1036,13 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         return self.apply_to(resolved.origin, resolved.model, root_queryset, info)
 
     def _needs_sync_boundary(self, result: object, info: "GraphQLResolveInfo[object]") -> bool:
-        """Whether ``_optimize(result, info)`` would build a plan and so must leave the loop.
+        """Whether root planning or reconciliation needs to leave the event loop.
 
-        Reads the same steps ``_optimize`` takes before planning - the ``Manager``
-        coercion, the evaluated-queryset pass-through and the return-type
-        resolution - then asks ``_builds_plan``. Reading the coerced ``Manager``
-        here never fetches a row: ``.all()`` builds a fresh unevaluated queryset.
-
-        Building a plan runs consumer code: the walker applies each planned
-        relation target's ``get_queryset`` to its prefetch child
-        (``walker.py::_build_child_queryset``), and a hook may read the database,
-        which Django refuses on the event-loop thread. So a plan the walker must
-        build is built, applied and published in ONE sync boundary off the loop;
-        a plan already cached (or memoized for this execution) is applied on the
-        loop, because applying a plan runs no consumer code. A plan that embeds a
-        hook result is never cached, so every request that plans one hops.
-        Reconciling a memoized plan can run a hook too: a consumer ``Prefetch`` on
-        a path whose target type declares ``get_queryset`` is sealed through that
-        hook (``plans.py::diff_plan_for_queryset``), so such a reuse hops as well
-        (``_builds_plan``).
+        The gate normalizes a Manager without evaluating it and skips an
+        evaluated queryset. An eligible root crosses the boundary when the
+        walker must build a plan or when applying a reused plan seals a
+        matching consumer prefetch through the target's ``get_queryset``.
+        Reuse without that reconciliation remains on the event loop.
         """
         normalized = normalize_query_source(result)
         if normalized[1] is False or normalized[0]._result_cache is not None:
@@ -1101,7 +1062,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         origin: "type[DjangoType] | None",
         queryset: "models.QuerySet[models.Model, object]",
     ) -> bool:
-        """Whether ``apply_to`` would run the walker for ``queryset`` rather than skip or reuse a plan.
+        """Whether ``apply_to`` would build a plan or run a consumer prefetch hook.
 
         Mirrors ``apply_to``'s two pass-throughs (no root field nodes, a combined
         queryset), which plan nothing, then ``_get_or_build_plan``'s two lookups
@@ -1204,8 +1165,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # a published key reads as optimizer-scoped, so the resolver would skip
         # the target type's ``get_queryset`` on rows the consumer's own
         # ``Prefetch`` loaded and ``_check_n1`` would stay silent for them.
-        # Returns a fresh plan and (when an upgrade was applied) a
-        # rewritten queryset; the cached plan is never mutated.
+        # Reconciliation may return both inputs unchanged. An adjusted plan
+        # is a finalized replacement, and an absorbed consumer prefetch can
+        # also rewrite the queryset. The cached plan stays read-only.
         if not plan.is_empty:
             plan, queryset = diff_plan_for_queryset(plan, queryset, info=info)
         self._publish_plan_to_context(plan, info)
@@ -1309,13 +1271,13 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         plan: "OptimizationPlan",
         info: "GraphQLResolveInfo[object]",
     ) -> None:
-        """Stash the plan and (when strictness is active) the strictness sentinels on ``info.context``.
+        """Publish the plan and resolver metadata for the current operation.
 
-        Plan introspection: the stash lets consumers and tests inspect the
-        optimizer's decisions.  Strictness: when ``strictness != "off"``, also
-        stash the planned-resolver sentinel set, the lookup paths, and
-        the strictness mode so per-relation resolvers can detect
-        unplanned lazy loads.
+        Write to the operation's stash, and mirror stashed values on the
+        consumer context when the operation owns publication. When publishing
+        a plan with an active execution frame, record its relation and window
+        metadata in the frame regardless of strictness. When strictness is
+        active, also stash the planned-resolver keys, lookup paths and mode.
         """
         # UNION the correctness sentinels into any existing frozenset stash
         # rather than overwriting (spec-033 Decision 8). Nested FALLBACK
@@ -1332,15 +1294,12 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         fk_id_elisions = require(plan.finalized_fk_id_elisions, is_set_or_frozenset)
         self._stash_union(context, DST_OPTIMIZER_FK_ID_ELISIONS, fk_id_elisions)
         planned_resolver_keys = require(plan.finalized_planned_resolver_keys, is_set_or_frozenset)
-        # Published on EVERY execution, and to the execution frame rather than
-        # the request context: the generated relation resolvers' visibility
-        # attribution is live under the default strictness and must also survive
-        # an execution that carries no ``context_value`` at all.
+        # An active frame records each published plan's relation keys under
+        # default strictness too. Generated relation resolvers can then read
+        # the keys even when execution has no ``context_value``.
         publish_scoped_relations(planned_resolver_keys)
-        # Likewise frame-published on every execution: the bounds each planned
-        # window was fetched under, and the vocabulary a keyset window mints
-        # under, are correctness inputs of the relation-connection resolver,
-        # not strictness sentinels.
+        # An active frame also records the plan's windows. The relation resolver
+        # uses the fetch bounds and the cursor vocabulary even with strictness off.
         publish_planned_windows(plan.planned_windows)
         if self.strictness != "off":
             plan_lookup_paths = require(plan.finalized_lookup_paths, is_set_or_frozenset)
@@ -1350,15 +1309,11 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
 
     @staticmethod
     def _stash_union(context: object, key: str, new: "AbstractSet[object]") -> None:
-        """Stash ``new`` unioned with any existing frozenset under ``key``.
+        """Merge ``new`` into the set read through ``optimizer_value``.
 
-        Reads the current stash via the read-side ``get_context_value`` helper
-        and unions it with ``new`` when the existing value is a ``frozenset`` /
-        ``set``; otherwise stashes ``new`` alone (defensive: a non-set existing
-        value, the empty/absent case, matches the file's defensive-coerce
-        stance). This is the foundation that lets a nested fallback connection
-        pipeline's publish coexist with the parent's planned set rather than
-        overwriting it (spec-033 Decision 8).
+        An existing set or frozenset already covering ``new`` needs no write.
+        Store ``new`` if the value is absent or is another type. Nested fallback
+        plans can then publish their own keys alongside the parent's keys.
         """
         existing = optimizer_value(context, key)
         if is_set_or_frozenset(existing):
@@ -1376,27 +1331,15 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
 
     @staticmethod
     def check_schema(schema: object) -> list[str]:
-        """Audit schema-reachable types for unoptimized relations.
+        """Report exposed relations with unregistered targets in a built Strawberry schema.
 
-        Walks only the ``DjangoType``s reachable from the schema's root
-        types (not the entire registry) and checks each **exposed**
-        relation field (i.e., present in its registered definition's
-        field map, not hidden by ``Meta.fields``/``Meta.exclude`` or
-        ``OptimizerHint.SKIP``). Returns a list of warning strings for
-        relations whose target model has no registered ``DjangoType``.
-
-        Always returns warnings - never raises. The caller decides
-        whether to raise based on the extension's ``strictness``.
+        Audit reachable registered types, honoring their optimizer skip hints.
+        Return one warning per source model and field. The caller decides how
+        to handle the report.
         """
         reachable = _collect_schema_reachable_types(schema)
-        # Dedupe (source_model, field_name) so multi-type models do not
-        # double-warn: registry.iter_types() yields one entry per registered
-        # type after spec-018, so a model with multiple types whose
-        # field maps overlap on the same unregistered-target relation would
-        # otherwise produce one identical warning per registered type. The
-        # dedupe is a multi-type artifact, not generic defensiveness - every
-        # reachable type is still audited (we cannot skip secondaries, since
-        # a secondary may expose a relation the primary hides).
+        # A secondary registered type can expose a relation its primary hides.
+        # Audit every reachable type and deduplicate by source model and field.
         warnings: dict[tuple[type[models.Model], str], str] = {}
         for _model, type_cls in registry.iter_types():
             if type_cls not in reachable:
@@ -1480,9 +1423,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # constants for the operation (``info.variable_values`` is fixed per
         # execution), so one dict hit replaces the AST work and the per-row
         # frozenset rebuild.  On a memo miss the document-derived halves come
-        # from the cross-request ``_doc_cache_entry`` LRU (so a hot query pays
-        # neither ``print_ast`` nor the variable-name AST walk after first
-        # sight); only the value resolution runs per execution.  The memo lives
+        # from the cross-request ``_doc_cache_entry`` LRU. A matching located
+        # operation and fragment map reuse the rendered key and variable names.
+        # The value resolution runs per execution. The memo lives
         # on the execution frame ``on_execute`` opens; if the extension is
         # invoked outside an ``on_execute`` lifecycle (some test fixtures call
         # ``_build_cache_key`` directly), fall back to recomputing -- spec-033
@@ -1553,13 +1496,8 @@ def apply_connection_optimization(
     to ``DjangoOptimizerExtension.apply_to``. The active extension instance is
     discovered from the execution frame ``on_execute`` opens
     (``_context.py::active_optimizer``) so the connection field shares the
-    instance-bound plan cache. When no optimizer extension is running this
-    execution - no frame - the helper
-    short-circuits and returns the queryset unoptimized; the connection field
-    does NOT fabricate a throwaway
-    optimizer to self-optimize. This keeps the connection consistent with the
-    rest of the schema: the middleware path only optimizes when the extension is
-    installed, and connection fields follow the same opt-in contract.
+    instance-bound plan cache. Without an active optimizer in the current
+    execution, the helper returns the queryset unchanged.
 
     ``selection_extractor`` defaults to the connection ``edges { node { ... } }``
     navigator; a caller whose response selection nests the node type under a
@@ -1570,7 +1508,7 @@ def apply_connection_optimization(
     it instead of hardcoding the connection shape.
 
     Returns ``queryset`` unchanged when ``target_type`` has no registered
-    model (nothing to plan), when no optimizer extension is installed, or when
+    model, when the current execution has no active optimizer, or when
     ``apply_to`` passes a combined queryset through unplanned.
     """
     target_model = registry.model_for_type(target_type)
@@ -1607,10 +1545,9 @@ async def apply_connection_optimization_async(
 ) -> "models.QuerySet[_M]":
     """``apply_connection_optimization`` for the asynchronous connection pipeline.
 
-    A plan the walker must build runs the planned targets' ``get_queryset`` hooks,
-    so it is built in ONE sync boundary off the event loop
-    (``DjangoOptimizerExtension._needs_sync_boundary`` states the rule); a reusable plan
-    is applied here.
+    Without an active optimizer, return the queryset unchanged. Run plan
+    construction and any reused-plan reconciliation that calls a target hook
+    off the event loop. Apply other reused plans on the event loop.
     """
     target_model = registry.model_for_type(target_type)
     optimizer = active_optimizer()

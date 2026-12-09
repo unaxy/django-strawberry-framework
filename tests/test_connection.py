@@ -375,11 +375,6 @@ def test_total_count_requested_recurses_through_fragments() -> None:
 
 
 # =============================================================================
-# totalCount counting + selection-gating through a real schema query
-# =============================================================================
-
-
-# =============================================================================
 # DjangoConnectionField factory + pipeline + sidecar args
 # =============================================================================
 
@@ -922,7 +917,7 @@ def test_generated_connections_decode_under_the_stock_edge_prefix(
     *,
     total_count: bool | None,
 ) -> None:
-    """Every generated connection mints and decodes under the stock ``relay.Edge`` prefix.
+    """Generated offset connections resolve the stock Relay edge prefix.
 
     The nested planner derives window bounds under ``relay.Edge.CURSOR_PREFIX``
     without holding the connection class, which is exact only because it plans
@@ -938,15 +933,6 @@ def test_generated_connections_decode_under_the_stock_edge_prefix(
 # queryset) hold the ROOT half; the shared helper (Decision 9) and the fast path
 # (Decision 5) touch only the NESTED half (spec-033 keeps root-connection
 # planning's coverage green).
-
-
-# =============================================================================
-# Connection <-> cascade composition pin (spec-034). The connection pipeline applies
-# get_queryset (where the cascade lives) before filter / order / slice (Decision 12).
-# =============================================================================
-
-
-# --- Manager failure propagation at the connection surface -------------------
 
 
 # =============================================================================

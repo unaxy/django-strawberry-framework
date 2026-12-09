@@ -129,13 +129,12 @@ _O = TypeVar("_O")
 
 
 def _lookup_path(entry: PrefetchLookup) -> str:
-    """Return the prefetch lookup path for an entry (string or ``Prefetch``).
+    """Return Django's attachment destination for a prefetch entry.
 
-    Centralizes the brittle Django-private contract for ``Prefetch.prefetch_to``
-    so a future Django rename has one fix.  Plain-string entries are
-    returned as-is (they double as their own path).
+    A string supplies its own destination. A ``Prefetch`` with ``to_attr`` can
+    traverse the same relation as another entry while attaching to a different
+    destination, exposed as ``prefetch_to``.
     """
-    # A ``Prefetch`` carries its ``str`` ``prefetch_to``; a string is its own path.
     return entry if isinstance(entry, str) else entry.prefetch_to
 
 
@@ -252,31 +251,19 @@ class PlannedWindow:
 
 @dataclass
 class OptimizationPlan:
-    """Immutable-ish bag of optimizer directives for one root queryset.
+    """Optimization directives and resolver metadata for one root queryset.
 
-    Constructed by ``plan_optimizations`` in ``optimizer/walker.py`` and
-    consumed by ``DjangoOptimizerExtension`` in ``optimizer/extension.py``.
+    The walker builds the plan with mutable directive lists. ``finalize()`` returns
+    a shallow copy with five directive tuples and three derived membership
+    frozensets. Metadata dictionaries retain their references.
 
-    Cache invariant: once a plan has been handed off (returned from the
-    walker, stashed on ``info.context``, or stored in the extension's
-    plan cache), it must not be mutated in place.  Use
-    ``dataclasses.replace`` to derive a modified plan.  The stored fields
-    are typed as ``Sequence`` because they are lists during construction
-    and tuples after ``finalize()``; the ``append_unique`` helpers take that
-    same ``Sequence`` and append only to a mutable one.
-
-    Scope of the post-``finalize()`` immutability enforcement: the
-    five directive fields (``select_related``, ``prefetch_related``,
-    ``only_fields``, ``fk_id_elisions``, ``planned_resolver_keys``) are
-    swapped to tuples, so ``plan.prefetch_related.append(...)`` after
-    handoff raises ``AttributeError``; the three ``finalized_*`` metadata fields
-    are swapped to frozensets. The ``cacheable`` bool remains a plain settable
-    attribute and its post-handoff immutability is a construction-time
-    convention.
+    Treat the plan and its metadata as read-only after handoff to
+    ``DjangoOptimizerExtension``, the resolver context, or the plan cache. Use
+    ``dataclasses.replace`` to derive a plan with different directives.
     """
 
     select_related: Sequence[str] = field(default_factory=_indexed_list)
-    """Forward FK / OneToOne field names for ``QuerySet.select_related``."""
+    """Query-spelled single-valued paths, including reverse one-to-one joins."""
 
     prefetch_related: Sequence[PrefetchLookup] = field(default_factory=_prefetch_indexed_list)
     """Strings or ``Prefetch`` objects for ``QuerySet.prefetch_related``.
@@ -373,20 +360,10 @@ class OptimizationPlan:
 
     @property
     def is_empty(self) -> bool:
-        """Return ``True`` when no optimization directives were collected.
+        """Return whether the five directive sequences are empty.
 
-        ``cacheable`` is metadata about cache reuse and is excluded from the
-        emptiness check.  Consequence: an ``OptimizationPlan(cacheable=False)``
-        with no other directives reports ``is_empty=True`` (pinned by
-        ``tests/optimizer/test_plans.py::test_cacheable_flag_does_not_affect_empty_state``),
-        so a resolver keying off ``is_empty`` for a "skip optimizer"
-        early-out will not see the uncacheable-flag signal.  Trigger to
-        revisit: a resolver-side call site reads ``is_empty`` and
-        ``cacheable`` together for a logic decision.  Today ``apply()`` is
-        empty-tolerant and the one reader,
-        ``DjangoOptimizerExtension._optimize``, branches on ``is_empty``
-        alone (skip the consumer diff, return the queryset unapplied)
-        after the plan cache has already settled ``cacheable``.
+        ``DjangoOptimizerExtension.apply_to`` uses this before reconciliation and
+        application. The cacheability flag and other metadata stay outside the check.
         """
         return (
             not self.select_related
@@ -397,20 +374,11 @@ class OptimizationPlan:
         )
 
     def finalize(self) -> OptimizationPlan:
-        """Swap mutable list fields for tuples so post-handoff mutation raises.
+        """Return a replacement with tuple directives and derived membership frozensets.
 
-        Called once at walker exit (``plan_optimizations`` return) and at
-        every ``dataclasses.replace`` site that publishes a derived plan
-        (e.g. ``diff_plan_for_queryset``). Enforces the documented
-        "immutable-after-handoff" cache invariant: appending to the
-        cached plan's ``prefetch_related`` after finalisation raises
-        ``AttributeError`` instead of silently poisoning the plan cache
-        for subsequent requests.
-
-        Idempotent: re-finalising a plan that already carries tuples
-        leaves it unchanged. Use ``dataclasses.replace`` to derive a
-        modified plan from a finalised one (the walker still owns the
-        construction-time mutation path).
+        The walker calls this before handoff, as do callers publishing a derived
+        plan. Repeated calls preserve directive values and return fresh plan objects.
+        The shallow copy still shares its metadata dictionaries.
         """
         select_related = tuple(self.select_related)
         prefetch_related = tuple(self.prefetch_related)
@@ -429,24 +397,16 @@ class OptimizationPlan:
         )
 
     def apply(self, queryset: QuerySet[_M]) -> QuerySet[_M]:
-        """Apply the plan to a ``QuerySet`` and return the optimized copy.
+        """Return the queryset with the collected optimization directives.
 
-        Applies in order: ``only()`` -> ``select_related()`` ->
-        ``prefetch_related()``. The order matters because
-        ``select_related`` may narrow ``only()`` column lists and
-        ``prefetch_related`` may carry nested ``Prefetch`` objects whose
-        inner querysets already have their own ``only()`` applied.
+        Release pre-existing joins that would supply a planned prefetch's rows,
+        then reconcile projection before installing the plan's joins and prefetches.
+        The plan already includes the link columns its new directives need.
+        ``apply_projection`` also accounts for surviving consumer joins in only
+        mode and loads existing prefetch links in either projection mode.
 
-        A ``select_related`` the queryset already carries on a path this plan
-        prefetches is released first (``_release_select_related_to_prefetches``),
-        so each planned ``Prefetch`` is the only source of its rows. Everything
-        else the queryset carries stays: ``apply_projection`` writes the union of
-        its ``.only()`` / ``.defer()`` and the plan's ``only_fields``, plus the
-        connector each of its joins traverses and the link column each of its
-        prefetches attaches by, on the queryset alone, so the cached plan's
-        ``only_fields`` stay exactly what the selection reads. A plan whose
-        ``introduce_projection`` is off leaves a queryset that carries no
-        projection loading every column, and widens one that does.
+        A plan with ``introduce_projection`` off leaves an unrestricted queryset
+        unrestricted and still widens a consumer projection.
         """
         if self.prefetch_related:
             queryset = _release_select_related_to_prefetches(queryset, self.prefetch_related)
@@ -491,13 +451,11 @@ class OptimizationPlan:
     def merge_metadata_from(self, other: OptimizationPlan) -> None:
         """Merge accepted child-queryset metadata without its query directives.
 
-        Child plans apply ``select_related`` / ``prefetch_related`` /
-        ``only_fields`` to their own queryset before handoff. Only resolver
-        metadata and cacheability belong on the root plan, so this narrower
-        operation keeps that ownership distinction explicit while sharing the
-        same centralized field handling as ``merge_from``. The child is read,
-        never reopened, and reaches this point already reconciled against its
-        base queryset (``diff_plan_for_queryset`` publishes a finalized copy).
+        The caller reconciles the child plan against its base queryset, hands
+        its metadata to the parent, then applies the child's directives to
+        its own queryset. Reconciliation may return the original child plan
+        or a finalized replacement. This method reads either form and leaves
+        the child's queryset directives local.
         """
         append_unique_many(self.fk_id_elisions, other.fk_id_elisions)
         append_unique_many(self.planned_resolver_keys, other.planned_resolver_keys)
@@ -649,14 +607,12 @@ def append_unique_many(values: Sequence[_T], new_values: Iterable[_T]) -> None:
 
 
 def append_prefetch_unique(values: Sequence[PrefetchLookup], prefetch: PrefetchLookup) -> None:
-    """Append ``prefetch`` unless a lookup for the same path already exists.
+    """Append the first prefetch for each Django attachment destination.
 
-    Compares lookup paths via ``_lookup_path`` so a hint-supplied
-    ``Prefetch(obj)`` and a walker-generated ``Prefetch`` for the same
-    Django lookup are recognised as duplicates regardless of queryset
-    identity. Generated duplicate selections are merged before child
-    querysets are built; this helper remains the first-seen path dedupe
-    for already-built ``Prefetch`` entries.
+    Deduplicate already-built entries by ``_lookup_path``, regardless of queryset
+    identity. Entries that traverse the same relation can have distinct
+    ``to_attr`` destinations. Generated duplicate selections merge before their
+    child querysets are built.
     """
     if isinstance(values, _IndexedList):
         values.append_unique(prefetch)
@@ -779,37 +735,22 @@ def apply_projection(
     *,
     introduce: bool = True,
 ) -> QuerySet[_M, _RowT]:
-    """Project ``names`` onto ``queryset`` without shrinking what it already loads or traverses.
+    """Widen the queryset projection to load ``names`` and prefetch source links.
 
-    The one projection writer for a plan (``OptimizationPlan.apply``, root and
-    every ``Prefetch`` child) and for a scalar-only connection window. Three
-    things the queryset already carries (from a ``get_queryset`` hook, a root
-    resolver, a default manager) are reconciled with ``names``:
+    A full plan and a scalar-only connection window share this writer. Their
+    planned reads already include the link columns that the new directives need.
 
-    - its ``.only()`` / ``.defer()``: the loaded set becomes the UNION of what it
-      loads and what ``names`` reads (``names`` first, then the queryset's own
-      ``.only()`` entries in sorted order). Django's ``.only()``
-      chaining replaces the set, so a plain ``.only(*names)`` would drop the
-      queryset's columns, and leaving its set in place would lazy-load every
-      selected column once per row;
-    - every ``select_related`` path: the connectors each path still needs ride
-      along (``_select_path_missing_connectors``), since a deferred connector
-      under a JOIN is a compile-time ``FieldError``;
-    - every ``prefetch_related`` lookup: the link columns Django reads on each
-      source row to attach the prefetched rows (``_prefetch_carrier_attnames``),
-      otherwise the attach refetches them one row at a time.
+    In only mode, keep each planned entry followed by the consumer's existing
+    ``.only()`` entries. Django replaces the previous only list on each call.
+    Add the missing connectors for surviving consumer joins and the source link
+    columns its prefetches read to attach rows.
 
-    Under a ``.defer()`` both other points already hold: the queryset's own
-    joins and prefetches are valid over its own deferral, and every column
-    ``names`` reads - the plan's join connectors and prefetch carriers included -
-    is subtracted from it. A path the walk cannot resolve is left to Django: a
-    ``FilteredRelation`` alias is never a deferred field (its select mask is
-    keyed by alias), and an unknown name fails Django's own ``select_related``
-    validation.
+    In defer mode, drop each existing deferral that the planned names or the
+    source links of the consumer's prefetches load; the rest stay deferred.
+    Django still validates the consumer's joins.
 
-    ``introduce=False`` returns a queryset that carries no ``.only()`` /
-    ``.defer()`` unchanged, every column loaded; a queryset that carries one is
-    widened exactly as under ``introduce=True``.
+    With ``introduce=False``, an unrestricted queryset stays unrestricted and an
+    existing consumer projection is widened as usual.
     """
     loading = _consumer_projection(queryset)
     if loading is None and not introduce:
@@ -819,7 +760,7 @@ def apply_projection(
     if loading is not None:
         existing, defer_flag = loading
         if defer_flag:
-            read = _select_mask(model, entries)
+            read = _select_mask(model, [*entries, *_prefetch_carrier_attnames(queryset)])
             kept = [entry for entry in sorted(existing) if not _loads(read, entry, model)]
             cleared = queryset.defer(None)
             return cleared.defer(*kept) if kept else cleared
@@ -976,7 +917,7 @@ def order_entry_has_explicit_nulls(entry: object) -> bool:
 
 
 def ends_in_unique_column(effective: tuple[object, ...], model: type[models.Model]) -> bool:
-    """Return whether the effective ordering's terminal entry is a unique total order.
+    """Return whether the order ends in a primary key or a non-null unique column.
 
     Owned here (spec-033 Decision 11) so the plan-time window order and the
     resolve-time pipeline order share ONE implementation - spec-033 Decision 4's
@@ -986,9 +927,8 @@ def ends_in_unique_column(effective: tuple[object, ...], model: type[models.Mode
 
     A connection's positional offset cursors are only stable across separate
     requests when the SQL ``ORDER BY`` is a deterministic TOTAL order. An
-    ordering whose terminal column is unique (the pk, or a ``unique=True`` model
-    field) already is one; otherwise ``deterministic_order`` appends the pk as a
-    terminal tiebreaker.
+    ordering that ends in a primary key or a non-null ``unique=True`` column is
+    already total. Other terminal terms need a primary key tiebreaker.
 
     Handles both string order refs (``"name"``, ``"-name"``, ``"shelf__code"``,
     ``"pk"``) and ``OrderBy`` / ``F`` expressions (the NULLS-positioning and the
@@ -1049,19 +989,13 @@ def effective_connection_order(
     invariant, spec-033 Decision 4; spec-033 Decision 11 homes this order rule
     beside ``deterministic_order``, whose one caller this is):
 
-    - a keyset target's declared ``Meta.cursor_field`` IS the connection
-      default order when nothing else ordered ``query`` - no explicit
-      ``orderBy:``, no target ``get_queryset`` / manager ``order_by``
-      (finalization validates it ends in a unique column, so
-      ``deterministic_order`` would return it unchanged); the cursor
-      vocabulary of whatever order wins is ``effective_cursor_state``'s;
-    - otherwise the effective ordering is the one Django compiles for ``query``
-      (``utils/querysets.py::selected_order``: an explicit ``orderBy:``, else the
-      model's ``Meta.ordering`` while default ordering stands), made total by
-      ``deterministic_order``. Django applies ``Meta.ordering`` implicitly, so an
-      empty ``query.order_by`` does NOT mean unordered - reading it in isolation
-      would drop ``Meta.ordering`` and rewrite ``ORDER BY name`` into
-      ``ORDER BY pk``.
+    Explicit queryset order takes precedence, including ordering supplied by a
+    consumer hook or manager. Without explicit terms, a declared
+    ``Meta.cursor_field`` is the order for a keyset target. Otherwise Django's
+    effective default supplies the terms (``utils/querysets.py::selected_order``).
+    ``deterministic_order`` adds a primary key tiebreaker unless the order already
+    ends in a primary key or a suitable non-null unique column. The declared
+    cursor order is validated to be total at type finalization.
 
     The terms are as written. The pipeline hands them to ``QuerySet.order_by``,
     whose compiler orders a relation name by the related model's
@@ -1173,8 +1107,8 @@ def normalize_order_direction(
 ) -> QuerySet[_M]:
     """Return ``queryset`` with an ``extra`` ordering and a ``.reverse()`` as explicit forward terms.
 
-    ``QuerySet.reverse()`` only sets ``query.standard_ordering = False``; Django's
-    compiler then flips every term it compiles (``query.order_by``, else
+    ``QuerySet.reverse()`` toggles ``query.standard_ordering`` on a clone. With the
+    flag false, Django's compiler flips every term it compiles (``query.order_by``, else
     ``Meta.ordering`` while default ordering stands), and every later
     ``order_by(...)`` on that queryset inherits the flip. The connection order
     ladder reads terms (``selected_order`` -> ``effective_connection_order`` ->
@@ -1186,10 +1120,10 @@ def normalize_order_direction(
 
     The materialized order is the reverse of the FORWARD total order: the order
     ``effective_connection_order`` selects for ``cursor_field`` reading the terms
-    as if the flag were set (explicit order, else ``Meta.ordering``, else the
-    declared ``cursor_field``, made total by the pk tiebreaker), flipped as a
-    whole by ``_reverse_order_by`` (the compiler's own rules). That is the order
-    Django compiles once the connection's tiebreaker joins the reversed queryset
+    as if the flag were set (explicit queryset order, else the declared
+    ``Meta.cursor_field``, else Django's effective model default). The helper
+    makes that order total, flips it as a whole, and resets the flag to forward.
+    That is the order Django compiles once the tiebreaker joins the reversed queryset
     (``order_by("title").reverse()`` serves ``title DESC, id DESC``), so the
     page-1 ``ORDER BY`` is unchanged and every read and write after this is
     truthful for it. The result is already total, so
@@ -1221,8 +1155,9 @@ def deterministic_order(
 ) -> tuple[_O | str, ...]:
     """Return the deterministic TOTAL ordering tuple for a connection queryset.
 
-    The effective ordering with the model pk appended as a terminal tiebreaker
-    UNLESS it already ends in a unique column (``ends_in_unique_column``). One
+    Append the primary key as a terminal tiebreaker when the effective order
+    lacks a terminal primary key or non-null unique column
+    (``ends_in_unique_column``). One
     source for both the plan-time window ``order_by``
     (``nested_planner.py::plan_connection_relation``) and the resolve-time pipeline
     (``connection.py::_finalize_queryset``) so window row numbers can never drift
@@ -1448,15 +1383,14 @@ def apply_window_pagination(
     next_page_probe: bool = False,
     keyset_seek: KeysetSeek | None = None,
 ) -> QuerySet[_M]:
-    """Annotate row-number / total-count windows and filter to the requested slice.
+    """Apply queryset ordering, window annotations, and filters for the shared page range.
 
     The same window-slice contract as Django's sliced-prefetch path
     (``django/db/models/fields/related_descriptors.py::_filter_prefetch_queryset``,
     django/django#15957), namespaced ``_dst_*`` (spec-033 Decision 4). Diverges from
     Django's by taking ``partition_by`` and ``order_by`` EXPLICITLY (rather than
-    a ``field_name`` plus a compiler-derived order) so ``plans.py`` stays
-    free of queryset-compiler coupling and the deterministic order comes from the
-    shared ``deterministic_order`` helper (the cursor-parity invariant).
+    a ``field_name`` plus a compiler-derived order), so the caller can supply
+    the normalized deterministic order it shares with the per-parent resolver.
 
     Annotates ``_dst_row_number`` (``RowNumber()`` partitioned by ``partition_by``,
     ordered by ``order_by``) and - when ``with_total_count`` - ``_dst_total_count``
@@ -1464,21 +1398,15 @@ def apply_window_pagination(
     row-number range. The annotations compose with ``.only()`` (they are
     annotations, not deferred columns).
 
-    ``with_total_count`` is the conditional-count contract (spec-033 Decision 4;
-    the MrThearMan-optimizer lesson): the per-partition count costs on every
-    row, so the nested planner passes ``False`` when nothing in the
-    selection can observe the count - and, via the count-free ``hasNextPage``
-    probe, ALSO when a plain ``first: N`` page selects only ``hasNextPage`` (not
-    ``totalCount``), which overfetches an n+1 sentinel instead (``next_page_probe``
-    below). The nested planner derives both from the one
-    ``utils/connections.py::FetchMode`` that ``WindowRangePlan.fetch_mode`` computes
-    rather than gating on the observers' combined observability; the two fetch
-    modes are mutually exclusive by
-    construction (enforced by
-    ``utils/connections.py::assert_window_fetch_mode`` at the window entry). The
-    default ``True`` preserves every direct caller; the fast path treats a missing
-    annotation as "not planned" and degrades safely
-    (connection.py::_resolve_from_window #"fall back per-parent rather than serve a").
+    ``with_total_count`` selects the conditional-count annotation (spec-033 Decision 4).
+    The planner derives it and ``next_page_probe`` from
+    ``utils/connections.py::FetchMode``, using the selection's count and page-info
+    observers and the window shape. This renderer applies those flags.
+    A count-free probe fetches one extra row as a sentinel. An edges-only
+    offset page can omit both a count and a probe. The resolver serves a
+    count of zero for an empty counted window. With retained rows, it can
+    fall back per parent if the rows cannot supply a required count-derived
+    answer (``connection.py::_resolve_from_window``).
 
     ``order_by`` is the order as the compiler runs it
     (``utils/querysets.py::expand_relation_order``): ``RowNumber`` resolves each
@@ -1507,24 +1435,20 @@ def apply_window_pagination(
     ``__lte=limit``. ``limit is None`` (or ``sys.maxsize``) means "no upper bound"
     - the offset filter still applies.
 
-    The range/marker DECISIONS (bounds, sentinel handling, the ambiguous-shape
-    marker, and the count-free ``next_page_probe`` overfetch) come from the
-    shared ``window_range_plan`` - the same plan ``build_lateral_sql`` renders
-    as raw SQL - so the two window dialects cannot drift; this function owns
-    only the ``Q``-object rendering. It renders to the ``fetch_upper_bound``
-    (page bound plus the one probe sentinel when ``next_page_probe`` is set);
-    the resolver drops the sentinel and derives ``hasNextPage`` from its
-    presence (``connection.py::_resolve_from_window``).
+    The shared ``window_range_plan`` supplies the bounds, marker rules, and
+    count-free probe overfetch. The ORM filters use its ``fetch_upper_bound``
+    for the page bound and any probe sentinel. ``build_lateral_sql`` renders
+    the same range in SQL. The resolver drops the sentinel and derives
+    ``hasNextPage`` from its presence (``connection.py::_resolve_from_window``).
 
     ``keyset_seek`` (a ``keyset.KeysetSeek``, forward-only) switches the
     window to the ``cursor_field`` VALUE-SEEK contract in one of two shapes,
     chosen by ``with_total_count``:
 
     - **Count-free seek** (``with_total_count=False``): the seek predicate
-      lands in the base ``WHERE`` - an index ACCESS predicate - and the row
-      number runs over the post-seek rows only, so ``_dst_row_number`` is
-      page-relative (1..N) natively and the ``next_page_probe`` sentinel
-      composes unchanged. This is the O(seek + page) shape.
+      lands in the base ``WHERE`` and can use an available index. Numbering starts at 1 after the seek and
+      the probe can still fetch a sentinel beyond the page. A positive-limit
+      seek can have an empty tail even when its partition contains earlier rows.
     - **Counted seek** (``with_total_count=True``): the seek must NOT
       narrow the base query or ``_dst_total_count`` would silently become
       "rows after the cursor". Instead ``_dst_row_number`` becomes a
@@ -1585,9 +1509,8 @@ def apply_window_pagination(
             range_plan=range_plan,
         )
     if keyset_seek is not None:
-        # Count-free seek: the predicate narrows the base WHERE (the index
-        # seek), and the plain row number below runs over post-seek rows
-        # only - page-relative 1..N by construction.
+        # Count-free seek: the predicate narrows the base WHERE before numbering,
+        # leaving it available for an index access path.
         queryset = queryset.filter(keyset_seek.q())
     annotations = {WINDOW_ROW_NUMBER: _row_number_window(partition_by, order_by)}
     if with_total_count:
@@ -1617,24 +1540,12 @@ def apply_window_pagination(
         range_q = upper if range_q is None else (range_q & upper)
     if range_q is not None:
         if range_plan.add_marker_rows:
-            # Marker rows (spec-033 Decision 5 - the graph-node lesson "keep
-            # the parent's group identifiable in the result", adapted to
-            # windowed prefetch): ``offset > 0`` (overshot
-            # ``after:``) and ``limit == 0`` (``first: 0``) produce an empty
-            # page for BOTH a parent whose children all sit before the offset
-            # and a parent with no children at all - ambiguous without a marker,
-            # which would force a per-parent fallback. Keeping each partition's ROW 1
-            # alongside the page rows disambiguates in the same single query:
-            # an empty ``to_attr`` list PROVES zero children, while a
-            # marker-only list disambiguates the empty page. The count is a
-            # SEPARATE axis (``utils/connections.py::FetchMode``): only the
-            # ``first: 0`` marker shape is ``COUNTED`` (its marker doubles as the
-            # count carrier); the offset markers (overshot / bounded ``after:``)
-            # are count-free unless ``totalCount`` is selected - the bounded
-            # offset page composes this marker with the count-free n+1 probe. The
-            # resolve side (``connection.py::_resolve_from_window``) excludes
-            # row 1 from edge building for these shapes, so cursors are
-            # untouched; the cost is at most one extra row per parent.
+            # Marker rows (spec-033 Decision 5): a forward offset window keeps
+            # partition row 1 at a positive offset or zero limit. In that offset
+            # domain, an empty result means the partition has no children. The
+            # marker alone proves the partition exists and carries the count
+            # when annotated. A bounded offset probe can also fetch a separate
+            # sentinel. Counted keyset uses its own absolute first-row marker.
             range_q = range_q | Q(**{WINDOW_ROW_NUMBER: 1})
         queryset = queryset.filter(range_q)
     return queryset
@@ -1710,12 +1621,8 @@ def _reverse_order_by(order_by: Sequence[OrderEntry]) -> list[OrderEntry]:
       (the method its compiler applies for ``standard_ordering=False``), so the
       flag inverts and an explicit NULLS positioning swaps with it;
     - a BARE EXPRESSION (``Lower("title")``, ``Coalesce(...)``, a plain ``F``):
-      it carries no direction of its own, which SQL reads as ascending, so the
-      reverse is the expression sorted descending - ``expression.desc()``,
-      Django's own spelling. Passing such a term through UNCHANGED (the shape
-      this function carried before) left ``_dst_row_number_reversed`` ordered
-      forward on that column, so a ``last: N`` window returned the partition's
-      FIRST page under any expression ordering.
+      Django sorts a bare expression ascending. ``expression.desc()``
+      reverses it so the reversed row numbers select the partition's tail.
     """
     reversed_order: list[OrderEntry] = []
     for entry in order_by:
@@ -1746,9 +1653,10 @@ def diff_plan_for_queryset(
 ) -> tuple[OptimizationPlan, QuerySet[_M]]:
     """Reconcile ``plan`` against optimizations already on ``queryset``.
 
-    Returns ``(delta_plan, queryset_to_apply_against)``. The plan is
-    only ever copied (never mutated) so the plan cache stays intact. The
-    queryset is rewritten only when a consumer prefetch lookup moves into
+    Return ``(delta_plan, queryset_to_apply_against)``. Reconciliation
+    returns the input plan and queryset when neither needs adjustment.
+    An adjusted plan is a finalized replacement. The input plan stays
+    read-only. The queryset is rewritten only when a consumer prefetch lookup moves into
     the plan's prefetch list: a plain ``prefetch_related("path")`` string the
     optimizer replaces with a more specific ``Prefetch(path, queryset=...)``,
     or a consumer ``Prefetch`` sealed through its target type's hook.
@@ -2096,12 +2004,10 @@ def _sealed_consumer_prefetch(
 
 
 def _prefetch_lookup_paths(entries: Iterable[PrefetchLookup], prefix: str = "") -> set[str]:
-    """Recursively flatten prefetch strings and nested ``Prefetch`` objects.
+    """Collect the attachment destinations in a prefetch tree.
 
-    The tree is the walker's own nested ``Prefetch`` chain, one level per selected
-    relation, plus the lookups a consumer ``get_queryset`` attached: acyclic by
-    construction and no deeper than the selection the walker already recursed
-    through.
+    Include a child queryset's own declared lookups under its destination.
+    Consumer-provided branches can extend beyond the GraphQL selection.
     """
     paths: set[str] = set()
     for entry in entries:

@@ -532,7 +532,7 @@ def test_connection_sidecar_inputs_from_kwargs_extracts_both() -> None:
 
 
 def test_has_connection_sidecar_input_presence_predicate() -> None:
-    """The presence predicate is True when EITHER input is non-``None``."""
+    """A concrete value in either argument activates the sidecar."""
     assert has_connection_sidecar_input(filter_input="F", order_by_input=None) is True
     assert has_connection_sidecar_input(filter_input=None, order_by_input="O") is True
     assert has_connection_sidecar_input(filter_input=None, order_by_input=None) is False
@@ -1118,12 +1118,11 @@ def test_fetch_mode_maps_to_the_count_probe_constant_false_triple(
     total_selected: bool,
     expected_mode: FetchMode,
 ) -> None:
-    """Each ``FetchMode`` resolves to exactly one (count, probe, constant_false) triple.
+    """Each mode determines the planner's two flags and the resolver's shape expectation.
 
-    The single source of truth: the planner derives ``with_total_count`` from
-    ``COUNTED`` and ``next_page_probe`` from ``PROBED`` (probe XOR count), and the
-    resolver reads ``constant_false_shape`` for the ``CONSTANT_FALSE`` mode. This
-    pins the whole taxonomy in one place so the centralization cannot drift.
+    The planner derives ``with_total_count`` from ``COUNTED`` and ``next_page_probe``
+    from ``PROBED``. Both flags may be off. The third expectation covers the
+    resolver's ``constant_false_shape`` for ``CONSTANT_FALSE``.
     """
     mode = plan.fetch_mode(has_next_selected=has_next_selected, total_selected=total_selected)
     assert mode is expected_mode
@@ -1131,7 +1130,6 @@ def test_fetch_mode_maps_to_the_count_probe_constant_false_triple(
     # Planner derivation - both flags come from the ONE mode value.
     assert (mode is FetchMode.COUNTED) is want_count
     assert (mode is FetchMode.PROBED) is want_probe
-    # probe XOR count is the standing invariant.
     assert not (want_count and want_probe)
     # The mode's shared SHAPE predicates the resolver reads off the rows.
     if want_probe:

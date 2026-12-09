@@ -17,6 +17,7 @@ import string
 import sys
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 import django
@@ -55,6 +56,7 @@ from django_filters import (
     TypedMultipleChoiceFilter,
 )
 from graphql import parse
+from graphql.language import FieldNode, Visitor, visit
 from graphql_client import (
     CONFLICT_ERRORS,
     DeleteAfterAuthorization,
@@ -2129,6 +2131,84 @@ def test_two_location_free_documents_keep_separate_plans_over_http() -> None:
     assert optimizer.cache_info().misses == 2
     assert optimizer.cache_info().hits == 0
     assert optimizer.cache_info().size == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("keep_locations", [True, False], ids=["located", "location-free"])
+@pytest.mark.parametrize("in_fragment", [False, True], ids=["operation", "fragment"])
+def test_optimizer_plan_follows_consumer_parsed_fields_over_http(
+    *,
+    keep_locations: bool,
+    in_fragment: bool,
+) -> None:
+    """The plan follows the executed field even when a parser preserves its original location."""
+    branch = models.Branch.objects.create(name="Central")
+    shelf = models.Shelf.objects.create(code="A1", branch=branch)
+    titles = ["First title", "Second title"]
+    subtitles = ["First subtitle", "Second subtitle"]
+    for title, subtitle in zip(titles, subtitles, strict=True):
+        models.Book.objects.create(title=title, subtitle=subtitle, shelf=shelf)
+
+    use_subtitle = False
+
+    class DisplayColumn(Visitor):
+        def leave_field(self, node: FieldNode, *_args: object) -> FieldNode | None:
+            if node.alias is not None and node.alias.value == "display":
+                return replace(node, name=replace(node.name, value="subtitle"))
+            return None
+
+    class ConsumerParser(SchemaExtension):
+        @override
+        def on_parse(self) -> Iterator[None]:
+            context = self.execution_context
+            document = parse(context.query or "", no_location=not keep_locations)
+            context.graphql_document = (
+                visit(document, DisplayColumn()) if use_subtitle else document
+            )
+            yield
+
+    class BookView(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title", "subtitle")
+
+    def ordered_books(_root: object, _info: Info[object, object]) -> QuerySet[models.Book]:
+        return models.Book.objects.order_by("pk")
+
+    @strawberry.type
+    class Query:
+        books: list[BookView] = DjangoListField(BookView, resolver=ordered_books)
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension()
+    schema = DjangoSchema(query=Query, extensions=[ConsumerParser, lambda: optimizer])
+    document = "{ books { display: title } }"
+    if in_fragment:
+        document = "{ books { ...Display } } fragment Display on BookView { display: title }"
+
+    observed: list[int] = []
+    for use_subtitle in (
+        False,
+        True,
+        False,
+        True,
+    ):
+        with CaptureQueriesContext(connection) as captured:
+            payload = response_json(_post_holder(schema, document))
+        expected = subtitles if use_subtitle else titles
+        assert payload == {"data": {"books": [{"display": value} for value in expected]}}
+        observed.append(len(_sql_from_table(captured, "library_book")))
+
+    assert (observed, tuple(optimizer.cache_info())) == (
+        [
+            1,
+            1,
+            1,
+            1,
+        ],
+        (2, 2, 2),
+    )
 
 
 @pytest.mark.django_db
@@ -24597,41 +24677,52 @@ def _seed_branch_tags() -> None:
         models.TaggedItem.objects.create(content_object=branch, tag=f"tag-{index}")
 
 
+def _holder_prefetching_patrons(deferred: tuple[str, ...]) -> strawberry.Schema:
+    """Build a holder schema with a plain forward prefetch and its source projection."""
+    return _hooked_holder_schema(
+        loans=lambda queryset: queryset.prefetch_related("patron").defer(*deferred),
+    )
+
+
+def _holder_prefetching_content_objects(deferred: tuple[str, ...]) -> strawberry.Schema:
+    """Build a holder schema with a generic prefetch and its source projection."""
+    return _hooked_holder_schema(
+        tags=lambda queryset: queryset.prefetch_related("content_object").defer(*deferred),
+    )
+
+
 @pytest.mark.django_db
+@pytest.mark.parametrize("projection", ["introduced", "defer-name", "defer-attname"])
 @pytest.mark.parametrize(
     (
         "seed",
         "document",
         "build",
         "expected",
-        "statements",
+        "link_fields",
         "link_columns",
     ),
     [
         pytest.param(
             _seed_subtitled_books,
             "{ loans { note } }",
-            lambda: _hooked_holder_schema(
-                loans=lambda queryset: queryset.prefetch_related("patron"),
-            ),
+            _holder_prefetching_patrons,
             {
                 "loans": [
                     {"note": "first checkout"},
                     *({"note": f"loan {index}"} for index in range(3)),
                 ],
             },
-            2,
+            ("patron",),
             ("patron_id",),
             id="forward-key",
         ),
         pytest.param(
             _seed_branch_tags,
             "{ tags { tag } }",
-            lambda: _hooked_holder_schema(
-                tags=lambda queryset: queryset.prefetch_related("content_object"),
-            ),
+            _holder_prefetching_content_objects,
             {"tags": [{"tag": f"tag-{index}"} for index in range(3)]},
-            2,
+            ("content_type", "object_id"),
             ("content_type_id", "object_id"),
             id="generic-foreign-key",
         ),
@@ -24640,27 +24731,52 @@ def _seed_branch_tags() -> None:
 def test_library_consumer_prefetch_keeps_its_link_columns(
     seed: Callable[[], None],
     document: str,
-    build: Callable[[], strawberry.Schema],
+    build: Callable[[tuple[str, ...]], strawberry.Schema],
     expected: JSONObject,
-    statements: int,
+    link_fields: tuple[str, ...],
     link_columns: tuple[str, ...],
+    projection: str,
 ) -> None:
     """A consumer ``prefetch_related`` keeps the link columns its attach reads.
 
-    The root hook prefetches a relation the selection never reads, so the plan's
-    projection names none of its link columns. The projection writer adds them:
-    Django's attach reads them off every root row (a forward key's column; a
-    generic foreign key's content type and object id), and a deferred one would
-    be fetched again once per row - two statements, not ``2 + rows``.
+    The selection skips the prefetched relation. The projection loads its source
+    links whether it introduces an ``.only()`` or widens a consumer ``.defer()``.
+    Django attaches the batch from those links without reloading them per row.
     """
     seed()
 
-    payload, sql = _post_hooked_holder(document, build)
+    deferred = {
+        "introduced": (),
+        "defer-name": link_fields,
+        "defer-attname": link_columns,
+    }[projection]
+    payload, sql = _post_hooked_holder(document, lambda: build(deferred))
 
     assert payload["data"] == expected
-    assert len(sql) == statements, sql
+    assert len(sql) == 2, sql
     for column in link_columns:
         assert column in sql[0], sql[0]
+
+
+@pytest.mark.django_db
+def test_library_consumer_prefetch_keeps_unrelated_deferrals() -> None:
+    """A consumer deferral the prefetch links do not need stays deferred."""
+    _seed_subtitled_books()
+
+    payload, sql = _post_hooked_holder(
+        "{ loans { note } }",
+        lambda: _hooked_holder_schema(
+            loans=lambda queryset: queryset.prefetch_related("patron").defer("patron", "book_id"),
+        ),
+    )
+
+    assert payload["data"] == {
+        "loans": [{"note": "first checkout"}, *({"note": f"loan {index}"} for index in range(3))],
+    }
+    assert len(sql) == 2, sql
+    projection = sql[0].split(" FROM ", 1)[0]
+    assert '"library_loan"."patron_id"' in projection
+    assert '"library_loan"."book_id"' not in projection
 
 
 @pytest.mark.django_db

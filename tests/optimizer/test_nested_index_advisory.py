@@ -1,12 +1,12 @@
 """Composite-index advisory unit matrix for nested connection strategies.
 
-Pins ``nested_planner.py``'s dev-mode advisory: it prefix-matches a child
+Pins ``nested_planner.py``'s advisory: it prefix-matches a child
 model's REPRESENTED physical index shapes - unconditional field-based
 ``Meta.indexes`` / ``UniqueConstraint`` / legacy ``unique_together``, plus
 single-column ``db_index`` / ``unique`` / FK auto-index - against a nested
 window's leading ``(content_type_id?, partition column, order terms..., pk)``
-shape, warns only under ``settings.DEBUG``, and - the fail-soft contract - stays
-SILENT unless absence is PROVEN from fully-inspectable metadata. That tri-state
+shape. An uncovered shape in fully inspectable metadata emits a warning
+under ``settings.DEBUG`` or a debug record otherwise. That tri-state
 spans BOTH ends of the comparison. Index side: an expression index, a PARTIAL
 index / unique constraint (a ``condition``), or a migration-lagged field name
 leaves coverage UNKNOWN (never falsely covered). Order side: an effective ORDER
@@ -38,9 +38,8 @@ serves the page, so every such shape stays silent. A proxy target (or a proxy
 of a proxy) shares its concrete model's table but declares none of its indexes
 (``models.E016``), so coverage, the recommended model and the dedup key are all
 the concrete model's. The advisory is deferred until a strategy ACCEPTS a
-window (a refusing custom strategy advises nothing), and a bounded, strategy-
-and request-independent dedup makes one plan shape warn at most once even when
-a custom-``get_queryset`` plan is rebuilt every request.
+window. A bounded cache deduplicates each resident shape across strategies
+and requests. Eviction allows the shape to be logged again.
 Package tier: the helpers operate on model ``_meta`` and a strategy-agnostic join
 descriptor. The strategy acceptance boundary is driven over HTTP in
 ``examples/fakeshop/test_query/test_optimizer_auto_api.py``.
@@ -135,7 +134,7 @@ class _IdxParent(models.Model):
 
 
 class _IdxChildBare(models.Model):
-    """Child with only the ForeignKey auto-index (no ``Meta.indexes``)."""
+    """Child with primary-key and foreign-key indexes, without a composite index."""
 
     parent: "models.ForeignKey[_IdxParent | Combinable, _IdxParent]" = models.ForeignKey(
         _IdxParent,
@@ -932,7 +931,7 @@ class TestEveryBackendSupportsIndexColumnOrdering:
     """
 
     def test_true_on_the_test_backend(self) -> None:
-        """The real (SQLite) test database supports index-column ordering -> True."""
+        """The configured test databases all support index-column ordering."""
         assert nested_planner._every_backend_supports_index_column_ordering() is True
 
     def test_divergent_alias_without_support_is_unproven(
@@ -983,14 +982,11 @@ class TestEveryBackendSupportsIndexColumnOrdering:
 
 
 class TestConcreteOrderTerms:
-    """``_concrete_order_terms`` is tri-state: full terms, or ``None`` when any is off the table.
+    """Resolve all order terms or return None when any term is unknown.
 
-    The fail-soft tri-state lives in ORDER parsing: any term that is not a
-    ``(attname, direction)`` on the child's own table (a related span through a
-    join, a column a multi-table-inheritance child inherits, an expression, an alias, an
-    unresolvable name) makes the SQL order only partially understood by any
-    child-table index, so the helper returns ``None`` and the advisory stays
-    silent rather than claim a false coverage from the remaining suffix.
+    Every term must resolve to an ``(attname, direction)`` on the child's own
+    table. A related span, inherited parent column, expression, alias, or
+    unresolvable name leaves the order unknown and keeps the advisory silent.
     """
 
     def test_carries_mixed_directions(self) -> None:
@@ -1001,7 +997,7 @@ class TestConcreteOrderTerms:
         ]
 
     def test_related_span_lookup_is_unknown(self) -> None:
-        """A ``__`` span resolved through a join is not a child-table column -> ``None``."""
+        """The fixture parent has no title field, so the order term is unknown."""
         assert _concrete_order_terms(["parent__title", "id"], _IdxChildBare) is None
 
     def test_expression_entry_is_unknown(self) -> None:
@@ -1306,7 +1302,7 @@ class TestAdviseCompositeIndex:
 
     @override_settings(DEBUG=False)
     def test_debug_off_does_not_warn(self, caplog: pytest.LogCaptureFixture) -> None:
-        """With DEBUG off the advisory drops to ``debug`` level (no WARNING)."""
+        """Disabling Django DEBUG suppresses WARNING for an advisory candidate."""
         caplog.set_level("WARNING", logger=optimizer_logger.name)
         _advise_composite_index(_IdxChildBare, self._join("parent_id"), ["title", "id"])
         assert not self._warnings(caplog)
@@ -1433,13 +1429,7 @@ class TestAdviseCompositeIndex:
 
     @override_settings(DEBUG=True)
     def test_related_span_order_is_silent(self, caplog: pytest.LogCaptureFixture) -> None:
-        """A related-span order term (``parent__title``) keeps the advisory SILENT.
-
-        Same fail-soft as the expression case: a ``__``-spanning term is not a
-        local concrete column, so the SQL order is only partially understood and
-        no coverage claim (nor a suffix-only ``(parent_id, id)`` recommendation)
-        may be made for this plan shape.
-        """
+        """The fixture's unresolvable parent title leaves the advisory silent."""
         caplog.set_level("WARNING", logger=optimizer_logger.name)
         _advise_composite_index(_IdxChildBare, self._join("parent_id"), ["parent__title", "id"])
         assert not self._warnings(caplog)

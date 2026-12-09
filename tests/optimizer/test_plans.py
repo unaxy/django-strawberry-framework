@@ -128,7 +128,7 @@ class TestFinalizedLookupPaths:
 
 
 class TestOptimizationPlanApply:
-    """``apply`` mutates a queryset with the collected directives."""
+    """``apply`` returns a queryset with the collected directives."""
 
     def test_apply_empty_plan_returns_queryset_unchanged(self) -> None:
         plan = OptimizationPlan()
@@ -281,7 +281,7 @@ class TestOptimizationPlanMerge:
 
 
 class TestOptimizationPlanFinalize:
-    """``finalize`` swaps mutable list fields for tuples so post-handoff mutation raises."""
+    """``finalize`` returns a copy with tuple directives and membership frozensets."""
 
     def test_finalize_returns_tuples_for_list_fields(self) -> None:
         plan = OptimizationPlan(
@@ -349,7 +349,7 @@ class TestOptimizationPlanFinalize:
 
 
 class TestPlanHelperRelocations:
-    """``append_unique`` / ``append_unique_many`` / ``append_prefetch_unique`` live with the plan shape."""
+    """Plan directive deduplication in indexed and ordinary sequences."""
 
     def test_append_unique_skips_existing_value(self) -> None:
         values: list[str] = ["a"]
@@ -898,12 +898,10 @@ class TestApplyWindowPagination:
     def test_ambiguous_shapes_keep_partition_marker_row(self) -> None:
         """``offset > 0`` / ``limit == 0`` windows keep each partition's row 1.
 
-        The marker-row disambiguation (spec-033 Decision 5):
-        the otherwise-ambiguous empty shapes OR the range filter with
-        ``row_number == 1`` so an empty prefetch list proves zero children and
-        a marker-only list carries the real count. The SQL shape pin: the
-        row-number predicate appears with BOTH the range bound and the
-        ``= 1`` alternative.
+        In the forward offset domain, row 1 identifies a nonempty partition
+        even when the page is empty (spec-033 Decision 5). With count enabled,
+        the marker carries the partition count. The SQL includes both the
+        range bound and the ``row_number == 1`` alternative.
         """
         overshot = self._windowed(offset=5, limit=2)
         sql = str(overshot.query).upper()
@@ -1214,12 +1212,12 @@ class TestEffectiveConnectionOrder:
     """
 
     def test_keyset_cursor_field_is_the_default_order_when_no_explicit_won(self) -> None:
-        """A declared ``cursor_field`` IS the connection order with no explicit orderBy."""
+        """Use the declared keyset order when the queryset has no explicit ordering."""
         query = Item.objects.all().query
         assert effective_connection_order(("-number", "id"), query, Item) == ("-number", "id")
 
     def test_explicit_orderby_beats_the_declared_cursor_field(self) -> None:
-        """An explicit ``orderBy:`` keeps the shipped derivation even for a keyset target."""
+        """Explicit queryset ordering takes precedence over the declared keyset order."""
         query = Item.objects.order_by("name").query
         assert effective_connection_order(("-number", "id"), query, Item) == ("name", "id")
 

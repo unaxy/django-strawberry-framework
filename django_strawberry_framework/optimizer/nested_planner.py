@@ -116,25 +116,13 @@ _M = TypeVar("_M", bound=models.Model)
 
 
 def _every_backend_supports_index_column_ordering() -> bool:
-    """Whether EVERY configured database can store per-column index directions.
+    """Return whether every configured backend can store index column directions.
 
-    A ``-``-prefixed field in an ``Index`` (``fields=["title", "-id"]``) is a
-    physical ``id DESC`` column ONLY when the backend supports index-column
-    ordering; where it does not, Django silently builds a plain ascending index,
-    so reading that term as ``("id", True)`` would be wrong.
-
-    A nested plan is backend-NEUTRAL and cache-shared: the same cached plan may
-    execute on whatever alias the parent prefetch's ``.using(...)`` or the router
-    selects, and the advisory is computed at plan time with no parent instance in
-    hand. Consulting one unhinted ``router.db_for_read`` route and treating its
-    answer as universal is the alias-early error already removed from
-    ``GenericRelation`` content-type planning: a divergent router can return a
-    direction-capable default while the plan later runs on a shard that silently
-    drops the direction. So a descending term is trusted only when NO reachable
-    backend would drop it - every configured alias must support index-column
-    ordering. Any failure enumerating the databases is fail-soft (``False``), and
-    an empty configuration is treated as unproven, so the caller leaves such an
-    index UNKNOWN rather than making a coverage claim it cannot prove.
+    A cached plan may run on any alias selected by the parent queryset or
+    router. A declared descending index term is understood only when every
+    configured backend supports index-column ordering. Django may otherwise
+    create that term in ascending order. An empty configuration or a failure to
+    enumerate aliases leaves support unproven.
     """
     try:
         aliases = list(connections)
@@ -156,18 +144,17 @@ def _concrete_order_columns(order_by: Sequence[object], model: type[models.Model
     order-complete (spec-033 Decision 4 scalar-only bullet: the
     "pk/connector/order-only child projection").
     """
-    by_name = {field.name: field.attname for field in model._meta.concrete_fields}
-    attnames = set(by_name.values())
     columns: list[str] = []
     for entry in order_by:
         parsed = order_entry_name_and_direction(entry)
         if parsed is None or "__" in parsed[0]:
             continue
-        name = parsed[0]
-        if name in by_name:
-            append_unique(columns, by_name[name])
-        elif name in attnames:
-            append_unique(columns, name)
+        try:
+            field = model._meta.get_field(parsed[0])
+        except FieldDoesNotExist:
+            continue
+        if is_concrete_field(field) and field.concrete:
+            append_unique(columns, field.attname)
     return columns
 
 
@@ -234,22 +221,14 @@ def _resolver_identities_for(
 ) -> tuple[tuple[tuple[str, ...], ...], tuple[str, ...]]:
     """Return ``(runtime_paths, resolver_identities)`` for one selection.
 
-    Shared by the list-relation walk (``_walk_selections``, keyed on the
-    Django field name) and the nested-connection planner
-    (``_plan_connection_relation``, keyed on ``relation_field_name`` - the
-    underlying relation field, NOT the generated ``<field>_connection``
-    accessor). ``field_name`` is the resolver-key vocabulary, so passing
-    ``relation_field_name`` at the connection site keeps the walker's emitted
-    key MATCHING the resolve-time key ``connection.py``'s
-    ``_check_n1(kind="connection_to_attr")`` rebuilds via
-    ``resolver_key(type_cls, relation_field_name, runtime_path)`` - the
-    load-bearing "planned -> silent" parity (``connection.py`` resolver doc).
+    The walker and nested planner use the underlying Django field name with
+    the actual response paths. The resolver reconstructs the same key from
+    its type, field name and runtime path.
 
-    A selection-specific ``RUNTIME_PREFIXES_ATTR`` (set by connection
-    extraction) overrides the inherited ``runtime_prefixes``; the runtime path
-    is the cartesian product over those prefixes and ``response_keys(sel)``.
+    Connection extraction and the walker's selection merge supply any more
+    specific prefixes. Pair each carried or inherited prefix with every
+    response key of the selection.
     """
-    # Only the walker's ``SimpleNamespace`` clones carry runtime prefixes.
     carried_prefixes = _selection_runtime_prefixes(sel)
     selection_runtime_prefixes: tuple[tuple[str, ...], ...] = (
         tuple(carried_prefixes) if carried_prefixes is not None else runtime_prefixes
@@ -270,12 +249,11 @@ def _aliased_arguments_diverge(selection: FieldSelection) -> bool:
 
     ``True`` when two response keys of the same field were selected with
     different argument payloads (e.g. ``a: books(first: 2)`` +
-    ``b: books(first: 5)``). The scheme selector for
-    ``_plan_connection_relation``: divergent aliases plan one window PER
-    RESPONSE KEY (each under its own ``to_attr``), while agreeing
-    aliases share one window. Payloads are graphql-core-coerced,
-    so the literal ``first: 2`` and a variable resolving to ``2`` agree. Selections built
-    outside ``_merge_aliased_selections`` (direct test/helper callers) carry
+    ``b: books(first: 5)``). The planner evaluates each divergent response key
+    separately and gives each accepted window its own ``to_attr``. Agreeing
+    aliases use one shared candidate window. Payloads are graphql-core-coerced,
+    so the literal ``first: 2`` and a variable resolving to ``2`` agree. Selections
+    built outside ``_merge_aliased_selections`` (direct test/helper callers) carry
     no per-response-key map and never diverge.
     """
     # ``_merge_aliased_selections`` built this map from response keys to payloads.
@@ -458,7 +436,7 @@ def _index_serves_window(
     equality: Sequence[str],
     order_terms: Sequence[tuple[str, bool]],
 ) -> bool:
-    """Whether one index's leading terms cover the window's equality prefix + order.
+    """Return whether an index serves the window's equality prefix and order.
 
     The window equality-constrains the ``equality`` columns (the partition
     column, and for a ``GenericRelation`` the ``content_type_id`` morph column),
@@ -531,11 +509,10 @@ def _model_index_shapes(meta: _OptionsAny) -> list[list[tuple[str, bool]] | None
       naming an inherited field, so every shape here is an index on the child's
       own table.
 
-    A conditional/partial or expression ``Index``/``UniqueConstraint``, or a
-    name that no longer resolves, is an UNINSPECTABLE ``None`` entry rather than
-    a covering or an absent shape: its predicate cannot be proven to imply the
-    window's, so absence stays unproven. ``CheckConstraint`` and other non-unique
-    constraints are simply irrelevant (never uninspectable).
+    A conditional or expression index or unique constraint, or a name that
+    no longer resolves, produces an unknown entry. A general nested window
+    cannot prove its query predicate implies a conditional index's predicate.
+    Check constraints and other non-unique constraints do not enter the inventory.
     """
     shapes: list[list[tuple[str, bool]] | None] = [
         _index_leading_terms(meta, index) for index in list_of(meta.indexes)
@@ -590,9 +567,8 @@ def _index_coverage(
     index is not represented but at least one index could not be classified
     (expression / partial index, migration-lagged field), so absence is
     unproven; ``_INDEX_ABSENT`` only when every represented index is inspectable
-    and none covers. The caller warns solely on ``_INDEX_ABSENT`` - "not
-    represented in model metadata" is never conflated with "proved absent" (a
-    DBA-created index outside model metadata stays invisible here).
+    and none covers. Only that last outcome can emit an advisory. Physical
+    indexes outside model metadata are invisible to this check.
     """
     shapes = _model_index_shapes(table_model._meta)
     if any(t is not None and _index_serves_window(t, equality, order_terms) for t in shapes):
@@ -600,17 +576,9 @@ def _index_coverage(
     return _INDEX_UNKNOWN if None in shapes else _INDEX_ABSENT
 
 
-# One plan shape warns at most once even when its plan is rebuilt on every
-# request: plans carrying a custom ``get_queryset`` stay out of the extension's
-# cross-request plan cache, so ``plan_connection_relation`` re-runs this advisory
-# per request. The cache key is strategy- AND request-independent: the
-# table-owning model, the equality-prefix columns and the effective order terms
-# are the entire input that determines the recommended index, so rebuilds of one
-# shape collapse (a proxy and its concrete model are one table) while different
-# shapes each still warn once. The LRU bound keeps a pathological variety of
-# shapes from growing memory; eviction only re-emits a long-cold advisory. The
-# log level is chosen on the first emission, so tests toggling ``DEBUG`` call
-# ``_emit_index_advisory.cache_clear()``.
+# Deduplicate by table-owning model, equality columns and order terms, even
+# when the same shape is rebuilt per request or accepted by a different strategy.
+# Eviction allows a later emission. Select the level at each actual emission.
 @lru_cache(maxsize=512)
 def _emit_index_advisory(
     app_label: str,
@@ -618,7 +586,7 @@ def _emit_index_advisory(
     equality: tuple[str, ...],
     effective_order: tuple[tuple[str, bool], ...],
 ) -> None:
-    """Log the composite-index recommendation for one plan shape (once per shape).
+    """Log a composite-index recommendation for a shape entering the cache.
 
     Equality columns carry no direction (an equality predicate is
     direction-agnostic); each order column shows ``DESC`` when the requested
@@ -646,7 +614,7 @@ def _advise_composite_index(
     join: RelationJoinDescriptor,
     order_by: Sequence[object],
 ) -> None:
-    """Emit a dev-mode advisory when no index covers a nested window's leading columns.
+    """Recommend an index when inspectable model metadata lacks a covering shape.
 
     A windowed or lateral nested connection equality-constrains its partition
     column (``join.partition_expr``, resolved to its concrete column by
@@ -697,13 +665,10 @@ def _advise_composite_index(
     never visible here, so the wording frames the recommendation as advisory
     rather than asserting the index does not exist.
 
-    Called once per plan shape from ``plan_connection_relation`` AFTER the first
-    window a strategy accepts (a strategy that refuses every window plans no
-    window, so it must advise no window index); cross-request plan caching
-    handles the cached shapes, and the bounded ``_emit_index_advisory`` cache
-    handles the request-scoped shapes a custom ``get_queryset`` keeps OUT of that
-    cache, so a given ``(model, equality prefix, order terms)`` shape warns at
-    most once.
+    ``plan_connection_relation`` checks metadata after the first window the
+    strategy accepts. The bounded ``_emit_index_advisory`` cache deduplicates
+    emissions while a shape is resident, independent of strategy. A shape can
+    be logged again after eviction.
     """
     if join.partition_expr is None:
         return
@@ -753,18 +718,19 @@ def _advise_composite_index(
 def _project_scalar_only_window(
     child_queryset: QuerySet[_M],
     django_field: FieldMeta,
+    join: RelationJoinDescriptor,
     order_by: Sequence[object],
     *,
     introduce_projection: bool,
 ) -> QuerySet[_M]:
-    """Restrict a scalar-only connection window to pk / connector / order columns.
+    """Restrict a scalar-only connection window to pk, attach and order columns.
 
     A ``pageInfo``-only or ``totalCount``-only selection unwraps to ``[]`` node
-    children, so the child plan adds no ``.only()`` and the window would fetch
-    full model rows even though the page needs only the target pk (Relay edge
-    identity), the relation connector column (Django's prefetch attach), and the
-    concrete ordering columns the deterministic window order references
-    (spec-033 Decision 4 / Decision 6 scalar-only contract). The ``_dst_*`` window annotations
+    children. The child plan adds no ``.only()``, so the window would fetch full
+    rows to serve the target pk for Relay edge identity, the related-row attnames
+    in ``join.prefetch_attach_columns``, and the deterministic order's concrete
+    columns (spec-033 Decision 4 / Decision 6). Django attaches a generic relation
+    by both its object-ID and content-type attnames. The ``_dst_*`` window annotations
     compose with ``.only()`` (annotations, not deferred columns). The projection is written
     through ``apply_projection``, so a JOIN the child type's hook added keeps the connector
     it traverses.
@@ -776,12 +742,7 @@ def _project_scalar_only_window(
     related_model = require(django_field.related_model, is_model_class)
     fields: list[str] = []
     append_unique(fields, related_model._meta.pk.attname)
-    # Attach-complete set from one classify (connector + GenericRelation morph).
-    # Django's ``GenericRelatedObjectManager.get_prefetch_querysets`` attaches by
-    # ``(object_id, content_type_id)``; masking either half deferred-refetches
-    # once per row (N+1 sync / ``SynchronousOnlyOperation`` async). Same
-    # ``prefetch_attach_columns`` owner as ``walker._ensure_connector_only_fields``.
-    for column in classify_relation_join(django_field).prefetch_attach_columns:
+    for column in join.prefetch_attach_columns:
         append_unique(fields, column)
     for column in _concrete_order_columns(order_by, related_model):
         append_unique(fields, column)
@@ -811,42 +772,17 @@ def _connection_window_slice_from_arguments(
     arguments: Mapping[str, object],
     info: GraphQLResolveInfo[object] | None,
 ) -> ConnectionWindowBounds | None:
-    """Resolve the window bounds from one argument payload.
+    """Return the shared offset bounds for one argument payload.
 
-    Returns the ``ConnectionWindowBounds`` the shared derivation already built,
-    rather than immediately destructuring it into an anonymous 3-tuple: the
-    tuple carried the same three fields with none of their names, and every
-    consumer down the chain had to re-spell ``(offset, limit, reverse)`` in the
-    right order to get them back.
+    Both window schemes pass graphql-core-coerced Python arguments to
+    ``utils/connections.py::derive_connection_window_bounds``. The shared
+    helper owns the bounds and applies the schema's page cap.
 
-
-    The planner-side adapter over the shared
-    ``utils/connections.py::derive_connection_window_bounds`` contract (so the
-    plan-time and resolve-time windows can never drift). Both window schemes
-    iterate this: the shared-window scheme with one payload, the per-key
-    scheme with each response key's recorded payload
-    (``_optimizer_response_key_arguments``). Reads the payload by Python name
-    (graphql-core coerced it, ``selections.py::python_arguments``) and hands it
-    to the shared helper, which reads the cap from the Strawberry schema config
-    and owns the ``reverse`` / ``limit`` rule.
-
-    Returns ``None`` when the shared helper raises ``PaginationArgumentError``
-    (negative / over-max ``first`` / ``last``, malformed cursor) so
-    ``plan_connection_relation`` leaves the selection UNPLANNED and the shipped
-    nested field path raises at its own error locality (spec-033's error shapes). No
-    other pagination exception can arise here: ``decode_offset_cursor`` folds
-    every undecodable cursor, a non-``str`` one included, into that rejection,
-    and once the validator has returned ``SliceMetadata.from_arguments`` has
-    nothing left to reject. The walker only declines to plan: it constructs no
-    error of its own. The resolver calls the same helper directly with
-    Strawberry's arguments and lets the pagination error propagate instead.
-
-    ``UnwindowableConnection`` (an offset-bearing backward or inverted interval)
-    is deliberately NOT caught here: it is a VALID query that resolves correctly
-    per-parent, so ``plan_connection_relation`` must treat it as a fully-unplanned
-    Decision-6 fallback (no ``planned_resolver_keys`` entry, like the sidecar /
-    distinct shapes) rather than the malformed-pagination ``None`` path that
-    records the field as accounted-for (spec-033 Decision 5).
+    A ``PaginationArgumentError`` produces no window. The planner records the
+    affected field identities so the resolver can report the pagination error.
+    A valid shape the planner cannot batch propagates
+    ``UnwindowableConnection`` and remains visible to strictness when it resolves
+    per parent (spec-033 Decisions 5 and 6).
     """
     try:
         return derive_connection_window_bounds(
@@ -883,9 +819,10 @@ def _keyset_window_slice_from_arguments(
       ``PaginationArgumentError``). The caller records the field as
       accounted-for and the per-parent pipeline raises the SAME error at
       the field's own locality.
-    - ``UnwindowableConnection`` propagates for the valid backward shapes
-      (``last`` / ``before:``) the keyset window does not plan - a real
-      per-parent access that must stay strictness-visible.
+    - Valid backward pages propagate ``UnwindowableConnection`` and resolve
+      per parent with strictness still active. Argument normalization treats
+      ``last: 0`` as the forward ``first: 0`` bound. A supplied ``before:`` cursor
+      still requires per-parent resolution.
     """
     first = _int_argument(arguments, "first")
     last = _int_argument(arguments, "last")
@@ -928,7 +865,7 @@ def _divergent_key_windows(
     info: GraphQLResolveInfo[object] | None,
     keyset_context: CursorState | None = None,
 ) -> _WindowPass:
-    """Resolve one window per payload for a nested connection selection.
+    """Collect candidate bounds for each eligible nested connection payload.
 
     The arguments-derived window pass for both schemes. The caller supplies
     the payload map: per-response-key arguments
@@ -936,10 +873,10 @@ def _divergent_key_windows(
     ``{None: arguments}`` for the shared-window scheme (unmerged selections
     never grow that attribute, so this helper must not read it off ``sel``).
 
-    Iterate the map and run the ARGUMENTS-DERIVED fallback gates per payload
-    - each entry is its own windowed fetch (the graph-node model: one batched
-    children query per response key, or one shared fetch when the key is
-    ``None``), so one alias's refusal must not drag its siblings per-parent:
+    Apply the argument gates separately to each response key, or to the
+    shared payload under ``None``. An eligible payload supplies a candidate
+    window for the later strategy call. A declined key resolves per parent
+    independently of its siblings:
 
     - sidecar input (``filter`` / ``order_by``) -> that key stays UNPLANNED
       (per-parent, strictness-visible), siblings unaffected;
@@ -951,7 +888,7 @@ def _divergent_key_windows(
       per-parent pipeline raises that alias's own validation error). A
       ``None`` key is the shared-window scheme: the caller records every
       identity, matching the single-window write;
-    - otherwise the key's ``ConnectionWindowBounds`` window joins ``planned``.
+    - otherwise the key's candidate ``ConnectionWindowBounds`` joins ``planned``.
 
     ``keyset_context`` - the cursor vocabulary of the window's effective
     order (``plans.py::effective_cursor_state``) - routes every key through
@@ -1050,10 +987,11 @@ def plan_connection_relation(
 ) -> OptimizationPlan:
     """Plan one recognized nested connection as a windowed ``Prefetch``.
 
-    Orchestrates the windowed-prefetch plan (spec-033 Decision 4); leaves the
-    selection UNPLANNED (no ``Prefetch``, no ``planned_resolver_keys`` entry) for
-    each spec-033 Decision 6 refusal arm so the strictness contract still sees
-    the per-parent access. Delegates child-queryset construction to the same
+    Schedule each accepted window through the fetch strategy (spec-033
+    Decision 4). Valid refused windows remain visible to strictness with no
+    prefetch or planned resolver identity (spec-033 Decision 6). Malformed
+    pagination records the affected identities without a window so the field
+    reports its own error. Delegate child-queryset construction to the same
     helper the list path uses (``_build_child_queryset``, reached here through
     ``_build_connection_child_queryset`` so the child's visibility seal spends the
     slice licence this path's own gate below answers for); the only addition is
@@ -1094,12 +1032,10 @@ def plan_connection_relation(
     hints_map = definition.optimizer_hints if definition is not None else {}
     if hint_is_skip(hints_map.get(relation_field_name)):
         return plan
-    # (b) Refusal arms detectable before any queryset is built -> UNPLANNED.
     if getattr(sel, "_optimizer_response_key_compares_variables", False):
-        # The conflict verdict below compared differing sidecar text read from
-        # variables, whose values the plan cache never keys (spec-033 Decision 7): an
-        # equal pair plans a window that an unequal pair must not be served. This
-        # plan serves this request alone.
+        # The walker marked a repeated key whose optional combined sidecar
+        # stamps differ. Plan for this request because shared cache keys omit
+        # resolved sidecar values (spec-033 Decision 7).
         plan.cacheable = False
     if getattr(sel, "_optimizer_response_key_argument_conflict", False):
         fallback(response_keys(sel), "conflicting arguments for one response key")
@@ -1136,7 +1072,7 @@ def plan_connection_relation(
     # is keyset-mode, every window below derives through the keyset adapter
     # (value-cursor decode + forward-only bounds) instead of the offset
     # engine, under the cursor vocabulary of the window's EFFECTIVE order
-    # (step d below) - the declared ``cursor_field`` when nothing else orders
+    # - the declared ``cursor_field`` when nothing else orders
     # the child queryset, else the order a target ``get_queryset`` / manager
     # imposed, exactly as the root slicer resolves it.
     keyset_context = declared_cursor_state_for_definition(target_definition)
@@ -1151,10 +1087,9 @@ def plan_connection_relation(
         fallback(response_keys(sel), "target filter set has a required filter")
         return plan
 
-    # (e/f) Slice window(s) from the selection's resolved pagination arguments.
-    # Pure (mutates nothing), so resolve BEFORE the child build - a malformed
-    # slice must not leave child resolver keys / cacheable flips on the parent
-    # plan. Both schemes feed ``_divergent_key_windows``: per-key payloads when
+    # Derive window bounds before building the child queryset. Malformed
+    # pagination is accounted for without applying a child plan.
+    # Both schemes feed ``_divergent_key_windows``: per-key payloads when
     # aliases diverge, ``{None: arguments}`` for the shared window (unmerged
     # selections never grew ``_optimizer_response_key_arguments``).
     # ``keyed_windows`` stays the scheme-agnostic hand-off: ``None`` keeps the
@@ -1184,10 +1119,9 @@ def plan_connection_relation(
             )
 
     def settle(window_pass: _WindowPass) -> list[_KeyedWindow]:
-        # Log one window pass's fallbacks and return its windows. Malformed
-        # pagination emits NO window so the connection pipeline raises its
-        # pagination error at the field, but its identities are recorded as
-        # planned so strictness does not preempt that error (spec-033 Decision 8).
+        # Log declined windows and return the accepted bounds. Record only
+        # malformed identities so the field reports its pagination error before
+        # strictness can classify that access (spec-033 Decision 8).
         keyed_windows, malformed_keys, fallback_keys = window_pass
         for fallback_key, reason in fallback_keys:
             fallback([fallback_key] if fallback_key is not None else response_keys(sel), reason)
@@ -1197,27 +1131,21 @@ def plan_connection_relation(
         return keyed_windows
 
     # The offset vocabulary is fixed, so its pass settles here. A keyset pass
-    # decodes cursors under the DECLARED vocabulary, which is the window's only
-    # when step (d) finds no other order. With no planned and no malformed key
-    # no vocabulary can change its outcome, so it settles here too and the
-    # child queryset is never built. Otherwise it settles at the first refusal
-    # below (a refused relation is judged under the declared vocabulary), or
-    # after step (d), where a differing effective order re-runs the pass under
-    # ITS vocabulary (``keyed_windows`` stays empty until then).
+    # decodes cursors under the declared vocabulary. With no planned or
+    # malformed keys, the outcome is final without building the child queryset.
+    # Otherwise settle using the declared order at a refusal or rerun the pass
+    # when the built queryset supplies a different effective order.
     keyed_windows: list[_KeyedWindow] = []
     if keyset_context is None or not (argument_pass[0] or argument_pass[1]):
         keyed_windows = settle(argument_pass)
         if not keyed_windows:
             return plan
 
-    # (g, partition) pure; classify the join before the child build so an
-    # unsupported relation kind (single-valued forward, or a shape with no
-    # resolvable parent partition) falls back without leaking child metadata.
-    # The partition derivation reads the RAW field from ``_meta`` (spec-033
-    # Decision 4): the forward-M2M reverse query name lives only on its
-    # ``remote_field``, which ``FieldMeta`` does not carry. The raw field also
-    # rides the strategy request: the lateral backend reads ``remote_field`` /
-    # through metadata that only the raw descriptor carries.
+    # Classify the raw Django relation before building child work. Its
+    # metadata supplies the partition and through links, including a forward
+    # M2M's reverse query name (spec-033 Decision 4). The request exposes the
+    # original relation. The built-in correlated strategies use the resolved
+    # join descriptor.
     raw_relation_field = model._meta.get_field(relation_field_name)
     join = classify_relation_join(raw_relation_field)
     if not join.windowable:
@@ -1225,7 +1153,7 @@ def plan_connection_relation(
             _ = settle(argument_pass)
         return plan
 
-    # (a) Unwrap edges { node }; scalar-only selections plan with [] node children.
+    # Unwrap edges { node }. Scalar-only selections have no node children.
     # ``runtime_paths`` spans ALL response keys (per-key child selections are
     # not preserved by the merge), so under the divergent scheme the child
     # plan records nested identities under an UNPLANNED sibling key's paths
@@ -1239,7 +1167,7 @@ def plan_connection_relation(
     scalar_only = not node_selections
     node_sel = SimpleNamespace(selections=node_selections)
 
-    # (c, pre-build safety gate) the base child queryset comes from consumer
+    # Pre-build safety gate: the base child queryset comes from consumer
     # code even without a target ``get_queryset``: a custom default manager's
     # ``.all()`` can still return distinct/sliced/combined/values/locking
     # shapes no fetch strategy can window. Build that base exactly once,
@@ -1251,7 +1179,7 @@ def plan_connection_relation(
             _ = settle(argument_pass)
         return plan
 
-    # (c) Build the child plan/queryset exactly like the list prefetch path, but
+    # Build the child plan/queryset exactly like the list prefetch path, but
     # against a THROWAWAY sub-plan so a strategy refusal below (spec-033 Decision 6,
     # the every-response-key strategy refusal) can fall back without leaking the
     # child's resolver keys / fk-id elisions / cacheable flip into the parent. The
@@ -1293,7 +1221,7 @@ def plan_connection_relation(
     # strategy-independent gate; later child-plan application only adds the
     # package's optimizer directives.
 
-    # (d) Deterministic total order shared with the resolve-time pipeline. The
+    # Deterministic total order shared with the resolve-time pipeline. The
     # precedence ladder - a keyset target's declared ``cursor_field`` when
     # nothing orders the child queryset (a sidecar-bearing connection is never
     # window-planned, so the only other order here is a target ``get_queryset``
@@ -1392,6 +1320,7 @@ def plan_connection_relation(
         child_queryset = _project_scalar_only_window(
             child_queryset,
             django_field,
+            join,
             order_by,
             introduce_projection=introduce_projection,
         )
@@ -1429,29 +1358,16 @@ def plan_connection_relation(
     # window, one shared decision input.
     total_selected = connection_total_count_selected(sel)
     has_next_selected = connection_has_next_page_selected(sel)
-    # (g) Hand one fully-resolved fetch request PER WINDOW to the active
-    # strategy (the nested_fetch.py seam): the single-window scheme sends the
-    # shared-``to_attr`` request; the divergent scheme sends one
-    # request per response key under that key's namespaced ``to_attr`` (the
-    # graph-node model - O(aliases) batched queries instead of
-    # O(parents x aliases) per-parent fallbacks). A strategy returning
-    # ``False`` leaves that window unplanned, keeping the spec-033 Decision 6
-    # strictness contract (no resolver identities recorded for it).
-    # Per-field strategy selection: a
-    # ``OptimizerHint.strategy(name)`` overrides the extension default; otherwise
-    # the active strategy applies. It is field-static (the same for every keyed
-    # window), so resolve it once here rather than per window. The
-    # composite-index advisory is likewise field-static, but it is emitted from INSIDE
-    # the loop, only after the FIRST window a strategy accepts - a public
-    # consumer-authored strategy may return ``False`` for every window (no nested
-    # window planned, the per-parent fallback runs), and advising a composite
-    # WINDOW index for a backend that will not run is confusing under strictness.
-    # It still fires at most ONCE per plan build (the ``advised`` latch): the
-    # recommendation is identical for every keyed window. Across requests it
-    # self-dedupes on ``(model, equality prefix, order terms)`` so a request-scoped
-    # plan a custom ``get_queryset`` keeps out of the cross-request plan cache
-    # (rebuilt every request) still warns at most once, honoring the "one advisory
-    # per plan shape" promise.
+    # The active strategy receives one shared request for the common window
+    # or one request per divergent response key that passes the planner's
+    # eligibility checks. Each accepted divergent window uses that key's
+    # namespaced ``to_attr``. A strategy returning ``False`` leaves the window
+    # unplanned and records no resolver identities for it (spec-033 Decision 6).
+    # Resolve the field hint or extension default once for all keyed windows.
+    # Check index metadata after the first accepted window. The same
+    # recommendation would apply to each accepted key. The bounded emission
+    # cache deduplicates the shape while it is resident, even when a custom
+    # queryset causes the plan to be rebuilt on each request.
     strategy = _select_nested_strategy(hints_map.get(relation_field_name))
     planned_keys: list[str | None] = []
     advised = False

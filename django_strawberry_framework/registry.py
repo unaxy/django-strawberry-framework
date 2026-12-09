@@ -21,8 +21,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from .exceptions import ConfigurationError
 from .utils import introspection
-from .utils._narrowing import is_class, is_dict, require
-from .utils.imports import import_attr_if_importable
+from .utils._narrowing import is_class
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -42,12 +41,8 @@ class _GlobalIDSettingUnset(Enum):
     UNSET = "unset"
 
 
-# Sentinel for ``TypeRegistry._globalid_setting_snapshot`` meaning "not yet
-# computed this build" - distinct from ``None``, which is a valid snapshot value
-# (no ``RELAY_GLOBALID_STRATEGY`` override configured). The finalizer computes
-# the validated setting once per finalization and stores it here; the cache
-# boundary is the registry lifecycle, reset by ``clear()`` (spec-031 GlobalID
-# setting snapshot).
+# Sentinel for ``TypeRegistry._globalid_setting_snapshot`` before the first
+# successful validation. ``None`` is a valid snapshot with no override configured.
 GLOBALID_SETTING_UNSET: Final = _GlobalIDSettingUnset.UNSET
 
 
@@ -89,15 +84,11 @@ def iter_subsystem_clears(*, before_bind: bool = False) -> tuple[Callable[[], No
 class TypeRegistry:
     """Process-global registry of generated GraphQL types and enums.
 
-    Mutating methods are not guarded by a lock. This is safe because
-    every production-path mutation runs at import time from
-    ``DjangoType.__init_subclass__`` (single-threaded module loading);
-    ``clear`` is test-only. Do not mutate the registry from a request
-    handler or async resolver.
+    Type declaration and schema finalization mutate the registry during startup.
+    Request handlers and resolvers may read it. ``clear`` resets it for test isolation.
 
-    Every map is keyed by a consumer class (a model, a ``DjangoType`` subclass), and
-    every read that iterates one walks a snapshot, so a teardown or registration made
-    during the walk cannot change it.
+    The model-based iterators copy the model map and retain its per-model type lists.
+    ``iter_definitions`` snapshots the type and definition pairs.
     """
 
     def __init__(self) -> None:
@@ -108,15 +99,13 @@ class TypeRegistry:
         self._definitions: dict[object, DjangoTypeDefinition] = {}
         self._types: dict[type[models.Model], list[type[DjangoType]]] = {}
         self._primaries: dict[type[models.Model], type[DjangoType]] = {}
-        # ``model -> {field_name: enum}``: the model half of the key is an
-        # identity key; the field name is a Django field's own ``str``.
+        # ``model -> {field_name: enum}``: the model class and the Django field's name.
         self._enums: dict[type[models.Model], dict[str, type[Enum]]] = {}
         self._type_teardowns: dict[type[DjangoType], list[Callable[[], None]]] = {}
         self._finalized: bool = False
-        # The validated ``RELAY_GLOBALID_STRATEGY`` snapshot for the current
-        # build, computed once by ``finalize_django_types`` and read by the Relay
-        # loop. ``GLOBALID_SETTING_UNSET`` distinguishes "not yet computed" from a
-        # ``None`` (no-override) snapshot; reset in ``clear()``.
+        # The finalizer retains the first validated ``RELAY_GLOBALID_STRATEGY``
+        # value until ``clear()``. Each retry validates the current setting, and
+        # the Relay loop uses the retained value.
         self._globalid_setting_snapshot: (
             GlobalIDStrategy | Literal[_GlobalIDSettingUnset.UNSET] | None
         ) = GLOBALID_SETTING_UNSET
@@ -195,14 +184,12 @@ class TypeRegistry:
         type_cls: type[DjangoType],
         teardown: Callable[[], None],
     ) -> None:
-        """Register one inverse for a framework-owned mutation of ``type_cls``.
+        """Register one inverse for a framework-owned artifact associated with ``type_cls``.
 
-        Finalization mutates consumer classes in place. Most of those mutations
-        are intentionally one-way because one interpreter owns one schema-build
-        lifecycle, but a generated artifact that can leak into a later test
-        lifecycle must register its exact inverse here. ``clear`` and
-        ``unregister`` run the callbacks before dropping the type registration,
-        in reverse attachment order.
+        Generated artifacts that can leak into a later lifecycle, such as a
+        connection cache entry or an owned class annotation, register their
+        exact inverse here. ``clear`` and ``unregister`` run the callbacks
+        before dropping the type registration, in reverse attachment order.
 
         The callback owns identity checks for the artifact it created: teardown
         must never delete or overwrite a same-named consumer replacement.
@@ -271,19 +258,6 @@ class TypeRegistry:
         _ = self._definitions.pop(type_cls, None)
         if self._primaries.get(model) is type_cls:
             _ = self._primaries.pop(model, None)
-        # Connection-class cache eviction, skipped when ``connection.py`` is not
-        # importable. The cache is keyed by the target type, so a leftover
-        # entry is hygiene rather than correctness - but this method promises "all
-        # traces", and ``clear()`` already purges the whole cache; eviction keeps
-        # the two public mutators consistent. The attribute is ``connection.py``'s
-        # own ``_connection_type_cache``, a dict keyed by ``DjangoType``
-        # class, read by name to dodge the import cycle.
-        cache = import_attr_if_importable(
-            "django_strawberry_framework.connection",
-            "_connection_type_cache",
-        )
-        if cache is not None:
-            _ = require(cache, is_dict).pop(type_cls, None)
 
     def get(self, model: type[models.Model]) -> type[DjangoType] | None:
         """Return the relation-resolution target for ``model``, or ``None``.
@@ -437,14 +411,12 @@ class TypeRegistry:
         """Cache ``enum_cls`` for the ``(model, field_name)`` choice field.
 
         Two ``DjangoType``s pointing at the same choice column reuse the
-        same enum, even if their published type names differ.
+        same enum, even if their published type names differ. Re-registering the
+        same enum class before finalization is idempotent.
 
         Raises:
-            ConfigurationError: an enum is already cached for
-                ``(model, field_name)`` and it is a different class.
-                Re-registering the *same* enum class is a no-op so the
-                normal ``get_enum``-then-``register_enum`` cache pattern
-                in ``convert_choices_to_enum`` still works under retry.
+            ConfigurationError: the registry has been finalized or a
+                different enum class is already cached for this field.
 
         """
         self._check_mutable()

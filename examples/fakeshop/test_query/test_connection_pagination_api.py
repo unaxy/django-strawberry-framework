@@ -137,7 +137,7 @@ import json
 import logging
 import re
 import sys
-from collections.abc import Callable, Coroutine, Generator, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Generator, Iterator, Mapping
 from typing import NoReturn, TypeAlias
 
 import pytest
@@ -845,6 +845,41 @@ def _async_genre_connection_schema() -> DjangoSchema:
 
 
 urlpatterns = [*_ASYNC_MOUNT.urlpatterns]
+
+
+async def test_offset_typename_completes_in_nested_sync_operation() -> None:
+    """A sync schema can complete an offset connection inside the async HTTP executor."""
+
+    class DualIterable(list[library_models.Genre]):
+        async def __aiter__(self) -> AsyncIterator[library_models.Genre]:
+            for genre in self:
+                yield genre
+
+    def resolve_genres(_root: object, _info: strawberry.Info[object, object]) -> DualIterable:
+        return DualIterable()
+
+    @strawberry.type
+    class InnerQuery:
+        genres = DjangoConnectionField(library_schema.GenreType, resolver=resolve_genres)
+
+    inner_schema = DjangoSchema(query=InnerQuery, config=strawberry_config())
+
+    @strawberry.type
+    class OuterQuery:
+        @strawberry.field
+        def nested(self) -> str:
+            result = inner_schema.execute_sync("{ genres { __typename } }")
+            assert result.errors is None, result.errors
+            return json_str(result.data, "genres", "__typename")
+
+    with _ASYNC_MOUNT.serving(DjangoSchema(query=OuterQuery)):
+        result = await AsyncTestClient().query(
+            "{ nested }",
+            assert_no_errors=False,
+            url="/graphql-async/",
+        )
+    assert result.response.status_code == 200
+    assert response_json(result.response) == {"data": {"nested": "GenreTypeConnection"}}
 
 
 async def _post_async_genres(query: str) -> JSONObject:

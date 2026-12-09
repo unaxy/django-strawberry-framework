@@ -161,7 +161,7 @@ if TYPE_CHECKING:
 #: The optimizer's document-key memo shape, for a test that swaps in an empty one.
 _DocKeyCache = OrderedDict[
     tuple[str, str | None, frozenset[str], frozenset[str]],
-    tuple[str, frozenset[str], frozenset[str]],
+    extension_module._DocCacheRecord,
 ]
 
 #: The wire names the default ``NameConverter`` publishes the pagination arguments
@@ -1415,11 +1415,9 @@ def test_doc_key_cache_evicts_when_full(monkeypatch: pytest.MonkeyPatch) -> None
     """The cross-request document-key cache is a bounded LRU.
 
     ``_doc_cache_entry`` memoizes the printed operation-plus-fragments key AND
-    the cache-relevant variable-name set across requests (keyed on the raw
-    source text), so a hot query neither prints nor re-walks its AST after
-    first sight. The cache is bounded so a long-lived process seeing many
-    distinct documents cannot grow it without limit: inserting past a shrunk
-    max evicts the least-recently-used entry while the newest survive.
+    the cache-relevant variable names across matching executed ASTs and wire
+    names, avoiding another print or variable-name walk. Inserting past the
+    reduced bound evicts the least recently used entry.
     """
     monkeypatch.setattr(extension_module, "_MAX_DOC_KEY_CACHE_SIZE", 2)
     monkeypatch.setattr(extension_module, "_doc_key_cache", _DocKeyCache())
@@ -2898,9 +2896,8 @@ def test_check_schema_warns_unregistered_target() -> None:
 def test_check_schema_descends_into_union_types() -> None:
     """Union members are reachable in check_schema's audit walk.
 
-    GraphQL unions expose their constituent object types via ``.types``,
-    not ``.fields``. The schema walker must descend into ``.types`` so a
-    ``DjangoType`` reachable only through a union (e.g.
+    The walker uses graphql-core's schema possible-types API so a
+    ``DjangoType`` reachable through a union (e.g.
     ``list[ItemType | CategoryType]``) still participates in the audit.
     Without that, ``check_schema`` silently skips missing-target warnings
     for any relation that lives on a union-member type.
@@ -4902,9 +4899,8 @@ def test_consumer_prefetch_preserves_nested_fk_id_elision() -> None:
 def test_strictness_reaches_an_execution_with_no_stashable_context() -> None:
     """An armed guard fires without a ``context_value`` to stash on.
 
-    The strictness sentinel rides a request-context stash, which an execution
-    given ``None`` - or no ``context_value`` argument at all - cannot carry. The
-    guard belongs to the running extension, not to the context shape, so every
+    The strictness sentinel belongs to the optimizer's operation state.
+    An execution given ``None`` or no ``context_value`` still reads it, so every
     execution of the same unplanned relation reports the same N+1.
     """
     services.seed_data(1)

@@ -1,11 +1,9 @@
 """Shared connection contracts for sidecars, fetch modes, offset cursors, windows, and page bounds.
 
-A cycle-safe home for four correctness contracts that the optimizer planner
-(``optimizer/walker.py``) and the Relay resolver (``connection.py``) must spell
-IDENTICALLY, or optimizer-on and optimizer-off behavior can split:
+The nested connection planner and the Relay resolver share these rules:
 
 * The slice-window derivation (``derive_connection_window_bounds`` /
-  ``ConnectionWindowBounds``) - the walker decides which rows to prefetch into a
+  ``ConnectionWindowBounds``) - the nested planner decides which rows to prefetch into a
   window; the resolver later decides whether the annotated rows can be consumed
   and how to compute cursors / page flags. Both derive ``(offset, limit,
   reverse)`` from the same ``SliceMetadata.from_arguments`` engine and the same
@@ -23,25 +21,19 @@ IDENTICALLY, or optimizer-on and optimizer-off behavior can split:
   package's own validation constructs the client-facing error, so an exception
   from a consumer source or from row hydration is never caught and re-raised
   as one.
-* The connection sidecar kwarg names and the presence predicates over them -
-  the walker refuses to window-plan a sidecar-bearing nested connection, and
-  the resolver refuses to consume a window when sidecar kwargs are present
-  (spec-032 Decision 6). Those two decisions must always read the same kwarg
-  family, which is why the extraction and both predicates live here rather
-  than at either caller. A future sidecar (e.g. ``search``) is NOT a one-line
-  edit: ``connection_sidecar_inputs_from_kwargs`` returns a NAMED pair and
-  every caller destructures it, so a third member is a deliberate signature
-  change that surfaces at each consumer instead of being silently absorbed.
+* The connection sidecar kwarg names and activity predicates - an active sidecar
+  keeps the nested planner from building a window and the resolver from consuming
+  one (spec-033 Decision 6). Both paths read the same coerced Python-name arguments.
+  Callers unpack the fixed ``(filter_input, order_by_input)`` pair.
 * The window ``to_attr`` grammar (``relation_connection_to_attr``) - the
   planner lands a nested connection's window rows on the attribute it names,
   and the resolver probes the parent for that same attribute; a spelling the
   two disagree on reads as an unplanned connection and silently falls back
   per parent.
 
-This module depends on neither ``connection.py`` nor ``optimizer/walker.py`` so
-both can import it without a cycle. Every reader here takes arguments by Python
-name, already coerced: a resolver's from Strawberry, the planner's from
-graphql-core (``optimizer/selections.py::python_arguments``).
+The nested planner and resolver import this module without a dependency cycle.
+The resolver reads Strawberry's coerced arguments. The planner reads graphql-core's
+coerced arguments through ``optimizer/selections.py::python_arguments``.
 """
 
 from __future__ import annotations
@@ -82,13 +74,9 @@ _SuppliedT = TypeVar("_SuppliedT")
 CONNECTION_FILTER_KWARG = "filter"
 CONNECTION_ORDER_KWARG = "order_by"
 
-#: The sentinel row an n+1 next-page probe overfetches, in BOTH pagination
-#: domains: the window domain (a row-number ceiling or in-branch ``LIMIT``
-#: raised by this much) and the value domain (``connection.py``'s keyset page,
-#: which fetches ``page_size + this`` and truncates). The two derive their page
-#: flags differently - row-number based vs ``len``-based - and that difference is
-#: deliberate, but the SENTINEL COUNT is one fact, and it was a bare ``1``
-#: in each domain under a docstring claiming the arithmetic had a single owner.
+#: Rows overfetched to detect another row in the fetch direction. A window probe
+#: answers ``hasNextPage``. A materialized keyset page uses the extra row for
+#: ``hasNextPage`` in forward order or ``hasPreviousPage`` in backward order.
 NEXT_PAGE_PROBE_ROWS = 1
 
 
@@ -164,14 +152,13 @@ def connection_sidecar_inputs_from_kwargs(
 
 
 def is_supplied(value: _SuppliedT | UnsetType | None) -> TypeGuard[_SuppliedT]:
-    """Return whether a connection argument was actually supplied by the client.
+    """Return whether the effective argument value is active.
 
-    The connection surfaces' spelling of the package's ONE active-input rule,
-    ``utils/input_values.py::is_inactive_value`` (the exact inverse), so no
-    site re-types ``value is not None and value is not strawberry.UNSET``.
+    ``None`` and Strawberry UNSET are inactive. A non-null GraphQL variable default
+    is active even when the variables payload omits it. See
+    ``utils/input_values.py::is_inactive_value`` for the shared inactive-value rule.
 
-    A ``True`` answer narrows the value to its declared type minus
-    ``UnsetType`` / ``None``; a ``False`` answer narrows nothing.
+    Only a ``True`` answer narrows the value, excluding ``UnsetType`` and ``None``.
     """
     return not is_inactive_value(value)
 
@@ -207,18 +194,16 @@ def page_arguments(
 
 
 def has_connection_sidecar_input(*, filter_input: object, order_by_input: object) -> bool:
-    """Return whether either already-extracted sidecar input is present."""
+    """Return whether either effective sidecar input is active."""
     return is_supplied(filter_input) or is_supplied(order_by_input)
 
 
 def has_connection_sidecar_kwargs(kwargs: Mapping[str, object]) -> bool:
-    """Return whether a kwargs/arguments dict carries any sidecar input.
+    """Return whether the effective arguments contain an active sidecar.
 
-    The walker's fallback predicate (a sidecar-bearing nested connection is not
-    window-planned) and the resolver's "no sidecar" gate share this one rule.
-    It reads the arguments alone: a target set with a ``required`` own filter,
-    which runs its filter step with no ``filter:`` too, is a relation-level
-    refusal both sides read off the set
+    The nested planner's fallback predicate and the resolver's window gate share
+    this rule. Both read a target set's ``required`` own filter separately because
+    it runs its filter step even without a ``filter:`` argument
     (``django_strawberry_framework/filters/sets.py::FilterSet._requires_bound_form``).
     """
     filter_input, order_by_input = connection_sidecar_inputs_from_kwargs(kwargs)
@@ -258,8 +243,8 @@ class FetchMode(Enum):
 
     * ``COUNTED`` - annotate the per-partition ``Count(1) OVER (PARTITION BY)``.
       Fires when ``totalCount`` is observed OR on the ``first: 0`` shape
-      (``limit == 0``), whose marker IS a would-be sentinel (folding it into a
-      probe is a later refinement). Maps to ``with_total_count=True``.
+      (``limit == 0``), which uses a marker to retain the count for an empty page.
+      Maps to ``with_total_count=True``.
     * ``PROBED`` - serve ``hasNextPage`` from the count-free n+1 overfetch on a
       probe-eligible shape (plain ``first: N`` OR the bounded forward offset
       page) when ``hasNextPage`` is observed but ``totalCount`` is not. Maps to
@@ -270,11 +255,10 @@ class FetchMode(Enum):
     * ``NONE`` - no count-derived field is observable (an edges-only bounded
       forward page): neither a count nor a probe is needed.
 
-    ``COUNTED`` and ``PROBED`` are mutually exclusive (probe XOR count, the
-    invariant ``assert_window_fetch_mode`` enforces). ``CONSTANT_FALSE`` and
-    ``NONE`` both leave the window count-free with no probe - they yield the same
-    ``(with_total_count, next_page_probe)`` planner triple and differ only in the
-    resolve-time ``hasNextPage`` derivation (served ``False`` vs never read).
+    Count and probe are mutually exclusive. A window may use neither.
+    ``CONSTANT_FALSE`` and ``NONE`` leave both planner flags off. The resolver
+    serves ``False`` for an observed ``hasNextPage`` in the former shape. The latter
+    mode has no count-derived observer.
     """
 
     COUNTED = "counted"
@@ -305,8 +289,8 @@ class WindowRangePlan:
     marker rows, and count requirements cannot drift. ``limit`` is normalized
     (Relay's ``sys.maxsize`` sentinel becomes ``None`` = no upper bound);
     ``lower_bound`` is the exclusive forward-row-number floor; ``upper_bound``
-    is the inclusive ceiling; ``add_marker_rows`` keeps each partition's row 1
-    for ambiguous empty-window shapes; ``plain_first_page`` marks the
+    is the inclusive ceiling; ``add_marker_rows`` keeps each partition's absolute
+    first row for ambiguous empty-window shapes; ``plain_first_page`` marks the
     unambiguous ``first: N`` shape a renderer may express as plain
     ``ORDER BY``/``LIMIT``. The count-vs-probe policy is NOT a stored field: it
     is derived on demand from ``fetch_mode`` (the single ``FetchMode`` source of
@@ -326,22 +310,17 @@ class WindowRangePlan:
     an unbounded forward or reversed ``last``-only page is ``CONSTANT_FALSE``
     (``hasNextPage`` served as a constant ``False``, no count) and a bounded
     edges-only page is ``NONE`` (nothing count-derived is observable), both
-    count-free. On the offset page the
-    probe COMPOSES with ``add_marker_rows`` (the marker keeps each partition's
-    row 1 while the sentinel answers ``hasNextPage``), so probe and markers are
-    NOT mutually exclusive - but probe and count are (probe XOR
-    count is the standing invariant, enforced by ``assert_window_fetch_mode``).
-    The ``+1``
-    sentinel arithmetic lives in exactly one place - the ``_probe_increment``
-    primitive that both ``fetch_upper_bound`` and ``fetch_limit`` add to the
-    derived bounds the renderers read UNCONDITIONALLY; ``upper_bound`` /
-    ``limit`` keep their PAGE semantics (the resolver's split and the marker
-    predicate depend on that). The plan-time decision is ``fetch_mode`` (whose
-    ``PROBED`` value the planner maps to ``next_page_probe``); the resolver does
-    NOT re-derive it from the selection (same-argument aliases share one window
-    whose shape was fixed from the MERGED selection, so a per-alias re-derivation
-    would drift) - it reads the probe off the window's physical shape instead
-    (``connection.py::_resolve_from_window``, via the shared ``probe_shape``).
+    count-free. An offset page can keep both the marker and the probe sentinel.
+    For a counted keyset page, the absolute first row can also be an edge. Its
+    page-relative row number is zero when it falls outside that page.
+    ``assert_window_fetch_mode`` checks the two effective flags at the render
+    boundary: count and probe are mutually exclusive, and both may be off.
+
+    The renderers use ``fetch_upper_bound`` and ``fetch_limit``, which add
+    ``_probe_increment`` to the page bounds used by the splitter and marker
+    predicate. Same-argument aliases share the window planned from their merged
+    selection. The resolver reads the probe from the physical window shape
+    through ``probe_shape`` (``connection.py::_resolve_from_window``).
     """
 
     offset: int
@@ -355,25 +334,18 @@ class WindowRangePlan:
 
     @property
     def _probe_increment(self) -> int:
-        """The sentinel-row count the probe adds to a fetch bound (the sentinel iff probing).
+        """Return the extra row count added to each fetch bound.
 
-        The window domain's owner of the n+1 arithmetic: ``fetch_upper_bound``
-        and ``fetch_limit`` both add THIS instead of each spelling their own
-        ``+1``, so the two bounds cannot drift. Zero when the probe is off, so
-        both bounds equal their page semantics by construction. The sentinel
-        COUNT itself is ``NEXT_PAGE_PROBE_ROWS``, shared with the value domain's
-        keyset page in ``connection.py`` - which always probes, so it adds the
-        constant unconditionally rather than through this gate.
+        The increment is zero when the window probe is off. The fallback keyset page
+        adds the same constant whenever it fetches page rows.
         """
         return NEXT_PAGE_PROBE_ROWS if self.next_page_probe else 0
 
     @property
     def fetch_upper_bound(self) -> int | None:
-        """The inclusive row-number ceiling to FETCH (page bound plus the probe sentinel).
+        """Return the inclusive row-number ceiling, including the probe row if active.
 
-        Equals ``upper_bound`` whenever the probe is off (``_probe_increment`` is
-        zero), so every existing renderer call site and test is untouched by
-        construction; adds the one sentinel row for the probe shape.
+        When the probe is off, the fetch bound equals the page bound.
         """
         if self.upper_bound is None:
             return None
@@ -381,11 +353,9 @@ class WindowRangePlan:
 
     @property
     def fetch_limit(self) -> int | None:
-        """The plain-first-page in-branch ``LIMIT`` to FETCH (page size plus the probe sentinel).
+        """Return the lateral first-page ``LIMIT``, including the probe row if active.
 
-        The lateral fast branch reads this instead of ``limit``; equal to
-        ``limit`` when the probe is off (shares ``_probe_increment`` with
-        ``fetch_upper_bound``).
+        When the probe is off, the fetch limit equals the page limit.
         """
         if self.limit is None:
             return None
@@ -438,10 +408,9 @@ class WindowRangePlan:
         (``probe_shape`` / ``constant_false_shape``) off the window's physical
         shape instead (``connection.py::_resolve_from_window``).
 
-        Order matters: ``COUNTED`` wins first (``totalCount`` observed, or the
-        ``first: 0`` marker shape), so a ``probe_shape`` window with an observable
-        ``totalCount`` is counted, never probed - keeping ``PROBED`` and
-        ``COUNTED`` mutually exclusive (probe XOR count).
+        ``COUNTED`` wins when ``totalCount`` is observed or the page has the
+        ``first: 0`` marker shape. A probe-eligible page with an observed
+        ``hasNextPage`` uses ``PROBED`` only after that check.
         """
         if total_selected or self.limit == 0:
             return FetchMode.COUNTED
@@ -481,10 +450,9 @@ def window_range_plan(
     ``next_page_probe`` (the count-free ``hasNextPage`` overfetch) is honored
     on the ``plain_first_page`` shape AND the bounded forward offset page
     (``offset > 0`` with a positive ``limit``), and ignored everywhere else, so
-    a caller may pass the raw decision through without re-checking the shape. On
-    the offset page the probe COMPOSES with ``add_marker_rows`` (both fields set
-    at once); probe and count stay mutually exclusive by construction (probe XOR
-    count).
+    a caller may pass the raw decision through without re-checking the shape.
+    An offset page can set both ``next_page_probe`` and ``add_marker_rows``.
+    The render boundary enforces that count and probe are mutually exclusive.
 
     ``keyset_counted`` marks the COUNTED keyset-seek window (a ``cursor_field``
     connection resolving ``after:`` with an observable count): its row numbers
@@ -537,9 +505,8 @@ def assert_window_fetch_mode(range_plan: WindowRangePlan, *, with_total_count: b
     edge (``connection.py::_resolve_from_window``). The invariant is the
     EFFECTIVE state, not the raw flags - a ``next_page_probe`` request off a
     probe-eligible shape is inert (``window_range_plan`` drops it), so it may
-    coexist with the count harmlessly and is not rejected here. Probe and
-    ``add_marker_rows`` DO compose on the offset page (probe XOR count is the
-    only exclusion this enforces).
+    coexist with the count. Both effective flags may be off, and the probe can
+    run alongside ``add_marker_rows`` on an offset page.
 
     The single owner of the boundary check at the window entry point
     (``plans.py::apply_window_pagination``, which every strategy's windowed
@@ -566,22 +533,19 @@ def split_window_rows(
 ) -> tuple[list[_RowT], bool]:
     """Split annotated window ``rows`` into page rows and dropped sentinel rows.
 
-    Returns ``(page_rows, probe_row_seen)``. The one home for sentinel-row
-    exclusion, owning the sentinel shapes the window may carry. ``add_marker_rows``
-    and ``next_page_probe`` are NOT mutually exclusive: they COMPOSE on the
-    bounded forward offset page (marker keeps row 1, probe adds the sentinel past
-    the page), so the composed case is handled FIRST:
+    Return ``(page_rows, probe_row_seen)``. A bounded forward offset page can
+    carry both the partition marker and the probe sentinel.
 
     - ``add_marker_rows`` and ``next_page_probe`` (the composed offset page): the
       page proper is ``offset < rn <= upper_bound``; the marker (``rn == 1``) and
       the probe sentinel (``rn == fetch_upper_bound``) are both excluded from it.
       ``probe_row_seen`` reports whether the sentinel was present, which IS
       ``hasNextPage``.
-    - ``add_marker_rows`` alone (the ambiguous ``after:`` / ``first: 0`` /
-      unbounded offset shapes): each partition's row 1 is kept as a marker so an
-      empty page and a childless parent stay distinguishable. The page proper is
-      the rows past the offset (``limit == 0`` has no page at all);
-      ``probe_row_seen`` is ``False`` (markers do not signal a next page).
+    - ``add_marker_rows`` alone: the marker distinguishes an empty page from a
+      childless parent. The page includes rows past the offset, and a zero limit
+      returns no edges. A counted keyset page uses a page-relative row number
+      and a floor of zero, keeping the partition's first row when it belongs
+      to that page. ``probe_row_seen`` is ``False``.
     - ``next_page_probe`` alone (the count-free plain-first-page overfetch): the
       window fetched one row past the page (``rn == upper_bound + 1``). The page
       is the rows up to ``upper_bound``; ``probe_row_seen`` reports whether the
@@ -592,11 +556,6 @@ def split_window_rows(
     because both keep FORWARD row numbers and the lateral fast branch computes
     ``rn`` BEFORE its ``LIMIT`` applies, so the sentinel is always the
     ``rn == upper_bound + 1`` row regardless of which renderer produced it.
-    This helper plus the ``hasNextPage`` derivation in
-    ``connection.py::_resolve_from_window`` are the resolve-side surface the
-    keyset-cursor windows ride as well (a counted keyset seek numbers ``rn``
-    page-relatively, planned through ``window_range_plan(keyset_counted=...)``) -
-    everything else consumes ``(page_rows, probe_row_seen)`` unchanged.
     """
     row_list = list(rows) if not isinstance(rows, list) else rows
     if range_plan.add_marker_rows and range_plan.next_page_probe:

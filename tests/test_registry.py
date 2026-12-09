@@ -39,10 +39,7 @@ from django.db import models
 from strawberry import relay
 
 from django_strawberry_framework import DjangoType, finalize_django_types
-from django_strawberry_framework.connection import (
-    DjangoConnection,
-    _connection_type_cache,
-)
+from django_strawberry_framework.connection import _connection_type_for
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import (
     TypeRegistry,
@@ -54,6 +51,7 @@ from django_strawberry_framework.registry import (
 from django_strawberry_framework.types import finalizer as finalizer_module
 from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.types.relations import PendingRelationAnnotation
+from tests._connection_field_schemas import _make_node_type
 from tests._idioms import as_django_type, definition_raises
 from tests._soft_dependency import blocked_modules
 
@@ -1382,63 +1380,45 @@ def test_unregister_removes_from_types_primaries_definitions(
     assert fresh_registry.get_definition(item_type) is None
 
 
-def test_unregister_evicts_connection_type_cache_entry(
-    fresh_registry: TypeRegistry,
-    category_type: type[DjangoType],
-    item_type: type[DjangoType],
-) -> None:
-    """``unregister`` drops the type's generated-connection-class cache entry.
-
-    ``clear()`` already purges the whole identity-keyed cache; ``unregister`` promises "all traces"
-    of one type, so its eviction keeps the two public mutators consistent. Entries for OTHER types
-    survive.
+def test_unregister_evicts_connection_type_cache_entry() -> None:
+    """Unregistering one type releases its generated connection and preserves its sibling's.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-    _register(fresh_registry, Item, item_type)
-    _connection_type_cache[item_type] = DjangoConnection[DjangoType]
-    _connection_type_cache[category_type] = sentinel_kept = DjangoConnection[DjangoType]
-    try:
-        fresh_registry.unregister(item_type)
-        assert item_type not in _connection_type_cache
-        assert _connection_type_cache[category_type] is sentinel_kept
-    finally:
-        _connection_type_cache.pop(item_type, None)
-        _connection_type_cache.pop(category_type, None)
+    removed = _make_node_type("RemovedNode", total_count=None)
+    sibling = _make_node_type("SiblingNode", total_count=None)
+    removed_definition = removed.__django_strawberry_definition__
+    sibling_definition = sibling.__django_strawberry_definition__
+    removed_connection = _connection_type_for(removed, removed_definition)
+    sibling_connection = _connection_type_for(sibling, sibling_definition)
+
+    registry.unregister(removed)
+    registry.register(removed_definition)
+
+    assert _connection_type_for(removed, removed_definition) is not removed_connection
+    assert _connection_type_for(sibling, sibling_definition) is sibling_connection
 
 
-def test_unregister_refuses_a_connection_cache_that_is_not_a_dict(
-    fresh_registry: TypeRegistry,
-    monkeypatch: pytest.MonkeyPatch,
-    item_type: type[DjangoType],
-) -> None:
-    """The eviction reads ``connection._connection_type_cache`` by name; another shape raises."""
-    _register(fresh_registry, Item, item_type)
-    monkeypatch.setattr("django_strawberry_framework.connection._connection_type_cache", [])
-    with pytest.raises(TypeError, match="got list"):
-        fresh_registry.unregister(item_type)
-
-
-def test_unregister_tolerates_unimportable_connection_submodule(
-    fresh_registry: TypeRegistry,
-    item_type: type[DjangoType],
-) -> None:
-    """``unregister`` skips the connection cache when ``connection.py`` is not importable.
-
-    With ``connection.py`` poisoned in ``sys.modules``, the registry's own maps are still
-    cleaned.
+@pytest.mark.parametrize("finalized", [False, True], ids=["unregistered", "finalized"])
+def test_registry_clear_evicts_connection_without_per_type_teardown(*, finalized: bool) -> None:
+    """Connections built outside a mutable registration still reuse and clear their cache.
 
     Registry lifecycle: ``clear`` / ``unregister`` / teardown callbacks. A live request cannot show
     LIFO order, retry, or ImportError guards. No live sibling.
     """
-    connection_name = "django_strawberry_framework.connection"
+    node_type = _make_node_type("FullClearNode", total_count=None)
+    definition = node_type.__django_strawberry_definition__
+    if finalized:
+        registry.mark_finalized()
+    else:
+        registry.unregister(node_type)
 
-    _register(fresh_registry, Item, item_type)
-    with blocked_modules(connection_name):
-        # Must not raise even though connection.py cannot be imported.
-        fresh_registry.unregister(item_type)
-        assert fresh_registry.model_for_type(item_type) is None
+    connection = _connection_type_for(node_type, definition)
+    assert _connection_type_for(node_type, definition) is connection
+
+    registry.clear()
+    assert _connection_type_for(node_type, definition) is not connection
 
 
 def test_unregister_drops_the_types_pending_relations_from_finalization() -> None:

@@ -317,7 +317,7 @@ Registration is many-to-one, not one-to-one: several `DjangoType`s may register 
 
 Three registration collisions raise [`ConfigurationError`][glossary-configurationerror]: registering a second, different definition for one `DjangoType` class (so a class keeps its one model); declaring a second primary for a model that already has one; and flipping the `primary` flag on an otherwise idempotent re-register, because primary status is a declaration rather than a mutable property.
 
-A re-register is the same class object: the registry finds and removes a model's registered types by identity, so a consumer metaclass `__eq__` never decides whether a second `DjangoType` is new or which type `unregister` drops.
+The registry uses Python class keys and list membership semantics. Before finalization, re-registering the same definition object is idempotent when the declared primary flag matches its registration.
 
 The registry carries no `lazy_ref`. Definition-order independence is delivered by the placeholder annotation named under "Relation field conversion" plus the `finalize_django_types()` pass that reads it back from every unfinalized type — rather than by a lazy forward-reference factory. The candidate resolution approaches, and why deferred resolution won, are in the [rationale file][spec-001-rationale].
 
