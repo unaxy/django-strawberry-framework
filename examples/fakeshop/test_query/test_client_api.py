@@ -11,7 +11,7 @@ invalid selection; ``Response.extensions`` decoded from a holder mount's
 consumer extension and ``None`` from the shipped endpoint; a non-``dict``
 ``variables`` mapping (``MappingProxyType``, ``UserDict``) sent as JSON; the
 source-level non-JSON ``ValueError`` from a real 404 on both transport colors;
-the ``AsyncTestClient`` happy path (awaited transport, async decode), its
+the ``AsyncTestClient`` happy path (awaited transport, shared decode), its
 ``login()`` bracket including logout when the block raises, and its nested
 two-file multipart upload (the async color of ``test_uploads_api.py``'s sync
 upload, so the DoD's "multipart ... on both clients" is earned live on both);

@@ -162,14 +162,11 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
         files: dict[str, object] | None,
         assert_no_errors: bool | None,
     ) -> Response[_ResponseT]:
-        """Decode ``resp`` into the typed :class:`Response` + the ``assert_no_errors`` raise.
+        """Return the decoded GraphQL payload together with the raw Django response.
 
-        The un-colored tail both ``query()`` colors share: only
-        the ``request()`` call is sync/async-colored, so the ``_decode`` ->
-        ``Response`` construction -> spec-043 Decision 5 guard (an EXPLICIT raise, not a
-        bare ``assert``, so it survives ``python -O``) is written once. This
-        factors BELOW the not-calling-``super().query()`` decision, not around
-        it - the async color still owns its own ``await self.request(...)``.
+        When enabled, the error check raises on any non-``None`` ``errors`` value.
+        The explicit raise keeps the check active under ``python -O``
+        (spec-043 Decision 5).
         """
         # Upstream's ``_decode`` returns the decoded body ``Any``; a GraphQL response body is a
         # JSON object, whose members the engine's typed triple takes as they were decoded, so
@@ -262,12 +259,7 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
         """
         body: dict[str, object] = {"query": query}
 
-        # ``is not None`` (not truthiness): an explicit ``operation_name=""`` is
-        # a provided-but-malformed value, sent for the server to reject with a
-        # real GraphQL error rather than silently reinterpreted as "no operation
-        # name" - the module's fail-at-the-source posture. ``None`` (the default)
-        # omits the key entirely, never sending ``operationName: null`` (a
-        # validation error against a multi-operation document).
+        # Preserve an explicitly supplied empty name for the endpoint to handle.
         if operation_name is not None:
             body["operationName"] = operation_name
 
@@ -337,23 +329,16 @@ class TestClient(_GraphQLTestClientBase[Client]):
         ``strawberry_django``'s client; the two keyword-only extensions are
         package-owned (spec-043 Decision 6):
 
-        - ``operation_name=`` - sent as ``operationName`` whenever it is not
-          ``None`` (the default ``None`` omits the key entirely - never an
-          explicit ``operationName: null``, which is a GraphQL validation
-          error against a multi-operation document). An explicit ``""`` is a
-          *provided* value and IS sent, for the server to reject as the
-          malformed name it is, rather than silently reinterpreted as "no
-          operation name" (the module's fail-at-the-source posture).
+        - ``operation_name=`` - sent verbatim as ``operationName`` (``""``
+          included); ``None`` omits the key.
         - ``url=`` - a per-call endpoint override, honored for this one
           request only and never persisted on the client.
 
-        With ``assert_no_errors=True`` (this client's default - the
-        unittest-flavored ``GraphQLTestMixin.query()`` defaults to ``False``,
-        matching its own upstream) a response carrying ``errors`` raises
-        ``AssertionError`` with the errors list as the message (an explicit
-        raise, so it survives ``python -O``). Tests that *expect* errors pass
-        ``assert_no_errors=False`` and assert on ``res.errors`` - remember
-        GraphQL returns HTTP 200 with an ``errors`` key for most failures.
+        With ``assert_no_errors=True`` (this client's default), any non-``None``
+        decoded ``errors`` value raises ``AssertionError`` with that value as
+        the message. The explicit raise survives ``python -O``. To inspect
+        expected GraphQL errors, pass ``assert_no_errors=False`` and assert on
+        ``res.errors``. ``GraphQLTestMixin.query()`` defaults to ``False``.
 
         ``files=`` switches the post to multipart. Each key is the variable
         path the file binds to, and ``variables`` must carry a ``None``
@@ -437,10 +422,6 @@ class AsyncTestClient(_GraphQLTestClientBase[AsyncClient]):
         """
         body = self._build_body(query, variables, files, operation_name)
 
-        # ``request()`` is sync-shaped but returns whatever the wrapped
-        # client's ``post()`` returns - an awaitable here, because the wrapped
-        # client is ``AsyncClient`` (upstream's ``cast("Awaitable", ...)`` as
-        # a plain await).
         resp = await self.request(body, headers, files, url=url)
         return self._finish_response(resp, files=files, assert_no_errors=assert_no_errors)
 
@@ -461,11 +442,11 @@ class AsyncTestClient(_GraphQLTestClientBase[AsyncClient]):
 class GraphQLTestMixin:
     """The graphene-django-shaped unittest mixin: ``self.query(...)`` + assertion helpers.
 
-    Compose it over any ``unittest.TestCase``-family base (``GraphQLTestCase``
-    and ``GraphQLTransactionTestCase`` are the two-line concrete
-    combinations); the mixin is deliberately state-free beyond ``GRAPHQL_URL``
-    and reads only ``self.client`` - Django's ``TestCase`` provides it, and a
-    consumer's custom base works the same way (spec-043 Decision 10).
+    Compose it over a test case that provides ``self.client`` as a Django test
+    client and the standard unittest assertions. :class:`GraphQLTestCase`
+    and :class:`GraphQLTransactionTestCase` supply those through their Django
+    test case bases. The mixin's only setting is ``GRAPHQL_URL``
+    (spec-043 Decision 10).
 
     ``query()`` delegates to a :class:`TestClient` constructed over the test
     case's own ``self.client``, so ``self.client.force_login(...)``, cookie
@@ -521,15 +502,12 @@ class GraphQLTestMixin:
         resp: Response[_ResponseT],
         msg: str | None = None,
     ) -> None:
-        """Assert the response is HTTP 200 AND carries no GraphQL ``errors``.
+        """Assert HTTP 200 and that the decoded ``errors`` value is ``None``.
 
-        Both of graphene's checks, against the typed :class:`Response`;
-        failures carry the decoded content (or ``msg``) as the message -
-        both fields, so a non-200 whose body has no ``errors`` key still
-        fails with something readable.
+        Fail with ``msg`` if supplied, or with the decoded ``errors`` and
+        ``data`` values.
         """
         details = msg if msg is not None else {"errors": resp.errors, "data": resp.data}
-        # The mixin delegates to the host TestCase's assertions, so a bare `assert` would be wrong.
         self.assertEqual(resp.response.status_code, 200, details)  # noqa: PT009 - the mixin delegates to the host TestCase
         self.assertIsNone(resp.errors, details)  # noqa: PT009 - the mixin delegates to the host TestCase
 
@@ -538,11 +516,9 @@ class GraphQLTestMixin:
         resp: Response[_ResponseT],
         msg: str | None = None,
     ) -> None:
-        """Assert the response carries GraphQL ``errors``.
+        """Assert that decoded ``errors`` is nonempty, regardless of HTTP status.
 
-        Deliberately no status assertion - even with errors, GraphQL returns
-        HTTP 200 (graphene's own warning, kept). Failures carry the decoded
-        ``data`` (or ``msg``) as the message.
+        Fail with a nonempty ``msg`` or with the decoded ``data`` value.
         """
         self.assertTrue(resp.errors, msg or resp.data)  # noqa: PT009 - delegates to the host TestCase
 

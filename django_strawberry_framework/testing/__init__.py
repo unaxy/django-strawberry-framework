@@ -1,7 +1,7 @@
 """Consumer test utilities for GraphQL clients, connection wrapping, and Relay GlobalID helpers.
 
-Currently exports
------------------
+Public testing API
+------------------
 
 - :class:`TestClient` / :class:`AsyncTestClient` - live ``/graphql/`` HTTP
   test clients for consumer test suites: thin wrappers over
@@ -18,26 +18,12 @@ Currently exports
   :class:`GraphQLTransactionTestCase` - the graphene-django-shaped unittest
   family: ``self.query(...)`` through the test case's own ``self.client``,
   plus the ``assertResponseNoErrors`` / ``assertResponseHasErrors`` helpers.
-- :func:`safe_wrap_connection_method` - cooperative wrap helper that
-  declines to clobber Django's ``_DatabaseFailure`` wrapper, so Django
-  Trac #37064's ``AttributeError: 'function' object has no attribute
-  'wrapped'`` at ``tearDownClass`` cannot start from it. Mirrors
-  ``django-debug-toolbar``'s wrap-time isinstance check at
-  :func:`debug_toolbar.panels.sql.tracking.wrap_cursor`.
-- :func:`global_id_for` / :func:`decode_global_id` - the public Relay test
-  helpers, importable at the dotted
-  ``django_strawberry_framework.testing.relay`` submodule path (NOT
-  re-exported here - the dotted submodule path is the public one). Minting the
-  strategy-aware encoded ``GlobalID`` a finalized Relay-Node-shaped type
-  emits, and decoding one back to ``(target_type, node_id)``, each optionally
-  under a given ``schema=`` (the published type names a ``type``-strategy id
-  carries) - see :mod:`django_strawberry_framework.testing.relay` for the full
-  contract, including the secondary-emitter decode asymmetry. Keeping them out of this
-  ``__init__`` also keeps ``import django_strawberry_framework.testing``
-  light - the submodule's ``types``-package imports are paid only by suites
-  that import it (the client module's own ``django.test`` /
-  ``strawberry.test`` imports are already paid by any process running Django
-  tests, which is the only process that imports ``testing`` at all).
+- :func:`safe_wrap_connection_method` - installs a connection-method wrapper
+  unless Django's ``_DatabaseFailure`` guard holds the slot (Django Trac
+  #37064); the caller restores what it wrapped.
+- :func:`global_id_for` / :func:`decode_global_id` - Relay GlobalID mint and
+  decode helpers, imported from :mod:`django_strawberry_framework.testing.relay`
+  (not re-exported here); that module states their contract.
 """
 
 from django_strawberry_framework.testing._wrap import safe_wrap_connection_method

@@ -1646,17 +1646,11 @@ def test_create_item_login_bracket_via_test_client() -> None:
 
 @pytest.mark.django_db
 def test_operation_name_dispatch_via_test_client() -> None:
-    """spec-043 scenarios 1 + 3: the typed ``Response`` and ``operationName`` dispatch.
+    """A named operation selects the second operation through the test client.
 
-    A two-operation document with ``operation_name="ItemNames"`` executes ONLY
-    the named SECOND operation (an ``allItems``-only ``data`` proves the name
-    rode the JSON body); the same document with no ``operation_name`` executes
-    the FIRST operation - Strawberry's HTTP layer defaults an absent
-    ``operationName`` to the document's first operation (verified live; bare
-    graphql-core would instead error with "Must provide operation name"), so
-    the first-operation result is the absent-key proof. The named call doubles
-    as the JSON happy path: variables in the envelope, the typed ``errors`` /
-    ``data`` split, and the raw ``HttpResponse`` riding along.
+    With no operation name, Strawberry selects the first operation in this
+    document. The named call also checks that variables reach the selected
+    operation and that the decoded result carries the raw HTTP response.
     """
     seed_data(1)
     document = """

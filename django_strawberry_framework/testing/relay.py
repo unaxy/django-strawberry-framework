@@ -5,37 +5,24 @@ The two helpers consumer test suites use to mint and assert the durable
 Decision 10). Lives under ``testing/`` (not the package root) because the
 audience is consumer *test suites*.
 
-- ``global_id_for(type_cls, id, *, schema=None)`` mints the encoded
-  ``GlobalID`` string a **finalized Relay-Node-shaped** type emits for a pk.
-  The payload follows the type's finalize-stamped strategy: ``model`` /
-  ``type+model`` emit the model label (``app_label.modelname``); ``type`` emits
-  the GraphQL type name - under ``schema`` the name that schema published for
-  the type (the slot its ``id`` field emits, whatever ``NameConverter`` the
-  schema runs); with no schema the ``graphql_type_name``, the default
-  converter's spelling, which is the live slot exactly when no consumer
-  converter renames the type. ``callable`` / ``custom`` raise
-  ``ConfigurationError`` - those encoders run on a live ``root`` the helper
-  does not have, so it cannot promise the emitted payload (a consumer with a
-  custom encoder owns its own test helper). Finalize first: the strategy is
-  stamped at finalization, so an unfinalized type (and a finalized
-  non-Relay-Node type) raises too.
-- ``decode_global_id(gid, *, schema=None)`` is the public re-export of
-  ``django_strawberry_framework.types.relay.decode_global_id`` - same uniform
-  ``ConfigurationError`` contract and ``(target_type, node_id)`` return; the
-  internal signature is already consumer-shaped. Pass the schema the id came
-  from for a ``type``-strategy id minted under a type-renaming converter.
+``global_id_for`` uses a finalized Relay-Node type from the active registry.
+The node ID slot contains ``str(id)``. The ``model`` and ``type+model``
+strategies use the Django model label (``app_label.modelname``) in the type
+slot. The ``type`` strategy uses the supplied schema's published name or
+the default converter's spelling if no schema is supplied. For an ID from
+a converter that renames the type, pass the emitting schema to both helpers.
 
-Asymmetry contract (Decision 10): a SECONDARY model-label
-emitter mints the payload it genuinely emits, while decode routes that same
-payload to the model's PRIMARY via ``registry.get(model)`` - so
-``decode_global_id(global_id_for(T, pk)) == (T, str(pk))`` holds only for
-lone/primary model-label types and for ``type``-strategy payloads (both calls
-given the same ``schema``, or neither). Documented, not "fixed": it is exactly
-the routing a live ``node(id:)`` performs on the same id.
+``callable`` / ``custom`` raise ``ConfigurationError`` - those encoders run
+on a live ``root`` the helper does not have, so it cannot promise the emitted
+payload (a consumer with a custom encoder owns its own test helper).
 
-Importing this submodule (not ``testing/__init__``) is the public path; it
-also keeps ``import django_strawberry_framework.testing`` light - the
-``types``-package imports below are paid only by suites that use the helpers.
+``decode_global_id`` returns ``(target_type, node_id)`` and raises
+``ConfigurationError`` when it cannot decode the ID. Given the same
+``schema`` (or none), a type-name payload decodes to the emitting type; a
+model-label payload decodes to the model's lone or primary type, even when a
+secondary type emitted it, as a live ``node(id:)`` does.
+
+Import both helpers from ``django_strawberry_framework.testing.relay``.
 """
 
 from typing import TYPE_CHECKING
@@ -70,15 +57,10 @@ def global_id_for(
 ) -> str:
     """Return the encoded ``GlobalID`` string ``type_cls`` emits for ``id``.
 
-    Reads the finalize-stamped ``effective_globalid_strategy`` (never the
-    setting), so the helper is consistent-by-construction with live emission;
-    under a ``type`` strategy the slot is the name ``schema`` published for the
-    type when a schema is given (``ConfigurationError`` if that schema publishes
-    no Relay-Node object type for it), else the ``graphql_type_name``. Raises
-    ``ConfigurationError`` for an input without a registered definition
-    (``registry.py::TypeRegistry.get_definition``), unfinalized types,
-    finalized non-Relay-Node types, and ``callable`` / ``custom`` strategies
-    (see the module docstring for the full contract).
+    Raises ``ConfigurationError`` for a type missing from the active registry,
+    an unfinalized or non-Relay-Node type, a ``callable`` or ``custom``
+    strategy, or a ``schema`` that does not publish a ``type``-strategy type
+    as a Relay node.
     """
     definition = registry.get_definition(type_cls)
     if definition is None:
@@ -101,8 +83,6 @@ def global_id_for(
         )
     strategy = definition.effective_globalid_strategy
     if strategy is None:
-        # Finalized but never stamped -> a non-Relay-Node DjangoType (the
-        # stamp is written only for Relay-Node-shaped types).
         raise ConfigurationError(
             f"global_id_for: {definition.graphql_type_name} {_RELAY_NODE_GATE_LEAD} "
             f"{_RELAY_NODE_GATE_INHERIT_TAIL}",
@@ -131,6 +111,5 @@ def global_id_for(
     # the gate above), so the model-label payload comes from the exact code path
     # the live ``resolve_typename`` closure runs; the schema-less ``type`` payload
     # is the default converter's spelling of the type name.
-    # The gate above proved ``definition.origin is type_cls``.
     payload = encode_typename(definition, strategy, definition.origin, None)
     return str(relay.GlobalID(type_name=payload, node_id=str(id)))

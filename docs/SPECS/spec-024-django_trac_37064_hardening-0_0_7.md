@@ -28,9 +28,9 @@ Boxes are left unticked; the `Status:` line above is the source of truth for wha
 
 ## Problem statement
 
-`django.test.testcases.SimpleTestCase._add_databases_failures` wraps every "disallowed" connection method on every non-permitted alias in a private `_DatabaseFailure` object at `setUpClass`. Its symmetric partner `_remove_databases_failures` unwraps them at `tearDownClass` by reading `method.wrapped` **unconditionally**.
+Django installs a private `_DatabaseFailure` on each guarded method of a disallowed connection during class setup. Its cleanup restores those methods by reading `method.wrapped`.
 
-If anything replaces `connection.<method>` between the two hooks — a consumer `setUp`, debug middleware, an instrumentation library, a mock — the attribute is no longer a `_DatabaseFailure` and teardown raises:
+If a consumer replaces one of Django's wrappers with a plain function and leaves it in place, Django's class cleanup raises:
 
 ```
 AttributeError: 'function' object has no attribute 'wrapped'
@@ -49,7 +49,7 @@ The test body itself passes; the crash is at class teardown and is unrecoverable
 ## Non-goals
 
 1. Restoration on the consumer's behalf. `safe_wrap_connection_method` handles the wrap step only.
-2. Changing Django's teardown. A wrapper installed some other way and left in place crashes Django's `tearDownClass` exactly as it does without the package.
+2. Changing Django's class cleanup. A plain callable left over a `_DatabaseFailure` can still raise `AttributeError` during cleanup.
 3. Upstreaming. Already attempted and closed `wontfix`.
 4. Any consumer-facing pytest plugin or multi-database test-case base class.
 
@@ -121,7 +121,7 @@ class _MyTest(TransactionTestCase):
 
 `safe_wrap_connection_method(connection, method_name, wrapper)` returns `True` when it installed `wrapper`, and `False` when Django's `_DatabaseFailure` was already at the named attribute and the wrap was declined (the connection method is left untouched). The check is an `isinstance` against `django.test.testcases._DatabaseFailure`, the same private class `django-debug-toolbar` checks. Any callable is accepted, including an instance with `__call__`. It raises `TypeError` when `wrapper` is not callable — validated at the wrap site so a typo (passing `connection.cursor()`, the cursor object, instead of a callable) surfaces there rather than as a delayed failure deep in Django's ORM machinery. The `TypeError` message does **not** interpolate `wrapper`: the object is consumer-supplied and a hostile or broken `__repr__` would replace the intended `TypeError` with whatever the repr raises.
 
-Restoration is the consumer's. The helper handles the wrap step only; the docstring carries the worked `setUp` / `tearDown` shape. A wrapper the helper installed and the consumer never restored crashes Django's teardown (Trac #37064); restoring also leaves a clean slot for the next `setUpClass` and for other libraries' wrap-time checks.
+Restoration is the consumer's. The helper handles the wrap step only; the docstring carries the worked `setUp` / `tearDown` shape. Django's class cleanup restores only its own `_DatabaseFailure` wrappers, so a wrapper the consumer never restored stays on the connection for later tests.
 
 Pinned by `tests/testing/test_wrap.py::test_safe_wrap_connection_method_installs_wrapper_when_no_database_failure`, `…::test_safe_wrap_connection_method_declines_when_database_failure_in_place`, `…::test_safe_wrap_connection_method_works_on_arbitrary_method_names`, `…::test_safe_wrap_connection_method_leaves_djangos_teardown_a_clean_unwrap`, `…::test_safe_wrap_connection_method_raises_on_non_callable_wrapper`, `…::test_safe_wrap_connection_method_keeps_type_error_boundary_for_hostile_repr`, `…::test_safe_wrap_connection_method_accepts_callable_class_instance`, and `…::test_safe_wrap_connection_method_raises_attribute_error_on_missing_method`.
 

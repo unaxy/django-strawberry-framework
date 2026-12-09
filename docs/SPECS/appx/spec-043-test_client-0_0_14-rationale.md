@@ -226,9 +226,8 @@ Spec: [Decision 9][d9].
   encodes the data dict itself only when `content_type` is the default sentinel value; passing the
   constant explicitly is equivalent today but couples to the constant's identity. The omission,
   plus the comment, is the documented idiom.
-- **Gate `operationName` on truthiness (`if operation_name:`).** An explicit `""` would be
-  silently reinterpreted as "no operation name"; gating on `is not None` sends it for the server to
-  reject with a real GraphQL error.
+- **Gate `operationName` on truthiness (`if operation_name:`).** This would drop an explicit `""`.
+  The `is not None` check sends it unchanged for the endpoint to handle.
 
 ### Decision 10 — Mixin-first: `GraphQLTestMixin` composes over `TestClient`
 

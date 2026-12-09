@@ -11,14 +11,15 @@ Construction-time and throwaway-strategy residue of
   ``examples/fakeshop/test_query/test_node_refetch_api.py::test_global_id_for_mints_the_type_name_id_each_type_emits``
 - ``type+model``-strategy mint equals the emitted id:
   ``examples/fakeshop/test_query/test_globalid_filter_strategies_api.py::test_global_id_for_mints_the_type_plus_model_id_the_type_emits``
+- Minting IDs under a type-renaming converter:
+  ``examples/fakeshop/test_query/test_globalid_naming_api.py::test_connection_edge_and_nested_relation_ids_carry_the_published_name``
 
-What stays here has no fakeshop wire: the ``schema=`` mint under a
-type-renaming converter (the live rows in
-``examples/fakeshop/test_query/test_globalid_naming_api.py`` read emitted ids
-off the wire, never through this helper), ``callable`` / ``custom`` /
+What stays here has no fakeshop wire: the schema-less spelling beside the
+``schema=`` one under a renaming converter, ``callable`` / ``custom`` /
 unfinalized / non-Node / stale-registry / non-class refusals, the
-Phase-3-stamped-unfinalized gate, ``decode_global_id`` identity re-export, and
-int/str/UUID round-trips through the helper (kanban UUID types are non-Relay).
+stamped-but-unfinalized gate, the ``decode_global_id`` identity re-export,
+and int/str/UUID round-trips through the helper (kanban UUID types are
+non-Relay).
 """
 
 import uuid
@@ -234,14 +235,7 @@ def test_global_id_for_rejects_stale_definitions() -> None:
 def test_global_id_for_strategy_stamped_but_unfinalized_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A Phase-3 failure leaves the strategy stamped but ``finalized=False`` -> raise.
-
-    ``install_globalid_typename_resolver`` stamps ``effective_globalid_strategy``
-    in Phase 2.5, BEFORE Phase 3 flips ``finalized``. If Phase 3
-    (``strawberry.type``) raises, the type carries a non-None strategy yet is
-    not finalized; ``global_id_for`` must gate on ``finalized`` and still raise
-    the finalize-first error rather than mint an id (spec-032).
-    """
+    """A strategy stamp alone does not let an unfinalized type mint an ID."""
     category_node = _make_node_type("CategoryNode")
 
     def _boom(*_args: object, **_kwargs: object) -> NoReturn:
@@ -252,7 +246,6 @@ def test_global_id_for_strategy_stamped_but_unfinalized_raises(
         finalize_django_types()
 
     definition = category_node.__django_strawberry_definition__
-    # The stamp landed in Phase 2.5; Phase 3 never completed.
     assert definition.effective_globalid_strategy == "model"
     assert definition.finalized is False
 
@@ -264,7 +257,7 @@ def test_global_id_for_strategy_stamped_but_unfinalized_raises(
 
 
 # ---------------------------------------------------------------------------
-# decode_global_id re-export + the round-trip / asymmetry contract
+# Public decoder identity and ID round-trips
 # ---------------------------------------------------------------------------
 
 

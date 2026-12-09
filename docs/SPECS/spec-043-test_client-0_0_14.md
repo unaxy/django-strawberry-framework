@@ -410,11 +410,10 @@ is dropped (Decision 9).
   the project-wide endpoint default (`"/graphql"`).
 
 Borrowed: the mixin-first shape and all three class names, the assertion
-helper names and their **semantics** (no-errors asserts HTTP 200 too; both
-raise with the decoded content as the failure message), `operation_name`
-support, and the settings-knob idea under the package's own dict. The mixin's
-`query()` delegates to the package `TestClient` rather than a module-level
-function, so the body-building logic exists once (Decision 10).
+helper names (their predicates read the decoded `Response`, Decision 10),
+`operation_name` support, and the settings-knob idea under the package's own
+dict. The mixin's `query()` delegates to the package `TestClient` rather than a
+module-level function, so the body-building logic exists once (Decision 10).
 
 ### Explicitly do not borrow
 
@@ -559,8 +558,8 @@ Consumer-visible behavior:
   `variables` when non-empty and `operationName` when `operation_name` is not
   `None`; the POST carries `content_type="application/json"`; the return is
   the typed `Response(errors, data, extensions, response)`. With
-  `assert_no_errors=True` (the default) a response carrying `errors` raises
-  `AssertionError` immediately.
+  `assert_no_errors=True` (the default), any non-`None` decoded `errors`
+  value raises `AssertionError` immediately.
 - **The mixin's `query()` is the same call routed through the test case's own
   `self.client`** (so `self.client.force_login(...)`, cookie state, and
   per-test-case client configuration all apply), returning the same typed
@@ -818,11 +817,9 @@ two keyword-only extensions **after** the base's positional parameters
 (`query, variables, headers, files, assert_no_errors`), so strawberry-django
 migrants' positional calls keep working: **`operation_name=`** and a per-call
 **`url=`** endpoint override (Decision 7). The Strawberry base cannot send
-`operationName` at all; multi-operation documents need it. The body carries
-`operationName` whenever `operation_name` is not `None` — the default `None`
-omits the key (never an explicit `null`, a validation error against a
-multi-operation document), and an explicit `""` is a *provided* value and is
-sent, for the server to reject as malformed.
+`operationName` at all; multi-operation documents need it to run any operation
+but the first. The body omits `operationName` when `operation_name` is `None`
+and sends any supplied string verbatim, `""` included.
 
 **No `mutate()`.** Neither upstream ships one. A mutation is an operation; it
 posts through `query()`.
@@ -954,10 +951,10 @@ Alternatives rejected: [rationale][rationale-d9].
 
 ### Decision 10 — Mixin-first: `GraphQLTestMixin` composes over `TestClient`; the graphene assertion helpers keep their names, typed-Response-shaped
 
-The reusable unittest piece is `GraphQLTestMixin` (graphene's convention:
-consumers with their own custom TestCase base compose the mixin in directly);
-`GraphQLTestCase` and `GraphQLTransactionTestCase` are the two-line concrete
-combinations. The mixin's surface:
+The reusable unittest piece is `GraphQLTestMixin`. Its host supplies a Django
+test client as `self.client` and the standard unittest assertions.
+`GraphQLTestCase` and `GraphQLTransactionTestCase` supply both through their
+Django test case bases. The mixin's surface:
 
 - **`GRAPHQL_URL = None`** — the per-class endpoint override (Decision 7).
 - **`query(query, *, variables=None, operation_name=None, headers=None,
@@ -981,15 +978,13 @@ combinations. The mixin's surface:
   behavior, and both docstrings say so.
 - **`assertResponseNoErrors(resp, msg=None)`** — asserts
   `resp.response.status_code == 200` **and** `resp.errors is None`, failing
-  with `msg` or the decoded `{"errors": ..., "data": ...}` content, so a
-  non-200 whose body has no `errors` key still fails readably.
+  with `msg` if supplied or the decoded `{"errors": ..., "data": ...}` content.
 - **`assertResponseHasErrors(resp, msg=None)`** — asserts `resp.errors` is
-  non-empty, failing with `msg` or the decoded `data`; deliberately no status
-  assertion (GraphQL returns 200 with errors).
+  nonempty regardless of HTTP status, failing with a nonempty `msg` or the
+  decoded `data`.
 
-The mixin is state-free beyond `GRAPHQL_URL` and reads only `self.client`; it
-owns **no** body-building, decoding, or endpoint logic — that is the delegate
-client's, so the logic exists once.
+The mixin's only setting is `GRAPHQL_URL`. It delegates body building,
+decoding, and endpoint resolution to `TestClient`.
 
 Alternatives rejected: [rationale][rationale-d10].
 
@@ -1148,16 +1143,13 @@ Reuse is named per item, and deliberate *non*-reuse carries its reason.
   `django_db(transaction=True)` (or seed through a `transactional_db` sync
   fixture) and rely on [`tests/conftest.py`][tests-conftest]'s async-connection
   hygiene, as every async DB test does.
-- **`operationName` is omitted when `None`, never `null`** — a `null`
-  `operationName` against a multi-operation document is a GraphQL validation
-  error, and an absent key against a single anonymous operation is the
-  spec-correct shape. An explicit `""` is sent (Decision 6).
+- **`operationName`** is omitted for `None` and sent verbatim otherwise, `""`
+  included (Decision 6).
 - **`Response` equality / reprs.** The dataclass carries a live
   `HttpResponse`; reprs stay readable (dataclass default) and tests assert
   fields, never whole `Response` objects.
-- **Mixin on a custom TestCase base.** The mixin reads only `self.client` and
-  its own class attribute; composing it over a consumer's custom base works
-  exactly as graphene documents.
+- **Mixin on a custom test case base.** The host supplies `self.client` as a
+  Django test client and provides the standard unittest assertions (Decision 10).
 
 ## Test plan
 
@@ -1184,11 +1176,11 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
    `examples/fakeshop/test_query/test_client_api.py::test_assert_no_errors_default_raises_with_the_errors_list`.
 3. **`operation_name` dispatch.** A two-operation document with
    `operation_name="ItemNames"` executes only the named second operation; the
-   same document with **no** `operation_name` executes the *first* operation
-   (Strawberry's HTTP layer defaults an absent `operationName` to it) —
-   `::test_operation_name_dispatch_via_test_client`, proving the key is sent
-   when given and absent when not. The explicit-`""`-is-sent contract is
-   package-tier, `::test_build_body_sends_empty_operation_name_instead_of_dropping_it`.
+   same document with no `operation_name` executes the first operation on
+   this Strawberry endpoint (`::test_operation_name_dispatch_via_test_client`).
+   `::test_build_body_sends_empty_operation_name_instead_of_dropping_it`
+   inspects the envelope directly for omission with `None` and transmission
+   of an explicit `""`.
 4. **`login()` scoping.** A write-auth-gated `createItem`: denied anonymous,
    succeeds inside `with client.login(user_with_perm):`, denied again after the
    block, on one client instance —

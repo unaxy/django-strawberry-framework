@@ -194,7 +194,7 @@ class _LenFalsyAsyncTransport(_RecordingAsyncTransport):
 
 
 class _MixinProbe(GraphQLTestMixin):
-    """A bare mixin composition proving ``query()`` reads only ``self.client``.
+    """A custom mixin host for testing Django client delegation and endpoint selection.
 
     It declares the host surface the mixin is typed against: the Django client slot and the
     three unittest assertions the helpers call.
@@ -379,16 +379,10 @@ def test_build_body_multipart_accepts_a_non_dict_variables_mapping(
 
 
 def test_build_body_sends_empty_operation_name_instead_of_dropping_it() -> None:
-    """An explicit ``operation_name=""`` rides the body; the default ``None`` omits the key.
+    """Preserve an explicit empty operation name in the JSON envelope.
 
-    The owned ``_build_body`` gates ``operationName`` on ``is not None``, not
-    truthiness: a provided empty string is a malformed value sent for the server
-    to reject with a real GraphQL error, not silently reinterpreted as "no
-    operation name" (the module's fail-at-the-source posture). ``None`` (the
-    default) omits the key entirely - never an ``operationName: null`` the server
-    would reject as a validation error against a multi-operation document. No
-    fakeshop live vehicle can pin the *absence* of the key, so it is pinned
-    against the builder directly here.
+    The builder omits ``operationName`` for ``None``. Inspect the envelope
+    directly because the endpoint can treat a missing key and null alike.
     """
     client = TestClient()
 

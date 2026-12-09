@@ -53,23 +53,12 @@ def safe_wrap_connection_method(
     connection method is left untouched. If it isn't, ``wrapper`` is
     installed and the helper returns ``True``.
 
-    The reason this matters: Django's
-    :meth:`django.test.testcases.SimpleTestCase._add_databases_failures`
-    installs a ``_DatabaseFailure`` wrapper on every "disallowed"
-    connection method at ``setUpClass``, and the symmetric
-    ``_remove_databases_failures`` unwraps them at ``tearDownClass``
-    by reading ``method.wrapped``. If any third-party code (or
-    ``setUp``) overwrites that ``_DatabaseFailure`` with a plain
-    callable, the upstream teardown crashes with
-    ``AttributeError: 'function' object has no attribute 'wrapped'``
-    (Django Trac #37064, closed ``wontfix`` -
+    Django installs a ``_DatabaseFailure`` wrapper on each guarded method
+    of a disallowed connection during class setup. During class cleanup
+    it restores those methods by reading ``method.wrapped``. Replacing
+    Django's wrapper with a plain callable and leaving it in place can
+    raise ``AttributeError`` during cleanup (Django Trac #37064,
     <https://code.djangoproject.com/ticket/37064>).
-
-    This helper declines to clobber Django's wrapper in the first
-    place. Mirror precedent: ``django-debug-toolbar``'s
-    :func:`debug_toolbar.panels.sql.tracking.wrap_cursor` ships the
-    same isinstance check at its own wrap site. See
-    <https://github.com/django-commons/django-debug-toolbar/blob/main/debug_toolbar/panels/sql/tracking.py>.
 
     **Restoration semantics.** This helper handles only the wrap step.
     Consumers who need to restore the original method in ``tearDown``
@@ -100,11 +89,9 @@ def safe_wrap_connection_method(
                     self._connection.cursor = self._original_cursor
                 super().tearDown()
 
-    Omitting the ``tearDown`` restoration leaves ``wrapper`` in place
-    over the slot Django's teardown unwraps, which crashes there
-    (Trac #37064); restoring also lets debug-toolbar-style
-    wrap-time-isinstance checks in OTHER libraries find a clean slot
-    on the next ``setUpClass``.
+    Django's class cleanup restores only its own ``_DatabaseFailure``
+    wrappers, so a wrapper left unrestored stays on the connection for
+    later tests.
 
     Args:
         connection: A Django ``BaseDatabaseWrapper`` instance (i.e.
@@ -122,12 +109,8 @@ def safe_wrap_connection_method(
         (the connection method is left untouched).
 
     Raises:
-        TypeError: If ``wrapper`` is not callable. Validated at the
-            wrap site so a typo (e.g. passing ``connection.cursor()``
-            - the cursor object, not a callable - instead of
-            ``lambda: connection.cursor()``) surfaces here rather than
-            as a delayed ``TypeError`` deep inside Django's ORM
-            machinery at the next ``connection.<method>()`` call.
+        TypeError: If ``wrapper`` is not callable.
+        AttributeError: If ``connection`` has no ``method_name`` attribute.
 
     """
     _require_callable_wrapper(wrapper)
