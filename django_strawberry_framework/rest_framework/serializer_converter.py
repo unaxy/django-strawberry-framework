@@ -11,20 +11,18 @@ It is NOT a parallel copy of the read-side scalar table. Where a
 ``source``), the annotation routes through the read-side ``convert_scalar`` /
 ``convert_choices_to_enum`` / ``model_column_write_annotation`` at
 ``resolve_serializer_field`` (keyed on the resolved ``models.Field``),
-so a ``choices`` column resolves to the SAME generated enum the read
-``DjangoType`` synthesizes (the symmetric wire contract). The two key spaces -
+so a supported ``choices`` column on the model-conversion path reuses the
+read enum. The two key spaces -
 DRF ``serializers.Field`` here, ``models.Field`` on the read side - stay strictly
 separate.
 
 **Fail-loud dispatch (spec-039 Decision 4).** Dispatch rides the shared
 ``utils/converters.py::convert_with_mro`` skeleton: ordered ``isinstance``
-prechecks (relation / file / list / multi-choice kinds that must win before the
-scalar registry MRO walk reaches a parent class), then the scalar registry MRO
-walk, then a RAISING fallthrough. It is deliberately NOT ``functools.singledispatch``
+prechecks (including relation / file / list / multi-choice kinds), then the scalar
+registry MRO walk, then a RAISING fallthrough. It is deliberately NOT ``functools.singledispatch``
 with the graphene-django ``serializers.Field -> String`` catch-all, which would
 shadow the raise so every custom field silently became ``String`` (the
-``ImproperlyConfigured`` parity, lost). An unmapped ``serializers.Field`` subclass
-raises ``ConfigurationError`` naming the field + class.
+``ImproperlyConfigured`` parity, lost).
 
 **The public converter registry.** The scalar registry the MRO
 walk consults is a ``serializers.Field`` class -> converter-callable dict (each returns
@@ -32,10 +30,11 @@ a ``SerializerFieldConversion``), seeded with the built-in scalars + the expande
 capability matrix (``DictField`` / ``HStoreField`` -> ``JSON``; ``IPAddressField`` /
 ``FilePathField`` / ``DurationField`` -> ``str``; ``ModelField`` through its wrapped
 column). ``register_serializer_field_converter(FieldClass, converter, *, override=False)``
-is the SANCTIONED extension so a consumer supports their OWN DRF field without patching
-the framework - the MRO walk then resolves it, while an UNregistered custom field still
-hits the raising fallthrough (no silent ``String``). Mirrors the read-side
-``types/converters.py::SCALAR_MAP`` mutable-module-dict hook. A serializer-only
+registers a scalar converter for a consumer DRF field. Built-in field prechecks run first.
+For fields that reach the registry, the nearest registered class in the field's MRO supplies
+the converter. A field that matches neither path raises ``ConfigurationError`` naming the field
+and class. The registry mirrors the read-side
+``types/converters.py::SCALAR_MAP`` mutable-module-dict hook. A declared or serializer-only
 ``ChoiceField`` (or a ``ListField``'s choice child, as a list) is upgraded to a generated
 GraphQL enum at the build site;
 a consumer-declared serializer field whose scalar disagrees with its backing model
@@ -56,8 +55,8 @@ declared ``category_id`` with no ``source``), or the ``pk`` alias of a relation 
 key (``source="pk"`` over ``PatronProfile.patron``). The relation is bound by its name
 (``category_id = PrimaryKeyRelatedField(source="category")``). The unified
 ``utils/inputs.py::InputFieldSpec`` records the reverse map - ``target_name`` is
-the DECLARED serializer field name (the ``validated_data`` key), with the extra
-``source`` axis carrying the resolved one-segment source.
+the DECLARED serializer field name, with the extra ``source`` axis carrying the resolved
+one-segment source.
 """
 
 from __future__ import annotations
@@ -104,7 +103,6 @@ from django_strawberry_framework.utils._narrowing import (
 )
 from django_strawberry_framework.utils.converters import (
     convert_with_mro,
-    finish_field_conversion,
     make_kind_converter,
 )
 
@@ -291,12 +289,11 @@ def register_serializer_field_converter(
     *,
     override: bool = False,
 ) -> None:
-    """Register a converter for a consumer DRF ``serializers.Field`` subclass.
+    """Register a scalar converter for the field class.
 
-    The sanctioned extension so a consumer supports their OWN DRF field WITHOUT patching
-    the framework, keeping the fail-loud no-catch-all guarantee: after registration the
-    ``convert_serializer_field`` MRO walk resolves ``field_class`` (and its unregistered
-    subclasses) to ``converter``, while an UNregistered custom field still raises.
+    Built-in field prechecks run first. For fields that reach the registry,
+    the nearest registered class in the field's MRO supplies the converter.
+    A field that matches neither path raises ``ConfigurationError``.
     ``converter`` is a ``callable(field) -> SerializerFieldConversion`` returning the SAME
     structured shape the built-in converters return (``SerializerFieldConversion(
     annotation=<scalar>, required=field.required)`` - ``kind`` defaults to ``SCALAR``).
@@ -316,13 +313,12 @@ def register_serializer_field_converter(
     _SERIALIZER_FIELD_CONVERTERS[field_class] = converter
 
 
-# Serializer-only ``ChoiceField`` generated enums, keyed by the
-# descriptor-derived enum name so two inputs referencing the SAME serializer-only choice
-# field share ONE enum object (Strawberry rejects two distinct types under one GraphQL
-# name). Reset by ``registry.clear()`` via the registered subsystem clear so a fresh
-# finalize re-emits (the parked-globals discipline the input namespaces use). The
-# read-side model-choice enums live in ``registry`` keyed by ``(model, field_name)``; a
-# serializer-only choice has no model, so it needs this separate name-keyed cache.
+# Two inputs referencing the same serializer choice enum share one enum object
+# (Strawberry rejects distinct types under one GraphQL name). ``registry.clear()``
+# calls the subsystem clear hook so a fresh finalize re-emits.
+# Serializer-generated choice enums use the generated GraphQL name as their key,
+# including for declared model-backed choices. The read registry keys column enums
+# by ``(model, field_name)``.
 _SERIALIZER_CHOICE_ENUMS: dict[str, type[Enum]] = {}
 
 
@@ -361,13 +357,13 @@ def nested_serializer_child(
 
 
 def _bound_field_name(field: DRFField) -> str:
-    """Return a bound serializer field's name.
+    """Return the exact string spelling of a bound serializer field's name.
 
     DRF types ``Field.field_name`` optional because it is set by ``bind``; a field
     read off a serializer's ``.fields`` is always bound, so it always carries one, and
     an unbound field raises ``TypeError``.
     """
-    return require_instance(field.field_name, str)
+    return introspection.text(require_instance(field.field_name, str))
 
 
 def _reject_nested_serializer(field: DRFField) -> NoReturn:
@@ -482,23 +478,12 @@ def _list_annotation(field: serializers.ListField, element: object) -> object:
     return GenericAlias(list, (element,))
 
 
-def _finish_serializer_conversion(
-    result: SerializerFieldConversion | SerializerFieldConverter,
-    field: DRFField,
-) -> SerializerFieldConversion:
-    """Finish one registry result and enforce the scalar-extension boundary.
+def _validate_scalar_conversion(conversion: object, field: DRFField) -> SerializerFieldConversion:
+    """Check a registry converter's return before the input builder uses it.
 
-    Built-in kind prechecks return a finished conversion directly. Scalar registry entries,
-    including consumer registrations, return callables; a malformed extension must fail as a
-    typed configuration error rather than leaking ``AttributeError`` later from the input
-    builder. A registered scalar converter also cannot smuggle a relation / file kind through
-    the scalar registry, because those kinds require the framework-owned prechecks and build-site
-    metadata.
+    Relation and file kinds require framework-owned prechecks and metadata from
+    the build site.
     """
-    if isinstance(result, SerializerFieldConversion):
-        return result
-    # The registered converter is consumer code: what it raises propagates.
-    conversion = object_result(finish_field_conversion, result, field)
     if not isinstance(conversion, SerializerFieldConversion):
         raise ConfigurationError(
             f"Registered serializer-field converter for {type(field).__name__!r} on field "
@@ -525,10 +510,8 @@ def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
     ``is_input`` flag has no counterpart here.
 
     Dispatch rides the shared ``utils/converters.py::convert_with_mro`` skeleton:
-    the relation / file / list / multi-choice prechecks run
-    first (they subclass scalar fields the registry would otherwise match), then
-    the scalar registry MRO walk, then a RAISING fallthrough - never a
-    ``serializers.Field -> str`` catch-all.
+    the relation / file / list / multi-choice prechecks run first, then the scalar
+    registry MRO walk. A field with no precheck or registry match raises.
 
     - relation kinds first: ``ManyRelatedField`` (a ``many=True`` relation) ->
       ``relation_multi``; a plain ``PrimaryKeyRelatedField`` -> ``relation_single``
@@ -563,7 +546,7 @@ def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
     against an ``ArrayField``'s ``base_field`` and refused over a single-value choice column
     (``_multiple_choice_element_column``).
     """
-    result = convert_with_mro(
+    return convert_with_mro(
         field,
         isinstance_prechecks=[
             # ``ManyRelatedField`` is the ``many=True`` relation wrapper;
@@ -578,8 +561,8 @@ def convert_serializer_field(field: DRFField) -> SerializerFieldConversion:
         ],
         scalar_registry=_SERIALIZER_FIELD_CONVERTERS,
         fallthrough_error_factory=_unsupported_serializer_field,
+        validate_registry_result=_validate_scalar_conversion,
     )
-    return _finish_serializer_conversion(result, field)
 
 
 def _convert_relation(field: DRFField) -> SerializerFieldConversion:
@@ -1139,10 +1122,9 @@ def _model_backed_scalar_annotation(
     """Resolve a model-backed serializer SCALAR under the type-override conflict policy.
 
     An AUTO-generated ``ModelSerializer`` field routes through the read-side
-    ``convert_scalar`` (so a ``choices`` column resolves to the SAME enum the read
-    ``DjangoType`` synthesizes - the symmetric wire contract, and the model-backed
-    enum-reuse keeps), once it is a scalar: a non-declared field ``get_fields()`` adds, or
-    one a ``serializer_field_mapping`` override builds, may be a relation or file field,
+    ``convert_scalar`` and reuses the read enum for a supported choice column. A
+    non-declared field ``get_fields()`` adds, or one a ``serializer_field_mapping``
+    override builds, may be a relation or file field,
     which ``_reject_kind_mismatch`` refuses.
 
     A CONSUMER-DECLARED field is an EXPLICIT serializer contract, so its declared scalar
@@ -1151,8 +1133,9 @@ def _model_backed_scalar_annotation(
     ``source``, and both scalars rather than silently picking the model column (the
     graphene-django trap this improves on). The ``source`` is in the diagnostic so a benign
     rename (``display_name = CharField(source="name")`` - str vs str, agrees) is trivially
-    told apart from a true type mismatch. A ``choices`` column keeps the enum symmetry (both
-    sides intend the enum), so the check is skipped there. A consumer-declared field that is
+    told apart from a true type mismatch. A class-declared field that reaches scalar comparison
+    and returns an annotation is checked against the column's base scalar, including over a
+    choice column. A consumer-declared field that is
     not a scalar at all (a ``PrimaryKeyRelatedField``, a ``FileField``) is refused by
     ``_reject_kind_mismatch`` after its own conversion, so a declared non-PK relation keeps
     the conversion's refusal; a registered scalar converter returning no annotation defers to the
@@ -1173,8 +1156,8 @@ def _model_backed_scalar_annotation(
     through (``_multiple_choice_element_column``: an ``ArrayField``'s ``base_field``), and
     refused over a single-value choice column, which lists no list value.
 
-    Every other field takes the column's read enum as its input type, which a grouped column
-    does not have, so it is refused (``_reject_read_enum_over_grouped_column``).
+    A grouped choice column is refused on the model-conversion path because it has no read
+    enum (``_reject_read_enum_over_grouped_column``).
     """
     choice_column = column
     # A ``MultipleChoiceField`` or ``ListField(child=ChoiceField)`` validates a LIST of choice
@@ -1223,8 +1206,7 @@ def _enumerable_choice_source(field: DRFField) -> serializers.ChoiceField | None
     declared choices are a schema-affecting override, never collapsed to ``String``, whether
     the field admits one value or a list of them. A ``FilePathField`` source is EXCLUDED - it
     is a ``ChoiceField`` subclass whose choices are dynamic filesystem paths, not a stable
-    GraphQL enum - staying the ``str`` its registry entry maps it to. An auto-generated
-    model-backed choice field never reaches here (it takes the read-side column enum).
+    GraphQL enum - staying the ``str`` its registry entry maps it to.
     """
     choice = serializer_choice_source(field)
     return None if isinstance(choice, serializers.FilePathField) else choice
@@ -1344,8 +1326,7 @@ def resolve_serializer_field(
     Returns the BASE (non-nullable) annotation; the create/partial requiredness +
     ``allow_null`` widening is applied by the caller. The returned ``InputFieldSpec``
     records the reverse map the resolver consults - ``target_name`` is the DECLARED
-    serializer field name (the ``validated_data`` key), ``source`` the resolved
-    one-segment source.
+    serializer field name, ``source`` the resolved one-segment source.
     """
     # reject a nested serializer field FIRST, before the backing-column lookup - a
     # nested serializer over a reverse-relation column (``BranchSerializer.shelves``) would

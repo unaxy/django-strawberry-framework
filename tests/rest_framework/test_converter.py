@@ -3045,7 +3045,7 @@ def test_consumer_declared_scalar_disagreeing_with_choices_column_fails_loud() -
 
 
 def test_list_field_with_no_child_raises_configuration_error() -> None:
-    """ListField with default child=None raises ConfigurationError requesting a typed child."""
+    """Require an explicit typed child when converting a bare ``ListField``."""
     field = bind_unparented(serializers.ListField(), "tags")
     with pytest.raises(ConfigurationError, match="ListField with no explicit child field"):
         convert_serializer_field(field)

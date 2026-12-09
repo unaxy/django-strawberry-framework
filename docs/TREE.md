@@ -278,7 +278,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   ├── inputs.py                 # DRF-serializer-derived ``@strawberry.input`` generation substrate.
 │   ├── resolvers.py              # The sync + async serializer-mutation resolver pipeline.
 │   ├── serializer_converter.py   # DRF serializer-field -> Strawberry input conversion + the per-input-field reverse map.
-│   ├── sets.py                   # ``SerializerMutation`` base + ``Meta`` validation + the input seams the phase-2.5 bind calls.
+│   ├── sets.py                   # Declarations and input binding for DRF serializer mutations.
 │   └── validator_guard.py        # Keep DRF's validator call in control while guarding its actual ORM operations.
 ├── templates/
 │   └── django_strawberry_framework/
@@ -421,7 +421,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 │   ├── inputs.py                 # DRF-serializer-derived ``@strawberry.input`` generation substrate.
 │   ├── resolvers.py              # The sync + async serializer-mutation resolver pipeline.
 │   ├── serializer_converter.py   # DRF serializer-field -> Strawberry input conversion + the per-input-field reverse map.
-│   ├── sets.py                   # ``SerializerMutation`` base + ``Meta`` validation + the input seams the phase-2.5 bind calls.
+│   ├── sets.py                   # Declarations and input binding for DRF serializer mutations.
 │   └── validator_guard.py        # Keep DRF's validator call in control while guarding its actual ORM operations.
 ├── templates/
 │   └── django_strawberry_framework/

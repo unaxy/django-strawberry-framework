@@ -1,8 +1,9 @@
 """Tests for the shared fail-loud converter-dispatch skeleton (``utils/converters.py``).
 
-``convert_with_mro`` is class-creation dispatch, not a request. Form and serializer
-field maps on the wire live in ``examples/fakeshop/test_query/test_products_api.py``
-and ``examples/fakeshop/test_query/test_uploads_api.py``.
+Write-input builders dispatch scalar fields during schema publication. Mounted examples are
+``examples/fakeshop/test_query/test_products_api.py::test_submit_contact_plain_form_success_shape``
+and
+``examples/fakeshop/test_query/test_serializer_runtime_api.py::test_registered_callable_conversion_publishes_its_return_value_over_http``.
 """
 
 from __future__ import annotations
@@ -20,14 +21,13 @@ from django_strawberry_framework.forms import converter as form_converter
 from django_strawberry_framework.rest_framework import serializer_converter as ser_converter
 from django_strawberry_framework.utils.converters import (
     convert_with_mro,
-    finish_field_conversion,
     make_kind_converter,
 )
 from django_strawberry_framework.utils.inputs import FILE, SCALAR, FieldConversionBase
 
 
 def _answer(value: object) -> Callable[[object], object]:
-    """A precheck handler that ignores the field and returns ``value``."""
+    """Return a handler that ignores the field and supplies the given value."""
     return lambda _f: value
 
 
@@ -50,18 +50,18 @@ def test_precheck_match_wins_over_registry() -> None:
     result = convert_with_mro(
         field,
         isinstance_prechecks=[(_Base, _answer("precheck-won"))],
-        scalar_registry={_Child: "registry-value"},
+        scalar_registry={_Child: _answer("registry-value")},
         fallthrough_error_factory=lambda _f: AssertionError("should not raise"),
     )
     assert result == "precheck-won"
 
 
 def test_prechecks_run_in_order() -> None:
-    """The FIRST matching precheck wins (ordered, not most-specific)."""
+    """The first of two matching prechecks supplies the result."""
     field = _Child()
     result = convert_with_mro(
         field,
-        isinstance_prechecks=[(_Child, _answer("first")), (_Base, _answer("second"))],
+        isinstance_prechecks=[(_Base, _answer("first")), (_Child, _answer("second"))],
         scalar_registry={},
         fallthrough_error_factory=lambda _f: AssertionError("should not raise"),
     )
@@ -69,16 +69,12 @@ def test_prechecks_run_in_order() -> None:
 
 
 def test_precheck_returning_none_is_a_value() -> None:
-    """``None`` from a precheck is a successful conversion, returned as is.
-
-    Filter ``normalize_input_value`` unwraps enum members whose ``.value`` is
-    ``None``; falling through to the registry walk would answer the wrong value.
-    """
+    """A matching precheck can return ``None`` as its result."""
     field = _Child()
     result = convert_with_mro(
         field,
         isinstance_prechecks=[(_Child, _answer(None))],
-        scalar_registry={_Child: "registry-value"},
+        scalar_registry={_Child: _answer("registry-value")},
         fallthrough_error_factory=lambda _f: AssertionError("should not raise"),
     )
     assert result is None
@@ -96,7 +92,7 @@ def test_mro_walk_resolves_most_specific_class() -> None:
     result = convert_with_mro(
         field,
         isinstance_prechecks=[],
-        scalar_registry={_Base: "base-value", _Child: "child-value"},
+        scalar_registry={_Base: _answer("base-value"), _Child: _answer("child-value")},
         fallthrough_error_factory=lambda _f: AssertionError("should not raise"),
     )
     assert result == "child-value"
@@ -111,18 +107,14 @@ def test_mro_walk_resolves_unregistered_subclass_to_parent() -> None:
     result = convert_with_mro(
         field,
         isinstance_prechecks=[],
-        scalar_registry={_Base: "base-value"},  # only the parent is registered
+        scalar_registry={_Base: _answer("base-value")},
         fallthrough_error_factory=lambda _f: AssertionError("should not raise"),
     )
     assert result == "base-value"
 
 
 def test_unhandled_field_raises_via_factory() -> None:
-    """A field matched by neither path calls ``fallthrough_error_factory`` and raises it.
-
-    The load-bearing no-catch-all contract: there is NO base-class fallback that
-    silently coerces an unknown field; the factory's exception is raised.
-    """
+    """An unmatched field raises the exception supplied by the factory."""
 
     class _Unrelated:
         pass
@@ -130,8 +122,10 @@ def test_unhandled_field_raises_via_factory() -> None:
     def _factory(field: object) -> ValueError:
         return ValueError(f"unsupported: {type(field).__name__}")
 
-    # Keyed by ``type[object]``: the unrelated field and the registry keys share no class.
-    scalar_registry: dict[type[object], object] = {_Child: "won't match"}
+    # Use a common key type for the unrelated field and the registered class.
+    scalar_registry: dict[type[object], Callable[[object], object]] = {
+        _Child: _answer("won't match"),
+    }
     with pytest.raises(ValueError, match="unsupported: _Unrelated"):
         convert_with_mro(
             _Unrelated(),
@@ -153,7 +147,7 @@ def test_registry_walk_scans_a_snapshot_not_a_live_items_view() -> None:
     cannot abort a conversion.
     """
 
-    class MutatedDuringIteration(dict[type[_Child], object]):
+    class MutatedDuringIteration(dict[type[_Child], Callable[[object], object]]):
         """Registry whose ``items()`` fails the way a mutated dict does."""
 
         @override
@@ -163,14 +157,14 @@ def test_registry_walk_scans_a_snapshot_not_a_live_items_view() -> None:
     result = convert_with_mro(
         _Child(),
         isinstance_prechecks=[],
-        scalar_registry=MutatedDuringIteration({_Child: "registry-value"}),
+        scalar_registry=MutatedDuringIteration({_Child: _answer("registry-value")}),
         fallthrough_error_factory=lambda _f: AssertionError("should not raise"),
     )
     assert result == "registry-value"
 
 
 # ---------------------------------------------------------------------------
-# Scalar-table VALUE shape (make_kind_converter / finish_field_conversion)
+# Fixed-annotation converter factory
 # ---------------------------------------------------------------------------
 
 
@@ -196,7 +190,7 @@ def test_make_kind_converter_defaults_to_field_required() -> None:
 
 
 def test_make_kind_converter_uses_required_of_when_given() -> None:
-    """``required_of`` is the form NullBoolean seam: it wins over ``field.required``."""
+    """A supplied ``required_of`` overrides the field flag."""
     convert: Callable[[_FlagField], _Conv] = make_kind_converter(
         _Conv,
         SCALAR,
@@ -227,29 +221,35 @@ def test_make_kind_converter_emits_fixed_kind_and_annotation() -> None:
     assert listed_result.kind == SCALAR
 
 
-def test_finish_field_conversion_returns_instance_or_invokes_callable() -> None:
-    """Precheck hits are instances; registry hits are callables that still need ``field``."""
-    inst = _Conv(annotation=str, required=True)
-    assert finish_field_conversion(inst, object()) is inst
+def test_registry_result_validator_receives_conversion_and_original_field() -> None:
+    """Pass the selected conversion and original field to the validator and return its result."""
+    field = _Child()
+    conversion = _Conv(annotation=str, required=True)
+    validated_conversion = _Conv(annotation=int, required=True)
 
-    called: list[object] = []
+    def convert(received: _Child) -> _Conv:
+        assert received is field
+        return conversion
 
-    def _convert(field: object) -> _Conv:
-        called.append(field)
-        return inst
+    def validate(received: _Conv, received_field: _Child) -> _Conv:
+        assert received is conversion
+        assert received_field is field
+        return validated_conversion
 
-    sentinel = object()
-    assert finish_field_conversion(_convert, sentinel) is inst
-    assert called == [sentinel]
+    assert (
+        convert_with_mro(
+            field,
+            isinstance_prechecks=[],
+            scalar_registry={_Child: convert},
+            fallthrough_error_factory=lambda _f: AssertionError("should not raise"),
+            validate_registry_result=validate,
+        )
+        is validated_conversion
+    )
 
 
 def test_form_and_serializer_scalar_tables_ride_make_kind_converter() -> None:
-    """Both write-flavor CharField rows are ``make_kind_converter`` closures.
-
-    The KEY spaces stay separate (``forms.CharField`` vs
-    ``serializers.CharField``); the VALUE shape is the one factory, so a
-    requiredness / annotation-construction fix lands once.
-    """
+    """The independent CharField rows share one closure body and return their flavor's result."""
     shared = make_kind_converter(FieldConversionBase, SCALAR, annotation=str).__code__
     assert form_converter._SCALAR_FORM_FIELDS[forms.CharField].__code__ is shared
     assert ser_converter._BUILTIN_SCALAR_CONVERTERS[serializers.CharField].__code__ is shared

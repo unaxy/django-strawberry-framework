@@ -18,7 +18,7 @@ substrate):
   raise);
 - the create-required-narrowing guard + its waiver + the per-declaration discipline;
 - nullability / defaults;
-- the input-attr / GraphQL-name / writable-source collisions;
+- the input-attribute and writable-source collisions;
 - module-global materialization.
 
 System-under-test runs against the products ``Item`` / ``Category`` fixtures per
@@ -804,15 +804,11 @@ def test_distinct_descriptors_colliding_on_one_name_raise() -> None:
 
 
 def test_dedupe_serializer_input_shape_is_sole_cache_protocol() -> None:
-    """Top-level and nested builds share one post-build get-or-store.
+    """Standalone builds leave the cache empty and explicit dedupe reuses the stored pair.
 
-    ``dedupe_serializer_input_shape`` is the sole serializer caller of
-    ``get_or_store_shape_build`` on ``_serializer_shape_build_cache``:
-    ``build_serializer_input_class`` stores nothing, and a second build of the SAME
-    serializer declaration collapses onto the first stored ``(class, shape)`` pair.
-    The declaration has to be one class object -- ``serializer_class`` carries into
-    the frozen descriptor's identity, so two independently declared but textually
-    identical serializers are two distinct descriptors and never share a cache entry.
+    The binder and explicit dedupe use the same cache. Serializer class identity
+    is part of the descriptor, so independently declared serializers keep their
+    own entries even when the declarations have identical text.
     """
     register_products_types()
     clear_serializer_shape_build_cache()

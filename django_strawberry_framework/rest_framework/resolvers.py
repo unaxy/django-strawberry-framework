@@ -493,33 +493,17 @@ def _decode_nested(
 
 
 def serializer_errors_to_field_errors(errors: object, key_map: ErrorKeyMap) -> list[FieldError]:
-    """Depth-first flatten DRF nested ``serializer.errors`` into the ``FieldError`` envelope.
+    """Flatten nested DRF validation errors into the shared ``FieldError`` envelope depth-first.
 
-    The recursive analog of the flat ``036``
-    ``utils/errors.py::validation_error_to_field_errors`` - both terminate in
-    the SAME ``field_error`` leaf ctor, so the ``"__all__"`` sentinel
-    + the message coercion cannot drift. DRF's ``serializer.errors`` (and a DRF
-    ``ValidationError.detail``) is a nested structure of dicts (per-field), lists
-    (indexed children / a field's message list), and leaf strings / ``ErrorDetail``s.
-    This walks it depth-first, emitting one ``FieldError`` per leaf:
+    The shared ``field_error`` constructor builds each leaf. A list of terminal messages
+    gives one leaf at its path, with all messages grouped in their original order.
 
-    - a **dict** recurses each key, joining the dotted path (``items.0.name``); each key is
-      RE-KEYED to its GraphQL name AS IT DESCENDS (not only the root),
-      using the RECURSIVE ``key_map``, so a nested child field / alias / relation suffix
-      reports its GraphQL name (``shelves.0.altBranches``, not ``shelves.0.alt_branches``).
-      DRF's ``non_field_errors`` key (``NON_FIELD_ERRORS_KEY`` = ``api_settings.NON_FIELD_ERRORS_KEY``,
-      default ``"non_field_errors"``) normalizes to the ``"__all__"`` sentinel segment at THAT
-      level - so a top-level bucket becomes the bare ``"__all__"`` and a nested one
-      ``<path>.__all__``;
-    - a **list of dicts/lists** recurses each child under its NUMERIC index (``items.0``),
-      carrying the SAME level key map (the list items are the same nested serializer);
-    - a **list of leaf messages** (the common ``{field: ["msg", ...]}`` shape) is ONE
-      ``FieldError`` for the (already-re-keyed) path with the whole message list.
-
-    ``key_map`` is the RECURSIVE key map from ``utils/errors.py::build_error_key_map`` -
-    ``{serializer field name: (GraphQL input name, child_map | None)}`` - so each nesting level
-    re-keys with its OWN field map. A segment with no entry (a numeric index, the ``"__all__"``
-    sentinel, or a non-mapped field) is kept verbatim.
+    Each serializer field key uses the GraphQL input name from its level in ``key_map``
+    when available. Integer dict keys and positions in lists of child errors supply numeric
+    path segments and retain the level map for their children. DRF's configured non-field
+    bucket becomes ``"__all__"``, which is the whole root field or a final nested segment.
+    Below a mapped field with no nested map (a JSON, dict or list value) keys are the value's
+    own members and keep their spelling.
 
     **Iterative and budget-aware**: the error structure mirrors a
     client-controlled input (a deeply-nested ``JSONField`` payload reproduces its nesting in
@@ -534,7 +518,7 @@ def serializer_errors_to_field_errors(errors: object, key_map: ErrorKeyMap) -> l
         return [_error_leaf(errors, "")]
     flattened: list[FieldError] = []
     budget = _ERROR_FLATTEN_NODE_BUDGET
-    frames: list[Iterator[tuple[object, ErrorKeyMap, str]]] = [iter(children)]
+    frames: list[Iterator[tuple[object, ErrorKeyMap | None, str]]] = [iter(children)]
     while frames:
         entries = frames[-1]
         descended = False
@@ -571,10 +555,13 @@ _ERROR_FLATTEN_NODE_BUDGET = 10_000
 
 def _error_node_children(
     errors: object,
-    key_map: ErrorKeyMap,
+    key_map: ErrorKeyMap | None,
     prefix: str,
-) -> list[tuple[object, ErrorKeyMap, str]] | None:
+) -> list[tuple[object, ErrorKeyMap | None, str]] | None:
     """Expand one error node into ``(child, child_map, child_prefix)`` entries, or ``None`` for a leaf.
+
+    A ``None`` key map marks the inside of a JSON / dict / list value: its keys stay verbatim
+    and DRF's bucket name is an ordinary member there.
 
     The single expansion rule the iterative flattener walks: a **dict** re-keys each key to its
     GraphQL name AS IT DESCENDS (not only the root) via the shared
@@ -595,15 +582,21 @@ def _error_node_children(
     if is_dict(errors):
         error_map = errors
         drf_non_field_key = api_settings.NON_FIELD_ERRORS_KEY
-        children: list[tuple[object, ErrorKeyMap, str]] = []
+        children: list[tuple[object, ErrorKeyMap | None, str]] = []
         for key, value in error_map.items():
             name = str(key)
-            if isinstance(key, int):
+            child_map: ErrorKeyMap | None
+            if key_map is None or isinstance(key, int):
                 segment, child_map = name, key_map
             elif name == drf_non_field_key:
                 segment, child_map = NON_FIELD_ERROR_KEY, {}
             else:
                 segment, child_map = rekey_error_segment(name, key_map)
+                mapped = key_map.get(name)
+                if mapped is not None and mapped[1] is None:
+                    # A mapped field with no nested map holds a value (JSON, dict, list): the
+                    # keys below it are the value's own, never a field or DRF's bucket.
+                    child_map = None
             children.append((value, child_map, join_error_path(prefix, segment)))
         return children
     if is_list(errors) and any(isinstance(item, (dict, list)) for item in errors):

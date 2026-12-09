@@ -383,9 +383,11 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     declaration's guard on the same cached shape.
   - [ ] **DRY / reuse** ([Cross-flavor reuse and DRY obligations](#cross-flavor-reuse-and-dry-obligations)):
     `convert_serializer_field` rides the shared fail-loud dispatch **skeleton** in
-    `utils/converters.py` (supplying only its precheck table + scalar registry — the
-    no-silent-`String`-catch-all contract single-sited with
-    [`forms/converter.py`][forms-converter]); the reverse-map field spec is the
+    `utils/converters.py`. Each flavor supplies ordered prechecks, a scalar registry
+    and a miss diagnostic. The dispatcher returns the result of a matched precheck
+    or calls the selected registry converter. The DRF flavor also validates the
+    registry result. [`forms/converter.py`][forms-converter] shares that dispatch.
+    The reverse-map field spec is the
     unified `InputFieldSpec` sited in [`utils/inputs.py`][utils-inputs] (shared with
     the form flavor, plus the `source` axis, with the conversion result a shared
     shape too); the input namespace is the shared `make_input_namespace(...)`
@@ -401,8 +403,8 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     triples; the factory-produced one-ledger closures cannot be object-identical across
     flavors, so their cross-flavor twins are held by `__code__` identity in a second
     manifest. The population is stated explicitly rather than left to a pronoun: the
-    three dispatch-skeleton symbols (`convert_with_mro`, `make_kind_converter`,
-    `finish_field_conversion`), **both** shared conversion shapes
+    two dispatch symbols (`convert_with_mro` and `make_kind_converter`) in the form
+    and serializer converters, **both** shared conversion shapes
     (`InputFieldSpec` and the conversion base `FieldConversionBase`), the
     one-ledger namespace trio, the shape-build lookup (`get_or_store_shape_build`),
     the suffix helper (`pascalize_token`), the four
@@ -1421,7 +1423,8 @@ the relation / file rows below are package extensions graphene lacks, not parity
   an un-named nested field still fails loud.
 
 **Where a serializer field overlaps a model column, reuse the read-side converters.**
-A `ModelSerializer` field backed by a `choices` column resolves to the SAME generated
+A `ModelSerializer` field that takes model conversion for a supported `choices` column resolves
+to the same generated
 enum the read [`DjangoType`][glossary-djangotype] synthesizes (the symmetric wire
 contract), via the read-side [scalar][glossary-scalar-field-conversion] /
 [choice-enum][glossary-choice-enum-generation] registry keyed on the **backing**
@@ -2417,12 +2420,9 @@ a root-level `__getattr__`** (PEP 562). The exact, pinned behavior:
 | `import django_strawberry_framework.rest_framework` (or any submodule) | The `rest_framework/__init__.py` guard runs `require_drf()` first — DRF absent → `ImportError` with the hint. |
 | `from django_strawberry_framework import *` | **Always succeeds and omits `SerializerMutation`** — the name is **not** in `__all__` while DRF is soft, so a star import never resolves it through `__getattr__` and never trips the DRF guard. |
 
-One shared **`require_drf()`** helper (in `rest_framework/__init__.py`) owns the single
-install-hint message and is the one place every `rest_framework/` module and the root
-`__getattr__` route the guard through (no duplicated try/except message strings), over
-the shared raising primitive `utils/imports.py::require_optional_module` — the
-*raising* counterpart of the [`types/converters.py`][types-converters] soft-import
-(`import_attr_if_importable` for `ArrayField` / `HStoreField`, `None` when absent).
+The subpackage initializer calls `require_drf()` and reaches the same install hint for
+direct subpackage imports and named root exports. The guard uses
+`utils/imports.py::require_optional_module` to chain the original import failure.
 
 **`SerializerMutation` is a public lazy export but is NOT added to `__all__` while DRF is
 a soft dependency.** Star import (`from … import *`) consults `__all__` and accesses
@@ -2607,7 +2607,7 @@ held by the identity ratchet where a symbol is shared:
 | **Relation-decode core** | `visible_related_object(related_model, pk, info, async_recourse, key_attname=None) -> models.Model \| None` (plus the batched `visible_related_objects(related_model, pks, info, async_recourse, key_attname=None) -> dict[object, object]`, which maps each visible pk, keyed by its column value (`utils/querysets.py::identity_key`, so `"3"` and `3`, or a decimal `2.50` and a stored `2.5`, are one pk), to the key the relation stores for that row: the pk itself, or the `key_attname` column; the single helper gates the row its lookup returned by the same value, `utils/querysets.py::names_row`) in [`utils/querysets.py`][utils-querysets], beside `related_visibility_queryset`, whose composition it uses; the form decoder and the model flavor's `decode_visible_relation_ids` ride the same visibility composition | The serializer relation decoder re-keys over `visible_related_object` / `visible_related_objects`; it does **not** re-implement the visibility / membership check. The serializer is **stricter on the no-primary-type case** — it guards at class creation (a relation target with no registered primary `DjangoType` is a `ConfigurationError`), so it never reaches the helper's default-manager fallback, which stays the **form flavor's** behavior | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |
 | **Non-delete operation set** | `NON_DELETE_WRITE_OPERATIONS` plus its reject message `non_delete_operation_error` in `mutations/operations.py` (the `{create, update, delete}` superset is `_VALID_OPERATIONS` there), reached from both flavors through `write_mixins.py::require_non_delete_operation` | Call `require_non_delete_operation`; the "no serializer/form delete" message is single-sited | [Decision 10](#decision-10--operations-create--update-no-serializer-delete) + Slice 2 `_validate_meta` |
 | **Shape-build cache** | a per-flavor module dict whose bound `clear` is registered through `register_subsystem_clear` (the model flavor's `_shape_build_cache`, the form flavor's `_form_shape_build_cache` and the serializer's cache are three instances), read through `utils/inputs.py::get_or_store_shape_build` | The `SerializerInputShape` descriptor identity is serializer-specific; only the dict-plus-clear shape and the lookup are shared | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + Slice 2 finalizer-reset checklist |
-| **Converter dispatch skeleton** | `(field, isinstance_prechecks, scalar_registry, fallthrough_error_factory) → conversion` in `utils/converters.py` (`convert_with_mro`, `make_kind_converter`, `finish_field_conversion`), with the shared conversion base `FieldConversionBase` + `InputFieldSpec` in [`utils/inputs.py`][utils-inputs]; [`forms/converter.py`][forms-converter] rides it too | `convert_serializer_field` supplies only its precheck table + scalar registry; the **GOAL-mandated fail-loud contract** (no silent `String` catch-all) is single-sited across both converters | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) (converter) + [Decision 4](#decision-4--module-and-test-locations-rest_framework-subpackage-mirroring-forms) (skeleton home) + Slice 1 |
+| **Converter dispatch skeleton** | `convert_with_mro` and `make_kind_converter` in `utils/converters.py`, with the shared conversion base `FieldConversionBase` and `InputFieldSpec` in [`utils/inputs.py`][utils-inputs]. [`forms/converter.py`][forms-converter] shares the dispatcher. | `convert_serializer_field` validates the selected registry converter's return. The dispatcher raises on a miss in either flavor. | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) (converter) + [Decision 4](#decision-4--module-and-test-locations-rest_framework-subpackage-mirroring-forms) (skeleton home) + Slice 1 |
 | **Sync write-pipeline skeleton** | `run_write_pipeline_sync(...)` in [`mutations/resolvers.py`][mutations-resolvers] — owning atomicity, the create-vs-update branch, the locate→authorize preamble, **authorization before `decode_step`**, and the `refetch_optimized → build_payload` tail, with a `tail_step` seam for delete's snapshot payload and a no-primary-type `{ ok: true }` tail for the model-less plain form, so **every** flavor rides it | The serializer supplies only `decode_step(ctx) -> decoded \| StepFailure` and `write_step(ctx, decoded) -> saved \| StepFailure` (construct / `is_valid()` / `save()`); it does **not** re-spell the atomic block or the **authorize-before-decode security ordering** (a security invariant, not just a shape) | [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |
 | **Subsystem-clear registration seam** | `register_subsystem_clear(clear, *, owner, before_bind=False)` in [`registry.py`][registry], feeding **one** canonical registry that **both** the [`finalize_django_types`][types-finalizer] pre-bind reset (`iter_subsystem_clears(before_bind=True)`) and `registry.clear()` iterate | `clear_serializer_input_namespace` is registered as a **zero-argument callable with a stable `owner`**, `before_bind=True`, from the module that owns the ledger (a string reference is rejected); because only an imported owner can register, a DRF-absent build needs no import-guarded clear, and a rename fails loudly at the owner's own import. Invariant: a subsystem with clearable state has by definition been imported + registered | [Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) + Slice 2 finalizer-reset checklist |
 | **Build / stash / name seam** | `build_and_stash_input(cls, *, build, materialize, specs_of)` in [`write_mixins.py`][write-mixins], which both form bases ride; the form flavor's per-pass lookup with the **guard-before-lookup** ordering is `forms/sets.py::_cached_build_form_input` | The serializer supplies only its generator, materialize fn, and shape descriptor, and rides `build_and_stash_input` (materialize-then-stash). It does **not** look its key up pre-build as the form flavor does: the serializer's key is the `SerializerInputShape` descriptor, only knowable AFTER the build, so a pre-build lookup would build the shape twice. The descriptor-keyed dedupe stays an inline lookup-or-store keyed on the post-build descriptor, while the per-declaration guard-before-dedupe ordering is preserved directly | [Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) / [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + Slice 2 `sets.py` checklist |
@@ -3667,15 +3667,12 @@ fails loud). Each has a package converter test; the live matrix is earned by
 
 ### Generated enums for serializer-only `ChoiceField`
 
-A model-backed `ChoiceField` keeps the read-side model-choice enum reuse (the symmetric wire
-contract). A serializer-ONLY `ChoiceField` / `MultipleChoiceField` / `ListField(child=ChoiceField)`
-is upgraded at the `resolve_serializer_field` build site to a GENERATED enum (the two list
-shapes → `list[<enum>]`; `rest_framework/serializer_converter.py::serializer_choice_source`
-names the `ChoiceField` the choices come from, the field itself or the `ListField`'s
-single-value `ChoiceField` child)
-via the shared `types/converters.py::build_enum_from_choices` core (the SAME
-grouped-form rejection, value-based sanitization, and sanitize-collision guard the model enum
-applies), so a serializer-only choice enum cannot drift from a model-choice enum.
+An automatically generated model-backed choice field reuses the column's read enum when its
+choices are supported. A serializer-only or explicitly declared `ChoiceField`,
+`MultipleChoiceField`, or `ListField(child=ChoiceField)` emits a serializer-generated enum (the
+two list shapes → `list[<enum>]`) via the shared `types/converters.py::build_enum_from_choices`
+core over DRF's flattened `choices` (the same value-based sanitization and sanitize-collision
+guard the model enum applies).
 `allow_blank=True` passes `include_blank` to that core, so the enum carries the `BLANK`
 member for the `""` DRF's `ChoiceField.to_internal_value` admits; a list of members is
 unwrapped element-wise at decode (`utils/write_values.py::raw_choice_value`), so `[BLANK]`
@@ -3713,9 +3710,10 @@ backing model column's scalar (e.g. `count = IntegerField(source="a_char_col")` 
 the framework FAILS LOUD naming the field, its `source`, and both scalars, rather than
 silently picking the model column (the graphene-django trap). A benign rename
 (`display_name = CharField(source="name")` — str vs str) agrees and resolves to the model
-scalar; a `choices` column keeps the enum symmetry (the check is skipped there); a
-consumer-declared `ChoiceField` is handled by the declared-choices rule (it emits the
-serializer-only enum, above) BEFORE this scalar-disagreement check.
+scalar. The comparison also applies to a choice column. It uses the column's base
+scalar, and an agreeing override keeps the column's read enum. An eligible
+consumer-declared choice field takes the generated serializer-enum path before scalar
+comparison.
 
 The policy covers the KIND too, for every model-backed field: a declared one, an
 auto-generated one (a `serializer_field_mapping` override can build a file field for a scalar
@@ -3761,11 +3759,13 @@ Earned live by `createShelfViaMetadataSerializer`'s `label` field.
 (unsupported field, non-PK relation, a relation bound to its `attname` or `pk` alias, missing
 relation-primary, dotted / `source="*"`, the type-override conflict, a kind mismatch)
 instead of raising on
-the first, folds in the input-attr / GraphQL-name / source collision messages
+the first, folds in generated Python attribute and writable-source collision messages
 (`utils/inputs.py::iter_input_field_collisions`), and raises ONE `ConfigurationError`. A SINGLE problem is raised verbatim (so the precise per-field
 wording and every `pytest.raises(match=...)` substring hold); TWO OR MORE are grouped under
 a `… has N schema-time problem(s):` header with one bullet each, so a consumer with several
-bad fields fixes them all in one pass. The aggregate is a `ConfigurationError`, so the
+bad fields fixes them all in one pass. `DjangoSchema` checks published GraphQL field names
+at schema construction using that schema's `NameConverter`. The aggregate is a
+`ConfigurationError`, so the
 canonical-name gate's `_default_full_shape_identity` swallows it (an unbuildable default
 shape simply does not reserve the canonical name).
 Package-tested (it is a configuration-time raise).

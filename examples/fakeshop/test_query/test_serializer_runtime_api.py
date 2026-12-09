@@ -571,6 +571,61 @@ def restore_field_converters() -> Iterator[None]:
     serializer_converter._SERIALIZER_FIELD_CONVERTERS.update(snapshot)
 
 
+@pytest.mark.django_db
+@pytest.mark.usefixtures("restore_field_converters")
+def test_registered_callable_conversion_publishes_its_return_value_over_http() -> None:
+    """A registered callable can also be an instance of the conversion result class."""
+    calls: list[DRFField] = []
+    validated_codes: list[int] = []
+
+    class CodeField(serializers.IntegerField):
+        pass
+
+    class CodeConverter(SerializerFieldConversion):
+        def __call__(self, field: DRFField) -> SerializerFieldConversion:
+            calls.append(field)
+            return SerializerFieldConversion(annotation=int, required=field.required)
+
+    register_serializer_field_converter(CodeField, CodeConverter(annotation=str, required=True))
+
+    class GenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("name",)
+
+    class GenreSerializer(ModelSerializerBase[Genre]):
+        name = serializers.CharField(max_length=1, validators=[])
+        code = CodeField(validators=[validated_codes.append])
+
+        class Meta:
+            model = Genre
+            fields = ("name", "code")
+
+    class Write(SerializerMutation):
+        class Meta:
+            serializer_class = GenreSerializer
+            operation = "create"
+            permission_classes = []
+
+    @strawberry.type
+    class Mutation:
+        write = DjangoMutationField(Write)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=PingQuery, mutation=Mutation, types=[GenreType])
+
+    integer = _post(
+        schema,
+        """
+        mutation { write(data: {name: "Invalid", code: 3}) { errors { field } } }
+    """,
+    )
+    assert integer == {"data": {"write": {"errors": [{"field": "name"}]}}}, integer
+    assert validated_codes == [3]
+    assert calls
+    assert all(type(field) is CodeField and field.field_name == "code" for field in calls)
+
+
 def _code_annotation() -> object:
     """Each call creates a distinct supported scalar annotation with identical printable text."""
     return NewType("Code", str)

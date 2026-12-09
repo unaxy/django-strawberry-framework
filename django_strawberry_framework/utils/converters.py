@@ -1,25 +1,12 @@
 """Fail-loud converter-dispatch skeleton shared by the write-field converters.
 
-The single owner of the ordered-precheck -> MRO-walk -> raising-fallthrough
-control flow ``forms/converter.py::convert_form_field`` and
-``rest_framework/serializer_converter.py::convert_serializer_field`` run, so the
-GOAL-mandated "unmapped field RAISES, never silently becomes ``String``"
-contract is written once (spec-039 Decision 4).
+Shared by ``forms/converter.py::convert_form_field`` and
+``rest_framework/serializer_converter.py::convert_serializer_field``. Each
+caller supplies its ordered prechecks, scalar registry, and error factory.
+Form and serializer registries use their respective field classes. A miss
+raises as required by spec-039 Decision 4.
 
-What lives here is mechanics only. Each caller supplies its own flavor-specific
-prechecks (the ``isinstance`` kind detections a relation / file / multi-choice
-field must win on BEFORE the scalar walk reaches a parent class), its own scalar
-registry (``forms.Field`` vs DRF ``serializers.Field`` keys - the two key spaces
-stay strictly separate; this module imports neither ``django.forms`` nor
-``rest_framework``), and its own fallthrough error factory (the package's
-``ConfigurationError`` either way).
-
-The scalar-table VALUE shape is also single-sited here, without merging those
-key spaces: ``make_kind_converter`` builds the ``FieldConversionBase``
-callables both registries store, and
-``finish_field_conversion`` is the post-walk invoke both ``convert_*_field``
-callers share (prechecks return a finished instance; registry hits return a
-callable that still needs ``field``).
+``make_kind_converter`` builds converters for fixed annotations and kinds.
 """
 
 from __future__ import annotations
@@ -32,7 +19,7 @@ from .inputs import FieldConversionBase
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-__all__ = ["convert_with_mro", "finish_field_conversion", "make_kind_converter"]
+__all__ = ["convert_with_mro", "make_kind_converter"]
 
 
 class _RequiredFlagField(Protocol):
@@ -46,7 +33,6 @@ _FieldT = TypeVar("_FieldT")
 _FlagFieldT = TypeVar("_FlagFieldT", bound=_RequiredFlagField)
 _ConversionT = TypeVar("_ConversionT", bound=FieldConversionBase)
 _ResultT = TypeVar("_ResultT")
-_EntryT = TypeVar("_EntryT")
 
 
 def convert_with_mro(
@@ -57,50 +43,35 @@ def convert_with_mro(
         # parameters are contravariant, so no common spelling admits them all
         tuple[type[object] | tuple[type[object], ...], Callable[[Any], _ResultT]]  # pyright: ignore[reportExplicitAny]
     ],
-    scalar_registry: Mapping[type[_FieldT], _EntryT],
+    scalar_registry: Mapping[type[_FieldT], Callable[[_FieldT], _ResultT]],
     fallthrough_error_factory: Callable[[_FieldT], Exception],
-) -> _ResultT | _EntryT:
-    """Dispatch ``field`` to a conversion via ordered prechecks, an MRO walk, then a raise.
+    validate_registry_result: Callable[[_ResultT, _FieldT], _ResultT] | None = None,
+) -> _ResultT:
+    """Dispatch a field via ordered prechecks, the nearest registered converter, or a raise.
 
-    The flavor-agnostic body of ``forms/converter.py::convert_form_field`` and
-    ``rest_framework/serializer_converter.py::convert_serializer_field``, single-sited so
-    the no-silent-catch-all contract lands once.
+    Return the first matching precheck's result. A precheck can select a shape
+    that needs dedicated handling, such as DRF's ``ListField``, or take precedence
+    over a mapped ancestor, such as ``MultipleChoiceField`` before ``ChoiceField``.
 
-    Control flow, in order:
+    Otherwise ``utils/introspection.py::mro_entry`` selects the nearest registration.
+    Django form fields ``FloatField`` and ``DecimalField`` resolve to their own
+    registrations even when ``IntegerField`` is registered first. Invoke the
+    selected converter with the field and apply any validator to its return value.
 
-    1. **Ordered ``isinstance`` prechecks.** Each entry is ``(types, handler)``;
-       the first entry whose ``isinstance(field, types)`` is true calls
-       ``handler(field)`` and returns its result. Order is load-bearing: a
-       relation / file / multi-choice field subclasses a scalar field whose
-       registry entry would otherwise win, so the more-specific kind MUST be
-       checked first (``MultipleChoiceField`` before ``ChoiceField`` -> ``str``;
-       DRF ``PrimaryKeyRelatedField`` / ``FileField`` before any scalar).
-
-    2. **Scalar registry MRO walk.** ``utils/introspection.py::mro_entry`` walks the
-       field class's ``__mro__`` against one snapshot of ``scalar_registry``, so the
-       MOST-specific registered class wins regardless of dict insertion order
-       (``FloatField`` / ``DecimalField`` resolve to their own entry, NOT the
-       ``IntegerField`` they subclass; a supported field's UNregistered
-       subclass resolves to its parent's scalar - ``EmailField`` under
-       ``CharField``). The registry VALUE is returned as-is: the two write
-       converters store ``make_kind_converter`` callables and invoke them via
-       ``finish_field_conversion``; tests of this skeleton may store any value
-       (including a bare string).
-
-    3. **Raising fallthrough.** A field matched by neither path is unsupported;
-       ``fallthrough_error_factory(field)`` is raised (the package's
-       ``ConfigurationError``). There is deliberately NO base-class catch-all
-       registration: registering ``forms.Field`` / ``serializers.Field`` ->
-       ``str`` would make the MRO walk match EVERY subclass and shadow this
-       raise, the exact fail-loud regression the GOAL forbids.
+    Raise the exception supplied by the factory on a miss. The built-in
+    registries omit a base-class entry so fields without a supported ancestor
+    reach this error.
     """
     for types, handler in isinstance_prechecks:
         if isinstance(field, types):
             return handler(field)
     entry = introspection.mro_entry(scalar_registry, type(field))
-    if entry is not None:
-        return entry[1]
-    raise fallthrough_error_factory(field)
+    if entry is None:
+        raise fallthrough_error_factory(field)
+    conversion = entry[1](field)
+    if validate_registry_result is not None:
+        return validate_registry_result(conversion, field)
+    return conversion
 
 
 def make_kind_converter(
@@ -112,10 +83,9 @@ def make_kind_converter(
 ) -> Callable[[_FlagFieldT], _ConversionT]:
     """Return a converter emitting a ``conversion_cls`` instance for a fixed kind.
 
-    The scalar-table / kind-precheck VALUE shape both write converters share
-    without merging their KEY spaces. ``required_of`` is the genuine requiredness
-    variation: omitted, the converter reads ``field.required`` (serializer);
-    the form table passes ``form_field_required`` (NullBoolean).
+    Fixed-annotation registry entries and kind prechecks can share this factory.
+    The default reads ``field.required``. Form rows using this factory pass
+    ``form_field_required``.
     """
 
     def _convert(field: _FlagFieldT) -> _ConversionT:
@@ -123,19 +93,3 @@ def make_kind_converter(
         return conversion_cls(annotation=annotation, kind=kind, required=required)
 
     return _convert
-
-
-def finish_field_conversion(
-    result: _ConversionT | Callable[[_FieldT], _ConversionT],
-    field: _FieldT,
-) -> _ConversionT:
-    """Turn a ``convert_with_mro`` result into a ``FieldConversionBase`` instance.
-
-    Precheck handlers return a finished conversion; scalar-table entries are
-    ``make_kind_converter`` callables that still need ``field``. Both write
-    converters share this split so the skeleton can stay value-agnostic (its
-    tests pin non-callable registry values).
-    """
-    if isinstance(result, FieldConversionBase):
-        return result
-    return result(field)

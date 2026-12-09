@@ -37,7 +37,6 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils.converters import (
     convert_with_mro,
-    finish_field_conversion,
     make_kind_converter,
 )
 from django_strawberry_framework.utils.imports import import_class_if_importable
@@ -221,13 +220,12 @@ def convert_form_field(field: forms.Field) -> FormFieldConversion:
         return _CONVERT_KIND[kind](field)
     if type(field) is forms.Field:
         return _kind_converter(SCALAR, str)(field)
-    result = convert_with_mro(
+    return convert_with_mro(
         field,
         isinstance_prechecks=[(forms.MultipleChoiceField, _kind_converter(SCALAR, list[str]))],
         scalar_registry=_SCALAR_FORM_FIELDS,
         fallthrough_error_factory=_unsupported_form_field,
     )
-    return finish_field_conversion(result, field)
 
 
 # The form field classes that read a list (``form_field_reads_list``), each matched with its

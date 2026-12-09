@@ -18,6 +18,7 @@ import sys
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import replace
+from enum import Enum
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 import django
@@ -55,6 +56,7 @@ from django_filters import (
     TypedChoiceFilter,
     TypedMultipleChoiceFilter,
 )
+from drf_serializers import ModelSerializerBase
 from graphql import parse
 from graphql.language import FieldNode, Visitor, visit
 from graphql_client import (
@@ -85,6 +87,7 @@ from graphql_client import assert_graphql_data as _assert_graphql_data
 from graphql_client import assert_graphql_success as _assert_graphql_success
 from graphql_client import graphql_payload as _graphql_payload
 from graphql_client import post_graphql as _post_graphql
+from rest_framework import serializers
 from strawberry import relay
 from strawberry.extensions import SchemaExtension
 from strawberry.schema.name_converter import HasGraphQLName, NameConverter
@@ -103,6 +106,7 @@ from django_strawberry_framework import (
     DjangoSchema,
     DjangoType,
     OptimizerHint,
+    SerializerMutation,
     finalize_django_types,
     strawberry_config,
 )
@@ -117,6 +121,7 @@ from django_strawberry_framework.filters import (
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
 from django_strawberry_framework.permissions import apply_cascade_permissions
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.rest_framework.accessors import base_fields, bound_fields
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import decode_global_id, global_id_for
 from django_strawberry_framework.utils._narrowing import (
@@ -128,11 +133,13 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils._queryset_private import (
     set_queryset_hints,
 )
-from tests._idioms import RenameRelayId, UpperCaseNames
+from tests._idioms import STR_ENUM, RenameRelayId, UpperCaseNames
 
 if TYPE_CHECKING:
     from django.db.backends.utils import _ExecuteParameters, _ExecuteQuery
     from django.test.client import _MonkeyPatchedWSGIResponse
+
+    from django_strawberry_framework.rest_framework.serializer_converter import DRFField
 
 
 def _error_code(error: object) -> object:
@@ -21711,9 +21718,9 @@ def test_nested_shelf_validation_error_flattens_to_structured_path_over_http() -
     """A NESTED DRF validation error flattens to the structured ``shelves.<i>.code`` path.
 
     ``NestedShelfSerializer.validate_code`` rejects the sentinel ``"BANNED"`` (a valid String at
-    the GraphQL boundary, so it survives coercion and reaches DRF's ``is_valid()``). The nested
-    field error surfaces through the recursive flattener keyed to ``shelves.1.code`` (the second
-    nested item), with the DRF ``ErrorDetail.code`` preserved; the whole write rolls back.
+    the GraphQL boundary, so it survives coercion and reaches DRF's ``is_valid()``). The response
+    reports the message at ``shelves.1.code`` with structured path ``["shelves", "1", "code"]``
+    and the whole write rolls back.
     """
     top_input = _mutation_data_input_type_name("createBranchWithNestedShelves")
 
@@ -21731,6 +21738,73 @@ def test_nested_shelf_validation_error_flattens_to_structured_path_over_http() -
     assert json_at(err, "path") == ["shelves", "1", "code"]
     assert json_at(err, "messages") == ["This shelf code is not allowed."]
     assert not models.Branch.objects.filter(name="NestedBadCode").exists()
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_serializer_json_field_keeps_literal_non_field_errors_key() -> None:
+    """Native DRF JSON validation reports both literal keys under the published input name."""
+
+    class GenreLabelsSerializer(ModelSerializerBase[models.Genre]):
+        display_labels = serializers.JSONField(
+            validators=[serializers.DictField(child=serializers.CharField()).run_validation],
+            write_only=True,
+        )
+
+        class Meta:
+            model = models.Genre
+            fields = ("name", "display_labels")
+
+    class CreateGenreWithLabels(SerializerMutation):
+        class Meta:
+            serializer_class = GenreLabelsSerializer
+            operation = "create"
+            permission_classes = []
+
+    class GenreWithLabelsType(DjangoType):
+        class Meta:
+            model = models.Genre
+            fields = ("name",)
+
+    @strawberry.type
+    class Query:
+        genres: list[GenreWithLabelsType] = DjangoListField(GenreWithLabelsType)
+
+    @strawberry.type
+    class Mutation:
+        create_genre_with_labels = DjangoMutationField(CreateGenreWithLabels)
+
+    finalize_django_types()
+    response = _post_holder(
+        DjangoSchema(query=Query, mutation=Mutation),
+        """
+        mutation($labels: JSON!) {
+          createGenreWithLabels(data: {name: "Genre with labels", displayLabels: $labels}) {
+            result { name }
+            errors { field path messages codes }
+          }
+        }
+        """,
+        variables={"labels": {"genre": "", "non_field_errors": ""}},
+    )
+    assert response.status_code == 200
+    assert response_json(response) == {
+        "data": {
+            "createGenreWithLabels": {
+                "result": None,
+                "errors": [
+                    {
+                        "field": f"displayLabels.{key}",
+                        "path": ["displayLabels", key],
+                        "messages": ["This field may not be blank."],
+                        "codes": ["blank"],
+                    }
+                    for key in ("genre", "non_field_errors")
+                ],
+            },
+        },
+    }
+    assert not models.Genre.objects.filter(name="Genre with labels").exists()
 
 
 def _upper_named_write_schema() -> DjangoSchema:
@@ -22091,11 +22165,16 @@ def _render_gql_type(type_dict: JSONObject) -> str:
     return json_str(type_dict, "name")
 
 
-def _input_fields_sdl(type_name: str) -> list[tuple[str, str, str | None]]:
+def _input_fields_sdl(
+    type_name: str,
+    *,
+    url: str | None = None,
+) -> list[tuple[str, str, str | None]]:
     """Return an input object's ``[(field, rendered_type, description)]`` via introspection."""
     data = _assert_graphql_success(
         'query { __type(name: "' + type_name + '") { inputFields { name description '
         "type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } }",
+        url=url,
     )
     fields = json_list(data, "__type", "inputFields")
     return [
@@ -22123,6 +22202,139 @@ def _type_fields_sdl(type_name: str) -> list[tuple[str, str, str | None]]:
         )
         for f in fields
     ]
+
+
+class _GenreMetadataSerializer(ModelSerializerBase[models.Genre]):
+    description = serializers.CharField(required=False, help_text="Display description.")
+
+    class Meta:
+        model = models.Genre
+        fields = ("name", "description")
+
+
+def _scalar_genre_schema(mutation: type[object]) -> DjangoSchema:
+    """Bind a local Genre primary type and publish its scalar mutation inputs."""
+
+    class InputGenreType(DjangoType):
+        class Meta:
+            model = models.Genre
+            fields = ("name",)
+
+    @strawberry.type
+    class Query:
+        genres: list[InputGenreType] = DjangoListField(InputGenreType)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, mutation=mutation)
+
+
+@pytest.mark.usefixtures("private_registry")
+def test_serializer_optional_override_names_distinguish_equal_sdl_over_http() -> None:
+    """An explicit optional override distinguishes two create types with equal fields."""
+
+    class CreateGenre(SerializerMutation):
+        class Meta:
+            serializer_class = _GenreMetadataSerializer
+            operation = "create"
+            fields = ("name", "description")
+
+    class CreateGenreWithOptionalDescription(SerializerMutation):
+        class Meta(CreateGenre.Meta):
+            optional_fields = ("description",)
+
+    @strawberry.type
+    class Mutation:
+        create_genre = DjangoMutationField(CreateGenre)
+        create_genre_with_optional_description = DjangoMutationField(
+            CreateGenreWithOptionalDescription,
+        )
+
+    schema = _scalar_genre_schema(Mutation)
+    url = "/graphql-test/"
+    with _MOUNT.serving(schema):
+        data = _assert_graphql_success(
+            """
+            query {
+              __schema {
+                mutationType {
+                  fields { name args { name type { ofType { name } } } }
+                }
+              }
+            }
+            """,
+            url=url,
+        )
+        names = {
+            json_str(field, "name"): json_str(arg, "type", "ofType", "name")
+            for field in json_list(data, "__schema", "mutationType", "fields")
+            for arg in json_list(field, "args")
+            if json_str(arg, "name") == "data"
+        }
+        plain = names["createGenre"]
+        explicit = names["createGenreWithOptionalDescription"]
+        assert plain != explicit
+        plain_fields = _input_fields_sdl(plain, url=url)
+        assert [(name, field_type) for name, field_type, _ in plain_fields] == [
+            ("name", "String!"),
+            ("description", "String"),
+        ]
+        assert _input_fields_sdl(explicit, url=url) == plain_fields
+
+
+class _FieldNameEnum(str, Enum):
+    DESCRIPTION = "description"
+
+
+_FieldNameStrEnum = STR_ENUM("_FieldNameStrEnum", {"DESCRIPTION": "description"})
+
+
+class _FieldNameTextChoice(TextChoices):
+    DESCRIPTION = "description", "Description"
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    "key",
+    [
+        pytest.param(_FieldNameEnum.DESCRIPTION, id="enum"),
+        pytest.param(_FieldNameStrEnum["DESCRIPTION"], id="strenum"),
+        pytest.param(_FieldNameTextChoice.DESCRIPTION, id="textchoices"),
+    ],
+)
+def test_serializer_schema_hook_normalizes_text_keys_over_http(key: str) -> None:
+    """A bound field with an enum name publishes its exact string spelling."""
+
+    class KeySerializer(_GenreMetadataSerializer):
+        @override
+        def get_fields(self) -> dict[str, "DRFField"]:
+            fields = base_fields(super())
+            fields[key] = fields.pop("description")
+            return fields
+
+    class CreateGenreWithKey(SerializerMutation):
+        class Meta:
+            serializer_class = KeySerializer
+            operation = "create"
+
+        @classmethod
+        @override
+        def get_serializer_for_schema(cls) -> dict[str, "DRFField"]:
+            return dict(bound_fields(KeySerializer()))
+
+    @strawberry.type
+    class Mutation:
+        create_genre_with_key = DjangoMutationField(CreateGenreWithKey)
+
+    schema = _scalar_genre_schema(Mutation)
+    with _MOUNT.serving(schema):
+        assert ("description", "String", "Display description.") in _input_fields_sdl(
+            "KeySerializerInput",
+            url="/graphql-test/",
+        )
+    spec = next(
+        spec for spec in CreateGenreWithKey._input_field_specs if spec.target_name == "description"
+    )
+    assert type(spec.input_attr) is type(spec.target_name) is str
 
 
 def test_golden_sdl_library_schema_hook_serializer_input() -> None:

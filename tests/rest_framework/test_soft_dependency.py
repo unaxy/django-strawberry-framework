@@ -10,7 +10,7 @@ Covers the ``rest_framework/__init__.py::require_drf()`` guard + the root
 - ``from django_strawberry_framework import *`` stays DRF-free and binds no
   serializer export;
 - the root ``__getattr__`` does NOT memoize any successful serializer export
-  access (the absent-DRF test can re-hit the guard on the next access).
+  access (the guard runs again after the framework subpackage is evicted).
 
 DRF is INSTALLED in the test env, so absence is SIMULATED via the shared
 ``sys.modules["rest_framework"] = None`` sentinel (``tests/_soft_dependency.py``), which
@@ -131,12 +131,9 @@ def test_other_attribute_miss_raises_attribute_error() -> None:
 
 @pytest.mark.parametrize("name", tuple(django_strawberry_framework._DRF_SOFT_EXPORTS))
 def test_successful_lookup_does_not_memoize(name: str) -> None:
-    """A successful serializer-surface access (DRF present) does not bind into root globals.
+    """Resolve a DRF export without binding it in the root module.
 
-    Non-memoization (spec-039 Decision 12): the resolved class is NOT written into the root
-    module ``globals()``, so each access re-fires the guard (the absent-DRF test can
-    evict + re-hit it). Run WITHOUT the absence fixture (DRF present), so the access
-    succeeds; then assert the name is not in ``vars(...)``.
+    The subpackage guard runs again after the framework subpackage is evicted.
     """
     with contextlib.suppress(AttributeError):
         delattr(django_strawberry_framework, name)

@@ -89,7 +89,7 @@ from django_strawberry_framework.utils.inputs import (
 from django_strawberry_framework.utils.relations import is_row_key_column, written_model_field
 from django_strawberry_framework.write_mixins import require_model_class
 
-from .accessors import child_relation_of, choices_of
+from .accessors import bound_fields, child_relation_of, choices_of
 from .serializer_converter import (
     NESTED_MULTI,
     NESTED_SINGLE,
@@ -331,7 +331,7 @@ def _schema_time_fields(
     with the ``KeyError`` as its ``__cause__``. Any other exception propagates unchanged.
     """
     try:
-        fields = serializer.fields
+        fields = bound_fields(serializer)
     except KeyError as exc:
         raise ConfigurationError(
             f"{failure}: {introspection.kind(exc)}: {introspection.text(exc)}. {remedy}",
@@ -426,14 +426,12 @@ def _fingerprint_relation_target(field: DRFField) -> str | None:
 
 
 def _fingerprint_choices(field: DRFField) -> tuple[tuple[str, ...], bool] | None:
-    """Return a choice-sourced field's choice VALUES and ``allow_blank`` for the fingerprint, else ``None``.
+    """Return choices and ``allow_blank`` for a direct choice field or a list's single-value choice child.
 
-    The generated enum's members come from the choice VALUES plus the ``BLANK`` member
-    ``allow_blank=True`` adds, so a hook that changes either changes the SDL enum - both
-    folded into the fingerprint. Every ``ChoiceField`` (incl. ``FilePathField``, whose choices
-    are filesystem-dynamic but stable within a single process between the two hook reads) and
-    every ``ListField`` choice child (``serializer_choice_source``, the same peel the enum
-    upgrade reads) is fingerprinted; a non-choice field yields ``None``.
+    The fingerprint stringifies the choice values. The values and blank flag can affect
+    enum members for enumerable choices. The fingerprint also includes ``FilePathField``
+    choices, which are ineligible for serializer-generated enums.
+    Return ``None`` for fields without a choice source.
     """
     choice = serializer_choice_source(field)
     if choice is not None:
@@ -668,9 +666,10 @@ def writable_serializer_fields(
     This is the one writable basis for generated inputs, ``Meta.injected_fields``
     validation, and writable-source collision checks. DRF ``read_only`` fields and
     ``HiddenField`` instances cannot accept client or injected serializer data.
+    Field names use their exact string spelling, including under default discovery.
     """
     return {
-        name: field
+        introspection.plain_str(name): field
         for name, field in field_map.items()
         if not field.read_only and not isinstance(field, serializers.HiddenField)
     }
@@ -789,10 +788,10 @@ def resolve_effective_serializer_fields(
     2. DROP ``read_only`` and ``HiddenField`` fields (graphene's
        ``fields_for_serializer(is_input=True)`` parity - they are not input
        fields);
-    3. normalize + fail-loud ``Meta.fields`` / ``Meta.exclude`` (mutually
-       exclusive; bare-string incl. ``"__all__"`` / duplicate rejection via the shared
-       ``normalize_field_name_sequence(flavor="SerializerMutation")`` - called directly,
-       no per-flavor wrapper, spec-039; an unknown name raises);
+    3. apply ``Meta.fields`` or ``Meta.exclude`` through the shared
+       ``resolve_effective_fields`` helper. It normalizes both selectors and rejects bare
+       strings (including ``"__all__"``), duplicate or unknown names, and declarations that
+       supply both selectors.
     4. an empty effective set raises (the ``036`` / ``038`` empty-input guard);
     5. a kept name that is not a Python identifier, or is a keyword, raises
        (``is_input_attribute_name``): each kept field becomes a generated input attribute.
@@ -1086,6 +1085,11 @@ def _member_repr(annotation: object) -> str:
     return f"typing.Union[{', '.join(texts)}]"
 
 
+def _shape_digest(discriminant: str) -> str:
+    """Return a stable, non-security digest for a generated name token."""
+    return hashlib.sha1(discriminant.encode(), usedforsecurity=False).hexdigest()[:16]
+
+
 def _shape_token(spec: InputFieldSpec) -> str:
     """Encode one emitted field's descriptor state as a collision-resistant name token.
 
@@ -1125,28 +1129,13 @@ def _shape_token(spec: InputFieldSpec) -> str:
         if spec.related_model is None
         else f"{spec.related_model.__module__}.{spec.related_model.__qualname__}",
     ]
-    # The description is appended only when present: an undescribed field contributes
-    # nothing to the digest.
     if spec.description is not None:
         parts.append(f"description={spec.description}")
     discriminant = "|".join(parts)
-    # A STABLE hex digest of the discriminant (``hashlib``, NOT the process-salted
-    # builtin ``hash``, so the generated name is deterministic across processes -
-    # load-bearing for the materialize-ledger dedupe). Sixteen lowercase hex chars
-    # give 64 bits of discrimination (up from a 24-bit six-char digest, which a large
-    # consumer schema / generated hook matrix could realistically collide); the digest
-    # is appended to the single-leading-capital ``pascalize_token`` base, and because
-    # it is all-lowercase-hex with NO interior capital and NO underscore the combined
-    # ``<Base><digest>`` token keeps the same single-leading-capital / underscore-free
-    # shape - so the bare concatenation of per-field tokens stays uniquely decomposable
-    # at uppercase boundaries and Strawberry leaves the name unchanged. The digest is
-    # left as-is (lowercase): the base already supplies the single leading capital, and
-    # uppercasing the digest head would introduce an interior boundary, breaking
-    # decomposition. No PascalCase encoder is re-spelt here - only ``pascalize_token``
-    # (imported) shapes the field token. ``usedforsecurity=False``: a fingerprint, not a
-    # security digest (also keeps FIPS builds working).
-    digest = hashlib.sha1(discriminant.encode(), usedforsecurity=False).hexdigest()[:16]
-    return f"{base}{digest}"
+    # The sixteen lowercase hex digits are stable across processes and keep uppercase
+    # boundaries exclusive to the start of each token, so concatenated tokens remain
+    # distinguishable.
+    return f"{base}{_shape_digest(discriminant)}"
 
 
 def serializer_canonical_input_name(
@@ -1173,28 +1162,29 @@ def serializer_input_type_name(
     *,
     is_full_shape: bool,
     field_specs: tuple[InputFieldSpec, ...],
+    optional_fields: frozenset[str] | None = None,
 ) -> str:
     """Return the generated input-class name for a serializer shape (spec-039 Decision 7).
 
-    The caller sets ``is_full_shape`` True ONLY for the DEFAULT full shape (the shape
-    the default module-level discovery produces with no narrowing + no
-    ``optional_fields`` - NOT an arbitrary hook-returned "full" shape), which takes
-    the stable ``<Serializer>Input`` / ``<Serializer>PartialInput`` name. ANY divergent
-    shape (a ``Meta.fields`` / ``Meta.exclude`` narrowing, an ``optional_fields``
-    override, or a schema hook returning same-named fields with different
+    The caller sets ``is_full_shape`` when the emitted shape matches default module-level
+    discovery, both selectors are absent, and the effective optional override is empty.
+    The full shape takes the stable ``<Serializer>Input`` / ``<Serializer>PartialInput`` name.
+    A divergent shape (a ``Meta.fields`` / ``Meta.exclude`` narrowing, a nonempty effective
+    ``optional_fields`` override, or a schema hook returning same-named fields with different
     annotations / source / kind / relation target / description) takes a deterministic
-    DESCRIPTOR-derived name, so two descriptors that differ get distinct names
-    (dedupe via the materialize ledger) while identical descriptors produce the same
-    name.
+    name derived from its per-field tokens and normalized optional override.
+    The materialization ledger reports a same-name conflict between distinct classes.
 
     The divergent-shape suffix is the per-field tokens concatenated, each token a
     single-leading-capital ``pascalize_token`` of the field name plus a digest of
     its full field-spec identity (annotation / requiredness / kind / input_attr /
-    graphql_name / source / related_model / description), so a same-name-set divergence
-    in any of those still produces a distinct name. An undescribed field contributes no new
-    discriminant, keeping existing all-undescribed names stable.
+    graphql_name / source / related_model / description). An undescribed field contributes
+    no description token. The optional override contributes its own token even when
+    it leaves a field's emitted requiredness unchanged.
     """
     token = "".join(_shape_token(spec) for spec in field_specs)
+    if optional_fields:
+        token += f"OptionalFields{_shape_digest(chr(0).join(sorted(optional_fields)))}"
     return generated_input_type_name(
         serializer_class.__name__,
         is_partial=operation_kind == PARTIAL,
@@ -1307,7 +1297,7 @@ def _walk_serializer_fields(
     **Aggregate diagnostics.** Every per-field conversion error
     (unsupported field, non-PK relation, missing relation-primary, dotted / star source,
     the model-backed type-override conflict) is COLLECTED rather than raised on the first,
-    then combined with the input-attr / GraphQL-name / source collision messages and raised
+    then combined with the input-attr / source collision messages and raised
     as ONE ``ConfigurationError`` (a bullet list when there is more than one). So a
     real serializer with several bad fields surfaces them ALL at once instead of
     fix-one-rerun-discover-the-next. A single problem is raised verbatim, so the precise
@@ -1364,16 +1354,8 @@ def _walk_serializer_fields(
         description = serializer_field_description(field)
         if description is not None:
             field_kwargs["description"] = description
-        # Record the EMITTED (post-widening) annotation repr - NOT the base annotation.
-        # The descriptor identity + the name token must reflect the
-        # GraphQL nullability actually generated: two same-name hook shapes differing ONLY
-        # in ``allow_null`` (``required=True, allow_null=False`` -> ``T`` vs
-        # ``required=True, allow_null=True`` -> ``T | None``) emit DIFFERENT nullability,
-        # so their descriptors must compare UNEQUAL - else the second declaration silently
-        # reuses the first's cached input class (the per-shape build cache hit), giving one
-        # mutation the other's nullability. Folding the widened annotation in is what the
-        # descriptor cache key + ``_shape_token`` need; ``required`` records
-        # requiredness, which is orthogonal (it does not move with ``allow_null`` here).
+        # Keep the generated nullability in the naming identity. Requiredness is
+        # independent of nullability and has its own field in the spec.
         annotation_repr = _annotation_repr(annotation)
         field_specs.append(
             replace(
@@ -1448,18 +1430,11 @@ def dedupe_serializer_input_shape(
     input_cls: type[object],
     shape: SerializerInputShape,
 ) -> tuple[type[object], SerializerInputShape]:
-    """Return the canonical ``(class, shape)`` pair from the per-pass shape cache.
+    """Return the canonical ``(class, shape)`` pair for ``shape`` from the per-pass shape cache.
 
-    Post-build descriptor-keyed get-or-store: the serializer cache key is the
-    frozen ``SerializerInputShape`` itself, which exists only after
-    ``build_serializer_input_class`` walks, so callers build first then dedupe
-    here (unlike ``forms/sets.py::_cached_build_form_input``, which keys pre-build). Top-level
-    bind (``sets.SerializerMutation.build_input``) and nested opt-in builds share
-    this one protocol so cache key / value contracts cannot drift across modules;
-    materialize stays at each call site (nested always materializes; top-level
-    materializes later via ``build_and_stash_input``). The get-or-store itself
-    rides ``utils/inputs.py::get_or_store_shape_build`` (the same spine the
-    model bind and the form build use).
+    The key is the frozen descriptor, which exists only after the build walks, so the
+    top-level bind (``sets.SerializerMutation.build_input``) and nested opt-in builds
+    build first and dedupe here through ``utils/inputs.py::get_or_store_shape_build``.
     """
     return get_or_store_shape_build(
         _serializer_shape_build_cache,
@@ -1596,18 +1571,10 @@ def _default_full_shape_identity(
     per-field identity equals this default identity, and a divergent shape takes a
     descriptor-derived name instead.
 
-    Returns ``None`` when the DEFAULT full shape cannot be CONSTRUCTED for ANY reason -
-    a serializer whose ``.fields`` are not materializable no-arg (REQUIRES a
-    ``get_serializer_for_schema`` override), but ALSO one whose default no-arg field map
-    is itself unsupported or intentionally different from the hook's (an unsupported /
-    non-PK relation field, a missing relation-primary target, a dotted source, an input
-    collision). The default shape exists ONLY to reserve the canonical name; when it
-    cannot be built it simply does not reserve it, so a VALID hook-provided shape must
-    NOT be rejected by a failure converting the default fields. EVERY step - discovery,
-    the per-field walk (relation-primary lookup, unsupported-field conversion,
-    dotted-source rejection), and any collision check - is therefore inside the guard, so
-    such a serializer's shapes always take a descriptor-derived name (overriding mutations
-    stay collision-free via the per-field token).
+    Returns ``None`` if no-argument field discovery raises or the default field walk
+    raises a ``ConfigurationError``. The declaration then uses its hook-provided
+    fields and receives a derived input name. A completed default walk supplies the
+    reference for the canonical input name.
 
     The default discovery is a SPECULATIVE run of the serializer's own ``get_fields()``
     that the framework, not the consumer, chose to make: a serializer that needs the
@@ -1673,11 +1640,9 @@ def build_serializer_input_class(
     A non-nullable required field (``required=True, allow_null=False``) gets NO
     default, so GraphQL itself enforces presence + non-null.
 
-    Returns ``(input_cls, shape)`` - the UNMATERIALIZED ``@strawberry.input`` class
-    and the ``SerializerInputShape`` descriptor (which carries the reverse-map
-    field specs + the generated name). The phase-2.5 bind calls
-    ``materialize_serializer_input_class`` to pin the class as a module global.
-    Any NESTED input classes are deduped + materialized during the walk.
+    The descriptor carries the reverse-map field specs and the generated name.
+    The binder publishes the returned class under its generated name.
+    Nested input classes are deduplicated and published during the walk.
     """
     # The row-identity rule is the ROOT update input's: a nested level's rows are
     # written by the consumer's own ``create()`` / ``update()`` override.
@@ -1699,11 +1664,8 @@ def build_serializer_input_class(
     )
     is_partial = operation_kind == PARTIAL
     if is_partial:
-        # ``optional_fields`` is a NO-OP on update (spec-039 Decision 7): the partial
-        # input is already all-optional, so it must not perturb the partial shape's
-        # descriptor identity / name (an update mutation that sets ``optional_fields``
-        # still dedupes to the canonical ``<Serializer>PartialInput``). Names were
-        # validated above before this is zeroed.
+        # Update inputs validate the optional field names and then discard that override
+        # for shape identity.
         effective_optional = frozenset()
     model = serializer_model(serializer_class)
 
@@ -1713,7 +1675,7 @@ def build_serializer_input_class(
     provisional_name = serializer_canonical_input_name(serializer_class, is_partial=is_partial)
 
     # The per-field walk resolves each field, threads DRF metadata into descriptions,
-    # and AGGREGATES every per-field conversion error + input-attr / GraphQL-name
+    # and AGGREGATES every per-field conversion error + input-attr
     # / source collision into ONE ``ConfigurationError`` - the collision guard is
     # part of the walk.
     walked = _walk_serializer_fields(
@@ -1733,13 +1695,11 @@ def build_serializer_input_class(
     # DEFAULT module-level discovery produces for the full shape. A hook returning a
     # "full" shape that DIFFERS from the default (e.g. a relation pointed at a different
     # model, or a field with a different description) must NOT also claim the canonical
-    # name, or two distinct descriptors collide on it at materialize. A narrowed /
-    # ``optional_fields`` / hook-varied shape diverges and takes a deterministic
-    # descriptor-derived name. (The ``not effective_optional`` / ``fields is None`` /
-    # ``exclude is None`` clauses are retained so ANY explicit narrowing or optional
-    # override takes a divergent name even when it happens to reproduce the default
-    # identity.) Each spec's ``description`` is part of the identity so a description-only
-    # divergence diverges too.
+    # name, or two distinct descriptors collide on it at materialize. Explicit field
+    # selection or exclusion and a nonempty effective optional override each require
+    # a derived name even when the fields reproduce the default identity.
+    # Each spec's ``description`` is part of the identity, so a description change can
+    # also require a derived name.
     current_identity = _ShapeIdentity.of(walked)
     default_identity = _default_full_shape_identity(
         serializer_class,
@@ -1760,13 +1720,9 @@ def build_serializer_input_class(
         operation_kind,
         is_full_shape=is_full_shape,
         field_specs=current_identity.field_specs,
+        optional_fields=effective_optional,
     )
 
-    # Rebuild the triples' aliases under the FINAL type name only matters for the
-    # choice-enum name; the enum is built off ``provisional_name`` during the walk,
-    # which is the canonical name even for a divergent shape (the read DjangoType's
-    # enum is cached per (model, field), so the name is stable regardless). No
-    # rebuild needed.
     input_cls = build_strawberry_input_class(
         type_name,
         triples,

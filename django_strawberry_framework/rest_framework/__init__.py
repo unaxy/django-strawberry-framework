@@ -1,18 +1,13 @@
 """DRF serializer mutations: generated inputs, conversion, binding, and execution behind an import guard.
 
-``djangorestframework`` is a SOFT dependency: ``import django_strawberry_framework``
-must succeed without it, and ``from django_strawberry_framework import *`` must stay
-DRF-free (``SerializerMutation`` is resolved by name through the root
-``__getattr__``, never added to ``__all__``). This package gates the DRF
-import behind one guard so every ``rest_framework/`` module + the root
-``__getattr__`` route a DRF-absent build through the SAME install-hint
-``ImportError``.
+``djangorestframework`` is an optional dependency. Root import and star import work
+without it because the DRF integration names are lazy and omitted from the root
+``__all__``. A named DRF export imports its defining submodule through the root
+``__getattr__``.
 
-The install hint interpolates the floor constant ``utils/imports.py::DRF_FLOOR``.
-Importing THIS package runs ``require_drf()`` as its guard, so ``import
-django_strawberry_framework.rest_framework`` raises the guarded ``ImportError``
-when DRF is absent. Generalizes the ``types/converters.py`` soft-import
-precedent (return-``None``) to a RAISING guard.
+This subpackage calls ``require_drf()`` when Python loads it, before Python loads
+any of its submodules. Both direct imports and lazy root exports reach the same
+install-hint ``ImportError`` when DRF is absent.
 """
 
 from __future__ import annotations
@@ -24,9 +19,7 @@ from django_strawberry_framework.utils.imports import DRF_FLOOR, require_optiona
 if TYPE_CHECKING:
     from types import ModuleType
 
-# The single DRF install-hint string (spec-039 carry-forward, Decision 12).
-# Every DRF-absent raise routes through ``require_drf()`` so the hint lives in
-# exactly one source location and names the verified floor.
+# Install hint shared by direct subpackage imports and lazy root export lookups.
 _DRF_INSTALL_HINT: str = (
     "SerializerMutation requires djangorestframework, which is not installed. Install it "
     f"with `pip install 'djangorestframework>={DRF_FLOOR}'` (the package's verified DRF floor)."
@@ -34,23 +27,11 @@ _DRF_INSTALL_HINT: str = (
 
 
 def require_drf() -> ModuleType:
-    """Import + return the DRF ``rest_framework`` package, or raise the install hint.
+    """Import the DRF ``rest_framework`` package or raise an installation hint.
 
-    The shared soft-dependency guard (spec-039 Decision 12): every serializer-mutation
-    module + the root ``__getattr__`` call this before importing a DRF class. When DRF
-    is present it returns the imported ``rest_framework`` module; when absent it raises
-    an ``ImportError`` carrying the single ``_DRF_INSTALL_HINT`` string (the original
-    chained), so a DRF-absent consumer sees a clear, actionable install message rather
-    than a bare ``ModuleNotFoundError``. No memoization - each call re-runs the import so
-    the absent-DRF test can evict ``sys.modules`` and re-hit the guard in one process.
-
-    Delegates to ``utils/imports.py::require_optional_module`` exactly as
-    ``routers.py::require_channels`` and
-    ``middleware/debug_toolbar.py::require_debug_toolbar`` do - the three soft-dependency
-    guards are identical thin wrappers over the one raising primitive. The absence test
-    simulates DRF absence with the importlib-native ``sys.modules[...] = None`` sentinel
-    (``tests/rest_framework/test_soft_dependency.py``), which raises for the delegated
-    ``importlib.import_module`` call.
+    The subpackage initializer calls this guard. The shared
+    ``utils/imports.py::require_optional_module`` helper chains the original
+    import failure under the hint. The hint uses ``utils/imports.py::DRF_FLOOR``.
     """
     return require_optional_module("rest_framework", install_hint=_DRF_INSTALL_HINT)
 

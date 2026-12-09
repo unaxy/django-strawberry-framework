@@ -255,7 +255,7 @@ def test_modelserializer_non_model_meta_model_raises_at_class_creation() -> None
 
 
 def test_serializer_class_accepted_as_known_key() -> None:
-    """A valid ``SerializerMutation`` declaration does not raise; the snapshot is stamped."""
+    """A valid declaration stores its serializer class, model, and operation in the snapshot."""
     serializer_cls = _item_serializer()
 
     class CreateItem(SerializerMutation):
@@ -305,10 +305,7 @@ def test_invalid_permission_classes_message_names_the_serializer_site() -> None:
 def test_optional_fields_bare_string_rejected_at_class_creation() -> None:
     """A bare-string mutation ``Meta.optional_fields`` (incl. ``"__all__"``) is rejected at class creation.
 
-    ``optional_fields`` is the MUTATION's ``Meta`` key (spec-039 - NOT the
-    serializer's own ``Meta``); it is normalized at class creation (a bare string would
-    iterate as characters; there is no ``"__all__"`` sentinel for field SELECTORS), so
-    the reject is immediate, not deferred to finalize.
+    The option belongs to the mutation's ``Meta``.
     """
     serializer_cls = _item_serializer()
     with pytest.raises(ConfigurationError, match=r"bare string|optional_fields"):
@@ -457,7 +454,7 @@ def test_abstract_base_registers_nowhere() -> None:
 
 
 def test_late_declaration_after_finalize_raises() -> None:
-    """Declaring a serializer mutation after ``finalize_django_types()`` raises naming the flavor."""
+    """A serializer mutation declared after ``finalize_django_types()`` raises ``ConfigurationError``."""
 
     class ItemType(DjangoType):
         class Meta:
@@ -2315,7 +2312,7 @@ def test_input_field_name_check_reads_the_base_str_slot() -> None:
 
 
 def test_subclass_redefining_serializer_validates_against_child_serializer() -> None:
-    """A subclass redefining ``Meta.serializer_class`` validates against the CHILD serializer (spec-039).
+    """A subclass declaring a different ``Meta.serializer_class`` validates against that class.
 
     The inherited parent snapshot is never consulted.
 

@@ -314,11 +314,10 @@ pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
 # ===========================================================================
-# Recursive flattener shapes the products serializer never emits
+# Ordinary DRF error container shapes
 # ===========================================================================
-# `ItemSerializer` only ever emits flat field errors / a top-level `"__all__"`,
-# so the recursive nesting (list indexes, nested dict child paths, nested
-# non-field buckets) is unreachable live and direct-called here.
+# Direct shape tests pin list positions, integer dict keys, mapped names and non-field
+# buckets. The library's nested shelf HTTP test exercises the structured path through GraphQL.
 
 
 def test_flattener_list_index_child_error_becomes_dotted_path() -> None:
@@ -417,8 +416,8 @@ def test_flattener_recursively_rekeys_nested_child_fields() -> None:
 def test_flattener_rekeys_children_under_an_index_keyed_list_serializer_error() -> None:
     """An ``int`` error key is an item index carrying the level map, so its children re-key.
 
-    DRF 3.18's ``ListSerializer`` reports only its failing items, as ``{index: errors}``;
-    the dict is fed directly, so the row holds on every DRF version in the support range.
+    Supply the integer-keyed DRF error form directly to pin the child naming map across
+    the supported DRF versions.
     """
     child_specs = (
         InputFieldSpec(input_attr="code", graphql_name="code", target_name="code", kind=SCALAR),

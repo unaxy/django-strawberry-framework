@@ -24,6 +24,7 @@ from types import FunctionType, ModuleType
 
 import pytest
 
+from django_strawberry_framework.forms import converter as form_converter
 from django_strawberry_framework.mutations import inputs as mutation_inputs
 from django_strawberry_framework.rest_framework import inputs as serializer_inputs
 from django_strawberry_framework.rest_framework import serializer_converter
@@ -42,7 +43,8 @@ SHARED_BINDINGS = (
     (serializer_inputs, "predicted_input_field_name", utils_inputs),
     (serializer_converter, "convert_with_mro", utils_converters),
     (serializer_converter, "make_kind_converter", utils_converters),
-    (serializer_converter, "finish_field_conversion", utils_converters),
+    (form_converter, "convert_with_mro", utils_converters),
+    (form_converter, "make_kind_converter", utils_converters),
     (serializer_converter, "FieldConversionBase", utils_inputs),
     (serializer_converter, "InputFieldSpec", utils_inputs),
     (serializer_converter, "SCALAR", utils_inputs),
