@@ -3142,6 +3142,7 @@ def test_gc_removes_only_what_is_finished(repo: Path, capsys: pytest.CaptureFixt
     out = capsys.readouterr().out
     assert "removed fix-landed (landed)" in out
     assert "pruned spike-gone" in out
+    assert "build-live" not in out
     assert not landed.exists()
     assert live.is_dir()
     assert running.is_dir()
@@ -4310,6 +4311,89 @@ def test_gc_keeps_a_landed_copy_until_main_holds_the_landing(
     assert _git_out(_store(repo), "show", f"{landed}:gone.txt") == "precious\n"
     assert work.main(["rm", "fix-undone"]) == 0
     assert "landed" in _pins(repo)["fix-undone"]
+
+
+def _listed_state(name: str, capsys: pytest.CaptureFixture[str]) -> str:
+    """Return ``name``'s ``list --json`` state."""
+    _ = capsys.readouterr()
+    assert work.main(["list", "--json"]) == 0
+    rows = json_list(json_loads(capsys.readouterr().out))
+    return next(str(json_at(row, "state")) for row in rows if json_at(row, "name") == name)
+
+
+def test_a_landing_the_pins_record_without_the_marker_lists_landed_and_gc_removes_it_on_main(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A home a handoff promoted without the marker reads as landed, as ``land`` reads it."""
+    path = _new("fix-unmarked")
+    _ = _write(path / "gone.txt", "edited\n")
+    assert work.main(["land", "fix-unmarked"]) == 0
+    _drop_marker(path)
+    assert _listed_state("fix-unmarked", capsys) == "landed"
+    _age(path)
+    for mode in (["--dry-run"], []):
+        assert work.main(["gc", *mode]) == 0
+        assert "keep fix-unmarked: the shared HEAD does not hold its landing" in (
+            capsys.readouterr().out
+        )
+    _ = _git_out(repo, "commit", "-q", "-am", "the maintainer commits the landing")
+    _ = _write(path / "gone.txt", "edited\n")
+    assert work.main(["gc", "--dry-run"]) == 0
+    assert "keep fix-unmarked: modified " in capsys.readouterr().out
+    _age(path)
+    assert work.main(["gc"]) == 0
+    assert "removed fix-unmarked (landed)" in capsys.readouterr().out
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("pins_held", ["unrecorded", "foreign", "moved"])
+def test_gc_keeps_a_marked_copy_whose_landing_pins_are_not_its_own(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    pins_held: str,
+) -> None:
+    """``gc`` reads the landing through the pins ``land`` attributes, never the marker alone."""
+    name = f"fix-{pins_held}"
+    if pins_held == "unrecorded":
+        path = _new(name)
+        _land_and_commit(repo, name, path, "new.txt", "new\n")
+        copy = work.locate(repo, name)
+        kept = {
+            leaf: commit
+            for leaf, commit in work.recorded_pins(copy.note).items()
+            if leaf not in {work.LANDED_PIN, work.LANDED_COPY_PIN}
+        }
+        listed = ",".join(f"{leaf}={commit}" for leaf, commit in sorted(kept.items()))
+        work.write_note(path, copy.form, {work.PINS_NOTE: listed})
+    elif pins_held == "moved":
+        path = _new(name)
+        _land_and_commit(repo, name, path, "new.txt", "new\n")
+        store = _store(repo)
+        _ = _git_out(store, "fetch", "-q", str(repo), "HEAD")
+        head = _git_out(store, "rev-parse", "FETCH_HEAD").strip()
+        _ = _git_out(store, "update-ref", f"refs/work/{name}/landed-copy", head)
+    else:
+        _ = _write(repo / "new.txt", "new\n")
+        _ = _git_out(repo, "add", "new.txt")
+        _ = _git_out(repo, "commit", "-q", "-m", "a commit with a parent")
+        path = _new(name)
+        copy = work.locate(repo, name)
+        work.write_note(path, copy.form, {"landed": "0" * 40, "landedtree": "0" * 40})
+        _plant(repo, name, work.LANDED_PIN)
+    problems = (
+        f"refs/work/{name}/landed-copy is"
+        if pins_held == "moved"
+        else f"refs/work/{name}/landed, refs/work/{name}/landed-copy are"
+    )
+    assert _listed_state(name, capsys) == "landed"
+    _age(path)
+    for mode in (["--dry-run"], []):
+        assert work.main(["gc", *mode]) == 0
+        assert f"keep {name}: {problems} missing, not this copy's, or incomplete" in (
+            capsys.readouterr().out
+        )
+    assert path.is_dir()
 
 
 # --------------------------------------------------------------------------------------------

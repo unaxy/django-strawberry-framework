@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 590 done, 86 to do. The CHANGELOG entries filed here moved to
+Progress: 591 done, 85 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3884,12 +3884,21 @@ Progress: 590 done, 86 to do. The CHANGELOG entries filed here moved to
   `::test_an_unread_head_is_no_finding_on_the_board_in_specs_or_in_a_synthetic_source`; failability: the refusal off
   and the word-boundary guard dropped each fail rows. Markdown is 1015. One verifier round plus a START.md wording fix
   checked by the coordinator
+- [x] 963. (robustness) fixed: `work.py list` and `gc` read a landing as `land` does. `scripts/work.py::_state` and
+  `::cmd_gc` read `landing_recorded` (the pin record, the marker alone only for an older note), so a home a handoff
+  promoted without the `landed` marker lists `landed` and `gc` removes it once main holds the landing and it has
+  settled (it was listed `live` and kept with no line); `::_gc_copy` takes the `landed` pin through `_landing_pins`'s
+  attribution, so a copy whose `landed` or `landed-copy` pin is missing, foreign or incomplete is kept with a line
+  naming the ref (`gc` removed such a copy on an unattributed pin while `land` refused it). The settle time still
+  reads the marker's `landedat`, so a marker-less home is held 10 minutes after an edit (the safe side, stated on
+  `_settled_at`). `work.py`'s module docstring, START.md's Cleanup bullet and `fleet_sync.py`'s `LANDING_MARKER`
+  comment say so. Pinned by
+  `tests/test_work.py::test_a_landing_the_pins_record_without_the_marker_lists_landed_and_gc_removes_it_on_main`,
+  `::test_gc_keeps_a_marked_copy_whose_landing_pins_are_not_its_own` (`unrecorded`, `foreign`, `moved`) and a live
+  copy silent in `::test_gc_removes_only_what_is_finished`; failability: the marker read back, the unattributed pin
+  read back, a `landed`-only attribution and a widened gc entry each fail rows. Two verifier rounds
 
 ## To do: found along the way
-
-- [ ] 963. (robustness) `work.py gc` and `list` still read the `landed` marker where `land` and `own_landing_paths`
-  read the attributed pins (`landing_recorded`): a home promoted without the marker is kept by `gc` (the safe side).
-  Found verifying 959
 
 Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fleet worktree and never pushed
 (tip `4e851c84`, pinned `refs/work/spike-review-unpushed/start`). Each one's test was ported onto main without its fix

@@ -466,8 +466,9 @@ CLONE_GIT_EXCLUDES = (
 #: A worktree's ``.git`` file names its own machine's repository.
 WORKTREE_GIT_EXCLUDES = ("/.git",)
 #: Note keys a replica carries over from its home's copy. ``landed``, ``landedtree`` and
-#: ``landedat`` (the landing marker) only word ``work.py list`` / ``gc`` and the settle time:
-#: what a later ``land`` patches from is read off the attributed landing pins.
+#: ``landedat`` (the landing marker) only flag a landing (alone enough for a note older than
+#: the pin record) and give the settle time: what a later ``land`` patches from and what
+#: ``work.py gc`` removes on are read off the attributed landing pins.
 LANDING_MARKER = ("landed", "landedtree", "landedat")
 NOTE_CARRIED = (
     "name",

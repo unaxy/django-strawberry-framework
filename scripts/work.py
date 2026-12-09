@@ -233,8 +233,9 @@ Commands
         harness's, not an agent-created branch. ``rm`` never deletes an
         adopted copy outside ``.work/``.
     ``list [--json]``
-        Every known copy: name, form, state (``live``, ``landed``,
-        ``folder-gone``, ``pins-only``, ``broken``, ``unsafe``), ``HEAD``,
+        Every known copy: name, form, state (``live``, ``landed``: its note
+        records a landing as ``land`` reads one, ``folder-gone``,
+        ``pins-only``, ``broken``, ``unsafe``), ``HEAD``,
         pins, path, purpose and owner (``owner=``, shell-quoted). ``pins.git``
         says which pins exist and the note which are the copy's: ``pins=`` the
         copy's own, ``foreign-pins=`` others under its name (an earlier copy's,
@@ -444,8 +445,10 @@ Commands
         ``.work/fleet.lock`` as ``evidence-rm`` does; ``--dry-run`` reports and
         moves nothing.
     ``gc [--dry-run]``
-        Remove only what is finished: a landed copy whose landed content the
-        shared ``HEAD`` holds (each ``rm`` refusal still applies), worktree
+        Remove only what is finished: a landed copy (its note records a
+        landing as ``land`` reads one) whose ``landed`` pin, attributed as
+        ``land`` attributes it, the shared ``HEAD`` holds (each ``rm`` refusal
+        still applies), worktree
         metadata of this script's copies whose folder is gone, start and
         landed pins of names with no copy left once the shared ``HEAD`` holds
         them, ``.work/trash/`` entries whose ``rm`` is no longer running (a
@@ -461,7 +464,8 @@ Commands
         cannot delete, or a trash folder it cannot list, is reported (exit 1)
         and the rest still runs. A landed copy whose landing the shared
         ``HEAD`` does not hold (not committed yet, or a later commit changed a
-        landed path) is kept with a ``keep <name>: <reason>`` line in both
+        landed path), or whose landing pins are missing, not its own or
+        incomplete, is kept with a ``keep <name>: <reason>`` line in both
         modes, exit unchanged: ``rm`` it once checked.
     ``repair``
         Rewrite the ``.work/.git`` sentinel, repair worktree links (``git
@@ -3436,7 +3440,12 @@ def _prove_state(copy_root: Path) -> Path | None:
 
 
 def _settled_at(note: Mapping[str, str]) -> float:
-    """Return when the copy's content was last pinned, landed or synced (epoch seconds), else 0."""
+    """Return when the copy's content was last pinned, landed or synced (epoch seconds), else 0.
+
+    The landing counts by the marker's ``landedat`` alone: a home a fleet handoff promoted
+    without the marker settles at its last save or sync, so a recent edit still holds it
+    for :data:`RECENT_SECONDS` (the safe side).
+    """
     stamps = [note.get("savedat", ""), note.get("landedat", ""), note.get("syncedat", "")]
     return max((float(stamp) for stamp in stamps if stamp), default=0.0)
 
@@ -4370,7 +4379,7 @@ def _state(copy: Copy) -> str:
         return "folder-gone"
     if not copy.healthy:
         return "broken"
-    return "landed" if copy.note.get("landed") else "live"
+    return "landed" if landing_recorded(copy) else "live"
 
 
 def _listed_pins(repo: Path, copy: Copy, held: Mapping[str, str]) -> tuple[str, str, str]:
@@ -6995,12 +7004,21 @@ def _gc_copy(
 ) -> int:
     """Remove one landed copy whose landing main holds; return 1 when a removal refused.
 
-    A landed copy whose landing main does not hold is kept and says why (``keep <name>:``),
-    in both modes and without a failing exit: the maintainer checks it and removes it with ``rm``.
+    Its landing is the ``landed`` pin ``land`` reads (:func:`_landing_pins`): a landing pin
+    missing, not this copy's or incomplete keeps it. A landed copy whose landing main does
+    not hold is kept and says why (``keep <name>:``), in both modes and without a failing
+    exit: the maintainer checks it and removes it with ``rm``.
     """
-    landed = pins(repo).get(name, {}).get(LANDED_PIN)
-    if landed is None:
+    _store, _own, landed, problems = _landing_pins(repo, copy)
+    if not landed:
         print(f"keep {name}: its note says landed but it has no landed pin; `rm` it once checked")
+        return 0
+    if problems:
+        verb = "is" if len(problems) == 1 else "are"
+        print(
+            f"keep {name}: {', '.join(problems)} {verb} missing, not this copy's, or "
+            "incomplete in pins.git; `rm` it once checked",
+        )
         return 0
     if not landing_on_main(repo, landed):
         print(
@@ -7061,7 +7079,7 @@ def cmd_gc(args: _Args) -> int:
         elif not copy.present:
             if copy.form == "worktree" and copy.admin is not None and not copy.adopted:
                 status |= _gc_gone_worktree(repo, name, copy, copy.admin, dry_run=args.dry_run)
-        elif copy.note.get("landed") and not copy.adopted:
+        elif landing_recorded(copy) and not copy.adopted:
             if is_replica(copy.note) or home_of(copy.note) != machine_id():
                 print(f"keep {name}: a replica of {home_of(copy.note)}; fleet_sync.py removes it")
                 continue
