@@ -35,9 +35,9 @@ Contract highlights (each enforced in this module or at finalization):
   tests: fixtures MINT cursors and round-trip them - literal cursor bytes are
   never pinned.
 - **Deterministic ciphertext.** AES-SIV is deterministic and misuse-resistant:
-  identical values under the same order mint identical opaque bytes, preserving
-  cross-strategy byte parity. It leaks equality between identical cursor
-  positions, never the encrypted ordering values.
+  identical values under the same order and active key mint identical opaque
+  bytes across fetch paths. It reveals equality between matching cursor positions
+  while keeping the ordering values confidential.
 - **One canonical codec.** The windowed strategy, the lateral strategy, the
   per-parent fallback pipeline, and root connections all mint and decode
   through THIS module, so a cursor minted by any path replays on every
@@ -59,28 +59,20 @@ Contract highlights (each enforced in this module or at finalization):
   is first materialized as the reverse of its forward total order under the
   forward flag (``optimizer/plans.py::normalize_order_direction``), so the
   seek, the minted cursors and the compiled ``ORDER BY`` run one direction.
-- **Portable non-nullable local columns only.** ``cursor_field`` entries must
-  be local concrete non-nullable columns ending in a unique column (validated
-  at finalization by ``validate_cursor_field_columns``): NULL values poison
-  tuple comparisons and their placement diverges across backends (SQLite
-  sorts NULLs first ASC, Postgres last), while JSONField comparison semantics
-  are backend-specific. The keyset contract excludes both loudly instead of
-  paginating wrongly. Every other effective order (a root ``orderBy:``, a
-  hook or manager order under a nested window) is held to the same rules per
-  column at query time; an order that fails them is refused with a keyset
-  ``GraphQLError`` (a nested window leaves the relation to the per-parent
-  pipeline, which raises it at the field).
+- **Declared and effective-order columns.** ``cursor_field`` entries must be
+  distinct local concrete non-nullable columns ending in a unique column.
+  ``validate_cursor_field_columns`` checks those rules at finalization. A
+  related effective-order column uses an annotation alias when its path meets
+  the effective-order rules. Both vocabularies refuse nullable values and
+  JSONField columns because their ordering differs across backends. An order
+  that does not meet the effective-order rules raises a keyset ``GraphQLError``.
+  If a nested window cannot serve it, the per-parent pipeline raises at the field.
 - **Permission-aware decode by construction.** The seek predicate is always
   applied to the ALREADY-visibility-scoped queryset (the pipeline runs
   ``get_queryset`` / cascade permissions before any seek), so a cursor
   minted under one viewer's visibility replays under another's without
   leaking rows - positions are recomputed per viewer, and the opaque
   payload discloses no values.
-
-The seek Q-builder adds the redundant leading-bound conjunct
-(``a >= x AND (a > x OR (a = x AND ...))``) so the OR-expansion is an index
-ACCESS predicate, not just a filter - the standard keyset-pagination lesson
-the bare OR-chain misses.
 """
 
 from __future__ import annotations
@@ -141,8 +133,8 @@ class CursorColumn:
     the column came from (``"-created_at"``);
     ``field`` is the resolved model field (serialization + seek lookups);
     ``value_source`` is the attribute the mint reads the value from - the
-    field's ``attname`` for a local column, or the annotation alias a root
-    ``orderBy:`` seek attached for a related-path entry.
+    field's ``attname`` for a local column, or the annotation alias for a
+    related effective-order column.
     """
 
     name: str
@@ -189,12 +181,9 @@ class KeysetSeek:
         ``a CMP v_a  OR  (a = v_a AND b CMP v_b)  OR  ...`` - the portable form
         that survives mixed ASC/DESC directions where SQL row-value comparison
         cannot - ANDed with the REDUNDANT LEADING BOUND ``a CMP= v_a``. The
-        redundant conjunct is load-bearing for the asymptotics: a bare
-        OR-expansion is a filter predicate, not an index ACCESS predicate; the
-        leading bound lets the composite ``(cursor columns..., pk)`` index seek
-        to the cursor position (the use-the-index-luke lesson upstream's
-        comparator omits). Columns are non-nullable by contract, so no
-        ``isnull`` arms exist.
+        leading bound adds a range condition that a matching index can use to
+        seek to the cursor position. Columns are non-nullable by contract, so
+        the predicate needs no ``isnull`` arms.
 
         Renders ``plan()`` as ORM ``Q`` objects; the raw-SQL twin is
         ``keyset_seek_sql``.
@@ -273,9 +262,8 @@ def validate_cursor_field_references(
 ) -> tuple[tuple[str, bool], ...]:
     """Validate and parse one complete cursor-field reference sequence.
 
-    Both declaration-time normalization and finalization-time column checks
-    call this function, so malformed references and duplicate columns cannot
-    pass one stage and fail under a different rule at the other.
+    Declaration and finalization share these syntax and repeated-name checks.
+    Finalization also rejects distinct names that resolve to the same field.
     """
     parsed: list[tuple[str, bool]] = []
     seen: set[str] = set()
@@ -344,18 +332,11 @@ def declared_cursor_state_for_definition(
 ) -> CursorState | None:
     """Derive the declared keyset vocabulary from a ``DjangoTypeDefinition``.
 
-    The one derivation, and it is DEFINITION-keyed because every caller holds a
-    captured definition: the connection class generated for a field takes its
-    own, and the plan-time nested window takes the child definition the walker
-    resolved the relation through. Cursor vocabulary is therefore fixed by the
-    same object that fixed the connection's name and its sidecar arguments.
-    It is the DEFAULT vocabulary: a page whose effective order differs (a root
-    ``orderBy:``, a nested window under a hook or manager order) derives its
-    own through ``optimizer/plans.py::effective_cursor_state`` from this one, so
-    plan-time decode and resolve-time mint still share columns and fingerprint
-    by construction (the cross-strategy byte-parity invariant). ``None`` when
-    the definition carries no declaration - the offset
-    vocabulary applies.
+    The generated connection class stores the state derived from the captured definition.
+    The nested planner derives it from the child definition resolved by the walker.
+    A page with a different effective order derives its own vocabulary through
+    ``optimizer/plans.py::effective_cursor_state``. Planning and resolution then use
+    the same columns and fingerprint. Return ``None`` for the offset vocabulary.
     """
     if definition is None:
         return None
@@ -378,8 +359,8 @@ def validate_cursor_field_columns(
     """Finalization-time column validation for a declared ``Meta.cursor_field``.
 
     Enforces the column contract (module docstring): every entry resolves
-    to a LOCAL CONCRETE NON-NULLABLE column, and the terminal entry is a
-    unique total-order anchor (the pk or a ``unique=True`` column) - the
+    to a distinct local concrete non-nullable column, and the terminal entry
+    is a unique total-order anchor (the pk or a ``unique=True`` column) - the
     BACKLOG contract requires the tiebreak DECLARED, not silently appended,
     so the declared order IS the connection order with no hidden tail. A
     ``GeneratedField`` entry is nullable and JSON as the column it computes
@@ -417,6 +398,8 @@ def validate_cursor_field_columns(
                 "JSON ordering differs between SQLite and PostgreSQL. Use a scalar "
                 "column containing the intended ordering key.",
             )
+        if any(previous is field for previous in resolved_columns):
+            raise ConfigurationError(f"{lead} names {field.name!r} more than once.")
         resolved_columns.append(field)
     terminal = resolved_columns[-1]
     if not (terminal.primary_key or terminal.unique):
@@ -432,10 +415,10 @@ def serialize_cursor_value(field: ConcreteField, value: object) -> str:
 
     ``Field.value_to_string`` (fed a shim carrying the value under the
     field's ``attname``) is the field-authored round-trip surface - dates
-    isoformat, Decimals via ``str``, floats via shortest-repr ``str`` - and
-    ``Field.to_python`` is its documented inverse. Comparison happens only
-    in the database as bind parameters, so column collation governs string
-    ordering, never Python's.
+    isoformat, Decimals via ``str``, floats via shortest-repr ``str``.
+    Decoding calls ``Field.to_python`` and requires the converted value to
+    serialize back to the same text. The database compares the bound values
+    using the column collation.
     """
     # basedpyright: value_from_object reads only obj.<attname>, which the shim carries; it rejects
     # the ``SimpleNamespace`` shim for the ``Model`` param
@@ -451,10 +434,7 @@ def _deserialize_cursor_value(
     """Invert ``serialize_cursor_value``; malformed/non-canonical values raise."""
     try:
         value = object_result(field.to_python, raw)
-        # Re-serializing after ``to_python`` validates the exact field-authored
-        # wire shape. Authenticated payloads cannot be forged, but this still
-        # detects model-field drift between mint and decode (and malformed
-        # internally minted/test payloads) before a mismatched value reaches SQL.
+        # Refuse a value shape the active field cannot round-trip before binding it in SQL.
         if serialize_cursor_value(field, value) != raw:
             raise pagination_argument_error(info, argument, _INVALID_CURSOR)
     except (TypeError, ValidationError, ValueError):
@@ -564,8 +544,8 @@ def encode_keyset_cursor(
     (module docstring), then base64-wrapped under ``KEYSET_CURSOR_PREFIX``
     so each vocabulary's decoder rejects a foreign cursor on its prefix:
     ``decode_keyset_cursor`` refuses a non-keyset prefix before attempting
-    authenticated-decryption, and the offset path's ``SliceMetadata``
-    refuses a keyset prefix the same way.
+    authenticated decryption, and ``utils/connections.py::decode_offset_cursor``
+    refuses a keyset prefix on the offset path.
 
     A ``None`` ordering value raises ``GraphQLError`` (same boundary language
     as the ``orderBy:`` nullable-column rejection in ``connection.py``): the
@@ -677,13 +657,10 @@ class KeysetSeekPlan:
 def keyset_seek_sql(column_refs: Sequence[str], plan: KeysetSeekPlan) -> tuple[str, list[object]]:
     """Render ``plan`` as a parameterized SQL seek predicate over ``column_refs``.
 
-    The raw-SQL twin of ``KeysetSeek.q``. Uniform directions emit the native
-    row-value comparison ``(a, b) > (%s, %s)`` - the exact index-seek form
-    Postgres optimizes best; mixed ASC/DESC directions (which row-value SQL
-    cannot express) emit the same redundant-leading-bound OR-expansion the
-    ORM ``Q``-builder renders, so the two dialects seek the identical row
-    set. ``column_refs`` are already-quoted SQL column references
-    (``child."number"``); values ride as bind parameters from ``plan.values``.
+    The SQL renderer uses a scalar comparison for one column, a row-value
+    comparison for uniform multi-column directions, and the ORM's leading-bound
+    OR expansion for mixed directions. ``column_refs`` supplies already-quoted
+    SQL column references. ``plan.values`` supplies bind parameters.
     """
     values = list(plan.values)
     if plan.uniform:

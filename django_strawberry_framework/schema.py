@@ -176,9 +176,7 @@ def _close_thread_connections() -> None:
     SQLite keeps an in-memory database's handle open, since closing it would
     destroy that connection's database - but the thread owning the handle is
     ending either way, so the raw handle is closed here rather than by the
-    finalizer. A ``DatabaseError`` from closing a connection that is being
-    discarded changes nothing the window reports (the transaction has already
-    committed or rolled back), so it does not replace the window's outcome.
+    finalizer. Only the Django wrapper close suppresses ``DatabaseError``.
     """
     for connection in connections.all(initialized_only=True):
         with contextlib.suppress(DatabaseError):
@@ -215,19 +213,20 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         position_context: DeliveryGroupMap | None,
     ) -> AwaitableOrValue[object] | UndefinedType:
         """Wrap a marked top-level mutation field in its completion-spanning transaction."""
+        mutation_cls = self._marked_mutation_class(parent_type, field_details_list)
+        execute_field = super().execute_field
+        if mutation_cls is None:
+            return execute_field(parent_type, source, field_details_list, path, position_context)
+
         field_nodes = to_nodes(field_details_list)
-        mutation_cls = self._marked_mutation_class(parent_type, field_nodes)
         execute = functools.partial(
-            super().execute_field,
+            execute_field,
             parent_type,
             source,
             field_details_list,
             path,
             position_context,
         )
-        if mutation_cls is None:
-            return execute()
-
         mutation_meta = introspection.mro_attr(mutation_cls, "_mutation_meta", None)
         model = getattr(mutation_meta, "model", None)
         alias = resolve_write_alias(model)
@@ -238,7 +237,7 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
     def _marked_mutation_class(
         self,
         parent_type: GraphQLObjectType,
-        field_nodes: list[FieldNode],
+        field_details_list: FieldDetailsList,
     ) -> WriteMutationClass | None:
         """Return the field's bound mutation class, or ``None`` for any unmarked field.
 
@@ -250,7 +249,7 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
         """
         if parent_type is not self.schema.mutation_type:
             return None
-        field_def = self.schema.get_field(parent_type, field_nodes[0].name.value)
+        field_def = self.schema.get_field(parent_type, field_details_list[0].node.name.value)
         return getattr(wrapped_resolver(field_def), MUTATION_CLASS_MARKER, None)
 
     def _run_window(
@@ -393,8 +392,9 @@ class DjangoSchema(strawberry.Schema):
     The REQUIRED schema class for any schema exposing generated mutations
     (``DjangoMutationField`` targets): the write pipeline refuses to run outside
     the managed transaction this schema's execution context opens. Drop-in
-    otherwise - every constructor argument passes through (a ``config=`` that
-    enables incremental delivery is refused, below), and a consumer
+    otherwise - every constructor argument passes through, with ``extensions``,
+    ``execution_context_class`` and ``config`` taken by keyword only (a ``config=``
+    that enables incremental delivery is refused, below), and a consumer
     needing a custom execution context subclasses
     ``DjangoMutationExecutionContext`` and passes it explicitly.
 
@@ -465,9 +465,9 @@ class DjangoSchema(strawberry.Schema):
     schema's, so ``foo_bar`` beside ``fooBar`` is refused under the default
     ``auto_camel_case=True`` and served as two fields under
     ``auto_camel_case=False``.
-    A field taking a generic input specialisation (a filter range's
-    ``RangeInput[Decimal]``) whose published name the converter also gives another
-    specialisation is refused there too, naming the converter and both type arguments.
+    This also checks nested generic inputs such as a filter range's
+    ``RangeInput[Decimal]``. If Strawberry serves one specialisation for another,
+    DjangoSchema names the converter and both type arguments.
 
     **A typed node field that cannot return its target is refused.**
     ``DjangoNodeField(GenreType)`` / ``DjangoNodesField(GenreType)`` whose published
@@ -491,8 +491,8 @@ class DjangoSchema(strawberry.Schema):
         """Build the schema, settling the two policies and forwarding the rest to Strawberry.
 
         ``extensions``, ``execution_context_class`` and ``config`` are Strawberry's
-        own arguments, read here before they are forwarded. Every other argument is
-        forwarded verbatim, so a parameter an uncapped Strawberry adds passes through.
+        own arguments, keyword-only here and read before they are forwarded. Every other
+        argument is forwarded verbatim, so a parameter an uncapped Strawberry adds passes through.
         """
         entries, declared_resource = _consumer_extension_entries(extensions)
         if declared_resource is not None and resource_policy is not None:
@@ -507,14 +507,8 @@ class DjangoSchema(strawberry.Schema):
             resource_policy if declared_resource is None else declared_resource,
         )
         resolved_error = resolve_error_policy(error_policy)
-        # Every guarantee this schema enforces holds for ONE response per operation (the error
-        # policy masks the result an operation hands back, the resource bounds and the deadline
-        # are armed for the operation's scope, a generated mutation's transaction spans the
-        # completion of its own payload), and a deferred payload is delivered after that
-        # response, outside all three. On the pinned graphql-core the flag has no executor and
-        # fails every operation with a raw ``RuntimeError`` outside every extension, so it is
-        # refused at startup. Read as Strawberry reads it - by truthiness, from the ``config=``
-        # argument, the only spelling that reaches it.
+        # The guarantees above hold for one response per operation, and a deferred payload
+        # is delivered after it. Read as Strawberry reads it: by truthiness, from ``config=``.
         if config is not None and config.enable_experimental_incremental_execution:
             raise ConfigurationError(
                 "DjangoSchema does not support incremental delivery (@defer / @stream): the "
@@ -585,7 +579,8 @@ class DjangoSchema(strawberry.Schema):
         """Resolve the entries into this operation's chain, between this schema's authorities.
 
         The chain is this schema's two enforcement authorities with the
-        consumer's resolved extensions between them, and both positions are the
+        consumer's resolved extensions between them. Strawberry appends its directive extension
+        when directives are configured. Both authority positions are the
         contract (spec-048 Decision 10). Strawberry's ``on_operation`` teardowns
         unwind LIFO, so the first-listed error policy tears down last - and masking
         must be last, after every extension that reads ``GraphQLError.original_error``
@@ -622,8 +617,8 @@ class DjangoSchema(strawberry.Schema):
         engine context together, after upstream's assignment loop and without
         calling a factory a second time - which is why the boundary is here and
         not in each extension's hooks. A class entry, an accepted instance and a
-        factory returning a shared singleton all arrive as resolved members, and
-        all three get one state per operation out of this.
+        factory returning a shared singleton all arrive as resolved members.
+        Only operation-bound extensions receive runner-managed state.
 
         The context handed here is the whole input: upstream assigns
         ``execution_context`` on every resolved extension just before this call
@@ -728,12 +723,9 @@ class DjangoSchema(strawberry.Schema):
     ) -> StreamResult:
         """Stream the operation's frames with this operation bound in every task.
 
-        The narrowest seam that already receives the exact runner and the raw
-        iterator upstream built, which is what the wrapper needs: a streamed
-        operation's frames are produced wherever the transport drives them, and
-        an async generator's body runs in the resuming caller's context. Upstream
-        binds nothing per resume because nothing upstream is task-local; this
-        package's budget, operation state and optimizer frame all are.
+        Each drive of a streamed operation runs in the resuming task's context.
+        This seam receives the runner and raw iterator, so its wrapper can bind
+        the package's budget, operation state and optimizer frame on each resume.
 
         ``stream`` and ``subscribe`` both come through here - the second is a
         thin wrapper around the first - so one override covers every streamed
@@ -769,10 +761,9 @@ def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:
     a generated input field takes no ``name=``, so two of them name the set,
     mutation, form or serializer and the members they are generated from.
 
-    A field of a generic input specialisation (``RangeInput[Decimal]``) whose published
-    name serves another specialisation is refused too: Strawberry merges every
-    specialisation of one generic under one name (``is_same_type_definition`` matches the
-    origin), so a converter that names them alike would serve one axis for all.
+    Compare the intended and served type arguments for a nested generic input.
+    Strawberry can reuse a definition under its own equality rules. If the
+    published field serves a different specialisation, report the mismatch here.
     """
     name_converter = schema.config.name_converter
     type_map = schema.schema_converter.type_map

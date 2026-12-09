@@ -5,20 +5,19 @@ Wire-reachable parse, serialize, and ``Upload`` field resolution live in
 ``examples/fakeshop/test_query/test_uploads_api.py``. Converter dispatch stays
 in ``tests/types/test_converters.py``.
 
-What stays here, and why no live request can express it:
+These tests cover direct Python calls, package imports, and schema construction.
 
-- ``int`` / ``str`` subclasses normalized by the parser (no GraphQL argument can
+- ``int`` subclasses normalized by the parser (no GraphQL argument can
   carry a Python subclass); a consumer resolver can return any Python value, so
   every serializer verdict on a resolver value (bool, float, str, ``Decimal``, a
   subclass) is live in
   ``examples/fakeshop/test_query/test_converter_outputs_api.py``;
 - ``_serialize_bigint`` on ``None`` (graphql-core completes ``None`` before
   ``serialize`` runs);
-- ``_parse_bigint`` on ``None`` (``null`` is stripped before ``parse_value``) and on
+- ``_parse_bigint`` on ``None`` (graphql-core handles GraphQL null before parsing) and on
   an object whose metaclass ``__name__`` hook raises (no argument carries an object);
   bool/float literal rejections belong to the live scalar filter matrix;
-- the public import surface and the subprocess deprecation-suppression
-  contract;
+- a warning-free fresh package import in a subprocess;
 - ``strawberry_config()`` construction (scalar_map merge, collisions,
   kwargs forwarding);
 - ``Upload`` as Strawberry's built-in re-export, absent from the package
@@ -111,13 +110,9 @@ def test_bigint_serialize_rejects_none() -> None:
 
 
 def test_bigint_rejects_none() -> None:
-    """The BigInt parser still rejects ``None`` handed to it directly.
+    """A direct call with ``None`` reaches the general unsupported-value branch.
 
-    Strawberry strips ``null`` before calling ``parse_value`` for nullable
-    inputs and rejects ``None`` before ``_parse_bigint`` runs for non-nullable
-    ones, so this code path is reachable only through direct unit-test calls.
-    Tested for defense in depth so a future reader doesn't try to remove the
-    parser's ``None`` check as "unreachable".
+    graphql-core handles a null before calling the scalar parser.
     """
     with pytest.raises(ValueError, match="BigInt cannot parse NoneType"):
         _parse_bigint(None)
@@ -138,12 +133,7 @@ def test_bigint_rejection_messages_are_pinned() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Public-export smoke
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Deprecation-suppression regression
+# Warning-free fresh import
 # ---------------------------------------------------------------------------
 
 

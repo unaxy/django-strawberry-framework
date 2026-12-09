@@ -438,7 +438,7 @@ def test_keyset_seek_plan_mixed_and_uniform() -> None:
 
 
 def test_keyset_seek_sql_uniform_row_value_and_mixed_or_expansion() -> None:
-    """SQL renderer: row-value when uniform; leading-bound OR-expansion when mixed."""
+    """Render a scalar comparison for one column, a row-value or OR seek for two."""
     uniform = _seek_plan(("number", "id"), (3, 1))
     sql, params = keyset_seek_sql(['"number"', '"id"'], uniform)
     assert sql == '("number", "id") > (%s, %s)'

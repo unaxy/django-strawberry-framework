@@ -1,38 +1,15 @@
 """``ErrorPolicy`` construction, precedence, and install position.
 
-The package tier of the production error policy: everything a live ``/graphql/``
-request cannot reach. What a client actually reads out of a masked response - the
-category matrix, the correlation id on the wire and in the log, the retained
-``path``, sync/async parity, both opt-outs, a non-boolean ``DEBUG`` value, and a
-resolver write to ``info.schema.error_policy`` - is pinned over real HTTP in
-``examples/fakeshop/test_query/test_error_policy_api.py``, because that is where
-it matters. What is left here is the surface a request cannot express:
+The package tests cover policy construction, configuration precedence, invalid
+settings and correlation ID format and sampling. They check extension position
+and how DjangoSchema handles a directly supplied masker. The schema exposes its
+stored policy as a read-only attribute, and the standalone extension uses the
+default when the schema has no policy attribute.
 
-- the dataclass's per-field validation, which fails at CONSTRUCTION and therefore
-  never reaches a request at all;
-- the precedence ladder (constructor argument > setting > package default) and
-  the settings-shape rejections;
-- the correlation id's format and its uniqueness, read directly rather than
-  inferred from two sampled responses;
-- the extension's INSTALL POSITION, which is a property of the extensions list
-  rather than of any response, and the consumer-supplied suppression that keeps
-  a consumer's own entry exactly where they put it (a declared entry beside a
-  debug factory leaving debug's exception capture intact is live);
-- the schema attribute answering a duplicate of the stored policy (identity is
-  not on the wire; the resolver-write consequence is live);
-- the absent ``error_policy`` attribute behind the standalone fallback a plain
-  ``strawberry.Schema`` takes (the masked response it serves is live), the
-  exact-type-gated fallback a schema carrying a WRONG ``error_policy`` attribute
-  takes (the hook failure a plain schema leaves unmasked is live);
-- the two teardown no-ops (a ``None`` result, an error-free result) whose whole
-  observable behavior is that nothing happened, and the async
-  ``PreExecutionError`` whose ``original_error is None`` the JSON envelope cannot
-  show (the client-visible validation message is live);
-- an ``ErrorPolicy`` subclass whose attribute reads raise, which the exact-type
-  gate answers toward MASKING; and
-- ``mask_execution_result``'s copy contract, and the streamed-frame hook that
-  adopts its masked list onto the frame in place. What per-frame masking puts on
-  the wire is pinned at the consumer tier in ``tests/test_routers.py``.
+The helper tests check no-op results, identity, a snapshot of the errors list,
+and in-place replacement of errors on a streamed frame. The async validation
+case inspects the error's original exception. The live HTTP acceptance tests
+cover client-visible responses, and the router tests cover streamed responses.
 """
 
 from __future__ import annotations
@@ -192,15 +169,7 @@ def test_a_str_subclass_is_rejected_at_construction(
     field: str,
     build: Callable[[str], ErrorPolicy],
 ) -> None:
-    """The string fields take the built-in type only, the bound rule's own terms.
-
-    ``isinstance`` admits a subclass, whose ``__str__`` / ``__format__`` are
-    consumer code - and the place they would run is the masking path, whose whole
-    job is to publish one string the deployment chose. A policy carrying one is a
-    policy whose message can raise or rewrite itself at the moment an unexpected
-    exception is being hidden, so it never becomes a policy at all
-    (``resource_policy.py::validate_collection_bound`` states the rule for a bound).
-    """
+    """Construction rejects a string subclass and names the affected field."""
     with pytest.raises(
         ConfigurationError,
         match=f"ErrorPolicy.{field} must be a non-empty string",
@@ -280,7 +249,7 @@ def test_an_unknown_option_name_is_rejected_with_the_valid_vocabulary() -> None:
 
 
 def test_a_correlation_id_is_thirty_two_lowercase_hex_characters() -> None:
-    """The format is pinned so a log grep for one cannot match anything else."""
+    """The ID has exactly 32 lowercase hexadecimal characters."""
     value = new_correlation_id()
     assert len(value) == 32
     assert value == value.lower()
@@ -288,7 +257,7 @@ def test_a_correlation_id_is_thirty_two_lowercase_hex_characters() -> None:
 
 
 def test_correlation_ids_do_not_repeat() -> None:
-    """Random, not derived: a derived id would be an oracle over the masked text."""
+    """The 1000 sampled IDs are distinct."""
     assert len({new_correlation_id() for _ in range(1000)}) == 1000
 
 
@@ -344,14 +313,7 @@ def test_a_consumer_extension_is_prepended_behind_the_policy_not_in_front_of_it(
 
 
 def test_a_consumer_supplied_policy_entry_declares_the_automatic_one() -> None:
-    """A consumer who names the extension gets it, and gets exactly one of it.
-
-    A second copy would mask an already-masked error and mint a SECOND
-    correlation id for it, so the client's id would not be the one in the log
-    that carries the traceback. The entry declares the extension the schema
-    installs anyway rather than adding another, and the consumer's own
-    neighbours keep their order.
-    """
+    """A direct masker entry leaves one schema-owned masker and preserves its neighbor."""
 
     class _Other(SchemaExtension):
         """A neighbour, so "kept its position" is a real claim."""

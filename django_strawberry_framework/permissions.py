@@ -11,11 +11,11 @@ depends on:
 
 - **Immutable traversal state.** A module-level ``ContextVar`` holds a frozen
   ``_TraversalState`` (root DB alias, active type tuple, edge-path frames).
-  Every root, edge, and nested application installs a NEW state object with a
-  token and resets it in a ``finally``, so state cannot leak across calls,
-  tasks, threads, or exceptions -- request isolation holds under both WSGI and
-  ASGI, and the async variant's ``sync_to_async`` worker sees a *copied*
-  context whose install/reset never leaks back into the event-loop task.
+  Each installed root, edge, or nested frame has a token reset in a
+  ``finally``. The permitted zero-edge re-entry installs no frame. Request
+  isolation holds under WSGI and ASGI. The async variant's ``sync_to_async``
+  worker sees a copied context. The walk resets its tokens before asgiref
+  restores the worker's resulting context to the awaiting task.
 - **Cycles fail closed.** Re-entry into a type already on the active tuple
   raises a path-rich ``ConfigurationError`` (``AType.b -> BType.a -> AType``),
   because returning the queryset un-narrowed on re-entry would let a recursive
@@ -29,7 +29,7 @@ depends on:
   narrowing.
 - **Every registered target composes.** Each edge whose target model has a
   registered primary type contributes a subquery built from every target row
-  on the root alias, in the default manager's class
+  in the default manager's class
   (``utils/querysets.py::related_queryset``, the rows the edge's forward
   descriptor loads, so a row the cascade keeps resolves its relation), and
   run through its ``get_queryset`` -- *including* identity hooks:
@@ -38,14 +38,18 @@ depends on:
   A filtered ``_default_manager`` is not a visibility policy; a type that
   needs one declares it in its hook. Only an edge whose target model has no
   registered type is outside the visibility contract.
-- **Hook returns are validated, then normalized.** A target hook must return
-  a ``QuerySet`` over the edge target's concrete table (proxy / concrete
-  siblings are compatible; unrelated models and MTI child querysets are not),
-  unsliced and unwindowed (a ``union()`` etc. arrives as its primary-key set; a filter on
-  a window function's value is refused, naming the ``pk__in`` remedy), ungrouped (no aggregate
+- **Hook returns are validated, then normalized.** The root source must be a
+  ``QuerySet`` over the root type's concrete table. A target hook may return
+  a ``QuerySet`` or a ``Manager``, which is converted through ``.all()``
+  before validation. The hook queryset must be over the edge target's concrete
+  table (proxy / concrete siblings are compatible; unrelated models and MTI child
+  querysets are not),
+  without a filter on a window function value (the refusal names the
+  ``pk__in`` remedy),
+  unsliced (a ``union()`` etc. arrives as its primary-key set), ungrouped (no aggregate
   ``annotate`` / ``values()`` grouping), without field-specific
   ``distinct(...)``, and without an ``annotate(...)`` or ``extra(select=...)``
-  alias shadowing the target column, and on the root alias -- re-projection is
+  alias shadowing the target column. Re-projection is
   only sound where ``.values(...)`` changes the selected column, not the
   query's semantics. The annotation-alias check is security-critical: Django
   blocks a bare ``annotate(id=Value(pk))`` but permits
@@ -62,13 +66,12 @@ depends on:
   router's answer to ``queryset.db``: each ``__in`` subquery compiles inline on
   whatever connection the outer query finally runs on, and Django refuses only
   an inner query whose explicit alias differs from that connection. A pinned
-  root seeds every edge base on its alias; an unrouted root (``None``) seeds
-  every edge base unrouted, so the subqueries follow the outer query wherever
-  it is bound later (a ``Prefetch`` child moved onto its parent's shard).
-  Every nested cascade application and every hook return must carry that same
-  explicit alias -- under an unrouted root, an explicitly ``.using(...)``-routed
-  one is off-alias -- raising ``ConfigurationError`` before Django would refuse
-  the cross-database subquery at fetch time.
+  root seeds every edge base on its alias. An unrouted root (``None``) leaves
+  manager routing in effect. A nested application's prepared source must
+  match the outer root's explicit alias, including ``None``. An unrouted
+  hook return under a pinned root is repinned to that alias. An explicitly
+  routed hook return must match the root alias. Explicit routing under an
+  unrouted root raises ``ConfigurationError`` for either source or return.
 - **MTI parent links cascade.** The auto-generated ``<parent>_ptr``
   ``OneToOneField(parent_link=True)`` is a real single-column concrete forward
   edge; a child row whose MTI parent the parent type hides is dropped
@@ -188,14 +191,11 @@ class _TraversalState:
 
 
 # ``None`` means "no walk in flight" -- the next call is the root and installs a
-# fresh state; a ``_TraversalState`` means "walk in flight". Every install is
-# token-based and reset in a ``finally``, so a consumer-hook exception cannot
-# leak stale state into the next request sharing the context. A ``ContextVar``
-# (not a plain global) so isolation holds under both WSGI and ASGI, and so the
-# async variant's ``sync_to_async`` worker thread sees a *copied* context
-# (asgiref runs ``contextvars.copy_context()`` into the thread): its
-# install/reset is scoped to that copy and never leaks back into the event-loop
-# task.
+# fresh state. A ``_TraversalState`` means "walk in flight". Every installed
+# frame's token is reset in a ``finally``, including if a consumer hook raises.
+# The permitted zero-edge re-entry installs no frame. In the async variant
+# asgiref copies the context to the worker, then restores the resulting
+# context to the awaiting task after the walk's token resets.
 _cascade_state: ContextVar[_TraversalState | None] = ContextVar("_cascade_state", default=None)
 
 
@@ -570,17 +570,18 @@ def apply_cascade_permissions(
     parent links included), resolves each edge's target type through the
     registry primary lookup, runs that type's ``get_queryset`` against every
     target model row, the ones the edge's descriptor loads (seeded on the root
-    call's explicit DB alias, or unrouted under an unrouted root -- identity
-    hooks included), and intersects ``Q(<edge>__in=<visible>)`` (plus
+    call's explicit DB alias when pinned, otherwise leaving manager routing in
+    effect -- identity hooks included), and intersects ``Q(<edge>__in=<visible>)`` (plus
     ``| Q(<edge>=None)`` when the edge is nullable) into ``queryset``.
     Edges whose target model has no registered type are skipped -- there is no
     visibility policy to apply. Returns a fresh instance of ``queryset``'s own
     class, same model and row type (a project ``QuerySet`` subclass in, that
     subclass out), so a project ``QuerySet`` method chains after the cascade;
-    the narrowing is that class's own ``filter``. It never evaluates, reorders, or projects the
-    caller's queryset -- pure ``.filter(...)`` composition, so the ``__in``
-    subqueries compile into the caller's single ``SELECT`` and add zero query
-    round-trips (spec-034 Decision 7).
+    the narrowing is that class's own ``filter``. The helper leaves evaluation,
+    ordering, and projection of the caller's queryset to the caller. Visibility
+    predicates compile as inline subqueries in the caller's ``SELECT``
+    (spec-034 Decision 7). Target hooks run while building the queryset and
+    may perform their own database reads.
 
     Args:
         cls: the owning ``DjangoType`` (its ``.model`` is the walk root).
@@ -602,14 +603,13 @@ def apply_cascade_permissions(
             relation; a full walk over a model carrying an unsupported forward
             relation (``GenericForeignKey`` / ``ForeignObject`` -- preflighted before
             any hook runs); a cascade cycle (fail-closed, path-rich); a nested
-            application or a hook return EXPLICITLY routed off the root's
-            explicit DB alias, including any explicitly routed one under an
-            unrouted root (an unrouted hook return under a pinned root is
-            repinned onto it -- the shared visibility boundary's alias
-            contract); a hook return that is not
-            an unsliced, unwindowed, ungrouped, non-``distinct(...)``,
-            non-column-shadowing queryset (a ``Manager`` is coerced through
-            ``.all()``) over the edge target's concrete table.
+            application's prepared source with an alias differing from the
+            outer root's explicit alias (including ``None``); a hook return
+            explicitly routed off that alias, including under an unrouted root
+            (an unrouted return under a pinned root is repinned to it); a hook
+            return that is not an unsliced, ungrouped, non-``distinct(...)``,
+            non-column-shadowing queryset over the edge target's concrete table,
+            or that filters on a window function's value.
         SyncMisuseError: a target type's ``get_queryset`` is ``async def``. The
             async twin ``aapply_cascade_permissions`` wraps this same sync walk, so
             it raises identically -- the recourse is to make the target hook sync,
@@ -750,10 +750,11 @@ async def aapply_cascade_permissions(
 
     Wraps the single sync walk in ``sync_to_async`` so blocking
     consumer-hook work (permission-table reads inside a target type's
-    ``get_queryset``) never runs on the event loop. The ``ContextVar``
-    install/reset happens inside the worker thread on the asgiref-copied
-    context, so it never leaks back into the calling async task. An
-    ``async def`` target hook still raises ``SyncMisuseError`` (no awaiting
+    ``get_queryset``) never runs on the event loop. Asgiref copies the context
+    to the worker thread. The sync walk resets the tokens for each installed
+    cascade frame before asgiref restores the resulting context to the awaiting
+    task. The permitted zero-edge re-entry installs no frame. An ``async def``
+    target hook still raises ``SyncMisuseError`` (no awaiting
     context inside the thread); narrow with ``fields=`` to skip an
     async-hooked edge (spec-034 Decision 10).
     """

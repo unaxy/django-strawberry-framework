@@ -63,7 +63,7 @@ The package therefore defines `BigInt` on Strawberry's recommended path — a ba
 
 - Composing Strawberry extensions through this helper. `extensions=` belongs on the schema constructor, not on `StrawberryConfig`, and the signature has no `extra_extensions=` parameter — see [Decision 2](#decision-2--helper-api-shape-and-module-location). Demand for an extension-bundling helper would ship as a separate symbol rather than overloading `strawberry_config`.
 - Auto-discovery of the package config through a Django settings key (e.g. `STRAWBERRY_CONFIG_FACTORY`). Consumers pass `config=strawberry_config()` explicitly; per the settings-keys rule at [`AGENTS.md #"Add a settings key only when the feature that needs it lands"`][agents], no such key exists.
-- Registering [`Upload`][glossary-upload-scalar]. Strawberry's own `DEFAULT_SCALAR_REGISTRY` carries it, so it needs no `_PACKAGE_SCALAR_MAP` entry and resolves in any schema, config or not. A package-**custom** scalar binds by gaining an entry; either way `strawberry_config(...)` is untouched.
+- Registering [`Upload`][glossary-upload-scalar]. Strawberry's default registry resolves `Upload` without package configuration. Strawberry applies an explicit scalar map over that default. The package map supplies package-defined entries such as `BigInt`.
 - A `dst.Schema(...)` wrapper around the schema constructor, or a public `SCALAR_MAP` constant consumers splat into their own `StrawberryConfig(scalar_map={...})`. Both rejected per [Decision 2](#decision-2--helper-api-shape-and-module-location).
 - Editing the converter table at [`django_strawberry_framework/types/converters.py::SCALAR_MAP`][converters]; its `BigInt` entries name the symbol directly, so the registration path needs no table change.
 - Renaming `BigInt`. Its GraphQL name and Python identifier are both `BigInt`.
@@ -188,7 +188,7 @@ Rationale: [Decision 2][rationale-d2].
 Shape of [`django_strawberry_framework/scalars.py`][scalars] (comments and docstrings elided):
 
 ```python path=null start=null
-# int.__int__ / str.__str__ normalization
+# Integer subclass normalization
 def _parse_bigint(value: object) -> int: ...
 # int.__repr__ normalization
 def _serialize_bigint(value: object) -> str: ...
@@ -328,7 +328,7 @@ Package tests live in [`tests/test_scalars.py`][test-scalars] per [Decision 7](#
 - `test_strawberry_config_collision_with_package_scalar_raises_value_error` — `extra_scalar_map={BigInt: alt_def}` raises `ValueError` whose message contains `"BigInt"` and `"cannot redeclare"`. Pins [Decision 4](#decision-4--conflict-resolution-for-extra_scalar_map-collisions).
 - `test_strawberry_config_collision_message_survives_hostile_key` — a key hashing and comparing equal to `BigInt` with a raising `__repr__`: the collision is detected and the message names the package `BigInt` definition, so the key's `__repr__` never runs.
 - `test_strawberry_config_hostile_key_eq_error_propagates` — a key hashing like `BigInt` whose `__eq__` raises: the key's own `RuntimeError` propagates unchanged.
-- `test_strawberry_config_independent_call_returns_independent_instance` — two calls give distinct configs and distinct `scalar_map` dicts; mutating one leaves the other unchanged.
+- `test_strawberry_config_independent_call_returns_independent_instance` — two calls give distinct configs and distinct `scalar_map` dicts. Replacing a map entry in one leaves the other map unchanged.
 
 ### `tests/test_scalars.py` — `**config_kwargs` passthrough tests
 
@@ -390,7 +390,7 @@ Each item names a live constraint the contract depends on.
 ## Definition of done
 
 1. [`docs/SPECS/spec-025-scalar_map_helper-0_0_7.md`][spec-025] (this document) carries the structured filename per [Decision 1](#decision-1--spec-filename-and-canonical-naming), with [`docs/SPECS/appx/spec-025-scalar_map_helper-0_0_7-terms.csv`][spec-025-terms] anchoring every project-specific term the spec links to its [`docs/GLOSSARY.md`][glossary] heading (per [`docs/SPECS/NEXT.md`][next] Step 7).
-2. [`django_strawberry_framework/scalars.py`][scalars] defines `BigInt = NewType("BigInt", int)`, `_BIGINT_SCALAR_DEFINITION` via `strawberry.scalar(name="BigInt", serialize=_serialize_bigint, parse_value=_parse_bigint)`, `_PACKAGE_SCALAR_MAP = {BigInt: _BIGINT_SCALAR_DEFINITION}`, and `strawberry_config(*, extra_scalar_map: Mapping[object, ScalarDefinition] | None = None, **config_kwargs: Any) -> StrawberryConfig` per [Decision 2](#decision-2--helper-api-shape-and-module-location) and [Decision 3](#decision-3--bigint-redefinition-as-bare-newtype--scalardefinition): `scalar_map=` rejected with `ValueError`, absence decided by `is None`, consumer mapping and key code left to propagate its own errors (per [Error shapes](#error-shapes)), and each collision named by the package definition it redeclares. The module imports no `warnings` and suppresses nothing ([Decision 6](#decision-6--no-warning-suppression-at-the-definition-site)). `_parse_bigint` and `_serialize_bigint` keep spec-017's **wire format** — decimal string in, decimal string out — while normalizing hostile `int` / `str` subclasses through the base descriptors.
+2. [`django_strawberry_framework/scalars.py`][scalars] defines `BigInt = NewType("BigInt", int)`, `_BIGINT_SCALAR_DEFINITION` via `strawberry.scalar(name="BigInt", serialize=_serialize_bigint, parse_value=_parse_bigint)`, `_PACKAGE_SCALAR_MAP = {BigInt: _BIGINT_SCALAR_DEFINITION}`, and `strawberry_config(*, extra_scalar_map: Mapping[object, ScalarDefinition] | None = None, **config_kwargs: Any) -> StrawberryConfig` per [Decision 2](#decision-2--helper-api-shape-and-module-location) and [Decision 3](#decision-3--bigint-redefinition-as-bare-newtype--scalardefinition): `scalar_map=` rejected with `ValueError`, absence decided by `is None`, consumer mapping and key code left to propagate its own errors (per [Error shapes](#error-shapes)), and each collision named by the package definition it redeclares. The module imports no `warnings` and suppresses nothing ([Decision 6](#decision-6--no-warning-suppression-at-the-definition-site)). `_parse_bigint` and `_serialize_bigint` keep spec-017's wire format. The parser accepts integer literals, JSON integer variables and canonical decimal strings. The serializer emits canonical decimal strings. Integer subclasses are normalized through the base descriptors.
 3. [`django_strawberry_framework/__init__.py`][django-strawberry-framework-init] re-exports `strawberry_config` beside `BigInt` from `.scalars`, and `"strawberry_config"` is the **last** element of `__all__`.
 4. [`tests/test_scalars.py`][test-scalars] carries every test named under the two `strawberry_config()` factory headings of the [Test plan](#test-plan), one pytest item each, no `pytest.mark.parametrize` fan-out.
 5. [`tests/test_scalars.py`][test-scalars] `test_package_import_does_not_emit_strawberry_deprecation_warning` passes: the import is clean under `-W error::DeprecationWarning` per [Decision 6](#decision-6--no-warning-suppression-at-the-definition-site).

@@ -13,7 +13,7 @@ write flavors):
 - ``validation_error_to_field_errors`` - the Django ``ValidationError`` mapper;
 - ``build_error_key_map`` / ``rekey_error_segment`` / ``ErrorKeyMap`` - the one
   key map every flavor uses to report a validator-origin error under the
-  GraphQL input field the client sent (``categoryId``, not ``category``), and
+  schema-published GraphQL input name when mapped (``categoryId`` for ``category``), and
   ``model_field_error_names`` - every name Django keys one model field's errors by,
   and ``save_time_error_key_map`` - the model-backed map a save-time Django
   ``ValidationError`` is keyed through on the ``ModelForm`` and serializer flavors;
@@ -195,43 +195,28 @@ NON_FIELD_ERROR_KEY: str = NON_FIELD_ERRORS
 class FieldError:
     """A field-keyed validation error in the shared mutation error envelope.
 
-    Every mutation flavor returns ``errors: list[FieldError]`` on its generated
-    payload; a ``FieldError`` carries a ``field`` path and the list of human
-    messages for that field.
-    Every flavor keys ``field`` to the GraphQL input field the client sent
-    (``categoryId``, ``isPrivate``, a ``Meta.input_class`` rename), whether the
-    error came from the input decode, ``serializer.errors``, or a validator
-    (``full_clean()``, ``form.errors``, a Django ``ValidationError`` raised by
-    save-time code: a ``save()`` / ``delete()`` override, a signal receiver,
-    ``perform_mutate`` or a serializer save). A non-field error keys to the
-    ``"__all__"`` sentinel. An error on a field the input does not expose keeps
-    its validator-side name (the model, form or serializer field name), since
-    there is no input field to report; when an input renames a field onto such a
-    name, two errors can share one key. Defined here (spec-036 Decision 7) as the ONE
-    envelope member type: the form-based and DRF-serializer / auth
-    flavors return this same class rather than a per-flavor mirror,
-    so a client's error branch is written once. The type is ADDITIVE, not
-    frozen - a member may be added, never
-    removed or retyped. Same wire contract as
-    ``graphene_django/types.py::ErrorType`` (``field`` + ``messages``).
+    Generated mutation payloads expose ``errors: [FieldError!]!``. Each error has
+    ``field: String!`` and three ``[String!]!`` lists (``messages``, ``codes``, and
+    ``path``). The Python constructor defaults ``codes`` and ``path`` to empty lists.
+    The shared type evolves additively, with existing members keeping their names and
+    types (spec-036 Decision 7). The ``field`` and ``messages`` pair follows
+    ``graphene_django/types.py::ErrorType``.
 
-    **Additive client-ergonomics fields.** Two optional,
-    default-empty lists sit alongside ``field`` / ``messages`` (the graphene-django
-    pair above), so a client can branch WITHOUT parsing localized human
-    text or the dotted ``field`` string:
+    ``field`` uses the schema-published GraphQL input name when the validator's name
+    maps to one (``categoryId`` for ``category``), even if the request omitted that
+    input. An error on an unexposed field keeps its validator-side name. If a published
+    name matches that fallback, two errors can share one key.
 
-    - ``codes`` - the structured error codes. For a serializer failure these are DRF
-      ``ErrorDetail.code``s (``required`` / ``invalid`` / ``unique`` / ``blank`` / ...); for a
-      Django ``ValidationError`` they are its ``.code``s; framework-generated errors carry a
-      deliberate code (``invalid`` for a bad relation id, ``null`` for an explicit null,
-      ``not_found`` for a locate miss, ``constraint`` for an integrity fallback).
-    - ``path`` - the ``field`` dotted string split into SEGMENTS (``items.0.name`` ->
-      ``["items", "0", "name"]``), so a client walks structured paths instead of parsing
-      strings. A ROOT non-field error is ``field="__all__"`` with an EMPTY ``path`` (``[]``);
-      a NESTED non-field error keeps its segments (``["items", "0", "__all__"]``).
+    ``messages`` holds the human-readable text. ``codes`` holds available DRF
+    ``ErrorDetail.code`` or Django ``ValidationError.code`` values in encounter order.
+    A message can have no code. Framework-generated errors carry a deliberate code
+    (``invalid`` for a bad relation id, ``null`` for an explicit null,
+    ``not_found`` for a locate miss, ``constraint`` for an integrity fallback).
 
-    Both default to ``[]`` so every existing construction site (and a client selecting only
-    ``field`` / ``messages``) is unaffected.
+    ``path`` splits the dotted ``field`` into segments (``items.0.name`` becomes
+    ``["items", "0", "name"]``). A root non-field error has ``field="__all__"`` and an
+    empty ``path``. A nested non-field error keeps its segments
+    (``["items", "0", "__all__"]``).
     """
 
     field: str
@@ -299,33 +284,18 @@ def coded_error_extensions(code: str, **detail: object) -> dict[str, object]:
 
 
 def field_error(path: str, messages: object, *, codes: object = None) -> FieldError:
-    """Build ONE ``FieldError`` leaf for the shared envelope.
+    """Build one mutation error from its dotted field name, messages, and optional codes.
 
-    The single leaf constructor BOTH the flat Django mapper
-    (``validation_error_to_field_errors``) and the recursive DRF serializer
-    flattener (``rest_framework/resolvers.py::serializer_errors_to_field_errors``)
-    call, so the ``"__all__"`` sentinel + the message-container coercion + the
-    structured ``path`` / ``codes`` derivation cannot drift between the two flatteners
-    (nor across the three write flavors). An empty ``path`` (a model-wide / non-field
-    error) is normalized to the ``NON_FIELD_ERROR_KEY`` sentinel (pinned to Django's
-    ``"__all__"`` above - the single source). ``messages`` is
-    coerced to a ``list[str]``: a bare string becomes a one-element list, any other
-    iterable (a DRF ``ErrorDetail`` list, a tuple) is materialized as a list.
+    The Django mapper and the DRF serializer flattener
+    (``rest_framework/resolvers.py::serializer_errors_to_field_errors``) share this
+    constructor. Messages and codes are coerced by ``_str_list``; omitted codes yield ``[]``.
 
-    **Structured ``path``:** the dotted ``path`` string is split into segments
-    (``items.0.name`` -> ``["items", "0", "name"]``); an empty ``path`` (the root non-field
-    error) yields ``[]`` while ``field`` is the ``"__all__"`` sentinel - the documented
-    root rule. **Structured ``codes``:** the caller passes the DRF
-    ``ErrorDetail.code``s / Django ``ValidationError.code``s (or a framework code); ``None``
-    yields ``[]``.
+    An empty name or bare ``"__all__"`` produces a root non-field error with
+    ``field="__all__"`` and an empty structured path. Other names split at the dots,
+    including nested names ending in ``"__all__"``.
     """
     normalized_path = introspection.text(path)
     key = normalized_path or NON_FIELD_ERROR_KEY
-    # Root rule: a model-wide / non-field error (an empty path, or the bare
-    # ``"__all__"`` sentinel as the WHOLE path - the DRF flattener joins the top-level
-    # non-field bucket to exactly that) carries an EMPTY ``path``, while ``field`` stays
-    # ``"__all__"``; a NESTED non-field error (``items.0.__all__``) keeps its segments. So
-    # the model + serializer flavors agree on the root-non-field shape.
     segments = (
         []
         if not normalized_path or normalized_path == NON_FIELD_ERROR_KEY
@@ -340,15 +310,11 @@ def field_error(path: str, messages: object, *, codes: object = None) -> FieldEr
 
 
 def _str_list(value: object) -> list[str]:
-    """Coerce a bare string or an iterable into a ``list[str]``.
+    """Render a text atom, non-iterable value, or iterable as a list of strings.
 
-    The one body behind ``field_error``'s ``messages`` AND ``codes`` coercion
-    (the rule the DRF ``ErrorDetail`` flattener depends on): a text atom (text,
-    bytes-like, or a lazy translation ``Promise``; ``utils/_narrowing.py::is_text_atom``)
-    or any other non-iterable becomes a one-element list (never iterated
-    char-by-char into per-character leaves); any other iterable (a DRF
-    ``ErrorDetail`` list, a tuple) is materialized with each element rendered by
-    ``str``.
+    A string, bytes-like value, lazy translation (``utils/_narrowing.py::is_text_atom``),
+    or non-iterable value contributes one ``str`` entry. Other iterables contribute
+    one ``str`` entry per item in iteration order.
     """
     if is_text_atom(value) or not is_iterable(value):
         return [str(value)]
@@ -556,39 +522,22 @@ def validation_error_to_field_errors(
 ) -> list[FieldError]:
     """Map a Django ``ValidationError`` to the ``FieldError`` envelope (spec-036 Decision 7).
 
-    Reads Django's own per-field merge (``ValidationError.update_error_dict``): a
-    dict-form error's per-field leaves, the model's ``NON_FIELD_ERRORS`` bucket keyed
-    to the ``NON_FIELD_ERROR_KEY`` sentinel (pinned to ``"__all__"`` above - the
-    single source) so a multi-field-constraint error surfaces under ``"__all__"``,
-    and a non-dict ``ValidationError``'s leaves under the sentinel. The
-    single source for the ``full_clean()`` failure, the ``form.errors`` mapping,
-    every flavor's save-time Django ``ValidationError`` (``save_or_field_errors``
-    and its update / delete counterparts in ``mutations/resolvers.py``) and the
-    ``IntegrityError``-race fallback mapping. Both leaves are built through the
-    shared ``field_error`` leaf ctor so the sentinel + message coercion stay
-    single-sited with the recursive DRF flattener.
+    Map failures from model validation, form errors, and save or delete hooks.
+    Use Django's ``ValidationError.update_error_dict`` to group leaves, with
+    non-field errors under ``"__all__"``. Render messages through Django and keep
+    nonempty leaf codes in encounter order. Use ``empty_validation_error`` for a
+    bucket without messages or a failure without buckets.
 
-    **Keying:** each ``error_dict`` name passes through ``rekey_error_segment``
-    with ``key_map`` (``build_error_key_map``), so a write flavor reports a
-    validator error under the GraphQL input field the client sent; a field the
-    input does not expose keeps its validator-side name. ``None`` keys every
-    name verbatim (a caller with no generated input, such as a service-layer
-    error mapped into an envelope). Only the top-level names are keyed: Django
-    flattens a nested ``error_dict`` value to its messages, so the error has no
-    nested path to re-key.
+    Remap top-level field names through ``key_map`` to their schema-published
+    GraphQL names. Unmapped names stay verbatim, and ``key_map=None`` preserves all
+    field names. Django flattens nested error details into the top-level buckets.
     """
     errors: list[FieldError] = []
-    # Django's own merge: a dict-form error's per-field leaf lists, a list-form one's
-    # leaves under ``NON_FIELD_ERRORS``.
     for field_name, leaves in exc.update_error_dict({}).items():
-        # The sentinel check runs before the re-key (a ``NON_FIELD_ERRORS`` bucket
-        # is never re-keyed), and an unmapped name keeps its validator-side name.
         path = (
             "" if field_name == NON_FIELD_ERRORS else rekey_error_segment(field_name, key_map)[0]
         )
         messages = [message for leaf in leaves for message in leaf.messages]
-        # Preserve each leaf Django ``ValidationError.code`` alongside the message
-        # (a ``None`` code is dropped).
         codes = [leaf.code for leaf in leaves if leaf.code]
         errors.append(
             field_error(path, messages, codes=codes) if messages else empty_validation_error(path),
@@ -597,18 +546,11 @@ def validation_error_to_field_errors(
 
 
 def integrity_error_field_errors() -> list[FieldError]:
-    """Map a save-time ``IntegrityError`` to the ``"__all__"`` envelope.
+    """Build the root error for a database constraint violation without a field diagnosis.
 
-    The residual after ``full_clean()`` / serializer ``is_valid()``: a constraint
-    violation that beat validation (a uniqueness race, a ``NOT NULL`` / FK /
-    ``CHECK`` the flavor did not catch on the normal path). The catch is
-    ``except IntegrityError`` (broad), so the message is the honest superset
-    "A database constraint was violated." rather than over-claiming uniqueness.
-    Keys to the ``"__all__"`` sentinel - ``save()``'s ``IntegrityError`` carries
-    no reliable cross-backend field mapping. The model, form, and serializer
-    write paths all return this same leaf via ``save_or_field_errors`` (the model
-    flavor's update and delete through its ``forced_save_or_field_errors`` /
-    ``_delete_or_field_errors`` counterparts).
+    The write wrappers use this fallback when no field-specific diagnosis applies.
+    It reports ``"A database constraint was violated."`` with the ``constraint`` code
+    under ``"__all__"``.
     """
     return [
         field_error("", "A database constraint was violated.", codes=FIELD_ERROR_CODE_CONSTRAINT),
@@ -616,13 +558,10 @@ def integrity_error_field_errors() -> list[FieldError]:
 
 
 def join_error_path(prefix: str, segment: str) -> str:
-    """Join a dotted-path prefix with a child segment (``items`` + ``0`` -> ``items.0``).
+    """Join a dotted-path prefix and child segment into a name for ``field_error``.
 
-    The dotted GraphQL error-path joining shared by nested write-error
-    flatteners: an empty ``prefix`` (the root level) yields the bare segment,
-    so a root non-field key stays ``__all__`` while a nested one becomes
-    ``items.0.__all__`` (the root-vs-nested ``__all__`` distinction itself
-    stays with each flattener's key handling).
+    An empty ``prefix`` yields the bare segment. For example, ``items.0`` and
+    ``__all__`` yield ``items.0.__all__``.
     """
     normalized_prefix = introspection.text(prefix)
     normalized_segment = introspection.text(segment)

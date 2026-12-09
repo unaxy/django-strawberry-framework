@@ -13,11 +13,10 @@ read-only `FIELD_OUTPUT_TYPE_MAP` that stays off the shared scalar / filter-inpu
 Required [`strawberry-graphql-django`][upstream-field-types] parity item: upstream's
 `field_type_map` maps `files.FileField` → `DjangoFileType`, `files.ImageField` →
 `DjangoImageType`, and both → `Upload` in `input_field_type_map`. `Upload` itself
-needs no registration: it is a Strawberry built-in (`NewType("Upload", bytes)` + a
-`ScalarDefinition`) already in Strawberry's `DEFAULT_SCALAR_REGISTRY`, so an
-`Upload`-annotated field resolves in any schema and the package only **re-exports**
-it — the contrast with the package-custom [`BigInt`][glossary-bigint-scalar] scalar,
-which is absent from the default registry and is bound through
+is a Strawberry built-in (`NewType("Upload", bytes)` with its `ScalarDefinition`).
+Strawberry's default registry resolves `Upload` without package configuration.
+Strawberry applies an explicit scalar map over that default. The package
+re-exports `Upload` and binds its own [`BigInt`][glossary-bigint-scalar] through
 [`strawberry_config`][glossary-strawberry-config].
 
 Status: **SHIPPED (`0.0.11`)** — card [`DONE-037-0.0.11`][kanban], released under the
@@ -726,15 +725,11 @@ Rationale companion: [Decision 4][rationale-d4].
 
 ### Decision 5 — Re-export `Upload` rather than register it
 
-`Upload` is a Strawberry **built-in**: Strawberry registers `Upload: UploadDefinition`
-in its `DEFAULT_SCALAR_REGISTRY`, and the schema converter seeds that registry into
-every schema (`{**DEFAULT_SCALAR_REGISTRY}`) *before* merging any package `scalar_map`.
-So an `Upload`-annotated field resolves in **any** schema — with or without
-[`strawberry_config`][glossary-strawberry-config]. [`scalars.py`][scalars] therefore
-only **re-exports** `Upload` and its `UploadDefinition` from
-`strawberry.file_uploads.scalars` (both in its `__all__`), the package root
-([`__init__.py`][init]) re-exports `Upload` alone, and the package adds **no**
-`_PACKAGE_SCALAR_MAP` entry for it.
+Strawberry's default registry resolves `Upload` using `UploadDefinition`.
+Strawberry applies an explicit scalar map over that default. [`scalars.py`][scalars]
+re-exports `Upload` and `UploadDefinition` from `strawberry.file_uploads.scalars`
+and lists both in its `__all__`. The package root ([`__init__.py`][init])
+re-exports `Upload`. The default registration belongs to Strawberry.
 
 This is the deliberate contrast with [`BigInt`][glossary-bigint-scalar]:
 `BigInt = NewType("BigInt", int)` is a package-custom scalar **absent** from
@@ -941,10 +936,10 @@ Rationale companion: [Decision 10][rationale-d10].
   `multipart_uploads_enabled=True`; the package's view-side upload bounds belong to
   [`DjangoGraphQLView`][glossary-djangographqlview], and the
   [`TestClient`][glossary-testclient] builds multipart requests for tests.
-- **`Upload` resolves without extra config.** `Upload` is in Strawberry's built-in
-  `DEFAULT_SCALAR_REGISTRY`, so an `Upload`-annotated field resolves in any schema,
-  with or without `config=strawberry_config()`. The config factory is still required
-  by the package-custom [`BigInt`][glossary-bigint-scalar] scalar.
+- **`Upload` resolves by default.** Strawberry's default registry resolves
+  `Upload` without package configuration. An explicit scalar map can override
+  that definition. The config factory binds the package-defined
+  [`BigInt`][glossary-bigint-scalar] scalar.
 - **`Meta` keys.** The file/image conversion is automatic from the column type and adds
   nothing to [`DEFERRED_META_KEYS`][types-base]; the one file-specific key in
   `ALLOWED_META_KEYS`, `filesystem_path_fields`, selects the output object for an

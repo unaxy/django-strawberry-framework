@@ -5,31 +5,16 @@ response, so the category matrix is pinned where a client can see it: over the
 package's own sync and async GraphQL test clients against mounts of its Django
 GraphQL view, reading the JSON envelope.
 
-The matrix is the whole point, and it has exactly three columns (spec-048
-Decision 8):
+The cases cover three error classifications (spec-048 Decision 8):
 
-- **masked** - a plain Python exception that escaped a resolver. The client gets
-  the policy message plus a correlation id, and the original text appears nowhere
-  in the body.
-- **untouched, no originating exception** - a parse error and a validation error.
-  graphql-core built them from the client's own document.
-- **masked, surfaced through value COMPLETION** rather than from the resolve phase -
-  a non-null field's null propagation and a failing list completion. Both arrive
-  ``located_error``-wrapped with the original exception attached, so the same
-  structural rule covers them; they get their own rows because a masked surface
-  with a hole shaped like the completion phase looks identical to a correct one on
-  every other row here.
-- **masked, raised from a HOOK** rather than from a field at all - a consumer
-  extension failing in either half of ``on_validate``, in the teardown half of
-  ``on_operation``, or in ``on_execute``. Upstream converts such an exception into
-  a response only after every teardown has unwound, so no extension is left to
-  mask it and the schema's own return is the seam that does; the halves get their
-  own rows because each escapes from a different stage.
-- **untouched, deliberate** - anything raised as a ``GraphQLError``: the
-  ``GLOBALID_INVALID`` boundary, a ``RESOURCE_LIMIT_EXCEEDED`` rejection, the
-  mutation pipeline's ``"Not authorized to ..."`` denial, and a consumer's own
-  ``GraphQLError``. A ``FieldError`` envelope needs no column at all - it is
-  returned in ``data``, so nothing classifies it.
+- **Masked failures.** Resolver, value completion and extension hook failures
+  exercise separate masking seams. The response carries the policy message and
+  a correlation ID.
+- **Errors without an original exception.** Parse and validation errors travel
+  unchanged.
+- **Deliberate GraphQL errors.** Framework rejections and a consumer's own
+  ``GraphQLError`` travel unchanged. ``FieldError`` envelopes are returned in
+  ``data``.
 
 Around the matrix sit the properties a single row cannot state: one FRESH id per
 masked error, the id reaching the server log with the original traceback, the
@@ -515,7 +500,7 @@ class _SharedEntryConsumer(SchemaExtension):
 
 @cache
 def _shared_error_extension() -> DjangoErrorPolicyExtension:
-    """The error-policy object the instance spelling declares the schema's policy with."""
+    """Return the exact masker instance the schema absorbs as a direct entry."""
     return DjangoErrorPolicyExtension()
 
 
@@ -659,13 +644,10 @@ def _masked_error(
     *,
     key: str = DEFAULT_ERROR_POLICY.correlation_extension_key,
 ) -> JSONObject:
-    """Return the single masked error in ``payload``, asserting the masked shape.
+    """Return the single error after checking the default mask and correlation ID.
 
-    Every masking row funnels through here, so "the error was masked" always means
-    the same three things: the policy's message verbatim, a well-formed correlation
-    id under the configured extensions key, and no other extension keys smuggled
-    alongside it. A row that only asserted "the sensitive text is absent" would
-    also pass on a response that had dropped the error entirely.
+    The helper checks the default message and the sole extension key. The
+    multiple-error and custom-message cases assert those shapes separately.
     """
     assert len(json_list(payload, "errors")) == 1, payload
     error = json_object(payload, "errors", 0)

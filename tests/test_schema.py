@@ -26,6 +26,7 @@ from django.db.models import Model
 from django_filters import CharFilter
 from graphql import FieldNode, NameNode
 from graphql.execution import Executor
+from graphql.execution.collect_fields import FieldDetails
 from graphql.execution.executor import CollectedErrors
 from graphql.pyutils import Path
 from strawberry import relay
@@ -212,7 +213,9 @@ def test_marked_mutation_class_is_none_off_a_marked_root_mutation_field() -> Non
     # A query-only schema has no mutation root
     query_type = graphql_schema.query_type
     assert query_type is not None
-    assert ctx._marked_mutation_class(query_type, [_field_node("hello")]) is None
+    assert (
+        ctx._marked_mutation_class(query_type, [FieldDetails(_field_node("hello"), None)]) is None
+    )
 
     # Schema with mutation
     schema_with_mut = DjangoSchema(query=DummyQuery, mutation=DummyMutation)
@@ -222,13 +225,31 @@ def test_marked_mutation_class_is_none_off_a_marked_root_mutation_field() -> Non
     assert mut_type is not None
 
     # Introspection field (__typename)
-    assert ctx_mut._marked_mutation_class(mut_type, [_field_node("__typename")]) is None
+    assert (
+        ctx_mut._marked_mutation_class(
+            mut_type,
+            [FieldDetails(_field_node("__typename"), None)],
+        )
+        is None
+    )
 
     # Plain strawberry mutation (unmarked)
-    assert ctx_mut._marked_mutation_class(mut_type, [_field_node("plainMutation")]) is None
+    assert (
+        ctx_mut._marked_mutation_class(
+            mut_type,
+            [FieldDetails(_field_node("plainMutation"), None)],
+        )
+        is None
+    )
 
     # A name the mutation root does not define
-    assert ctx_mut._marked_mutation_class(mut_type, [_field_node("doesNotExist")]) is None
+    assert (
+        ctx_mut._marked_mutation_class(
+            mut_type,
+            [FieldDetails(_field_node("doesNotExist"), None)],
+        )
+        is None
+    )
 
 
 def test_schema_policy_resolution_and_validation() -> None:
@@ -259,6 +280,8 @@ _MUTATION_ROOT_PATH = Path(None, "mutation", "Mutation")
 
 @pytest.mark.django_db
 def test_execute_mutation_field_sync_exception_rolls_back() -> None:
+    """Propagate the synchronous resolver exception through the window."""
+
     class DummyMutationCls:
         _mutation_meta = MagicMock(model=None)
 
@@ -279,16 +302,11 @@ def test_execute_mutation_field_sync_exception_rolls_back() -> None:
         ctx.execute_field(mutation_type, None, [MagicMock()], _MUTATION_ROOT_PATH, None)
 
 
-#: The row the patched resolver writes inside the open window. Both rows below
-#: assert its ABSENCE afterwards, which is the half a closed-transaction
-#: assertion cannot see: an atomic that exits WITHOUT the rollback mark exits
-#: cleanly and commits, so ``connection.in_atomic_block`` is false either way and
-#: the row is the only witness that says which of the two happened.
-
-
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 async def test_execute_mutation_field_async_exception_rolls_back() -> None:
+    """Propagate the asynchronous resolver exception through the window."""
+
     class DummyMutationCls:
         _mutation_meta = MagicMock(model=None)
 

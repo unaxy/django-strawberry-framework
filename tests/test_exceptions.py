@@ -3,7 +3,7 @@
 This file keeps exception-class internals that a live ``/graphql/`` request
 cannot uniquely show: the inheritance lattice, pickle/copy fidelity of the
 argument-carrying errors, GraphQL-core ``located_error`` preserving the
-original exception type (the HTTP envelope carries only ``message``), and the
+original exception type, and the
 exact messages ``PathResolutionError`` / ``LookupValidationError`` build.
 Under the production error policy a resolver exception is masked anyway, so a
 client JSON body cannot see ``original_error``.

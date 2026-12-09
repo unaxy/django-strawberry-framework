@@ -658,8 +658,9 @@ Four surfaces, each mirroring a resource-policy one:
   ```
 
   whose `__post_init__` refuses a non-`bool` `enabled` and an empty or non-`str` `message` /
-  `correlation_extension_key` (exact type tests), plus `DEFAULT_ERROR_POLICY` (an exported,
-  inspectable template no seam reads) and `resolve_error_policy(explicit)`, which shares
+  `correlation_extension_key` (exact type tests). It exports `DEFAULT_ERROR_POLICY`.
+  That value is the fallback for construction with no override and for standalone extensions without
+  an `ErrorPolicy` on their schema. `resolve_error_policy(explicit)` shares
   `resource_policy.py::resolve_resource_policy`'s contract through
   `utils/policies.py::resolve_policy`: the `DjangoSchema(error_policy=…)` argument >
   `DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]` > package defaults, an instance from either
@@ -693,10 +694,10 @@ builds a fresh `DjangoErrorPolicyExtension` for every operation from its error p
 (`DjangoSchema.get_extensions`), so the opt-out has exactly one spelling,
 `DjangoSchema(error_policy={"enabled": False})`, which keeps the extension in the chain and
 makes its teardown a no-op. A `DjangoErrorPolicyExtension` class or instance supplied in
-`extensions=` declares the extension the schema installs anyway and is dropped, so there is
-still exactly one masker (a second would mint a second correlation id for an already-masked
-error); a subclass, or a factory that resolves to the masker, is an ordinary consumer entry
-behind the schema's own. The same rule governs
+`extensions=` declares the schema-owned masker. The schema drops the direct entry, installs
+its own masker and preserves the relative order of consumer entries. A subclass or a factory
+that resolves to the masker stays behind the schema's own as an ordinary consumer entry.
+The same rule governs
 [`DjangoResourcePolicyExtension`][glossary-djangoresourcepolicyextension] ([`spec-047`][spec-047]).
 
 *Alternatives rejected: see the [rationale][rationale] (a boolean `mask_errors=True`, a

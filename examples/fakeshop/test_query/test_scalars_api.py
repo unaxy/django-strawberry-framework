@@ -1,12 +1,9 @@
 """Live GraphQL HTTP tests for scalar wire formats, filtering, relations, and optimizer behavior.
 
-Each test pins the wire format of one entry in
-``django_strawberry_framework/types/converters.py::SCALAR_MAP`` against a
-real ``/graphql/`` round-trip. ``BigInt`` (signed and unsigned variants) is
-exercised with values past the JS safe-integer boundary (``2**53 - 1 ==
-9007199254740991``) so the decimal-string serialization is genuinely
-verified, not accidentally satisfied by an in-range value that would also
-round-trip as a JSON number.
+The real ``/graphql/`` requests exercise converter wire formats, scalar
+filters, related fields, and the optimizer's statements and query counts.
+Signed and unsigned ``BigInt`` outputs include values outside JavaScript's
+safe integer range.
 
 The plain ``def`` roots also answer on a module-local ``/graphql-async/`` mount of
 the shipped schema, with the sync view's rows in its statements.
@@ -50,9 +47,7 @@ from django_strawberry_framework.testing import AsyncTestClient
 _ERROR_POLICY_PASS_THROUGH = {"DEBUG": True, "MIDDLEWARE": middleware_without_debug_toolbar()}
 
 # Sentinel values chosen so each wire format is unambiguous in the response.
-# BigInt boundary values intentionally exceed ``2**53 - 1`` so the
-# decimal-string serialization is the only way the value can survive a
-# JSON round-trip without precision loss.
+# Decimal strings preserve values outside JavaScript's safe integer range.
 _SIGNED_BIG = 9223372036854775000  # below 2**63 - 1, comfortably past 2**53
 _UNSIGNED_BIG = 9223372036854775001
 _UUID_VALUE = UUID("12345678-1234-5678-1234-567812345678")
@@ -85,12 +80,8 @@ _BIGINT_STRING_REJECTIONS = {
     "negative-zero": '"-0"',
 }
 
-# Mixed-primitive payload: top-level string, int, list of ints, JSON ``null``
-# (key present, value is ``None``), and a nested dict carrying a bool. Pins
-# the round-trip shape of ``{"k1": "v1", "k2": 2, "k3": [1, 2, 3], "k4": None}``
-# - the JSON-internal-``null`` case is the unique one (distinct from the column
-# itself being NULL, which is exercised by
-# ``test_nullable_scalar_specimen_all_null_wire_format_over_http``).
+# The JSON object has a null member named "absent". A null column is covered
+# separately by ``test_nullable_scalar_specimen_all_null_wire_format_over_http``.
 _JSON_PAYLOAD = {
     "label": "demo",
     "count": 2,
@@ -653,9 +644,8 @@ def test_filter_specimens_by_bigint_exact_rejects_malformed_decimal_string(
 ) -> None:
     """A malformed decimal-string ``BigInt`` filter argument is refused outright.
 
-    GraphQL can feed every spelling here as a string literal (or the equivalent
-    variable). ``null`` cannot: Strawberry strips it before ``parse_value``, so
-    ``_parse_bigint(None)`` stays package-direct.
+    GraphQL accepts these spellings as strings before scalar coercion.
+    graphql-core handles a null before calling the scalar parser.
     """
     _seed_specimen(label="present", signed_big=7, unsigned_big=7)
 
@@ -1049,13 +1039,7 @@ def test_scalar_specimen_bigint_input_decimal_string_argument_over_http() -> Non
 
 @pytest.mark.django_db
 def test_scalar_specimen_bigint_input_int_literal_argument_over_http() -> None:
-    """A ``BigInt!`` argument provided as a JSON-int literal parses correctly.
-
-    Pins ``BigInt.parse_value``'s int acceptance end-to-end: when the
-    requested value fits in JSON's safe-integer range the consumer can
-    pass it as a bare int literal (``signedBig: 42``) and the resolver
-    must receive ``42`` as an int.
-    """
+    """A GraphQL integer literal reaches the filter as an integer."""
     _seed_specimen(label="target", signed_big=42)
     _seed_specimen(label="other", signed_big=_SIGNED_BIG)
 

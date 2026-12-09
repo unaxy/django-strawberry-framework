@@ -2438,19 +2438,10 @@ documented as a public lazy export in the GLOSSARY. (If DRF ever becomes a hard 
 it joins `__all__` then; until then, star-import membership is the one thing that would
 re-break the soft-dep contract.)
 
-**The root `__getattr__` does not memoize.** It must **not** bind the resolved
-`SerializerMutation` into the root module's globals (no
-`globals()["SerializerMutation"] = …` caching) — each `from
-django_strawberry_framework import SerializerMutation` re-runs `__getattr__`, so the
-`require_drf()` guard re-fires on every access. This is both a correctness choice (the
-symbol is read at schema-build time and the field factory holds its own reference, so
-re-resolution is cheap and there is no hot path to optimize) and a **test-isolation**
-choice: a memoized root attribute would be a *third* cache — beyond `rest_framework*`
-and `django_strawberry_framework.rest_framework*` — that an earlier DRF-present import
-could leave bound, so the absent-path test would pass on the stale root attribute even
-with the submodules evicted. The absent-DRF test therefore also **deletes the root
-`SerializerMutation` attribute (and/or reloads the root package)** before forcing the
-failure (below).
+**The root `__getattr__` resolves each lookup through the target submodule.**
+Python can reuse an already imported submodule. The guard runs again after eviction
+of the framework subpackage. The resolved export is left out of the root module's globals
+so an earlier successful lookup cannot satisfy a later lookup after eviction.
 
 The coverage tension is the load-bearing constraint: the package gates **100%
 coverage** (`fail_under = 100`, `source = ["django_strawberry_framework"]`), and the

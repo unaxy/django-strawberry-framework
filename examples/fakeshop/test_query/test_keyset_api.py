@@ -5,8 +5,8 @@ library app's ``IssueType`` (``cursor_field = ("-number", "id")`` - the
 newest-first mixed-direction shape) and ``PeriodicalType.issuesConnection``
 (the nested windowed keyset seek):
 
-- value cursors round-trip (``endCursor`` -> ``after:``) and SURVIVE inserts
-  and deletes before the cursor - the motivating fix for offset-cursor drift;
+- value cursors round-trip (``endCursor`` -> ``after:``) and keep their position
+  across inserts and deletes before the cursor;
 - ``totalCount`` stays the PRE-seek partition count on every ``after:`` page;
 - a ``totalCount``-only document counts that set without fetching page rows;
 - omitting every pagination argument serves the full set when it is under the
@@ -60,8 +60,8 @@ The hook-order rows mount test-local ``Issue`` / ``Book`` children
 Async rows drive ``AsyncTestClient`` (``graphql_client.py`` is sync-only) with
 ``django_db(transaction=True)``.
 
-Cursors are always MINTED then round-tripped - never pinned as literals -
-because the payload is authenticated-encrypted opaque bytes (the codec contract).
+Continuation requests use server-issued keyset cursors. Rejection tests also
+supply inputs outside that vocabulary.
 """
 
 import base64
@@ -684,11 +684,8 @@ def test_nested_keyset_after_uniform_value_position_and_pre_seek_totals() -> Non
 def test_nested_keyset_marker_distinguishes_pre_cursor_only_parents() -> None:
     """A parent whose rows ALL precede the cursor serves an empty page with its true count."""
     _seed_periodicals()
-    # Cursor past astro#2 (deep page): botany's numbers 3..1 all precede it? No -
-    # under (-number, id), "past the cursor" means SMALLER numbers. Take the
-    # cursor at astro#1 (the last astronomy row): the only rows past it are
-    # bot#1 (number 1, larger pk). Botany keeps a page; give botany a cursor
-    # past ALL its rows instead by cursoring at the global tail.
+    # All Astronomy rows precede the final root cursor, so its seek returns no edges.
+    # The absolute-first marker still carries the pre-seek count.
     tail_cursor = json_at(_root_page(last=1), "pageInfo", "startCursor")  # bot#1, the final row
     by_name = _nested_by_periodical(first=2, after=tail_cursor)
     astronomy = json_at(by_name, "Astronomy Weekly")

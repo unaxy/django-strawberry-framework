@@ -661,8 +661,8 @@ resolver's own `.order_by(...)` as the offset contract).*
 
 A private immutable normalized-arguments record
 (`django_strawberry_framework/list_field.py::_ListArguments`) holds `offset`, `limit`, the order
-input, whether that input was supplied, and whether any argument was supplied. Material order
-activity comes from the `OrderSet`-owned
+input and whether that input was supplied. The normalizer computes whether any argument was supplied
+to select the policy-free path. Material order activity comes from the `OrderSet`-owned
 `django_strawberry_framework/orders/sets.py::OrderSet._input_has_active_terms`, not a
 list-field input walker. One list-argument normalizer
 (`django_strawberry_framework/list_field.py::_normalize_list_arguments`) runs after `info` is

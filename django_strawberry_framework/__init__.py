@@ -52,24 +52,14 @@ from .types.converters import (
 from .utils._narrowing import read_attr as _read_attr
 from .utils.connections import PaginationArgumentError
 
-# Do not import or root-export DjangoDebugExtension here: its public
-# opt-in remains django_strawberry_framework.extensions.
+# DjangoDebugExtension is not root-exported; import it from django_strawberry_framework.extensions.
 
-# The single source of the release. Hatchling derives packaging metadata from
-# this literal via ``[tool.hatch.version]`` in pyproject.toml; no second version
-# declaration exists anywhere in the repository.
+# Hatchling reads this release literal through ``[tool.hatch.version]`` in pyproject.toml.
 __version__ = "0.0.15"
 
 
-# The DRF-soft-dependency public names, resolved lazily by NAME through the shared
-# ``rest_framework.require_drf()`` guard (spec-039 Decision 12). Each maps a
-# public name to the submodule defining it; ALL are deliberately ABSENT
-# from ``__all__`` so ``from django_strawberry_framework import *`` stays DRF-free.
-# ``SerializerMutation`` is the write base; ``register_serializer_field_converter`` +
-# ``SerializerFieldConversion`` are the public serializer-field converter-registry
-# surface (a consumer registers a converter returning a ``SerializerFieldConversion``);
-# ``NestedSerializerConfig`` is the explicit opt-in for nested serializer inputs
-# (``Meta.nested_fields = {"items": NestedSerializerConfig(...)}``).
+# The optional DRF export table maps root names to their defining modules.
+# These names stay outside ``__all__`` so star import leaves DRF unloaded.
 _DRF_SOFT_EXPORTS: dict[str, str] = {
     "SerializerMutation": ".rest_framework.sets",
     "register_serializer_field_converter": ".rest_framework.serializer_converter",
@@ -103,23 +93,16 @@ if TYPE_CHECKING:
 
 # basedpyright: PEP 562 module __getattr__; a lazy re-export is whatever the named attribute is
 def __getattr__(name: str) -> Any:  # pyright: ignore[reportExplicitAny, reportAny]  # noqa: ANN401 - lazy re-export is whatever the attribute is
-    """Resolve the DRF-soft-dependency names lazily through the DRF import guard (spec-039 Decision 12).
+    """Resolve optional DRF exports by name through the subpackage's import guard.
 
-    PEP 562 module-level ``__getattr__``: ``from django_strawberry_framework import
-    SerializerMutation`` (and ``register_serializer_field_converter`` /
-    ``SerializerFieldConversion``) resolves by NAME through ``rest_framework/``, whose
-    import runs ``require_drf()`` (the shared DRF guard), so a DRF-absent consumer
-    gets the install-hint ``ImportError`` only when they reach for one of these names -
-    ``import django_strawberry_framework`` itself never eagerly imports
-    ``rest_framework/`` and succeeds without DRF. Every OTHER attribute miss raises the
-    normal ``AttributeError`` so unrelated typos behave as usual.
+    Loading the ``rest_framework`` subpackage runs ``require_drf()``, which raises an
+    install-hint ``ImportError`` when DRF is absent. An unrelated attribute miss raises
+    the usual ``AttributeError``.
 
-    **Non-memoizing (Decision 12).** The resolved object is NOT written into the module
-    ``globals()`` - each access re-fires the guard, so the absent-DRF test can evict
-    ``rest_framework*`` / ``django_strawberry_framework.rest_framework*`` from
-    ``sys.modules`` and re-hit the guard on the next access without a stale binding.
-    These names are deliberately ABSENT from ``__all__`` so ``from
-    django_strawberry_framework import *`` stays DRF-free and never trips the guard.
+    The resolved name stays outside the root namespace. Each lookup uses Python's
+    module cache. The next lookup after the subpackage and its defining modules are
+    evicted runs the guard again. These exports stay outside ``__all__``, so star
+    import leaves DRF unloaded (spec-039 Decision 12).
     """
     submodule = _DRF_SOFT_EXPORTS.get(name)
     if submodule is not None:

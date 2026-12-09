@@ -1,38 +1,20 @@
 """``ErrorPolicy`` - what an unexpected exception says to a client in production.
 
-Spec: ``docs/SPECS/spec-048-secure_output_defaults-0_0_14.md``.
+The error classifier reads ``GraphQLError.original_error`` (spec-048 Decision 8).
+Errors without an original exception, including parse and validation errors,
+travel unchanged. An original exception that is a ``GraphQLError`` also travels
+unchanged. An original exception of any other type is masked when masking is
+active.
 
-graphql-core's default is to put an unhandled resolver or hook exception's
-literal message into the response. That is the right default for a development
-schema and the wrong one for a deployment: the message is written by whatever
-raised it, which is frequently a library that had no idea it was addressing an
-untrusted reader. A deployment does not become safe by remembering to install a
-masking extension, so the package's required schema class installs a policy
-instead.
+Each masked error carries a fresh ``uuid4().hex`` in its ``extensions``. The
+server logs the same identifier with the original exception and traceback so an
+operator can look up a reported failure.
 
-The policy is deliberately narrow. It answers one question - *what does an
-UNEXPECTED exception look like on the wire* - and nothing else:
-
-- **The classification is structural, not a curated list.** A framework
-  rejection is raised as a ``GraphQLError``; those are deliberate, audited,
-  client-facing statements and travel unchanged. A parse or validation error has
-  no originating exception at all and likewise travels unchanged. Everything
-  else is an exception that reached the wire by accident, and only those are
-  masked. A curated allowlist of error codes would have to be extended by every
-  future rejection site and would fail OPEN the day someone forgot; this rule
-  fails CLOSED for every new plain-Python exception.
-- **The correlation identifier is the whole point.** Masking that only deletes
-  information trades a disclosure for an unsupportable deployment. Each masked
-  error carries a fresh ``uuid4().hex``, published to the client in the error's
-  ``extensions`` and logged server-side alongside the original exception and its
-  traceback, so an operator can resolve a user's complaint to one exception.
-- **Development is untouched.** Under ``settings.DEBUG`` the policy is a
-  pass-through; the local traceback is the reason the setting exists.
-
-Resolved once at schema construction (``schema.py::DjangoSchema``) through
-``resolve_error_policy``, exactly as the resource policy is: an invalid
-deployment fails at startup rather than on a request, and no resolver re-reads
-a setting.
+``schema.py::DjangoSchema`` resolves the policy values through
+``resolve_error_policy`` at construction. This makes invalid configuration a
+startup error. The enforcement seams read Django's live DEBUG setting when
+applying the policy (spec-048 Decision 9). Masking applies when the policy
+is enabled and DEBUG is anything other than the boolean ``True``.
 """
 
 from __future__ import annotations
@@ -63,10 +45,8 @@ class ErrorPolicy:
     """The immutable production error policy for one schema.
 
     ``enabled``
-        Whether unexpected exceptions are masked at all. ``True`` by default -
-        the whole point of the policy is that safety is not opt-in. A consumer
-        who owns their own masking sets it ``False`` explicitly, which is a
-        recorded decision rather than an omission.
+        Allow production masking. Defaults to ``True``. Django's runtime DEBUG
+        gate still applies.
 
     ``message``
         The single stable string every masked error carries. It interpolates
@@ -88,17 +68,8 @@ class ErrorPolicy:
     def __post_init__(self) -> None:
         """Reject a malformed policy at construction, naming the offending field.
 
-        Every type test is EXACT, for the reason
-        ``resource_policy.py::validate_collection_bound`` states for a bound: a
-        SUBCLASS is consumer code wearing a built-in's type, and every dunder the
-        package then reaches for is that code. A ``str`` subclass stored as
-        ``message`` is formatted into the masked error on the one path that
-        exists to keep an untrusted reader from seeing anything the deployment
-        did not choose, so a ``__str__`` / ``__format__`` hook there degrades the
-        whole response instead of publishing the configured policy; one stored as
-        ``correlation_extension_key`` is the key an operator's whole audit trail
-        is looked up by. Admitting only the built-in types is what keeps the
-        masking path on values the package owns.
+        Type tests are exact, so a ``str`` subclass never becomes the message or the
+        extensions key a masked error carries.
         """
         if type(self.enabled) is not bool:
             raise ConfigurationError(
@@ -144,15 +115,10 @@ def resolve_error_policy(explicit: ErrorPolicy | Mapping[str, object] | None) ->
 
 
 def new_correlation_id() -> str:
-    """Return one fresh correlation identifier: 32 lowercase hexadecimal characters.
+    """Return a fresh 32-character lowercase hexadecimal correlation ID.
 
-    ``uuid4().hex`` rather than a counter, a timestamp, or a request id: it is
-    unique across processes and restarts without coordination, it carries no
-    information about the deployment, and its format is fixed-width so a log
-    grep for it cannot match anything else.
-
-    One id is minted PER MASKED ERROR, not per operation. A response reporting
-    two unrelated failures logs two exceptions, and a single shared id would
-    make the log ambiguous exactly when an operator most needs it not to be.
+    A random UUID needs no coordination between processes. Its fixed-width
+    format is easy to search in logs. Each masked error gets its own identifier
+    so a response with multiple failures can point to each logged exception.
     """
     return uuid.uuid4().hex

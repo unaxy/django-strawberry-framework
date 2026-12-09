@@ -1,21 +1,15 @@
 """Public GraphQL scalars + the ``strawberry_config()`` schema-config factory.
 
-Today: ``BigInt`` (a package-custom scalar) and ``Upload`` (re-exported from
-Strawberry's built-in ``strawberry.file_uploads.scalars`` per spec-037
-Decision 5). Unlike ``BigInt``, ``Upload`` is NOT registered in
-``_PACKAGE_SCALAR_MAP``: Strawberry's built-in ``DEFAULT_SCALAR_REGISTRY``
-already owns it, so an ``Upload``-annotated field resolves in any schema.
+Strawberry's default registry resolves ``Upload`` without package
+configuration. Strawberry applies an explicit scalar map over that default.
+This module re-exports ``Upload`` and ``UploadDefinition`` (spec-037 Decision 5).
 
-``BigInt`` is a JSON-safe scalar that typically maps Django's 64-bit
-integer fields (``BigIntegerField``, ``PositiveBigIntegerField``). It is
-technically arbitrary-precision - serialized as a decimal string
-(``int.__repr__`` of the accepted ``int``) so values past GraphQL's signed
-32-bit ``Int`` boundary survive transit without truncation. The strict parser
-and serializer keep the wire-level input and output sides symmetric (decimal
-string in, decimal string out), even though the in-Python accept-sets differ -
-the parser additionally accepts ``int`` for GraphQL bare-int literals and
-direct Python callers while the serializer rejects ``str`` so a schema cannot
-emit a value the parser would reject.
+``BigInt`` typically maps Django's 64-bit integer fields (``BigIntegerField``
+and ``PositiveBigIntegerField``). It accepts GraphQL integer literals and JSON integer variables
+as well as canonical decimal strings. The serializer uses the base
+``int.__repr__`` to produce decimal strings, preserving values beyond GraphQL's
+signed 32-bit ``Int`` and JavaScript's safe integer range. The scalar adds no
+fixed-width range check. Decimal conversion follows Python's limits.
 """
 
 import re
@@ -38,12 +32,6 @@ if TYPE_CHECKING:
 # declares the ``ScalarDefinition`` that ``strawberry.scalar(...)`` returns.
 UploadDefinition: ScalarDefinition = _UploadDefinition
 
-# Re-export Strawberry's built-in ``Upload`` scalar (and its ``UploadDefinition``)
-# as the package's public upload scalar (spec-037 Decision 5). ``Upload`` is a
-# ``NewType("Upload", bytes)`` already present in Strawberry's
-# ``DEFAULT_SCALAR_REGISTRY``, so it resolves in every schema with NO
-# ``_PACKAGE_SCALAR_MAP`` entry - the deliberate contrast with the package-custom
-# ``BigInt`` (which IS absent from the default registry and so must be mapped).
 __all__ = [
     "BigInt",
     "Upload",
@@ -58,7 +46,7 @@ _BIGINT_STRING_PATTERN = re.compile(r"^(0|-?[1-9][0-9]*)$")
 
 
 def _parse_bigint(value: object) -> int:
-    """Strict BigInt parser.
+    """Parse an integer or a canonical decimal string as BigInt.
 
     Accepts:
         - Python int (excluding bool)
@@ -76,11 +64,9 @@ def _parse_bigint(value: object) -> int:
         - non-decimal strings ("abc", "1.9", "1e3", "0x10")
         - None and other types
     """
+    if type(value) is int:
+        return value
     if type(value) is bool:
-        # This parser uniformly raises ValueError (never TypeError) for every
-        # invalid BigInt input; bool is rejected here
-        # (before the int check, since bool is an int subclass) as an invalid
-        # *value*, matching the GraphQL scalar parse_value contract.
         raise ValueError("BigInt does not accept boolean values")
     if is_real_instance(value, int):
         # The base slot, so an int subclass's own ``__int__`` never decides the
@@ -99,7 +85,7 @@ def _parse_bigint(value: object) -> int:
 
 
 def _serialize_bigint(value: object) -> str:
-    """Strict BigInt serializer.
+    """Serialize an integer as a canonical BigInt decimal string.
 
     Accepts:
         - Python int (excluding bool)
@@ -108,18 +94,16 @@ def _serialize_bigint(value: object) -> str:
         - bool (True / False) - bool subclasses int; explicit reject
         - float, str, Decimal, None, custom objects, anything else
 
-    Strict on the output side too because BigInt is a public scalar - a
-    permissive ``serialize=str`` would let a schema emit values the parser
-    rejects, breaking the input/output symmetry contract.
+    Successful output uses the same canonical decimal spelling accepted by
+    the parser.
     """
+    if type(value) is int:
+        return int.__repr__(value)
     if type(value) is bool:
         raise TypeError(f"BigInt cannot serialize bool value {value!r}")
     if is_real_instance(value, int):
-        # ``str(value)`` dispatches to a subclass's override. In CPython,
-        # ``int.__str__`` inherits ``object.__str__`` which delegates to
-        # ``tp_repr`` (the subclass's ``__repr__``), so the serializer normalizes via
-        # ``int.__repr__`` to bypass consumer-supplied ``__repr__`` / ``__str__``
-        # implementations and guarantee canonical decimal serialization.
+        # The base slot produces decimal text even when a subclass overrides
+        # ``__repr__`` or ``__str__``.
         return int.__repr__(value)
     raise TypeError(f"BigInt cannot serialize {introspection.kind(value)}")
 

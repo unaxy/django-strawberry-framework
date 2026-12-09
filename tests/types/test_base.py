@@ -39,6 +39,7 @@ from apps.library.models import (
     BranchNote,
     BranchSignage,
     Genre,
+    Issue,
     KioskFault,
     LendingDesk,
     Patron,
@@ -2513,6 +2514,22 @@ def test_meta_cursor_field_finalization_validates_columns() -> None:
     assert registry.get(Category) is CategoryType
 
     with pytest.raises(ConfigurationError, match="must end in a unique column"):
+        finalize_django_types()
+
+
+def test_meta_cursor_field_finalization_rejects_duplicate_pk_alias() -> None:
+    """Finalization refuses aliases that resolve to the same Django field."""
+
+    class IssueType(DjangoType):
+        class Meta:
+            model = Issue
+            fields = ("id", "title")
+            interfaces = (relay.Node,)
+            cursor_field = ("id", "pk")
+
+    assert registry.get(Issue) is IssueType
+
+    with pytest.raises(ConfigurationError, match=r"Meta\.cursor_field names 'id' more than once"):
         finalize_django_types()
 
 

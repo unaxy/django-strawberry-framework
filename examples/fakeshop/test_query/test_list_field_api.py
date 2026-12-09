@@ -453,7 +453,7 @@ def _apply_order_unchanged(
     queryset: models.QuerySet[library_models.Branch],
     _info: object,
 ) -> models.QuerySet[library_models.Branch]:
-    """A mistaken public override: it honours the supplied order by returning nothing new."""
+    """Return the incoming queryset and leave its existing ordering in effect."""
     return queryset
 
 

@@ -1,10 +1,8 @@
 """Exceptions raised by django-strawberry-framework.
 
-Lives at the bottom of the import graph - no Django, no Strawberry, and from
-the package only ``utils/introspection.py`` - so the exception hierarchy can be
-raised from anywhere without circulars. ``introspection`` is imported where a
-message is built, not at module scope: importing it runs the ``utils`` package,
-whose modules import this one.
+No Django or Strawberry imports run at module scope. The message builders defer
+``introspection`` because its typing helper imports ``ConfigurationError`` from
+this module.
 """
 
 from __future__ import annotations
@@ -25,30 +23,24 @@ __all__ = (
 class DjangoStrawberryFrameworkError(Exception):
     """Base exception for the package.
 
-    Consumers can catch this to handle any framework-raised error in a
-    single ``except``. Specific subclasses below distinguish causes when
-    granular handling is needed.
-
-    Rendering is the standard ``Exception`` behaviour. Every message the
-    framework raises is built as a ``str`` at the raise site. A consumer that raises
-    one of these with its own object as the message gets that object's own
-    ``__str__`` / ``__repr__``, exactly as with any other exception.
+    Catch ``DjangoStrawberryFrameworkError`` to handle exceptions in this hierarchy.
+    Catch a specific subclass for more granular handling. Direct instances use
+    standard ``Exception`` rendering. Subclasses can supply their own formatting.
     """
 
 
 class _PickledByArguments:
-    """Mixin: pickle an exception as its class called with the attributes ``_pickle_arguments`` names.
+    """Pickle support for constructor arguments and instance dictionary state.
 
-    The constructor arguments come back in ``_pickle_arguments`` order and the
-    instance ``__dict__`` is restored as the pickle state, so a roundtrip keeps
-    every attribute an ``__init__`` derived or a raise site set afterwards.
+    Reconstruction calls the class with the values named in ``_pickle_arguments``
+    in order and restores the instance ``__dict__`` as dictionary state.
     """
 
     _pickle_arguments: ClassVar[tuple[str, ...]]
 
     @override
     def __reduce__(self) -> tuple[object, ...]:
-        """Preserve constructor arguments and instance state across pickle roundtrips."""
+        """Reduce the exception to its class, named argument values, and instance dictionary."""
         return (
             type(self),
             tuple(getattr(self, name) for name in self._pickle_arguments),
@@ -59,9 +51,8 @@ class _PickledByArguments:
 class ConfigurationError(DjangoStrawberryFrameworkError):
     """Raised when consumer configuration is invalid or inconsistent.
 
-    Covers type-creation / finalization Meta validation, settings reads,
-    registry collisions, filter/order/mutation set wiring, and other
-    configuration-time failures. Examples:
+    Covers type creation, finalization, schema construction, and runtime reads
+    of configuration. Examples:
 
         - Missing ``Meta.model``.
         - ``fields`` and ``exclude`` declared together.
@@ -77,18 +68,13 @@ class ConfigurationError(DjangoStrawberryFrameworkError):
           rather than at registration.
         - A non-mapping ``DJANGO_STRAWBERRY_FRAMEWORK`` settings value.
 
-    ``SyncMisuseError`` (defined in ``utils/querysets.py``, re-exported at
-    the package root) multiple-inherits this class and ``RuntimeError`` for
-    async-hook-from-sync misuse.
+    ``SyncMisuseError`` also inherits ``RuntimeError`` for unsupported synchronous execution,
+    including a synchronous resolver invoking an asynchronous hook.
     """
 
 
 def _model_label(model: object) -> str:
-    """Return ``app_label.ModelName`` for a Django model, or the value's kind for anything else.
-
-    ``_meta`` is read statically (``utils/introspection.py::mro_attr``); the ``label`` it
-    holds is Django's own ``Options`` property.
-    """
+    """Return a model's ``app_label.ModelName``, or the value's kind when it has no ``_meta.label``."""
     from .utils import introspection  # noqa: PLC0415 - import cycle
 
     meta = introspection.mro_attr(model, "_meta")
@@ -111,34 +97,22 @@ def _terminal_label(terminal: object) -> str:
 class PathResolutionError(_PickledByArguments, ConfigurationError):
     """Raised when a model-field path cannot be strictly classified.
 
-    Subclasses ``ConfigurationError`` (not ``OptimizerError``): a path that
-    fails strict classification is a definition-time defect in a
-    framework-generated or consumer-declared traversal, not a runtime planning
-    failure - it belongs to the same configuration/definition family as a
-    malformed ``Meta`` declaration, and remains catchable through the package
-    base and through ``ConfigurationError``.
+    This is a ``ConfigurationError`` for a framework-generated or consumer-declared
+    traversal. The lenient to-many probe catches this error from strict
+    classification before trying its fallback walk.
 
-    The single named error for strict path classification. Distinct from the
-    lenient boolean ``utils/relations.py::path_traverses_to_many`` walk (which
-    answers a ``PathResolutionError`` from the lenient walk - ``True``
-    once a many-side hop precedes the failure, ``False`` otherwise) so strict
-    callers never turn a malformed declaration into a lenient answer by
-    accident.
-
-    Raise sites (all in ``utils/relations.py::classify_path``):
+    ``utils/relations.py::classify_path`` raises it for these inputs:
 
         - A segment that ``Model._meta.get_field`` rejects (``FieldDoesNotExist``),
           including a hidden reverse relation declared ``related_name="+"``.
-        - A non-relation (scalar) segment that is NOT the final segment - the
-          path continues past a column that cannot be traversed.
-        - A forward ``GenericForeignKey`` segment (``is_relation=True`` but no
-          ``path_infos``), whether terminal or mid-path - it is neither a
-          scalar terminal nor a traversable relation.
-        - A ``field_path`` that is not a ``str`` (raised before segmentation,
-          naming the whole value as the segment).
+        - A non-final scalar segment that cannot be traversed.
+        - A forward ``GenericForeignKey``, whether terminal or mid-path.
+        - A ``field_path`` whose type is anything other than exact ``str``.
+          This refusal names the whole value as the segment.
 
-    The message always names the model label, the complete declared path, and
-    the offending segment so the failure is actionable.
+    ``orders/sets.py::_classify_declared_path`` also raises it when the declared
+    owner is not a model class. The message gives the model label or owner kind,
+    the full path, and the offending segment.
     """
 
     _pickle_arguments: ClassVar[tuple[str, ...]] = ("model", "field_path", "segment")
@@ -160,29 +134,20 @@ class PathResolutionError(_PickledByArguments, ConfigurationError):
 
 
 class LookupValidationError(_PickledByArguments, ConfigurationError):
-    """Raised when a django-filter lookup expression is invalid for a terminal.
+    """An invalid Django lookup expression for a field or expression.
 
-    Distinct from ``PathResolutionError``: path classification and lookup
-    validation are separate contracts, so a caller can tell "the relation path
-    does not resolve" apart from "the path resolves but this transform/lookup
-    is not available on its output field". Both are configuration-family
-    (subclass ``ConfigurationError``), catchable through the package base.
+    ``utils/relations.py::_walk_lookup_expr`` raises this ``ConfigurationError`` for:
 
-    Raised by ``utils/relations.py::_walk_lookup_expr`` when:
-
+        - A ``lookup_expr`` whose type is anything other than exact ``str``.
         - ``lookup_expr`` is empty, or splitting it on ``LOOKUP_SEP`` yields an
           empty part (e.g. ``"date__"`` or a leading ``"__"``).
         - A non-final part does not resolve as a transform on the current
           output field (``get_transform`` returns ``None``).
         - The final part resolves as neither a lookup (``get_lookup``) nor a
           trailing transform whose output supports the implicit ``exact``.
-        - Guard arms the list above does not name: a ``lookup_expr`` that is
-          not a ``str`` (raised before splitting), and a chain Django refuses
-          with ``FieldError`` (e.g. a transform applied to a bare field with no
-          output field yet), converted to this error.
 
-    The message names the terminal field, the full ``lookup_expr``, and the
-    offending part so the failure is actionable.
+    The message gives the terminal name or kind, the full ``lookup_expr``,
+    and the offending part.
     """
 
     _pickle_arguments: ClassVar[tuple[str, ...]] = ("terminal", "lookup_expr", "part")
@@ -205,16 +170,14 @@ class LookupValidationError(_PickledByArguments, ConfigurationError):
 
 
 class OptimizerError(DjangoStrawberryFrameworkError):
-    """Raised when ``DjangoOptimizerExtension`` cannot plan a relation traversal.
+    """An optimizer planning refusal or a strictness failure for a relation that would load.
 
     Raise sites:
 
-        - Strictness-``"raise"`` N+1 guard: fires when optimizer
-          ``strictness`` is ``"raise"`` and a request reaches an unplanned
-          relation that would lazy-load. Covers both the list-relation
-          resolver and the nested-connection window-partition path (a
-          single-valued forward relation or any kind without a windowable
-          parent partition).
+        - Strictness ``"raise"`` refuses a lazy load during unplanned or
+          unsatisfied relation access. This includes an unsafe planned
+          foreign-key elision and a nested connection's per-parent fallback
+          when the planned window cannot serve it.
         - Window fetch-mode contract: ``utils/connections.py::
           assert_window_fetch_mode`` rejects a window that engages the
           count-free ``hasNextPage`` probe while also annotating the partition

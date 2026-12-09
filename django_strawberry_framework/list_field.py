@@ -12,6 +12,7 @@ from types import GenericAlias
 from typing import TYPE_CHECKING, ClassVar, Literal, TypeVar, cast, get_args
 
 import strawberry
+from asgiref.sync import sync_to_async
 from graphql import GraphQLError
 from strawberry.annotation import StrawberryAnnotation
 from strawberry.types import Info
@@ -318,13 +319,13 @@ def _normalize_list_arguments(
     through ``introspection.describe``.
 
     Delegation guarantee:
-        While offset and limit are validated here (integer type, non-negative, and limit
-        within the effective ceiling), order_by structure and semantics are delegated to
-        the target DjangoType's OrderSet (or to Strawberry's schema-level input validation
-        when executed over GraphQL). Direct callers supplying non-null order_by to a target
-        without an OrderSet are caught by
+        Offset and limit are checked as non-negative integers against their respective
+        ceilings. Strawberry validates the schema input during GraphQL execution.
+        The target DjangoType's OrderSet handles supplied ``order_by`` values from both
+        GraphQL and direct Python calls. At pipeline execution time,
         ``django_strawberry_framework/utils/querysets.py::require_orderset_class``
-        at pipeline execution time.
+        rejects a direct call that supplies non-null ``order_by`` to a target without
+        an OrderSet.
     """
     offset_supplied = is_supplied(offset)
     limit_supplied = is_supplied(limit)
@@ -559,7 +560,14 @@ async def _execute_queryset_pipeline_async(
             model=model,
         )
 
-    _check_nonzero_offset_guard(queryset, args_record, orderset_class, info)
+    if args_record.offset:
+        # Django can open a cursor to check backend features while compiling the order.
+        await sync_to_async(_check_nonzero_offset_guard)(
+            queryset,
+            args_record,
+            orderset_class,
+            info,
+        )
 
     return _windowed_rows(
         queryset,

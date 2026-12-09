@@ -44,7 +44,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
       - [ ] `test_bigint_int_subclasses_are_normalized_before_parsing` — an `int` subclass with hostile `__int__` / `__repr__` / `__str__` parses to a plain `int`
       - [ ] Every serializer verdict on a resolver value is live in `examples/fakeshop/test_query/test_converter_outputs_api.py`: `::test_an_outbound_bigint_rejects_bool_beside_its_integer_control` (`True` and `False`), `::test_an_outbound_bigint_refuses_a_non_int_resolver_value` (`1.9`, `0.0`, `str`, `Decimal`, a `str` subclass, a custom object), `::test_an_outbound_bigint_refusal_names_the_class_past_a_hostile_type_name_hook` (an object whose metaclass `__name__` hook raises) and `::test_an_outbound_bigint_int_subclass_serializes_its_canonical_decimal` (the hostile and hex-rendering `int` subclasses serialize to their canonical decimal string)
     - Parser:
-      - [ ] `test_bigint_rejects_none` — unit-level test. Strawberry strips `null` before calling `parse_value` for nullable input positions, so this code path is reachable only through direct calls. Tested for defense in depth so the parser's `None` rejection is not removed as "unreachable".
+      - [ ] `test_bigint_rejects_none` exercises the parser's general unsupported-value branch through a direct call. In GraphQL execution, graphql-core handles a null before calling the scalar parser.
       - [ ] `test_bigint_parser_survives_hostile_values` — the rejected value's kind is read through `utils/introspection.py::kind`, so the parser's message names the real class
     - Warning-free import:
       - [ ] `test_package_import_does_not_emit_strawberry_deprecation_warning` — **subprocess-based** test running `python -W error::DeprecationWarning -c "import django_strawberry_framework"`, asserts `returncode == 0`. See [Decision 7](#decision-7--test-strategy) for the implementation pattern and why `importlib.reload` is *not* used.
@@ -149,75 +149,23 @@ Five constraints shape the design:
 - **No change to `BigAutoField`'s mapping.** Stays `int`; the consumer recourse for a PK past the 32-bit boundary is the annotation override shipped by the sibling card `DONE-019-0.0.6` ([Scalar field override semantics][glossary-scalar-field-override-semantics]).
 - **No postgres driver added to dev dependencies.**
 - **No consumer-facing schema-configuration surface beyond the `strawberry_config()` factory.** Extension composition, settings-backed auto-discovery of the config, and a deprecation shim for a pre-`scalar_map` `BigInt` spelling are all out of scope; see [`spec-025-scalar_map_helper-0_0_7.md`][spec-025].
-- **No int64 range enforcement on `BigInt`.** The scalar is technically arbitrary-precision (Python `int` plus regex-validated decimal strings) — it accepts values past `2**63 - 1` even though the Django source columns top out there. Range enforcement at the scalar level is a separate concern (out of scope; consumers wanting a hard 64-bit cap can validate in their resolver or `clean` method).
+- **Storage range enforcement.** The scalar adds no fixed-width range check. Django's 64-bit source columns still enforce their own range. Consumers can also validate a 64-bit bound in a resolver or `clean` method.
 
 ## Architectural decisions
 
 ### Decision 1 — `BigInt` wire format and target fields
 
-`BigInt` serializes as a **decimal string** at the wire and parses through a strict validator. Definition lives in `django_strawberry_framework/scalars.py`:
-
-```python
-# django_strawberry_framework/scalars.py (docstrings and comments trimmed)
-_BIGINT_STRING_PATTERN = re.compile(r"^(0|-?[1-9][0-9]*)$")
-
-
-def _parse_bigint(value: object) -> int:
-    if type(value) is int:
-        return int.__int__(value)
-    if truth.is_instance(value, bool):
-        raise ValueError("BigInt does not accept boolean values")
-    if truth.is_instance(value, int):
-        return int.__int__(value)
-    if type(value) is str:
-        plain_value = value
-    elif truth.is_instance(value, str):
-        plain_value = truth.text(value)
-    else:
-        raise ValueError(f"BigInt cannot parse {truth.kind(value)}")
-    if not _BIGINT_STRING_PATTERN.fullmatch(plain_value):
-        raise ValueError(
-            f"BigInt requires a plain ASCII decimal integer string "
-            f"(optional leading minus for non-zero, no leading zeroes, "
-            f"no underscores, no plus sign, no Unicode digits); got "
-            f"{truth.render(value)}",
-        )
-    return int(plain_value)
-
-
-def _serialize_bigint(value: object) -> str:
-    if type(value) is int:
-        return int.__repr__(value)
-    if truth.is_instance(value, bool):
-        raise TypeError(f"BigInt cannot serialize bool value {value!r}")
-    if truth.is_instance(value, int):
-        return int.__repr__(value)
-    raise TypeError(f"BigInt cannot serialize {truth.kind(value)}")
-
-
-BigInt = NewType("BigInt", int)
-
-_BIGINT_SCALAR_DEFINITION: ScalarDefinition = strawberry.scalar(
-    name="BigInt",
-    serialize=_serialize_bigint,
-    parse_value=_parse_bigint,
-)
-
-_PACKAGE_SCALAR_MAP: dict[object, ScalarDefinition] = {
-    BigInt: _BIGINT_SCALAR_DEFINITION,
-}
-```
+`BigInt` accepts GraphQL integer literals and JSON integer variables as well as canonical decimal strings. It serializes integers as decimal strings with the base `int.__repr__`. The live definition is in `django_strawberry_framework/scalars.py`.
 
 `BigInt` is a **bare** `NewType`: passing a class or `NewType` to `strawberry.scalar(...)` emits Strawberry's `Passing a class to strawberry.scalar() is deprecated` warning, so the `ScalarDefinition` is built from the `name=`-only overload and bound to the `NewType` through `_PACKAGE_SCALAR_MAP`, which `strawberry_config()` merges into a consumer's schema config ([Decision 6](#decision-6--bigint-public-export-status-and-registration-contract)).
 
-**Subclass normalization.** The parser returns `int.__int__(value)` and the serializer emits `int.__repr__(value)`, so an `int` subclass's own `__int__` / `__str__` / `__repr__` (an `IntegerChoices` member's included) can neither alter the accepted value nor replace the scalar's canonical decimal. Error text names a rejected value's kind through `utils/introspection.py::kind`; a rejected string is spelled through its `repr`.
-**Why `BigInt` exists at all:** GraphQL's `Int` is a signed 32-bit scalar. Executing a query that returns an `int`-annotated field whose value exceeds `2**31 - 1` yields a `GraphQLError` with message containing `Int cannot represent non 32-bit signed integer value`.
+**Integer normalization.** The parser normalizes integer inputs to a base `int`. It returns exact integers directly and uses `int.__int__` for subclasses such as `IntegerChoices`. It checks strings with the canonical pattern and passes them to Python's `int`. The serializer calls `int.__repr__` for both exact integers and subclasses, preserving the canonical decimal even when an integer subclass defines its own `__int__`, `__str__` or `__repr__`. The general unsupported-type branch names the Python type through `utils/introspection.py::kind`. Boolean inputs have dedicated parser and serializer errors. A malformed decimal string is shown through its `repr`.
 
-**The parser must reject rather than coerce.** `bool` is rejected before the `int` check because `bool` subclasses `int`; `float` is rejected outright because `int(1.9) == 1` truncates silently. The regex is deliberately narrower than `int(str)`, so `"1_000"`, `"+1"`, `"01"`, `"-0"`, and Unicode-digit strings raise instead of parsing.
+GraphQL's `Int` is a signed 32-bit scalar. If a query returns an `int`-annotated value above `2**31 - 1`, GraphQL raises a `GraphQLError` with a message containing `Int cannot represent non 32-bit signed integer value`. Decimal strings also preserve values outside JavaScript's safe integer range.
 
-**The serializer must be as strict as the parser.** `_serialize_bigint` raises `TypeError` for any non-`int` resolver return so a schema cannot emit a value its own parser would reject; the GraphQL boundary surfaces that as an error.
+**Accepted values.** The parser rejects `bool` in the subclass fallback before accepting an integer subclass. Other unsupported types such as `float` raise `ValueError`. The string pattern `^(0|-?[1-9][0-9]*)$` accepts plain ASCII decimal, with an optional minus for nonzero values and no leading zeroes. The serializer raises `TypeError` for `bool` or a non-integer value that reaches it. graphql-core handles a null before calling the scalar parser and handles a null result before calling the serializer.
 
-**Range:** `BigInt` is technically arbitrary-precision (Python `int` plus regex-validated decimal strings, with no upper bound check). In practice it is *used to map* Django's 64-bit integer fields, so the API table targets `BigIntegerField` and `PositiveBigIntegerField`. Consumers needing a hard 64-bit range cap can validate in their resolver.
+**Range.** The scalar adds no fixed-width range check. Decimal conversion follows Python's limits. The documented mappings target Django's 64-bit `BigIntegerField` and `PositiveBigIntegerField`. Consumers can validate a 64-bit bound in their resolver.
 
 Target Django fields:
 
@@ -323,7 +271,7 @@ The [`strawberry_config`][glossary-strawberry-config] factory's own surface - th
 
 **Test file layout** (mirrors [`docs/TREE.md`][tree]):
 
-- `tests/test_scalars.py` — the `BigInt` parser / serializer cases no GraphQL request can express (Python `bool` / `float` / `None`, hostile subclasses and a hostile-metaclass object into the parser, `None` into the serializer), the public-import smoke test, and the warning-free-import regression test. Mirrors the flat `django_strawberry_framework/scalars.py`.
+- `tests/test_scalars.py` — direct `BigInt` calls for integer subclass normalization, unsupported Python values and `None`, plus the warning-free fresh package import in a subprocess. The scalar factory and Upload schema cases also live here.
 - `tests/types/test_converters.py` — the sentinel-swap field-mapping tests and the package-internal schema-execution tests. Mirrors `django_strawberry_framework/types/converters.py`.
 - `examples/fakeshop/test_query/test_scalars_api.py` — the live `/graphql/` tier. Any mapping reachable from a real query against fakeshop is pinned HERE (per [`AGENTS.md`][agents]); the `apps.scalars` app carries the `ScalarSpecimen` / `NullableScalarSpecimen` pair whose `payload` (`JSONField`), `signed_big` (`BigIntegerField`), and `unsigned_big` (`PositiveBigIntegerField`) columns exercise every mapping this spec owns that a SQLite-backed example can reach, including every string-form parse and reject case. `ArrayField` / `HStoreField` are postgres-only and stay at the package tier behind fake sentinels.
 
@@ -476,14 +424,14 @@ Files: `docs/GLOSSARY.md`, `docs/TREE.md`, `KANBAN.md` (each re-rendered from it
 - **`SCALAR_MAP` value type.** Per Decision 8.
 - **Strict parser tradeoffs.** Regex narrower than `int(str)` — predictability over leniency.
 - **Strict serializer tradeoffs.** Resolver returning a non-`int` value raises at the schema boundary instead of silently stringifying. Consumers wanting permissive output can wrap the serializer at their layer; the package surface stays strict.
-- **`BigInt` is arbitrary-precision** — see [Decision 1](#decision-1--bigint-wire-format-and-target-fields) for the canonical framing.
+- **`BigInt` range and decimal conversion.** [Decision 1](#decision-1--bigint-wire-format-and-target-fields) distinguishes the scalar from the storage bounds and Python conversion limits.
 - **Custom `from_db_value` on a `BigIntegerField` subclass.** If a consumer subclasses `BigIntegerField` and overrides `from_db_value` to return a non-`int` Python value (e.g. a domain type like a money object), `_serialize_bigint` raises `TypeError` at the schema boundary rather than stringifying the object via `__str__`. Recourse: keep the column type-pure at the GraphQL boundary, or override the scalar annotation on the affected field via [Scalar field override semantics][glossary-scalar-field-override-semantics] (`DONE-019-0.0.6`).
 
 ## Test plan
 
 Three test files, all run unconditionally:
 
-- **`tests/test_scalars.py`** — the `BigInt` cases no GraphQL request can express (Python `bool` / `float` / `None`, hostile subclasses and a hostile-metaclass object into the parser, `None` into the serializer; every other serializer verdict on a resolver value is live in `examples/fakeshop/test_query/test_converter_outputs_api.py`), the top-level import smoke test, and the warning-free-import test (a subprocess).
+- **`tests/test_scalars.py`** — direct parser calls with integer subclasses or unsupported Python values, a direct serializer call with `None`, and the warning-free package import in a subprocess. The factory and Upload registration also have package tests. The package export inventory is pinned separately in `tests/base/test_init.py`.
 - **`tests/types/test_converters.py`** — the sentinel-guarded `ArrayField` / `HStoreField` mappings (postgres-only, unreachable from a real fakeshop query), the `null` input position, and a resolver returning `bool`, via the [Schema test fixture pattern](#decision-7--test-strategy).
 - **`examples/fakeshop/test_query/test_scalars_api.py`** — the live `/graphql/` tier for every case a real fakeshop query reaches: `BigInt` and `JSON` annotation shape via introspection, the `BigAutoField` pk staying `Int`, nullable widening, wire round-trip (including zero, negative, int64-min and int64-max), string-form / int-form argument parsing, and every malformed-string and `bool` / `float` literal rejection.
 
@@ -492,10 +440,10 @@ Per [`AGENTS.md`][agents], any mapping reachable from a real query against fakes
 Test categories:
 
 1. Wire format: decimal-string serialization including `0`, negative values, int64-min, int64-max (live).
-2. Strict serializer negative cases: `bool`, `float`, `str`, `Decimal`, `None`, custom object (package); a resolver returning `bool` (package, schema execution).
+2. The live converter-output tests pin serializer rejections for resolver values, including `bool`, `float`, `str`, `Decimal` and custom objects. The package test calls the serializer directly with `None`.
 3. Hostile `int` subclasses normalized (package).
 4. Strict parser positive cases: int and string zero, negative decimal strings, int64-min/max strings, decimal strings past the JS safe integer (live).
-5. Strict parser negative cases: `bool` / `float` literals and empty / whitespace-padded / non-decimal / underscore / leading-plus / leading-zero / `-0` / Unicode-digit strings (live); Python `bool`, `float`, `None` (package).
+5. The live scalar filters reject `bool` and `float` literals and malformed decimal strings, including whitespace, underscores, signs and zeroes outside the canonical pattern, and Unicode digits. The package parser tests cover unsupported Python values including `None`.
 6. Annotation generation and `null=True` widening via schema introspection.
 7. `null` in a nullable `BigInt` input position reaches the resolver as `None`.
 8. Sentinel branch coverage via fake field classes + monkey-patched sentinels.

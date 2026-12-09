@@ -55,6 +55,7 @@ from asgiref.sync import sync_to_async
 from django.contrib.auth.models import AbstractUser, Permission, User
 from django.db import models
 from django.db.models.expressions import Combinable, OrderBy
+from django.db.models.functions import JSONObject as DjangoJSONObject
 from django.db.models.functions import Random
 from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.test import AsyncClient, override_settings
@@ -1477,6 +1478,25 @@ async def test_async_offset_rejects_a_relation_default_that_expands_to_a_random_
 
 
 @pytest.mark.django_db(transaction=True)
+async def test_async_offset_with_backend_feature_ordering(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The async list accepts a default ordering whose compiler checks database features."""
+    await _seed_three_branches_async()
+    monkeypatch.setattr(
+        library_models.Branch._meta,
+        "ordering",
+        (DjangoJSONObject(name="name"), "pk"),
+    )
+
+    payload = await _post_async(
+        _offset_guard_schema(),
+        "{ branches(offset: 1, limit: 1) { name } }",
+    )
+
+    assert "errors" not in payload, payload
+    assert json_at(payload, "data", "branches") == [{"name": "Bravo"}]
+
+
+@pytest.mark.django_db(transaction=True)
 async def test_async_offset_accepts_a_relation_default_that_expands_to_a_stable_order(
     monkeypatch: pytest.MonkeyPatch,
     record_compiled_sql: RecordCompiledSql,
@@ -2777,9 +2797,9 @@ async def test_async_a_nested_synchronous_operation_refuses_a_list_field() -> No
     unawaited.
 
     The field refuses at the call that caused it, and the refusal is what
-    reaches the wire: a typed sync-misuse message naming both recourses. The
-    sibling row on the same schema is the control - the same field under the
-    async executor still answers with rows.
+    reaches the wire with the typed sync-misuse message naming both recourses.
+    The first request is the control: the same field under the async executor
+    answers with rows.
     """
     await sync_to_async(library_models.Branch.objects.create)(name="Alpha", city="Boston")
 
