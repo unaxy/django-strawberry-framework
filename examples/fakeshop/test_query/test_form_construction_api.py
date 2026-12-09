@@ -19,7 +19,16 @@ from django.db import connection, models
 from django.http import QueryDict
 from django.test.utils import CaptureQueriesContext
 from django.urls import path
-from graphql_client import SchemaMount, json_list, json_object, response_json, schema_view
+from graphql_client import (
+    SchemaMount,
+    json_at,
+    json_list,
+    json_object,
+    json_str,
+    response_json,
+    schema_view,
+)
+from rest_framework import serializers
 from strawberry import relay
 from typing_extensions import override
 
@@ -31,6 +40,7 @@ from django_strawberry_framework import (
     DjangoSchema,
     DjangoType,
     ResourcePolicy,
+    SerializerMutation,
     finalize_django_types,
 )
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -41,7 +51,7 @@ from django_strawberry_framework.utils._narrowing import dict_of, is_dict
 from django_strawberry_framework.utils.errors import NON_FIELD_ERROR_KEY
 from django_strawberry_framework.utils.typing import call_forwarded, object_result
 from tests._catalog_data import categories_from_seed, items_from_seed
-from tests._idioms import PingQuery, saved_pk
+from tests._idioms import ModelSerializerBase, PingQuery, saved_pk
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -73,6 +83,102 @@ def _schema(mutation: type) -> DjangoSchema:
 
 
 _post = _MOUNT.payload
+
+
+@pytest.mark.parametrize("description", [None, "The library branch name."])
+def test_cross_family_generated_input_description_collision(description: str | None) -> None:
+    """Same-named form and serializer inputs can share a schema when their fields agree."""
+
+    class BranchType(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("name",)
+
+    _ = BranchType
+
+    class Shared(forms.Form):
+        name = forms.CharField()
+
+    class LibrarySerializers:
+        class Shared(ModelSerializerBase[library_models.Branch]):
+            name = serializers.CharField(help_text=description)
+
+            class Meta:
+                model = library_models.Branch
+                fields = ("name",)
+
+    class Submit(DjangoFormMutation):
+        class Meta:
+            form_class = Shared
+
+    class Save(SerializerMutation):
+        class Meta:
+            serializer_class = LibrarySerializers.Shared
+            operation = "create"
+
+    @strawberry.type
+    class FormOnly:
+        submit = DjangoMutationField(Submit)
+
+    @strawberry.type
+    class SerializerOnly:
+        save = DjangoMutationField(Save)
+
+    @strawberry.type
+    class FormFirst:
+        submit = DjangoMutationField(Submit)
+        save = DjangoMutationField(Save)
+
+    @strawberry.type
+    class SerializerFirst:
+        save = DjangoMutationField(Save)
+        submit = DjangoMutationField(Submit)
+
+    def published_descriptions(root: type) -> dict[str, object]:
+        payload = _post(
+            _schema(root),
+            """
+            {
+              __schema {
+                mutationType {
+                  fields {
+                    name
+                    args {
+                      name
+                      type { ofType { name inputFields { name description } } }
+                    }
+                  }
+                }
+              }
+            }
+            """,
+        )
+        result: dict[str, object] = {}
+        for field in json_list(payload, "data", "__schema", "mutationType", "fields"):
+            argument = next(
+                arg for arg in json_list(field, "args") if json_at(arg, "name") == "data"
+            )
+            input_type = json_object(argument, "type", "ofType")
+            assert input_type["name"] == "SharedInput"
+            (name_field,) = json_list(input_type, "inputFields")
+            assert json_at(name_field, "name") == "name"
+            result[json_str(field, "name")] = json_at(name_field, "description")
+        return result
+
+    finalize_django_types()
+    assert published_descriptions(FormOnly) == {"submit": None}
+    assert published_descriptions(SerializerOnly) == {"save": description}
+    for root in (FormFirst, SerializerFirst):
+        if description is None:
+            assert published_descriptions(root) == {"submit": None, "save": None}
+        else:
+            with pytest.raises(
+                ConfigurationError,
+                match=r"Generated GraphQL type 'SharedInput'",
+            ) as exc:
+                _schema(root)
+            assert ".Submit" in str(exc.value)
+            assert ".Save" in str(exc.value)
 
 
 @pytest.mark.django_db

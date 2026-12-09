@@ -92,9 +92,9 @@ def relation_kind(field: object) -> RelationKind:
       of non-``None`` ``content_type_field_name`` and ``object_id_field_name``
       attributes. It is many-valued (``one_to_many=True``,
       ``auto_created=False``) and would otherwise land in ``"reverse_many_to_one"``
-      below; the explicit kind lets the optimizer inject
-      the constant content-type morph predicate and partition by the child
-      ``object_id`` column instead of guessing a reverse join.
+      below; the explicit kind lets the optimizer partition by the child
+      ``object_id`` column (Django's generic manager adds the content-type predicate)
+      instead of guessing a reverse join.
     - ``"reverse_many_to_one"`` - the reverse side of a ``ForeignKey``
       (Django's ``ManyToOneRel`` descriptor: ``one_to_many=True``; Django's
       one other ``one_to_many`` shape is the ``GenericRelation`` classified
@@ -162,7 +162,7 @@ def relation_kind(field: object) -> RelationKind:
 
 
 def is_many_side_relation_kind(kind: RelationKind | None) -> bool:
-    """Return ``True`` for relation kinds represented as GraphQL lists."""
+    """Return ``True`` for relation kinds that reach many related rows (a list or a connection)."""
     return kind in ("many", "reverse_many_to_one", "generic")
 
 
@@ -617,8 +617,8 @@ def descendant_relation_path(
 def _path_traverses_to_many_cached(model: type[models.Model], field_path: str) -> bool:
     """Answer ``path_traverses_to_many`` for definition-time model/path pairs (cached).
 
-    The ladder - strict answer, lenient walk on ``PathResolutionError`` - is the
-    contract a 32-path matrix pins.
+    The fallback matrix checks the strict answer and the lenient walk on
+    ``PathResolutionError``.
     """
     try:
         return _classify_path_cached(model, field_path).first_many_index is not None
@@ -638,9 +638,9 @@ def path_traverses_to_many(model: type[models.Model], field_path: str) -> bool:
 
     That fallback keeps the resolvable-vs-unresolvable boundary faithful: the
     lenient walk returns ``True`` the instant it reaches a many-side hop and never
-    sees a garbage tail beyond it, while ``classify_path`` raises on that tail. A
-    32-path matrix (``tests/utils/test_relations.py``) pins the
-    fallback's answers on the raise paths, including
+    sees a garbage tail beyond it, while ``classify_path`` raises on that tail.
+    The fallback matrix (``tests/utils/test_relations.py``) pins its answers on the
+    raise paths, including
     ``genres__nonexistent`` -> ``True`` and ``genres__name__icontains`` ->
     ``True`` (many-then-garbage), where a plain ``False`` would diverge.
 
@@ -956,18 +956,15 @@ def order_column_paths(field_path: str, terminal: ModelField | None) -> tuple[st
 def instance_accessor(field: object) -> str:
     """Return the attribute name relation rows are reached through on an instance.
 
-    For a REVERSE relation, Django's ``ForeignObjectRel.name`` is the related
-    *query* name (``related_query_name()``: the filter, ``select_related`` and
-    ``only()`` vocabulary) while the instance attribute is
-    ``get_accessor_name()``; ``getattr(root, field.name)`` raises
-    ``AttributeError`` where they differ, and Django's ``prefetch_related``
-    rejects the query name as a lookup for the same reason. They differ for a
-    relation declared without ``related_name`` (query name ``"book"``,
-    accessor ``"book_set"``; fakeshop's ``RepairTicket.venue``,
-    ``VenueBadge.venue``, ``VenueSponsor.venues``) and for one whose
-    ``related_query_name`` differs from its ``related_name``. Forward fields
-    (``ForeignKey``, ``ManyToManyField``, ``OneToOneField``) have no
-    ``get_accessor_name`` and their ``name`` IS the instance attribute.
+    Django registers a reverse relation in model metadata under its query name
+    (``ForeignObjectRel.name``). Instance attribute access and Django's
+    ``prefetch_related()`` traversal reach the reverse descriptor through the
+    accessor named by ``get_accessor_name()``. By default a reverse FK or M2M
+    uses the related model name plus ``_set`` for its accessor, and a reverse
+    one-to-one uses the bare model name. An explicit ``related_query_name``
+    sets the query spelling independently of the accessor. Forward fields
+    (``ForeignKey``, ``ManyToManyField``, ``OneToOneField``) use ``name`` as the
+    instance attribute.
     ``respell_relation_path`` translates a whole lookup path between the two
     vocabularies.
 
@@ -978,10 +975,8 @@ def instance_accessor(field: object) -> str:
     descriptor answers ``get_accessor_name()``; everything else (forward
     fields, test doubles) falls back to ``name``.
 
-    ``field.name`` stays the GraphQL-surface / optimizer-key vocabulary;
-    this helper is ONLY for the seams Django resolves against the instance:
-    the Phase-2 relation resolvers' ``getattr``, the spec-032 synthesized
-    relation connections, and the optimizer's prefetch lookup paths.
+    ``field.name`` stays the GraphQL-surface and optimizer-key vocabulary.
+    Generated relation reads and optimizer prefetch paths use the instance spelling.
     """
     precomputed: str | None = getattr(field, "accessor_name", None)
     if precomputed is not None:
@@ -995,18 +990,11 @@ def instance_accessor(field: object) -> str:
 def reverse_relation_by_accessor(model: type[models.Model], part: str) -> ForeignObjectRel | None:
     """Return the reverse relation of ``model`` whose accessor name is spelled ``part``.
 
-    ``_meta.get_field`` registers a reverse relation under its query name
-    (``related_query_name()``: the ``related_query_name``, else the
-    ``related_name``, else the child model's bare name) -- NOT under the
-    accessor the reverse descriptor (and therefore Django's prefetch
-    traversal, which resolves the lookup by attribute access) actually
-    accepts: ``<model>_set`` for a relation declared without
-    ``related_name``, the ``related_name`` for one whose
-    ``related_query_name`` differs. The accessor map is Django's own relation
-    metadata (``get_accessor_name()`` over ``_meta.get_fields()``), and only
-    reverse relations (``ForeignObjectRel``) carry accessor names -- a forward
-    M2M, a ``GenericForeignKey`` and a ``GenericRelation`` are non-concrete
-    relations too, but have none. A miss returns ``None``.
+    ``_meta.get_field`` registers a reverse relation under its query name.
+    Django's prefetch traversal uses the descriptor's instance accessor, which
+    may have a different name. The accessor lookup asks each Django
+    ``ForeignObjectRel`` in ``_meta.get_fields()`` for ``get_accessor_name()``.
+    A miss returns ``None``.
     """
     for candidate in model._meta.get_fields():
         if not isinstance(candidate, ForeignObjectRel):
@@ -1079,7 +1067,7 @@ def respell_relation_path(
         if field is None or not getattr(field, "is_relation", False):
             return None
         related: object = getattr(field, "related_model", None)
-        if not (is_class(related) and issubclass(related, models.Model)):
+        if not is_model_class(related):
             return None
         if isinstance(field, ForeignObjectRel):
             spelled: object = field.name if source == "accessor" else field.get_accessor_name()

@@ -1,23 +1,11 @@
 """Generated-input construction and lifecycle primitives shared by set and write families.
 
-The filter and order subsystems each build real Strawberry input classes as
-module globals (``strawberry.lazy(...)`` resolves through ``module.__dict__``),
-keep class-level factory caches, detect duplicate generated input names, and
-reset stale binding state during ``registry.clear()``. This module owns the
-NEUTRAL machinery for both (spec-027, spec-028), so the materialization ledger,
-the BFS collision check and the namespace-clear lifecycle have one definition.
-
-What lives here is mechanics only. Domain semantics stay at the call sites:
-``filters/inputs.py`` keeps ``convert_filter_to_input_annotation`` /
-``normalize_input_value`` and the operator-bag / logic-field builders;
-``orders/inputs.py`` keeps ``normalize_input_value`` and the ``Ordering`` enum.
-``filters/inputs.py`` re-exports ``GeneratedInputFieldSpec`` /
-``build_strawberry_input_class`` under its spec-named aliases (``FieldSpec`` /
-``build_input_class``). A set's generated input name is
-``sets_mixins.py::ClassBasedTypeNameMixin.type_name_for``, which the builders below
-call directly. Set-family Decision-9 ledgers ride ``make_set_input_namespace`` (heavy
-clear); write flavors ride
-``make_input_namespace`` (light clear). Set-family ``Meta.fields``
+This module builds and publishes Strawberry input classes, tracks generated
+type-name claims, and supplies the namespace resets used by ``registry.clear()``.
+Domain rules (filter operator bags, the ``Ordering`` enum, each write flavor's
+converters) stay in the family modules. The filter and order input modules use
+``make_set_input_namespace``, which also clears factory caches and binding state;
+the write families use ``make_input_namespace``. Set-family ``Meta.fields``
 fingerprints ride ``resolve_set_meta_fields`` (synonym rule),
 ``promote_set_meta_fields`` (class-Meta write-back), ``read_set_meta_fields``
 (expansion / apply read), ``plain_set_meta_fields`` (every name as plain
@@ -265,10 +253,9 @@ def predicted_input_field_name(python_attr: str) -> str:
 def optional_field_kwargs(wire_name: str | None = None) -> dict[str, object]:
     """Return the optional default plus the wire name a Python keyword escape pins.
 
-    Every generated filter / order input field is optional-with-``None``: an
-    omitted ``default`` means REQUIRED under ``build_strawberry_input_class``'s
-    required-vs-optional contract, so the explicit ``default: None`` keeps the
-    field omittable. ``wire_name`` is passed only for an attr escaping a Python
+    The generated filter or order annotation supplies nullability and this
+    helper supplies the explicit ``None`` omission default.
+    ``wire_name`` is passed only for an attr escaping a Python
     keyword (``in_`` -> ``in``, ``and_`` -> ``and``); every other field is named
     by the schema's ``NameConverter``.
     """
@@ -279,19 +266,13 @@ def optional_field_kwargs(wire_name: str | None = None) -> dict[str, object]:
 
 
 def optional_input_field(annotation: object, *, widen: bool) -> tuple[object, dict[str, object]]:
-    """Apply the write-input optional-widening tail to one field.
+    """Apply a write family's nullability and omission choice to one input field.
 
-    The per-field tail the form and serializer input builders share, seated
-    beside ``build_strawberry_input_class`` whose required-vs-optional contract
-    (the presence of a ``default``) it exists to satisfy: carry any ``name=``
-    alias, and - when ``widen`` is set (the form's ``not required``, the
-    serializer's ``allow_null``-or-optional nullability rule, each computed at
-    its call site) - widen the annotation to ``T | None`` and default it to
-    ``strawberry.UNSET`` so the field is OMITTABLE. A non-widened field gets NO
-    default, so GraphQL enforces presence. Returns the ``(annotation,
-    field_kwargs)`` pair; a flavor may add further kwargs (the serializer's SDL
-    ``description``) on top. No ``name=``: the schema's ``NameConverter`` names
-    the field.
+    When ``widen`` is set, return a nullable annotation and an explicit
+    ``strawberry.UNSET`` default for omission. Otherwise return the supplied
+    annotation and empty field kwargs, leaving defaults to the caller. Model,
+    form and serializer builders decide when to widen and can extend the kwargs
+    with their own metadata, such as a field description.
     """
     field_kwargs: dict[str, object] = {}
     if widen:
@@ -329,11 +310,9 @@ def emit_set_input_field_triples(
 
     Each emitted field also lands its ``GeneratedInputFieldSpec`` in the
     family's ``field_specs`` provenance table keyed ``(set_cls, python_attr)``
-    (what the active-field walk and the permission gates read). Family-specific PRE-filtering (the
-    filter side's expanded-child grouping and ``HIDE_FLAT_FILTERS`` skip)
-    happens in ``entries`` before this scaffold - the same
-    parameterization split ``GeneratedInputArgumentsFactory`` proved out for
-    the BFS: mechanics here, semantics at the call site.
+    (what the active-field walk and the permission gates read). Callers
+    prepare ``entries`` before emission. The filter caller groups expanded
+    children and applies ``HIDE_FLAT_FILTERS`` at that step.
 
     Fails loud on a generated-field collision. Two set members whose paths
     flatten (``__`` -> ``_`` via ``flatten_lookup_path``) to one python attr --
@@ -356,7 +335,7 @@ def emit_set_input_field_triples(
     # clean. Writing them as each field is emitted would leave the family's
     # ``field_specs`` table half-populated when a later member collides - a
     # schema build that fails loud but not cleanly.
-    staged_specs: list[tuple[tuple[type[object], str], GeneratedInputFieldSpec]] = []
+    staged_specs: dict[tuple[type[object], str], GeneratedInputFieldSpec] = {}
     for top_name, entry in entries:
         python_attr = flatten_lookup_path(top_name)
         field_kwargs = optional_field_kwargs()
@@ -387,15 +366,10 @@ def emit_set_input_field_triples(
             )
         seen_attr[python_attr] = top_name
         triples.append((python_attr, annotation, field_kwargs))
-        staged_specs.append(
-            (
-                (set_cls, python_attr),
-                GeneratedInputFieldSpec(
-                    python_attr=python_attr,
-                    django_source_path=django_source_path,
-                    member=top_name,
-                ),
-            ),
+        staged_specs[(set_cls, python_attr)] = GeneratedInputFieldSpec(
+            python_attr=python_attr,
+            django_source_path=django_source_path,
+            member=top_name,
         )
     field_specs.update(staged_specs)
     return triples
@@ -682,7 +656,7 @@ def make_set_input_namespace(module_path: str, family_label: str) -> SetInputNam
       subclass's phase-2.5 binding state, the attrs the set base's ``_lifecycle``
       descriptor names (``SetLifecycleAttrs.binding_attrs``). The family
       package's ``factories`` / ``sets`` modules hold ``<Family>ArgumentsFactory``
-      (its ``_type_<familyset>_registry``) and the ``family_label`` set base;
+      (its ``_collision_registry``) and the ``family_label`` set base;
       each lookup is best-effort (``utils/imports.py::import_attr_if_importable``)
       and independent, so an unreachable module never prevents the reachable
       resets. Materialized class objects stay PARKED.
@@ -706,8 +680,7 @@ def make_set_input_namespace(module_path: str, family_label: str) -> SetInputNam
         )
         if factory_cls is not None:
             _ = call_method(read_attr(factory_cls, "input_object_types"), "clear")
-            registry_attr = f"_type_{family_label.lower()}_registry"
-            collision_registry = read_attr(factory_cls, registry_attr, None)
+            collision_registry = read_attr(factory_cls, "_collision_registry", None)
             if collision_registry is not None:
                 _ = call_method(collision_registry, "clear")
         set_root = import_attr_if_importable(f"{package}.sets", family_label)
@@ -742,10 +715,9 @@ def make_set_input_namespace(module_path: str, family_label: str) -> SetInputNam
 
 
 def _sorted_meta_values(value: object) -> list[object]:
-    """Sort a metadata container without trusting iteration or representation hooks.
+    """Sort a built-in container's members by ``canonical_sort_key``.
 
-    The read and the ordering are ``utils/canonical.py``'s
-    (``base_container_values`` / ``canonical_sort_key``).
+    ``utils/canonical.py::base_container_values`` reads the members.
     """
     return sorted(base_container_values(value), key=canonical_sort_key)
 
@@ -1129,20 +1101,12 @@ def normalize_field_name_sequence(
     flavor: str,
     ordered: bool,
 ) -> tuple[str, ...] | None:
-    """Return a write-flavor field-name key's value as a tuple of names, or ``None``.
+    """Normalize one declared write-field selector to a tuple of names or ``None``.
 
-    The flavor-agnostic body all three write flavors call DIRECTLY - the model
-    (``mutations/sets.py::DjangoMutation._validate_meta``), the form
-    (``forms/inputs.py::resolve_effective_form_fields``), and the serializer
-    (``rest_framework/inputs.py::resolve_effective_serializer_fields``) - passing
-    their own ``flavor`` label. Each site normalizes a declared field sequence the same
-    way; they differ only in the human flavor label interpolated into the two
-    ``ConfigurationError`` messages, so that single divergence is the
-    ``flavor`` parameter -- mirroring how ``write_mixins.py::make_declaration_registry``
-    parameterizes its reject wording by a flavor label. The
-    field-existence-basis check (a name not in the model's editable columns /
-    the form's ``base_fields``) stays at each call site; this helper only validates
-    the SHAPE of the declared sequence.
+    The common Meta reader and ``resolve_effective_fields`` use this for
+    ``fields`` and ``exclude``. Flavor-specific selectors can also call it directly.
+    This helper validates the sequence shape. ``resolve_effective_fields``
+    checks whether the supplied names belong to the caller's field basis.
 
     ``None`` means "unset". A non-``None`` value is coerced to a tuple so the bind
     and the generator see one shape. A bare string is rejected (it would iterate
@@ -1242,24 +1206,10 @@ def resolve_effective_fields(
 ) -> dict[str, _FieldT]:
     """Return the effective ``{name: field}`` dict after ``fields`` / ``exclude`` narrowing.
 
-    The narrowing spine ``forms/inputs.py::resolve_effective_form_fields``,
-    ``rest_framework/inputs.py::resolve_effective_serializer_fields`` and
-    ``mutations/inputs.py::editable_input_fields`` share: normalize
-    ``fields`` + ``exclude`` (via ``normalize_field_name_sequence`` under ``seq_flavor``)
-    -> mutual-exclusion raise -> ``fields``-branch unknown-name raise ->
-    ``exclude``-branch unknown-name raise (the identical ``[name for name in fields if
-    name not in basis]`` loop) -> empty-effective-set raise. Preserves ``basis``
-    insertion order for the ``exclude`` / un-narrowed cases and the caller's order for
-    ``fields``.
-
-    The only per-flavor divergences are threaded in as the four message knobs
-    (``subject`` = the ``"<Flavor> for <Name>"`` prefix, ``seq_flavor`` = the
-    ``normalize_field_name_sequence`` flavor label, ``unknown_noun`` = the
-    ``"unknown ... field(s)"`` clause, ``empty_message`` = the fully-formed no-fields
-    error) and the ``basis`` dict itself - the caller computes its basis (the form's
-    ``base_fields``, the serializer's read-only-filtered ``writable`` map) so the
-    "basis is the only structural divergence" shape holds. Each flavor keeps a thin
-    wrapper that supplies these, so the pinned error wording stays byte-identical.
+    The caller supplies the field basis and declaration diagnostics. An explicit
+    ``fields`` selector preserves its declared order. ``exclude`` and an omitted
+    selector preserve basis order. Declaring both selectors or naming a field
+    outside the basis is a configuration error.
 
     ``empty_message`` is required: every flavor refuses an empty effective set at the
     narrowing, since no consumer override can fill it (the model flavor's
@@ -1362,19 +1312,17 @@ def build_strawberry_input_class(
     ``default=`` for the dataclass default, and ``description=`` for the
     Strawberry field description.
 
-    **A triple that OMITS ``default`` builds a REQUIRED field**: no class
-    default is set, so ``@strawberry.input`` renders the field non-null and
-    rejects an omitted value at GraphQL coercion. A bare ``None`` default
-    renders non-null SDL *yet still accepts omission*,
-    delivering ``None`` to the resolver and masking the missing-input error.
-    An OPTIONAL field must therefore pass an explicit ``default`` -
-    ``strawberry.UNSET`` for the mutation / form ``annotation | None``
-    widening, ``None`` for the filter / order optional inputs (Strawberry
-    tolerates a required field after a defaulted one; its inputs are
-    keyword-only).
+    The annotation controls GraphQL nullability. The field kwargs control the
+    omission default. A non-null field with no default requires a value;
+    a default can allow omission without making the annotation nullable.
+    Write builders use ``strawberry.UNSET`` to represent omission after widening
+    an annotation. Filter and order builders supply ``None``. Strawberry's
+    input dataclass fields are keyword-only, so a required field can follow a
+    defaulted field.
 
-    A triple's ``name`` is passed through; every other field is named by the
-    executing schema's ``NameConverter``. Duplicate Python attrs are rejected
+    A triple's ``name`` is stored on the Strawberry field, and the executing
+    schema's ``NameConverter`` publishes every field name (Strawberry's default
+    keeps a stored name). Duplicate Python attrs are rejected
     before namespace construction so a caller can never silently lose a field
     even if it misses its domain-level collision guard, and so is a Python
     keyword attr (a column named ``from``), which the dataclass ``__init__``
@@ -1391,17 +1339,14 @@ def build_strawberry_input_class(
     alongside ``__annotations__`` preserves the metadata through the
     ``@strawberry.input`` decoration.
 
-    The GraphQL **type** name is likewise pinned to ``name`` via
-    ``strawberry.input(name=...)``. Strawberry's default type-name converter
-    rewrites underscore-digit stems (``...Field_2FilterInputType`` ->
-    ``...Field2filterinputtype``), which would again collide with a sibling
-    ``...Field2FilterInputType`` after ``pascal_case`` has already kept the
-    Python class names distinct. Pinning keeps the package's type stem on the
-    wire. The stem is not injective (``pascal_case`` drops letter case and
-    collapses interior underscore runs, and a set name joined to a member stem
-    can spell another set's name), so two declarations can still derive one
-    name; ``claim_generated_type_name`` handles that pair once the class reaches
-    a schema.
+    ``strawberry.input(name=...)`` stores ``name`` on the definition; without it the
+    decorator derives the name from the class name and recases underscore-digit stems
+    (``...Field_2FilterInputType`` -> ``...Field2filterinputtype``), colliding with a sibling
+    ``...Field2FilterInputType``. The stem is not injective (``pascal_case`` drops letter
+    case and collapses interior underscore runs, and a set name joined to a member stem
+    can spell another set's name), so two declarations can still derive one name;
+    ``claim_generated_type_name`` gives each shape its own identity, refusing two shapes
+    from one set at finalize and two from separate declarations in a schema serving both.
     """
     annotations: dict[str, object] = {}
     namespace: dict[str, object] = {"__annotations__": annotations}
@@ -1445,10 +1390,7 @@ def build_strawberry_input_class(
                 f"description; got {introspection.kind(requested_name)} and "
                 f"{introspection.kind(field_description)}.",
             )
-        # The PRESENCE of ``default`` (not its value) decides required-vs-optional:
-        # an omitted one stays ``MISSING`` (Strawberry's own no-default), so a
-        # required field (a required FK ``categoryId``) stays non-null and coercion
-        # rejects omission, and ``None`` is a legal explicit default.
+        # Keep the caller's nullability and pass through its separate omission default.
         annotations[python_attr] = annotation
         namespace[python_attr] = strawberry.field(
             default=kwargs.get("default", MISSING),
@@ -1818,9 +1760,10 @@ def claim_generated_type_name(
     (``Optional`` / ``list`` wrappers peeled, lazy references skipped: a referenced
     root claims its own name) are claimed first, under ``path + (field,)``. A class
     already holding the name is a no-op. A class whose fields render like an
-    earlier claimant's, in any declaration order (two members whose operator bags
-    carry one lookup set, two flavors deriving one input), takes that claimant's
-    qualname, so Strawberry merges them as one type. A new shape takes a distinct
+    earlier claimant's (descriptions included), in any declaration order (two
+    members whose operator bags carry one lookup set, two flavors deriving one
+    input), takes that claimant's qualname, so Strawberry merges them as one
+    type. A new shape takes a distinct
     qualname, so a schema serving both fails
     Strawberry's duplicate-name check, which ``schema.py::DjangoSchema``
     restates through ``generated_type_name_collision``. When the two shapes are
@@ -1859,6 +1802,7 @@ def claim_generated_type_name(
                 field.graphql_name,
                 _claim_type_key(field.type),
                 read_attr(field, "default"),
+                field.description,
             )
             for field in sorted(definition.fields, key=lambda field: field.python_name)
         ),
@@ -1986,31 +1930,19 @@ def build_lazy_input_annotation(
     ledger: set[type[_FactorySetT]],
     module_path: str,
 ) -> object:
-    """Return the ``strawberry.LazyType`` naming a set's generated input class.
+    """Return the lazy reference to a set's generated input class.
 
-    The spec-027 / spec-028 Decision 11 consumer-helper body shared by
-    ``filters/__init__.py::filter_input_type`` / ``filters/__init__.py::FilterInput``
-    and ``orders/__init__.py::order_input_type`` / ``orders/__init__.py::OrderInput``.
-    Validates ``set_class`` is an ``expected_base`` subclass -- raising ``TypeError``
-    worded with the spelling the consumer wrote (``helper_spelling`` +
-    ``expected_label``, e.g. ``"FilterInput[...] requires a FilterSet subclass; got
-    ..."``) so consumers catch misuse at the resolver-declaration site rather than
-    schema-build time --
-    records it in the family ``ledger`` (the finalizer's orphan check reads this),
-    and returns ``strawberry.LazyType(<input name>, module_path)``.
+    Validate the set when the helper expression is evaluated and identify the
+    helper spelling in any ``TypeError``. Python can evaluate an eager annotation
+    at declaration. Strawberry evaluates a postponed one when it needs the
+    resolver or field type. A successful call records the set in the family
+    ledger for the finalizer's orphan check.
 
-    The ``LazyType`` is the form Strawberry itself turns an
-    ``Annotated["<name>", strawberry.lazy(<module>)]`` reference into, and the form
-    is load-bearing: it carries no ``ForwardRef``, so nothing evaluates the input name in
-    the consumer's globals. Under ``from __future__ import annotations`` Strawberry
-    evaluates the whole annotation string (the helper call included) in the resolver
-    module's globals, and Python's evaluator then recurses into a returned
-    ``Annotated[ForwardRef("<name>"), ...]`` and resolves that ``ForwardRef`` in the same
-    globals, where the generated name is never defined. A ``LazyType`` instance passes
-    through untouched, eagerly or deferred, bare, under ``| None`` (its ``__or__``) or
-    inside ``list[...]``; ``LazyType.resolve_type`` reads ``module_path``'s
-    ``module.__dict__`` at schema build, by which point ``finalize_django_types()`` has
-    materialized the input class as a module global.
+    Return a ``strawberry.LazyType`` so Python's evaluation of a postponed annotation
+    does not resolve the generated name as a forward reference in resolver
+    globals. The descriptor works bare, under ``| None`` or in ``list[...]``.
+    ``LazyType.resolve_type`` reads the input module at schema build, after
+    ``finalize_django_types()`` has published the generated class there.
 
     ``TypeError`` for ANY other argument, including one whose ``__class__`` raises or
     claims a class it is not (the test reads the real class, ``is_class``), so a
@@ -2047,10 +1979,10 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
       a namespace); the base declares it annotation-only so a family that
       forgets to redefine it fails loud at first use rather than sharing.
     - ``_collision_registry`` -- the family's collision registry, a fresh dict
-      per family. Each family binds it to its spec-named class attribute
-      (``_type_filterset_registry`` / ``_type_orderset_registry``, the one dict
-      under two names) so ``registry.clear()`` and the test suite address it
-      directly; both clear it in place, never rebind it.
+      per family. Each family also binds it to its class attribute
+      (``_type_filterset_registry`` / ``_type_orderset_registry``) for fixtures
+      that access it directly. Namespace teardown clears the same dictionary
+      in place through the common attribute.
     - ``_permission`` -- the family set base's own ``_permission``: its
       ``family_label`` (and lower-cased rename noun) words the errors beside the
       factory's class name, ``traversal.related_attr`` / ``target_attr`` walk
@@ -2062,10 +1994,6 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
     instance), not inheritance.
     """
 
-    # Per-family caches -- declared annotation-only; each family factory MUST
-    # redefine ``input_object_types`` and its named collision registry as fresh
-    # dicts. No default here, so a forgetful subclass AttributeErrors loudly
-    # instead of silently sharing the base's namespace.
     input_object_types: ClassVar[dict[str, type[object]]]
     _collision_registry: dict[str, type[_FactorySetT]]
     _permission: ClassVar[ActiveInputPermissionAttrs]
@@ -2145,17 +2073,9 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
         owner_definition = set_bound_definition(set_cls)
         triples = self._build_input_triples(set_cls, type_name, owner_definition)
         family_label = self._permission.family_label
-        # A set whose Layer-4 expansion is empty -- an ``OrderSet`` with an empty /
-        # omitted ``Meta.fields`` and no active ``RelatedOrder``, or a related
-        # branch that expands to nothing -- would build a zero-field
-        # ``@strawberry.input``. The rejection itself lives at the construction
-        # site (``build_strawberry_input_class``), so a future family inherits it
-        # without re-adding a pre-call check; only the remedy is worded here,
-        # naming the consumer's set class and its family instead of the generated
-        # type Strawberry would name. The filter family never reaches it -- its
-        # ``_build_input_triples`` always appends the ``and_`` / ``or_`` / ``not_``
-        # operator bag -- so in practice only the order family (no operator bag,
-        # spec-028 Decision 8) can be empty.
+        # Only an order set can expand to zero fields (every filter input carries
+        # ``and_`` / ``or_`` / ``not_``); the shared constructor refuses it with the
+        # set-specific remedy supplied here.
         input_cls = build_strawberry_input_class(
             type_name,
             triples,

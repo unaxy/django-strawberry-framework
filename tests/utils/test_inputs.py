@@ -1014,17 +1014,7 @@ def test_re_readable_gate_accepts_every_sized_collection(shape: str) -> None:
     ],
 )
 def test_re_readable_gate_rejects_one_shot_and_text_atoms(shape: str) -> None:
-    """One-shot producers, text atoms, and non-collections are the three rejected shapes.
-
-    A generator / ``iter(...)`` / ``map`` object is exhausted by the first
-    expansion; a ``str`` / lazy translation string / ``bytes`` / ``bytearray`` /
-    ``memoryview`` is a collection of CHARACTERS, not of field names, and
-    satisfies ``Collection`` structurally, so it needs the explicit exclusion. Plain
-    non-collections (``123``, ``object()``, ``None``) fail the ``Collection`` check
-    outright.
-    Rejected at class creation (``ConfigurationError``), never as a GraphQL
-    error.
-    """
+    """The predicate returns false for text atoms, one-shot iterables and non-collections."""
     rejected: dict[str, object] = {
         "generator": (name for name in ["code"]),
         "iterator": iter(["code"]),
