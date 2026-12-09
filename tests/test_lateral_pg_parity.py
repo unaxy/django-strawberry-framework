@@ -208,12 +208,11 @@ def test_keyset_json_seek_uses_field_adapter_on_postgres(
 def test_keyset_lateral_seek_is_an_index_seek() -> None:
     """EXPLAIN pin: with the composite index present, the count-free lateral branch seeks it.
 
-    The index is the composite ``(cursor columns..., pk)`` one; the branch seeks it instead of
-    scanning.
+    The composite index is ``(periodical_id, number, id)``: the parent-link
+    equality prefix followed by the cursor order.
 
-    ``enable_seqscan`` is forced off for the EXPLAIN so the planner's
-    small-table seq-scan preference cannot mask index-usability; the pin is
-    "the seek CAN use the index", not a cost-model assertion.
+    The test turns off ``enable_seqscan`` so a small-table scan preference
+    cannot hide whether the lateral branch can use the index.
     """
     issues = _seed_periodicals()
     seek = KeysetSeek(

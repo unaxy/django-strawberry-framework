@@ -169,9 +169,6 @@ def _declare_item_types() -> tuple[type, type]:
     class CategoryT(DjangoType, relay.Node):
         class Meta:
             model = product_models.Category
-            # ``created_date`` is the completion-failure lever: a raw-SQL
-            # corrupted date hydrates to None and fails the non-nullable field
-            # at completion (the async rollback tests select it).
             fields = ("id", "name", "created_date")
             primary = True
 

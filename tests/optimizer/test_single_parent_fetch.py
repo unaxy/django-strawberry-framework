@@ -10,12 +10,10 @@ off) is
 series; live
 ``test_single_parent_keyset_seek_page_keeps_window_over_http`` pins the pair.
 
-``_parent_in_values`` carries the keyword ``column=`` / ``table=`` signature;
-its defensive matrix is owned by
-``test_lateral_fetch.py::test_parent_in_values_guards_target_and_rhs_shapes`` (one
-owner), as is the unhashable/NULL ``_deduplicate_parent_ids`` TypeError arm
-(``test_parent_id_deduplication_handles_hashable_and_unhashable_values``). Both are
-imported here, not re-tested.
+The runtime recognizer calls the shared parent lookup and deduplication
+helpers. Their direct checks are
+``tests/optimizer/test_lateral_fetch.py::test_parent_in_values_guards_target_and_rhs_shapes``
+and ``test_lateral_fetch.py::test_parent_id_deduplication_handles_hashable_and_unhashable_values``.
 """
 
 from collections.abc import Callable
@@ -111,7 +109,7 @@ def test_spec_rejects_a_keyset_seek() -> None:
 
     Kept package-side on purpose: the seek is guarded twice in series. If this
     plan-time refusal were removed, the fetch would still fail closed on the
-    seek's extra WHERE residue (``lateral_fetch.py::_split_parent_in``) and the
+    seek's extra WHERE residue (``nested_fetch.py::_split_parent_in``) and the
     emitted SQL would not change, so no live row can observe this half alone. The wire consequence of the pair
     is pinned by
     ``examples/fakeshop/test_query/test_single_parent_fastpath_api.py::test_single_parent_keyset_seek_page_keeps_window_over_http``.
@@ -313,7 +311,6 @@ def test_fast_path_synthesizes_forward_row_numbers() -> None:
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [shelf])
     rows = _fetch_single_parent_rows(queryset)
     assert rows is not None
-    # order_by title, LIMIT 2.
     assert [row.title for row in instances_of(Book, rows)] == ["t1", "t2"]
     assert [getattr(row, WINDOW_ROW_NUMBER) for row in rows] == [1, 2]
     assert not any(hasattr(row, WINDOW_TOTAL_COUNT) for row in rows)

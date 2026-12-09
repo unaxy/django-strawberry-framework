@@ -1,12 +1,8 @@
 """Live HTTP acceptance for the mutation transaction that spans response completion.
 
-Pins the mutation-atomicity contract: a ``DjangoMutation``'s write transaction
-does not stand committed once the resolver returns - BEFORE the returned payload
-is *completed* (serialized) - so a completion failure never leaves the write
-committed while the client sees ``data: null`` + a top-level error.
 ``DjangoSchema``'s execution context holds each generated top-level mutation field's
-transaction open THROUGH value completion and rolls it back when completion adds an
-error.
+write transaction open through value completion. A completion error rolls that
+field's write back regardless of where GraphQL propagates the null.
 
 The trigger requires a row that can be written but not serialized back. Normal
 ORM writes can't produce one, so the tests corrupt the DB directly with raw

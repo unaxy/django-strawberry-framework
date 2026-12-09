@@ -5,45 +5,39 @@ the three write flavors (model / form / serializer) share ONE database
 discipline instead of three drifting copies:
 
 - **The managed write transaction.** ``DjangoSchema``'s execution context opens
-  a ``transaction.atomic(using=alias)`` that spans GraphQL *response
-  completion* (``schema.py::DjangoMutationExecutionContext``), so a payload
-  that cannot be serialized rolls the write back instead of committing behind a
-  ``data: null`` response. The pipeline refuses to write without it (this
+  a ``transaction.atomic(using=alias)`` for each generated top-level mutation
+  field (``schema.py::DjangoMutationExecutionContext``). It holds the transaction
+  open through response completion and rolls it back if execution or completion
+  reports a GraphQL error. The pipeline refuses to write without it (this
   module's ``open_write_pipeline``): a generated mutation executed through a plain
   ``strawberry.Schema`` fails loudly BEFORE any database work, directing the
   consumer to ``DjangoSchema``.
-- **One router write alias.** ``resolve_write_alias`` asks the router once per
-  operation; every pipeline query - locate, visibility, relation checks, the
-  post-write re-fetch, rollback marking - is pinned to that alias
-  (``pin_write_queryset`` / the ``write_pipeline`` context the shared
+- **One router write alias.** The execution context calls ``resolve_write_alias``
+  once per generated top-level mutation field. Every pipeline query - locate,
+  visibility, relation checks, the post-write re-fetch, rollback marking - is
+  pinned to that alias (``pin_write_queryset`` / the ``write_pipeline`` context the shared
   relation-check helpers consult). A custom ``get_queryset`` hook that
   re-routes to a DIFFERENT alias fails closed (``ConfigurationError``): the
   package offers single-transaction atomicity on one alias, never a pretend
   distributed transaction.
-- **Row locks.** ``base_locked_queryset`` (the locate + relation-check paths) locks through the
-  MODEL'S BASE MANAGER with the visibility queryset reduced to a pk subquery -
-  never by attaching ``select_for_update()`` to an arbitrary consumer queryset,
-  whose joins / unions / annotations a ``FOR UPDATE`` cannot legally carry.
-  Backends without ``FOR UPDATE`` (sqlite) skip the clause silently, so the
-  lock is a no-op there by Django's own contract.
-- **Disappearing-row conflicts.** ``located_row_vanished`` is the one probe every
-  ``conflict`` answer rests on: a base-manager existence check that answers "gone"
-  only when it ran on a usable transaction and found no row.
-  ``mutations/resolvers.py::forced_save_or_field_errors`` maps a zero-row forced
-  update to the in-band ``conflict`` ``FieldError`` - but ONLY when that probe finds the row gone; any
-  other database error propagates and rolls back. The write pipeline runs the same
-  probe on an update / delete step that failed (field errors, or an escaping
-  ``DoesNotExist``), so a located row a concurrent transaction removed before its
-  decode or validation finished is the ``conflict`` envelope too
-  (``mutations/resolvers.py::run_write_pipeline_sync``). Django 6.0 raises the
-  typed ``Model.NotUpdated``; Django 5.2 raises a bare ``DatabaseError``, so
-  the compat catch is version-sensitive (``not_updated_exceptions``). The model
-  and ``ModelForm`` flavors update through
-  ``mutations/resolvers.py::save_located_row`` (``force_update``, plus
-  ``update_fields`` on a multi-table row so no parent table is re-INSERTed); the
-  serializer flavor, whose DRF save keeps Django's update-else-insert, maps a
-  witnessed INSERT of the located row's own table under the authorized pk to the
-  same envelope (``rest_framework/resolvers.py::_guarded_serializer_write``).
+- **Row locks.** ``base_locked_queryset`` uses ``select_for_update()`` on a query
+  from the model's base manager, constrained by the supplied queryset's
+  primary-key subquery. The outer query keeps the joins Django needs to load the
+  model, including multi-table parents. Django omits the lock clause on backends
+  without ``FOR UPDATE`` support, such as SQLite.
+- **Disappearing-row conflicts.** ``located_row_vanished`` probes the base manager
+  for an absent row after a failed update or delete step or a caught forced-save
+  exception (``mutations/resolvers.py::run_write_pipeline_sync`` and
+  ``mutations/resolvers.py::forced_save_or_field_errors``). A forced update that
+  affects zero rows raises ``Model.NotUpdated`` on Django 6.0 and later and
+  ``DatabaseError`` on Django 5.2. The broader 5.2 catch yields ``conflict`` only when
+  the probe runs in a usable transaction and confirms absence. Otherwise the
+  original error propagates.
+  The model and ``ModelForm`` flavors use the update-only save in
+  ``mutations/resolvers.py::save_located_row``. A zero target-model delete count
+  or a post-write re-fetch that finds no row produces ``conflict`` directly.
+  A witnessed reinsertion of the located row during a serializer update produces
+  the same error.
 - **One nested write boundary.** ``open_write_pipeline`` is the substrate every
   write flavor (model create/update, delete, ModelForm, serializer, plain form)
   enters: the managed-transaction check, then ``transaction.atomic`` nested with
@@ -96,11 +90,10 @@ from django_strawberry_framework.utils.errors import FIELD_ERROR_CODE_CONFLICT, 
 from . import introspection
 from ._narrowing import (
     call_method,
-    instance_state,
     is_str,
     list_of,
 )
-from ._queryset_private import is_django_fetch_mode, queryset_db
+from ._queryset_private import is_django_fetch_mode, queryset_db, queryset_fetch_mode
 from .typing import object_result
 
 if TYPE_CHECKING:
@@ -199,13 +192,12 @@ class WriteAliasContext:
 
 
 def resolve_write_alias(model: type[models.Model] | None) -> str:
-    """Resolve the ONE router write alias the whole operation is pinned to.
+    """Resolve the write alias for one generated top-level mutation field.
 
-    Asked once per operation (``router.db_for_write`` with no instance hint) and
-    then pinned: the managed transaction, the locate, every relation check, the
-    save / delete, the re-fetch, and the rollback all use this alias. A
-    model-less plain form has no model to route, so it writes on
-    ``DEFAULT_DB_ALIAS`` (Django's own no-hint fallback).
+    The execution context calls this once per field. For a model-backed write,
+    ``router.db_for_write`` runs without an instance hint. The managed transaction,
+    locate, relation checks, save or delete, re-fetch, and rollback use its alias.
+    A model-less plain form uses ``DEFAULT_DB_ALIAS`` (Django's no-hint fallback).
     """
     if model is None:
         return DEFAULT_DB_ALIAS
@@ -778,15 +770,13 @@ def base_locked_queryset(
     alias: str,
     visible_queryset: QuerySet[models.Model, object],
 ) -> QuerySet[_ModelT]:
-    """Build the ``SELECT ... FOR UPDATE`` base query constrained by the visibility pk subquery.
+    """Apply ``select_for_update()`` to the base-manager query with a primary-key subquery.
 
-    The lock rides the model's BASE MANAGER - a plain single-table query that can
-    legally carry ``FOR UPDATE`` - with the (already alias-pinned) visibility
-    queryset reduced to a ``pk__in`` subquery. Attaching ``select_for_update()``
-    to the consumer's own queryset instead would break on the shapes a custom
-    ``get_queryset`` may carry (outer joins, unions, annotations - Postgres
-    rejects ``FOR UPDATE`` on several of them). Visibility is still enforced (a
-    hidden row is not in the subquery, so it is not locked and not found).
+    Projecting the supplied queryset to primary keys gives the outer query the
+    base manager's shape even when the supplied queryset adds joins or annotations.
+    The outer query keeps the joins Django needs to load multi-table parents.
+    Visibility is still enforced (a hidden row is not in the subquery, so it is
+    not locked and not found).
 
     A row this statement waited on is NOT re-checked against visibility: under
     READ COMMITTED Postgres re-reads the locked row after the wait but keeps the
@@ -812,15 +802,14 @@ def base_visible_queryset(
     row does. Below 6.1 there is none to carry.
     """
     located = model._base_manager.using(alias).filter(pk__in=visible_queryset.values("pk"))
-    # Read from the instance namespace (no slot below 6.1), so the read dispatches nothing.
-    fetch_mode = instance_state(visible_queryset).get("_fetch_mode")
+    fetch_mode = queryset_fetch_mode(visible_queryset)
     if is_django_fetch_mode(fetch_mode):
         located = located.fetch_mode(fetch_mode)
     return located
 
 
 def locks_rows(alias: str) -> bool:
-    """Return whether a ``select_for_update()`` read on ``alias`` takes row locks (not sqlite)."""
+    """Return whether the database backend on ``alias`` supports ``select_for_update()``."""
     return bool(connections[alias].features.has_select_for_update)
 
 
@@ -894,15 +883,11 @@ def pipeline_rows_visible_after_lock(
 
 
 def conflict_error() -> FieldError:
-    """Build the in-band concurrent-write ``conflict`` ``FieldError`` on the ``id`` argument.
+    """Build the in-band ``conflict`` error for a failed update, delete, or post-write re-fetch.
 
-    The disappearing-row envelope: the target existed at locate but a concurrent
-    transaction removed (or made unwritable) it before this one finished - found
-    by the save, the post-write re-fetch, or the ``located_row_vanished`` probe a
-    failed update / delete step runs, whose field errors it replaces. Keyed
-    to the ``id`` argument's published name (``lookup_id_name``) like the not-found
-    envelope - the failure is about the addressed row - with the distinct
-    ``conflict`` code so a client can retry rather than treat it as a permanent miss.
+    Callers decide when to report a conflict. The key comes from ``lookup_id_name``,
+    which supplies the published argument name or ``"id"`` when no name is available.
+    The message carries a retry hint.
     """
     return field_error(
         lookup_id_name(),
@@ -912,15 +897,13 @@ def conflict_error() -> FieldError:
 
 
 def located_row_vanished(model: type[models.Model], pk: object, alias: str) -> bool:
-    """Return whether the located row ``pk`` is demonstrably gone from ``alias``'s database.
+    """Check whether the located row is absent when a write step fails.
 
-    The one disappearing-row probe every ``conflict`` answer rests on: a base-manager
-    ``exists()`` of the row, never the visibility queryset (a row a concurrent write
-    made hidden was not removed). Only a probe that ran and found no row answers
-    ``True``; every other outcome answers ``False``, so the caller's own outcome
-    stands: a transaction on ``alias`` already marked ``needs_rollback`` answers
-    without a query, and a probe that fails (a poisoned transaction the flag did not
-    reflect) answers ``False`` with its ``DatabaseError`` discarded.
+    The probe uses a base-manager ``exists()`` of the row, never the visibility
+    queryset (a row a concurrent write made hidden was not removed). Only a probe
+    that ran and found no row returns ``True``. A transaction on ``alias`` already
+    marked ``needs_rollback`` returns ``False`` without querying. A probe that
+    raises ``DatabaseError`` also returns ``False``, leaving the caller's outcome in place.
     """
     if connections[alias].needs_rollback:
         return False
@@ -931,14 +914,13 @@ def located_row_vanished(model: type[models.Model], pk: object, alias: str) -> b
 
 
 def not_updated_exceptions(model: type[models.Model]) -> tuple[type[BaseException], ...]:
-    """Return the exception types a zero-row forced update raises on this Django.
+    """Return the exception types to catch when a forced update affects zero rows.
 
     Django 6.0 raises the typed per-model ``Model.NotUpdated`` (an
-    ``ObjectNotUpdated`` + ``DatabaseError`` subclass); Django 5.2 has no typed
-    exception and raises a bare ``DatabaseError`` ("Forced update did not affect
-    any rows."). On the 5.2 fallback the broad catch is disambiguated by
-    ``located_row_vanished``'s usable-transaction + row-absent probe,
-    so a genuine backend error still propagates.
+    ``ObjectNotUpdated`` and ``DatabaseError`` subclass). The Django 5.2 fallback
+    catches ``DatabaseError``. The caller maps the caught error to ``conflict``
+    only if ``located_row_vanished`` confirms absence in a usable transaction.
+    Otherwise the original error propagates.
     """
     not_updated = getattr(model, "NotUpdated", None)
     if not_updated is not None:

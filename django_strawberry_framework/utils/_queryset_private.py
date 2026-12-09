@@ -70,6 +70,19 @@ def queryset_prefetch_lookups(
     return queryset._prefetch_related_lookups  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
 
 
+def queryset_fetch_mode(queryset: models.QuerySet[models.Model, object]) -> object | None:
+    """Return the queryset's fetch mode, or ``None`` on Django before 6.1."""
+    return instance_state(queryset).get("_fetch_mode")
+
+
+_DJANGO_FETCH_ONE = import_attr_if_importable("django.db.models.fetch_modes", "FETCH_ONE")
+
+
+def queryset_uses_default_fetch_mode(queryset: models.QuerySet[models.Model, object]) -> bool:
+    """Return whether the queryset loads rows with Django's ``FETCH_ONE`` (always before 6.1)."""
+    return queryset_fetch_mode(queryset) is _DJANGO_FETCH_ONE
+
+
 def _django_fetch_mode_classes() -> frozenset[type[object]]:
     """Return Django's own fetch-mode classes, empty on a release without fetch modes.
 

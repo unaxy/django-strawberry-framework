@@ -48,22 +48,21 @@ from django_strawberry_framework.optimizer.lateral_fetch import (
     LateralWindowSpec,
     _apply_lateral_converters,
     _build_lateral_spec,
-    _deduplicate_parent_ids,
     _fetch_lateral_rows,
-    _is_window_qual,
-    _normalize_window_node,
     _order_columns,
-    _parent_in_values,
     _plain_single_table_where,
     _recognize_lateral_fetch,
     _RecognizedLateralFetch,
     _select_columns,
-    _select_projection,
     build_lateral_sql,
-    window_predicate_signature,
 )
 from django_strawberry_framework.optimizer.nested_fetch import (
     NestedConnectionRequest,
+    _deduplicate_parent_ids,
+    _is_window_qual,
+    _normalize_window_node,
+    _parent_in_values,
+    window_predicate_signature,
 )
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
@@ -72,6 +71,7 @@ from django_strawberry_framework.optimizer.plans import (
     _query_compiler,
     apply_window_pagination,
 )
+from django_strawberry_framework.optimizer.single_parent_fetch import _select_projection
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils._queryset_private import super_clone_queryset
 from tests._idioms import instances_of, saved_pk

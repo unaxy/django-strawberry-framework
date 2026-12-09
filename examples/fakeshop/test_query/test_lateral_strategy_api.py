@@ -7,13 +7,14 @@ import pytest
 import strawberry
 from apps.library.models import Book, Branch, Genre, Issue, Loan, Patron, Periodical, Shelf
 from apps.products.services import create_users
+from django import VERSION as DJANGO_VERSION
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection as db_connection
 from django.db import models
 from django.db.models import F, Model, QuerySet
 from django.db.models.expressions import Combinable
-from django.test import Client
+from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql_client import JSONObject, SchemaMount
 from strategy_schemas import build_strategy_schema, make_django_type
@@ -303,30 +304,76 @@ def test_reverse_fk_parity_across_pagination_shapes(
     assert len(json_list(data, "shelves")) == 3  # including the childless shelf C.
 
 
+class _BookPrefetchRouter:
+    """Count Book lookups routed from a shelf and let Django choose the alias."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def db_for_read(self, model: type[Model], **hints: object) -> None:
+        """Observe instance-hinted prefetch reads."""
+        if model is Book and isinstance(hints.get("instance"), Shelf):
+            self.reads += 1
+
+
+@pytest.mark.parametrize("parents", [3, 18])
+def test_lateral_routes_once_per_stage_across_page_widths(parents: int) -> None:
+    """Lateral connection pages make two instance-hinted router reads at either page width."""
+    branch = Branch.objects.create(name="central")
+    for index in range(parents):
+        shelf = Shelf.objects.create(code=f"shelf-{index}", branch=branch)
+        for child in range(3):
+            Book.objects.create(shelf=shelf, title=f"book-{child}")
+
+    _, lateral = _library_schemas()
+    router = _BookPrefetchRouter()
+    query = """
+    {
+        shelves {
+            id
+            code
+            booksConnection(first: 2) { edges { node { title } } }
+        }
+    }
+    """
+    with (
+        override_settings(DATABASE_ROUTERS=[router]),
+        CaptureQueriesContext(db_connection) as captured,
+    ):
+        response = _post(lateral, query)
+    assert response.errors is None
+    shelves = json_list(response.data, "shelves")
+    assert len(shelves) == parents
+    for shelf in shelves:
+        assert [
+            json_at(edge, "node", "title") for edge in json_list(shelf, "booksConnection", "edges")
+        ] == ["book-0", "book-1"]
+    statements = _application_selects(captured)
+    assert len(statements) == 2
+    assert "CROSS JOIN LATERAL" in statements[1]["sql"]
+    assert router.reads == 2
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
-        # Bounded offset page: the composed probe + marker (its lateral half is the
-        # ``fetch_upper_bound`` rn-filter bind, invisible on the SQLite tier).
+        # Bounded offset page: the fetch bound includes the probe and keeps the marker.
         pytest.param(f'(first: 2, after: "{_MID_CURSOR}")', id="offset-probe"),
-        # Offset overshoot: marker-only, hasNextPage False, no per-parent fallback.
+        # The same offset probe fetches only the marker once the offset overshoots.
         pytest.param(f'(first: 2, after: "{_OVERSHOOT_CURSOR}")', id="offset-overshoot"),
-        # Unbounded forward: constant-False hasNextPage.
+        # An unbounded forward page has no next page by shape.
         pytest.param("", id="unbounded-constant-false"),
-        # Reversed last:N: constant-False hasNextPage.
+        # A reversed last-only page has no next page by shape.
         pytest.param("(last: 2)", id="reverse-constant-false"),
     ],
 )
 def test_count_free_has_next_page_parity_across_shapes(arguments: str) -> None:
-    """Count-free ``hasNextPage`` shapes page byte-identically with NO count.
+    """Both strategies resolve ``hasNextPage`` in two queries without a count window.
 
-    The composed offset probe (bounded offset page, overshoot included) and the
-    constant-False shapes (unbounded forward, reversed ``last: N``) all resolve
-    ``hasNextPage`` without a ``COUNT(1) OVER`` window under BOTH strategies. The
-    lateral half of the offset probe depends on the ``fetch_upper_bound``
-    rn-filter bind (a raw ``upper_bound`` would read ``hasNextPage`` constantly
-    False on PG only). Byte parity + count-free + fixed two-query cost (no
-    per-parent fallback, asserted via the real lateral join) is the bar.
+    Bounded forward offset pages use the sentinel probe, including an overshoot
+    that returns only the marker. The fetch bound includes the probe row beyond
+    the page bound. Unbounded forward and reversed last-only pages report false
+    by shape. Both strategies return the same response.
     """
     _seed_library()
     query = f"{{ shelves {{ id code booksConnection{arguments} {{ {_NEXT_PAGE_PROBE} }} }} }}"
@@ -1170,13 +1217,8 @@ def test_hook_ordered_window_pages_in_branch_with_parity(
     assert (_uniform_seek(hook_shape, window_order) in second_sql) is keyset
 
 
-def _deferring_schemas() -> tuple[strawberry.Schema, strawberry.Schema]:
-    """A ``ShelfType.booksConnection`` whose child type's ``get_queryset`` defers ``subtitle``.
-
-    The query never selects ``subtitle``, so the plan keeps the hook's deferral
-    (``plans.py::apply_projection``) and the child queryset reaches the
-    strategy ``defer()``-shaped.
-    """
+def _deferring_schemas(*, peer_mode: bool = False) -> tuple[strawberry.Schema, strawberry.Schema]:
+    """Build book connections with a deferred subtitle and optional peer loading."""
 
     @classmethod
     def _defer_subtitle(
@@ -1184,14 +1226,20 @@ def _deferring_schemas() -> tuple[strawberry.Schema, strawberry.Schema]:
         queryset: QuerySet[Book],
         _info: object,
     ) -> QuerySet[Book]:
-        return queryset.defer("subtitle")
+        deferred = queryset.defer("subtitle")
+        return deferred.fetch_mode(models.FETCH_PEERS) if peer_mode else deferred
+
+    @strawberry.field
+    @staticmethod
+    def display_subtitle(root: strawberry.Parent[Book]) -> str | None:
+        return root.subtitle
 
     make_django_type(
         "DeferringBookType",
         Book,
         ("id", "title", "subtitle"),
         meta_extra={"connection": {"total_count": True}},
-        namespace_extra={"get_queryset": _defer_subtitle},
+        namespace_extra={"get_queryset": _defer_subtitle, "display_subtitle": display_subtitle},
     )
     shelf_type = make_django_type("DeferringShelfType", Shelf, ("id", "code", "books"))
     finalize_django_types()
@@ -1225,6 +1273,55 @@ def test_deferring_child_hook_takes_the_lateral_path_with_parity() -> None:
     )
     lateral_sql = next(entry["sql"] for entry in captured if "CROSS JOIN LATERAL" in entry["sql"])
     assert "subtitle" not in lateral_sql
+
+
+@pytest.mark.skipif(DJANGO_VERSION < (6, 1), reason="Django 6.1 added fetch modes")
+@pytest.mark.parametrize("peer_mode", [False, True], ids=("default", "fetch-peers"))
+def test_lateral_preserves_djangos_fetch_mode(*, peer_mode: bool) -> None:
+    """Peer loading uses the windowed iterator and batches the deferred field reads."""
+    branch = Branch.objects.create(name="central")
+    for code in ("A", "B"):
+        shelf = Shelf.objects.create(code=code, branch=branch)
+        for index in range(3):
+            Book.objects.create(shelf=shelf, title=f"{code}{index}", subtitle=f"{code}-{index}")
+
+    query = """
+    {
+        shelves {
+            id
+            code
+            booksConnection(first: 2) { edges { node { title displaySubtitle } } }
+        }
+    }
+    """
+    windowed, lateral = _deferring_schemas(peer_mode=peer_mode)
+    payloads: list[dict[str, list[object]]] = []
+    for schema, expect_lateral in ((windowed, False), (lateral, not peer_mode)):
+        with CaptureQueriesContext(db_connection) as captured:
+            response = _post(schema, query)
+        assert response.errors is None
+        payloads.append(_canonical(response.data))
+        statements = [entry["sql"] for entry in _application_selects(captured)]
+        subtitle_reads = [
+            sql
+            for sql in statements
+            if 'FROM "library_book"' in sql and '"library_book"."subtitle"' in sql
+        ]
+        assert len(subtitle_reads) == (1 if peer_mode else 4)
+        assert any("CROSS JOIN LATERAL" in sql for sql in statements) is expect_lateral
+
+    assert payloads[0] == payloads[1]
+    subtitles = [
+        json_at(edge, "node", "displaySubtitle")
+        for shelf in json_list(payloads[0], "shelves")
+        for edge in json_list(shelf, "booksConnection", "edges")
+    ]
+    assert sorted(subtitles, key=str) == [
+        "A-0",
+        "A-1",
+        "B-0",
+        "B-1",
+    ]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1349,19 +1446,11 @@ def test_lateral_custom_through_joins_the_foreign_key_target_column() -> None:
 
 
 def test_single_parent_fast_path_pages_identically_to_lateral() -> None:
-    """The windowed single-parent fast path pages byte-identically to lateral.
+    """Compare windowed and lateral data for a page eligible for the shortcut.
 
-    With exactly one seeded shelf the Django-prefetch-injected parent ``IN`` list
-    has length one, so under the windowed strategy
-    ``WindowedPrefetchStrategy.plan``'s runtime wrap swaps in the plain filtered
-    ``LIMIT`` fast path (``optimizer/single_parent_fetch.py``) instead of the
-    ``ROW_NUMBER() OVER (PARTITION BY fk)`` body. That fast-path run must return
-    rows / cursors / ``pageInfo`` byte-identical to the lateral strategy's output
-    for the same count-free page - the same parity bar every shape here holds.
-
-    Under ``strategy=lateral`` the fast path never engages (the wrap is
-    windowed-branch-only), so the lateral half executes real ``CROSS JOIN
-    LATERAL`` SQL and stands as the parity oracle.
+    The windowed strategy can serve the one-parent batch with its bounded
+    query. The parity helper compares rows, cursors and page metadata and
+    asserts native lateral SQL on the lateral side.
     """
     branch = Branch.objects.create(name="central")
     shelf = Shelf.objects.create(code="A", branch=branch)
@@ -1371,7 +1460,5 @@ def test_single_parent_fast_path_pages_identically_to_lateral() -> None:
         f"{{ shelves {{ id booksConnection(first: 2) {{ {_CHEAP_PAGE} }} }} }}",
         count_free=True,
     )
-    # The single seeded parent is what drives the len==1 IN list the fast path
-    # keys on; shelf A carries five books so ``first: 2`` is a real bounded page.
     assert data is not None
     assert len(json_list(data, "shelves")) == 1

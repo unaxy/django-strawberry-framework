@@ -22,28 +22,28 @@ the planner result.
 
 The default strategy is ``WindowedPrefetchStrategy`` - the windowed prefetch
 (spec-033 Decision 4): ``apply_window_pagination`` over the child queryset,
-carried as a ``Prefetch(..., to_attr="_dst_<field>_connection")``. Any
-strategy that lands an ordered list of model instances carrying
-``_dst_row_number`` (and ``_dst_total_count`` when the request wants it)
-under ``request.to_attr`` inherits the ENTIRE connection fast path
-(``connection.py::_resolve_from_window`` - cursor parity, marker
-classification, strictness) without touching ``connection.py``. The Postgres
-``CROSS JOIN LATERAL`` strategy (``optimizer/lateral_fetch.py``) is the
-second backend; its rows satisfy exactly that contract.
+carried as a ``Prefetch(..., to_attr="_dst_<field>_connection")``. Strategies
+attach model rows under ``request.to_attr`` in the deterministic forward order.
+Rows carry ``_dst_row_number`` and, when ``with_total_count`` is set,
+``_dst_total_count``. The shared ``utils/connections.py::window_range_plan``
+sets the fetched bounds, empty-page marker and count-free probe sentinel the
+connection resolver consumes (``connection.py::_resolve_from_window``).
+The PostgreSQL ``CROSS JOIN LATERAL`` strategy follows the same row contract.
 
-Strategy selection is fixed per ``DjangoOptimizerExtension`` INSTANCE at
-construction (``nested_connection_strategy=`` kwarg, falling back to the
-``DJANGO_STRAWBERRY_FRAMEWORK["NESTED_CONNECTION_STRATEGY"]`` setting, then
-``"windowed"``). The plan cache is instance-bound, so one cache never mixes
-plans from two strategies. ``"auto"`` resolves to one stable auto strategy
-whose plan is a lateral-capable WINDOWED queryset: the queryset's effective
-DB alias selects lateral SQL only at fetch time, while every non-Postgres
-alias executes the already-windowed ORM body. This keeps cached plans
-backend-neutral and follows explicit ``.using(...)`` and router decisions
-without consulting the default alias. The walker reaches the active
-instance's strategy through the execution frame the extension opens in
-``on_execute`` - direct ``plan_optimizations`` callers (tests) get the
-windowed default.
+Strategy selection is fixed at construction for the extension's default.
+Each ``DjangoOptimizerExtension`` takes the ``nested_connection_strategy=``
+kwarg, then falls back to the
+``DJANGO_STRAWBERRY_FRAMEWORK["NESTED_CONNECTION_STRATEGY"]`` setting and finally
+``"windowed"``. A cached plan belongs to one extension instance and can use its
+default alongside schema-static overrides for individual connection fields.
+The stable ``"auto"`` strategy delegates planning to the lateral strategy.
+When lateral planning cannot construct a spec, the windowed strategy takes
+over and may install its single-parent wrapper.
+An already-planned lateral wrapper chooses at fetch time using the queryset's
+effective database alias, including explicit ``.using(...)`` and router choices.
+It runs its stored ORM window when the alias or queryset state rules out
+lateral SQL. The walker reads the active strategy from the extension's
+execution frame. Direct ``plan_optimizations`` calls use the windowed default.
 
 Nested connection indexing
 --------------------------
@@ -56,7 +56,8 @@ hold only when every one of those columns lives on the child's own table. An M2M
 partitions by the through table's parent foreign key while ordering by the
 related model's columns, so no single index serves a page whose order names a
 related-model column besides the pk (a pk-only order is the link itself, which a
-through-table index leading ``(parent_fk, child_fk)`` can serve); a
+through-table index leading ``(parent_fk, child_fk)`` can serve when the child-side
+FK targets the child's pk; a ``to_field`` link stores that field's value instead); a
 multi-table-inheritance child that inherits any of those columns from a parent
 table is cross-table the same way.
 For a keyset connection the composite mirrors ``keyset.py::KeysetSeek.q``'s
@@ -80,7 +81,9 @@ from typing import TYPE_CHECKING, ClassVar, Protocol, cast
 
 from django.db import models
 from django.db.models import Prefetch, QuerySet
+from django.db.models.expressions import Col, Window
 from django.db.models.query import ModelIterable
+from django.utils.tree import Node
 from typing_extensions import override
 
 from django_strawberry_framework.conf import NESTED_CONNECTION_STRATEGY_KEY, settings
@@ -88,34 +91,49 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     is_class,
+    is_list_or_tuple,
     is_str,
+    read_attr,
     require,
     require_instance,
 )
 from django_strawberry_framework.utils._queryset_private import super_clone_queryset
 
 from ._context import active_nested_strategy
-from .plans import OptimizationPlan, append_prefetch_unique, apply_window_pagination
+from .plans import (
+    OptimizationPlan,
+    _query_compiler,
+    append_prefetch_unique,
+    apply_window_pagination,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from typing import TypeAlias
+
+    from django.db.models.sql.query import Query
+    from django.db.models.sql.where import WhereNode
+    from django.utils.tree import _NodeChildren
 
     from django_strawberry_framework.keyset import KeysetSeek
-    from django_strawberry_framework.utils.typing import ModelField
+    from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
     from .join_taxonomy import RelationJoinDescriptor
-    from .lateral_fetch import WindowSignature
     from .plans import OrderEntry
+
+    #: A canonical window-qual signature (``window_predicate_signature``): an
+    #: order-independent tuple of the normalized ``("leaf", ...)`` /
+    #: ``("node", ...)`` tuples ``_normalize_window_node`` builds.
+    WindowSignature: TypeAlias = tuple[object, ...]
 
 
 def unwindowable_child_queryset_reason(queryset: object) -> str | None:
-    """Classify child-queryset states NO fetch strategy can window safely.
+    """Classify child queryset states that cannot be used for windowed prefetch.
 
-    The strategy-independent safety gate the nested planner runs before building a
-    ``NestedConnectionRequest``: these shapes come from
-    consumer hooks (a target ``get_queryset`` returning a pre-shaped
-    queryset) and either crash inside ``apply_window_pagination`` before any
-    fallback could help, or silently change semantics under raw SQL:
+    The planner checks the base child queryset from the related model's default
+    manager or the target's ``get_queryset`` hook before building a
+    ``NestedConnectionRequest``. These shapes can raise during window construction
+    or change the result of the planned query:
 
     - ``sliced``: ``.order_by()`` on a sliced queryset raises ``TypeError:
       Cannot reorder a query once a slice has been taken`` - a deep Django
@@ -162,6 +180,179 @@ def unwindowable_child_queryset_reason(queryset: object) -> str | None:
     return None
 
 
+def _deduplicate_parent_ids(parent_ids: list[object]) -> list[object]:
+    """De-duplicate hashable parent ids; discard NULL ids that cannot match a branch."""
+    try:
+        unique = dict.fromkeys(parent_ids)
+        _ = unique.pop(None, None)
+        return list(unique)
+    except TypeError:
+        # Unhashable values cannot be represented by the ordered dict, so
+        # retain their original order and only remove non-matching NULLs.
+        return [value for value in parent_ids if value is not None]
+
+
+def _split_parent_in(
+    where: WhereNode,
+    *,
+    column: str,
+    table: str,
+) -> tuple[list[object] | None, _NodeChildren]:
+    """Split a fetch-time WHERE into ``(parent ids, residue)`` around the window quals.
+
+    The root must be a non-negated ``AND``; each child is a window-range qual
+    (``_is_window_qual``, skipped), the first prefetch ``__in`` lookup on the
+    parent link ``column`` / ``table`` (``_parent_in_values``), or residue - an
+    extra consumer, visibility or keyset filter, a second IN, an expression rhs.
+    Returns ``(None, [])`` for any other root and ``None`` ids when no IN
+    matched; each nested-connection fetch recognizer judges the residue.
+    """
+    if where.negated or where.connector != "AND":
+        return None, []
+    parent_ids: list[object] | None = None
+    residue: _NodeChildren = []
+    for child in where.children:
+        if _is_window_qual(child):
+            continue
+        if parent_ids is None:
+            parent_ids = _parent_in_values(child, column=column, table=table)
+            if parent_ids is not None:
+                continue
+        residue.append(child)
+    return parent_ids, residue
+
+
+def _is_window_qual(node: object) -> bool:
+    """Return whether the predicate is a window lookup or a non-negated subtree of them.
+
+    For example, every leaf of the nested ``(range) OR rn = 1`` marker
+    filter carries a ``Window`` expression as its ``lhs``. The shared
+    ``window_predicate_signature`` resolves planned names, operators and bounds.
+    """
+    if isinstance(node, Node):
+        return not node.negated and all(_is_window_qual(sub) for sub in node.children)
+    return isinstance(getattr(node, "lhs", None), Window)
+
+
+def _normalize_window_node(node: object, names_by_id: dict[int, str]) -> WindowSignature | None:
+    """Normalize one window-qual node to a canonical comparable signature, or ``None``.
+
+    A leaf becomes ``("leaf", annotation-name, lookup, rhs)`` - the annotation
+    resolved by IDENTITY against the query's ``Window`` annotations (a filter on
+    an annotation carries the annotation object itself as the lookup ``lhs``), the
+    lookup operator, and the plain bound value. A nested ``WhereNode`` becomes
+    ``("node", connector, negated, sorted child signatures)`` - order-independent
+    but MULTIPLICITY-preserving (a duplicated bound is not silently collapsed).
+    Returns ``None`` when a leaf's ``lhs`` is not a mapped window annotation or
+    its ``rhs`` is an expression rather than a plain value, so an unreadable
+    window qual fails closed. A leaf's ``lookup_name`` (always present on a
+    Django lookup) rides the signature verbatim, so a ``gt`` bound never compares
+    equal to an ``lte`` one.
+    """
+    if isinstance(node, Node):
+        subs: list[WindowSignature] = []
+        for child in node.children:
+            normalized = _normalize_window_node(child, names_by_id)
+            if normalized is None:
+                return None
+            subs.append(normalized)
+        return (
+            "node",
+            node.connector,
+            bool(node.negated),
+            tuple(sorted(subs, key=repr)),
+        )
+    name = names_by_id.get(id(getattr(node, "lhs", None)))
+    if name is None:
+        return None
+    rhs = getattr(node, "rhs", None)
+    if hasattr(rhs, "resolve_expression"):
+        return None
+    return (
+        "leaf",
+        name,
+        getattr(node, "lookup_name", None),
+        rhs,
+    )
+
+
+def window_predicate_signature(query: Query) -> WindowSignature | None:
+    """Return a canonical signature of the window-range quals in ``query.where``.
+
+    The shared wrapper captures this signature from the planned windowed
+    queryset and compares it with the fetch-time query when a recognizer
+    requests a match.
+    A strategy executes from its stored plan, so comparison must detect a
+    changed, removed, added, or duplicated window lookup and any wrong
+    ``_dst_*`` annotation. The structural ``_is_window_qual`` check identifies
+    window lookups for this comparison.
+
+    Every window qual (a leaf whose ``lhs`` is a ``Window`` annotation, plus the
+    nested marker ``OR`` node) is normalized and gathered into an
+    order-independent, multiplicity-preserving tuple; NON-window children (the
+    prefetch ``__in``, a visibility scope, a keyset seek) are ignored here - the
+    recognizers prove those separately. An EMPTY tuple is the valid signature of
+    an unbounded window that plans no row-number filter, and is deliberately
+    distinct from ``None``, which means a window qual could not be normalized and
+    the shape must fail closed at the comparison.
+    """
+    names_by_id = {
+        id(expression): name
+        for name, expression in query.annotations.items()
+        if isinstance(expression, Window)
+    }
+    signatures: list[WindowSignature] = []
+    for child in query.where.children:
+        if not _is_window_qual(child):
+            continue
+        normalized = _normalize_window_node(child, names_by_id)
+        if normalized is None:
+            return None
+        signatures.append(normalized)
+    return tuple(sorted(signatures, key=repr))
+
+
+def _parent_in_values(node: object, *, column: str, table: str) -> list[object] | None:
+    """Return parent-link values from Django's prefetch ``__in`` lookup, or ``None``.
+
+    Matches by the lookup's target ``column`` AND ``table`` (the child table for
+    ``DIRECT_FK``, the through table for ``THROUGH_TABLE`` - Django's
+    ``reuse_all=True`` join reuse resolves the M2M path to the through FK
+    column directly) and requires a plain expression-free value list.
+    """
+    if getattr(node, "lookup_name", None) != "in":
+        return None
+    # A column lookup's ``lhs`` is a ``Col``, whose ``target`` is the field.
+    target: ConcreteField | None = getattr(getattr(node, "lhs", None), "target", None)
+    if target is None or getattr(target, "column", None) != column:
+        return None
+    if target.model._meta.db_table != table:
+        return None
+    # A qual carrying ``lookup_name`` is a ``Lookup``.
+    rhs = read_attr(node, "rhs")
+    if not is_list_or_tuple(rhs):
+        return None
+    if any(hasattr(value, "resolve_expression") for value in rhs):
+        return None
+    return list(rhs)
+
+
+def selected_cols(queryset: QuerySet[models.Model]) -> tuple[Query, list[Col]]:
+    """Return Django's selected ``Col``s for ``queryset``'s model and the query that compiled them.
+
+    Django computes them: ``Query.get_select_mask`` reads the ``.only()`` /
+    ``.defer()`` state and ``SQLCompiler.get_default_columns`` turns the mask
+    into the model's selected ``Col``s in concrete-field order (the pk included
+    whatever the mask names), joining each multi-table inheritance parent the
+    mask reaches into the returned query's ``alias_map``. Django's own error
+    propagates for a projection it refuses (an unknown ``.only()`` / ``.defer()``
+    name).
+    """
+    query = queryset.query.clone()
+    selected = _query_compiler(query, queryset.db).get_default_columns(query.get_select_mask())
+    return query, [require_instance(column, Col) for column in selected]
+
+
 class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
     """Shared skeleton for a windowed-prefetch queryset with a recognized fast path.
 
@@ -169,16 +360,16 @@ class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
     ``single_parent_fetch.py::SingleParentWindowQuerySet`` are the two
     subclasses: each queryset's ORM body IS the windowed queryset the default
     strategy would plan, a per-strategy spec (the class attribute named by
-    ``_dst_spec_attr``) rides alongside through every clone (``.using()`` /
-    ``_add_hints`` / the prefetch machinery's ``.filter()`` all go through
-    ``_clone``), and ``_fetch_all`` swaps in the strategy's execution only when
+    ``_dst_spec_attr``) rides alongside through every clone (``.using()`` and
+    the prefetch machinery's ``.filter()`` go through ``_clone``), and
+    ``_fetch_all`` swaps in the strategy's execution only when
     ``_fetch_recognized_rows`` recognizes the fetch-time query completely; any
     other shape executes the windowed body via the superclass - Django-internals
     drift degrades performance, never correctness.
 
     ``_dst_window_signature`` is the signature of the window-range quals the
     PLANNED windowed body carried when it was wrapped
-    (``lateral_fetch.py::window_predicate_signature``), captured once so the
+    (``window_predicate_signature``), captured once so the
     fetch-time recognizer can prove the row-number range was not mutated before
     trusting the strategy's own query. ``None`` means the planned window could
     not be normalized, so the fast path never engages (fail closed).
@@ -203,20 +394,44 @@ class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
         fresh clone is safe and keeps the windowed body verbatim. The planned
         window-range signature is captured here - read off the windowed body
         BEFORE Django's prefetch machinery appends the parent ``__in`` - so the
-        subclass's ``_fetch_recognized_rows`` can later prove the fetch-time
-        range is byte-for-byte the one planned.
+        wrapper can later compare the normalized fetch-time and planned ranges.
+        Predicate sibling order is immaterial.
         """
-        # Lazy: ``lateral_fetch`` imports this module, so the signature helper
-        # cannot be reached at module scope - the same cycle the strategies
-        # break the same way.
-        from .lateral_fetch import window_predicate_signature  # noqa: PLC0415 - import cycle
-
         clone = queryset.all()
         clone.__class__ = cls  # a write that rebinds a framework-built clone, not a read
         rebound = require_instance(clone, cls)
         setattr(rebound, cls._dst_spec_attr, spec)
         rebound._dst_window_signature = window_predicate_signature(queryset.query)
         return rebound
+
+    def _planned_parent_in(
+        self,
+        order_by: tuple[OrderEntry, ...],
+        *,
+        column: str,
+        table: str,
+    ) -> tuple[list[object], _NodeChildren] | None:
+        """Return the de-duplicated parent ids and WHERE residue, or ``None`` off the plan.
+
+        ``None`` unless the fetch-time order and window-range quals are the planned
+        ones and Django's prefetch ``__in`` on the parent link ``column`` / ``table``
+        is found. The planner materialized a target hook's ``.reverse()`` as explicit
+        terms under the forward flag (``plans.py::normalize_order_direction``), so a
+        reversed flag means the queryset was reordered after planning.
+        """
+        query = self.query
+        planned_signature = self._dst_window_signature
+        if (
+            tuple(query.order_by) != order_by
+            or not query.standard_ordering
+            or planned_signature is None
+            or window_predicate_signature(query) != planned_signature
+        ):
+            return None
+        parent_ids, residue = _split_parent_in(query.where, column=column, table=table)
+        if parent_ids is None:
+            return None
+        return _deduplicate_parent_ids(parent_ids), residue
 
     def _fetch_recognized_rows(self) -> list[models.Model] | None:
         """Return the strategy's rows, or ``None`` for every unrecognized shape."""
@@ -241,22 +456,17 @@ class RecognizedFetchQuerySet(QuerySet[models.Model, models.Model]):
 class NestedConnectionRequest:
     """Everything the walker resolved about one plannable nested connection.
 
-    Built only AFTER every strategy-independent refusal arm has been ruled out:
-    ``django_field`` is the RAW Django relation field/rel (the planner's
-    ``model._meta.get_field`` read, not a ``FieldMeta`` - strategies may need
-    ``remote_field`` / through metadata only the raw descriptor carries),
-    ``child_queryset`` already carries the child plan (``only`` /
-    ``select_related`` / nested prefetches / visibility hook), ``join`` is
-    the relation's ``classify_relation_join`` descriptor (``windowable`` is
-    ``True`` by construction here), ``order_by`` is the deterministic total
-    order shared with resolve time, and ``(offset, limit, reverse,
-    with_total_count)`` is the slice window. ``next_page_probe`` is the
-    count-free ``hasNextPage`` overfetch flag (the n+1 probe): when set, the
-    renderer fetches one sentinel row past the page (via the shared
-    ``WindowRangePlan.fetch_*`` bounds) instead of the partition count; it is
-    only ever ``True`` alongside ``with_total_count=False``. ``to_attr`` /
-    ``lookup`` are the attach contract: the strategy's rows must land under
-    ``to_attr`` on each parent reached via ``lookup``.
+    The planner builds a request after the shared eligibility checks.
+    ``django_field`` carries the original Django relation. The built-in
+    correlated strategies read its classified ``join`` descriptor.
+    ``child_queryset`` already carries the projection and deeper prefetches.
+    ``order_by`` is the deterministic forward order used for attached rows.
+    The slice arguments feed ``window_range_plan``, which gives the renderer
+    the bounds and any empty-page marker to preserve. A ``next_page_probe``
+    fetches one extra sentinel row to determine ``hasNextPage`` on a page
+    with ``with_total_count=False``. An empty-page marker can require the
+    count annotation when ``totalCount`` is absent. A parent's rows reached
+    via ``lookup`` land under ``to_attr``.
     """
 
     django_field: ModelField
@@ -309,10 +519,9 @@ class NestedConnectionStrategy(Protocol):
 #: consumer-authored ``NestedConnectionStrategy`` instance; ``resolve_strategy``
 #: validates it. Owned here beside ``NestedConnectionStrategy`` and
 #: ``resolve_strategy`` so the three annotation sites share one definition; the
-#: hint module imports it (and ``resolve_strategy``) at RUNTIME - the verified
-#: import graph has no cycle (``nested_fetch`` never imports ``hints``), so the
-#: annotation resolves under ``typing.get_type_hints`` without a custom
-#: namespace.
+#: hint module imports it (and ``resolve_strategy``) at runtime so
+#: ``typing.get_type_hints`` can resolve the annotation in the module namespace.
+#: The dependency points from ``hints`` to ``nested_fetch``.
 StrategySelection = str | NestedConnectionStrategy
 
 
@@ -324,17 +533,9 @@ def attach_windowed_prefetch(
 ) -> bool:
     """Window the request's child queryset and carry it as a ``to_attr`` Prefetch.
 
-    The correctness FLOOR every strategy shares: ``apply_window_pagination``
-    over ``request.child_queryset`` (the spec-033 Decision 4 windowed prefetch),
-    attached under ``request.lookup`` / ``request.to_attr``. The windowed
-    strategy calls it bare; the lateral strategy passes ``wrap`` to rebind the
-    windowed queryset as its ``LateralQuerySet`` (same ORM body, lateral spec
-    alongside). A future strategy (e.g. a portable correlated-subquery
-    backend) inherits the floor - and any new window parameter - by calling
-    this instead of copying the argument threading.
-
-    Always returns ``True`` (the strategy-protocol "planned" verdict) so
-    strategy ``plan`` bodies can end with ``return attach_windowed_prefetch(...)``.
+    The optional ``wrap`` attaches a strategy spec while preserving the prepared
+    ORM window as fallback. Attach the queryset at the request's lookup and
+    reserved attribute. Return ``True``, the strategy's planned verdict.
     """
     windowed_queryset = apply_window_pagination(
         request.child_queryset,
@@ -361,26 +562,19 @@ def attach_windowed_prefetch(
 class WindowedPrefetchStrategy:
     """The default: the windowed prefetch (spec-033 Decision 4).
 
-    For the single-parent degenerate shape the
-    windowed queryset is wrapped as a ``SingleParentWindowQuerySet`` (see
-    ``optimizer/single_parent_fetch.py``): a RUNTIME-ONLY fast path that, when the
-    Django-prefetch-injected parent ``IN`` list has length one, runs the plain
-    filtered ``LIMIT`` query instead of the whole-partition ``ROW_NUMBER()``
-    window and synthesizes ``_dst_row_number`` in Python. The wrap is plan-time
-    (so it rides the plan cache), but the len==1 decision is fetch-time, and every
-    unrecognized shape falls back to the identical windowed body - a performance
-    downgrade, never a correctness cliff. Under the ``"lateral"``/``"auto"``
-    strategies ``LateralPrefetchStrategy`` handles the clean eligible shape at
-    plan time, so this fast path is effectively a ``"windowed"``-strategy feature;
-    no lateral single-parent variant exists.
+    Planning may wrap an eligible count-free, bounded first page over a direct
+    FK in ``SingleParentWindowQuerySet`` (``optimizer/single_parent_fetch.py``).
+    With ``SINGLE_PARENT_FAST_PATH`` enabled at fetch time, a recognized
+    query for one parent uses a filtered ``LIMIT`` and synthesizes
+    ``_dst_row_number`` in Python. Otherwise the wrapper runs the stored ORM
+    window. A lateral plan that delegates here can use the same fast path.
     """
 
     name: str = "windowed"
 
     def plan(self, request: NestedConnectionRequest, plan: OptimizationPlan) -> bool:
         """Window the child queryset and carry it as a ``to_attr`` Prefetch."""
-        # Lazy import: single_parent_fetch imports lateral_fetch which imports
-        # this module (the same cycle the auto strategy breaks lazily).
+        # Import lazily because the single-parent adapter imports the shared wrapper.
         from .single_parent_fetch import SingleParentWindowQuerySet, single_parent_spec  # noqa: PLC0415 - import cycle
 
         spec = single_parent_spec(request)
@@ -399,20 +593,19 @@ WINDOWED_STRATEGY = WindowedPrefetchStrategy()
 
 
 class AutoNestedConnectionStrategy:
-    """Plan a backend-neutral queryset that chooses by its fetch-time DB alias.
+    """Plan a windowed fetch that can use native lateral SQL at fetch time.
 
-    The lateral backend always carries the complete windowed ORM query as its
-    superclass fallback. Delegating every auto plan to that backend therefore
-    gives Postgres the lateral fast path while every other vendor executes the
-    same bounded window the explicit ``"windowed"`` strategy would have built.
-    The strategy object itself never changes, so an extension's cached plans
-    cannot mix backend-specific planning modes.
+    The lateral strategy handles planning and delegates unsupported plan shapes
+    to the windowed strategy, which can install its single-parent wrapper.
+    For a lateral-capable plan, the executor uses the queryset's effective
+    alias and shape to select native PostgreSQL lateral SQL or the stored
+    ORM window. The strategy instance is stable across aliases.
     """
 
     name: str = "auto"
 
     def plan(self, request: NestedConnectionRequest, plan: OptimizationPlan) -> bool:
-        """Attach a fetch-time vendor-aware, lateral-capable windowed prefetch."""
+        """Delegate prefetch planning to the lateral strategy."""
         # Lazy to break the intentional cycle: lateral_fetch imports this
         # module's request and window-floor primitives.
         from .lateral_fetch import LATERAL_STRATEGY  # noqa: PLC0415 - import cycle
@@ -421,7 +614,7 @@ class AutoNestedConnectionStrategy:
 
 
 #: The shared automatic-strategy singleton. It remains stable across every DB
-#: route; ``LateralQuerySet._fetch_all`` selects by the queryset's actual alias.
+#: route. The lateral executor chooses using the queryset's effective alias.
 AUTO_STRATEGY = AutoNestedConnectionStrategy()
 
 
@@ -436,17 +629,19 @@ def _builtin_strategies() -> Mapping[str, NestedConnectionStrategy]:
 def resolve_strategy(value: object) -> NestedConnectionStrategy:
     """Resolve a strategy selection to an instance, failing loud on typos.
 
-    Accepts a registered name (``"windowed"`` / ``"lateral"``), ``"auto"``
-    (one stable strategy whose lateral-capable queryset chooses from its
-    fetch-time DB alias), or a ``NestedConnectionStrategy`` instance (a
-    consumer-authored backend). ``None`` reads the
+    Accepts a registered name (``"windowed"`` / ``"lateral"``), the stable
+    ``"auto"`` strategy, or a consumer-authored ``NestedConnectionStrategy``
+    instance. When ``"auto"`` produces a lateral-capable plan, the queryset
+    chooses native lateral SQL or its stored ORM window at fetch time using
+    its effective database alias and shape. ``None`` reads the
     ``NESTED_CONNECTION_STRATEGY`` setting, defaulting to ``"windowed"``.
 
     The selection's kind (a name, a class) reads the real class
     (``utils/_narrowing.py::is_str``, which never reads ``__class__``), so a lazy
     proxy of a name (``SimpleLazyObject``) is not a ``str`` and has no ``plan``,
-    and takes the typed rejection. A name is looked up in the registry. The
-    rejection message renders the value's ``repr``.
+    and takes the typed rejection. An unknown string is shown using its
+    ``repr`` and the expected names. Other rejected values are described by
+    their real type.
     """
     if value is None:
         value = getattr(settings, NESTED_CONNECTION_STRATEGY_KEY, "windowed")

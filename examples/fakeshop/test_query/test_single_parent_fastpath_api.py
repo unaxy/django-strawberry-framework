@@ -195,12 +195,7 @@ def test_multi_parent_keeps_window_over_http() -> None:
 
 @pytest.mark.django_db
 def test_single_parent_offset_page_keeps_window_over_http() -> None:
-    """A seek (``after:``) page is not the plain first page, so the window is kept.
-
-    ``IssueType`` is keyset-cursored, so the non-first page is reached with a
-    minted value cursor (the library substrate has no arrayconnection-offset
-    DIRECT_FK connection - see the module docstring).
-    """
+    """A keyset continuation with the minted value cursor retains the window."""
     _seed_periodical("Astro", 3)
 
     first_payload, _ = _capture_as_staff(
@@ -250,15 +245,12 @@ def test_single_parent_keyset_first_page_skips_window_as_staff_over_http() -> No
 
 @pytest.mark.django_db
 def test_single_parent_keyset_seek_page_keeps_window_over_http() -> None:
-    """An ``after:`` seek on the same single-parent connection keeps the windowed body.
+    """Use the shortcut on the first page and keep the window for a keyset seek.
 
-    The fast path exists to reproduce a plain filtered ``LIMIT`` row for row; a
-    keyset seek carries a predicate that shape cannot express, so the recognizer
-    refuses it and the ``ROW_NUMBER() OVER (...)`` window the strategy planned
-    runs instead - correct rows, window kept. The contrast in the same row is the
-    must-not: the FIRST page of the same keyset-cursored connection, same staff
-    viewer, same parent, skips the window. Being keyset-cursored is not what
-    costs the fast path; seeking is.
+    Planning excludes the continuation from the shortcut. A seek predicate
+    would also leave a residual condition at fetch-time recognition. The first
+    request checks the plain query and the continuation checks the remaining
+    titles in the window.
     """
     _seed_periodical("Astro", 4)
 

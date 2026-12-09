@@ -72,12 +72,14 @@ from django_strawberry_framework.optimizer.join_taxonomy import classify_relatio
 from django_strawberry_framework.optimizer.lateral_fetch import (
     LATERAL_STRATEGY,
     LateralQuerySet,
-    _is_window_qual,
     _keyset_seek_quals_match,
     _recognize_lateral_fetch,
     build_lateral_sql,
 )
-from django_strawberry_framework.optimizer.nested_fetch import NestedConnectionRequest
+from django_strawberry_framework.optimizer.nested_fetch import (
+    NestedConnectionRequest,
+    _is_window_qual,
+)
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_KEYSET_SEEK_COUNT,
     WINDOW_ROW_NUMBER,
