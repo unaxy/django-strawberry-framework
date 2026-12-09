@@ -1,19 +1,17 @@
 """Filter input-class BFS factory.
 
-The schema-build layer of the lazy-resolution pipeline (spec-027 Decision 3): the BFS
-that builds every reachable Strawberry input class via the named converter
-``convert_filter_to_input_annotation``. ``DjangoConnectionField`` reads the
-wrapped type's already-resolved ``Meta.filterset_class`` sidecar directly;
-auto-generation of a ``FilterSet`` from ``Meta.fields`` without an explicit
-class is a standing deferred Non-goal
+This schema-build layer of the lazy-resolution pipeline (spec-027 Decision 3) builds
+every reachable Strawberry input class. Related branches reference the generated input
+for their target ``FilterSet``. Leaf annotations come from the published filter instances
+and their lookup operands through ``convert_filter_to_input_annotation``.
+``DjangoConnectionField`` reads the wrapped type's already-resolved
+``Meta.filterset_class`` sidecar directly. Auto-generation of a ``FilterSet`` from
+``Meta.fields`` without an explicit class remains a deferred non-goal
 (spec-027-filters-0_0_8.md #"Auto-generation of `FilterSet`").
 
-The BFS factory consumes resolved ``django-filter`` filter instances --
-NOT a parallel ``FILTER_DEFAULTS`` map -- so the runtime filter shape
-and the GraphQL input shape stay downstream of one decision site
-(spec-027 Decision 4). The finalizer materializes the BFS factory's
-built input classes as module globals at finalize time;
-this module owns build-only.
+The factory reads the same resolved ``django-filter`` instances that determine
+runtime filter behavior (spec-027 Decision 4). This module builds the input
+classes. The finalizer materializes them as module globals.
 """
 
 from __future__ import annotations
@@ -36,15 +34,11 @@ if TYPE_CHECKING:
 
 
 class FilterArgumentsFactory(GeneratedInputArgumentsFactory[FilterSet]):
-    """BFS-build every reachable Strawberry input class for a ``FilterSet``.
+    """Breadth-first input builder for a ``FilterSet``.
 
-    The BFS walk, per-class collision check, idempotent cache, and
-    subclass-rejection guard live in
-    ``utils/inputs.py::GeneratedInputArgumentsFactory`` (the cookbook's
-    ``filter_arguments_factory.py`` BFS algorithm, single-sited with the order
-    side); this subclass supplies the filter-family caches and hooks. The two
-    class-level caches keep their spec-027 Decision 9 names so
-    ``registry.clear()`` and the test suite address them directly:
+    The walk, class-name collision check and input class cache live on
+    ``GeneratedInputArgumentsFactory``; this class supplies the filter-family caches and
+    hooks, under the names fixtures and namespace teardown address:
 
     - ``input_object_types`` -- class-name -> built input class, shared across
       factory instances so repeated builds of the same filterset converge on
@@ -53,12 +47,12 @@ class FilterArgumentsFactory(GeneratedInputArgumentsFactory[FilterSet]):
       ``ConfigurationError`` fires when two distinct filtersets claim the same
       class-derived name.
 
-    The factory does NOT materialize built classes as module globals; that is
-    the finalizer's phase-2.5 contract. ``arguments`` returns the built input
-    class for the root filterset (spec-027 Decision 6).
+    The finalizer materializes the built classes as module globals in phase 2.5.
+    ``arguments`` returns the built input class for the root filterset
+    (spec-027 Decision 6).
 
-    The caches are shared mutable dicts a subclass would inherit rather than
-    isolate; extend by composition (wrap an instance), not inheritance.
+    Use composition to extend the factory because subclasses inherit the
+    mutable caches.
     """
 
     input_object_types: ClassVar[dict[str, type[object]]] = {}

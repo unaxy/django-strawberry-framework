@@ -744,8 +744,9 @@ def test_filterset_metaclass_fields_alias_sees_inherited_meta_fields() -> None:
 
 
 def test_filterset_metaclass_does_not_expand_at_class_creation() -> None:
+    """Class creation leaves expansion uncached even with a string related target."""
+
     class ShelfFilter(FilterSet):
-        # `RelatedFilter("SiblingFilter")` references a class declared LATER.
         class Meta:
             model = library_models.Shelf
             fields = {"code": ["exact"]}
@@ -757,7 +758,6 @@ def test_filterset_metaclass_does_not_expand_at_class_creation() -> None:
             model = library_models.Branch
             fields = {"name": ["exact"]}
 
-    # Class creation succeeded with a string forward reference; nothing cached yet.
     assert ShelfFilter.__dict__.get("_expanded_filters") is None
     assert BranchFilter.__dict__.get("_expanded_filters") is None
 

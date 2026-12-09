@@ -3,7 +3,8 @@
 ``BindAskingFilterForm`` refuses unstorable text before fields clean, prepares a
 missing automatic inner parser before field cleaning, and binds final active values
 after the entire consumer clean. A pipeline may defer that last ask until root and
-logical-arm forms finish native cleaning. Every refusal enters the actual form errors.
+logical-arm forms finish native cleaning and the consumer validation policy accepts
+them. Every refusal enters the actual form errors.
 """
 
 from __future__ import annotations
@@ -145,9 +146,13 @@ class NormalizedFormValue:
 
 @dataclass(frozen=True)
 class FilterFormBindings:
-    """Per-construction metadata held outside data; constructor copies keep current values."""
+    """Per-construction metadata held outside data; constructor copies keep current values.
+
+    ``initial_names`` are the logical names whose normalized patch wrote a form-data key.
+    """
 
     values: Mapping[str, NormalizedFormValue]
+    initial_names: frozenset[str] = frozenset()
 
     def names(self, current: Mapping[str, object]) -> frozenset[str]:
         """Return the logical fields the current constructor data still names."""
@@ -162,19 +167,13 @@ class FilterFormBindings:
 
 
 class _WidgetData(Mapping[str, object]):
-    """Reader overlay for semantic values and explicit current physical entries.
+    """A read-through overlay for widget entries derived from normalized input.
 
-    Untouched values are read only when the widget asks for them: an unrelated
-    disabled field or lazy consumer mapping is never read while copying data.
-    An automatic get reader sees one semantic object; an automatic getlist reader
-    sees its members. A custom opaque grouping cannot be inferred: its Meta.form
-    binds physical keys explicitly, which take precedence over derived entries.
-
-    Derived entries keep plain-dict widget semantics.
-
-    A SelectMultiple asks getlist and receives the derived list whole; a TextInput
-    asks get and receives the SAME list whole. Untouched keys retain the original
-    mapping's getter/list getter behavior. No choice is made from the value type.
+    The get reader returns a derived entry as stored and delegates untouched keys
+    to the consumer mapping without reading their values in advance. For an opaque
+    grouping, the consumer form supplies explicit physical keys. Those keys take
+    precedence over derived entries. The actual field can replace its canonical
+    entry with the prepared JSON value.
     """
 
     _current: Mapping[str, object]
@@ -390,8 +389,8 @@ class BindAskingFilterForm(forms.Form):
 
     The generated owner encloses every consumer ``full_clean`` / ``clean`` /
     ``_post_clean`` call, so the bind ask reads the ``cleaned_data`` they leave. A
-    pipeline defers new bind-only source acquisition until its root and logical
-    forms have finished native cleaning without ordinary errors. An
+    pipeline acquires new bind-only sources after native cleaning and acceptance
+    of its root and logical-arm forms by the consumer validation policy. An
     inherited generated form delegates its ask while the current owner cleans, even
     through multiple public ``Meta.form`` reuse generations. ``_filter_asks`` holds the
     owner's asks (``FilterFormAsks``), stored in the class the filter set builds; each refusal enters
@@ -423,9 +422,10 @@ class BindAskingFilterForm(forms.Form):
         package refuses (``utils/errors.py::unstorable_text``) is refused before any field cleans, and
         cleaning is skipped, so only those refusals are the form's errors; with no such
         text the form cleans as Django cleans it, consumer overrides included, and
-        local or cached-source bind refusals can join its errors. An uncached
-        bind-only source is acquired only after the whole native validation domain
-        has no ordinary form error; raw forms stage their logical siblings too.
+        local or cached-source bind refusals can join its errors. A new bind-only
+        source is acquired after the consumer validation policy accepts the native
+        results for the root and logical-arm forms. Raw forms stage their logical
+        siblings too.
         """
         self._ask_full_clean(super().full_clean)
 

@@ -1,11 +1,10 @@
 """``FilterSet`` + ``FilterSetMetaclass`` - declaration, validation, and the apply pipeline.
 
-Metaclass discovery and cycle-safe expansion, from the lazy-resolution pipeline
-(spec-027 Decision 3), plus the Decision-8 named-helper decomposition of `apply_sync` /
-`apply_async` / `apply`. The metaclass is a verbatim port of
-`django_graphene_filters/filterset.py::FilterSetMetaclass`; `FilterSet`
-mixes the cookbook's cycle-safe `get_filters` into a
-`django_filters.filterset.BaseFilterSet` subclass per spec-027 Decision 5.
+The metaclass adapts related-declaration binding from
+`django_graphene_filters/filterset.py::FilterSetMetaclass` around django-filter's
+class creation. `FilterSet` expands related filters relative to each path and
+coordinates the consumer's form and queryset in the sync and async apply
+pipelines (spec-027 Decisions 3, 5 and 8).
 
 The Decision-4 Relay-vs-scalar conditional lives only inside
 `filter_for_field` / `filter_for_lookup` to keep the runtime override as
@@ -308,8 +307,6 @@ _FILTER_ASYNC_RECOURSE = (
     "await schema.execute() or the async view) instead, or redefine get_queryset "
     "as a sync method."
 )
-
-_NO_FLAT_NAMES: frozenset[str] = frozenset()
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -1200,13 +1197,13 @@ _ALLOWED_FILTERSET_META_KEYS: frozenset[str] = frozenset(
 
 
 class FilterSetMetaclass(_FilterSetMetaclassBase):
-    """Discover `RelatedFilter` declarations and bind them to the new class.
+    """A metaclass that collects and binds related filter declarations.
 
-    Direct port of `django_graphene_filters/filterset.py::FilterSetMetaclass`.
-    Expansion of related filters into per-lookup ORM paths is deferred to
-    `FilterSet.get_filters` so circular `RelatedFilter` references
-    declared in the same module are legal. ``Meta.filter_fields`` aliasing
-    is ``utils/inputs.py::promote_set_meta_fields``.
+    Related-declaration binding adapts
+    `django_graphene_filters/filterset.py::FilterSetMetaclass`.
+    `FilterSet.get_filters` expands related declarations into per-lookup ORM
+    paths after class creation, which lets classes refer to each other.
+    ``utils/inputs.py::promote_set_meta_fields`` handles the ``Meta.filter_fields`` alias.
     """
 
     if not TYPE_CHECKING:
@@ -2759,7 +2756,6 @@ class _PipelineConstruction:
 
     owner: type[object]
     bindings: FilterFormBindings | None
-    flat_names: frozenset[str] = _NO_FLAT_NAMES
     hop_visibility: dict[_HopKey, models.QuerySet[models.Model]] | None = None
     info: object = None
 
@@ -2779,13 +2775,12 @@ def _pipeline_built(
     owner: type[object],
     bindings: FilterFormBindings | None = None,
     *,
-    flat_names: frozenset[str] = _NO_FLAT_NAMES,
     hop_visibility: dict[_HopKey, models.QuerySet[models.Model]] | None = None,
     info: object = None,
 ) -> Generator[None, None, None]:
     """Mark the next intended metaclass constructor as built by the request pipeline."""
     token = _pipeline_build_var.set(
-        _PipelineConstruction(owner, bindings, flat_names, hop_visibility, info),
+        _PipelineConstruction(owner, bindings, hop_visibility, info),
     )
     try:
         yield
@@ -3822,7 +3817,11 @@ class FilterSet(
         self._bind_unavailable_names = set()
         self._suppress_new_bind_hooks = False
         if construction is not None:
-            self._flat_form_names = construction.flat_names
+            self._flat_form_names = (
+                frozenset()
+                if construction.bindings is None
+                else construction.bindings.initial_names
+            )
             self._flat_hop_visibility = construction.hop_visibility
             self._apply_info = construction.info
         elif request is not None:
@@ -4428,16 +4427,13 @@ class FilterSet(
         path from this set until the path reaches a set already on it, which
         contributes its own filters there unexpanded (``_filters_along``). The
         surface is therefore a function of this set and the declarations it
-        reaches alone, whichever set expanded first. Two reasons the cache
-        reads `cls.__dict__` directly instead of `getattr`:
+        reaches alone, whichever set expanded first.
 
-        - A subclass must not inherit its parent's completed
-          `_expanded_filters` cache via MRO.
-        - The metaclass calls `super().__new__()` before stamping
-          `related_filters` onto the new class, and the upstream
-          `super().__new__()` call triggers `get_filters()`; the
-          `__dict__`-based guard prevents the in-flight class from
-          caching a half-built result.
+        The cache lookup reads the class's own namespace so a subclass
+        cannot inherit its parent's completed expansion. Cache writes require the class's own
+        ``related_filters`` map and no unresolved string targets (``should_cache_expansion``).
+        Django-filter calls ``get_filters()`` before the metaclass installs that map, so
+        the in-flight result cannot be cached.
 
         A call re-entering this method while the class is mid-build (a
         captured-branch check whose target reaches back here, a target
@@ -4528,11 +4524,9 @@ class FilterSet(
                             target._lifecycle.guard,
                         ):
                             _ = target._filter_table()
-                # TODO(spec-062 Slice 1): Meta.search_fields - wire
-                # `construct_search(all_filters)` from
-                # `django_strawberry_framework.filters.inputs.LOOKUP_PREFIXES` here.
-                # The prefix map and `construct_search` are spec-027 Decision 2's;
-                # spec-062 owns the consumer surface.
+                # TODO(spec-062 Slice 1): Remove this anchor when the dedicated search compiler lands.
+                # Meta.search_fields belongs to DjangoType (spec-062 Decision 1).
+                # Basic search rejects shortcut prefixes (spec-062 Decision 5).
 
                 # The two-condition cache-write gate (own `related_filters` +
                 # no unresolved string lazy targets) is single-sited in
@@ -6079,6 +6073,7 @@ class FilterSet(
         input_value: object,
         *,
         _bindings: dict[str, NormalizedFormValue] | None = None,
+        _initial_names: set[str] | None = None,
     ) -> dict[str, object]:
         """Translate a Strawberry input dataclass into `django-filter` form data.
 
@@ -6170,6 +6165,8 @@ class FilterSet(
                 field.raw_value,
             ):
                 patch = cls._leaf_form_data(form_key, filter_instance, value)
+                if _initial_names is not None and patch:
+                    _initial_names.add(form_key)
                 data.update(patch)
                 if _bindings is not None:
                     table = filter_lookup_table(cls)
@@ -6191,6 +6188,17 @@ class FilterSet(
                         pending_json=pending_json,
                     )
         return data
+
+    @classmethod
+    def _normalize_bound_input(
+        cls,
+        input_value: object,
+    ) -> tuple[dict[str, object], FilterFormBindings]:
+        """Return ``_normalize_input``'s data and the ``FilterFormBindings`` one construction reads."""
+        bindings: dict[str, NormalizedFormValue] = {}
+        initial_names: set[str] = set()
+        data = cls._normalize_input(input_value, _bindings=bindings, _initial_names=initial_names)
+        return data, FilterFormBindings(MappingProxyType(bindings), frozenset(initial_names))
 
     @classmethod
     def _leaf_form_data(
@@ -6323,22 +6331,13 @@ class FilterSet(
         raw_value: object,
         head_lookups: Collection[str],
     ) -> list[tuple[str, object]] | None:
-        """Return the ``(lookup_attr, value)`` pairs of a per-field operator bag.
+        """Return the ``(lookup_attr, value)`` pairs of a per-field operator bag, else ``None``.
 
-        ``_build_input_fields`` wraps each scalar field's lookups in a
-        nested ``<Field>FilterInputType`` dataclass. The normalizer
-        detects that shape via ``__dataclass_fields__`` (the same sniff
-        ``_normalize_input`` uses to walk Strawberry input dataclasses); we sniff
-        ``__dataclass_fields__`` instead of testing ``isinstance(..., dataclass)``
-        because Strawberry's ``@strawberry.input`` decorator stamps real
-        ``dataclass`` machinery on the class -- ``dataclasses.is_dataclass``
-        would also match, but the attribute sniff is faster and matches
-        the shape upstream uses to introspect input classes.
-        ``RelatedFilter`` boundary values are handled separately via
-        ``_apply_related_constraints`` so this helper does NOT see them.
-        Returns ``None`` for scalar inputs that are not operator bags
-        (``utils/input_values.py::iter_input_items`` walks only a dict or an input
-        dataclass).
+        ``_build_input_fields`` wraps each scalar field's lookups in a nested
+        ``<Field>FilterInputType`` input, read by ``utils/input_values.py::iter_input_items``
+        (``None`` for anything but a dict or an input dataclass); a dict is a bag only when
+        every key names a lookup attr (below). ``RelatedFilter`` boundary values are handled by
+        ``_apply_related_constraints`` and never reach here.
         """
         # A dict reaches a direct ``apply_*`` caller in two shapes that
         # must NOT be conflated:
@@ -6494,10 +6493,10 @@ class FilterSet(
         identical.
 
         ``parent_db`` pins each child base to the parent request's database
-        alias (report Defect 3); ``_depth`` is the shared traversal budget --
+        alias. ``_depth`` is the shared traversal budget:
         the child ``apply_sync`` re-enters at ``_depth + 1`` so a
         self-referential ``RelatedFilter`` is capped with a typed error rather
-        than recursing into a ``RecursionError`` (report Defect 5). ``_branch_path``
+        than recursing into a ``RecursionError``. ``_branch_path``
         is the path of the set being applied; each child re-enters under its own
         (``_branch_key``), so its form errors reach the wire under the key the
         branch's flat copies answer.
@@ -6534,7 +6533,7 @@ class FilterSet(
         _depth: int = 0,
         _branch_path: str = "",
     ) -> dict[str, models.QuerySet[models.Model]]:
-        """Async sibling of `_derive_related_visibility_querysets_sync`.
+        """Derive the child querysets for each active related branch asynchronously.
 
         Runs the child ``apply_async`` with ``run_permissions=False`` for the
         same reason the sync twin passes ``run_permissions=False`` (see there):
@@ -6542,9 +6541,8 @@ class FilterSet(
         so the derivation must not re-fire them. Each branch's rows are awaited
         into ``hop_visibility`` (``_await_declared_hop_rows``) unless a branch or
         flat leaf of this request already put them there, and the child apply
-        receives the map, as in the sync twin. ``parent_db`` (report Defect 3)
-        and ``_depth`` (report Defect 5) thread exactly as in the sync twin, and
-        so does ``_branch_path``.
+        receives the map, as in the sync twin. ``parent_db`` pins the child's database,
+        ``_depth`` advances with each hop and ``_branch_path`` identifies its form errors.
         """
         result: dict[str, models.QuerySet[models.Model]] = {}
         for field_name, declaration, child_input in cls._iter_active_related_branches(input_value):
@@ -8375,7 +8373,10 @@ class FilterSet(
             )()
 
     def _settle_sibling_bind_hooks(self, arms: dict[str, _ProbedArm]) -> None:
-        """Suppress new bind-only owners on this set and every arm when any form has native errors."""
+        """Suppress new bind-only owners when any bound form fails its own validation.
+
+        The root and logical siblings share the held ``is_valid()`` decisions.
+        """
         all_sets = (self, *(probed.instance for probed in arms.values()))
         native_errors = any(
             instance._native_form_is_invalid(instance.form) for instance in all_sets
@@ -8421,17 +8422,16 @@ class FilterSet(
     ) -> FilterSet:
         """Construct one logical sibling over the root rows and retain its actual form."""
         cls = type(self)
-        bindings: dict[str, NormalizedFormValue] = {}
+        data, form_bindings = cls._normalize_bound_input(child_input)
         arm = cls._build_stashed_instance(
-            cls._normalize_input(child_input, _bindings=bindings),
+            data,
             rows,
             self.request,
             self._apply_info,
             self._nested_qs_by_branch_id,
             self._hop_visibility(),
-            input_value=child_input,
             branch_path=path,
-            form_bindings=FilterFormBindings(MappingProxyType(bindings)),
+            form_bindings=form_bindings,
         )
         arm._logic_depth = self._logic_depth + 1
         arm._absent_leaf_verdicts = self._absent_leaf_verdicts
@@ -9236,17 +9236,16 @@ class FilterSet(
             if child_set._bind_asked_form is not form:
                 _ = child_set._finish_known_annotation_validation((), defer_bind=False)
         else:
-            bindings: dict[str, NormalizedFormValue] = {}
+            data, form_bindings = cls._normalize_bound_input(child_input)
             child_set = cls._build_stashed_instance(
-                cls._normalize_input(child_input, _bindings=bindings),
+                data,
                 constrained,
                 self.request,
                 info,
                 nested,
                 hop_visibility,
-                input_value=child_input,
                 branch_path=branch_path,
-                form_bindings=FilterFormBindings(MappingProxyType(bindings)),
+                form_bindings=form_bindings,
             )
             child_set._logic_depth = depth
             child_set._absent_leaf_verdicts = (
@@ -9334,13 +9333,11 @@ class FilterSet(
     ) -> tuple[dict[str, object], object, models.QuerySet[_M], FilterFormBindings]:
         """Return form data, request, constrained rows and widget bindings for both apply paths.
 
-        Captures the verbatim normalize / request / related-constraints
-        sequence both apply paths run identically, before the filterset is
-        built. ``hop_visibility`` is the
-        request-wide hop visibility map the filter set instance reads next.
+        Both apply paths normalize before resolving the request and applying
+        related constraints. The constructed set then reads the same
+        request-wide ``hop_visibility`` map.
         """
-        bindings: dict[str, NormalizedFormValue] = {}
-        data = cls._normalize_input(input_value, _bindings=bindings)
+        data, form_bindings = cls._normalize_bound_input(input_value)
         request = cls._request_from_info(info)
         constrained = cls._apply_related_constraints(
             input_value,
@@ -9350,7 +9347,7 @@ class FilterSet(
             request,
             hop_visibility,
         )
-        return data, request, constrained, FilterFormBindings(MappingProxyType(bindings))
+        return data, request, constrained, form_bindings
 
     @classmethod
     def _build_stashed_instance(
@@ -9362,9 +9359,8 @@ class FilterSet(
         nested_qs_by_branch_id: dict[int, dict[str, models.QuerySet[models.Model]]] | None,
         flat_hop_visibility: dict[_HopKey, models.QuerySet[models.Model]],
         *,
-        input_value: object,
+        form_bindings: FilterFormBindings,
         branch_path: str = "",
-        form_bindings: FilterFormBindings | None = None,
     ) -> Self:
         """Build a filterset over ``constrained`` and stash the per-request state it reads.
 
@@ -9373,8 +9369,7 @@ class FilterSet(
         map as ``_nested_qs_by_branch_id`` and ``_flat_hop_visibility``, so
         ``filter_queryset`` (upstream's one-argument signature) reaches them, and
         ``branch_path`` as ``_branch_path`` so ``_validate_form_or_raise`` keys the
-        form's errors under it. The one
-        construction shared by the top-level apply and every nested-branch sibling.
+        form's errors under it. The root and logical siblings use the same construction.
         """
         # basedpyright: typeshed narrows ``request`` to ``HttpRequest``; upstream only stores it,
         # and the context request need not be a Django one. It rejects ``object`` for
@@ -9382,7 +9377,6 @@ class FilterSet(
         with _pipeline_built(
             cls,
             form_bindings,
-            flat_names=frozenset(name for name, _ in cls._named_leaf_filters(input_value)),
             hop_visibility=flat_hop_visibility,
             info=info,
         ):
@@ -9409,24 +9403,19 @@ class FilterSet(
         _branch_path: str = "",
         _hop_visibility: dict[_HopKey, models.QuerySet[models.Model]] | None = None,
     ) -> models.QuerySet[_M]:
-        """Sync resolver entry point (Decision 8).
+        """Apply the filters synchronously to the resolver's queryset.
 
-        Steps run in the pinned order: derive visibility
-        querysets, the root's and every ``and`` / ``or`` / ``not`` arm's, in tree
-        order (over ``_iter_logic_arms``, as ``apply_async`` does), resolve the
-        request, apply related constraints
-        BEFORE constructing the filterset (so the constraints land in
-        `self.queryset` and propagate through to `.qs`), then permission
-        build the filterset over the constrained rows (``_build_stashed_instance``,
-        stashing ``info`` and both pre-derived maps), permission check, clean its
-        native form once and every logical sibling's (new bind-only sources wait
-        until every sibling has completed native cleaning), the absent-leaf probe
-        of the root set and every ``and`` / ``or`` / ``not`` arm
-        (``_probe_absent_relation_leaves``, ``_probe_logic_arms``), whose recorded
-        verdicts the ``.qs`` read reuses, deriving their hops as it reaches them,
-        and return the lazy queryset: ``filter_queryset(constrained.all())``
-        (django-filter's ``BaseFilterSet.qs``), a filtered clone over the
-        constrained queryset's own model.
+        Derive the root's and every logical arm's related querysets in tree order.
+        Normalize the input, resolve the request and apply related constraints before
+        constructing the FilterSet so its queryset starts with those constraints.
+        Build the FilterSet over the constrained rows, then run permission checks
+        when requested and clean the form. The root and logical siblings each run
+        native cleaning once.
+        New bind-only sources wait until every sibling has completed native cleaning.
+        Probe absent leaves of the root set and every ``and`` / ``or`` / ``not`` arm
+        (``_probe_absent_relation_leaves``, ``_probe_logic_arms``). The ``.qs``
+        read reuses those verdicts, derives their hops as needed and returns the
+        lazy queryset from django-filter's ``BaseFilterSet.qs``.
 
         ``run_permissions`` defaults to ``True`` for every consumer entry
         point; the related-visibility derivation passes ``False``: it invokes
@@ -9440,11 +9429,10 @@ class FilterSet(
         ``_depth`` is the internal related-recursion budget: the visibility
         derivation re-enters this method (``run_permissions=False``) once per
         related hop, so a self-referential ``RelatedFilter`` is capped here with
-        a typed ``ConfigurationError`` instead of a raw ``RecursionError``
-        (report Defect 5). The derivation runs FIRST, so this is the earliest
+        a typed ``ConfigurationError``. The derivation runs first, so this is the earliest
         point the runaway recursion surfaces. The parent queryset's database
         alias (``queryset.db``) is threaded into the derivation so each child
-        visibility hook sees the parent's shard (report Defect 3). ``_branch_path``
+        visibility hook sees the parent's shard. ``_branch_path``
         is the declared path the derivation re-enters under (``""`` for a consumer
         call: the root), stashed on the instance so its form errors carry it.
         ``_hop_visibility`` is the request-wide hop map the derivation hands each
@@ -9494,7 +9482,6 @@ class FilterSet(
             info,
             nested_qs_by_branch_id,
             hop_visibility,
-            input_value=input_value,
             branch_path=_branch_path,
             form_bindings=form_bindings,
         )
@@ -9523,7 +9510,7 @@ class FilterSet(
         _branch_path: str = "",
         _hop_visibility: dict[_HopKey, models.QuerySet[models.Model]] | None = None,
     ) -> models.QuerySet[_M]:
-        """Async sibling of `apply_sync` awaiting every blocking step.
+        """Apply the filters to the resolver's queryset from an async entry point.
 
         Steps:
             1. Await the top-level ``_derive_related_visibility_querysets_async``
@@ -9553,14 +9540,15 @@ class FilterSet(
                ``_apply_common_prelude`` (shared with ``apply_sync``), which
                calls a callable ``RelatedFilter`` ``queryset=``: consumer code
                that may read the ORM.
-            5. Build the root, run its permission pass, and inspect its actual
+            5. Build the root, run its permission pass when requested and inspect its actual
                form for a missing automatic parser. Await that parser's source
                outside the worker when needed, then finish its one native clean.
                Build and native-clean every logical sibling the same way before
                acquiring any new bind-only annotation owner for this input.
-               Native form errors suppress those new owners. On native success,
-               collect the active final values of the same forms, await missing
-               bind-only owners outside the worker, finalize their bind errors,
+               A bound form that fails its own ``is_valid()`` decision suppresses
+               those new owners. When the forms pass that gate, collect their
+               active final values, await missing bind-only owners outside the worker,
+               finalize their bind errors,
                then probe absent walking leaves. Await their needed hops and
                read ``.qs`` in a worker using the captured siblings and verdicts.
                A nested ``RelatedFilter`` child runs its own async pipeline;
@@ -9572,10 +9560,10 @@ class FilterSet(
         filterset's gates fire only once, via the top-level pass (see
         ``apply_sync`` / ``_derive_related_visibility_querysets_sync``).
 
-        ``_depth`` (related-recursion cap, report Defect 5), the parent
-        ``queryset.db`` alias (report Defect 3), ``_branch_path`` and
+        ``_depth`` bounds related recursion, and the parent ``queryset.db`` alias
+        pins each child to that database. Those values, ``_branch_path`` and
         ``_hop_visibility`` thread through the top-level derivations and the arm
-        pre-walk exactly as in ``apply_sync``.
+        pre-walk as in ``apply_sync``.
         """
         cls._assert_logic_depth(_depth)
         flat_hop_visibility = {} if _hop_visibility is None else _hop_visibility
@@ -9620,7 +9608,6 @@ class FilterSet(
                 info,
                 nested_qs_by_branch_id,
                 flat_hop_visibility,
-                input_value=input_value,
                 branch_path=_branch_path,
                 form_bindings=form_bindings,
             )

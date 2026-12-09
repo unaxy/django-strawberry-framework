@@ -210,10 +210,9 @@ viewer cannot see.
   shortcut parity decision and its Postgres guard. Slice 1 retargets the
   stale reservation wording.
 - `filters/sets.py::FilterSet.get_filters` carries a
-  `TODO(spec-062 Slice 1)` comment directing prefix translation to wire in
-  there. This spec supersedes that placement
-  ([Decision 1](#decision-1--search-support-lives-in-filterssearchpy-not-inside-filterset));
-  Slice 1 removes the TODO.
+  `TODO(spec-062 Slice 1)` removal reminder. Slice 1 deletes the reminder
+  when the dedicated compiler lands
+  ([Decision 1](#decision-1--search-support-lives-in-filterssearchpy-not-inside-filterset)).
 - `connection.py::_connection_arguments` generates the `filter:` / `orderBy:`
   field arguments from the type's declared sidecars and explicitly
   documents "The ``search:`` argument is NOT generated".
@@ -525,12 +524,9 @@ helper and must never be presented as the search compiler.
 Alternatives rejected:
 
 - **Wire `construct_search(all_filters)` inside `FilterSet.get_filters`**
-  (the placement the `filters/sets.py` TODO comment sketches): that seam
-  translates prefixed *filter names*, but `search_fields` is a
-  type-level Meta key, not a FilterSet declaration — a type with no
-  `filterset_class` at all must still get a working `search:` argument.
-  Slice 1 deletes the TODO and records the supersession in the module
-  docstring.
+  would translate prefixed *filter names*. A type with `Meta.search_fields`
+  needs a working `search:` argument even when it has no `filterset_class`.
+  Slice 1 deletes the `filters/sets.py` TODO reminder.
 - **A `SearchSet` sidecar class** mirroring `FilterSet` / `OrderSet`:
   over-engineering for a tuple of strings. There is no per-field
   declaration body, no input type, no inheritance story worth a class.

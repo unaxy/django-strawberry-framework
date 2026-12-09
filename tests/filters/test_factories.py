@@ -72,28 +72,18 @@ def test_filter_arguments_factory_visits_every_reachable_filterset() -> None:
 
 
 def test_filter_arguments_factory_bfs_handles_cycle() -> None:
-    """`A -> B -> A` mutual `RelatedFilter`s do not blow the BFS stack."""
-    # Use the package's `tests.filters.fixtures.filtersets` self-referential
-    # fixture: the cookbook-style cycle path is exercised by
-    # `SelfReferentialBranchFilter` whose `RelatedFilter("SelfReferentialBranchFilter")`
-    # resolves back to itself (a degenerate A -> A cycle covers the same
-    # `seen`-set short-circuit branch as A -> B -> A).
-
+    """A self-referential ``RelatedFilter`` builds its input class."""
     factory = FilterArgumentsFactory(SelfReferentialBranchFilter)
-    _ = factory.arguments  # must not recurse forever
+    _ = factory.arguments
     assert "SelfReferentialBranchFilterInputType" in FilterArgumentsFactory.input_object_types
 
 
 def test_filter_arguments_factory_dedupes_target_enqueued_twice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A diamond ``A -> {B, C} -> D`` enqueues ``D`` twice; the BFS dedups it.
+    """Both parents enqueue the shared child before its first visit.
 
-    Unlike the ``A -> B -> A`` cycle (caught by the enqueue-time
-    ``target not in seen`` gate), a diamond enqueues the shared child ``D``
-    from both sibling parents BEFORE ``D`` is popped, so the pop-time
-    seen gate prevents the duplicate traversal. The input cache
-    independently prevents a second build, so the row counts traversal reads.
+    The pop-time seen check skips its second queue entry.
     """
 
     class DFilter(FilterSet):
@@ -159,7 +149,10 @@ def test_filter_arguments_factory_dedupes_target_enqueued_twice(
 
 
 def test_filter_arguments_factory_collision_raises_on_distinct_class_with_same_name() -> None:
-    """Two distinct `FilterSet`s named `DupFilter` in different modules -> ConfigurationError."""
+    """Distinct ``FilterSet`` classes can claim one generated name.
+
+    The factory raises ``ConfigurationError`` for the second ``DupFilterInputType`` claim.
+    """
 
     class DupFilter(FilterSet):
         class Meta:
@@ -193,22 +186,11 @@ def test_filter_arguments_factory_collision_raises_on_distinct_class_with_same_n
 
 
 def test_filter_arguments_factory_rejects_flattened_field_collision() -> None:
-    """Two members whose paths flatten to one python attr must fail loud, not drop one.
+    """The factory refuses two members that flatten to one input name.
 
-    ``flatten_lookup_path`` maps a relation traversal ``branch__name`` and a
-    declared / scalar ``branch_name`` onto the SAME python attr ``branch_name``
-    (and the SAME GraphQL name ``branchName``). Both survive
-    ``get_filters()`` as distinct entries, but the generated input dataclass and
-    the ``_field_specs`` provenance table are keyed by that one attr, so the
-    second member would silently overwrite the first -- the declared
-    ``branch__name`` exact filter would vanish from the public schema with no
-    error. This is the exact silent-drop class the schema build
-    (``_refuse_field_name_collisions``) and the write-input surfaces
-    (``iter_input_field_collisions``) already reject; the generated filter input
-    surface must reject it too. Without the guard in
-    ``utils/inputs.py::emit_set_input_field_triples`` the build silently emits a
-    single ``branchName`` field (the collision is invisible); with it the build
-    raises an actionable ``ConfigurationError`` naming both offending members.
+    A declared ``branch_name`` filter and a ``branch__name`` lookup in ``Meta.fields``
+    generate the same input attribute. The factory raises ``ConfigurationError`` naming
+    both members.
     """
 
     class ShelfFlattenCollide(FilterSet):
@@ -249,12 +231,10 @@ def test_filter_arguments_factory_idempotent_repeated_arguments() -> None:
 
 
 def test_filter_arguments_factory_input_shape_matches_runtime_filter_for_relay_target() -> None:
-    """A Relay-shaped M2M target -> input annotation forwards to the target's input class.
+    """The Relay M2M field infers a ``GlobalIDMultipleChoiceFilter``.
 
-    The input shape is downstream of the resolved filter instance
-    (`GlobalIDMultipleChoiceFilter` for the M2M cardinality), and the factory
-    produces an `Annotated[...]` lazy reference to the target filterset's
-    input class.
+    The declared ``RelatedFilter`` gives ``genres`` a lazy reference to
+    ``GenreFilterInputType``.
     """
 
     class GenreType(DjangoType):
@@ -432,7 +412,7 @@ def _range_case_variant_members() -> type[FilterSet]:
 
 
 def _prefix_case_variant_members() -> type[FilterSet]:
-    """``MY_price`` and ``my_price`` mint one bag name: lookups of two filter classes."""
+    """Build the set whose two ``CharFilter`` lookups claim the same bag name."""
 
     class PrefixCaseFilter(FilterSet):
         MY_price = CharFilter(field_name="name")

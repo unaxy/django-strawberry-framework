@@ -1252,7 +1252,7 @@ def test_phase_2_5_orphan_validation_lists_every_orphan_filterset() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_phase_2_5_subpass_3_materializes_input_classes_as_module_globals() -> None:
+def test_filter_finalization_materializes_input_classes_as_module_globals() -> None:
     """The materialize pass writes ``BookFilterInputType`` to the inputs module globals."""
 
     class BookFilter(FilterSet):

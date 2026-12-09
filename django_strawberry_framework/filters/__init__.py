@@ -8,12 +8,8 @@ finalizer's phase 2.5 wires the orphan check that compares
 `_helper_referenced_filtersets` against the set of
 `Meta.filterset_class`-wired filtersets.
 
-Note: `Filter` re-exported here IS `django_filters.Filter` itself (a
-plain re-export, not a subclass), surfaced under this package's namespace
-so consumers writing a custom `method=` filter import one base class from
-`django_strawberry_framework.filters`. It deliberately shadows the
-upstream name; reach for `django_filters.Filter` directly only if you
-need to distinguish the two.
+`Filter` is the `django_filters.Filter` class. Consumers writing custom
+`method=` filters can import it alongside `FilterSet`.
 """
 
 from __future__ import annotations
@@ -42,14 +38,10 @@ from .base import (
 from .inputs import INPUTS_MODULE_PATH
 from .sets import FilterSet, FilterSetMetaclass
 
-# Ledger of `FilterSet`s referenced through the spec-027 Decision 11
-# consumer helper (`FilterInput[...]` or `filter_input_type(...)`). Cleared via the
-# `register_subsystem_clear` row below (owner
-# ``filters.helper_references``) so ``registry.clear()`` replays
-# the callback -- not via a cycle-safe local import inside
-# ``TypeRegistry.clear``. The finalizer's phase 2.5 subpass 4 compares this set
-# against the set of `Meta.filterset_class`-wired filtersets and
-# raises `ConfigurationError` for orphans.
+# Track the FilterSets referenced by either resolver annotation. The finalizer
+# checks these references against sets wired via `Meta.filterset_class`
+# before materializing input classes.
+# `TypeRegistry.clear()` resets the ledger through its registered callback.
 _helper_referenced_filtersets: set[type[FilterSet]] = set()
 
 register_subsystem_clear(_helper_referenced_filtersets.clear, owner="filters.helper_references")
@@ -85,10 +77,7 @@ def filter_input_type(filterset_class: type[FilterSet]) -> object:
     ``django_strawberry_framework.filters.inputs``.
 
     Args:
-        filterset_class: A ``FilterSet`` subclass. Validated eagerly --
-            the call raises ``TypeError`` for any non-``FilterSet``
-            argument so consumers catch misuse at the resolver-declaration
-            site instead of at schema-build time.
+        filterset_class: A ``FilterSet`` subclass. Validation runs when the annotation is evaluated.
 
     Raises:
         TypeError: ``filterset_class`` is not a ``FilterSet`` subclass.
@@ -103,14 +92,14 @@ _FilterSetT = TypeVar("_FilterSetT", bound=FilterSet)
 class FilterInput(Generic[_FilterSetT]):
     """Type-checkable annotation for a resolver's ``filter:`` argument.
 
-    ``FilterInput[MyFilter]`` evaluates to exactly what
-    ``filter_input_type(MyFilter)`` returns (same ``TypeError`` for a
-    non-``FilterSet``, same ledger entry for the finalizer's orphan check),
-    so Strawberry builds the identical ``filter: MyFilterInputType``
-    argument. A call is not a valid type expression, so a type checker
-    rejects ``filter_input_type(MyFilter)`` in an annotation; it reads this
-    spelling as a generic class whose parameter is bound to ``FilterSet``,
-    and rejects ``FilterInput[NotAFilterSet]`` statically::
+    ``FilterInput[MyFilter]`` returns a ``LazyType`` equal to
+    ``filter_input_type(MyFilter)``'s and records the same ledger entry, so
+    Strawberry builds the same ``filter: MyFilterInputType`` argument; each
+    spelling's ``TypeError`` names that spelling. A call is not a valid type
+    expression, so a type checker rejects ``filter_input_type(MyFilter)`` in
+    an annotation; it reads this spelling as a generic class whose parameter
+    is bound to ``FilterSet``, and rejects ``FilterInput[NotAFilterSet]``
+    statically::
 
         def books(
             self,
@@ -126,7 +115,7 @@ class FilterInput(Generic[_FilterSetT]):
     """
 
     def __class_getitem__(cls, filterset_class: object) -> object:
-        """Return the ``filter_input_type(filterset_class)`` annotation.
+        """Return a descriptor equal to the call form's annotation.
 
         Raises:
             TypeError: ``filterset_class`` is not a ``FilterSet`` subclass.

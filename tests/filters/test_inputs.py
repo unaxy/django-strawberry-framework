@@ -2889,7 +2889,7 @@ def test_filter_input_type_rejects_non_filterset() -> None:
 
 
 def test_filter_input_subscript_returns_the_filter_input_type_annotation() -> None:
-    """`FilterInput[MyFilter]` is the same `LazyType` the call form returns."""
+    """The subscript lazy descriptor compares equal to the call form's result."""
 
     class MyFilter(FilterSet):
         class Meta:
@@ -3160,11 +3160,9 @@ def test_convert_filter_to_input_annotation_typed_filter_uses_model_scalar() -> 
 def test_filter_convert_and_normalize_ride_shared_kind_table(
     function: Callable[..., object],
 ) -> None:
-    """Convert and normalize walk one most-specific-first filter-class table.
+    """Both converters use the same kind table and its final catch-all.
 
-    Two independent ``isinstance`` chains could drift apart, so both pass their
-    handlers to ``_dispatch_filter_kind``, which zips them with
-    ``_FILTER_INPUT_KIND_TYPES``; ``object`` is last (the catch-all arm).
+    Dispatch requires one handler per kind.
     """
     names = function.__code__.co_names
     assert "_dispatch_filter_kind" in names
@@ -3726,7 +3724,7 @@ def test_convert_filter_to_input_annotation_derives_enum_for_choice_fields_on_li
 
 
 def test_element_annotation_fallback_branches_when_model_field_is_none() -> None:
-    """`_element_annotation` checks form field when model_field is None, fallback to str."""
+    """Without an operand, a built integer form field gives int and a missing field gives str."""
 
     class IntTypedFilter(TypedFilter):
         field_class = forms.IntegerField
@@ -3737,12 +3735,10 @@ def test_element_annotation_fallback_branches_when_model_field_is_none() -> None
         def field(self) -> forms.Field:
             raise AttributeError("This consumer field cannot be built.")
 
-    # Form field present -> resolved via `_scalar_from_form_field`
     assert (
         convert_filter_to_input_annotation(IntTypedFilter(), None, None, FilterSet) == int | None
     )
 
-    # Neither model field nor form field -> fallback to `_scalar_from_model_field(None)` (`str`)
     assert (
         convert_filter_to_input_annotation(NoFieldTypedFilter(), None, None, FilterSet)
         == str | None

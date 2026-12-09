@@ -5,10 +5,9 @@ lazy-resolution pipeline (spec-027 Decision 3), plus the five parity-floor
 primitives (spec-027 Decision 4):
 
 - `Filter` re-exported from `django_filters` for surface continuity.
-- `TypedFilter` -> `ArrayFilter` / `RangeFilter` / `ListFilter`: same contract as
-  the matching `graphene_django/filter/filters/*.py` primitive minus the
-  Graphene `_input_type` constructor argument (the Strawberry-side
-  annotation is derived later by `convert_filter_to_input_annotation`).
+- `TypedFilter` provides the common base for `ArrayFilter`, `RangeFilter` and
+  `ListFilter`. `convert_filter_to_input_annotation` infers the Strawberry
+  input type from the published filter and its resolved lookup field.
 - `GlobalIDFilter` / `GlobalIDMultipleChoiceFilter`: same contract as the
   matching Graphene primitive with the decode step substituted to
   `strawberry.relay.GlobalID.from_id(value)` per spec-027 Decision 4.
@@ -496,6 +495,12 @@ def _declared_field_name(filter_instance: Filter) -> str:
     return introspection.text(field_name)
 
 
+def _bound_walked_lookup(filter_instance: Filter) -> tuple[str, str]:
+    """Return the field path and remaining lookup expression for the filter's current binding."""
+    parent: BaseFilterSet | None = getattr(filter_instance, "parent", None)
+    return _filterset_walked_lookup(parent, filter_instance)
+
+
 def _bound_field_name(filter_instance: Filter) -> str:
     """Return the ORM path a per-request filter walks: ``_filterset_walked_lookup``'s first part.
 
@@ -504,8 +509,7 @@ def _bound_field_name(filter_instance: Filter) -> str:
     (``field_name="shelf", lookup_expr="tier__in"``) answers the path Django walks
     (``shelf__tier``); the filter's own ``field_name`` stays as declared.
     """
-    parent: BaseFilterSet | None = getattr(filter_instance, "parent", None)
-    return _filterset_walked_lookup(parent, filter_instance)[0]
+    return _bound_walked_lookup(filter_instance)[0]
 
 
 def _bound_lookup_expr(filter_instance: Filter) -> str:
@@ -515,8 +519,7 @@ def _bound_lookup_expr(filter_instance: Filter) -> str:
     lookup_expr="tier__in"``, the filter's own ``lookup_expr`` wherever no relation is
     crossed past its ``field_name``.
     """
-    parent: BaseFilterSet | None = getattr(filter_instance, "parent", None)
-    return _filterset_walked_lookup(parent, filter_instance)[1]
+    return _bound_walked_lookup(filter_instance)[1]
 
 
 def _bound_resolved_field(
@@ -715,10 +718,7 @@ def _integer_transform_output(filter_instance: Filter, query: Query) -> ModelFie
     wrapper around the ``output_field`` its native ``cached_col`` exposes, so
     only an actual transform node or starting expression establishes one.
     """
-    field_name, lookup_expr = (
-        _bound_field_name(filter_instance),
-        _bound_lookup_expr(filter_instance),
-    )
+    field_name, lookup_expr = _bound_walked_lookup(filter_instance)
     operand = _query_lookup_operand(query, field_name, lookup_expr)
     if operand is None:
         return None
@@ -802,10 +802,11 @@ def _lookup_operand(column: ConcreteField, lookup_expr: str) -> _LookupOperand |
 class _ResolvedField(NamedTuple):
     """The model field a filter's ORM path names, and the ORM path that names its column.
 
-    ``path`` is the filter's own ``field_name`` except for a path ending on a
-    relation-valued primary key, where it continues through each key's target field to
-    the column the key stores (``pk__id``, ``kiosk__pk__venue_ptr__id``). Django reads
-    that path on the key's own column, with no join, and applies the column's lookups:
+    ``path`` is the path Django walks (``_filterset_walked_lookup``; a ``method=`` filter
+    keeps its declared one) except for a path ending on a relation-valued primary key, where
+    it continues through each key's target field to the column the key stores (``pk__id``,
+    ``kiosk__pk__venue_ptr__id``). Django reads that path on the key's own column, with no
+    join, and applies the column's lookups:
     an integer column's ``gte`` / ``lte`` read a bound past its range as widening or
     matching nothing, where the relation's lookups bind it raw. ``field`` is ``None`` for a
     path naming no field.
@@ -879,6 +880,16 @@ def _filterset_lookup_source_field(
     path, lookup_expr = _filterset_walked_lookup(filterset, filter_instance)
     if read_attr(filter_instance, "method", None) is not None:
         return _model_resolved_field(model, path).field
+    return _model_lookup_source_field(model, path, lookup_expr)
+
+
+@cache
+def _model_lookup_source_field(
+    model: type[models.Model],
+    path: str,
+    lookup_expr: str,
+) -> ModelField | None:
+    """Resolve the source field over the model alone for the current walked filter pair."""
     try:
         head, _start, _leftover = split_lookup(Query(model), LOOKUP_SEP.join((path, lookup_expr)))
     except FieldError:
@@ -938,19 +949,21 @@ def _filterset_lookup_operand(
     (``pk`` read as the column its key stores). One naming none is split as
     ``Query.build_filter`` splits a filter argument (``Query.solve_lookup_type``),
     starting at the final field Django resolves (``_query_lookup_operand``), with its
-    transforms walked ahead of the ``lookup_expr``. ``None`` for a filterset with
-    no model, a path Django refuses (a name naming nothing, a ``FilteredRelation`` alias
-    only the queryset a filter runs on holds), or one whose remainder is no transform of
-    the field its path reaches (a relation takes its own lookups, never its target key's
-    transforms, so ``tag__year`` and a queryset annotation past a relation, ``series__handle``, read
-    none). The path is the one Django walks (``_filterset_walked_lookup``): a
+    transforms walked ahead of the ``lookup_expr``. The operand's field is ``None``
+    when there is no model or the field path cannot be resolved. An unresolved field path
+    can be a name Django refuses (a name naming nothing, a ``FilteredRelation`` alias
+    only the queryset a filter runs on holds) or a path whose remainder is no transform of
+    the field it reaches. A relation takes its own lookups, so the field path can fail
+    with a target-key transform (``tag__year``) or a queryset annotation past the relation
+    (``series__handle``). The path is the one Django walks (``_filterset_walked_lookup``): a
     ``lookup_expr`` continuing it across a relation (``field_name="shelf",
     lookup_expr="topic__icontains"``) answers the column it reaches, as
     ``field_name="shelf__topic"`` does. A field the path names answers itself where the
     walk reads no transform: a relation, a crossing pair on a filter holding a ``filter``
-    of its own included (it reads its pair as declared). A ``method=`` filter answers
-    its model field: its own method, not a lookup, receives the value, so it is published
-    and cleaned by the column.
+    of its own included (it reads its pair as declared). A ``method=`` filter reports
+    its model field for metadata. Its form determines cleaning before the method receives
+    the value. A projected child uses the operand from its original filter declaration
+    in the child set.
 
     The lookup is the walk's answer past the transforms (``_lookup_operand``), and the
     filter's own ``lookup_expr`` (``isnull`` by name) wherever the field is not read off
@@ -1044,7 +1057,7 @@ def _bound_lookup_lhs_path(filter_instance: Filter, field_name: str) -> str | No
 
 
 def _names_null_test(lookup_expr: str) -> bool:
-    """Whether a ``lookup_expr`` no walk resolved names Django's null test: ``isnull``."""
+    """Return whether an unresolved lookup is spelled ``isnull``."""
     return lookup_expr == "isnull"
 
 
@@ -1600,16 +1613,11 @@ class _ElementCleanedFilter(_ColumnCleanedFilter):
 class ArrayFilter(_ElementCleanedFilter):
     """Filter shaped for PostgreSQL `ArrayField` columns.
 
-    Same contract as `graphene_django/filter/filters/array_filter.py::ArrayFilter`.
-    The custom `method` setter swaps in `ArrayFilterMethod` so a
-    consumer-supplied `method=` callable does not short-circuit on
-    empty-list input - the empty list is a valid filter value here, unlike
-    the default `FilterMethod` contract.
+    An empty list is an array lookup operand when the filter applies its own lookup.
+    A method filter receives the list, including an empty list, through ``ArrayFilterMethod``.
 
     Empty-list contract:
-        `[]` is intentionally treated as a real value (not an
-        `EMPTY_VALUES` short-circuit). The downstream meaning depends
-        entirely on the bound `lookup_expr`:
+        Without a method, the downstream meaning depends on the bound lookup.
 
         - `__contains=[]` matches every row on Postgres `ArrayField`
           (every list contains the empty list as a subset).
@@ -1624,8 +1632,9 @@ class ArrayFilter(_ElementCleanedFilter):
         at all (or send `None`, which short-circuits to the unfiltered
         queryset).
 
-    Each element is cleaned by the form field of the ``gte`` filter for the value it
-    compares, the column's or a transform output's, an ``ArrayField`` column's innermost
+    A method on a relation can receive the members as supplied. When the filter resolves an
+    element cleaner, each element is cleaned by the form field of the ``gte`` filter for the
+    value it compares, the column's or a transform output's, an ``ArrayField`` column's innermost
     ``base_field``'s, a relation's key column's (``_ElementField``), so an element that value
     cannot hold is a form error rather than a value handed to the ORM, a text element is
     stripped and a naive datetime element made aware; over a path only the queryset its
@@ -1985,7 +1994,7 @@ class RangeFilter(_ColumnCleanedFilter):
         if start is None and end is None:
             return qs
         resolved = _bound_resolved_field(self)
-        field_name, lookup_expr = _bound_field_name(self), _bound_lookup_expr(self)
+        field_name, lookup_expr = _bound_walked_lookup(self)
         if (resolved is None or resolved.field is None) and (
             actual_field := _query_path_field(qs.query, field_name)
         ) is not None:
@@ -2082,11 +2091,7 @@ def _integer_compared_column(
     scoped terminal whose synthetic parent has no queryset of its own.
     """
     operand = (
-        _query_lookup_operand(
-            query,
-            _bound_field_name(filter_instance),
-            _bound_lookup_expr(filter_instance),
-        )
+        _query_lookup_operand(query, *_bound_walked_lookup(filter_instance))
         if query is not None
         else _bound_lookup_operand(filter_instance)
     )
@@ -2152,14 +2157,14 @@ class ListFilter(_ElementCleanedFilter):
     field class is project or third-party code is not judged. A set publishing one whose
     Django lookup compares one value (django-filter's default ``exact``, ``gte``,
     ``icontains``, ``isnull``, ``year``) refuses it (``refuse_listless_lookup``); a
-    ``method=`` filter receives the list whatever its ``lookup_expr``.
+    ``method=`` filter receives the list, including an empty list, whatever its ``lookup_expr``.
 
-    Same contract as `graphene_django/filter/filters/list_filter.py::ListFilter`:
-    an empty list short-circuits to `qs.none()` (or a new queryset over every
-    row when `exclude=True`) instead of being normalized into a "no value
-    supplied" pass-through. Each element is cleaned by the form field of the ``gte``
-    filter for the value it compares, the column's or the output's of the transforms
-    between it and the lookup (``year__in``'s ``IntegerField``; ``_ElementField``), a
+    When the filter applies its own lookup, an empty list is an explicit empty-set predicate,
+    which matches no rows or all current rows when ``exclude=True``. A method on a relation
+    can receive the members as supplied. When the filter resolves an element cleaner, each
+    element is cleaned by the form field of the ``gte`` filter for the value it compares,
+    the column's or the output's of the transforms between it and the lookup
+    (``year__in``'s ``IntegerField``; ``_ElementField``), a
     relation's the target column Django compares it on, its ``to_field``, else the primary
     key (``field_name="tag"`` cleans as ``<relation>__<that column>``; an ``ArrayField``
     key's members pass as sent, ``_ElementField``), as the generated
@@ -2349,15 +2354,11 @@ class IntegerRangeFilter(BaseRangeFilter, NumberFilter):
     def filter(self, qs: models.QuerySet[_M], value: object) -> models.QuerySet[_M]:
         """Apply the range as a decomposed ``gte`` + ``lte`` pair (never a raw ``BETWEEN``).
 
-        The ``isinstance`` shape check is the only emptiness probe: the shapes
-        an ``EMPTY_VALUES`` membership would skip (``None`` / ``""`` / ``()``)
-        all take the shape check's skip arm, and no comparison runs against the
-        value. Iterating an accepted ``list`` / ``tuple`` is the value's own
-        behaviour, and whatever it raises propagates.
+        Return the queryset unchanged when the input is neither a list nor a tuple,
+        or when the copied bounds contain other than two elements. Copying an accepted
+        container uses its iterator and propagates any exception it raises.
         """
         if not is_list_or_tuple(value):
-            # Explicit empty / None / a non-sequence: keep django-filter's skip
-            # (no bounds supplied).
             return qs
         bounds: list[object] = list(value)
         if len(bounds) != _RANGE_BOUNDS:

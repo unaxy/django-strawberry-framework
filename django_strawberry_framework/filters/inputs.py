@@ -169,8 +169,7 @@ if TYPE_CHECKING:
 INPUTS_MODULE_PATH: str = "django_strawberry_framework.filters.inputs"
 
 
-# Search-prefix vocabulary for the planned `Meta.search_fields` surface
-# (spec-027 Decision 2); consumed by `construct_search` below.
+# Search-key prefixes translated by ``construct_search``.
 LOOKUP_PREFIXES: dict[str, str] = {
     "^": "istartswith",
     "=": "iexact",
@@ -296,27 +295,11 @@ LOGIC_OPERATORS_BY_PYTHON_ATTR: Mapping[str, LogicOperatorDescriptor] = MappingP
 )
 
 
-# Provenance table populated by ``_build_input_fields`` and consulted at
-# runtime by ``FilterSet._normalize_input`` and ``normalize_input_value``.
-# Cleanup contract: keyed by ``(FilterSet subclass, python_attr)`` and
-# emptied ONLY by ``clear_filter_input_namespace`` (driven by
-# ``registry.clear()``), so a consumer test suite that reloads model / filter
-# modules WITHOUT routing through ``registry.clear()`` retains stale entries.
-#
-# spec-027 Decision 9 namespace lifecycle. Mechanics live in
-# ``utils/inputs.py::make_set_input_namespace`` (heavy clear: ledger +
-# field_specs + factory caches + ``_lifecycle`` binding). This module keeps
-# the spec-named public callables and the disjoint per-subsystem ledgers.
-# ``materialize_input_class(name, cls)`` sets ``cls`` as a real module global of
-# ``filters.inputs`` (``utils/inputs.py::materialize_generated_input_class``:
-# idempotent per ``(name, cls)``, a distinct class under a taken name raises).
-# ``clear_filter_input_namespace()`` resets the ledger, ``_field_specs``, the
-# ``FilterArgumentsFactory`` caches and every ``FilterSet`` subclass's
-# ``_lifecycle`` binding attrs for a fresh build, and leaves class objects parked in
-# ``filters.inputs.__dict__``, per the parked-globals lifecycle stated on
-# ``utils/inputs.py::make_input_namespace``: that keeps a held
-# ``strawberry.lazy(...)`` LazyType resolving across a reload that does not also
-# reload the holder.
+# _build_input_fields writes the field specs. Active-field traversal reads the field-spec map
+# keyed by set class and Python attribute.
+# The aliases below expose the shared generated-input construction from
+# ``utils/inputs.py::make_set_input_namespace``. Its ``make_input_namespace`` sibling explains
+# why generated classes remain module globals for existing Strawberry lazy references.
 _materialized_names: dict[str, type[object]]
 _field_specs: dict[tuple[type[object], str], FieldSpec]
 materialize_input_class: MaterializeFn
@@ -341,7 +324,8 @@ def _scalar_from_form_field(form_field: object) -> object:
     that class's scalar. A form field no row covers (a bare ``forms.Field``, a consumer
     ``forms.Field`` subclass with its own ``to_python``) publishes ``String``: a
     django-filter form cleans the text of a querystring, so text reaches every filter
-    form, where ``convert_form_field`` refuses such a field for a form mutation.
+    form. The mutation converter also uses ``String`` for an exact ``forms.Field``.
+    It refuses an unmatched scalar subclass.
     """
     scalar = form_field_scalar(form_field)
     return str if scalar is None else scalar
@@ -905,7 +889,7 @@ def _typed_by_cleaning_form(
     form_fields: tuple[object, ...],
     filterset_cls: type[FilterSet],
 ) -> bool:
-    """Whether the form fields cleaning a value of a column holding values as given type it.
+    """Report whether the form fields type a value of a column that stores it as given.
 
     They do unless every one passes the value through (``_passes_value_through``: a bare
     ``Filter`` or ``TypedFilter`` hands the column the JSON value as sent); a kind the
@@ -1747,7 +1731,7 @@ def _element_annotation(
     owner_definition: DjangoTypeDefinition | None,
     filterset_cls: type[FilterSet],
 ) -> object:
-    """Single-element Strawberry type with the MODEL FIELD as source of truth.
+    """Return a Strawberry element type from the operand field or the filter's form.
 
     A backing model field's choices become the shared GraphQL enum and its
     column type becomes the scalar (including the ``BigInt`` scalar for 64-bit
@@ -1787,12 +1771,9 @@ def _element_annotation(
     refuses one whose own form and lookup answer no value of that type
     (``_refuse_form_serving_no_value``).
 
-    Known contract limit: a custom ``method=`` filter whose ``field_name`` names no column
-    has no backing ``model_field``, so its element type is inferred from the
-    ``django-filter`` form field and a CSV/list ``method=`` filter therefore
-    yields ``list[str]`` even when the column it ultimately queries is an
-    ``int``. To get a typed element on a method filter, back it with a model
-    field (``field_name=``) or declare the input annotation explicitly.
+    Without an operand field, the filter's built form field supplies the scalar. A missing
+    field or an unmapped form field defaults to ``str``. A CSV or list arm uses that scalar for
+    each member.
     """
     scalar = _element_scalar(filter_instance, model_field, filterset_cls)
     if scalar is not None:
@@ -1814,7 +1795,8 @@ def _element_scalar(
 ) -> object | None:
     """Return the scalar ``_element_annotation`` publishes, ``None`` for a choice column's enum.
 
-    Builds nothing, so ``publishes_json_value`` asks it at request time.
+    The lookup skips enum creation. With no operand field, it reads the form field on a
+    copy of the filter. ``publishes_json_value`` uses it at request time.
     """
     if isinstance(filter_instance, TextPatternFilter):
         return str
@@ -1951,9 +1933,8 @@ def _json_value_of(scalar: object) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-# Most-specific-first filter-class order. Convert and normalize both walk this
-# via ``_dispatch_filter_kind`` so a new primitive cannot be typed on one ladder and
-# coerced on the other. The consumer model-choice pair sits after
+# Most-specific-first order shared by annotation, normalization and JSON classification
+# through ``_dispatch_filter_kind``. The consumer model-choice pair sits after
 # the package relation primitives and before ``BaseCSVFilter`` (its ``in``
 # wrapper is both) and ``ChoiceFilter`` (which ``ModelChoiceFilter``
 # subclasses). ``MultipleChoiceFilter`` (with django-filter's
@@ -1965,10 +1946,8 @@ def _json_value_of(scalar: object) -> str | None:
 # A bare ``TypedFilter`` (List / Array / Range already matched) is typed as one
 # element, so normalize hands it the scalar the ChoiceFilter and catch-all arms
 # hand theirs, never the multiple-choice list a class pairing it with
-# ``MultipleChoiceFilter`` would otherwise reach. Last entry is ``object`` (the
-# original ``else``): convert's method-filter / ``isnull`` / scalar arm,
-# normalize's unwrap. A duck-typed non-``Filter`` still reaches that arm, so a
-# malformed filter object is rejected with a typed ``ConfigurationError``.
+# ``MultipleChoiceFilter`` would otherwise reach. The final ``object`` row is the
+# catch-all for annotation, normalization and JSON classification.
 _FILTER_INPUT_KIND_TYPES: tuple[type[object] | tuple[type[object], ...], ...] = (
     GlobalIDMultipleChoiceFilter,
     GlobalIDFilter,
@@ -2272,23 +2251,19 @@ def normalize_input_value(
 ) -> object:
     """Translate a Strawberry-shaped input value into ``django-filter`` form-data.
 
-    Returns one of three shapes (spec-027 Decision 4):
+    A filter that consumes a single form-data key gets one value.
+    The form-data caller decides whether a mapping is one JSON value
+    (``filters/sets.py::FilterSet._leaf_form_data``).
 
-    - a scalar value (``str`` / ``int`` / wire-form GlobalID string /
-      enum ``.value``) when the filter consumes a single form-data key;
-      a member of a generated choice-column filter's enum
-      (``EnumChoiceFilter`` / ``EnumLookupFilter``) becomes
-      ``EnumMemberValue(member.value)`` instead, so every member is a value
-      on every lookup that publishes it (``BLANK`` filters ``""``, a
-      ``"null"``-valued member filters ``"null"``) while a raw string keeps
-      django-filter's form-data handling (``""`` skips, ``"null"`` on a
-      ``ChoiceFilter`` is ``IS NULL``). A GlobalID is kept in its base64
-      wire form (not pre-decoded to a bare ``node_id``) so the bound filter
-      can validate its ``type_name`` before decoding;
-    - a ``dict`` when the filter publishes a ``JSON`` value (``publishes_json_value``):
-      one JSON object, bound under the filter's one form-data key;
-    - a ``list`` when ``django-filter`` consumes a list;
-    - a ``_RangeFormPatch`` when the filter consumes the two form-data keys
+    - Scalars pass through, and enum members yield their values. The generated
+      ``EnumChoiceFilter`` and ``EnumLookupFilter`` use ``EnumMemberValue(member.value)``
+      so published members keep their literal values (``BLANK`` filters ``""`` and a
+      ``"null"``-valued member filters ``"null"``). Raw strings keep django-filter's
+      form-data handling (``""`` skips and ``"null"`` on a ``ChoiceFilter`` is ``IS NULL``).
+      A GlobalID stays in its base64 wire form so the bound filter can validate its
+      ``type_name`` before decoding.
+    - A list-consuming filter gets a ``list``.
+    - A range filter gets a ``_RangeFormPatch`` for the two form-data keys
       its range widget reads (``RangeFilter`` -> ``{<field>_0, <field>_1}``,
       django-filter's ``RangeFilter`` -> ``{<field>_min, <field>_max}``).
 
@@ -2431,13 +2406,10 @@ def _unwrap_enum_member(value: object) -> object:
     check also unwraps a member whose ``.value`` is legitimately ``None``
     (a value-truthiness guard would return such a member un-unwrapped), and
     it never misfires on plain objects that merely expose a
-    ``.value`` attribute (e.g. ``decimal.Decimal``).
+    ``.value`` attribute.
 
-    Single-level unwrap - nested-list / nested-dict inputs are not
-    recursively unwrapped. No current consumer produces such shapes (the
-    Django converter pipeline yields flat scalars / lists from the
-    `django-filter` form-field hierarchy); a future nested-shape
-    ``ListFilter`` would need its own per-level walk.
+    One unwrap preserves objects nested inside a value.
+    List arms that unwrap enums do so once per member.
     """
     if isinstance(value, enum.Enum):
         return enum_value(value)
@@ -2592,13 +2564,14 @@ def _enum_prefix(
     owner_definition: DjangoTypeDefinition | None,
     filterset_cls: type[FilterSet],
 ) -> str:
-    """Return the prefix a choice enum built for a leaf of ``filterset_cls`` carries.
+    """Return the prefix a choice enum first built for a leaf of ``filterset_cls`` carries.
 
-    The owning type's published name when the set is bound to one
-    (``DjangoTypeDefinition.graphql_type_name``, the rule the read side names the
-    same column's enum by), else the set's own class name: two unbound sets over
+    The owning type's declaration name when the set is bound to one
+    (``DjangoTypeDefinition.graphql_type_name``, as the read side names the same
+    column's enum), else the set's own class name: two unbound sets over
     same-named choice columns of different models (``RelatedFilter`` targets no
-    type serves) mint two names, never one literal.
+    type serves) mint two names, never one literal. An enum already cached for the
+    model field keeps its first name.
     """
     if owner_definition is not None:
         return owner_definition.graphql_type_name
@@ -2664,11 +2637,12 @@ class FilterLookupTable:
     declared filter whose ``field_class`` is ``forms.JSONField``) to that field, built
     from a copy of the declaration (``_declared_form_field``), and ``json_text_member_fields``
     does the same for a CSV filter over such a field whose members are each published as
-    ``JSON`` (``_json_publication``: an ``in`` taking ``[JSON!]``):
-    ``filters/sets.py::FilterSet._leaf_form_data`` binds such a value, or each member, as
-    the field's ``prepare_value`` of it, the JSON text an HTML form posts, so a JSON string is
-    compared as that string, never read as the JSON text it spells. A ``None`` field records
-    preparation pending on the actual bound form field when the declaration builds none unbound.
+    ``JSON`` (``_json_publication``: an ``in`` taking ``[JSON!]``). A field built unbound
+    supplies ``prepare_value`` during leaf form-data construction
+    (``filters/sets.py::FilterSet._leaf_form_data``). A ``None`` entry records
+    presentation pending on the actual bound form
+    (``filters/form_binding.py::NormalizedFormValue``). Preparation gives the widget the
+    JSON text an HTML form posts, so a JSON string is compared as that string.
     """
 
     source: Mapping[str, Filter]
@@ -2680,7 +2654,7 @@ class FilterLookupTable:
 
 
 def _is_declared_head(filterset_cls: type[FilterSet], name: str, filter_instance: Filter) -> bool:
-    """Whether ``filter_instance``, held as ``name`` on ``filterset_cls``, is a declared head there.
+    """Report whether the filter is a declared head or an expansion of one.
 
     A filter ``filterset_cls`` declares is one, and so is a ``RelatedFilter``
     expansion's copy of a child filter that is one on its own set, followed
@@ -2736,11 +2710,8 @@ def _group_filters_by_head(
     grouped: OrderedDict[str, OrderedDict[str, FormKeyedFilter]] = OrderedDict()
     declared_heads: set[str] = set()
     for filter_name, filter_instance in all_filters.items():
-        # Skip expanded RelatedFilter entries (e.g., `self_link__self_link`
-        # under a self-referential filterset). The top-level
-        # `RelatedFilter` forward-ref already exposes the same target;
-        # the expanded duplicate would otherwise reach the leaf branch
-        # and trip the `ChoiceFilter` guard.
+        # The nested branch already exposes expanded related heads. Grouping skips
+        # those duplicate RelatedFilter entries.
         if "__" in filter_name and isinstance(filter_instance, RelatedFilter):
             continue
         lookup_expr = filter_instance.lookup_expr
@@ -3084,11 +3055,9 @@ def _build_input_fields(
 def construct_search(all_filters: Mapping[str, object]) -> dict[str, str]:
     """Translate ``LOOKUP_PREFIXES``-vocabulary keys into a ``{name: lookup}`` map.
 
-    No package code calls it yet: the ``Meta.search_fields`` consumer surface is
-    spec-062's, and its wiring point is the ``TODO(spec-062 Slice 1)`` anchor in
-    ``filters/sets.py``. It is the one consumer of ``LOOKUP_PREFIXES``. The
-    prefix-translation tests in ``tests/filters/test_inputs.py`` exercise the
-    helper directly.
+    Only keys beginning with a recognized prefix contribute an entry.
+    The planned ``Meta.search_fields`` uses model paths and rejects these prefixes
+    (spec-062 Decision 5).
     """
     result: dict[str, str] = {}
     for filter_name in all_filters:
