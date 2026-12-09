@@ -886,7 +886,7 @@ inherits the write-auth machinery for free (it IS a
 `current_user` are fixed field factories, not mutation subclasses — and
 [`authorize_or_raise`][mutations-resolvers] assumes a zero-arg-constructible class
 exposing `check_permission` + `_mutation_meta` + `_primary_type`
-([`mutations/resolvers.py`][mutations-resolvers] `::authorize_or_raise` #"mutation_cls().check_permission").
+([`mutations/resolvers.py`][mutations-resolvers] `::authorize_or_raise` #"holder = mutation_cls() if mutation is None else mutation").
 So each auth factory synthesizes a tiny **module-internal permission holder class**
 carrying exactly that duck-typed shape: a `_mutation_meta`-shaped snapshot exposing
 the normalized `permission_classes` (produced by the shared
@@ -1112,7 +1112,7 @@ to `Register`** with:
   step pair. **The raw password is carried in an explicit decoded tuple, not an
   implicit closure**: `run_write_pipeline_sync` passes only the
   `decode_step`'s return into `write_step` ([`mutations/resolvers.py`][mutations-resolvers]
-  `::run_write_pipeline_sync` #"write_step(instance, decoded) -> saved"), so the
+  `::run_write_pipeline_sync` #"else write_step(mutation, instance, decoded)"), so the
   `decode_step` reads `password` from `excluded_values`, never the model attrs, and returns the extended
   tuple `(user, m2m_assignments, exclude, raw_password)` — mirroring
   `_model_decode_step`'s `(target, m2m_assignments, exclude, excluded_values)` shape
@@ -1167,7 +1167,7 @@ to `Register`** with:
   message list, no `error_dict`), and the shared mapper's non-dict branch keys such an
   error to the `"__all__"` sentinel, not `password`
   ([`utils/errors.py`][utils-errors] `::validation_error_to_field_errors`
-  #"return [field_error(\"\", messages, codes=codes)" → `field_error`'s empty-path →
+  #"if field_name == NON_FIELD_ERRORS else rekey_error_segment" → `field_error`'s empty-path →
   `NON_FIELD_ERROR_KEY`). So the write step catches the `ValidationError` at the
   `validate_password` call site and builds the leaf itself —
   `field_error(password, exc.messages, codes=codes)` (the same [`spec-036`][spec-036] leaf
@@ -1246,7 +1246,7 @@ AND the auth ledger (so `bind_auth_mutations()`'s
 [Decision 8](#decision-8--the-user-models-primary-djangotype-is-required-validated-at-bind)
 validation still covers `register`)**. Both re-records are
 identity-deduped ([`write_mixins.py`][write-mixins] `::make_declaration_registry`
-#"if not any(declaration_cls is stored for stored in store):"), so on a live ledger
+#"if not any(entry is declaration_cls for entry in store):"), so on a live ledger
 each is a no-op, and after a `registry.clear()` drains both, a consumer re-declaration
 **re-appends to both**. The auth-ledger record is re-written on every call, not once
 beside the cached-class synthesis: a once-only record would be drained by the

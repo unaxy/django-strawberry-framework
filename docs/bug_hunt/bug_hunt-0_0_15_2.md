@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 595 done, 81 to do. The CHANGELOG entries filed here moved to
+Progress: 596 done, 81 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3941,6 +3941,25 @@ Progress: 595 done, 81 to do. The CHANGELOG entries filed here moved to
   translated from django-graphene-filters); the first attempt's error stays on the retry's `__context__`, and the
   finalize `ConfigurationError` names the wired set (item 867). No doc promises the message names the path as written;
   restating it is behaviour no spec Decision names
+- [x] 1015. (robustness) fixed: `scripts/check_citations.py` reads, in `KANBAN.md` and the spec corpus only, a
+  pinpoint whose path head is closed by a code span (one or two backticks, opening right at the path) and/or a
+  reference link (`][ref]`), with an optional `` `::Symbol` `` span after it, through the existing resolver
+  (`CODE_SPAN_SUBSTRING_RE`, `iter_citation_records(..., code_span_heads=...)`, `evaluate_source` turning it on where
+  `require_file` is off), and reports such a head whose quote is left open at its line end as `wrapped-pinpoint`
+  (`CODE_SPAN_WRAPPED_PINPOINT_RE`); first-party `.py` is unchanged (item 930's `unread-head` refusal, 2978 records
+  identical). It reads 141 more markdown sites (14 board, 127 spec); the 12 rot they hid is repaired against the cited
+  file's current text (spec-009's rationale, spec-016, spec-031 (and its line 307, the settings-key rule now cited in
+  AGENTS.md), spec-035, spec-040 x4; board items 1635, 1406, 1630) or restated by content where the file no longer
+  states the claim (board items 1404, 1408 and 1630, through the kanban DB), and two quotes the reading made ambiguous
+  are made unique (spec-045, board item 1469). A head whose span does not open at the path (`` [`upstream
+  permissions.py`][...] ``) is not read. START.md's hook 16 and "Source refs" sentences and the module docstring state
+  the reading; per-cycle records and standing docs stay out of the gated corpus. Gate: 7364 citations, 372 pinpoints,
+  0 warnings. Pinned by
+  `tests/test_check_citations.py::test_a_code_span_or_reference_link_head_is_read_on_the_board_and_in_specs`,
+  `::test_a_code_span_head_stays_unread_in_first_party_python` and
+  `::test_a_code_span_head_with_a_quote_left_open_fails_on_the_board_and_in_specs`; failability: the markdown reading
+  off, the span allowed to open before the path, `][ref]` dropped and the wrapped twin removed each fail rows. Two
+  verifier rounds; the remaining pin is 1017
 
 ## To do: found along the way
 
@@ -3953,15 +3972,13 @@ reference only: main has been refactored since.
   from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
   models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels
   would name a column the through table lacks on Postgres. Needs a Postgres run. Seen fixing 977, 2026-12-06
-- [ ] 1015. (robustness) The `unread-head` refusal of item 930 reads first-party `.py` only: in `KANBAN.md` (its DB
-  render), the spec corpus and standing docs a `#"..."` pinpoint behind a head `scripts/check_citations.py` cannot
-  read (a code span closed before `#"`, `` `path` #"..." ``, `[`path`][ref] #"..."`, a spec file name in backticks) is
-  never checked. Measured at `0db6ed33` with the same refusal: board 32, spec corpus 176, standing docs 243 sites
-  (many placeholders in per-cycle `docs/builder/DONE/` records); among the code-span heads, rot on the board
-  (`KANBAN.md` items quoting `spec-060-graph_substrate-0_1_1.md #"### Decision 10 - joint cut at"` and others) and in
-  specs (`spec-016-fieldmeta_consolidation-0_0_6.md`, `spec-009`'s rationale), and a board item naming a spec file
-  that no longer exists (`spec-055-fieldset-0_1_1.md`, skipped on the board's soft rule). Board text is edited through
-  the kanban DB. Found fixing 930
+- [ ] 1017. (robustness) No test pins that `scripts/check_citations.py::iter_citation_records` reports a markdown
+  quote left open behind a code-span head once: removing its skip of quotes `WRAPPED_PINPOINT_RE` already reported
+  (`if match.start(5) in open_quotes`) reports `` `widgets.py` `` + line break + `#"LIMIT =` twice and every test
+  passes. Plant the board site of
+  `tests/test_check_citations.py::test_a_code_span_head_with_a_quote_left_open_fails_on_the_board_and_in_specs` with
+  the line break between the head and `#"` so its "2 of 2 checked" assertion fails without the skip. Found verifying
+  1015
 
 ## To do: holes found re-checking the fixes
 

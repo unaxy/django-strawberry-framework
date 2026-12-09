@@ -252,7 +252,7 @@ over such a planned `Prefetch` is sealed the same way, its queryset the seed
 relation's own resolver key stays planned.
 
 **Enforcing symbols.**
-[`utils/querysets.py::_seal_or_defect`][querysets] #"require_shared_alias";
+[`utils/querysets.py::_seal_or_defect`][querysets] #"if policy.require_shared_alias:";
 the policy threading in
 [`django_strawberry_framework/optimizer/walker.py::_build_child_queryset`][walker].
 

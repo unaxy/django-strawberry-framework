@@ -159,7 +159,7 @@ Graphene class names that refer to the upstream reference (`AdvancedAggregateSet
 member; graphene-django has no DISTINCT directives, and the reference-only members are optional by
 the both-libraries rule. The problem they addressed, a to-many join fanning out parent rows, is
 solved by annotating `Min(path)` for ascending terms and `Max(path)` for descending and ordering by
-the alias (`orders/sets.py` #"models.Min if direction.is_ascending else models.Max"): one row per
+the alias (`orders/sets.py` #"models.Min if term.direction.is_ascending else models.Max"): one row per
 parent, `totalCount` uninflated, NULL positioning preserved. The annotation composes with the
 connection's primary-key tiebreaker; `DISTINCT ON`'s leftmost-expression constraint fights the
 cursor ordering. Keeping the directives as an opt-in lost: two orderings producing the same rows by

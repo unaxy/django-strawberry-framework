@@ -59,6 +59,14 @@ before the ``#"``, prose) leaves the quote unchecked, so its rot is silent; the
 gate reports it as ``unread-head``. Restate it with the cited file's path (a spec
 by its file name, ``spec-NNN-<topic>-<release>.md #"..."``), or drop the quote.
 
+In ``KANBAN.md`` and the spec corpus a code span closed before the ``#"`` is a
+head the gate reads (``CODE_SPAN_SUBSTRING_RE``): `` `path` #"text" `` (one or two
+backticks, the span opening right at the path), a reference link
+`` [`path`][ref] #"text" ``, and either followed by a `` `::Symbol` `` span, the
+quote resolved like any ``path #"..."`` pinpoint. A span opening before the path
+(`` `upstream permissions.py` ``) names no path and stays unread. A quote such a
+head opens and leaves open at its line end is a ``wrapped-pinpoint`` finding.
+
 Two corpora, deliberately different strictness:
 
 * **First-party ``.py`` sources** (``django_strawberry_framework/``, ``tests/``,
@@ -241,12 +249,25 @@ _FILE_EXTENSIONS = r"\.(?:py|md|toml|ya?ml|json|html|csv|txt|cfg|ini)"
 # The `path` or `path::Symbol` a `#"text"` pinpoint follows, on its line or ending
 # the line above. The path may itself be split after a `/` (`_joined` removes the
 # break).
-_PINPOINT_HEAD = (
-    r"((?:[\w][\w./-]*/" + _LINE_BREAK + r")?[\w][\w./-]*" + _FILE_EXTENSIONS + r")"
-    r"(?:::([A-Za-z_][\w.]*))?(?:[ \t]+|" + _BREAK + r")"
-)
+_PINPOINT_PATH = r"((?:[\w][\w./-]*/" + _LINE_BREAK + r")?[\w][\w./-]*" + _FILE_EXTENSIONS + r")"
+_PINPOINT_SYMBOL = r"(?:::([A-Za-z_][\w.]*))?"
+_PINPOINT_GAP = r"(?:[ \t]+|" + _BREAK + r")"
+_PINPOINT_HEAD = _PINPOINT_PATH + _PINPOINT_SYMBOL + _PINPOINT_GAP
+_PINPOINT_QUOTE = r'#"([^"\n]+)"'
 # `path::Symbol #"text"` and `path #"text"`, quoted text on one source line.
-SUBSTRING_RE = re.compile(_PINPOINT_HEAD + r'#"([^"\n]+)"')
+SUBSTRING_RE = re.compile(_PINPOINT_HEAD + _PINPOINT_QUOTE)
+# The same pinpoint in board and spec markdown behind a head a code span closes
+# before the `#"`: `` `path` #"text" `` (one or two backticks, the span opening
+# right at the path), `` [`path`][ref] #"text" ``, and either followed by a
+# `` `::Symbol` `` span. Group 1 opens the span; 2 the path, 3 or 4 the symbol, 5 the text.
+_CODE_SPAN_HEAD = (
+    r"(`{1,2})" + _PINPOINT_PATH + _PINPOINT_SYMBOL + r"\1(?:\]\[[^\]\n]*\])?"
+    r"(?:(?:[ \t]+|" + _LINE_BREAK + r")`::([A-Za-z_][\w.]*)`)?" + _PINPOINT_GAP
+)
+CODE_SPAN_SUBSTRING_RE = re.compile(_CODE_SPAN_HEAD + _PINPOINT_QUOTE)
+# The `WRAPPED_PINPOINT_RE` twin behind the same markdown head: its quote left open
+# at its line end is a `wrapped-pinpoint` finding on the board and in specs too.
+CODE_SPAN_WRAPPED_PINPOINT_RE = re.compile(_CODE_SPAN_HEAD + r'#"([^"\n]*)$', re.MULTILINE)
 # A pinpoint whose opening quote runs to the end of its line: the quoted text was
 # wrapped across a line break, so `SUBSTRING_RE` never parses it.
 WRAPPED_PINPOINT_RE = re.compile(_PINPOINT_HEAD + r'#"([^"\n]*)$', re.MULTILINE)
@@ -762,6 +783,7 @@ def iter_citation_records(
     *,
     substrings: bool = False,
     unread_heads: bool = False,
+    code_span_heads: bool = False,
 ) -> Iterator[Citation]:
     """Yield every checkable citation in ``text``, in source order.
 
@@ -770,6 +792,9 @@ def iter_citation_records(
         substrings: Also yield ``#"substring"`` pinpoints as ``substring`` records.
         unread_heads: Also yield every ``OPEN_PINPOINT_RE`` pinpoint no pinpoint
             pattern reads as an ``unread-head`` record (first-party ``.py``).
+        code_span_heads: Also read ``CODE_SPAN_SUBSTRING_RE`` pinpoints and report
+            a ``CODE_SPAN_WRAPPED_PINPOINT_RE`` match as ``wrapped-pinpoint`` (board
+            and spec markdown).
 
     Yields:
         One ``Citation`` per checkable reference; upstream and family citations
@@ -818,6 +843,20 @@ def iter_citation_records(
                 match.group(3),
             )
             found.append((match.start(), record))
+    if code_span_heads:
+        for match in _finditer_in(CODE_SPAN_SUBSTRING_RE, text, pinpoint_spans):
+            if match.start(5) in read_quotes:
+                continue
+            read_quotes.add(match.start(5))
+            if substrings:
+                record = Citation(
+                    _line_of(text, match.start()),
+                    _joined(match.group(2)),
+                    match.group(3) or match.group(4),
+                    KIND_SUBSTRING,
+                    match.group(5),
+                )
+                found.append((match.start(), record))
     if unread_heads:
         for match in _finditer_in(OPEN_PINPOINT_RE, text, pinpoint_spans):
             if match.start(1) not in read_quotes:
@@ -829,18 +868,33 @@ def iter_citation_records(
                     match.group(1),
                 )
                 found.append((match.start(), record))
+    open_quotes: set[int] = set()
     for form in MALFORMED_FORMS:
         spans = (
             pinpoint_spans if form.anchor == '#"' else _scan_windows(text, form.anchor, wrap=True)
         )
         for match in _finditer_in(form.pattern, text, spans):
             cited, symbol, fragment = (*match.groups(), None, None)[:3]
+            if form.kind == KIND_WRAPPED_PINPOINT:
+                open_quotes.add(match.start(3))
             record = Citation(
                 _line_of(text, match.start()),
                 _joined(cited or ""),
                 symbol,
                 form.kind,
                 fragment,
+            )
+            found.append((match.start(), record))
+    if code_span_heads:
+        for match in _finditer_in(CODE_SPAN_WRAPPED_PINPOINT_RE, text, pinpoint_spans):
+            if match.start(5) in open_quotes:
+                continue
+            record = Citation(
+                _line_of(text, match.start()),
+                _joined(match.group(2)),
+                match.group(3) or match.group(4),
+                KIND_WRAPPED_PINPOINT,
+                match.group(5),
             )
             found.append((match.start(), record))
     found.sort(key=lambda item: (item[0], item[1].kind == KIND_SUBSTRING))
@@ -1198,6 +1252,8 @@ def evaluate_source(
         index: ``suffix_index`` over ``corpus``.
         require_file: Fail a citation whose file half resolves to nothing; in a
             ``.py`` source also fail a pinpoint behind a head no resolver reads.
+            ``False`` (the board and the spec corpus) also reads a code-span or
+            reference-link head before a pinpoint (``CODE_SPAN_SUBSTRING_RE``).
         substrings: Also check ``#"substring"`` pinpoints.
 
     Returns:
@@ -1231,6 +1287,7 @@ def evaluate_source(
             text,
             substrings=substrings,
             unread_heads=require_file and source.suffix == ".py",
+            code_span_heads=not require_file,
         )
     ]
 

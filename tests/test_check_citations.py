@@ -603,6 +603,96 @@ def test_an_unread_head_is_no_finding_on_the_board_in_specs_or_in_a_synthetic_so
     assert 'tests/test_citer.py:1: cites `#"Spec"` -- the gate reads no head' in out
 
 
+CODE_SPAN_HEADS = """\
+`widgets.py` #"LIMIT = 3" and ``widgets.py::build`` #"scratch_total" resolve;
+[`widgets.py`][widgets] #"retired text" rots, and [`widgets.py`][widgets] `::build`
+#"rendered_markup" quotes another symbol's text.
+[`upstream widgets.py`][up] #"retired text" opens its span before the path: no head.
+"""
+
+
+@pytest.mark.parametrize("name", ["KANBAN.md", "docs/SPECS/spec-001-later.md"])
+def test_a_code_span_or_reference_link_head_is_read_on_the_board_and_in_specs(
+    tree: Path,
+    name: str,
+) -> None:
+    source = _write(tree, name, CODE_SPAN_HEADS)
+    corpus = check_citations.iter_python_sources()
+    outcomes = check_citations.evaluate_source(
+        source,
+        corpus,
+        check_citations.suffix_index(corpus),
+        require_file=False,
+        substrings=True,
+    )
+    assert [
+        (
+            o.citation.line,
+            o.citation.text,
+            o.resolved,
+            o.violation,
+        )
+        for o in outcomes
+        if o.citation.kind == "substring"
+    ] == [
+        (
+            1,
+            'widgets.py #"LIMIT = 3"',
+            True,
+            False,
+        ),
+        (
+            1,
+            'widgets.py::build #"scratch_total"',
+            True,
+            False,
+        ),
+        (
+            2,
+            'widgets.py #"retired text"',
+            False,
+            True,
+        ),
+        (
+            2,
+            'widgets.py::build #"rendered_markup"',
+            False,
+            True,
+        ),
+    ]
+    assert "does not occur in `widgets.py::build`" in (outcomes[-1].message or "")
+
+
+def test_a_code_span_head_stays_unread_in_first_party_python(tree: Path) -> None:
+    text = "".join(f"# {line}\n" for line in CODE_SPAN_HEADS.splitlines())
+    outcomes = _cite(tree, text)
+    assert [o.citation.text for o in outcomes if o.citation.kind != "symbol"] == [
+        '#"LIMIT = 3"',
+        '#"scratch_total"',
+        '#"retired text"',
+        '#"rendered_markup"',
+        '#"retired text"',
+    ]
+    assert all(o.citation.kind == "unread-head" for o in outcomes if o.citation.substring)
+
+
+def test_a_code_span_head_with_a_quote_left_open_fails_on_the_board_and_in_specs(
+    tree: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _write(tree, "KANBAN.md", '`widgets.py` #"LIMIT =\n3" wraps its quote.\n')
+    _write(
+        tree,
+        "docs/SPECS/spec-001-later.md",
+        '# Later\n\n[`widgets.py`][widgets] `::build` #"scratch_total =\ncount * 2" wraps too.\n',
+    )
+    assert check_citations.main(["--check", "--substrings"]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith("FAIL: 2 unresolvable citation(s) of 2 checked")
+    assert 'KANBAN.md:1: cites `widgets.py #"LIMIT =` -- the quoted text has no closing' in out
+    assert 'docs/SPECS/spec-001-later.md:3: cites `widgets.py::build #"scratch_total =` --' in out
+
+
 def test_a_citation_wrapped_before_its_double_colon_is_joined(tree: Path) -> None:
     outcomes = _cite(
         tree,
