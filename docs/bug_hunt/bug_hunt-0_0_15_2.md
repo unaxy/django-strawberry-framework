@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 596 done, 81 to do. The CHANGELOG entries filed here moved to
+Progress: 597 done, 80 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3960,6 +3960,12 @@ Progress: 596 done, 81 to do. The CHANGELOG entries filed here moved to
   `::test_a_code_span_head_with_a_quote_left_open_fails_on_the_board_and_in_specs`; failability: the markdown reading
   off, the span allowed to open before the path, `][ref]` dropped and the wrapped twin removed each fail rows. Two
   verifier rounds; the remaining pin is 1017
+- [x] 1017. (robustness) fixed:
+  `tests/test_check_citations.py::test_a_code_span_head_with_a_quote_left_open_fails_on_the_board_and_in_specs` plants
+  a board site whose code-span head ends the line above its open `#"`, which `WRAPPED_PINPOINT_RE` and
+  `CODE_SPAN_WRAPPED_PINPOINT_RE` both match, and asserts it is reported once beside the single-line site; with
+  `scripts/check_citations.py::iter_citation_records`' skip of a quote already reported removed the row fails (4 of 4
+  against 3 of 3), and with the code-span twin never matching it fails too. Test only; one verifier round
 
 ## To do: found along the way
 
@@ -3972,13 +3978,6 @@ reference only: main has been refactored since.
   from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
   models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels
   would name a column the through table lacks on Postgres. Needs a Postgres run. Seen fixing 977, 2026-12-06
-- [ ] 1017. (robustness) No test pins that `scripts/check_citations.py::iter_citation_records` reports a markdown
-  quote left open behind a code-span head once: removing its skip of quotes `WRAPPED_PINPOINT_RE` already reported
-  (`if match.start(5) in open_quotes`) reports `` `widgets.py` `` + line break + `#"LIMIT =` twice and every test
-  passes. Plant the board site of
-  `tests/test_check_citations.py::test_a_code_span_head_with_a_quote_left_open_fails_on_the_board_and_in_specs` with
-  the line break between the head and `#"` so its "2 of 2 checked" assertion fails without the skip. Found verifying
-  1015
 
 ## To do: holes found re-checking the fixes
 

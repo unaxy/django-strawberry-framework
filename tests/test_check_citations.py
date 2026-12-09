@@ -680,7 +680,13 @@ def test_a_code_span_head_with_a_quote_left_open_fails_on_the_board_and_in_specs
     tree: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write(tree, "KANBAN.md", '`widgets.py` #"LIMIT =\n3" wraps its quote.\n')
+    # Line 3's head ends the line above its `#"`, which `WRAPPED_PINPOINT_RE` reads too:
+    # the quote is reported once.
+    _write(
+        tree,
+        "KANBAN.md",
+        '`widgets.py` #"LIMIT =\n3" wraps its quote.\n`widgets.py`\n#"LIMIT =\n3" wraps after it.\n',
+    )
     _write(
         tree,
         "docs/SPECS/spec-001-later.md",
@@ -688,8 +694,9 @@ def test_a_code_span_head_with_a_quote_left_open_fails_on_the_board_and_in_specs
     )
     assert check_citations.main(["--check", "--substrings"]) == 1
     out = capsys.readouterr().out
-    assert out.startswith("FAIL: 2 unresolvable citation(s) of 2 checked")
+    assert out.startswith("FAIL: 3 unresolvable citation(s) of 3 checked")
     assert 'KANBAN.md:1: cites `widgets.py #"LIMIT =` -- the quoted text has no closing' in out
+    assert 'KANBAN.md:3: cites `widgets.py #"LIMIT =` -- the quoted text has no closing' in out
     assert 'docs/SPECS/spec-001-later.md:3: cites `widgets.py::build #"scratch_total =` --' in out
 
 
