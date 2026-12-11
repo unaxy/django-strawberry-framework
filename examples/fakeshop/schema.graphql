@@ -13428,9 +13428,9 @@ type RecordWorkAttemptPayload {
 }
 
 input RegisterInput {
+  password: String!
   username: String!
   email: String
-  password: String!
 }
 
 type RegisterPayload {

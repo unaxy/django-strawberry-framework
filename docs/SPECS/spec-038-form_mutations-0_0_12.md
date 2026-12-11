@@ -215,7 +215,8 @@ package-internal; Slice 4 is the live consumer surface.
     naming + collision discipline** of `036` adapted to forms: identity `(form_class,
     operation kind, frozenset(effective field names), field-discovery basis content
     identity)`, canonical `<FormClass>Input` /
-    shape-derived narrowed names, identical shapes dedupe, two distinct shapes on one
+    shape-derived narrowed names, identical shapes dedupe (fields in the basis order
+    whatever order `Meta.fields` lists them in), two distinct shapes on one
     name → finalize-time [`ConfigurationError`][glossary-configurationerror].
     Reuse [`utils/inputs.py`][utils-inputs]'s `build_strawberry_input_class` +
     `materialize_generated_input_class` core (the latter's ledger gives the collision
@@ -1379,9 +1380,13 @@ generated GraphQL **name** is the canonical `<FormClass.__name__>Input` /
 **deterministic shape-derived name** (the model-flavor's injective sorted-field-token
 scheme) for a **narrowed** (`Meta.fields` / `Meta.exclude`) shape — so two different
 narrowings of one form get distinct names, and two narrowings to the *same* effective
-set dedupe. **Two distinct shapes that resolve to the same generated GraphQL name
-raise [`ConfigurationError`][glossary-configurationerror] at finalization** — this is
-the **fail-loud fix** for the two collision cases: (a) the same
+set dedupe. `Meta.fields` selects and the basis orders: the input's fields follow the
+field basis (`base_fields`, or the `get_form_fields` hook's mapping) whatever order
+`Meta.fields` lists them in ([`utils/inputs.py::in_basis_order`][utils-inputs]), as the
+model flavor's follow its columns, so the effective set is the whole of the shape.
+**Two distinct shapes that resolve to the same generated GraphQL name raise
+[`ConfigurationError`][glossary-configurationerror] at finalization** — this is the
+**fail-loud fix** for the two collision cases: (a) the same
 `ItemModelForm` used by two mutations with different effective field sets (distinct
 shape-derived names; no clash, but if a narrowing collides with the canonical name it
 raises), and (b) two **different** `ItemForm` / `NewsletterForm` classes with the same
@@ -1400,7 +1405,7 @@ flavor has the early-`ConfigurationError`-not-late-Strawberry-error posture. The
 creation** through the narrowing spine it shares with the serializer flavor
 ([`utils/inputs.py`][utils-inputs]`::resolve_effective_fields`): a bare string
 (`fields = "name"`) is rejected (it
-would iterate as characters; a lazy translation string (`gettext_lazy("name")`) and a bytes-like value are bare strings here, refused with the same message ([`utils/_narrowing.py::is_text_atom`][utils-narrowing]); every lazy `Promise` counts whatever result class it wraps, so a lazy list is refused too, while a `SimpleLazyObject` is judged as the object it stands for), duplicate names are rejected, a `set` / `frozenset` `fields` is rejected (its order is the generated input's field order) while a set `exclude` is accepted and stored sorted by `utils/canonical.py::canonical_sort_key` (`utils/inputs.py::normalize_field_name_sequence`'s `ordered` switch), `fields` and `exclude`
+would iterate as characters; a lazy translation string (`gettext_lazy("name")`) and a bytes-like value are bare strings here, refused with the same message ([`utils/_narrowing.py::is_text_atom`][utils-narrowing]); every lazy `Promise` counts whatever result class it wraps, so a lazy list is refused too, while a `SimpleLazyObject` is judged as the object it stands for), duplicate names are rejected, a `set` / `frozenset` `fields` is rejected (the shared spine reads every flavor's `fields` as a sequence, since the serializer input keeps its order; the form input takes the basis order) while a set `exclude` is accepted and stored sorted by `utils/canonical.py::canonical_sort_key` (`utils/inputs.py::normalize_field_name_sequence`'s `ordered` switch), `fields` and `exclude`
 are mutually exclusive, and a name in neither `form_class.base_fields` raises
 [`ConfigurationError`][glossary-configurationerror] naming the unknown field (a typo
 like `fields = ("emial",)` fails loud, never silently shrinks the input). An
@@ -2737,7 +2742,7 @@ Rationale companion: [Decision 14][rationale-d14].
   (distinct `form_class` identities never dedupe — the reused
   `materialize_generated_input_class` ledger raise); only repeats of the **same**
   `(form_class, operation kind, effective set, basis content)` dedupe to one
-  materialized class, and
+  materialized class (its fields in basis order, whichever declaration binds first), and
   two different narrowings of one form get distinct shape-derived names
   ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)).
 - **Plain-form write authorization.** With no model, the
@@ -3018,10 +3023,12 @@ behavior reachable through `/graphql/`, package tests own internals.
     `::test_temporal_readers_open_with_the_form_class_django_builds_for_the_column`). **Shape identity:**
     the same form with two different `Meta.fields` narrowings → two **distinct**
     generated names; two repeats of the **same** `(form_class, op, effective set)` →
-    **dedupe** (one materialized class); two **different** form classes with the
-    **same `__name__`** → a finalize-time [`ConfigurationError`][glossary-configurationerror]
-    collision **always** (distinct `form_class` identities never dedupe, even with
-    matching field shapes); an **empty effective field set** → `ConfigurationError`.
+    **dedupe** (one materialized class, its fields in basis order whichever `Meta.fields`
+    order binds first: live in `examples/fakeshop/test_query/test_input_shapes_api.py::test_one_field_set_listed_in_two_orders_shares_an_input_in_basis_order_over_http`);
+    two **different** form classes with the **same `__name__`** → a finalize-time
+    [`ConfigurationError`][glossary-configurationerror] collision **always** (distinct
+    `form_class` identities never dedupe, even with matching field shapes); an **empty
+    effective field set** → `ConfigurationError`.
   - `test_sets.py` — the `Meta` validation matrix (missing `form_class`; a `ModelForm`
     on **`DjangoFormMutation`** rejected naming `DjangoModelFormMutation`; a
     non-`ModelForm` on `DjangoModelFormMutation` rejected; `ModelForm`-with-no-model;
@@ -3459,7 +3466,7 @@ The completion contract.
    sentinel, and the fourth component is
    `forms/inputs.py::_form_basis_content_identity` (each basis field's dispatch type,
    requiredness, column-less related model and narrowed choice values) — with canonical /
-   shape-derived names, dedupe, and a finalize-time **collision
+   shape-derived names, dedupe (fields in basis order), and a finalize-time **collision
    [`ConfigurationError`][glossary-configurationerror]** for two distinct shapes on one
    name (incl. different forms sharing a `__name__`, which always collide);
    `Meta.fields` / `Meta.exclude` are normalized + fail-loud against

@@ -624,9 +624,9 @@ type LogoutPayload {
 }
 
 input RegisterInput {
+  password: String!
   username: String!
   email: String
-  password: String!
 }
 ```
 
@@ -1026,7 +1026,9 @@ to `Register`** with:
   `get_user_model()` inline — and the rule is exact: `USERNAME_FIELD` first, then
   each distinct `REQUIRED_FIELDS` entry in declaration order, then `password`
   exactly once, deduplicated (an entry repeating `USERNAME_FIELD` or `password`
-  appears once). A `REQUIRED_FIELDS` that is not a list or tuple, or a non-string
+  appears once). The tuple selects; `RegisterInput` lists the selection in the user
+  model's column order, as every model input does (`password` first for the stock
+  `User`). A `REQUIRED_FIELDS` that is not a list or tuple, or a non-string
   `REQUIRED_FIELDS` entry, raises a
   [`ConfigurationError`][glossary-configurationerror] naming the model before any
   name is validated. Unknown / non-editable / reverse names are rejected as a

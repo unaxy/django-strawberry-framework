@@ -1119,21 +1119,20 @@ def normalize_field_name_sequence(
     message (e.g. ``"DjangoMutation"`` or
     ``"DjangoFormMutation / DjangoModelFormMutation"``).
 
-    ``ordered`` says whether the key's declared order reaches the generated shape,
-    and every caller states it. ``Meta.fields`` is ordered: its order is the
-    generated input's field order, and the serializer flavor also folds it into
-    the input type name (``rest_framework/inputs.py::serializer_input_type_name``),
-    so a set / frozenset there is refused - its iteration order varies between
-    processes under hash randomization. The other keys name a set of fields whose
-    order never reaches the generated shape (``exclude`` narrows in the basis
-    order, ``optional_fields`` is read as a ``frozenset``, ``injected_fields`` is
-    read as a set of names whose specs ``rest_framework/inputs.py::resolve_injected_field_specs``
-    builds in stored order into ``SerializerMutation._injected_field_specs``, whose
-    walk decides only which of two failing names reports first), so
-    with ``ordered=False`` a set / frozenset is accepted and stored sorted by
-    ``utils/canonical.py::canonical_sort_key``, the order the set families
-    canonicalize ``Meta.fields`` in, so the stored tuple, and that walk, is the
-    same under every ``PYTHONHASHSEED``.
+    ``ordered`` says whether the key's declared order reaches the generated shape, and every
+    caller states it. ``Meta.fields`` is ordered for the serializer input, whose field order
+    and type name (``rest_framework/inputs.py::serializer_input_type_name``) follow the
+    declaration, so a set / frozenset there is refused - its iteration order varies between
+    processes under hash randomization. The model and form inputs take the basis order
+    (``in_basis_order``) and share the same refusal. The other keys name a set of fields
+    whose order never reaches the generated shape (``exclude`` narrows in the basis order,
+    ``optional_fields`` is read as a ``frozenset``, ``injected_fields`` is read as a set of
+    names whose specs ``rest_framework/inputs.py::resolve_injected_field_specs`` builds in
+    stored order into ``SerializerMutation._injected_field_specs``, whose walk decides only
+    which of two failing names reports first), so with ``ordered=False`` a set / frozenset
+    is accepted and stored sorted by ``utils/canonical.py::canonical_sort_key``, the order
+    the set families canonicalize ``Meta.fields`` in, so the stored tuple, and that walk, is
+    the same under every ``PYTHONHASHSEED``.
 
     Text atoms, unordered containers and string entries are recognised by their
     real class; a value ``list()`` cannot iterate (its ``TypeError``) takes the
@@ -1207,8 +1206,9 @@ def resolve_effective_fields(
     """Return the effective ``{name: field}`` dict after ``fields`` / ``exclude`` narrowing.
 
     The caller supplies the field basis and declaration diagnostics. An explicit
-    ``fields`` selector preserves its declared order. ``exclude`` and an omitted
-    selector preserve basis order. Declaring both selectors or naming a field
+    ``fields`` selector preserves its declared order, which the serializer input keeps;
+    the model and form inputs reorder it by basis (``in_basis_order``). ``exclude`` and
+    an omitted selector preserve basis order. Declaring both selectors or naming a field
     outside the basis is a configuration error.
 
     ``empty_message`` is required: every flavor refuses an empty effective set at the
@@ -1279,6 +1279,16 @@ def resolve_effective_fields(
     if not effective:
         raise ConfigurationError(empty_message)
     return effective
+
+
+def in_basis_order(basis: dict[str, _FieldT], selected: Collection[str]) -> dict[str, _FieldT]:
+    """Return the ``basis`` entries ``selected`` names, in ``basis`` order.
+
+    The model and form inputs order their fields this way: ``Meta.fields`` selects and the
+    basis orders, so two mutations selecting one field set share one input whatever order
+    each lists it in. The serializer input keeps the declared order its type name carries.
+    """
+    return {name: field for name, field in basis.items() if name in selected}
 
 
 def is_input_attribute_name(name: object) -> TypeIs[str]:

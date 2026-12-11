@@ -1024,8 +1024,9 @@ def derive_register_fields(user_model: type[AbstractBaseUser]) -> tuple[str, ...
     The exact rule: ``USERNAME_FIELD`` first, then each distinct
     ``REQUIRED_FIELDS`` entry in declaration order, then ``password`` exactly
     once, deduplicated (an entry repeating ``USERNAME_FIELD`` or ``password``
-    appears once). Takes the model as an argument - never reading
-    ``get_user_model()`` inline - so both the default and a
+    appears once). The tuple selects; the input lists the selection in the model's
+    column order (``mutations/inputs.py::editable_input_fields``). Takes the model as an
+    argument - never reading ``get_user_model()`` inline - so both the default and a
     custom-``USERNAME_FIELD`` / custom-``REQUIRED_FIELDS`` model are directly
     testable with a test-scoped model (no ``AUTH_USER_MODEL`` swap). A
     ``REQUIRED_FIELDS`` that is not a list or tuple (Django's own ``auth.E001``

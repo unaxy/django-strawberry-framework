@@ -14,14 +14,16 @@ model's primary ``DjangoType``:
   nullable ``result`` slot (``createShelf``'s payload), beside the
   ``errors: [FieldError!]!`` list either way.
 
-Holder schemas mounted beside fakeshop publish the shapes no shipped mutation
-writes: an authored ``token`` override over a column with no automatic scalar beside the
-generated ``label``, an authored or Relay relation input whose target key has no automatic
-scalar, a forward one-to-one to a Relay-Node primary (``MembershipCard.patron``),
-two columns differing only by an underscore before a digit (``field_2`` /
-``field2``), refused where the schema's converter names them alike and written
-under ``auto_camel_case=False``, with narrowings over them, and two merged
-narrowed inputs Strawberry would re-case to one name.
+Holder schemas mounted beside fakeshop publish the shapes no shipped mutation writes: an
+authored ``token`` override over a column with no automatic scalar beside the generated
+``label``, an authored or Relay relation input whose target key has no automatic scalar,
+a forward one-to-one to a Relay-Node primary (``MembershipCard.patron``), two columns
+differing only by an underscore before a digit (``field_2`` / ``field2``), refused where
+the schema's converter names them alike and written under ``auto_camel_case=False``,
+with narrowings over them, two merged narrowed inputs Strawberry would re-case to one
+name, and two form or model mutations listing one ``Meta.fields`` set in two orders,
+which share one input in the form's field order or the model's column order whichever
+declaration binds first.
 """
 
 from typing import TYPE_CHECKING
@@ -761,3 +763,122 @@ def test_merged_narrowed_inputs_recased_alike_publish_both_names_over_http(
         DjangoSchema(query=PingQuery, mutation=Mutation),
         type_name,
     ) == (fields)
+
+
+def _reversed_pair_mutations(
+    flavor: str,
+    first: tuple[str, ...],
+) -> tuple[type[DjangoFormMutation | DjangoMutation], type[DjangoFormMutation | DjangoMutation]]:
+    """Declare two ``flavor`` mutations selecting one field set, ``first`` order declared first."""
+    if flavor == "form":
+
+        class LetterForm(forms.Form):
+            subject = forms.CharField()
+            body = forms.CharField()
+            signature = forms.CharField(required=False)
+
+        class SendFirst(DjangoFormMutation):
+            class Meta:
+                form_class = LetterForm
+                fields = first
+                permission_classes = []
+
+        class SendSecond(DjangoFormMutation):
+            class Meta:
+                form_class = LetterForm
+                fields = first[::-1]
+                permission_classes = []
+
+        return SendFirst, SendSecond
+
+    class BranchNode(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("id",)
+            interfaces = (relay.Node,)
+
+    class CreateFirst(DjangoMutation):
+        class Meta:
+            model = library_models.Branch
+            operation = "create"
+            fields = first
+            permission_classes = []
+
+    class CreateSecond(DjangoMutation):
+        class Meta:
+            model = library_models.Branch
+            operation = "create"
+            fields = first[::-1]
+            permission_classes = []
+
+    del BranchNode
+    return CreateFirst, CreateSecond
+
+
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    (
+        "flavor",
+        "first",
+        "type_name",
+        "basis_order",
+    ),
+    [
+        pytest.param(
+            "form",
+            ("subject", "body"),
+            "LetterFormBodySubjectInput",
+            ["subject", "body"],
+            id="form-basis-first",
+        ),
+        pytest.param(
+            "form",
+            ("body", "subject"),
+            "LetterFormBodySubjectInput",
+            ["subject", "body"],
+            id="form-reversed-first",
+        ),
+        pytest.param(
+            "model",
+            ("name", "city"),
+            "BranchCityNameInput",
+            ["name", "city"],
+            id="model-basis-first",
+        ),
+        pytest.param(
+            "model",
+            ("city", "name"),
+            "BranchCityNameInput",
+            ["name", "city"],
+            id="model-reversed-first",
+        ),
+    ],
+)
+def test_one_field_set_listed_in_two_orders_shares_an_input_in_basis_order_over_http(
+    flavor: str,
+    first: tuple[str, ...],
+    type_name: str,
+    basis_order: list[str],
+) -> None:
+    """Two mutations listing one field set in two orders share one input in basis order.
+
+    ``Meta.fields`` selects and the basis orders (``utils/inputs.py::in_basis_order``): the form
+    input follows the form's declared fields, the model input the model's columns, whichever
+    declaration binds first.
+    """
+    first_mutation, second_mutation = _reversed_pair_mutations(flavor, first)
+
+    @strawberry.type
+    class Mutation:
+        first = DjangoMutationField(first_mutation)
+        second = DjangoMutationField(second_mutation)
+
+    finalize_django_types()
+
+    assert first_mutation._input_class is second_mutation._input_class
+    assert (
+        list(
+            _holder_input_fields(DjangoSchema(query=PingQuery, mutation=Mutation), type_name),
+        )
+        == basis_order
+    )

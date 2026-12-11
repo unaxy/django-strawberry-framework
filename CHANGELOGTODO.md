@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 265 to do.
+Progress: 0 done, 266 to do.
 
 ## From dry-0_0_15_3
 
@@ -1292,6 +1292,11 @@ Progress: 0 done, 265 to do.
   many-to-many or reverse foreign key read that runs no query: a NULL key, and (without a type `get_queryset` hook)
   rows Django serves from a multi-table-inheritance ancestor's prefetch on Django 6.0+; a read whose key column was
   deferred is still reported, before its reload query
+- [ ] 1024. CHANGELOG entry for item 1021: a generated model or form mutation input lists its fields in the model's
+  column order / the form's field order whatever order `Meta.fields` names them in, so mutations selecting one field
+  set share one input with a stable SDL field order (before, the first-imported declaration's order won); the
+  generated `RegisterInput` now lists `password` first for the stock `User`. Serializer inputs keep their declared
+  order
 
 ## From dry-upstream-0_0_15
 

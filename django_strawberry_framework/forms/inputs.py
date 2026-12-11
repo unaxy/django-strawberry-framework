@@ -96,6 +96,7 @@ from django_strawberry_framework.utils.inputs import (
     SCALAR,
     InputFieldSpec,
     build_strawberry_input_class,
+    in_basis_order,
     is_input_attribute_name,
     make_input_namespace,
     name_set_input_type_name,
@@ -330,8 +331,8 @@ def resolve_effective_form_fields(
       field, or a form with no fields) raises ``ConfigurationError`` through the shared
       empty-input guard.
 
-    Preserves basis order for the un-narrowed and ``exclude`` cases. Uses the
-    caller's order for ``fields``.
+    Returns the fields in basis order whichever selector narrows them
+    (``utils/inputs.py::in_basis_order``): ``fields`` selects, the basis orders.
 
     For ``PARTIAL`` (update), omit fields backed by an editable row-key column,
     including composite key members. Such a field can stay on the bound form
@@ -344,7 +345,7 @@ def resolve_effective_form_fields(
     and the form-flavor message knobs (the ``seq_flavor`` arg).
     """
     basis = _form_field_basis(form_class, form_fields)
-    return resolve_effective_fields(
+    selected = resolve_effective_fields(
         basis,
         fields=fields,
         exclude=exclude,
@@ -369,6 +370,7 @@ def resolve_effective_form_fields(
             and column.editable
         ),
     )
+    return in_basis_order(basis, selected)
 
 
 def form_input_type_name(

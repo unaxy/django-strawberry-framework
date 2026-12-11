@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 600 done, 81 to do. The CHANGELOG entries filed here moved to
+Progress: 601 done, 80 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3997,6 +3997,15 @@ Progress: 600 done, 81 to do. The CHANGELOG entries filed here moved to
   plain/hook targets x NULL/keyed x loaded/deferred key x warn/raise x sync/async, and an MTI ancestor row with and
   without a hook; query counts in reported rows equal HEAD's ("raise" runs none). Three verifier rounds. Filed 1022
   (async hook read of a deferred key). CHANGELOG entry: 1023
+- [x] 1021. fixed: `Meta.fields` selects and the basis orders, for the model and form inputs alike. Two mutations
+  selecting one field set in different orders shared one input (the cache keys on the set) whose SDL order was the
+  first-imported declaration's, on both flavors. `utils/inputs.py::in_basis_order` now gives a model input the
+  model's column order (as its unnarrowed and `exclude` inputs already had) and a form input the form's field basis
+  order (`get_form_fields` hook or `base_fields`); type names and cache identity are unchanged, and the serializer
+  input, whose type name folds in its declared order, is untouched (all 50 fakeshop serializer inputs byte-identical).
+  Visible SDL move: `RegisterInput` lists `password, username, email` (stock `User` column order). Docs: spec-038
+  Decision 7 and its homes, spec-036, spec-040 (incl. its SDL example), GLOSSARY `meta.exclude`, docstrings. Live
+  rows over form and model x either declaration first. One verifier round (docs gaps). CHANGELOG entry: 1024
 
 ## To do: found along the way
 
@@ -4005,20 +4014,12 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 1021. spec-038 Decision 7 states both that a narrowed form input's identity is the frozenset of its fields and
-  that its field order is the declaring mutation's `Meta.fields` order: two mutations over one form listing the same
-  fields in different orders share one input (`forms/sets.py::_cached_build_form_input`) whose SDL field order is the
-  first-imported declaration's (`forms/inputs.py::build_form_input_class`). Give the shared input the form's basis
-  order, as the model flavor uses column order (`mutations/inputs.py::editable_input_fields`), and reword Decision 7.
-  Raised by the Codex 0.0.15 review.
-
 ## To do: holes found re-checking the fixes
 
 - [ ] 1022. Under `AsyncDjangoGraphQLView`, an unplanned many-side relation onto a target whose type defines
   `get_queryset`, read from a root row that deferred the relation's key, answers "You cannot call this from an async
   context": the hook branch of `types/resolvers.py::_make_relation_resolver` builds the related manager (which reloads
   the deferred key) outside the worker hop the no-hook branch's `read_many` runs in. Found verifying 1020.
-
 
 ## Waiting on you
 

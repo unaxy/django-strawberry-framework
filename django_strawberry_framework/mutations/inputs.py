@@ -38,6 +38,7 @@ from django_strawberry_framework.utils.inputs import (
     SCALAR,
     InputFieldSpec,
     build_strawberry_input_class,
+    in_basis_order,
     make_input_namespace,
     name_set_input_type_name,
     normalize_field_name_sequence,
@@ -183,6 +184,8 @@ def editable_input_fields(
     an empty result (``fields=()``, an ``exclude`` naming every editable column, or
     a model with no editable columns) raises the flavor's "has no fields"
     ``ConfigurationError`` here, the one place the model flavor decides emptiness.
+    The result is in the model's column order under every selector: ``fields``
+    selects and the columns order (``utils/inputs.py::in_basis_order``).
 
     Model declarations and the auth adapter call this selector directly.
     The selector applies the same sequence validation as
@@ -298,7 +301,7 @@ def editable_input_fields(
         ),
         row_identity=row_identity,
     )
-    return list(effective.values())
+    return list(in_basis_order(by_name, effective).values())
 
 
 def input_field_required(field: ConcreteField) -> bool:
