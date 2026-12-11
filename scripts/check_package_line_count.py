@@ -22,7 +22,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = "django_strawberry_framework"
 #: The hard limit on the package's total ``.py`` lines.
-MAX_PACKAGE_LINES = 100_000
+MAX_PACKAGE_LINES = 93_000
 
 
 def package_line_count(root: Path) -> tuple[int, int]:
