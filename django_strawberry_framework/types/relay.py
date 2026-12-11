@@ -1154,7 +1154,7 @@ def _filter_node_ids(
     *,
     required: bool,
 ) -> tuple[models.QuerySet[models.Model], list[object], ModelField | None]:
-    """Filter the visible rows on the same database used to prepare the id values."""
+    """Filter the visible rows on the same database that prepared the id values."""
     alias = queryset.db
     values, field = _node_values(cls, id_attr, node_ids, alias=alias, required=required)
     # Keep one alias for preparation and execution, including when a router chose it.

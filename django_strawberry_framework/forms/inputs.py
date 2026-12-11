@@ -1069,7 +1069,7 @@ def _field_triple_and_spec(
     requiredness (``converter.form_field_required``).
 
     ``InputFieldSpec.target_name`` is the form field's declared name. A relation spec
-    records the model used to type its ID, taken from the backing column or from
+    records the model that types its ID, taken from the backing column or from
     the form field's queryset. ``binds_json_text`` marks a declared ``forms.JSONField``
     whose scalar input is not ``String``; the resolver presents the value through the
     bound field's ``prepare_value`` only when that field reads JSON text

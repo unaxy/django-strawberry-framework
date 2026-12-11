@@ -201,8 +201,8 @@ class LateralWindowSpec:
     provides the converter for each parent-link value. The
     ``_prefetch_related_val_<attname>`` attributes in ``prefetch_value_aliases``
     carry the same value for Django's M2M attachment. ``query_order_by`` freezes
-    the planned ordering. ``select_fields`` provides the concrete fields used
-    to construct each column expression for Django's converter chain.
+    the planned ordering. ``select_fields`` provides the concrete fields that
+    construct each column expression for Django's converter chain.
     """
 
     model: type[models.Model]

@@ -51,7 +51,7 @@ def test_pascal_case_handles_snake_case_inputs() -> None:
     assert pascal_case("field_2") == "Field_2"
     assert pascal_case("my_HTTP_response") == "MyHttpResponse"
     # Preserving edge underscores keeps ``price``, ``price_``, and ``_price``
-    # distinct when used to name generated operator bags and choice enums.
+    # distinct when they name generated operator bags and choice enums.
     assert pascal_case("_leading") == "_Leading"
     assert pascal_case("trailing_") == "Trailing_"
     assert pascal_case("_price_") == "_Price_"
