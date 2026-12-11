@@ -477,13 +477,13 @@ class InputFieldSpec:
     - ``annotation_repr`` / ``required`` / ``description`` - the serializer-only descriptor
       axes: the emitted annotation's text, the effective requiredness and the generated SDL
       description each field's ``SerializerInputShape`` identity and name token read.
-    - ``binds_json_text`` - the form-only presentation axis: the form field parses the
-      text it reads as JSON (``utils/widgets.py::reads_json_text``: a ``forms.JSONField``)
-      while its input hands it a JSON value, not ``String`` text, so the decode binds the
-      bound field's ``prepare_value`` of the value
-      (``forms/resolvers.py::_bind_provided_presentations``). Recorded at BUILD time from
-      the field and its input annotation (``forms/inputs.py::_field_triple_and_spec``), so
-      no request re-derives it. ``False`` for every other field and flavor.
+    - ``binds_json_text`` - the form-only eligibility flag for retaining a supplied
+      value's content signature before form construction. It is set at build time
+      for a declared ``forms.JSONField`` with a non-``String`` scalar annotation
+      (``forms/inputs.py::_field_triple_and_spec``). Presentation depends on the actual
+      bound field's widget and its current value
+      (``forms/resolvers.py::_bind_provided_presentations``). ``False`` for other fields
+      and flavors.
     """
 
     input_attr: str
