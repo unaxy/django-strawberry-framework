@@ -10324,7 +10324,7 @@ type Mutation {
   createShelfViaSerializer(data: ShelfSerializerInput!): CreateShelfViaSerializerPayload!
   createShelfRejectingViaSerializer(data: RejectingShelfSerializerInput!): CreateShelfRejectingViaSerializerPayload!
   createShelfViaOptionalCodeStrictSerializer(data: OptionalCodeShelfSerializerInput!): CreateShelfViaOptionalCodeStrictSerializerPayload!
-  createShelfViaOptionalCodeSerializer(data: OptionalCodeShelfSerializerCode6b7ec03425831dc3Branchbae09e1ddf328129Input!): CreateShelfViaOptionalCodeSerializerPayload!
+  createShelfViaOptionalCodeSerializer(data: OptionalCodeShelfSerializerCode6b7ec03425831dc3Branchbae09e1ddf328129OptionalFieldse6fb06210fafc02fInput!): CreateShelfViaOptionalCodeSerializerPayload!
   createShelfViaSchemaHookSerializer(data: TenantShelfSerializerCodea2a87d17285f9699Branchbae09e1ddf328129Input!): CreateShelfViaSchemaHookSerializerPayload!
   createShelfViaSubclassedSerializer(data: RenamedShelfSerializerShelf_ucode0e3bbb59e2547f83Branchbae09e1ddf328129Input!): CreateShelfViaSubclassedSerializerPayload!
   createShelfViaHookTargetingPatron(data: TargetedShelfSerializerCodea2a87d17285f9699Branchbae09e1ddf328129Target29d3dfe459fe3aafInput!): CreateShelfViaHookTargetingPatronPayload!
@@ -10967,7 +10967,7 @@ type OpenVenueType {
   openedOn: Date
 }
 
-input OptionalCodeShelfSerializerCode6b7ec03425831dc3Branchbae09e1ddf328129Input {
+input OptionalCodeShelfSerializerCode6b7ec03425831dc3Branchbae09e1ddf328129OptionalFieldse6fb06210fafc02fInput {
   code: String
   branchId: Int!
 }
