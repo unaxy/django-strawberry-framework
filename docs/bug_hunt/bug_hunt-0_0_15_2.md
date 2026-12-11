@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 597 done, 80 to do. The CHANGELOG entries filed here moved to
+Progress: 598 done, 80 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3966,6 +3966,18 @@ Progress: 597 done, 80 to do. The CHANGELOG entries filed here moved to
   `CODE_SPAN_WRAPPED_PINPOINT_RE` both match, and asserts it is reported once beside the single-line site; with
   `scripts/check_citations.py::iter_citation_records`' skip of a quote already reported removed the row fails (4 of 4
   against 3 of 3), and with the code-span twin never matching it fails too. Test only; one verifier round
+- [x] 994. fixed: a nested connection planned under the `lateral` or `auto` strategy over a many-to-many whose
+  through model holds its two keys on different multi-table-inheritance levels (one key on an ancestor of the model
+  declaring the other) pages by the windowed body, where on PostgreSQL every request selecting it failed with
+  `column __dst_through.<key> does not exist` (measured: 288 of 288 lateral and auto rows over the split shapes,
+  every route: extension strategy, `NESTED_CONNECTION_STRATEGY`, `OptimizerHint.strategy`). Both keys on one table
+  still run the lateral window (192 same-table rows identical side by side with the parent commit, proxy, abstract-key
+  and self-referential `through_fields` shapes included). `optimizer/lateral_fetch.py::_build_lateral_spec` returns
+  no spec when the two through keys' tables differ, beside its through-target guard. Pinned by
+  `examples/fakeshop/test_query/test_relation_key_overrides_api.py::test_a_connection_across_a_through_model_whose_keys_split_levels_pages_under_lateral_and_auto`
+  (12 rows, both tiers; on PostgreSQL the guard removed fails the 8 split rows, an unconditional downgrade fails the 4
+  one-level rows). A through model inheriting two sibling parents is out of scope (Django's own many-to-many API
+  cannot query it): filed as 1018. One verifier round. CHANGELOG entry: 1019
 
 ## To do: found along the way
 
@@ -3974,10 +3986,13 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 994. Not gated yet, by reading only: `optimizer/lateral_fetch.py::_build_lateral_spec` takes `through_table`
-  from the parent-link key's model and `through_child_column` from the other through key, and never compares the two
-  models, so a connection over a many-to-many whose through keys sit on different multi-table-inheritance levels
-  would name a column the through table lacks on Postgres. Needs a Postgres run. Seen fixing 977, 2026-12-06
+- [ ] 1018. The GLOSSARY `relation-handling` body (kanban DB, rendered under "ManyToManyField" in
+  `docs/GLOSSARY.md`) says a through model whose key onto the source is declared on neither the model declaring the
+  key onto the target nor a descendant of it "is served by types, lists, connections and `RelatedFilter`
+  declarations". A through model inheriting two sibling parents, one key each, falls inside that wording, yet
+  Django's own many-to-many manager, prefetch and windowed paths raise on every query over it (SQL naming an unjoined
+  parent table; measured on SQLite and PostgreSQL fixing 994), and the filter walk refuses it both ways. Retract the
+  sentence for that shape (document the limit) or refuse it where the relation is declared. Found fixing 994
 
 ## To do: holes found re-checking the fixes
 

@@ -42,10 +42,11 @@ windowed body: a performance downgrade, never a correctness cliff.
 
 Plan-time shapes the lateral SQL cannot express (``select_related``, child
 annotations, an order term Django does not compile to a bare child-table column,
-a composite primary key, or selected/ordered columns from a multi-table
-inheritance parent) downgrade INSIDE the strategy to the windowed plan - the
-selection is still planned, so spec-033 Decision 6 strictness visibility is
-unaffected. A child ``get_queryset`` visibility scope is the one
+a composite primary key, selected/ordered columns from a multi-table
+inheritance parent, or a through model holding its two keys on different
+multi-table-inheritance levels) downgrade INSIDE the strategy to the windowed
+plan - the selection is still planned, so spec-033 Decision 6 strictness
+visibility is unaffected. A child ``get_queryset`` visibility scope is the one
 filter it CAN express when it is a single-table plain-column WHERE on the
 DIRECT_FK non-keyset shape: that WHERE rides the spec, is compiled at fetch
 time against the real child table, and is spliced into the lateral branch (the
@@ -879,7 +880,10 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
       included: it arrives expanded into those terms
       (``utils/querysets.py::expand_relation_order``);
     - a projection Django selects from a multi-table parent table
-      (``_select_columns``), or a composite/columnless primary key.
+      (``_select_columns``), or a composite/columnless primary key;
+    - a many-to-many whose through model holds its two keys on different
+      multi-table-inheritance levels - no one through table carries both
+      columns; the windowed body leaves the join to Django.
     """
     if request.keyset_seek is not None and request.with_total_count:
         # Counted keyset seek: the ORM's qualify-wrapped filtered-count window
@@ -961,9 +965,11 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
         child_target_field = through_child_field.target_field
         if child_target_field.model._meta.db_table != child_meta.db_table:
             return None
+        through_table = parent_link_field.model._meta.db_table
+        if through_child_field.model._meta.db_table != through_table:
+            return None  # keys on two inheritance levels: no one through table holds both.
         # A foreign key targets a concrete field, whose ``column`` is its db column name.
         child_join_column = require(child_target_field.column, is_str)
-        through_table = parent_link_field.model._meta.db_table
         parent_link_table = through_table
         through_child_column = through_child_field.column
         prefetch_value_aliases: tuple[str, ...] = (

@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 263 to do.
+Progress: 0 done, 264 to do.
 
 ## From dry-0_0_15_3
 
@@ -1284,6 +1284,10 @@ Progress: 0 done, 263 to do.
   `RangeFilter` its declared `lookup_expr` and `gte`, `lte`, `range` on its `field_name`. Such a filter built and
   every request failed, and django-filter's leaked Django's `FieldError` from the served schema build; only a custom
   field overriding `get_lookup` (or a relation on several columns) reaches it
+- [ ] 1019. CHANGELOG entry for item 994: on PostgreSQL, a nested connection planned under the `lateral` or `auto`
+  strategy over a many-to-many whose through model holds one key on a multi-table-inheritance ancestor of the model
+  declaring the other pages by the windowed plan, where every request selecting it failed with a "column does not
+  exist" database error
 
 ## From dry-upstream-0_0_15
 

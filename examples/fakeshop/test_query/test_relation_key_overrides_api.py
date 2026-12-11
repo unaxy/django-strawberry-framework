@@ -33,7 +33,10 @@ target's, a descendant's, on a primary key the ancestor's, and a chained key's t
 A stock ``ModelMultipleChoiceFilter`` on a to-many key compares, at the root and walked, what
 django-filter's ``get_filter_predicate`` builds from each cleaned row (its ``to_field_name``
 value against the relation's key) on a reverse key, a many-to-many, a self-referential one and
-one keyed on a ``to_field``, as a stock ``django_filters.FilterSet`` does.
+one keyed on a ``to_field``, as a stock ``django_filters.FilterSet`` does. A nested connection
+over a through model holding its two keys on different multi-table-inheritance levels, one on
+an ancestor of the model declaring the other, pages under the ``lateral`` and ``auto``
+strategies as windowed does.
 """
 
 import asyncio
@@ -65,6 +68,7 @@ from graphql_client import (
     json_object,
     response_json,
 )
+from strategy_schemas import build_strategy_schema, make_django_type
 from strawberry import relay
 from strawberry.scalars import JSON
 from typing_extensions import override
@@ -2854,6 +2858,98 @@ def test_a_related_filter_across_a_split_level_through_builds_and_answers_its_se
             "RelatedFilter."
         )
     assert _answer(payload) == expected, payload
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("strategy", ["lateral", "auto"])
+@pytest.mark.parametrize("direction", ["forward", "reverse"])
+@pytest.mark.parametrize("shape", ["one-level", "inherited-source", "inherited-target"])
+def test_a_connection_across_a_through_model_whose_keys_split_levels_pages_under_lateral_and_auto(
+    through_path_tables: tuple[type[Model], type[Model], type[Model]],
+    shape: str,
+    direction: str,
+    strategy: str,
+) -> None:
+    """A nested connection over a through model holding its keys on two levels pages as windowed.
+
+    Both keys on one inheritance level run the lateral window on PostgreSQL; a through model
+    holding them on two levels has no one table carrying both columns, so the lateral and
+    ``auto`` strategies plan it by the windowed body, which joins them through the parent link.
+    """
+    source, target, link = through_path_tables
+    owners = {
+        name: source._default_manager.create(name=name, key_a=1, key_b=index)
+        for index, name in enumerate(("s-one", "s-two"))
+    }
+    reached = {
+        name: target._default_manager.create(name=name, key_a=2, key_b=index)
+        for index, name in enumerate(("t-a", "t-b", "t-c"))
+    }
+    for owner, onto in (
+        ("s-one", "t-a"),
+        ("s-one", "t-b"),
+        ("s-one", "t-c"),
+        ("s-two", "t-c"),
+    ):
+        link._default_manager.create(source=owners[owner], target=reached[onto])
+    root, endpoint, relation = _through_path_root(source, target, direction)
+    make_django_type("ThroughPathRows", endpoint, ("name",))
+    root_type = make_django_type(
+        "ThroughPathRootRows",
+        root,
+        ("name", relation),
+        meta_extra={"relation_shapes": {relation: "connection"}},
+    )
+
+    def resolve_rows() -> QuerySet[Model]:
+        return root._default_manager.order_by("name")
+
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {"rows": strawberry.field(resolver=resolve_rows, graphql_type=list[root_type])},
+        ),
+    )
+    finalize_django_types()
+    document = (
+        f"{{ rows {{ name {relation}Connection(first: 2) {{ "
+        "edges { node { name } } pageInfo { hasNextPage } } } }"
+    )
+    pages = {
+        "forward": [("s-one", ["t-a", "t-b"], True), ("s-two", ["t-c"], False)],
+        "reverse": [
+            ("t-a", ["s-one"], False),
+            ("t-b", ["s-one"], False),
+            ("t-c", ["s-one", "s-two"], False),
+        ],
+    }[direction]
+    expected: JSONObject = {
+        "data": {
+            "rows": [
+                {
+                    "name": name,
+                    f"{relation}Connection": {
+                        "edges": [{"node": {"name": node}} for node in nodes],
+                        "pageInfo": {"hasNextPage": more},
+                    },
+                }
+                for name, nodes, more in pages
+            ],
+        },
+    }
+    with _MOUNT.serving(build_strategy_schema(query_cls, "windowed", schema_class=DjangoSchema)):
+        windowed = graphql_payload(document, url="/graphql-key-overrides/")
+    with (
+        _MOUNT.serving(build_strategy_schema(query_cls, strategy, schema_class=DjangoSchema)),
+        CaptureQueriesContext(connection) as queries,
+    ):
+        payload = graphql_payload(document, url="/graphql-key-overrides/")
+    assert payload == windowed == expected, payload
+    assert len(queries.captured_queries) == 2, queries.captured_queries
+    lateral = connection.vendor == "postgresql" and shape == "one-level"
+    executed = " ".join(query["sql"] for query in queries.captured_queries)
+    assert executed.count("CROSS JOIN LATERAL") == int(lateral), executed
 
 
 def _choice_key_models() -> dict[str, type[Model]]:
