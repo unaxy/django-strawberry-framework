@@ -21,11 +21,13 @@ walks the definition's ``selected_fields``, which
 """
 
 from enum import Enum
+from functools import partial
 from typing import TYPE_CHECKING, Final, Literal
 
 import strawberry
 from asgiref.sync import sync_to_async
 from django.db import models, router
+from django.db.models.query import EmptyQuerySet
 from strawberry.types import Info
 from strawberry.utils.await_maybe import AwaitableOrValue
 
@@ -72,6 +74,7 @@ from django_strawberry_framework.utils.relations import (
     RelationKind,
     instance_accessor,
     is_many_side_relation_kind,
+    relation_link,
 )
 
 from .converters import _field_output_type_for
@@ -282,7 +285,9 @@ def _check_n1(
     ):
         return
     # A connection caller arrives only on its per-parent branch, which always
-    # queries; every other kind asks the instance cache whether it will load.
+    # queries; every other kind asks the instance cache whether it will load
+    # (a many-side caller has already ruled out a read its manager answers
+    # without a query).
     if kind != "connection_to_attr":
         probe_name = cache_name or field_name
         if is_many_side_relation_kind(kind):
@@ -484,7 +489,12 @@ def _make_relation_resolver(
     than ``"off"`` is in force for the execution. ``_check_n1`` receives a
     ``FieldMeta``-derived relation-kind key so the many-side dispatch uses
     ``_prefetched_objects_cache`` exclusively and does not mis-classify
-    a consumer-assigned attribute as "already loaded".
+    a consumer-assigned attribute as "already loaded". A many side without its
+    own prefetch entry is reported when its key column is deferred (building the
+    manager reloads it); with the key loaded it asks the manager's ``all()``:
+    an ``EmptyQuerySet`` (a NULL key) runs no query, and without a hook neither
+    do rows Django already fetched (an MTI ancestor's prefetch), so neither is
+    reported.
 
     Every branch that would otherwise reach a SYNCHRONOUS descriptor read under
     an async execution is gated on ``_will_lazy_load_single(...) and
@@ -544,10 +554,49 @@ def _make_relation_resolver(
             else accessor_name
         )
 
+        # The root's own columns the related manager reads its key from.
+        key_attnames = relation_link(field).target_attnames
+
+        def manager_source(
+            root: object,
+            info: Info[object, object],
+            *,
+            rows_served: bool,
+        ) -> models.QuerySet[models.Model]:
+            """Return the manager's ``all()``, reporting the read to strictness when it queries.
+
+            Called only for a read no prefetch entry of the instance serves. A deferred
+            key column is reported before ``all()`` reloads it. With the key loaded, an
+            ``EmptyQuerySet`` (a NULL key) runs no query, and with ``rows_served`` neither
+            do rows Django already fetched (from Django 6.0, an MTI ancestor's
+            many-to-many prefetch); a hook re-read queries those rows again.
+            """
+            manager = require(read_attr(root, accessor_name), is_manager)
+            deferred_fields: set[str] = (
+                root.get_deferred_fields() if isinstance(root, models.Model) else set()
+            )
+            deferred = not deferred_fields.isdisjoint(key_attnames)
+            report = partial(
+                _check_n1,
+                info,
+                root,
+                field_name,
+                parent_type,
+                kind=kind,
+                cache_name=prefetch_cache_name,
+            )
+            if deferred:
+                report()
+            source = manager.all()
+            if not deferred and not (
+                isinstance(source, EmptyQuerySet)
+                or (rows_served and materialized_rows(source) is not None)
+            ):
+                report()
+            return source
+
         def read_many(root: object, info: Info[object, object]) -> object:
-            source = require(read_attr(root, accessor_name), is_manager).all()
-            # Django can serve evaluated rows from a cache the instance does not own
-            # (from Django 6.0, an MTI ancestor's many-to-many prefetch): no query.
+            source = manager_source(root, info, rows_served=True)
             fetched_rows = materialized_rows(source)
             if fetched_rows is not None:
                 return bounded_rows(fetched_rows, info)
@@ -556,17 +605,9 @@ def _make_relation_resolver(
             return list(bounded_rows(source, info))
 
         def many_resolver(root: object, info: Info[object, object]) -> object:
-            _check_n1(
-                info,
-                root,
-                field_name,
-                parent_type,
-                kind=kind,
-                cache_name=prefetch_cache_name,
-            )
             # Prefetched path (the optimized norm): Django stores the rows under
             # ``_prefetched_objects_cache[prefetch_cache_name]`` - the same key the
-            # N+1 probe above uses. Read it directly and return Django's
+            # N+1 probe uses. Read it directly and return Django's
             # materialized list, skipping the ``manager.all()`` QuerySet clone and
             # the ``list(...)`` copy this otherwise pays per parent row.
             # Same rows, same order. Any miss falls through to the manager path.
@@ -600,7 +641,7 @@ def _make_relation_resolver(
                 # does not own (from Django 6.0 a many-to-many manager also answers
                 # from the prefetch of an MTI ancestor the instance was reached
                 # through) - so with a hook it is re-read through the boundary.
-                source = require(read_attr(root, accessor_name), is_manager).all()
+                source = manager_source(root, info, rows_served=False)
                 return _visible_many_rows(source, visibility_type, info)
             # Building the manager queryset can read a deferred key column, so under
             # async the whole read takes one worker hop.

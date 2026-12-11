@@ -16,6 +16,7 @@ from django.db.models import Model, QuerySet
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
     finalize_django_types,
@@ -133,9 +134,14 @@ def mti_tag_schema(
     shop_model: type[Model],
     *,
     hide_prefix: str | None = None,
+    strictness: str | None = None,
     run_async: bool,
 ) -> DjangoSchema:
-    """Build a ``DjangoSchema`` whose ``shops`` root returns the walked-down children."""
+    """Build a ``DjangoSchema`` whose ``shops`` root returns the walked-down children.
+
+    ``strictness`` installs the optimizer in that mode; the materialized list root
+    leaves every relation below it unplanned.
+    """
 
     class MtiTagType(DjangoType):
         class Meta:
@@ -174,4 +180,10 @@ def mti_tag_schema(
 
         shops: list[Model] = strawberry.field(resolver=_shops, graphql_type=list[MtiShopType])
 
-    return DjangoSchema(query=AsyncQuery if run_async else SyncQuery, config=strawberry_config())
+    return DjangoSchema(
+        query=AsyncQuery if run_async else SyncQuery,
+        config=strawberry_config(),
+        extensions=[]
+        if strictness is None
+        else [lambda: DjangoOptimizerExtension(strictness=strictness)],
+    )

@@ -57,7 +57,9 @@ supplies its own ``AsyncDjangoGraphQLView`` mount over the app's registered
 types rather than inventing throwaway ones.
 
 The strictness and deferred-key cases declare local ``DjangoType`` classes over library
-models under materialized list roots the optimizer cannot plan.
+models under materialized list roots the optimizer cannot plan. A reverse foreign key whose
+loaded ``to_field`` key is NULL runs no query, with or without a target hook, so strictness
+reports only a keyed read and a deferred key, which the manager reloads.
 """
 
 from collections.abc import Callable, Generator
@@ -70,14 +72,17 @@ from apps.library import schema as library_schema
 from asgiref.sync import async_to_sync, sync_to_async
 from config import schema as config_schema
 from django.db import connection
+from django.db.models import QuerySet
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
     json_at,
     json_list,
+    json_str,
     response_json,
 )
+from typing_extensions import override
 
 from django_strawberry_framework import (
     DjangoOptimizerExtension,
@@ -617,3 +622,99 @@ def test_reverse_fk_over_a_deferred_to_field_key_reads_over_http(executor: str) 
     tables = ("library_branch", "library_interlibraryloan")
     assert len(sql) == len(tables)
     assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+
+
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.parametrize("mode", ["warn", "raise"])
+@pytest.mark.parametrize("key", ["loaded", "deferred"])
+@pytest.mark.parametrize("shape", ["null-key", "keyed"])
+@pytest.mark.parametrize("target", ["plain", "hook"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_strictness_reports_a_reverse_fk_only_when_its_read_queries_over_http(
+    executor: str,
+    mode: str,
+    key: str,
+    shape: str,
+    target: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A reverse FK whose loaded ``to_field`` key is NULL answers ``[]`` with no query and no report.
+
+    Django's related manager answers ``none()`` for a NULL key, so the read runs no
+    statement, through the target's ``get_queryset`` too. A keyed branch's unprefetched
+    read queries and is reported, and so is a deferred key, which the manager reloads
+    with a query of its own (reported before it runs, so ``"raise"`` runs none).
+    """
+    hook = target == "hook"
+    deferred = key == "deferred"
+    if hook and deferred and executor == "async":
+        pytest.skip("a hook target's manager reloads a deferred key outside the worker hop")
+    keyed = shape == "keyed"
+    branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1" if keyed else None)
+    _ = models.InterlibraryLoan.objects.create(lender=branch if keyed else None, title="Lent")
+    _ = models.InterlibraryLoan.objects.create(lender=branch if keyed else None, title="Hidden")
+    branches = models.Branch.objects.defer("isil") if deferred else models.Branch.objects
+    row = branches.get(pk=branch.pk)
+
+    class OrdinaryLoanType(DjangoType):
+        class Meta:
+            model = models.InterlibraryLoan
+            fields = ("title",)
+
+        if hook:
+
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: QuerySet[models.InterlibraryLoan],
+                info: object,
+            ) -> QuerySet[models.InterlibraryLoan]:
+                return queryset.exclude(title="Hidden")
+
+    assert registry.get(models.InterlibraryLoan) is OrdinaryLoanType
+
+    class OrdinaryBranchType(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("loans_lent",)
+
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        branches: list[models.Branch] = strawberry.field(
+            resolver=lambda: [row],
+            graphql_type=list[OrdinaryBranchType],
+        )
+
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: DjangoOptimizerExtension(strictness=mode)],
+        error_policy={"enabled": False},
+    )
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    with (
+        caplog.at_level("WARNING", logger="django_strawberry_framework"),
+        _completed_selects() as sql,
+    ):
+        payload = post(schema, "{ branches { loansLent { title } } }")
+
+    reported = keyed or deferred
+    warnings = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
+    assert warnings == (["Potential N+1 on loans_lent"] if reported and mode == "warn" else [])
+    if reported and mode == "raise":
+        assert [
+            (json_at(error, "message"), json_at(error, "path"))
+            for error in json_list(payload, "errors")
+        ] == [("Unplanned N+1: loans_lent", ["branches", 0, "loansLent"])]
+        assert not sql
+        return
+    assert payload.get("errors") is None, payload
+    [served] = json_list(payload, "data", "branches")
+    titles = sorted(json_str(loan, "title") for loan in json_list(served, "loansLent"))
+    assert titles == (([] if hook else ["Hidden"]) + ["Lent"] if keyed else [])
+    # The deferred key's reload, then the loans read when the key is set.
+    assert len(sql) == int(deferred) + int(keyed)

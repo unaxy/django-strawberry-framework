@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 264 to do.
+Progress: 0 done, 265 to do.
 
 ## From dry-0_0_15_3
 
@@ -1288,6 +1288,10 @@ Progress: 0 done, 264 to do.
   strategy over a many-to-many whose through model holds one key on a multi-table-inheritance ancestor of the model
   declaring the other pages by the windowed plan, where every request selecting it failed with a "column does not
   exist" database error
+- [ ] 1023. CHANGELOG entry for item 1020: optimizer strictness (`"warn"` / `"raise"`) no longer reports an unplanned
+  many-to-many or reverse foreign key read that runs no query: a NULL key, and (without a type `get_queryset` hook)
+  rows Django serves from a multi-table-inheritance ancestor's prefetch on Django 6.0+; a read whose key column was
+  deferred is still reported, before its reload query
 
 ## From dry-upstream-0_0_15
 

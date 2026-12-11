@@ -5,6 +5,8 @@ behavior requires a forward M2M on an MTI parent, so these requests use real
 function-local models and temporary tables through the shared fixture builder.
 A holder preserves that consumer declaration without changing the shipped Venue
 contract. Both visibility-hook and identity-hook verdicts use the native view.
+Under ``strictness="warn"`` / ``"raise"`` the ancestor-served list runs no query and
+is not reported, unless a target hook re-reads it per parent.
 
 The composite-parent request reuses the existing Rp fixture: its explicit scalar
 NodeID lets the consumer publish a composite-PK parent, while the reverse
@@ -29,6 +31,7 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    json_at,
     json_list,
     json_str,
     response_json,
@@ -178,6 +181,61 @@ def test_sync_forward_m2m_reuses_the_mti_ancestor_prefetch_over_http() -> None:
 
         assert payload == _expected_shops(["Alpha", "Beta", "Hidden"])
         _assert_mti_cost([entry["sql"] for entry in captured], tag_reads=1)
+    finally:
+        drop_mti_tag_tables(*models_in_order)
+
+
+@pytest.mark.skipif(
+    django.VERSION < (6, 0),
+    reason="Django below 6.0 queries a child's M2M instead of reusing its ancestor prefetch",
+)
+@pytest.mark.parametrize("mode", ["warn", "raise"])
+@pytest.mark.parametrize("hide_prefix", [None, "Hidden"], ids=["no-hook", "hook"])
+@pytest.mark.django_db(transaction=True)
+def test_strictness_reports_an_mti_ancestor_served_m2m_only_when_its_read_queries_over_http(
+    mode: str,
+    hide_prefix: str | None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unplanned M2M the ancestor's prefetch serves is reported only when its read queries.
+
+    Without a target hook the served rows run no query and nothing is reported. A
+    ``get_queryset`` hook re-reads each parent's tags through the boundary, one query per
+    parent, and each is reported.
+    """
+    tag_model, place_model, shop_model = declare_mti_tag_models()
+    models_in_order = (tag_model, place_model, shop_model)
+    create_mti_tag_tables(*models_in_order)
+    try:
+        seed_mti_tags(tag_model, shop_model)
+        schema = mti_tag_schema(
+            tag_model,
+            place_model,
+            shop_model,
+            hide_prefix=hide_prefix,
+            strictness=mode,
+            run_async=False,
+        )
+
+        with (
+            caplog.at_level("WARNING", logger="django_strawberry_framework"),
+            CaptureQueriesContext(connection) as captured,
+        ):
+            payload = _post(schema, _MTI_TAGS_QUERY)
+
+        hook = hide_prefix is not None
+        warnings = [m for m in caplog.messages if m.startswith("Potential N+1 on ")]
+        assert warnings == (["Potential N+1 on tags"] * 2 if hook and mode == "warn" else [])
+        if hook and mode == "raise":
+            # The default error policy masks the ``OptimizerError`` message.
+            assert [json_at(error, "path") for error in json_list(payload, "errors")] == [
+                ["shops", 0, "tags"],
+            ]
+            return
+        assert payload == _expected_shops(
+            ["Alpha", "Beta"] if hook else ["Alpha", "Beta", "Hidden"],
+        )
+        _assert_mti_cost([entry["sql"] for entry in captured], tag_reads=3 if hook else 1)
     finally:
         drop_mti_tag_tables(*models_in_order)
 
