@@ -22,6 +22,11 @@ updates:
       time: "06:00"
       timezone: "Etc/UTC"
     open-pull-requests-limit: 5
+    # A version update waits 7 days after its release, so a compromised release
+    # pulled upstream within the week never reaches a PR; security updates skip
+    # the wait (zizmor `dependabot-cooldown`).
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "chore(deps)"
       prefix-development: "chore(deps-dev)"
@@ -48,5 +53,7 @@ updates:
       time: "06:00"
       timezone: "Etc/UTC"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "chore(actions)"

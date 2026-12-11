@@ -54,6 +54,14 @@ jobs:
       - name: Spell check (typos)
         # Every tracked file; `[tool.typos]` in pyproject.toml owns the ignores.
         run: uv run typos
+      - name: Workflow audit (zizmor)
+        # Every workflow, the Dependabot config and the pre-commit config, at
+        # zizmor's default persona. The job token turns on the online audits
+        # (impostor commits, known-vulnerable actions, a pin whose version comment
+        # names another ref); a run without one, the copy gate's, is offline.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run zizmor .
       - name: Type check (basedpyright)
         # `[tool.basedpyright]` in pyproject.toml owns the scope, the Python it
         # checks against (the lowest its stubs support; the floor cells prove the

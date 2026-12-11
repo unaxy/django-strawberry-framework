@@ -61,6 +61,17 @@ repos:
         types: [text]
         require_serial: true
 
+      - id: zizmor
+        name: zizmor (GitHub Actions audit)
+        entry: uv run zizmor --offline
+        language: system
+        # Each staged workflow, Dependabot or pre-commit config, offline (no token,
+        # no network). The CI lint job runs it over the whole tree with the job
+        # token, which adds the online audits (impostor commits, known-vulnerable
+        # actions, a pin whose version comment names another ref).
+        files: ^(\.github/(workflows/[^/]+|dependabot)\.ya?ml|\.pre-commit-(config|hooks)\.yaml|(.*/)?action\.ya?ml)$
+        require_serial: true
+
       - id: basedpyright
         name: basedpyright (every Python file)
         entry: uv run basedpyright

@@ -6599,6 +6599,42 @@ def test_commit_checks_spell_check_every_committed_file_and_skip_a_deletion(
     assert "gone.md" not in output
 
 
+def test_commit_checks_audit_each_committed_workflow_and_no_other_file(tmp_path: Path) -> None:
+    """``commit_checks`` runs ``zizmor`` over a committed workflow, never another file."""
+    workflow = tmp_path / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    _write(
+        workflow,
+        "on: push\n"
+        "permissions: {}\n"
+        "jobs:\n"
+        "  test:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n",
+    )
+    _write(tmp_path / "notes.md", "notes")
+    wanted: dict[str, work.State] = {
+        ".github/workflows/ci.yml": ("100644", "0" * 40),
+        "notes.md": ("100644", "0" * 40),
+    }
+
+    checks = work.commit_checks(
+        tmp_path,
+        [".github/workflows/ci.yml", "notes.md"],
+        ("a", "b", tmp_path),
+        wanted,
+    )
+
+    [zizmor] = [check for check in checks if check.name == "zizmor"]
+    code, output = zizmor.run()
+    assert code != 0
+    assert "unpinned-uses" in output
+    assert "notes.md" not in output
+    only_notes = work.commit_checks(tmp_path, ["notes.md"], ("a", "b", tmp_path), wanted)
+    assert [check for check in only_notes if check.name == "zizmor"] == []
+
+
 def test_gate_stamps_the_content_it_passed_and_a_failure_clears_the_stamp(
     repo: Path,
     committer: _Committer,

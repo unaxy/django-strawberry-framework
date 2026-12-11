@@ -149,6 +149,9 @@ dev = [
     "types-django-filter>=26.1.0.20260906",
     # Spell checker over the whole tracked tree; config in [tool.typos].
     "typos>=1.53.0",
+    # GitHub Actions, Dependabot and pre-commit config auditor (the lint job and the
+    # hook). Its wheels need 3.11+, and no 3.10 cell lints, so the floor skips it.
+    "zizmor>=1.33.1; python_version >= '3.11'",
     # Scripts.
     # The scripts run on the 3.10 floor cell, where the stdlib ``tomllib`` does not exist.
     "tomli>=2.4.1",

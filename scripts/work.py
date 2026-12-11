@@ -354,7 +354,8 @@ Commands
         blob; a symlinked folder, a gitlink or a live database journal
         refuses), whose tree must differ from the ``HEAD`` in exactly them;
         then check-only gates run (``commit_checks``: ``ruff check``, ``ruff
-        format --check``, ``typos`` and the source-layout ``--check`` on the held files,
+        format --check``, ``typos``, ``zizmor --offline`` and the source-layout
+        ``--check`` on the held files,
         the tracked-path constants and citations ``--check`` against the
         private index, and the suppression checkers' growth walks over the new
         commit, which read git objects alone); a failure refuses, since no
@@ -5715,6 +5716,12 @@ LAYOUT_SUFFIXES = frozenset(
         ".gql",
     },
 )
+#: The paths ``zizmor`` audits: a workflow, the Dependabot config, a pre-commit config or hooks
+#: file, an action definition (its ``--collect`` kinds; the pre-commit hook's ``files:``).
+ZIZMOR_INPUT = re.compile(
+    r"^(\.github/(workflows/[^/]+|dependabot)\.ya?ml"
+    r"|\.pre-commit-(config|hooks)\.yaml|(.*/)?action\.ya?ml)$",
+)
 #: The growth walks of ``scripts/check_type_suppressions.py`` and
 #: ``scripts/check_noqa_suppressions.py`` alone, over ``argv[1]..argv[2]``: each reads the
 #: ledgers and the consent trailers from git objects. Their per-site ledger count reads the
@@ -5737,6 +5744,10 @@ GATE_HINTS = (
     ("ruff check", "uv run ruff check --fix ."),
     ("ruff format", "uv run ruff format ."),
     ("typos", "fix the misspelling at its source, or add the narrowest [tool.typos] ignore"),
+    (
+        "zizmor",
+        "fix the workflow finding it names (`uv run zizmor --fix=safe .` applies safe fixes)",
+    ),
     ("check_type_suppressions.py", "fix the diagnostic; a lowered count: that script's --write"),
     ("check_noqa_suppressions.py", "fix the diagnostic; a lowered count: that script's --write"),
     ("basedpyright", "fix the diagnostics it names"),
@@ -5942,9 +5953,10 @@ def commit_checks(
 
     ``commit`` is ``(base, new, index)``: the shared ``HEAD`` the commit is made on, the
     commit made (no ref names it yet) and the private index holding its tree. ``ruff
-    check``, ``ruff format --check``, ``typos`` (the interpreter's own scripts folder's, as
-    ``ruff`` is its module) and the source-layout ``--check`` read the committed
-    ``paths`` from the working tree, which holds exactly their landed bytes; the
+    check``, ``ruff format --check``, ``typos``, ``zizmor --offline`` on the committed
+    workflow and config files (:data:`ZIZMOR_INPUT`; both binaries the interpreter's own
+    scripts folder's, as ``ruff`` is its module) and the source-layout ``--check`` read
+    the committed ``paths`` from the working tree, which holds exactly their landed bytes; the
     tracked-path constants and the citations ``--check`` read the file list from the
     private index (``GIT_INDEX_FILE``); the suppression growth walks read git objects
     (:data:`SUPPRESSION_WALK`). A fixing hook never runs: a needed rewrite is a refusal.
@@ -5953,6 +5965,7 @@ def commit_checks(
     present = [path for path in paths if wanted[path] is not None]
     python = [path for path in present if PurePosixPath(path).suffix in {".py", ".pyi"}]
     layout = [path for path in present if PurePosixPath(path).suffix in LAYOUT_SUFFIXES]
+    audited = [path for path in present if ZIZMOR_INPUT.match(path)]
     private = {"GIT_INDEX_FILE": str(index)}
     checks: list[CommitCheck] = []
     if python:
@@ -5996,6 +6009,19 @@ def commit_checks(
                     "--force-exclude",
                     "--",
                     *present,
+                ),
+            ),
+        )
+    if audited:
+        checks.append(
+            _command_check(
+                repo,
+                "zizmor",
+                (
+                    str(Path(sysconfig.get_path("scripts")) / "zizmor"),
+                    "--offline",
+                    "--",
+                    *audited,
                 ),
             ),
         )
