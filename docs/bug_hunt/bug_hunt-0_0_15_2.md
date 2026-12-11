@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 598 done, 80 to do. The CHANGELOG entries filed here moved to
+Progress: 599 done, 79 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -3978,6 +3978,15 @@ Progress: 598 done, 80 to do. The CHANGELOG entries filed here moved to
   (12 rows, both tiers; on PostgreSQL the guard removed fails the 8 split rows, an unconditional downgrade fails the 4
   one-level rows). A through model inheriting two sibling parents is out of scope (Django's own many-to-many API
   cannot query it): filed as 1018. One verifier round. CHANGELOG entry: 1019
+- [x] 1018. fixed (docs, no code): the GLOSSARY `relation-handling` body, spec-027's "Flat leaves walking declared
+  branches" edge case and the `examples/fakeshop/test_query/test_relation_key_overrides_api.py` module docstring
+  state the served split-level through as the chain shape (the key onto the source declared on a
+  multi-table-inheritance ancestor of the model declaring the key onto the target; the opposite walk served) and
+  document the limit: a through model whose two keys are declared on models neither of which inherits from the other
+  (two concrete parents, one key each) is not supported, since Django's own many-to-many manager and
+  `prefetch_related` cannot query it (measured on Django 6.1.3 and 5.2.16), and a filter walk under a hiding target
+  refuses it in either direction where it correlates or joins its through rows. Census over the docs, specs, DB text
+  and docstrings: the three homes above were the only ones claiming it served. One verifier round
 
 ## To do: found along the way
 
@@ -3985,14 +3994,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 (tip `4e851c84`, pinned `refs/work/spike-review-unpushed/start`). Each one's test was ported onto main without its fix
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
-
-- [ ] 1018. The GLOSSARY `relation-handling` body (kanban DB, rendered under "ManyToManyField" in
-  `docs/GLOSSARY.md`) says a through model whose key onto the source is declared on neither the model declaring the
-  key onto the target nor a descendant of it "is served by types, lists, connections and `RelatedFilter`
-  declarations". A through model inheriting two sibling parents, one key each, falls inside that wording, yet
-  Django's own many-to-many manager, prefetch and windowed paths raise on every query over it (SQL naming an unjoined
-  parent table; measured on SQLite and PostgreSQL fixing 994), and the filter walk refuses it both ways. Retract the
-  sentence for that shape (document the limit) or refuse it where the relation is declared. Found fixing 994
 
 ## To do: holes found re-checking the fixes
 

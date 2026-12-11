@@ -24,8 +24,8 @@ scoping. Each request reaches the leaf over HTTP through ``FilterSet.apply_sync`
 by a ``ForeignObject`` is refused where a type, a generated key, a branch or a mutation input
 over it is declared and where a walk under a hiding target correlates a value naming a row;
 that walk's view joins a one-column ``ForeignObject`` key and refuses one of several columns.
-One whose key onto the walk's source is declared on neither the model declaring the key onto
-the target nor a descendant of it is refused only where a walk under a hiding target
+One whose key onto the walk's source is declared on a multi-table-inheritance ancestor of the
+model declaring the key onto the target is refused only where a walk under a hiding target
 correlates or joins its through rows. A declared model-choice filter whose ``queryset`` is a
 multi-table ancestor's rows across a key on a column the child declares is refused when its
 set publishes unless its own ``get_queryset`` or its set's ``__init__`` gives the rows; the
