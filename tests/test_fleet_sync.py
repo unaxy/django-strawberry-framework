@@ -1098,7 +1098,7 @@ def test_a_home_that_lost_the_copy_without_a_tombstone_removes_no_replica(fleet:
     assert work.is_replica(_note(replica))
 
 
-def test_an_older_copys_tombstone_never_removes_a_later_copy_reusing_the_name(
+def test_an_older_copies_tombstone_never_removes_a_later_copy_reusing_the_name(
     fleet: Fleet,
 ) -> None:
     _age(_new())
@@ -1442,7 +1442,7 @@ def test_a_new_copy_saved_before_its_first_sync_syncs_cleanly(fleet: Fleet) -> N
     assert work.pins(fleet.repo_b)[NAME] == work.pins(fleet.repo_a)[NAME]
 
 
-def test_a_name_holding_an_earlier_copys_saves_gets_no_replica_and_keeps_them(
+def test_a_name_holding_an_earlier_copies_saves_gets_no_replica_and_keeps_them(
     fleet: Fleet,
 ) -> None:
     old = _new()
@@ -1474,7 +1474,7 @@ def test_a_name_holding_an_earlier_copys_saves_gets_no_replica_and_keeps_them(
 
 
 @pytest.mark.parametrize("replica", ["clean", "edited"])
-def test_a_save_of_unchanged_content_stays_the_copys_own_after_a_handoff(
+def test_a_save_of_unchanged_content_stays_the_copies_own_after_a_handoff(
     fleet: Fleet,
     replica: str,
 ) -> None:
@@ -2643,7 +2643,7 @@ def test_an_apply_while_new_takes_a_stem_skips_it_and_the_new_copy_keeps_its_evi
     assert list(json_object(answer, "skipped")) == [NAME]
 
 
-def test_an_old_copys_record_never_exempts_a_later_copys_saved_pins(fleet: Fleet) -> None:
+def test_an_old_copies_record_never_exempts_a_later_copies_saved_pins(fleet: Fleet) -> None:
     """A record binds its exemption to the removed incarnation's pins, never to its name alone."""
     copy = _new()
     proof = _write(_evidence(fleet.repo_a) / "proof.txt", "proof\n")
@@ -2690,7 +2690,7 @@ def test_an_old_copys_record_never_exempts_a_later_copys_saved_pins(fleet: Fleet
         "a-pin-moved-since",
     ],
 )
-def test_a_removed_copys_name_is_exempt_only_while_it_holds_the_pins_the_record_lists(
+def test_a_removed_copies_name_is_exempt_only_while_it_holds_the_pins_the_record_lists(
     fleet: Fleet,
     identity: str,
     pinned: str,

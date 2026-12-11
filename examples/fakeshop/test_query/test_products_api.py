@@ -3149,7 +3149,7 @@ class _EntryKeyGraph(NamedTuple):
     visible_entry: models.Entry
 
 
-def _hide_one_items_entries_and_strip_anothers() -> _EntryKeyGraph:
+def _hide_one_items_entries_and_strip_others() -> _EntryKeyGraph:
     """Make every entry of one visible item private and delete every entry of a second.
 
     Both items stay anonymously visible; the first keeps its entries for staff, the
@@ -3205,7 +3205,7 @@ def test_products_items_entries_key_isnull_answers_over_the_entries_the_viewer_s
     all; staff see those entries, so for staff it answers as an item that has them.
     """
     seed_data(1)
-    graph = _hide_one_items_entries_and_strip_anothers()
+    graph = _hide_one_items_entries_and_strip_others()
     staff = viewer == "staff"
     visible_items = models.Item.objects.all() if staff else _items_visible_to_anonymous()
     visible_entries = models.Entry.objects.all() if staff else _entries_visible_to_anonymous()
@@ -3235,7 +3235,7 @@ def test_products_items_entries_key_membership_never_matches_a_hidden_entry(
     so its item matches.
     """
     seed_data(1)
-    graph = _hide_one_items_entries_and_strip_anothers()
+    graph = _hide_one_items_entries_and_strip_others()
     staff = viewer == "staff"
     named = [graph.hidden_entry]
     if members == "hidden-beside-visible":
@@ -4565,7 +4565,7 @@ def test_post_pathologically_nested_body_returns_400_not_500(
     pathologically nested document makes it raise ``RecursionError``, which
     escapes upstream's ``except`` as an unhandled ``500``. The
     translated rejection is byte-identical to upstream's own malformed-JSON
-    answer, so one unparseable body has one wire meaning.
+    answer, so one unparsable body has one wire meaning.
     """
     response = _post_graphql_raw(pathological_json_body)
 

@@ -113,7 +113,7 @@ def test_a_clone_folder_with_no_git_above_its_work_folder_is_its_own(tmp_path: P
     assert _locks.pytest_lock_path(bare) == _lock_of(bare)
 
 
-def test_a_foreign_worktree_in_work_worktrees_takes_its_own_repositorys_lock(
+def test_a_foreign_worktree_in_work_worktrees_takes_its_own_repositories_lock(
     tmp_path: Path,
 ) -> None:
     """A worktree of another repository placed in ``.work/worktrees`` is not this checkout's."""

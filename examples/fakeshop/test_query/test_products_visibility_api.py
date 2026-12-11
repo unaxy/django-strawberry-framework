@@ -338,7 +338,7 @@ def test_forward_fk_target_visibility_holds_with_the_optimizer_installed() -> No
 
 
 def _build_async_forward_fk_schema() -> strawberry.Schema:
-    """Schema whose async root select_relateds the FK, so it loads WITHOUT a query.
+    """Schema whose async root calls select_related on the FK, so it loads WITHOUT a query.
 
     The visibility re-check needs the related object in hand, and a forward-FK
     lazy load is a ``SynchronousOnlyOperation`` inside an async execution - so a

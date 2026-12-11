@@ -110,7 +110,7 @@ from tests._idioms import (
     IsIdentifierRaisesStr,
     ModelSerializerBase,
     PingQuery,
-    bind_unparented,
+    bind_parentless,
     canonical_order,
     declare_products_primaries,
     definition_raises,
@@ -3505,7 +3505,7 @@ def test_schema_field_map_non_identifier_key_fails_typed_once_kept(bad_key: str)
     The field-map validator passes the key through (a read-only or narrowed-away field may carry
     any name); the kept-set gate in ``resolve_effective_serializer_fields`` rejects it.
     """
-    field = bind_unparented(serializers.CharField(), bad_key)
+    field = bind_parentless(serializers.CharField(), bad_key)
     field_map = _validate_schema_field_map("M", {bad_key: field})
     assert field_map == {bad_key: field}
     with pytest.raises(

@@ -241,7 +241,7 @@ def test_select_operation_follows_strawberrys_rule(
         ("query One { a }", "Nope", "no operation named 'Nope'"),
     ],
 )
-def test_select_operation_refuses_an_unparseable_document_or_a_missing_operation(
+def test_select_operation_refuses_an_unparsable_document_or_a_missing_operation(
     count_queries: _CountQueries,
     document: str,
     operation_name: str | None,

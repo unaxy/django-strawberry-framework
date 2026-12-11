@@ -1231,7 +1231,7 @@ def test_a_root_connection_uses_only_the_definition_captured_at_construction() -
 
 
 @pytest.mark.django_db
-def test_a_synthesized_relation_connection_is_built_from_the_registrys_definition() -> None:
+def test_a_synthesized_relation_connection_is_built_from_the_registries_definition() -> None:
     """Finalization resolves the target's definition once, from the registry.
 
     The synthesized field asks the registry rather than the target class - not

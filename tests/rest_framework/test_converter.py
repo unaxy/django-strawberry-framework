@@ -103,7 +103,7 @@ from django_strawberry_framework.utils.inputs import (
 from django_strawberry_framework.utils.typing import call_forwarded
 from tests._idioms import (
     ModelSerializerBase,
-    bind_unparented,
+    bind_parentless,
     concrete_field,
     make_relay_target,
     register_products_types,
@@ -185,7 +185,7 @@ pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 )
 def test_scalar_field_annotations(field: DRFField, expected: object) -> None:
     """Each supported scalar serializer field maps to its Strawberry annotation, kind ``scalar``."""
-    conversion = convert_serializer_field(bind_unparented(field, "f"))
+    conversion = convert_serializer_field(bind_parentless(field, "f"))
     assert conversion.annotation == expected
     assert conversion.kind == SCALAR
 
@@ -194,13 +194,13 @@ def test_required_ness_reflects_field_required() -> None:
     """``required`` mirrors ``field.required`` for both states."""
     assert (
         convert_serializer_field(
-            bind_unparented(serializers.CharField(required=True), "f"),
+            bind_parentless(serializers.CharField(required=True), "f"),
         ).required
         is True
     )
     assert (
         convert_serializer_field(
-            bind_unparented(serializers.CharField(required=False), "f"),
+            bind_parentless(serializers.CharField(required=False), "f"),
         ).required
         is False
     )
@@ -209,7 +209,7 @@ def test_required_ness_reflects_field_required() -> None:
 def test_bound_field_name_refuses_an_unbound_field() -> None:
     """A field no serializer has bound carries no name; reading one raises ``TypeError``."""
     assert (
-        serializer_converter._bound_field_name(bind_unparented(serializers.CharField(), "f"))
+        serializer_converter._bound_field_name(bind_parentless(serializers.CharField(), "f"))
         == "f"
     )
     with pytest.raises(TypeError, match="expected an instance of str, got NoneType"):
@@ -219,14 +219,14 @@ def test_bound_field_name_refuses_an_unbound_field() -> None:
 def test_email_field_maps_via_mro_under_charfield() -> None:
     """A known subclass (``EmailField``) resolves to its ``CharField`` parent's scalar (MRO walk)."""
     assert (
-        convert_serializer_field(bind_unparented(serializers.EmailField(), "f")).annotation is str
+        convert_serializer_field(bind_parentless(serializers.EmailField(), "f")).annotation is str
     )
 
 
 def test_converting_one_field_twice_yields_the_same_scalar_conversion() -> None:
     """The input-only converter takes the field alone and answers it the same way each call."""
-    a = convert_serializer_field(bind_unparented(serializers.CharField(), "f"))
-    b = convert_serializer_field(bind_unparented(serializers.CharField(), "f"))
+    a = convert_serializer_field(bind_parentless(serializers.CharField(), "f"))
+    b = convert_serializer_field(bind_parentless(serializers.CharField(), "f"))
     assert a.annotation is b.annotation is str
     assert a.kind == b.kind == SCALAR
 
@@ -238,7 +238,7 @@ def test_converting_one_field_twice_yields_the_same_scalar_conversion() -> None:
 
 def test_list_field_scalar_child_maps_to_list() -> None:
     """``ListField(child=IntegerField())`` -> ``list[int]`` (recursive through the scalar registry)."""
-    field = bind_unparented(serializers.ListField(child=serializers.IntegerField()), "nums")
+    field = bind_parentless(serializers.ListField(child=serializers.IntegerField()), "nums")
     conversion = convert_serializer_field(field)
     assert conversion.annotation == list[int]
     assert conversion.kind == SCALAR
@@ -246,7 +246,7 @@ def test_list_field_scalar_child_maps_to_list() -> None:
 
 def test_multiple_choice_field_maps_to_list_str() -> None:
     """``MultipleChoiceField`` -> ``list[str]`` (precedes the scalar ``ChoiceField`` -> ``str``)."""
-    field = bind_unparented(serializers.MultipleChoiceField(choices=["a", "b"]), "tags")
+    field = bind_parentless(serializers.MultipleChoiceField(choices=["a", "b"]), "tags")
     conversion = convert_serializer_field(field)
     assert conversion.annotation == list[str]
     assert conversion.kind == SCALAR
@@ -255,7 +255,7 @@ def test_multiple_choice_field_maps_to_list_str() -> None:
 def test_list_field_relation_child_raises() -> None:
     """A ``ListField`` whose child is a relation raises (only a scalar child is supported)."""
     register_products_types()
-    field = bind_unparented(
+    field = bind_parentless(
         serializers.ListField(
             child=serializers.PrimaryKeyRelatedField(
                 queryset=product_models.Category.objects.all(),
@@ -273,7 +273,7 @@ def test_list_field_nested_serializer_child_raises() -> None:
     class Inner(serializers.Serializer[object]):
         x = serializers.CharField()
 
-    field = bind_unparented(serializers.ListField(child=Inner()), "items")
+    field = bind_parentless(serializers.ListField(child=Inner()), "items")
     with pytest.raises(ConfigurationError):
         convert_serializer_field(field)
 
@@ -285,7 +285,7 @@ def test_list_field_file_child_raises() -> None:
     earlier), so it reaches the scalar-child guard: ``convert_serializer_field`` returns
     a ``FILE`` kind with a ``None`` annotation, which is rejected.
     """
-    field = bind_unparented(serializers.ListField(child=serializers.FileField()), "files")
+    field = bind_parentless(serializers.ListField(child=serializers.FileField()), "files")
     with pytest.raises(ConfigurationError, match="does not resolve to a scalar"):
         convert_serializer_field(field)
 
@@ -300,7 +300,7 @@ def test_serializer_only_many_related_field_maps_to_id_list() -> None:
     and the id type follows the Relay-vs-raw-pk rule against the target's primary.
     """
     relay_target, _ = make_relay_target()
-    field: _PkRelation[library_models.Genre] = bind_unparented(
+    field: _PkRelation[library_models.Genre] = bind_parentless(
         serializers.PrimaryKeyRelatedField(many=True, queryset=relay_target.objects.all()),
         "targets",
     )
@@ -320,7 +320,7 @@ def test_nested_serializer_field_raises() -> None:
         x = serializers.CharField()
 
     with pytest.raises(ConfigurationError, match="nested"):
-        convert_serializer_field(bind_unparented(Inner(), "inner"))
+        convert_serializer_field(bind_parentless(Inner(), "inner"))
 
 
 def test_list_serializer_field_raises() -> None:
@@ -330,7 +330,7 @@ def test_list_serializer_field_raises() -> None:
         x = serializers.CharField()
 
     with pytest.raises(ConfigurationError, match="nested"):
-        convert_serializer_field(bind_unparented(Inner(many=True), "items"))
+        convert_serializer_field(bind_parentless(Inner(many=True), "items"))
 
 
 def test_nested_serializer_child_reports_single_vs_many() -> None:
@@ -342,12 +342,12 @@ def test_nested_serializer_child_reports_single_vs_many() -> None:
     class Inner(serializers.Serializer[object]):
         x = serializers.CharField()
 
-    single = bind_unparented(Inner(), "single")
+    single = bind_parentless(Inner(), "single")
     child_single, many_single = serializer_converter.nested_serializer_child(single)
     assert child_single is single
     assert many_single is False
 
-    many = bind_unparented(Inner(many=True), "many")
+    many = bind_parentless(Inner(many=True), "many")
     child_many, many_flag = serializer_converter.nested_serializer_child(many)
     assert isinstance(child_many, Inner)
     assert many_flag is True
@@ -394,7 +394,7 @@ def test_resolve_serializer_field_rejects_nested_over_relation_column() -> None:
 def test_primary_key_related_field_is_relation_single() -> None:
     """``PrimaryKeyRelatedField`` -> kind ``relation_single`` (annotation finalized at build site)."""
     register_products_types()
-    field: _PkRelation[product_models.Category] = bind_unparented(
+    field: _PkRelation[product_models.Category] = bind_parentless(
         serializers.PrimaryKeyRelatedField(queryset=product_models.Category.objects.all()),
         "category",
     )
@@ -406,7 +406,7 @@ def test_primary_key_related_field_is_relation_single() -> None:
 def test_many_related_field_is_relation_multi() -> None:
     """``PrimaryKeyRelatedField(many=True)`` (a ``ManyRelatedField``) -> kind ``relation_multi``."""
     register_products_types()
-    field: _PkRelation[product_models.Category] = bind_unparented(
+    field: _PkRelation[product_models.Category] = bind_parentless(
         serializers.PrimaryKeyRelatedField(
             many=True,
             queryset=product_models.Category.objects.all(),
@@ -425,7 +425,7 @@ def test_slug_related_field_raises_non_pk_relation() -> None:
     no pk-based input shape, so it raises rather than silently misdecoding a pk.
     """
     register_products_types()
-    field: _SlugRelation[product_models.Category] = bind_unparented(
+    field: _SlugRelation[product_models.Category] = bind_parentless(
         serializers.SlugRelatedField(
             slug_field="name",
             queryset=product_models.Category.objects.all(),
@@ -439,7 +439,7 @@ def test_slug_related_field_raises_non_pk_relation() -> None:
 def test_many_related_field_non_pk_child_raises() -> None:
     """A ``ManyRelatedField`` wrapping a non-PK child (``SlugRelatedField(many=True)``) fails loud."""
     register_products_types()
-    field: _SlugRelation[product_models.Category] = bind_unparented(
+    field: _SlugRelation[product_models.Category] = bind_parentless(
         serializers.SlugRelatedField(
             many=True,
             slug_field="name",
@@ -453,10 +453,10 @@ def test_many_related_field_non_pk_child_raises() -> None:
 
 def test_file_and_image_fields_are_file_kind() -> None:
     """``FileField`` / ``ImageField`` -> kind ``file`` (the ``Upload`` annotation is build-site)."""
-    assert convert_serializer_field(bind_unparented(serializers.FileField(), "f")).kind == FILE
+    assert convert_serializer_field(bind_parentless(serializers.FileField(), "f")).kind == FILE
     # ``ImageField`` requires Pillow at validate time, but construction +
     # conversion only read the class, so no Pillow dependency here.
-    assert convert_serializer_field(bind_unparented(serializers.ImageField(), "f")).kind == FILE
+    assert convert_serializer_field(bind_parentless(serializers.ImageField(), "f")).kind == FILE
 
 
 # ---------------------------------------------------------------------------
@@ -482,7 +482,7 @@ def test_unknown_custom_field_subclass_raises() -> None:
             return value
 
     with pytest.raises(ConfigurationError) as exc_info:
-        convert_serializer_field(bind_unparented(CustomField(), "x"))
+        convert_serializer_field(bind_parentless(CustomField(), "x"))
     assert str(exc_info.value) == (
         "Unsupported serializer field type 'CustomField' on serializer field 'x'. "
         "convert_serializer_field has no mapping for it and no supported ancestor; register a "
@@ -1481,7 +1481,7 @@ def test_dotted_source_on_model_column_field_raises() -> None:
 def test_star_source_on_model_column_field_raises() -> None:
     """A ``source="*"`` on a model-column-converting field raises ``ConfigurationError``."""
     register_products_types()
-    field = bind_unparented(serializers.CharField(source="*"), "whole")
+    field = bind_parentless(serializers.CharField(source="*"), "whole")
     with pytest.raises(ConfigurationError, match="dotted source"):
         backing_model_field(product_models.Item, field)
 
@@ -1492,14 +1492,14 @@ def test_require_one_segment_source_rejects_star_and_dotted() -> None:
     ``backing_model_field`` and the nested-input walk both call this owner; column /
     nested nouns stay at the call sites via ``field_label`` / ``must_map_to``.
     """
-    star = bind_unparented(serializers.CharField(source="*"), "whole")
+    star = bind_parentless(serializers.CharField(source="*"), "whole")
     with pytest.raises(ConfigurationError, match="dotted source / source='\\*'"):
         require_one_segment_source(
             star,
             field_label="Serializer field 'whole'",
             must_map_to="a model-column-backed field must map to a single concrete column",
         )
-    dotted = bind_unparented(serializers.CharField(source="a.b"), "nm")
+    dotted = bind_parentless(serializers.CharField(source="a.b"), "nm")
     with pytest.raises(ConfigurationError, match="a nested write must map to a single attribute"):
         require_one_segment_source(
             dotted,
@@ -1508,7 +1508,7 @@ def test_require_one_segment_source_rejects_star_and_dotted() -> None:
         )
     # One-segment source is the allowed shape (no raise).
     require_one_segment_source(
-        bind_unparented(serializers.CharField(source="name"), "nm"),
+        bind_parentless(serializers.CharField(source="name"), "nm"),
         field_label="Serializer field 'nm'",
         must_map_to="a model-column-backed field must map to a single concrete column",
     )
@@ -1521,11 +1521,11 @@ def test_normalize_serializer_source_records_explicit_source_else_none() -> None
     a renamed source is recorded, the bind-default (equal to the declared name)
     and a falsy source record ``None``.
     """
-    renamed = bind_unparented(serializers.CharField(source="name"), "nm")
+    renamed = bind_parentless(serializers.CharField(source="name"), "nm")
     assert normalize_serializer_source(renamed, "nm") == "name"
-    bind_default = bind_unparented(serializers.CharField(), "nm")
+    bind_default = bind_parentless(serializers.CharField(), "nm")
     assert normalize_serializer_source(bind_default, "nm") is None
-    falsy = bind_unparented(serializers.CharField(source=""), "nm")
+    falsy = bind_parentless(serializers.CharField(source=""), "nm")
     assert normalize_serializer_source(falsy, "nm") is None
 
 
@@ -1616,14 +1616,14 @@ def test_expanded_scalar_matrix(field: DRFField, expected: object) -> None:
     ``DurationField`` -> ``str`` (a DELIBERATE scalar - DRF renders a duration as an
     ISO-8601-ish string on the wire, not an accidental fallthrough).
     """
-    conversion = convert_serializer_field(bind_unparented(field, "f"))
+    conversion = convert_serializer_field(bind_parentless(field, "f"))
     assert conversion.annotation == expected
     assert conversion.kind == SCALAR
 
 
 def test_hstore_field_maps_to_json_via_mro() -> None:
     """``HStoreField`` (a ``DictField`` subclass) resolves to ``JSON`` through the MRO walk."""
-    conversion = convert_serializer_field(bind_unparented(serializers.HStoreField(), "h"))
+    conversion = convert_serializer_field(bind_parentless(serializers.HStoreField(), "h"))
     assert conversion.annotation == strawberry.scalars.JSON
     assert conversion.kind == SCALAR
 
@@ -1631,7 +1631,7 @@ def test_hstore_field_maps_to_json_via_mro() -> None:
 def test_model_field_maps_via_wrapped_model_field() -> None:
     """``ModelField`` resolves its scalar through the wrapped Django ``model_field``."""
     field = serializers.ModelField(model_field=concrete_field(product_models.Item, "name"))
-    conversion = convert_serializer_field(bind_unparented(field, "nm"))
+    conversion = convert_serializer_field(bind_parentless(field, "nm"))
     assert conversion.annotation is str
     assert conversion.kind == SCALAR
 
@@ -1675,13 +1675,13 @@ def test_unregistered_custom_field_raises_then_registered_maps() -> None:
         ConfigurationError,
         match="Unsupported serializer field type '_CustomHexField'",
     ):
-        convert_serializer_field(bind_unparented(_CustomHexField(), "c"))
+        convert_serializer_field(bind_parentless(_CustomHexField(), "c"))
 
     register_serializer_field_converter(
         _CustomHexField,
         lambda field: SerializerFieldConversion(annotation=str, required=field.required),
     )
-    conversion = convert_serializer_field(bind_unparented(_CustomHexField(), "c"))
+    conversion = convert_serializer_field(bind_parentless(_CustomHexField(), "c"))
     assert conversion.annotation is str
     assert conversion.kind == SCALAR
 
@@ -1693,7 +1693,7 @@ def test_registered_converter_malformed_return_is_configuration_error() -> None:
     # register_serializer_field_converter types the parameter as SerializerFieldConverter
     register_serializer_field_converter(_CustomHexField, lambda _field: None)  # pyright: ignore[reportArgumentType]
     with pytest.raises(ConfigurationError, match="must return SerializerFieldConversion"):
-        convert_serializer_field(bind_unparented(_CustomHexField(), "c"))
+        convert_serializer_field(bind_parentless(_CustomHexField(), "c"))
 
 
 @pytest.mark.usefixtures("_restore_converter_registry")
@@ -1705,7 +1705,7 @@ def test_registered_converter_exception_propagates() -> None:
 
     register_serializer_field_converter(_CustomHexField, broken_converter)
     with pytest.raises(RuntimeError, match="converter failed"):
-        convert_serializer_field(bind_unparented(_CustomHexField(), "c"))
+        convert_serializer_field(bind_parentless(_CustomHexField(), "c"))
 
 
 @pytest.mark.usefixtures("_restore_converter_registry")
@@ -1720,7 +1720,7 @@ def test_registered_converter_relation_kind_is_configuration_error() -> None:
         ),
     )
     with pytest.raises(ConfigurationError, match="must return a scalar conversion"):
-        convert_serializer_field(bind_unparented(_CustomHexField(), "c"))
+        convert_serializer_field(bind_parentless(_CustomHexField(), "c"))
 
 
 @pytest.mark.usefixtures("_restore_converter_registry")
@@ -1734,7 +1734,7 @@ def test_register_converter_resolves_unregistered_subclass_via_mro() -> None:
     class _CustomHexSubclass(_CustomHexField):
         pass
 
-    assert convert_serializer_field(bind_unparented(_CustomHexSubclass(), "c")).annotation is str
+    assert convert_serializer_field(bind_parentless(_CustomHexSubclass(), "c")).annotation is str
 
 
 @pytest.mark.usefixtures("_restore_converter_registry")
@@ -1749,7 +1749,7 @@ def test_register_converter_override_guard() -> None:
     # ``override=True`` replaces it.
     register_serializer_field_converter(serializers.CharField, conv, override=True)
     assert (
-        convert_serializer_field(bind_unparented(serializers.CharField(), "f")).annotation is int
+        convert_serializer_field(bind_parentless(serializers.CharField(), "f")).annotation is int
     )
 
 
@@ -2948,7 +2948,7 @@ def test_auto_generated_model_field_is_not_conflict_checked() -> None:
 
 def test_serializer_field_description_combines_help_text_and_constraints() -> None:
     """``help_text`` heads the description; a constraint summary is appended."""
-    field = bind_unparented(
+    field = bind_parentless(
         serializers.CharField(help_text="The item name.", min_length=2, max_length=20),
         "name",
     )
@@ -2961,24 +2961,24 @@ def test_serializer_field_description_combines_help_text_and_constraints() -> No
 
 def test_serializer_field_description_none_without_metadata() -> None:
     """A field with neither help text nor constraints yields ``None`` (no description emitted)."""
-    assert serializer_field_description(bind_unparented(serializers.CharField(), "f")) is None
+    assert serializer_field_description(bind_parentless(serializers.CharField(), "f")) is None
 
 
 def test_serializer_field_description_notes_numeric_bounds_and_allow_blank() -> None:
     """Numeric bounds + ``allow_blank`` are summarized even without help text."""
     numeric = serializer_field_description(
-        bind_unparented(serializers.IntegerField(min_value=0, max_value=9), "n"),
+        bind_parentless(serializers.IntegerField(min_value=0, max_value=9), "n"),
     )
     assert numeric == "Constraints: min_value=0, max_value=9."
     blank = serializer_field_description(
-        bind_unparented(serializers.CharField(allow_blank=True), "b"),
+        bind_parentless(serializers.CharField(allow_blank=True), "b"),
     )
     assert blank == "Constraints: allow_blank=true."
 
 
 def test_serializer_field_description_notes_allow_empty_false() -> None:
     """``allow_empty=False`` is included in the SDL metadata summary."""
-    field = bind_unparented(
+    field = bind_parentless(
         serializers.ListField(child=serializers.CharField(), allow_empty=False),
         "tags",
     )
@@ -3046,7 +3046,7 @@ def test_consumer_declared_scalar_disagreeing_with_choices_column_fails_loud() -
 
 def test_list_field_with_no_child_raises_configuration_error() -> None:
     """Require an explicit typed child when converting a bare ``ListField``."""
-    field = bind_unparented(serializers.ListField(), "tags")
+    field = bind_parentless(serializers.ListField(), "tags")
     with pytest.raises(ConfigurationError, match="ListField with no explicit child field"):
         convert_serializer_field(field)
 
@@ -3118,7 +3118,7 @@ def test_resolve_serializer_field_column_less_file_field() -> None:
 
 def test_list_field_nullable_child_maps_to_nullable_elements() -> None:
     """A ListField whose child allows null emits a nullable-element list annotation."""
-    field = bind_unparented(
+    field = bind_parentless(
         serializers.ListField(child=serializers.CharField(allow_null=True)),
         "tags",
     )

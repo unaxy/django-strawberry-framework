@@ -2280,7 +2280,7 @@ sync or async HTTP request cannot isolate:
   accepted object IS `registry.get_definition(target)`, and the registry lookup never hashes
   the target
   (`test_djangolistfield_rejects_a_target_the_registry_has_never_seen`,
-  `test_djangolistfield_accepts_and_captures_the_registrys_exact_object`,
+  `test_djangolistfield_accepts_and_captures_the_registries_exact_object`,
   `test_djangolistfield_registry_lookup_never_hashes_the_target`);
 - the executor read: a list field refuses a synchronous operation inside an event loop
   (`test_a_list_field_refuses_a_synchronous_operation_inside_an_event_loop`), with the live

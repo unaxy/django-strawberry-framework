@@ -931,7 +931,7 @@ def websocket_scope(
     }
 
 
-def bind_unparented(field: _DRFFieldT, name: str) -> _DRFFieldT:
+def bind_parentless(field: _DRFFieldT, name: str) -> _DRFFieldT:
     """Bind a serializer field to ``name`` with no parent serializer, and return it.
 
     DRF populates ``field_name`` / ``source`` / ``source_attrs`` at bind time, and the
@@ -939,7 +939,7 @@ def bind_unparented(field: _DRFFieldT, name: str) -> _DRFFieldT:
     row holds directly has no serializer above it.
     """
     # basedpyright: drf-stubs types parent as BaseSerializer; the runtime accepts None (an
-    # unparented bound field); drf-stubs also spells that parameter as the bare generic
+    # parentless bound field); drf-stubs also spells that parameter as the bare generic
     # BaseSerializer, so bind reads as partially Unknown
     field.bind(name, None)  # pyright: ignore[reportArgumentType, reportUnknownMemberType]
     return field

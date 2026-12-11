@@ -206,7 +206,7 @@ def _update_raw(sql: str, params: tuple[str | int | None, ...]) -> int:
 def _corrupt_created_date(table: str) -> str | None:
     """Return the value to store so ``table``'s ``created_date`` hydrates to ``None``.
 
-    SQLite stores datetimes as text and hydrates an unparseable string to
+    SQLite stores datetimes as text and hydrates an unparsable string to
     ``None``. Postgres type-checks the column, so the equivalent stored value is
     a real ``NULL``; ``created_date`` is declared NOT NULL, so relax that first.
     Both vendors then hand the ORM the same ``None`` and fail the same

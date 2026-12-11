@@ -300,7 +300,7 @@ def test_an_unnamed_child_copy_stays_inert_in_each_parent_input_context_over_htt
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("behavior", _BEHAVIORS)
-def test_an_unnamed_parent_copy_does_not_disable_the_childs_own_form_default_over_http(
+def test_an_unnamed_parent_copy_does_not_disable_the_children_own_form_default_over_http(
     behavior: str,
 ) -> None:
     """The flat parent copy stays inert while the same leaf still acts on its own nested form.
@@ -520,7 +520,7 @@ def test_a_named_null_choice_copy_keeps_the_child_form_semantics_over_http(
 
 
 @pytest.mark.django_db
-def test_a_null_choice_default_still_constrains_the_childs_own_form_over_http() -> None:
+def test_a_null_choice_default_still_constrains_the_children_own_form_over_http() -> None:
     """A direct child form keeps the ChoiceFilter NULL default while its title sibling is supplied."""
     _seed_periodicals()
     schema = _raw_absence_schema("package")

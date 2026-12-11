@@ -595,7 +595,7 @@ def module_symbols(path: Path) -> frozenset[str]:
     if cached is not None:
         return cached
     tree = _parse(path)
-    # An unparseable module cannot vouch for a symbol; treat it as empty rather
+    # An unparsable module cannot vouch for a symbol; treat it as empty rather
     # than failing the run, so one broken file does not mask every real finding.
     collected: set[str] = set()
     if tree is not None:

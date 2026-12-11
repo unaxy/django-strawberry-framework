@@ -1024,7 +1024,7 @@ const result = await client.batch([
 - Known cost, stated up front: the endpoint bypasses standard GraphQL document validation and client tooling — operations are named references, not GraphQL documents. This is why `transactional_mutation_documents` ships first; this card exists for the cross-referencing case that document-level atomicity cannot express.
 - Responses carry the shared typed-error envelope and the `dst.invalidations` block so client invalidation still works.
 
-**Composes with**: `transactional_mutation_documents` (prerequisite, demand gate), `mutation_invalidation_gossip`, `invokable_typescript_client` (the `client.batch` surface).
+**Composes with**: `transactional_mutation_documents` (prerequisite, demand gate), `mutation_invalidation_gossip`, `invocable_typescript_client` (the `client.batch` surface).
 
 ---
 
@@ -1034,13 +1034,13 @@ const result = await client.batch([
 
 **Realistic**: 10/10 — It's a design document; the work is deciding, not building.
 
-**Impact**: 7/10 — Unblocks the invokable client and pins a versioning-hazard decision before it calcifies.
+**Impact**: 7/10 — Unblocks the invocable client and pins a versioning-hazard decision before it calcifies.
 
 **Difficulty**: 2/10 — Hard thinking, no code.
 
 **Source**: item 26, extracted design prerequisite.
 
-**What this is**: a design spec, not a feature — it answers the question the invokable-client idea cannot ship without: **what does a generated call select?**
+**What this is**: a design spec, not a feature — it answers the question the invocable-client idea cannot ship without: **what does a generated call select?**
 
 **Spec questions to resolve**:
 - tRPC procedures return whatever the server defines; GraphQL requires the client to choose a selection set. `client.queries.items.list()` must bake one in.
@@ -1048,7 +1048,7 @@ const result = await client.batch([
 - Candidate resolution: full-scalar default **pinned at generation time** (regeneration is the explicit consent to payload change), plus an optional typed `select` argument for narrowing, plus a generated per-field "fragment" constant for reuse. Depth policy for relations (default: FK-id stubs only; relations opt-in via `select`).
 - The decision must cover: stability across regenerations, interaction with `persisted_query_allowlist` (every distinct selection is a distinct hash), and interaction with cost limits (the default selection must not trip its own server's budget).
 
-**Composes with**: `invokable_typescript_client` (hard prerequisite), `typescript_type_emission`, `persisted_query_allowlist`, `cost_limit_extension`.
+**Composes with**: `invocable_typescript_client` (hard prerequisite), `typescript_type_emission`, `persisted_query_allowlist`, `cost_limit_extension`.
 
 ### `typescript_type_emission`
 
@@ -1072,9 +1072,9 @@ uv run python manage.py export_schema --emit typescript --output frontend/src/ge
 - **TypeScript only.** The originally sketched `--emit jsdoc` / `--emit dart` modes are cut: each output language is a permanent maintenance treadmill, and no demand signal exists. Revisit only on concrete consumer request.
 - Deterministic output (stable ordering, no timestamps) so generated files diff cleanly in consumer repos.
 
-**Composes with**: `invokable_typescript_client`, `tanstack_output_mode`, `schema_diff_cli` (same export machinery).
+**Composes with**: `invocable_typescript_client`, `tanstack_output_mode`, `schema_diff_cli` (same export machinery).
 
-### `invokable_typescript_client`
+### `invocable_typescript_client`
 
 **Realistic**: 8/10 — Typed wrappers over fetch are well-trodden; the streaming iterator rides a protocol two other cards define.
 
@@ -1084,7 +1084,7 @@ uv run python manage.py export_schema --emit typescript --output frontend/src/ge
 
 **Source**: item 26, plus the streaming-iterator client wrapper folded in from item 30.
 
-**What we'd do**: `--emit typescript-client` produces invokable typed functions — one per GraphQL field — over a tiny fetch wrapper.
+**What we'd do**: `--emit typescript-client` produces invocable typed functions — one per GraphQL field — over a tiny fetch wrapper.
 
 **Spec**:
 
@@ -1133,9 +1133,9 @@ await createItem.mutateAsync({ name: "bar" });
 
 - **The hard part is the entity→query-key registry, and this card owns it.** TanStack caches by query key, not normalized entities; translating "GlobalID X changed" into "invalidate these query keys" requires the runtime to track which active queries returned which GlobalIDs. The generated wrapper records GlobalIDs per query result (from the response or the versions gossip) into a registry; mutation responses consult it to call `queryClient.invalidateQueries(...)` for affected keys. Type-level invalidation entries map to type-prefixed query-key predicates.
 - Hooks generated per field: `useXQuery`, `useXInfiniteQuery` for connections, `useXMutation`.
-- Builds on the invokable client's transport; no second runtime.
+- Builds on the invocable client's transport; no second runtime.
 
-**Composes with**: `invokable_typescript_client` (prerequisite), `mutation_invalidation_gossip` (prerequisite for auto-invalidation), `version_gossip_extension` (optional registry feed).
+**Composes with**: `invocable_typescript_client` (prerequisite), `mutation_invalidation_gossip` (prerequisite for auto-invalidation), `version_gossip_extension` (optional registry feed).
 
 ---
 
@@ -1584,7 +1584,7 @@ class OrderMatrix(DjangoMatrix):
 - Why not GraphQL multipart (`@defer`/`@stream` framing): sparse client tooling and no resume semantics in the spec — a custom resume layer is needed either way, so the simpler base protocol wins. Why not SSE: event-shaped reconnection semantics don't match request-driven bulk download.
 - Client cancellation: the request-aborted signal stops the chunk loop; the token TTL keeps ticking so retry-within-TTL resumes.
 
-**Composes with**: `snapshot_token_protocol` (prerequisite), `graphql_over_http_compliance` (`Cache-Control: private, no-store` on download streams), `invokable_typescript_client` (the typed async-iterator wrapper), `tabular_export_of_list_fields` (CSV/TSV ride the same view; Parquet/Arrow/XLSX restart fresh at the row offset on resume).
+**Composes with**: `snapshot_token_protocol` (prerequisite), `graphql_over_http_compliance` (`Cache-Control: private, no-store` on download streams), `invocable_typescript_client` (the typed async-iterator wrapper), `tabular_export_of_list_fields` (CSV/TSV ride the same view; Parquet/Arrow/XLSX restart fresh at the row offset on resume).
 
 ### `per_chunk_streaming_optimizer_plan`
 

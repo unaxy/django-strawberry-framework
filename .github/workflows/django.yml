@@ -51,6 +51,9 @@ jobs:
         run: uv run ruff check .
       - name: Ruff Format Check
         run: uv run ruff format --check .
+      - name: Spell check (typos)
+        # Every tracked file; `[tool.typos]` in pyproject.toml owns the ignores.
+        run: uv run typos
       - name: Type check (basedpyright)
         # `[tool.basedpyright]` in pyproject.toml owns the scope, the Python it
         # checks against (the lowest its stubs support; the floor cells prove the

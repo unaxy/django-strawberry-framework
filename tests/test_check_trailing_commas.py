@@ -816,13 +816,13 @@ def test_fix_reports_an_edit_that_would_break_syntax(
     """A comma edit that would not parse is an error and is not written.
 
     ``_python_pass`` re-parses every edit as a safety net no real layout reaches, so
-    ``_apply`` is made to return unparseable text.
+    ``_apply`` is made to return unparsable text.
     """
 
-    def unparseable(text: str, _inserts: list[int], _deletes: list[int]) -> str:
+    def unparsable(text: str, _inserts: list[int], _deletes: list[int]) -> str:
         return text + "(\n"
 
-    monkeypatch.setattr(ctc, "_apply", unparseable)
+    monkeypatch.setattr(ctc, "_apply", unparsable)
     path = _write(repo, "pkg/mod.py", "Y = [1, 2,]\n")
     assert ctc.main(["--fix", "--json", "pkg/mod.py"]) == 1
     document = _document(capsys)

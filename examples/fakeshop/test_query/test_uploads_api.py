@@ -12,7 +12,7 @@ model. They cover:
   ``Meta.fields`` or ``Meta.exclude`` publishes no field on the read type;
 - the **degradation** contract each subfield carries: a backend that cannot
   produce a filesystem path nulls only ``path``, a file gone from storage nulls
-  only ``size``, unparseable image bytes null ``width`` / ``height``, and a
+  only ``size``, unparsable image bytes null ``width`` / ``height``, and a
   ``SuspiciousFileOperation`` surfaces as a reported error rather than a silent
   ``null``;
 - the **write** ``Upload`` mapping: the generated ``MediaSpecimenInput`` exposes
@@ -464,7 +464,7 @@ def test_vanished_file_resolves_size_to_null_over_http(tmp_path: Path) -> None:
 
 @pytest.mark.django_db
 def test_corrupt_image_resolves_width_and_height_to_null_over_http(tmp_path: Path) -> None:
-    """Unparseable image bytes resolve ``width`` / ``height`` to ``null``; ``name`` survives.
+    """Unparsable image bytes resolve ``width`` / ``height`` to ``null``; ``name`` survives.
 
     Django answers a dimension read on bytes Pillow cannot parse with ``None``
     rather than an exception, so what carries this case is the nullability

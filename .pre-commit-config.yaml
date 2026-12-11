@@ -51,6 +51,16 @@ repos:
         types: [python]
         require_serial: true
 
+      - id: typos
+        name: typos (spell check)
+        entry: uv run typos
+        language: system
+        # Every staged text file; `[tool.typos]` in pyproject.toml owns the ignores.
+        # The CI lint job runs it over the whole tree, the backstop for a rendered doc
+        # or an ignore change that reaches files nobody staged.
+        types: [text]
+        require_serial: true
+
       - id: basedpyright
         name: basedpyright (every Python file)
         entry: uv run basedpyright

@@ -4996,7 +4996,7 @@ def _plain_pick_schema(
 _PickBuild: TypeAlias = "tuple[strawberry.Schema, list[object], object, models.Model]"
 
 
-def _pick_patron_requeried() -> _PickBuild:
+def _pick_patron_queried_again() -> _PickBuild:
     """``__init__`` reassigns the queryset over the same model: the request-scoped idiom."""
     _register_hiding_patron_type()
     schema, picked = _plain_pick_schema(
@@ -5090,7 +5090,7 @@ def _pick_venue_from_a_child_table() -> _PickBuild:
 @pytest.mark.parametrize(
     "build",
     [
-        _pick_patron_requeried,
+        _pick_patron_queried_again,
         _pick_patron_by_pk_spelling("pk"),
         _pick_patron_by_pk_spelling("id"),
         _pick_card_by_attname,

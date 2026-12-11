@@ -1267,7 +1267,7 @@ def effective_cursor_state(
     also names the cursor columns, the seek direction and the fingerprint
     embedded in every cursor, so cursors over the same rows are byte-identical
     across those paths by construction and a cursor replayed on a page that
-    orders differently is rejected at decode (not seeked wrongly).
+    orders differently is rejected at decode (not sought wrongly).
 
     The default-ordered page (``effective`` empty or equal to the declared
     ``Meta.cursor_field``) is ``state`` itself. Any other effective order - a

@@ -4,7 +4,7 @@ Pins the name resolution (aliased, dotted and relative imports, module-level nam
 builtins, an unresolvable name), the evaluated / never-evaluated split
 (``TYPE_CHECKING`` spelled through ``typing``, ``typing_extensions`` and an alias,
 its negation, function-local annotations, a function-local class body), string
-annotations (parsed, ``Literal`` and ``Annotated`` metadata skipped, unparseable), a
+annotations (parsed, ``Literal`` and ``Annotated`` metadata skipped, unparsable), a
 ``TypeAlias`` value (visited at run time, skipped under ``TYPE_CHECKING``),
 ``typing.cast`` (unquoted visited, quoted skipped), the tables (a hit, an unseen
 target, a checker-only target, a version-gated verdict, an audited site, an
@@ -237,7 +237,7 @@ def test_literal_and_annotated_metadata_are_not_parsed(tmp_path: Path) -> None:
     assert _findings(tmp_path, source, table=table) == []
 
 
-def test_unparseable_string_annotation_fails(tmp_path: Path) -> None:
+def test_unparsable_string_annotation_fails(tmp_path: Path) -> None:
     (line,) = _findings(tmp_path, 'def f(thing: "not valid(") -> None: ...\n')
     assert "string parameter annotation 'not valid(' does not parse" in line
 
@@ -335,7 +335,7 @@ def test_cli_fails_on_an_empty_package(capsys: pytest.CaptureFixture[str]) -> No
     assert "checked 0 file(s)" in capsys.readouterr().out
 
 
-def test_cli_refuses_an_unparseable_file(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_refuses_an_unparsable_file(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _ = (repo / cas.PACKAGE / "mod.py").write_text("def broken(:\n", encoding="utf-8")
     assert cas.main([]) == 2
     assert f"{cas.PACKAGE}/mod.py: cannot scan:" in capsys.readouterr().err

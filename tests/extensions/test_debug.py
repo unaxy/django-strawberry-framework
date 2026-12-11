@@ -1566,7 +1566,7 @@ def test_a_non_finite_duration_is_refused_at_the_serializer(time: str | float) -
 
     ``json.dumps`` encodes NaN and Infinity by default, but strict encoders
     (and every JSON consumer that validates) reject the whole payload for one
-    such row - a diagnostic must never hand a client unparseable bytes. The
+    such row - a diagnostic must never hand a client unparsable bytes. The
     refusal is a ``ValueError`` at the serializer, which ``_build_payload``'s
     SQL degrade catches; Django's own query log never writes one, so the row
     is lost only when the backend itself is already misbehaving.

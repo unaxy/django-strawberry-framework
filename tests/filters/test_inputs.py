@@ -7594,7 +7594,7 @@ def test_iterator_member_choices_of_a_multiple_choice_member_are_refused_as_a_li
     [FilterSet, _CustomizingFilterSet],
     ids=["plain-child", "child-init"],
 )
-def test_an_expanded_child_leafs_lazy_choices_are_not_evaluated_at_schema_build(
+def test_an_expanded_child_leaves_lazy_choices_are_not_evaluated_at_schema_build(
     base: type[FilterSet],
 ) -> None:
     """A child leaf's lazy ``choices`` stay unread through the child set and its parent's copy.

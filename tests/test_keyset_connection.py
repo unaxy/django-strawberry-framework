@@ -275,7 +275,7 @@ def test_backward_args_over_a_window_wrapper_fall_back_to_the_keyset_slicer() ->
 def test_keyset_window_without_a_published_vocabulary_is_served_per_parent(*, seek: bool) -> None:
     """A keyset wrapper carrying no planned vocabulary never mints from its rows.
 
-    The window rows (one decoy row here) were ordered and seeked under a
+    The window rows (one decoy row here) were ordered and sought under a
     vocabulary the resolver cannot see, so the fallback queryset runs through
     the keyset slicer instead, on a first page and on an ``after:`` page alike,
     even where the window could serve the forward page.

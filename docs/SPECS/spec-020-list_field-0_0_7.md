@@ -511,7 +511,7 @@ Validation tests (Slice 2):
 - `test_djangolistfield_rejects_non_class_argument` — passing a string, int, instance, etc., raises `ConfigurationError`.
 - `test_djangolistfield_rejects_non_djangotype_class` — passing a plain class that doesn't subclass `DjangoType` raises `ConfigurationError`.
 - `test_djangolistfield_rejects_djangotype_without_definition` — passing an abstract `DjangoType` base without a `Meta` raises `ConfigurationError`.
-- `test_djangolistfield_rejects_a_target_the_registry_has_never_seen` / `test_djangolistfield_accepts_and_captures_the_registrys_exact_object` — only the registry's definition object is accepted.
+- `test_djangolistfield_rejects_a_target_the_registry_has_never_seen` / `test_djangolistfield_accepts_and_captures_the_registries_exact_object` — only the registry's definition object is accepted.
 - `test_djangolistfield_rejects_non_callable_resolver` — `resolver="not callable"` raises `ConfigurationError`.
 - `test_djangolistfield_rejects_a_non_positive_max_rows_at_construction` — the row-bound guard runs first.
 - `test_a_list_field_trusted_max_rows_opt_in_must_be_exactly_boolean` — `trusted_max_rows=` accepts only an exact `bool`.

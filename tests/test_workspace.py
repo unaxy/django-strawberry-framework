@@ -664,7 +664,7 @@ def test_lease_syncs_a_new_copy_once_reuses_it_with_its_edits_and_fresh_resyncs_
         "reuse",
     ],
 )
-def test_a_resync_removes_its_copys_proof_state_and_leaves_every_other_copys(
+def test_a_resync_removes_its_copies_proof_state_and_leaves_every_other_copies(
     layout: workspace.Layout,
     syncs: _Syncs,
     how: str,
@@ -2598,7 +2598,7 @@ def _sqlite(name: object) -> workspace._ProbeDatabase:
     return {"ENGINE": "django.db.backends.sqlite3", "NAME": str(name)}
 
 
-def test_provenance_accepts_the_copys_package_interpreter_and_databases(tmp_path: Path) -> None:
+def test_provenance_accepts_the_copies_package_interpreter_and_databases(tmp_path: Path) -> None:
     copy = tmp_path / "slot-1"
     found = _probe(
         copy,
@@ -2624,7 +2624,7 @@ def test_provenance_refuses_the_shared_package_and_the_tracked_database(
     assert all(str(copy) in fault or ".venv" in fault for fault in faults)
 
 
-def test_provenance_refuses_a_postgres_database_that_is_not_the_copys(tmp_path: Path) -> None:
+def test_provenance_refuses_a_postgres_database_that_is_not_the_copies(tmp_path: Path) -> None:
     copy = tmp_path / "slot-1"
     postgres: workspace._ProbeDatabase = {
         "ENGINE": "django.db.backends.postgresql",
@@ -3679,7 +3679,7 @@ def test_baseline_names_the_copy_whatever_landed_while_it_waited_for_its_lock(
     ]
 
 
-def test_baseline_leaves_a_landing_during_the_copys_sync_out_of_its_snapshot(
+def test_baseline_leaves_a_landing_during_the_copies_sync_out_of_its_snapshot(
     layout: workspace.Layout,
     syncs: list[Path],
     monkeypatch: pytest.MonkeyPatch,

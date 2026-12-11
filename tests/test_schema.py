@@ -598,7 +598,7 @@ def _optimizer_singleton_factory() -> DjangoOptimizerExtension:
     return _SHARED_OPTIMIZER_EXTENSION
 
 
-def test_a_factory_entrys_own_policy_configures_nothing_under_a_django_schema() -> None:
+def test_a_factory_entries_own_policy_configures_nothing_under_a_django_schema() -> None:
     """Every pass, the pre-parse token scan included, runs under the schema's policy.
 
     A six-token document passes the schema's wider bound although the entry's own

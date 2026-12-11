@@ -2821,7 +2821,7 @@ def _decode_and_validate_global_id(
     path starts at a `FilteredRelation` alias, which the audit cannot see. A finalized
     non-Relay target has no recorded strategy and can reach the separate
     missing-strategy refusal through an ordinary request.
-    A malformed wire string (unparseable base64 / not a
+    A malformed wire string (unparsable base64 / not a
     `type_name:node_id` payload) raises `GraphQLError(..., extensions={"code":
     "GLOBALID_INVALID"})` - the uniform coded error the node-refetch path emits
     (`relay.py::_decode_or_graphql_error`) - instead of leaking Strawberry's raw

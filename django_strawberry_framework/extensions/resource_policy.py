@@ -714,7 +714,7 @@ class _ValueBudget:
         and is not claimed to be. What actually bounds a huge integer is CPython's
         own ``sys.get_int_max_str_digits`` conversion limit (4300 digits by
         default): JSON digits raise while the request's JSON is parsed, which the
-        package views and WebSocket consumer answer as unparseable JSON with
+        package views and WebSocket consumer answer as unparsable JSON with
         upstream's own refusal (``_json_decode.py::decode_json``), and a literal in
         an ``Int``-typed position of the document raises at the ``int()`` inside
         graphql-core's own value coercion during validation (an ``ID`` or ``Float``

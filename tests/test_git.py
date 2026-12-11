@@ -268,7 +268,7 @@ def test_a_blob_id_ignores_the_callers_attribute_setup(
 
 
 @pytest.mark.usefixtures("bare_caller")
-def test_a_blob_id_keeps_the_repositorys_own_attributes(repo: Path) -> None:
+def test_a_blob_id_keeps_the_repositories_own_attributes(repo: Path) -> None:
     _write(repo / ".gitattributes", "*.py text\n")
     target = _write(repo / PACKAGE / "crlf.py", b"CRLF = 1\r\n")
 

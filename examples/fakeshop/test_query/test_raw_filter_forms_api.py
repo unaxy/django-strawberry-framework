@@ -1962,7 +1962,7 @@ def test_a_declared_filter_over_a_relation_cleans_only_where_its_lookup_compares
     ("wire", "errors", "rows"),
     [
         pytest.param("3", [], ["First"], id="member"),
-        pytest.param("1", [], ["Second"], id="member-equal-to-another-shelfs-key"),
+        pytest.param("1", [], ["Second"], id="member-equal-to-another-shelves-key"),
         pytest.param("x", ["f: Enter a number."], [], id="junk"),
         pytest.param(_OVERFLOW, [], [], id="overflow"),
         pytest.param(f"3,{_OVERFLOW}", [], ["First"], id="overflow-beside-member"),
@@ -3465,7 +3465,7 @@ _ALIASED_KEYS: dict[str, tuple[dict[str, str], list[str], list[str]]] = {
 @pytest.mark.parametrize("viewer", ["anonymous", "staff"])
 @pytest.mark.parametrize("key", sorted(_ALIASED_KEYS))
 @pytest.mark.parametrize("driver", _RAW_DRIVERS)
-def test_a_raw_key_over_a_filtered_relation_alias_reads_the_shelfs_visibility(
+def test_a_raw_key_over_a_filtered_relation_alias_reads_the_shelves_visibility(
     driver: str,
     key: str,
     viewer: str,

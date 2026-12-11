@@ -2628,7 +2628,7 @@ Progress: 601 done, 80 to do. The CHANGELOG entries filed here moved to
   `::test_a_filtered_relation_alias_joining_no_relation_is_refused_when_a_leaf_walks_it`,
   `::test_an_absent_alias_key_whose_filter_reads_its_path_answers_over_the_visible_rows`,
   `::test_an_alias_condition_reading_an_annotation_its_joins_would_rebind_is_refused`) and
-  `examples/fakeshop/test_query/test_raw_filter_forms_api.py::test_a_raw_key_over_a_filtered_relation_alias_reads_the_shelfs_visibility`.
+  `examples/fakeshop/test_query/test_raw_filter_forms_api.py::test_a_raw_key_over_a_filtered_relation_alias_reads_the_shelves_visibility`.
   Filed 906. CHANGELOGTODO 905
 
 - [x] 68. A model's filtering (or annotating) default manager no longer shapes reads that reach its model across a
@@ -3195,7 +3195,7 @@ Progress: 601 done, 80 to do. The CHANGELOG entries filed here moved to
   `data: null` and `off` read per parent; two identically configured schemas no longer share a plan, a repeat
   operation on one schema still hits. Pinned by
   `examples/fakeshop/test_query/test_relation_connections_api.py::test_one_optimizer_on_two_schemas_plans_each_schemas_own_window`,
-  `::test_one_optimizer_on_two_schemas_plans_each_resource_policys_own_window`,
+  `::test_one_optimizer_on_two_schemas_plans_each_resource_policies_own_window`,
   `::test_one_optimizer_on_two_identically_configured_schemas_keeps_their_plans_apart`,
   `::test_a_second_request_on_one_schema_reuses_its_cached_plan`,
   `::test_one_optimizer_on_two_schemas_plans_each_schemas_own_window_async`,
@@ -3224,7 +3224,7 @@ Progress: 601 done, 80 to do. The CHANGELOG entries filed here moved to
   `::test_a_landed_path_main_edited_after_the_copy_moved_onto_it_stays_mains`,
   `::test_a_copy_edit_of_a_landed_path_main_edited_before_the_move_lands`,
   `::test_a_later_hunk_beside_an_earlier_landing_names_a_landing_main_undid`,
-  `::test_a_moved_copys_landing_leaves_its_own_and_the_shared_index_untouched`,
+  `::test_a_moved_copies_landing_leaves_its_own_and_the_shared_index_untouched`,
   `::test_a_binary_landed_path_edited_again_lands_with_no_note`,
   `::test_three_landings_across_head_moves_commit_exactly_the_landed_bytes`. START.md "Concurrent sessions"
 - [x] 961. fixed: `scripts/workspace.py::gate_env` drops the caller's `SINCE` / `UNTIL`, and

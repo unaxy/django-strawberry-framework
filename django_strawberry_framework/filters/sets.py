@@ -667,7 +667,7 @@ def _release_is_audited(raw_version: str) -> bool:
     the scan stops at the first non-numeric one, so a development / pre-release
     spelling (``"26.1.dev0"``) compares as its numeric prefix ``(26, 1)``. A
     version with NO leading numeric segment yields an empty prefix, which cannot
-    be ``>=`` the lower bound, so an unparseable version is NOT audited.
+    be ``>=`` the lower bound, so an unparsable version is NOT audited.
     ``str.isdecimal`` (not ``isdigit``) is the guard because ``isdigit`` accepts
     characters ``int()`` rejects, which would raise instead of failing closed.
     """

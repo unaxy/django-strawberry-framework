@@ -331,7 +331,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     [`ConfigurationError`][glossary-configurationerror]. **Run the create-required
     narrowing guard (`guard_create_required_serializer_fields`) PER declaration, BEFORE
     the descriptor cache lookup** — raise if `Meta.fields` / `Meta.exclude` drops a
-    writeable (`read_only` / `HiddenField` exempt) `field.required`-with-no-default
+    writable (`read_only` / `HiddenField` exempt) `field.required`-with-no-default
     serializer field. `Meta.injected_fields` is the only field-level subtraction:
     each name must be writable on the same schema-time basis as input generation,
     narrowed out of the client input, and supplied by `get_serializer_injected_data`.
@@ -1750,7 +1750,7 @@ flavor guards this ([`forms/inputs.py`][forms-inputs] `guard_create_required_fie
 run per declaration by [`forms/sets.py`][forms-sets] `_cached_build_form_input`
 #"Run the create-required-narrowing guard PER declaration"); the serializer flavor
 has the DRF-adapted analog, `guard_create_required_serializer_fields`: for a **create**
-input, raise [`ConfigurationError`][glossary-configurationerror] naming any **writeable**
+input, raise [`ConfigurationError`][glossary-configurationerror] naming any **writable**
 serializer field with `field.required` (and no serializer `default`) that the effective
 set drops. `read_only` / `HiddenField` fields are never client inputs, so they do **not**
 count as dropped-required. The guard runs **per mutation declaration, before the
@@ -2990,7 +2990,7 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   silent reuse of the first declaration's shape
   ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth)).
 - **Create narrowing drops a required serializer field.** `Meta.fields` / `Meta.exclude`
-  that omits a writeable `field.required`-with-no-default field on a **create** mutation
+  that omits a writable `field.required`-with-no-default field on a **create** mutation
   is a bind-time [`ConfigurationError`][glossary-configurationerror]
   (`guard_create_required_serializer_fields`, run per declaration) — the schema would
   otherwise finalize but never validate. `read_only` / `HiddenField` are outside the

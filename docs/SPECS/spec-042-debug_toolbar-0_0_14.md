@@ -490,7 +490,7 @@ The package adapts these parts of [`middlewares/debug_toolbar.py`][upstream-midd
   helper: bail (`None`) when the toolbar assigned no `request_id`; otherwise
   decode the JSON response body (`force_str` with the response charset; plain
   `dict`s keep JSON member order, so upstream's `object_pairs_hook=OrderedDict` is dropped), **bail (`None`) again on any response-shape
-  failure** — undecodable bytes, unparseable text, or a decoded body that is not
+  failure** — undecodable bytes, unparsable text, or a decoded body that is not
   a JSON object (see below), attach
   `payload["debugToolbar"] = {"panels": {...}, "requestId": toolbar.request_id}`,
   and fill `panels` from `reversed(toolbar.enabled_panels)` with each panel's
@@ -1777,7 +1777,7 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
     reaches by reversing `djdt` URLs against the same URLconf, so the guard has no
     independent 200 on the wire.
 
-14b. **Undecodable / unparseable declared-JSON body** — a consumer view subclass
+14b. **Undecodable / unparsable declared-JSON body** — a consumer view subclass
     whose `encode_json` answers a body that is not JSON at all (`b"not json"`) or
     whose bytes do not decode under the declared charset (`b"\xff"`), served through
     the toolbar chain; each response keeps its body and `Content-Length`
@@ -1852,7 +1852,7 @@ matrix, the raw-`ImportError` propagation for a present-but-broken install, and 
 `apps.is_installed` wiring gate's `ImproperlyConfigured` raise. Reached **only by the
 package-tier units (13–14a)**: the streaming early-out, the no-`request_id` bail, the
 callable title / subtitle arm, and the `is_class` detection guard. The
-non-object / undecodable / unparseable branches of `_get_payload` are reached live
+non-object / undecodable / unparsable branches of `_get_payload` are reached live
 (14, 14b) through holder mounts beside fakeshop's `/graphql/`. The template-port
 guard (16) earns no Python coverage — the asset is markup and JavaScript, not counted
 lines; it exists to pin the port's invariants and diverged forms mechanically. A

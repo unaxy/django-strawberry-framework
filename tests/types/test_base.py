@@ -2182,7 +2182,7 @@ def _make_file_override_model_type(
     return type("OverrideType", (DjangoType,), {"Meta": meta_cls, **(namespace or {})})
 
 
-# The three tests below reuse ``_make_path_optin_model`` / ``_make_path_optin_type``
+# The three tests below reuse ``_make_path_opt_in_model`` / ``_make_path_opt_in_type``
 # from the next block: ``MediaSpecimen`` carries a file column, an image column
 # and a scalar in one model, which is what a per-column override needs an
 # unnamed sibling for.
@@ -2208,8 +2208,8 @@ def test_meta_required_overrides_forces_non_null_file_output(named: str, control
     each direction runs, so the branch is not ``FileField``-only.
     """
     outputs = {"attachment": DjangoFileType, "image": DjangoImageType}
-    model = _make_path_optin_model()
-    override_type = _make_path_optin_type(model, required_overrides=(named,))
+    model = _make_path_opt_in_model()
+    override_type = _make_path_opt_in_type(model, required_overrides=(named,))
     finalize_django_types()
 
     assert override_type.__annotations__[named] is outputs[named]
@@ -2225,8 +2225,8 @@ def test_meta_nullable_overrides_on_a_file_column_is_a_no_op() -> None:
     pins live: the output object is already ``| None`` by default, so naming it
     must neither raise nor widen it twice.
     """
-    model = _make_path_optin_model()
-    override_type = _make_path_optin_type(model, nullable_overrides=("attachment",))
+    model = _make_path_opt_in_model()
+    override_type = _make_path_opt_in_type(model, nullable_overrides=("attachment",))
     finalize_django_types()
 
     assert override_type.__annotations__["attachment"] == (DjangoFileType | None)
@@ -2237,12 +2237,12 @@ def test_meta_nullable_overrides_on_a_file_column_is_a_no_op() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _make_path_optin_model() -> type[models.Model]:
+def _make_path_opt_in_model() -> type[models.Model]:
     """Return ``scalars.MediaSpecimen``: a file column, an image column, and a text ``label``."""
     return MediaSpecimen
 
 
-def _make_path_optin_type(
+def _make_path_opt_in_type(
     model: type[models.Model],
     *,
     namespace: dict[str, object] | None = None,
@@ -2272,18 +2272,18 @@ def _make_path_optin_type(
 
 def test_filesystem_path_fields_opts_an_image_column_into_the_image_sibling() -> None:
     """An ``ImageField`` opt-in keeps its dimensions and gains the path."""
-    model = _make_path_optin_model()
-    optin_type = _make_path_optin_type(model, filesystem_path_fields=("image",))
+    model = _make_path_opt_in_model()
+    opt_in_type = _make_path_opt_in_type(model, filesystem_path_fields=("image",))
     finalize_django_types()
 
-    assert optin_type.__annotations__["image"] == (DjangoImagePathType | None)
+    assert opt_in_type.__annotations__["image"] == (DjangoImagePathType | None)
 
 
 def test_filesystem_path_fields_rejects_an_unknown_field() -> None:
     """A name the model does not have raises the shared unknown-field error."""
-    model = _make_path_optin_model()
+    model = _make_path_opt_in_model()
     with pytest.raises(ConfigurationError, match="filesystem_path_fields"):
-        _make_path_optin_type(model, filesystem_path_fields=("does_not_exist",))
+        _make_path_opt_in_type(model, filesystem_path_fields=("does_not_exist",))
 
 
 def test_filesystem_path_fields_rejects_a_field_outside_the_selected_set() -> None:
@@ -2293,9 +2293,9 @@ def test_filesystem_path_fields_rejects_a_field_outside_the_selected_set() -> No
     "the path is not exposed" with equal plausibility, which is exactly the
     ambiguity a security opt-in cannot afford.
     """
-    model = _make_path_optin_model()
+    model = _make_path_opt_in_model()
     with pytest.raises(ConfigurationError, match="not in the selected set"):
-        _make_path_optin_type(
+        _make_path_opt_in_type(
             model,
             fields=("id", "label"),
             filesystem_path_fields=("attachment",),
@@ -2304,16 +2304,16 @@ def test_filesystem_path_fields_rejects_a_field_outside_the_selected_set() -> No
 
 def test_filesystem_path_fields_rejects_a_non_file_column() -> None:
     """A scalar column has no path to publish, so naming one raises."""
-    model = _make_path_optin_model()
+    model = _make_path_opt_in_model()
     with pytest.raises(ConfigurationError, match="not a FileField or ImageField"):
-        _make_path_optin_type(model, filesystem_path_fields=("label",))
+        _make_path_opt_in_type(model, filesystem_path_fields=("label",))
 
 
 def test_filesystem_path_fields_rejects_a_consumer_authored_column() -> None:
     """A consumer-owned column already owns its output type, so the opt-in raises."""
-    model = _make_path_optin_model()
+    model = _make_path_opt_in_model()
     with pytest.raises(ConfigurationError, match="consumer-authored"):
-        _make_path_optin_type(
+        _make_path_opt_in_type(
             model,
             namespace={"__annotations__": {"attachment": str}},
             filesystem_path_fields=("attachment",),
@@ -2327,9 +2327,9 @@ def test_filesystem_path_fields_rejects_a_bare_string() -> None:
     sequence of single-character names and then reject every one of them for a
     reason that names no real mistake.
     """
-    model = _make_path_optin_model()
+    model = _make_path_opt_in_model()
     with pytest.raises(ConfigurationError, match=r"Meta\.filesystem_path_fields"):
-        _make_path_optin_type(model, filesystem_path_fields="attachment")
+        _make_path_opt_in_type(model, filesystem_path_fields="attachment")
 
 
 @pytest.mark.parametrize(
@@ -2357,11 +2357,11 @@ def test_filesystem_path_fields_accepts_every_collection_literal(
     to spell a set was a shape gate contradicting its own semantics - and the
     documented accepted-values list already said ``frozenset``.
     """
-    model = _make_path_optin_model()
-    optin_type = _make_path_optin_type(model, filesystem_path_fields=declaration)
+    model = _make_path_opt_in_model()
+    opt_in_type = _make_path_opt_in_type(model, filesystem_path_fields=declaration)
     finalize_django_types()
 
-    assert optin_type.__annotations__["attachment"] == (DjangoFilePathType | None)
+    assert opt_in_type.__annotations__["attachment"] == (DjangoFilePathType | None)
 
 
 @pytest.mark.parametrize(
@@ -2375,9 +2375,9 @@ def test_the_collection_guard_names_the_key_it_rejected(key: str) -> None:
     consumer who mistyped ``filesystem_path_fields`` to look at a key their
     class does not declare.
     """
-    model = _make_path_optin_model()
+    model = _make_path_opt_in_model()
     with pytest.raises(ConfigurationError, match=f"Meta.{key} must be a non-string"):
-        _make_path_optin_type(model, extra_meta={key: "attachment"})
+        _make_path_opt_in_type(model, extra_meta={key: "attachment"})
 
 
 def test_the_collection_guard_still_names_exclude_for_exclude() -> None:
@@ -2386,7 +2386,7 @@ def test_the_collection_guard_still_names_exclude_for_exclude() -> None:
     Declared without ``Meta.fields``, which the key is mutually exclusive with, so
     the shape gate under test is the one that runs.
     """
-    model = _make_path_optin_model()
+    model = _make_path_opt_in_model()
     with pytest.raises(ConfigurationError, match=r"Meta\.exclude must be a non-string"):
         type(
             "ExcludeShapeType",
@@ -2401,14 +2401,14 @@ def test_the_collection_guard_still_names_exclude_for_exclude() -> None:
 )
 def test_the_sibling_collection_keys_accept_a_frozenset_too(key: str) -> None:
     """The sibling keys share the widened guard, so the four cannot drift apart."""
-    model = _make_path_optin_model()
-    _make_path_optin_type(model, extra_meta={key: frozenset({"label"})})
+    model = _make_path_opt_in_model()
+    _make_path_opt_in_type(model, extra_meta={key: frozenset({"label"})})
     finalize_django_types()
 
 
 def test_exclude_accepts_a_frozenset_too() -> None:
     """``Meta.exclude`` names an unordered set of columns as well."""
-    model = _make_path_optin_model()
+    model = _make_path_opt_in_model()
     excluded = type(
         "ExcludeSetType",
         (DjangoType,),

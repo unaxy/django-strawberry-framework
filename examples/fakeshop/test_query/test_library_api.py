@@ -4271,7 +4271,7 @@ def test_library_genres_filter_malformed_own_pk_global_id_raises_globalid_invali
     It is never a raw ``GlobalIDValueError`` leak.
 
     ``GenreType`` is a Relay node, so ``GenreFilter.id { exact }`` resolves to a
-    ``GlobalIDFilter``. An unparseable wire string (bad base64 / not a
+    ``GlobalIDFilter``. An unparsable wire string (bad base64 / not a
     ``type_name:node_id`` payload) must not escape as Strawberry's raw
     ``GlobalIDValueError`` ("Incorrect padding", ...): the filter mirrors the
     node-refetch contract (``relay.py::_decode_or_graphql_error``) and every

@@ -2861,7 +2861,7 @@ def test_a_leaf_whose_widget_reads_no_key_is_read_by_its_prefixed_name() -> None
     assert build({})._leaf_absent("shelves__bare")
 
 
-def test_a_copys_form_keys_are_every_key_its_widget_reads(
+def test_a_copies_form_keys_are_every_key_its_widget_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``_widget_keys`` answers each key the widget reads, recursively, else the bare name.
@@ -13119,7 +13119,7 @@ def test_unknown_family_leaf_is_ineligible_on_framework_many_side_path() -> None
         ("27", False),  # a bare major at the upper bound
         ("28.4", False),  # a future unreviewed family
         ("26.1.dev0", True),  # dev suffix -> compares as its numeric prefix (26, 1)
-        ("junk", False),  # unparseable -> FAIL CLOSED
+        ("junk", False),  # unparsable -> FAIL CLOSED
         ("", False),  # empty -> FAIL CLOSED
     ],
 )
@@ -13127,7 +13127,7 @@ def test_release_is_audited_range_edges(raw_version: str, *, audited: bool) -> N
     """``_release_is_audited`` is an inclusive-lower / exclusive-upper numeric compare.
 
     Pure-string parsing, so the edges are testable without touching global state.
-    Unparseable input must FAIL CLOSED (not audited): an optimizer that cannot prove
+    Unparsable input must FAIL CLOSED (not audited): an optimizer that cannot prove
     the installed release was reviewed must decline the rewrite, never assume it.
     """
     lower, upper = _AUDITED_DJANGO_FILTER_RANGE
@@ -13992,7 +13992,7 @@ def test_four_hop_projected_range_callback_runs_once(
 
 
 @pytest.mark.parametrize("projected", [True, False], ids=["projected", "plain-copy"])
-def test_an_unresolved_childs_customization_selects_the_projected_leaf_class(
+def test_an_unresolved_children_customization_selects_the_projected_leaf_class(
     *,
     projected: bool,
 ) -> None:
@@ -14559,7 +14559,7 @@ def test_mti_projected_child_method_is_invoked_once() -> None:
     assert calls == ["windows_are"]
 
 
-def test_a_customized_childs_walked_leaf_keeps_its_projection_class() -> None:
+def test_a_customized_children_walked_leaf_keeps_its_projection_class() -> None:
     """The projection class is private; native Loan reentry holders own intermediate and target rows."""
 
     def _visible_patrons(
@@ -17451,7 +17451,7 @@ def _real_shelf_child() -> type[FilterSet]:
         "rekeyed",
     ],
 )
-def test_a_flat_copy_named_like_another_branchs_relation_fires_only_its_nested_twins_gates(
+def test_a_flat_copy_named_like_another_branches_relation_fires_only_its_nested_twins_gates(
     leaf_case: str,
     *,
     customize_child: bool,
@@ -17489,7 +17489,7 @@ def test_a_flat_copy_named_like_another_branchs_relation_fires_only_its_nested_t
 
 
 @pytest.mark.django_db
-def test_a_declared_filter_named_like_another_branchs_relation_fires_only_its_own_gate() -> None:
+def test_a_declared_filter_named_like_another_branches_relation_fires_only_its_own_gate() -> None:
     """``shelf = CharFilter(field_name="title")`` beside ``real_shelf`` over ``shelf`` walks no hop.
 
     Its gate path is its name, never read as the ``shelf`` relation, so it fires
@@ -20541,7 +20541,7 @@ def test_a_re_projected_null_sentinel_runs_its_null_test_in_the_innermost_child_
         ),
     ],
 )
-def test_a_projected_copys_own_filter_reads_its_null_sentinel(
+def test_a_projected_copies_own_filter_reads_its_null_sentinel(
     values: list[str],
     expected: list[str],
 ) -> None:

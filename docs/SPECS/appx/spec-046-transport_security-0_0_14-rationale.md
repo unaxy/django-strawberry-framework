@@ -188,7 +188,7 @@ Spec: [Decision 7][s65-d7].
 - **Spreading `_stream` / `_body` / `_read_started` across the two view classes.** Rejected:
   the version-divergent knowledge *is* the risk, so it belongs in one module beside the
   contract it pins, with the views reading one boolean and owning policy only.
-- **Rewriting `META["CONTENT_LENGTH"]` so an unparseable declaration parses.** Rejected: it
+- **Rewriting `META["CONTENT_LENGTH"]` so an unparsable declaration parses.** Rejected: it
   edits the request to make Django's own later read succeed, concealing a malformed header
   the deployment should see, and bounds nothing that the counted check does not already
   bound.

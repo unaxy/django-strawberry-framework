@@ -354,7 +354,7 @@ Commands
         blob; a symlinked folder, a gitlink or a live database journal
         refuses), whose tree must differ from the ``HEAD`` in exactly them;
         then check-only gates run (``commit_checks``: ``ruff check``, ``ruff
-        format --check`` and the source-layout ``--check`` on the held files,
+        format --check``, ``typos`` and the source-layout ``--check`` on the held files,
         the tracked-path constants and citations ``--check`` against the
         private index, and the suppression checkers' growth walks over the new
         commit, which read git objects alone); a failure refuses, since no
@@ -576,6 +576,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import unicodedata
@@ -5735,6 +5736,7 @@ SUPPRESSION_WALK = (
 GATE_HINTS = (
     ("ruff check", "uv run ruff check --fix ."),
     ("ruff format", "uv run ruff format ."),
+    ("typos", "fix the misspelling at its source, or add the narrowest [tool.typos] ignore"),
     ("check_type_suppressions.py", "fix the diagnostic; a lowered count: that script's --write"),
     ("check_noqa_suppressions.py", "fix the diagnostic; a lowered count: that script's --write"),
     ("basedpyright", "fix the diagnostics it names"),
@@ -5940,7 +5942,8 @@ def commit_checks(
 
     ``commit`` is ``(base, new, index)``: the shared ``HEAD`` the commit is made on, the
     commit made (no ref names it yet) and the private index holding its tree. ``ruff
-    check``, ``ruff format --check`` and the source-layout ``--check`` read the committed
+    check``, ``ruff format --check``, ``typos`` (the interpreter's own scripts folder's, as
+    ``ruff`` is its module) and the source-layout ``--check`` read the committed
     ``paths`` from the working tree, which holds exactly their landed bytes; the
     tracked-path constants and the citations ``--check`` read the file list from the
     private index (``GIT_INDEX_FILE``); the suppression growth walks read git objects
@@ -5982,6 +5985,19 @@ def commit_checks(
                     ),
                 ),
             ],
+        )
+    if present:
+        checks.append(
+            _command_check(
+                repo,
+                "typos",
+                (
+                    str(Path(sysconfig.get_path("scripts")) / "typos"),
+                    "--force-exclude",
+                    "--",
+                    *present,
+                ),
+            ),
         )
     if layout:
         checks.append(

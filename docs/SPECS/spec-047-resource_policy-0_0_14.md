@@ -1016,7 +1016,7 @@ coercion, so an enormous integer literal in JSON or in an `Int`-typed position o
 is refused before execution, not as a typed resource rejection carrying this policy's code. In
 JSON — a variable, `extensions`, any other member of a body, GET parameter, multipart control
 document or WebSocket frame — the package views and the package WebSocket consumer answer it as
-unparseable JSON with upstream's own refusal (`_json_decode.py::decode_json`, spec-046
+unparsable JSON with upstream's own refusal (`_json_decode.py::decode_json`, spec-046
 Decision 9), whatever `APPLY_UPSTREAM_PATCHES` says. A literal in an `Int`-typed position of the
 document fails graphql-core's own `Int` coercion during validation; an `ID` or `Float` position
 takes it. A configured bound means a pre-coercion scan of the raw variables JSON, which
@@ -1187,7 +1187,7 @@ check runs rather than about how long anything takes.
   CPython's own `sys.get_int_max_str_digits` conversion limit (4,300 digits by default), which
   raises while a variable's JSON body is parsed or at the `int()` inside graphql-core's
   literal coercion of an `Int`-typed position. Either way the request is refused before
-  execution rather than as a typed resource rejection: in JSON as unparseable JSON with
+  execution rather than as a typed resource rejection: in JSON as unparsable JSON with
   upstream's own refusal, on every package mount and in every patch state, and as a document
   literal in an `Int`-typed position by graphql-core's `Int` coercion during validation (an
   `ID` or `Float` position takes it) — a bound the package does not own is not a bound it

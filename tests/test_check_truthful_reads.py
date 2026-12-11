@@ -430,7 +430,7 @@ def test_path_contributing_nothing_is_an_error_in_every_mode(
     assert _summary(captured.out).endswith("errors 1")
 
 
-def test_unparseable_file_is_an_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_unparsable_file_is_an_error(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _write(repo, "pkg/broken.py", "def f(:\n")
     assert ctr.main(["--report"]) == 1
     captured = capsys.readouterr()

@@ -1256,7 +1256,7 @@ def test_setup_installs_the_pins_with_the_same_line_builders() -> None:
     assert (fleet_setup.VERSIONS_FILE, "setup/versions.json") in fleet_setup.PUSHED
 
 
-def test_verify_runs_the_boxs_own_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_verify_runs_the_boxes_own_update_check(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[tuple[str | None, str]] = []
 
     def on(host: str | None, command: str, **_options: object) -> tuple[int, str]:

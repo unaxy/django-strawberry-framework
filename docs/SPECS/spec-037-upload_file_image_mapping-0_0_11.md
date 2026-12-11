@@ -710,7 +710,7 @@ them. So each nullable subfield resolver passes its one property read to
 subfield owns its own guard, so selecting only `{ url }`, only `{ path }` on an
 opted-in column, or several subfields each degrade **independently**. `name` is read
 without the guard (`str(root)`, the stored name, always present whenever the object is
-non-null). Unparseable image bytes reach the same nullable `width` / `height`
+non-null). Unparsable image bytes reach the same nullable `width` / `height`
 differently: Django answers the dimension read with `None` rather than raising, and the
 nullable declaration carries it.
 
@@ -826,7 +826,7 @@ rule applies in full: a line a real fakeshop query reaches is covered over HTTP.
   presence under `MediaSpecimenWithPathType`'s opt-in, populated subfields (incl.
   `width` / `height` from a real PNG), the empty-file object-`null` case, every degradation row (a
   backend whose `path` raises `NotImplementedError` nulls only `path`; a vanished file
-  nulls `size`; unparseable image bytes null `width` / `height`; a
+  nulls `size`; unparsable image bytes null `width` / `height`; a
   `SuspiciousFileOperation` is reported, not nulled — storage faults injected with
   `override_settings(MEDIA_ROOT=...)` and a patched `FileSystemStorage.path`), the
   `Upload` input SDL, a **real multipart** create (and the form-flavor `ImageField`
@@ -905,7 +905,7 @@ Rationale companion: [Decision 10][rationale-d10].
   `ValueError` / `OSError`); it is reported as an error, by design
   ([Decision 4](#decision-4--read-side-resolution-empty-file-as-null-and-storage-safe-subfield-nullability)).
 - **Image dimensions at read time.** `width` / `height` are nullable and are not forced
-  to validate the image during schema resolution: unparseable bytes read as `None` from
+  to validate the image during schema resolution: unparsable bytes read as `None` from
   Django, and a storage failure on the read is guarded. A consumer using `ImageField`
   already has Pillow (Django requires it for the field); [`pyproject.toml`][pyproject]
   declares `pillow>=10.0.0` in the `dev` dependency group so the dimension rows run

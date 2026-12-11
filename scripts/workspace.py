@@ -449,6 +449,7 @@ COMPOSE_PROJECT = "dsf-ws-postgres"
 LINT_COMMANDS = (
     "ruff check .",
     "ruff format --check .",
+    "typos",
     "basedpyright",
     "basedpyright -p pyrightconfig.floor.json",
     'python scripts/check_type_suppressions.py --since "$SINCE" --until "$UNTIL"',

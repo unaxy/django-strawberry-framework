@@ -1086,7 +1086,7 @@ def test_an_overriding_related_order_and_an_overlapping_path_are_accepted() -> N
     assert _Child.related_orders["shelf"] is not _Base.related_orders["shelf"]
 
 
-def test_a_longer_related_filter_capturing_a_branchs_flat_leaves_is_refused() -> None:
+def test_a_longer_related_filter_capturing_a_branches_flat_leaves_is_refused() -> None:
     """``shelf__branch`` beside ``shelf`` takes ``shelf``'s flat leaves into ``branch``; refused.
 
     The flat leaf ``public_shelf__branch__name`` carries the path
@@ -1165,7 +1165,7 @@ def test_a_longer_related_filter_capturing_a_crossing_leaf_is_refused() -> None:
     assert "continues the relation 'shelf' of 'shelf' into 'branch__shelves'" in message
 
 
-def test_a_longer_related_order_capturing_a_branchs_terms_is_refused() -> None:
+def test_a_longer_related_order_capturing_a_branches_terms_is_refused() -> None:
     """The order twin: ``shelf: {branch: ...}`` normalizes to a path the longer declaration takes."""
 
     class _BranchOrder(OrderSet):

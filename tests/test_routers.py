@@ -7127,7 +7127,7 @@ async def test_an_over_limit_integer_frame_is_dropped_on_the_legacy_protocol(
 
     Upstream's legacy handler iterates with ``ignore_parsing_errors=True``, so once
     the consumer's ``decode_json`` reports the digit-limit refusal as a
-    ``json.JSONDecodeError`` the frame is dropped exactly like any other unparseable
+    ``json.JSONDecodeError`` the frame is dropped exactly like any other unparsable
     one: no close, no frame, no server-side failure record, and the next operation on
     the same socket is served.
     """

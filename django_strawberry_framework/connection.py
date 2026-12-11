@@ -254,7 +254,7 @@ class _WindowedConnectionRows:
     rows: Sequence[object]
     fallback: Callable[[], object] = dataclass_field(repr=False)
     #: The bounds the window was fetched under and, for a keyset window, the
-    #: cursor vocabulary it was ordered and seeked under
+    #: cursor vocabulary it was ordered and sought under
     #: (``optimizer/plans.py::PlannedWindow``), published with the plan under the
     #: window's resolver key and read back by the resolver; ``None`` when the key
     #: has no published window, which ``_consume_window`` refuses to serve (the
@@ -430,7 +430,7 @@ def _resolve_from_window(
     and takes ``hasNextPage`` from the per-partition post-seek count, a count-free
     keyset seek takes it from this same overfetch, and ``hasPreviousPage`` is
     "a cursor was supplied". A keyset window's edge cursors are minted under
-    ``keyset_state``, the vocabulary the window was planned, ordered and seeked
+    ``keyset_state``, the vocabulary the window was planned, ordered and sought
     under (``optimizer/plans.py::PlannedWindow.cursor_state``: the effective
     order's columns and fingerprint, ``optimizer/plans.py::effective_cursor_state``), so
     they are byte-identical to the root's and the per-parent pipeline's cursors

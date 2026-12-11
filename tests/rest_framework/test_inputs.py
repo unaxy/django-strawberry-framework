@@ -97,7 +97,7 @@ from django_strawberry_framework.utils.inputs import (
 )
 from tests._idioms import (
     ModelSerializerBase,
-    bind_unparented,
+    bind_parentless,
     canonical_order,
     concrete_field,
     definition_raises,
@@ -305,7 +305,7 @@ def test_schema_hook_stable_field_map_generates_input() -> None:
             _ = dict_of(self.context)["tenant"]
             return {}
 
-    stable = {"name": bind_unparented(serializers.CharField(), "name")}
+    stable = {"name": bind_parentless(serializers.CharField(), "name")}
     cre, _shape, _par, _pshape = _build_serializer_inputs(CtxSer, field_map=dict(stable))
     assert set(field_map(cre)) == {"name"}
 
@@ -647,12 +647,12 @@ def test_differing_annotations_yield_distinct_descriptor_names() -> None:
     cre_str, _, _, _ = _build_serializer_inputs(
         Ser,
         optional_fields=("x",),
-        field_map={"x": bind_unparented(serializers.CharField(), "x")},
+        field_map={"x": bind_parentless(serializers.CharField(), "x")},
     )
     cre_int, _, _, _ = _build_serializer_inputs(
         Ser,
         optional_fields=("x",),
-        field_map={"x": bind_unparented(serializers.IntegerField(), "x")},
+        field_map={"x": bind_parentless(serializers.IntegerField(), "x")},
     )
     assert inner_type(field_map(cre_str)["x"]) is str
     assert inner_type(field_map(cre_int)["x"]) is int

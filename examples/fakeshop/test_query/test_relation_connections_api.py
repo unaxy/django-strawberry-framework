@@ -2638,7 +2638,7 @@ def test_one_optimizer_on_two_schemas_plans_each_schemas_own_window(
     [(2, 4), (4, 2)],
     ids=["smaller-cap-first", "larger-cap-first"],
 )
-def test_one_optimizer_on_two_schemas_plans_each_resource_policys_own_window(
+def test_one_optimizer_on_two_schemas_plans_each_resource_policies_own_window(
     strictness: str,
     first_cap: int,
     second_cap: int,

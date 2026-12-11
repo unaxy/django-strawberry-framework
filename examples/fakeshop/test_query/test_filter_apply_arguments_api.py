@@ -815,7 +815,7 @@ def test_a_json_number_past_a_projected_integer_leaf_answers_without_being_conve
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
-def test_a_json_year_past_a_projected_leafs_range_is_refused_over_the_childs_queryset(
+def test_a_json_year_past_a_projected_leaves_range_is_refused_over_the_children_queryset(
     transport: str,
 ) -> None:
     """A projected ``year`` across the child's own ``parent`` hop is asked on the child's queryset.

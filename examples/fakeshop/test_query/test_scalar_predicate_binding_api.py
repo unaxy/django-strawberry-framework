@@ -2148,7 +2148,7 @@ def test_a_datetime_date_transform_keeps_its_date_at_a_sixteen_hour_offset(
     ["instant_day_of", "own_day_of"],
     ids=["shipped-filter", "method"],
 )
-def test_a_projected_temporal_leaf_uses_its_childs_binding_or_owned_method(
+def test_a_projected_temporal_leaf_uses_its_children_binding_or_owned_method(
     leaf: str,
     record_compiled_sql: RecordCompiledSql,
 ) -> None:

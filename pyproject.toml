@@ -147,6 +147,8 @@ dev = [
     # ``26.1.*``), so bump it with the library.
     "types-channels>=4.3.0.20260518",
     "types-django-filter>=26.1.0.20260906",
+    # Spell checker over the whole tracked tree; config in [tool.typos].
+    "typos>=1.53.0",
     # Scripts.
     # The scripts run on the 3.10 floor cell, where the stdlib ``tomllib`` does not exist.
     "tomli>=2.4.1",
@@ -671,3 +673,57 @@ exclude_lines = [
     "if __name__ == .__main__.:",
     "raise NotImplementedError",
 ]
+
+# typos (crate-ci/typos): the spell checker the `typos` pre-commit hook and the CI lint job
+# run over every tracked file. Each entry below names a real spelling typos misreads,
+# never a misspelling kept to avoid a fix.
+[tool.typos.default]
+extend-ignore-re = [
+    # Hex digests and abbreviated commit ids (`f5f9ba79`, `89df6bf18145ba74`): any
+    # all-hex token holding a digit.
+    "\\b[0-9a-f]*[0-9][0-9a-f]*\\b",
+    # An uppercase SQL or boolean keyword with an English suffix: INSERTs, SELECTs,
+    # UPDATEs, UPDATEd, INSERTing, JOINed, ANDed.
+    "\\b[A-Z]{2,}(s|d|ed|ing)\\b",
+    # The hyphenated prefix: mis-keyed, mis-type, mis-attributed.
+    "\\bmis-",
+    # `look-alikes`.
+    "\\blook-alikes\\b",
+    # The fixture word café spelt through an escape (`caf\\u00e9`, `caf\\xe9`,
+    # `caf{chr(0xE9)}`) or its sanitized name `caf_`.
+    "(?i)(\\b|_)caf[\\\\{_]",
+    # `fo`, the ForeignObject field the relation tests and `utils/relations.py` name
+    # (`"fo"`, `shelf__fo`, `one_column_fo_pk`, `fo-off-pk`).
+    "[\"_-]fo([_-]|\\b)|\\bfo-",
+    # graphene-django's own module name (`exception/formating.py`) and its link id.
+    "\\bformating(\\.py|\\])",
+    # lsof's `-F pn` field list and a build record's `Revision N PN` label.
+    "\"pn\"|\\bRevision N PN\\b",
+    # Deliberate misspellings under test (unknown Meta keys, field names, lookups,
+    # options, annotations), matched only in their literal fixture form: quoted or in a
+    # code span, the `fiels = [...]` / `relay_max_resluts=` spans two specs quote, and the
+    # unquoted tail of an unknown-option message a test matches.
+    "[\"'`](nmae|emial|fiels|rnage|subtitel|excat|wirth|stawberry|modle|mesage|descriptoin|catagory|Stirng|alph)[\"'`]",
+    "`fiels = |`relay_max_resluts=",
+    "\\\\\\(s\\\\\\): (wirth|mesage)\"",
+]
+extend-ignore-identifiers-re = [
+    # Django's `BrinIndex`.
+    "^BrinIndex$",
+    # Ruff's `CPY001` rule code.
+    "^CPY\\d+$",
+    # The `_Ot` prefix of tests/orders/test_finalizer.py's model classes.
+    "^_Ot[A-Z]\\w*$",
+    # A multipart boundary in alternating case.
+    "^BoUnDaRyFoRtHeWiReRoWs$",
+]
+
+[tool.typos.default.extend-words]
+# DRF serializer abbreviation in fixture class names and values (`BranchSer`, `"SER-"`).
+ser = "ser"
+# Django's and Python's async API: `QuerySet.acount`, `RelatedManager.aadd`, the
+# async generator's `asend`; `aapply_*` is the package's async twin of `apply_*`.
+acount = "acount"
+aadd = "aadd"
+asend = "asend"
+aapply = "aapply"

@@ -1384,7 +1384,7 @@ def test_djangolistfield_rejects_a_target_the_registry_has_never_seen() -> None:
         DjangoListField(DroppedTargetType)
 
 
-def test_djangolistfield_accepts_and_captures_the_registrys_exact_object() -> None:
+def test_djangolistfield_accepts_and_captures_the_registries_exact_object() -> None:
     """The accepted definition IS the registry's object, not an equal one."""
 
     class CanonicalTargetType(DjangoType):

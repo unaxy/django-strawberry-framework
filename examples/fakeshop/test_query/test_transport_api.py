@@ -2134,7 +2134,7 @@ def _assert_upstreams_parse_refusal(response: "_TestResponse") -> None:
 
 @pytest.mark.parametrize("template", _INTEGER_LIMIT_BODIES)
 def test_an_over_limit_integer_in_a_json_body_gets_upstreams_400(template: str) -> None:
-    """Sync view: the digit-limit refusal answers as unparseable JSON, never a ``500``."""
+    """Sync view: the digit-limit refusal answers as unparsable JSON, never a ``500``."""
     response = _post_bytes(
         Client(raise_request_exception=False),
         _with_integer(template, _OVER_LIMIT_INTEGER),

@@ -1059,7 +1059,7 @@ def test_scalar_name_falls_back_to_dunder_name_for_definitionless_type() -> None
     assert _COLD_NAMER(UnmappedCustomScalar) == "UnmappedCustomScalar"
 
 
-def test_scalar_name_reads_a_non_class_leafs_declared_name_or_its_text() -> None:
+def test_scalar_name_reads_a_non_class_leaves_declared_name_or_its_text() -> None:
     """A non-class leaf reports its stored ``__name__``, else its own text."""
 
     class _Nameless:

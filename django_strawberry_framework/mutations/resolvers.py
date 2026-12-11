@@ -499,7 +499,7 @@ def run_write_pipeline_sync(
         auth_aliases = resolve_auth_aliases() if meta.permission_classes else frozenset[str]()
         # The alias guard spans EVERY consumer-reachable phase (permission,
         # decode, validation, write, re-fetch): any SQL statement on a
-        # non-pinned connection - read or write, signal-ful or signal-less -
+        # non-pinned connection - read or write, with or without signals -
         # raises before it executes, so a hook cannot write (or probe) through
         # another database and escape the pinned transaction.
         with pipeline_alias_guard(mutation_cls.__name__, using):

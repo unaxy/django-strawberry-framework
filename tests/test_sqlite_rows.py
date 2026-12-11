@@ -61,7 +61,7 @@ def _fork(base: Path, name: str, *statements: str) -> Path:
     return _run(path, *statements)
 
 
-def test_the_copys_inserts_updates_and_deletes_land_beside_mains_own_rows(base: Path) -> None:
+def test_the_copies_inserts_updates_and_deletes_land_beside_mains_own_rows(base: Path) -> None:
     ours = _fork(
         base,
         "ours.sqlite3",

@@ -664,7 +664,7 @@ def test_the_cap_admits_the_builtin_int_exactly(subclass_value: int, rung: str) 
     [
         pytest.param("4096", 4096, id="parseable"),
         pytest.param(None, None, id="absent"),
-        pytest.param("not-a-number", None, id="unparseable"),
+        pytest.param("not-a-number", None, id="unparsable"),
         pytest.param("", None, id="empty"),
         pytest.param(4096, None, id="non-string-int"),
         pytest.param(b"4096", None, id="non-string-bytes"),
@@ -1746,7 +1746,7 @@ def test_a_delegating_consumer_decode_json_still_gets_the_digit_limit_translatio
     A consumer ``decode_json`` the MRO places below the package mixin that calls
     ``super()`` puts its own frame between the helper and upstream's
     ``BaseView.decode_json``; the interpreter's refusal is still reported as the
-    client's unparseable JSON, and ``parse_json`` answers upstream's own ``400``.
+    client's unparsable JSON, and ``parse_json`` answers upstream's own ``400``.
     """
     view = _DelegatingDecodeView(schema=SCHEMA)
     document = '{"x": %s}' % ("9" * 4301)

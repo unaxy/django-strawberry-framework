@@ -179,7 +179,7 @@
 "tests/_idioms.py::ModelSerializerBase.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/_idioms.py::STR_ENUM" = { cast = 1 }
 "tests/_idioms.py::as_django_type" = { reportReturnType = 1 }
-"tests/_idioms.py::bind_unparented" = { reportArgumentType = 1, reportUnknownMemberType = 1 }
+"tests/_idioms.py::bind_parentless" = { reportArgumentType = 1, reportUnknownMemberType = 1 }
 "tests/_info.py::make_info" = { reportArgumentType = 1 }
 "tests/_mti_relations.py::declare_mti_tag_models.MtiShop.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/_postgresql_stand_in.py::StoringOperations.adapt_datetimefield_value" = { reportIncompatibleMethodOverride = 1 }

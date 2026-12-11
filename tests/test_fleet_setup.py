@@ -963,7 +963,7 @@ def test_box_strays_prints_each_and_exits_1(
     assert fleet_setup.print_strays(box, listed) == 0
 
 
-def test_verify_runs_the_boxs_stray_check(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_verify_runs_the_boxes_stray_check(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[tuple[str | None, str]] = []
 
     def on(host: str | None, command: str, **_options: object) -> tuple[int, str]:

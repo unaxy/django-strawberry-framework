@@ -733,7 +733,7 @@ _COMPETING_SLUG_DISPATCH_UID = "tests.mutations.competing_slug_venue"
 
 
 @pytest.mark.django_db(transaction=True)
-def test_child_create_refused_at_its_parent_table_names_the_childs_null_column() -> None:
+def test_child_create_refused_at_its_parent_table_names_the_children_null_column() -> None:
     """A multi-table child's refused save answers the ``None`` column that save writes.
 
     A competing writer takes the parent's unique ``slug`` after validation, so the

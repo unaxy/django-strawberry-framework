@@ -145,7 +145,7 @@ _NO_KEYS: frozenset[object] = frozenset()
 #:   keys rather than replacing them.
 #: - ``planned_windows`` records, per planned connection window's resolver
 #:   key, the bounds it was fetched under and, for a keyset window, the cursor
-#:   vocabulary (``plans.py::effective_cursor_state``) it was ordered, seeked and
+#:   vocabulary (``plans.py::effective_cursor_state``) it was ordered, sought and
 #:   must be minted under (``plans.py::PlannedWindow``), for the
 #:   relation-connection resolver that hands the window's rows to
 #:   ``resolve_connection``. Published with the plan, like

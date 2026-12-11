@@ -257,7 +257,7 @@ def _loan_parent() -> type[FilterSet]:
 @pytest.mark.django_db
 @pytest.mark.parametrize("spelling", ["flat", "nested"])
 @pytest.mark.parametrize("note", ["open", "secret"], ids=["visible-match", "hidden-match"])
-def test_a_projected_childs_walked_leaf_scopes_both_hops_without_hiding_root_occurrences(
+def test_a_projected_children_walked_leaf_scopes_both_hops_without_hiding_root_occurrences(
     spelling: str,
     note: str,
 ) -> None:

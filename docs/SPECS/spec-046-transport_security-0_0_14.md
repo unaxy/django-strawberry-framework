@@ -611,7 +611,7 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
 - **Non-UTF-8 request JSON gets `400`** — the same controlled response malformed JSON
   already gets, on both package views, whatever `APPLY_UPSTREAM_PATCHES` says.
 - **An integer literal longer than the interpreter's integer string conversion limit is
-  unparseable JSON.** Wherever a request's JSON carries one — the body, the GET `variables` /
+  unparsable JSON.** Wherever a request's JSON carries one — the body, the GET `variables` /
   `extensions` parameters, the multipart `operations` / `map` fields — both package views
   answer upstream's own `400`, whatever `APPLY_UPSTREAM_PATCHES` says; a WebSocket frame
   carrying one gets upstream's own non-JSON refusal from the package consumer
@@ -1209,7 +1209,7 @@ adapter's `iter_json` reaches it for incoming WebSocket text messages. Both call
 from the decode chain as `json.JSONDecodeError` and preserves the original on `__cause__`.
 This includes a cooperating consumer decoder's own plain `ValueError`. Subclasses such as
 `JSONDecodeError` and `UnicodeDecodeError` pass through as raised. Upstream answers the
-translated error as unparseable JSON. HTTP uses its own `400` and literal.
+translated error as unparsable JSON. HTTP uses its own `400` and literal.
 `graphql-transport-ws` closes with `4400`, and legacy `graphql-ws` drops the message.
 It is answered in the decode seam rather than in `parse_json` for two reasons: the
 package's resource policy names this limit as what bounds an integer a request carries and
@@ -2467,7 +2467,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   row (Test plan row 18) bit-identical rather than merely green.
 - **A garbage `Content-Length` is Django's rejection, not the package's.** The package never
   *trusts* such a declaration — its declared-length reader returns `None` for both the absent
-  and the unparseable shape, the fail-safe direction — so the counted check runs and can
+  and the unparsable shape, the fail-safe direction — so the counted check runs and can
   refuse an over-limit body with the package's own `413` on its own evidence. A body within
   the cap then reaches `HttpRequest.body`, which evaluates
   `int(self.META.get("CONTENT_LENGTH") or 0)` unguarded and raises `ValueError` from Django
@@ -2542,7 +2542,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   bound on a number's digits; CPython's integer string conversion limit does, and raises a
   plain `ValueError` that neither upstream caller catches. The decode seam translates
   any exact `ValueError` from the cooperating decode chain, including this refusal and a
-  consumer decoder's own plain `ValueError`, so upstream answers it as unparseable JSON.
+  consumer decoder's own plain `ValueError`, so upstream answers it as unparsable JSON.
   The original error is `__cause__`, and subclasses pass through as raised. A float literal
   parses independently of this limit. GraphQL-document literals use graphql-core's coercion
   ([Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).

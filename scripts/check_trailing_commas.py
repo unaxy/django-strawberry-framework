@@ -26,7 +26,7 @@ Four checks. The first three carry both ``--check`` (gate, exit 1) and ``--fix``
    variable definitions, directives and type-system definitions go through
    graphql-core's inline ``print_ast``.
    Detection is parse-gated: bare ``{`` in Python/JS, f-string interpolation,
-   and unparseable pseudo-snippets are never touched, and the fix output is
+   and unparsable pseudo-snippets are never touched, and the fix output is
    itself canonical (fixpoint-safe). ``.py`` string literals are out of scope,
    and so is anything nested inside a wider fence -- a ```` ```json ```` block
    quoted as an example inside a ````` ````text ````` block is content.

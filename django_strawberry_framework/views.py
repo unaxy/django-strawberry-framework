@@ -265,7 +265,7 @@ def _declared_content_length(request: HttpRequest) -> int | None:
     ``None`` covers every unmeasurable shape: the header is absent, is a
     non-string a hand-built ``META`` carries, or is a string ``int`` refuses with
     ``ValueError``. All fall through to the counted check rather than being
-    trusted, which is the fail-safe direction - an unparseable declaration must
+    trusted, which is the fail-safe direction - an unparsable declaration must
     not buy a larger body.
     """
     declared: object = request.META.get("CONTENT_LENGTH")
@@ -926,7 +926,7 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
 
     @override
     def decode_json(self, data: str | bytes) -> object:
-        """Decode through upstream, refusing an over-long integer literal as unparseable JSON.
+        """Decode through upstream, refusing an over-long integer literal as unparsable JSON.
 
         Every JSON document this endpoint parses - the body, the GET ``variables`` /
         ``extensions`` parameters, the multipart ``operations`` / ``map`` fields -

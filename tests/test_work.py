@@ -803,7 +803,7 @@ def _commit_db(repo: Path, *statements: str) -> None:
     _ = _git_out(repo, "commit", "-qam", "database")
 
 
-def test_land_merges_the_copys_database_rows_onto_a_moved_main(
+def test_land_merges_the_copies_database_rows_onto_a_moved_main(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1096,7 +1096,7 @@ def test_a_landing_onto_its_own_and_another_writers_changes_names_each(
 NOTE = "not re-applied: main does not hold the copy's earlier landing of"
 
 
-def test_a_partly_committed_landing_lands_the_copys_later_work_onto_either_part(
+def test_a_partly_committed_landing_lands_the_copies_later_work_onto_either_part(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1656,7 +1656,7 @@ def test_a_copy_edit_of_a_landed_path_main_edited_before_the_move_lands(
     assert (repo / PACKAGE / "core.py").read_text(encoding="utf-8") == "CORE = 10\n"
 
 
-def test_a_moved_copys_landing_leaves_its_own_and_the_shared_index_untouched(
+def test_a_moved_copies_landing_leaves_its_own_and_the_shared_index_untouched(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -3457,7 +3457,7 @@ def test_rm_removes_a_copy_at_its_unchanged_start_off_main(repo: Path) -> None:
     assert not path.exists()
 
 
-def test_rm_does_not_count_another_copys_start_pin_as_keeping_the_head(
+def test_rm_does_not_count_another_copies_start_pin_as_keeping_the_head(
     repo: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -3780,7 +3780,7 @@ def test_run_uses_the_copy_its_venv_and_a_scrubbed_environment(
 
 
 @pytest.mark.parametrize("form", [[], ["--worktree"]], ids=["clone", "worktree"])
-def test_a_copys_own_work_py_runs_on_the_shared_checkout_and_refuses_what_writes_it(
+def test_a_copies_own_work_py_runs_on_the_shared_checkout_and_refuses_what_writes_it(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
@@ -5786,7 +5786,7 @@ def test_a_machine_with_no_name_takes_no_claim_and_owns_none(
     assert not work._claim_is_stale(dotted)
 
 
-def test_new_and_adopt_record_this_machine_as_the_copys_home(
+def test_new_and_adopt_record_this_machine_as_the_copies_home(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6582,6 +6582,23 @@ def test_commit_dry_run_names_each_path_and_commits_nothing(
     assert _git_out(repo, "status", "--porcelain") == f" M {PACKAGE}/core.py\n"
 
 
+def test_commit_checks_spell_check_every_committed_file_and_skip_a_deletion(
+    tmp_path: Path,
+) -> None:
+    """``commit_checks`` runs ``typos`` over each committed file, never a deleted one."""
+    _write(tmp_path / "notes.md", "catagory")
+    wanted: dict[str, work.State] = {"notes.md": ("100644", "0" * 40), "gone.md": None}
+
+    checks = work.commit_checks(tmp_path, ["notes.md", "gone.md"], ("a", "b", tmp_path), wanted)
+
+    [typos] = [check for check in checks if check.name == "typos"]
+    code, output = typos.run()
+    assert code != 0
+    assert "notes.md" in output
+    assert "catagory" in output
+    assert "gone.md" not in output
+
+
 def test_gate_stamps_the_content_it_passed_and_a_failure_clears_the_stamp(
     repo: Path,
     committer: _Committer,
@@ -6630,7 +6647,7 @@ def test_gate_runs_every_command_after_a_failure_and_names_each(
 
 
 @pytest.mark.usefixtures("committer")
-def test_gate_puts_an_untracked_file_and_a_deletion_into_the_copys_own_index(
+def test_gate_puts_an_untracked_file_and_a_deletion_into_the_copies_own_index(
     repo: Path,
 ) -> None:
     path = _new("fix-gate-index")

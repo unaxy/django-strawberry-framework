@@ -641,7 +641,7 @@ def _periodical_rows() -> None:
 @pytest.mark.django_db
 @pytest.mark.parametrize("edit", ["required", "checkbox"])
 @pytest.mark.parametrize("named", [False, True], ids=["unnamed", "named"])
-def test_a_childs_constructor_field_edit_affects_only_its_named_flat_copy(
+def test_a_children_constructor_field_edit_affects_only_its_named_flat_copy(
     edit: str,
     *,
     named: bool,
