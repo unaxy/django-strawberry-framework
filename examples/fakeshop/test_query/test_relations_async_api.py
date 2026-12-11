@@ -558,10 +558,11 @@ def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
             graphql_type=list[OrdinaryVenueType],
         )
 
+    optimizer = DjangoOptimizerExtension(strictness=mode)
     schema = DjangoSchema(
         query=Query,
         config=strawberry_config(),
-        extensions=[lambda: DjangoOptimizerExtension(strictness=mode)],
+        extensions=[lambda: optimizer],
         error_policy={"enabled": False},
     )
     with (
@@ -689,10 +690,11 @@ def test_strictness_reports_a_reverse_fk_only_when_its_read_queries_over_http(
             graphql_type=list[OrdinaryBranchType],
         )
 
+    optimizer = DjangoOptimizerExtension(strictness=mode)
     schema = DjangoSchema(
         query=Query,
         config=strawberry_config(),
-        extensions=[lambda: DjangoOptimizerExtension(strictness=mode)],
+        extensions=[lambda: optimizer],
         error_policy={"enabled": False},
     )
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload

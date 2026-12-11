@@ -5089,7 +5089,8 @@ async def test_nested_query_preserves_subscription_event_plan(
         def ping(self) -> str:
             return "pong"
 
-    inner = inner_schema(query=Query, extensions=[DjangoOptimizerExtension])
+    inner_optimizer = DjangoOptimizerExtension()
+    inner = inner_schema(query=Query, extensions=[lambda: inner_optimizer])
     plans: list[tuple[object, object]] = []
     field_contexts: list[Context] = []
 
@@ -5120,10 +5121,11 @@ async def test_nested_query_preserves_subscription_event_plan(
         )
 
     finalize_django_types()
+    outer_optimizer = DjangoOptimizerExtension()
     outer = outer_schema(
         query=Query,
         subscription=Subscription,
-        extensions=[DjangoOptimizerExtension],
+        extensions=[lambda: outer_optimizer],
     )
     context: dict[str, object] = {}
     stream = await outer.subscribe(

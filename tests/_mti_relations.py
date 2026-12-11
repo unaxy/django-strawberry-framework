@@ -180,10 +180,9 @@ def mti_tag_schema(
 
         shops: list[Model] = strawberry.field(resolver=_shops, graphql_type=list[MtiShopType])
 
+    optimizer = None if strictness is None else DjangoOptimizerExtension(strictness=strictness)
     return DjangoSchema(
         query=AsyncQuery if run_async else SyncQuery,
         config=strawberry_config(),
-        extensions=[]
-        if strictness is None
-        else [lambda: DjangoOptimizerExtension(strictness=strictness)],
+        extensions=[] if optimizer is None else [lambda: optimizer],
     )

@@ -744,11 +744,11 @@ def test_a_windowed_resolver_source_is_refused_before_the_hook_runs(*, optimizer
             resolver=_windowed_genres_resolver,
         )
 
-    extensions = [DjangoOptimizerExtension] if optimizer else []
+    extension = DjangoOptimizerExtension()
     schema = DjangoSchema(
         query=Query,
         config=strawberry_config(),
-        extensions=extensions,
+        extensions=[lambda: extension] if optimizer else [],
     )
 
     with _MOUNT.serving(schema, **_ERROR_POLICY_PASS_THROUGH):
