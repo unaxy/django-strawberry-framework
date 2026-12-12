@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 269 to do.
+Progress: 0 done, 270 to do.
 
 ## From dry-0_0_15_3
 
@@ -1311,6 +1311,12 @@ Progress: 0 done, 269 to do.
   a `DjangoListField` or `DjangoConnectionField` `resolver=`, by a root `DjangoOptimizerExtension` serves, or by a
   `get_queryset` hook is coerced to its queryset off the event loop, so a related manager over a deferred `to_field`
   key, or a project manager whose `get_queryset` queries, no longer raises `SynchronousOnlyOperation`
+- [ ] 1032. CHANGELOG entry for item 1031: under `DjangoOptimizerExtension`, a root returning a reverse foreign
+  key's related manager (`branch.loans_lent`) or a queryset derived from it no longer runs one extra query per row
+  on Django 5.2 and 6.0; on every Django version a selected relation back to the parent is read through its type's
+  `get_queryset`, so a parent the hook hides answers `null` instead of being served from the manager's parent
+  instance, as `DjangoListField` / `DjangoConnectionField` `resolver=` already answered; under `OptimizerHint.SKIP`
+  that relation costs one query per row, and a consumer `prefetch_related` of it runs
 
 ## From dry-upstream-0_0_15
 

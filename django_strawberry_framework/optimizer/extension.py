@@ -75,6 +75,7 @@ from django_strawberry_framework.utils._narrowing import (
     require,
     require_instance,
 )
+from django_strawberry_framework.utils._queryset_private import clone_without_known_related_objects
 from django_strawberry_framework.utils.connections import (
     CONNECTION_FILTER_KWARG,
     CONNECTION_ORDER_KWARG,
@@ -1129,7 +1130,12 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         3. Publish the reconciled plan + strictness sentinels via
            ``_publish_plan_to_context``, so a relation the plan no longer loads
            is never published as optimizer-scoped.
-        4. Apply the plan to ``queryset``.
+        4. Apply the plan to a clone of ``queryset`` with no related manager's
+           parent instances, as the visibility seal clones a source: Django would
+           assign the parent to each row before a planned ``Prefetch`` of that
+           relation (the target type's ``get_queryset``) runs, and skip that
+           ``Prefetch``; below Django 6.1 it would also read each row's foreign
+           key to do so, a column the plan's ``.only()`` can defer.
 
         Returns ``queryset`` unchanged when there are no root field nodes, when
         ``queryset`` is combined (``union`` / ``intersection`` / ``difference``),
@@ -1186,7 +1192,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         self._publish_plan_to_context(plan, info)
         if plan.is_empty:
             return queryset
-        return plan.apply(queryset)
+        return plan.apply(clone_without_known_related_objects(queryset))
 
     def _get_or_build_plan(
         self,

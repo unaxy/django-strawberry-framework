@@ -1,12 +1,13 @@
 """Typed reads and writes of the ``QuerySet`` and row state Django keeps in private attributes.
 
 The visibility seal, the optimizer and the write pipeline read and write a
-queryset's routing (``_db``, ``_hints``) and its pending prefetches. Django keeps
-these as private ``QuerySet`` attributes that django-stubs does not declare, so
-every direct access is an unknown attribute to the type checker. Each one is spelled here
-once, under the type Django stores, and every caller goes through these
-functions instead of the attribute. A slot read or written through the instance
-``__dict__`` (``instance_state``) needs no attribute access, so a single-caller one is
+queryset's routing (``_db``, ``_hints``), its pending prefetches and a related
+manager's parent instances. Django keeps these as private ``QuerySet``
+attributes that django-stubs does not declare, so every direct access is an
+unknown attribute to the type checker. Each one is spelled here once, under the
+type Django stores, and every caller goes through these functions instead of
+the attribute. A slot read or written through the instance ``__dict__``
+(``instance_state``) needs no attribute access, so a single-caller one is
 spelled at that caller.
 
 Only Django's own fetch modes are admitted (``is_django_fetch_mode``), so the write
@@ -68,6 +69,25 @@ def queryset_prefetch_lookups(
     # basedpyright: django-stubs omits QuerySet._prefetch_related_lookups, reported as an
     # unknown attribute
     return queryset._prefetch_related_lookups  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
+
+
+def clone_without_known_related_objects(queryset: _QuerySetT) -> _QuerySetT:
+    """Return ``queryset.all()`` with no related manager's parent instances.
+
+    A reverse many-to-one related manager's queryset holds its parent in
+    ``_known_related_objects``, and Django's ``ModelIterable`` caches it on each
+    fetched row before any ``Prefetch`` runs, so a ``Prefetch`` of that relation
+    (a target type's ``get_queryset``) is skipped; below Django 6.1 it also reads
+    each row's foreign key to do so, a column an ``.only()`` can defer. The clone
+    starts with none, so its rows load as an unplanned read's do: a fresh dict,
+    leaving the source's own (shared with its other clones) untouched. The
+    visibility seal (``_seal_or_defect``) and the optimizer's plan
+    application (``DjangoOptimizerExtension.apply_to``) clone through it.
+    """
+    clone = queryset.all()
+    # django-stubs does not declare the slot, so it is written in the instance namespace.
+    instance_state(clone)["_known_related_objects"] = {}
+    return clone
 
 
 def queryset_fetch_mode(queryset: models.QuerySet[models.Model, object]) -> object | None:

@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 604 done, 81 to do. The CHANGELOG entries filed here moved to
+Progress: 605 done, 81 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4046,6 +4046,19 @@ Progress: 604 done, 81 to do. The CHANGELOG entries filed here moved to
   `test_relations_async_api.py` (consumer list / connection, sidecars, optimized root, hook) and package rows over a
   test-local counting manager in `tests/utils/test_querysets.py`; six mutants pinned. One verifier round (docs
   wording). Filed 1029 (question) and 1031. CHANGELOG entry: 1030
+- [x] 1031. fixed: a root the optimizer serves that returns a reverse foreign key's related manager, or a queryset
+  derived from one (`row.loans_lent`, `.all()`, `.filter(...)`), is planned on a clone holding no related manager's
+  parent instances: `DjangoOptimizerExtension.apply_to` applies the plan through
+  `utils/_queryset_private.py::clone_without_known_related_objects`, which `utils/querysets.py::_seal_or_defect` now
+  shares. On Django 5.2 and 6.0 the rows no longer reload the foreign key the plan's `.only()` defers (1+N statements
+  become 1, as Django 6.1 already ran). On every version a selected relation back to the parent is read through its
+  type's `get_queryset` instead of the cached parent, so a parent the hook hides answers `null` (it leaked before),
+  as the sealed list and connection fields already answered. Consequences shared with the sealed surfaces: an
+  `OptimizerHint.SKIP` relation back to the parent pays its per-row read (strictness `"raise"` reports it), and a
+  consumer `prefetch_related` of it now runs. Docs: GLOSSARY `#djangooptimizerextension`, spec-002, spec-045.
+  Live rows in `test_relations_async_api.py` (the 1027 pin without its Django-version branch, plus a hidden-parent
+  row; a sealed `DjangoListField(resolver=...)` twin), run on Django 5.2.16, 6.0.11 and 6.1.3. One verifier round
+  (a stale spec pinpoint). Filed 1033. CHANGELOG entry: 1032
 
 ## To do: found along the way
 
@@ -4056,14 +4069,12 @@ reference only: main has been refactored since.
 
 ## To do: holes found re-checking the fixes
 
-- [ ] 1031. On Django 5.2 and 6.0, a root the optimizer serves that returns a reverse-FK related manager or its
-  `.all()` (`row.loans_lent`) runs one extra SELECT per row on both executors: the optimizer's `.only()` projection
-  leaves out the foreign key column (`lender_id`) that Django's known-related-object assignment reads on each fetched
-  row, so each row reloads it. Django 6.1 no longer reads the deferred column there. Contract row: docs/README.md
-  "What just happened?" (the projection keeps "the join key or prefetch link column your own joins and prefetches
-  need, so no selected column loads once per row"). Pinned meanwhile by the version branch in
-  `test_relations_async_api.py::test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_over_http`.
-  Found fixing 1027.
+- [ ] 1033. `scripts/check_citations.py` reads no `#"..."` pinpoint behind a link head whose text is a symbol
+  (``[`::_seal_or_defect`][querysets] #"..."``) in the spec corpus, so a quote of a deleted line passes the gate:
+  spec-045 Decision 3 "Enforcing symbols" carries three such pinpoints, and one went stale unnoticed while fixing
+  1031. START "Pre-commit and CI gates" (hook 18) says every pinpoint in the spec corpus must resolve; the read heads
+  it lists are `` `path` #"..." `` and `` [`path`][ref] #"..." `` (optionally a `` `::Symbol` `` span between).
+  Found fixing 1031.
 
 ## Waiting on you
 

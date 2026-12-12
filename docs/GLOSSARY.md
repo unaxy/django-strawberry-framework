@@ -822,7 +822,7 @@ Use a module-level singleton wrapped in a factory — that preserves the instanc
 Shipped behavior:
 
 - root-gated optimization for root resolvers returning Django `QuerySet`s
-- `Manager` shorthand coercion (`return Model.objects` is coerced via `.all()`, in a `sync_to_async` worker under the asynchronous executor, and optimized as if the consumer had written `Model.objects.all()`)
+- `Manager` shorthand coercion (`return Model.objects` is coerced via `.all()`, in a `sync_to_async` worker under the asynchronous executor, and optimized as if the consumer had written `Model.objects.all()`); the plan is applied to a clone holding no related manager's parent instances, so a root returning a reverse foreign key's related manager or its `.all()` runs one statement on every Django version and a selected relation back to the parent is read through its type's `get_queryset`
 - passthrough for non-root resolvers and non-`QuerySet` results
 - `select_related` for safe single-valued relation chains
 - `prefetch_related` for many-side relations

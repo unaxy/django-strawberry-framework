@@ -109,6 +109,7 @@ from ._narrowing import (
     require,
 )
 from ._queryset_private import (
+    clone_without_known_related_objects,
     queryset_db,
     queryset_hints,
     queryset_prefetch_lookups,
@@ -2036,8 +2037,9 @@ def _seal_or_defect(
     ``.using(required_alias)`` when the candidate is unrouted and an alias is
     required): Django's own clone, of the candidate's own class, carrying its
     query, routing, prefetches and fetch mode, with no fetched rows, no related
-    manager's parent instances to install on its rows, and a related manager's
-    pending filter baked into the query. The candidate is
+    manager's parent instances to install on its rows
+    (``clone_without_known_related_objects``), and a related manager's pending
+    filter baked into the query. The candidate is
     application code's own object and is trusted (GOAL.md "Trust boundary"); the
     checks catch the shapes a surface cannot compose onto.
 
@@ -2122,12 +2124,10 @@ def _seal_or_defect(
     # Read before the clone: ``all()`` starts the clone with no fetched rows.
     if policy.require_unevaluated and candidate._result_cache is not None:
         return None, ("evaluated", "the result cache is populated")
-    queryset = candidate.all()
     # A related manager's parent instance would be cached on every row before any
     # ``Prefetch`` the hook added runs, and Django skips a ``Prefetch`` on a relation it
     # finds cached, so the clone starts with none: the rows load as an unplanned read does.
-    # django-stubs does not declare the slot, so it is written in the instance namespace.
-    instance_state(queryset)["_known_related_objects"] = {}
+    queryset = clone_without_known_related_objects(candidate)
     query = queryset.query
     if policy.reject_sliced and query.is_sliced:
         return None, ("sliced", f"rows {query.low_mark}:{query.high_mark}")

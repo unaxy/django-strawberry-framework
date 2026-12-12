@@ -72,8 +72,10 @@ refuse or neutralize in one place, not per surface.
   ([`utils/querysets.py::_seal_or_defect`][querysets]), which checks the shape and
   returns `candidate.all()`: Django's own clone, of the candidate's own class, with
   no fetched rows, no related manager's parent instances (`_known_related_objects`, which
-  would pre-empt a `Prefetch` the hook added on that relation), and a related manager's
-  pending filter baked into its query.
+  would pre-empt a `Prefetch` the hook added on that relation; cleared by
+  `django_strawberry_framework/utils/_queryset_private.py::clone_without_known_related_objects`,
+  the clone the optimizer applies a plan to as well), and a related manager's pending
+  filter baked into its query.
 - Every shape a surface cannot compose onto fails closed with a typed
   [`ConfigurationError`][glossary-configurationerror] (or
   [`SyncMisuseError`][glossary-syncmisuseerror] for an async hook in a sync
@@ -207,7 +209,7 @@ so identity licenses no shortcut.
 **Enforcing symbols.**
 [`utils/querysets.py::apply_type_visibility_sync`][querysets] #"No identity fast path";
 [`::apply_type_visibility_async`][querysets] #"No identity fast path";
-[`::_seal_or_defect`][querysets] #"queryset = candidate.all()".
+[`::_seal_or_defect`][querysets] #"queryset = clone_without_known_related_objects(candidate)".
 
 **Tests that pin it.** [`tests/utils/test_querysets.py`][queryset-tests]
 `test_identity_hook_result_is_resealed_dropping_injected_cache_sync` and

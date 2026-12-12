@@ -74,12 +74,15 @@ async: a list or connection field's consumer ``resolver=`` return (plain ``def``
 branch's ``loans_lent`` manager reloads its ``isil`` key in ``all()``, whichever route left
 the key unloaded (``.defer``, ``.only``, a ``Prefetch`` queryset one level up, the parent
 type's ``get_queryset``), so each row reads under async as under sync, statement for statement.
+An optimized root and a list field's ``resolver=`` both read that manager's loans through a
+clone holding no related manager's parent: no loan reloads the ``lender_id`` a planned
+``.only()`` defers, on any Django version, and a selected ``lender`` is read through its
+type's ``get_queryset``, which hides it, never served from the cached branch.
 """
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
-import django
 import pytest
 import strawberry
 from apps.library import models
@@ -1221,6 +1224,53 @@ def test_connection_sidecars_over_a_consumer_related_manager_read_over_http(
     assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
 
 
+def _lent_loan_type(branch: models.Branch, *, hidden_lender: bool) -> type[DjangoType]:
+    """Declare ``OrdinaryLoanType``, its ``lender`` (when selected) hidden by its type's hook.
+
+    ``HiddenBranchType.get_queryset`` excludes ``branch``, so a ``lender`` read through the
+    hook answers ``null``, and a ``lender`` served from a cached parent answers the branch.
+    """
+
+    def hide_branch(
+        _cls: type[DjangoType],
+        queryset: QuerySet[Model],
+        _info: object,
+    ) -> QuerySet[Model]:
+        return queryset.exclude(pk=branch.pk)
+
+    _ = make_django_type(
+        "HiddenBranchType",
+        models.Branch,
+        ("name",),
+        node=False,
+        namespace_extra={"get_queryset": classmethod(hide_branch)},
+    )
+    loan_type = make_django_type(
+        "OrdinaryLoanType",
+        models.InterlibraryLoan,
+        ("title", "lender") if hidden_lender else ("title",),
+        node=False,
+    )
+    finalize_django_types()
+    return loan_type
+
+
+def _root_loans_lent_resolver(branch: models.Branch, kind: str) -> Callable[..., object]:
+    """A root resolver returning a deferred-key copy of ``branch``'s ``loans_lent`` manager."""
+    row = models.Branch.objects.defer("isil").get(pk=branch.pk)
+
+    def loans(root: object, info: strawberry.Info[object, object]) -> object:
+        del root, info
+        return row.loans_lent
+
+    async def loans_async(root: object, info: strawberry.Info[object, object]) -> object:
+        del root, info
+        return row.loans_lent
+
+    return loans_async if kind == "async-def" else loans
+
+
+@pytest.mark.parametrize("lender", ["unselected", "hidden"])
 @pytest.mark.parametrize(
     ("kind", "executor"),
     [("def", "sync"), ("def", "async"), ("async-def", "async")],
@@ -1230,32 +1280,20 @@ def test_connection_sidecars_over_a_consumer_related_manager_read_over_http(
 def test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_over_http(
     kind: str,
     executor: str,
+    lender: str,
 ) -> None:
     """A plain root returning a deferred branch's ``loans_lent`` is optimized and read.
 
     ``DjangoOptimizerExtension`` coerces the root ``Manager`` (in a worker hop under
-    async), plans the queryset, and the key's reload and the loans are the two statements.
-    Below Django 6.1 the related manager's known-object assignment also reads each loan's
-    ``lender_id``, which the planned ``.only()`` defers, one statement per loan on either
-    executor.
+    async), plans the queryset, and the key's reload and the loans are the two statements
+    on every Django version: the root's rows carry no related manager's parent, so no row
+    reads the ``lender_id`` the planned ``.only()`` defers. Selected, ``lender`` is read
+    through its type's ``get_queryset``, which hides the branch, in one more statement.
     """
     branch = _seed_lending_branch()
-    row = models.Branch.objects.defer("isil").get(pk=branch.pk)
-    loan_type = make_django_type(
-        "OrdinaryLoanType",
-        models.InterlibraryLoan,
-        ("title",),
-        node=False,
-    )
-    finalize_django_types()
-
-    def loans() -> object:
-        return row.loans_lent
-
-    async def loans_async() -> object:
-        return row.loans_lent
-
-    lent = strawberry.field(resolver=loans_async if kind == "async-def" else loans)
+    hidden = lender == "hidden"
+    loan_type = _lent_loan_type(branch, hidden_lender=hidden)
+    lent = strawberry.field(resolver=_root_loans_lent_resolver(branch, kind))
     query = strawberry.type(
         type("Query", (), {"__annotations__": {"lent": list[loan_type]}, "lent": lent}),
     )
@@ -1269,11 +1307,62 @@ def test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_ov
     )
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
     with _completed_selects() as sql:
-        payload = post(schema, "{ lent { title } }")
+        payload = post(
+            schema,
+            "{ lent { title lender { name } } }" if hidden else "{ lent { title } }",
+        )
 
-    assert payload == {"data": {"lent": [{"title": title} for title in _LENT_TITLES]}}
-    reloads = len(_LENT_TITLES) if django.VERSION < (6, 1) else 0
-    tables = ("library_branch", *["library_interlibraryloan"] * (1 + reloads))
+    rows = [
+        {"title": title, "lender": None} if hidden else {"title": title} for title in _LENT_TITLES
+    ]
+    assert payload == {"data": {"lent": rows}}
+    tables = (
+        "library_branch",
+        "library_interlibraryloan",
+        *(["library_branch"] if hidden else []),
+    )
+    assert len(sql) == len(tables)
+    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+
+
+@pytest.mark.parametrize("optimizer", ["off", "on"])
+@pytest.mark.parametrize(
+    ("kind", "executor"),
+    [("def", "sync"), ("def", "async"), ("async-def", "async")],
+)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_list_field_resolver_returning_a_related_manager_reads_its_parent_through_the_hook(
+    kind: str,
+    executor: str,
+    optimizer: str,
+) -> None:
+    """A root ``DjangoListField`` ``resolver=`` over ``loans_lent`` reads ``lender`` via its hook.
+
+    The seal clones the coerced manager's queryset with no related manager's parent, so no
+    loan carries the branch: after the key's reload and the loans, ``lender`` is read
+    through ``HiddenBranchType.get_queryset``, which hides it, in one planned statement, or
+    without the optimizer in a lazy load and a hook read per loan.
+    """
+    branch = _seed_lending_branch()
+    loan_type = _lent_loan_type(branch, hidden_lender=True)
+    lent = DjangoListField(loan_type, resolver=_root_loans_lent_resolver(branch, kind))
+    query = strawberry.type(
+        type("Query", (), {"__annotations__": {"lent": list[loan_type]}, "lent": lent}),
+    )
+    schema = DjangoSchema(
+        query=query,
+        config=strawberry_config(),
+        extensions=[DjangoOptimizerExtension] if optimizer == "on" else [],
+        error_policy={"enabled": False},
+    )
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    with _completed_selects() as sql:
+        payload = post(schema, "{ lent { title lender { name } } }")
+
+    assert payload == {"data": {"lent": [{"title": t, "lender": None} for t in _LENT_TITLES]}}
+    lenders = 1 if optimizer == "on" else 2 * len(_LENT_TITLES)
+    tables = ("library_branch", "library_interlibraryloan", *["library_branch"] * lenders)
     assert len(sql) == len(tables)
     assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
 
