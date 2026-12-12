@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal, TypeVar, cast, get_args
 
 import strawberry
 from asgiref.sync import sync_to_async
+from django.db import models
 from graphql import GraphQLError
 from strawberry.annotation import StrawberryAnnotation
 from strawberry.types import Info
@@ -47,6 +48,7 @@ from .utils.querysets import (
     apply_type_visibility_sync,
     base_queryset,
     is_async_only_iterable,
+    manager_queryset_async,
     prepared_resolver_source,
     reject_async_iterable_in_sync_context,
     reject_awaitable_sync_source,
@@ -59,7 +61,6 @@ from .utils.typing import is_async_callable
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Sequence
 
-    from django.db import models
     from typing_extensions import Never
 
     from .orders.sets import OrderSet
@@ -644,6 +645,7 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
     ``ListArgumentError`` with ``reason="over_ceiling"``.
 
     Async execution:
+    A ``Manager`` a custom resolver returns is coerced in a ``sync_to_async`` worker.
     Under asynchronous execution the field returns its final sliced queryset unevaluated,
     and graphql-core's list completion fetches its rows through ``QuerySet.__aiter__``,
     off the event loop, after the root optimizer has planned it.
@@ -679,10 +681,12 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
     # That commitment is per-RESOLVER, not per-request, so the sync wrapper is
     # the one that runs when a sync consumer resolver is executed under the
     # asynchronous executor - and on that path it returns a value graphql-core
-    # completes asynchronously rather than a finished list: the queryset branch
-    # returns ``_execute_queryset_pipeline_async``'s coroutine, exactly as
-    # ``_default`` does, and the async-only-iterable branch returns
-    # ``_resolve_async_iterable``'s coroutine, which the field executor awaits.
+    # completes asynchronously rather than a finished list: a ``QuerySet`` or
+    # ``Manager`` return is handed to the ``async def`` wrapper's own tail,
+    # ``_resolve_source_async``, whose coroutine coerces a ``Manager`` in a
+    # worker before ``_execute_queryset_pipeline_async`` runs, and the
+    # async-only-iterable branch returns ``_resolve_async_iterable``'s
+    # coroutine, which the field executor awaits.
     # Neither is a slip. The alternative is running the ordering sidecar's
     # permission checks, ORM iteration or an async generator from a sync frame
     # on the event-loop thread, which is what the async pipeline exists to
@@ -716,15 +720,6 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
         orderset_class=orderset_class,
     )
 
-    def _run_pipeline(
-        source: models.QuerySet[models.Model, object],
-        info: Info[object, object],
-        args_record: _ListArguments,
-    ) -> object:
-        # The pipeline colored by the executor driving this call.
-        pipeline = pipeline_async if async_execution() else pipeline_sync
-        return pipeline(source, info, args_record)
-
     if resolver is None:
 
         def _default(
@@ -736,7 +731,9 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
             # The wrapper's signature carries ``root``; the default reads the model instead.
             del root
             args_record = normalize(info, arguments)
-            return _run_pipeline(base_queryset(target_model), info, args_record)
+            # The pipeline colored by the executor driving this call.
+            pipeline = pipeline_async if async_execution() else pipeline_sync
+            return pipeline(base_queryset(target_model), info, args_record)
 
         wrapped = _default
     else:
@@ -762,6 +759,23 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
                 requested_limit=args_record.limit,
             )
 
+        async def _resolve_source_async(
+            source: object,
+            info: Info[object, object],
+            args_record: _ListArguments,
+        ) -> object:
+            # The asynchronous tail for an awaited resolver's return and, under the
+            # asynchronous executor, a sync resolver's ``QuerySet`` / ``Manager``: a
+            # ``Manager``'s ``all()`` can query, so it is coerced in a worker first.
+            prepared = prepared_resolver_source(
+                await manager_queryset_async(source),
+                node_type,
+                async_guard=reject_residual_async_source,
+            )
+            if prepared[1] is True:
+                return await pipeline_async(prepared[0], info, args_record)
+            return await _resolve_async_iterable(prepared[0], info, args_record)
+
         # Each wrapper is built in its own scope: one is a coroutine function and the
         # other is not, and both keep ``_wrap`` as the resolver name Strawberry reads.
         def _async_wrap(
@@ -775,14 +789,11 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
                 **arguments: object,
             ) -> object:
                 args_record = normalize(info, arguments)
-                prepared = prepared_resolver_source(
+                return await _resolve_source_async(
                     await async_resolver(root, info),
-                    node_type,
-                    async_guard=reject_residual_async_source,
+                    info,
+                    args_record,
                 )
-                if prepared[1] is True:
-                    return await pipeline_async(prepared[0], info, args_record)
-                return await _resolve_async_iterable(prepared[0], info, args_record)
 
             return _wrap
 
@@ -803,13 +814,15 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
                         async_executor=operation_is_async(),
                     )
                     return _resolve_async_iterable(source, info, args_record)
+                if isinstance(source, (models.QuerySet, models.Manager)) and async_execution():
+                    return _resolve_source_async(source, info, args_record)
                 prepared = prepared_resolver_source(
                     source,
                     node_type,
                     async_guard=reject_awaitable_sync_source,
                 )
                 if prepared[1] is True:
-                    return _run_pipeline(prepared[0], info, args_record)
+                    return pipeline_sync(prepared[0], info, args_record)
                 rejection = _build_non_queryset_rejection_error(
                     args_record,
                     info,

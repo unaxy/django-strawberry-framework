@@ -153,6 +153,7 @@ from .utils.querysets import (
     apply_type_visibility_async,
     apply_type_visibility_sync,
     base_queryset,
+    manager_queryset_async,
     prepared_resolver_source,
     reject_async_iterable_in_sync_context,
     reject_awaitable_sync_source,
@@ -1849,9 +1850,11 @@ async def _pipeline_async(
     resolver's return already awaited once, ``_pipeline_for_executor``, with
     a sync-shaped resolver's ``QuerySet`` / ``Manager`` under the asynchronous
     executor, and ``_relation_pipeline``, with a relation connection's rows built
-    in a worker. A value that is STILL awaitable here can only be a nested async
-    resolver's inner awaitable, which would otherwise pass the non-queryset
-    sidecar guard and skip visibility entirely. The shared
+    in a worker. A ``Manager`` source is coerced to its ``QuerySet`` in one
+    ``sync_to_async`` worker first (``utils/querysets.py::manager_queryset_async``),
+    since its ``all()`` can query. A value that is STILL awaitable here can only
+    be a nested async resolver's inner awaitable, which would otherwise pass the
+    non-queryset sidecar guard and skip visibility entirely. The shared
     ``reject_residual_async_source`` guard (the same one the list field's
     ``list_field.py::DjangoListField._async_wrap`` applies) fails it closed
     before ``_prepare_pipeline_source`` can treat it as a plain iterable.
@@ -1862,7 +1865,7 @@ async def _pipeline_async(
     the visibility seal takes the same one default policy the sync sibling uses.
     """
     prepared = _prepare_pipeline_source(
-        source,
+        await manager_queryset_async(source),
         target_type,
         info,
         async_guard=reject_residual_async_source,
@@ -1910,10 +1913,11 @@ def _pipeline_for_executor(
     their source off the loop first (``_relation_pipeline``). A
     ``QuerySet`` or ``Manager`` source under the asynchronous executor
     (``utils/execution_mode.py::async_execution``) is handed back as
-    ``_pipeline_async``'s coroutine, which ``DjangoConnection.resolve_connection``
-    awaits before slicing, so the sidecar sets run ``apply_async`` (their
-    permission checks, form validation and lazy ``.qs`` read in one sync boundary
-    off the event loop) and an async ``get_queryset`` is awaited. Under the
+    ``_pipeline_async``'s coroutine, which coerces a ``Manager`` in a worker and
+    which ``DjangoConnection.resolve_connection`` awaits before slicing, so the
+    sidecar sets run ``apply_async`` (their permission checks, form validation and
+    lazy ``.qs`` read in one sync boundary off the event loop) and an async
+    ``get_queryset`` is awaited. Under the
     synchronous executor the same source runs ``_pipeline_sync``.
 
     Any other source takes ``_pipeline_sync`` under either executor, and the

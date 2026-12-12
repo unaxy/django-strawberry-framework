@@ -774,7 +774,8 @@ For a request carrying any non-null list argument, the color-specific queryset p
 
 1. Validate and normalize `offset` / `limit` from `info` before invoking a consumer resolver
    (active wire names are resolved lazily only if constructing an error).
-2. Invoke the default or consumer resolver and normalize a `Manager` to a `QuerySet`. A sync
+2. Invoke the default or consumer resolver and normalize a `Manager` to a `QuerySet` (in a
+   `sync_to_async` worker under the asynchronous executor). A sync
    resolver returning an awaitable has it disposed and rejected, and an async resolver is
    awaited once with a residual awaitable disposed and rejected rather than recursively
    awaited.

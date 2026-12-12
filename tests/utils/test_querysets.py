@@ -25,12 +25,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NoReturn, TypeVar
+from typing import TYPE_CHECKING, ClassVar, NoReturn, TypeVar
 
 import django
 import django.db.models.query as django_query
 import pytest
 import pytest_django
+import strawberry
 from apps.library.models import (
     Annotation,
     Book,
@@ -53,7 +54,7 @@ from apps.library.models import (
 from apps.products.models import Category, Entry, Item, Property
 from apps.products.services import seed_data
 from apps.scalars.models import NullableScalarSpecimen, ScalarSpecimen
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.apps.registry import Apps
 from django.contrib.admin.models import LogEntry
@@ -94,9 +95,19 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext, isolate_apps
 from django.utils import timezone
 from django.utils.functional import SimpleLazyObject
+from strawberry import relay
 from typing_extensions import Self, override
 
-from django_strawberry_framework import DjangoType
+from django_strawberry_framework import (
+    DjangoConnection,
+    DjangoConnectionField,
+    DjangoListField,
+    DjangoOptimizerExtension,
+    DjangoSchema,
+    DjangoType,
+    finalize_django_types,
+    strawberry_config,
+)
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.orders import Ordering, OrderSet
 from django_strawberry_framework.utils import querysets as querysets_module
@@ -146,6 +157,7 @@ from django_strawberry_framework.utils.querysets import (
     joinless_relation_on,
     linkable_rows,
     lookup_target_fields,
+    manager_queryset_async,
     normalize_query_source,
     pks_all_present,
     reject_async_in_sync_context,
@@ -4452,3 +4464,143 @@ def test_an_unrouted_prefetch_child_follows_its_parent_alias_at_fetch() -> None:
     rows = instances_of(Category, sealed)
     assert rows
     assert all(type(item) is Item for row in rows for item in row.items.all())
+
+
+_counting_apps = Apps([])
+
+
+class _CountingManager(models.Manager["_CountedRow"]):
+    """A project manager whose ``get_queryset`` reads the database before it answers."""
+
+    @override
+    def get_queryset(self) -> "models.QuerySet[_CountedRow]":
+        rows = super().get_queryset()
+        _ = rows.count()
+        return rows
+
+
+class _CountedRow(models.Model):
+    """A row served through ``counting``; the plain default manager seeds the package."""
+
+    name: "models.TextField[str | Combinable, str]" = models.TextField()
+    objects: "ClassVar[models.Manager[_CountedRow]]" = models.Manager()
+    counting: ClassVar[_CountingManager] = _CountingManager()
+
+    class Meta:
+        app_label = "products"
+        managed = False
+        apps = _counting_apps
+
+
+def test_manager_queryset_async_hands_back_a_non_manager_unchanged() -> None:
+    """A ``QuerySet`` or any other source takes no hop and comes back as the same object."""
+    rows = Category.objects.all()
+    assert async_to_sync(manager_queryset_async)(rows) is rows
+    assert async_to_sync(manager_queryset_async)(None) is None
+
+
+def _counted_rows_schema(surface: str, kind: str) -> DjangoSchema:
+    """One root over ``_CountedRow`` handing ``counting`` to ``surface``, ``def`` or ``async def``."""
+
+    def counting() -> object:
+        return _CountedRow.counting
+
+    async def counting_async() -> object:
+        return _CountedRow.counting
+
+    def resolver(_root: object, _info: object) -> object:
+        return counting()
+
+    async def resolver_async(_root: object, _info: object) -> object:
+        return await counting_async()
+
+    root_source = counting_async if kind == "async-def" else counting
+    source = resolver_async if kind == "async-def" else resolver
+    node = surface == "connection"
+    namespace: dict[str, object] = {
+        "Meta": type(
+            "Meta",
+            (),
+            {
+                "model": _CountedRow,
+                "fields": ("id", "name") if node else ("name",),
+                **({"interfaces": (relay.Node,)} if node else {}),
+            },
+        ),
+    }
+    if surface == "hook":
+
+        def hook(_cls: type, _queryset: object, _info: object) -> object:
+            return _CountedRow.counting
+
+        async def hook_async(_cls: type, _queryset: object, _info: object) -> object:
+            return _CountedRow.counting
+
+        namespace["get_queryset"] = classmethod(hook_async if kind == "async-def" else hook)
+    row_type = as_django_type(type("CountedRowType", (DjangoType,), namespace))
+    finalize_django_types()
+    root: object
+    annotation: object = list[row_type]
+    if surface == "list":
+        root = DjangoListField(row_type, resolver=source)
+    elif surface == "connection":
+        root = DjangoConnectionField(row_type, resolver=source)
+        annotation = DjangoConnection[row_type]
+    elif surface == "hook":
+        root = DjangoListField(row_type)
+    else:
+        root = strawberry.field(resolver=root_source, graphql_type=list[row_type])
+    query = strawberry.type(
+        type("Query", (), {"__annotations__": {"rows": annotation}, "rows": root}),
+    )
+    optimizer = DjangoOptimizerExtension()
+    return DjangoSchema(
+        query=query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+        error_policy={"enabled": False},
+    )
+
+
+@pytest.mark.parametrize("kind", ["def", "async-def"])
+@pytest.mark.parametrize(
+    "surface",
+    [
+        "list",
+        "connection",
+        "optimizer-root",
+        "hook",
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+def test_a_manager_whose_get_queryset_reads_the_database_is_coerced_off_the_event_loop(
+    surface: str,
+    kind: str,
+) -> None:
+    """A project ``Manager`` whose ``get_queryset`` counts first answers under ``await execute``.
+
+    Its ``all()`` queries, so each surface coerces it in a worker hop: a list or connection
+    field's consumer ``resolver=`` return, an optimized root's return and a ``get_queryset``
+    hook's result. No fakeshop model carries such a manager. The count and the rows are
+    the two statements.
+    """
+    with connection.schema_editor() as editor:
+        editor.create_model(_CountedRow)
+    try:
+        for name in ("first", "second"):
+            _ = _CountedRow.objects.create(name=name)
+        schema = _counted_rows_schema(surface, kind)
+        selection = "edges { node { name } }" if surface == "connection" else "name"
+        with CaptureQueriesContext(connection) as queries:
+            result = async_to_sync(schema.execute)(f"{{ rows {{ {selection} }} }}")
+        assert result.errors is None, result.errors
+        rows = (
+            {"edges": [{"node": {"name": "first"}}, {"node": {"name": "second"}}]}
+            if surface == "connection"
+            else [{"name": "first"}, {"name": "second"}]
+        )
+        assert result.data == {"rows": rows}
+        assert len(queries) == 2, [query["sql"] for query in queries]
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(_CountedRow)

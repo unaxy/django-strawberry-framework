@@ -83,6 +83,7 @@ from django_strawberry_framework.utils.connections import (
 )
 from django_strawberry_framework.utils.execution_mode import operation_is_async
 from django_strawberry_framework.utils.querysets import (
+    manager_queryset_async,
     normalize_query_source,
 )
 from django_strawberry_framework.utils.typing import (
@@ -757,9 +758,10 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
 
     Resolver-shape contract: a root resolver that returns a Django
     ``Manager`` (e.g. ``Model.objects`` shorthand) is coerced to a
-    ``QuerySet`` via ``.all()`` before the ``isinstance(QuerySet)`` gate
-    in ``_optimize``, so the optimizer is applied uniformly whether the
-    consumer wrote ``Model.objects`` or ``Model.objects.all()``.
+    ``QuerySet`` via ``.all()`` (in a worker under the asynchronous executor)
+    before the ``isinstance(QuerySet)`` gate in ``_optimize``, so the optimizer
+    is applied uniformly whether the consumer wrote ``Model.objects`` or
+    ``Model.objects.all()``.
 
     ``strictness`` is always the vocabulary's own plain ``str`` (``"off"`` /
     ``"warn"`` / ``"raise"``), whatever ``str`` subclass spelled it at
@@ -950,14 +952,22 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         *args: object,
         **kwargs: object,
     ) -> object:
-        """Resolve a field and optimize a root queryset, in its read scope."""
+        """Resolve a field and optimize a root queryset, in its read scope.
+
+        Under the asynchronous executor a root ``Manager``, returned or awaited, is
+        coerced in a worker (``utils/querysets.py::manager_queryset_async``) before
+        ``_needs_sync_boundary`` asks about it.
+        """
         result = _next(root, info, *args, **kwargs)
         if read_attr(info.path, "prev") is not None:
             return result
+        if operation_is_async() and isinstance(result, models.Manager):
+            # Its ``all()`` can query, so it is coerced in a worker first.
+            result = manager_queryset_async(result)
         if is_awaitable(result):
 
             async def _async_optimize() -> object:
-                value = await result
+                value = await manager_queryset_async(await result)
                 if self._needs_sync_boundary(value, info):
                     return await sync_to_async(self._optimize)(value, info)
                 return self._optimize(value, info)
@@ -976,7 +986,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
            returning ``Model.objects`` (the Django shorthand) is
            optimized instead of being silently passed through. The
            manager's ``.all()`` returns a fresh unevaluated ``QuerySet``;
-           no rows are fetched at this step.
+           no rows are fetched at this step. Under the asynchronous executor
+           ``_resolve`` coerces it in a worker first, since a related manager's
+           ``all()`` can reload a deferred key.
         2. Non-``QuerySet`` results pass through unchanged.
 
            Steps 1-2 are the shared ``utils/querysets.py::normalize_query_source``
@@ -1038,21 +1050,22 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
     def _needs_sync_boundary(self, result: object, info: "GraphQLResolveInfo[object]") -> bool:
         """Whether root planning or reconciliation needs to leave the event loop.
 
-        The gate normalizes a Manager without evaluating it and skips an
-        evaluated queryset. An eligible root crosses the boundary when the
-        walker must build a plan or when applying a reused plan seals a
-        matching consumer prefetch through the target's ``get_queryset``.
-        Reuse without that reconciliation remains on the event loop.
+        Only the asynchronous executor asks, and ``_resolve`` has already coerced a
+        ``Manager`` in a worker (``utils/querysets.py::manager_queryset_async``), so
+        the gate skips anything that is not a ``QuerySet`` and an evaluated queryset.
+        An eligible root crosses the boundary when the walker must build a plan or
+        when applying a reused plan seals a matching consumer prefetch through the
+        target's ``get_queryset``. Reuse without that reconciliation remains on the
+        event loop.
         """
-        normalized = normalize_query_source(result)
-        if normalized[1] is False or normalized[0]._result_cache is not None:
+        if not isinstance(result, models.QuerySet) or result._result_cache is not None:
             return False
         resolved = _resolve_model_from_return_type(info)
         return resolved is not None and self._builds_plan(
             info,
             resolved.model,
             resolved.origin,
-            normalized[0],
+            result,
         )
 
     def _builds_plan(

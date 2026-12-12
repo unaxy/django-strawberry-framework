@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 603 done, 80 to do. The CHANGELOG entries filed here moved to
+Progress: 604 done, 81 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4032,6 +4032,20 @@ Progress: 603 done, 80 to do. The CHANGELOG entries filed here moved to
   1022 deferred-key and cold-ContentType rows, a warn / raise strictness row); the planted-bounds fallback test in
   `tests/test_relay_connection.py` now plants the planned key, so it pins `force_unplanned`. One verifier round
   (docstring wording). Filed 1027. CHANGELOG entry: 1028
+- [x] 1027. fixed: under `AsyncDjangoGraphQLView` / `await schema.execute`, a `Manager` the package coerces to its
+  queryset is coerced in a worker. One helper, `utils/querysets.py::manager_queryset_async` (a `models.Manager` takes
+  one `sync_to_async` hop, anything else none), runs at each async head: the list field's shared async tail
+  `list_field.py::_resolve_source_async` (which the plain `def` wrapper now uses for a `QuerySet` or `Manager` under
+  the async executor; `_run_pipeline` folded away), `connection.py::_pipeline_async`,
+  `DjangoOptimizerExtension._resolve` / `_async_optimize` (`_needs_sync_boundary` no longer coerces, so a root
+  `Manager` is coerced once, not twice) and `apply_type_visibility_async`. A consumer `resolver=` (plain `def` or
+  `async def`, nested or root), a root the optimizer serves or a `get_queryset` hook returning a reverse-FK related
+  manager over a deferred `to_field` key, or a project manager whose `get_queryset` reads the database, raised
+  `SynchronousOnlyOperation` and now answers as the sync view, statement for statement. Docs: six GLOSSARY rows,
+  docs/README.md "Transport", spec-002, spec-020, spec-030, spec-035, spec-045, spec-050, docstrings. Live rows in
+  `test_relations_async_api.py` (consumer list / connection, sidecars, optimized root, hook) and package rows over a
+  test-local counting manager in `tests/utils/test_querysets.py`; six mutants pinned. One verifier round (docs
+  wording). Filed 1029 (question) and 1031. CHANGELOG entry: 1030
 
 ## To do: found along the way
 
@@ -4042,11 +4056,14 @@ reference only: main has been refactored since.
 
 ## To do: holes found re-checking the fixes
 
-- [ ] 1027. Under `AsyncDjangoGraphQLView`, a nested `DjangoListField` or `DjangoConnectionField` whose consumer
-  `resolver=` returns a related manager (a documented spelling: the resolver returns the base queryset, manager or
-  iterable), read from a root row that deferred the relation's `to_field` key, answers "You cannot call this from an
-  async context": `utils/querysets.py::_coerced_manager_queryset` (reached through `prepared_resolver_source` /
-  `normalize_query_source`) calls the manager's `.all()`, which reloads the key, on the event loop. Found fixing 1025.
+- [ ] 1031. On Django 5.2 and 6.0, a root the optimizer serves that returns a reverse-FK related manager or its
+  `.all()` (`row.loans_lent`) runs one extra SELECT per row on both executors: the optimizer's `.only()` projection
+  leaves out the foreign key column (`lender_id`) that Django's known-related-object assignment reads on each fetched
+  row, so each row reloads it. Django 6.1 no longer reads the deferred column there. Contract row: docs/README.md
+  "What just happened?" (the projection keeps "the join key or prefetch link column your own joins and prefetches
+  need, so no selected column loads once per row"). Pinned meanwhile by the version branch in
+  `test_relations_async_api.py::test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_over_http`.
+  Found fixing 1027.
 
 ## Waiting on you
 
@@ -4598,6 +4615,15 @@ reference only: main has been refactored since.
   build, a name past an unscoped undeclared hop that the target model lacks (a new contract, which also moves today's
   plain-rows `FieldError`), or leave it to Django? Optionally file the fallback with Django (a ticket draft from the
   779 evidence). Found fixing 779
+- [ ] 1029. Decide: must the package's own default seed run off the event loop for a project default manager whose
+  `get_queryset` reads the database? Under `AsyncDjangoGraphQLView` the default resolver of a `DjangoListField` with
+  no `resolver=` (and every seed built from `_default_manager.all()`: `utils/querysets.py::base_queryset`,
+  `initial_queryset`, `related_queryset`, 47 call lines) calls that manager on the loop, so such a manager raises
+  `SynchronousOnlyOperation` where the sync view answers. Item 1027 moved the coercion of a `Manager` a consumer
+  hands the package into a worker; no doc states whether a default manager's own `get_queryset` may query. Options:
+  (a) hop the seed too (a wide change across every seed site); (b) document the limit (a default manager's
+  `get_queryset` must stay lazy under the async view). Measured at `f982b736` by the item 1027 research probe (two
+  default-seed rows).
 
 ## Hunt not finished in t3
 

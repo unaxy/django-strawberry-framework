@@ -804,13 +804,31 @@ def normalize_query_source(source: object) -> NormalizedSource:
     silently changes the routed database - a Manager has explicitly selected the
     queryset / visibility path, so it must NEVER be allowed to fall into the
     plain-iterable (``is_queryset=False``) bypass reserved for a consumer that
-    directly returns a list / generator.
+    directly returns a list / generator. Under the asynchronous executor each caller
+    hands it a ``Manager`` already coerced in a worker (``manager_queryset_async``).
     """
     if isinstance(source, models.Manager):
         return _coerced_manager_queryset(source), True
     if isinstance(source, models.QuerySet):
         return source, True
     return source, False
+
+
+async def manager_queryset_async(source: object) -> object:
+    """Return ``source`` with a ``Manager`` coerced to its ``QuerySet`` in a ``sync_to_async`` worker.
+
+    The asynchronous executor's coercion of a consumer source, run before
+    ``normalize_query_source`` sees it: a consumer ``resolver=``'s return on a list
+    or connection field, a root resolver's return the optimizer serves and a
+    ``get_queryset`` hook's result. A Manager's ``all()`` can query (a reverse
+    foreign key's related manager reloads a deferred ``to_field`` key, a project
+    ``Manager`` whose ``get_queryset`` reads the database reads it), so it runs in
+    one thread-sensitive worker. A ``QuerySet`` or any other source comes back
+    unchanged, with no hop.
+    """
+    if isinstance(source, models.Manager):
+        return await sync_to_async(_coerced_manager_queryset)(source)
+    return source
 
 
 def identity_key(field: ModelField | None, value: object) -> object:
@@ -2208,7 +2226,8 @@ def _coerced_manager_queryset(
     mistake, which would otherwise be taken for the deliberate plain-iterable
     bypass and skip the visibility hook. The returned queryset still runs the
     full source / result checks (concrete table, alias). ``all()`` is the
-    Manager's own code: whatever it raises propagates.
+    Manager's own code: whatever it raises propagates, and since it can query, the
+    asynchronous executor runs this in a worker (``manager_queryset_async``).
     """
     queryset = manager.all()
     if not is_queryset(queryset):
@@ -2473,7 +2492,8 @@ def _normalized_visibility_result(
 
     The shared result contract both colored visibility runners apply (the sealed
     boundary): a ``Manager`` is coerced exactly once through
-    ``_coerced_manager_queryset`` (which preserves the manager's explicit
+    ``_coerced_manager_queryset`` (in a worker on the async runner, which
+    preserves the manager's explicit
     routing and fails a degrade-to-non-queryset closed); the coerced value is
     then SEALED through ``_seal_or_defect``, so anything that is not a
     ``QuerySet`` of the registered type's model rows (``None``, lists,
@@ -2937,7 +2957,9 @@ async def apply_type_visibility_async(
     is package code that does no I/O. An ``async def`` hook is called here and
     its coroutine awaited before the caller's tail runs (spec-015 Decision 9), so
     no caller invokes ``.filter`` on a coroutine - and a synchronous hook that
-    returns an awaitable has it awaited here after its worker returns.
+    returns an awaitable has it awaited here after its worker returns. A
+    ``Manager`` the hook returns is coerced in a worker too
+    (``manager_queryset_async``), since its ``all()`` can query.
 
     The hook is invoked once and AT MOST ONE returned awaitable is awaited;
     a second-level awaitable after that await is malformed (an ``async def``
@@ -2987,7 +3009,7 @@ async def apply_type_visibility_async(
     # so the second seal's clone drops any fetched rows (spec-045 Decision 3).
     return _normalized_visibility_result(
         type_cls,
-        result,
+        await manager_queryset_async(result),
         required_alias,
         render_error,
         model=model,
@@ -3071,7 +3093,9 @@ def prepared_resolver_source(
 
     Returns ``(source, is_queryset)`` rather than deciding the tail, so every
     caller keeps its colored visibility step explicit and no ``await`` hides
-    behind a maybe-await abstraction.
+    behind a maybe-await abstraction. An asynchronous caller coerces a ``Manager``
+    in a worker first (``manager_queryset_async``), so none is coerced here on the
+    event loop.
     """
     async_guard(result, type_cls)
     normalized = normalize_query_source(result)

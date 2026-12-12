@@ -67,11 +67,19 @@ builds its manager in the same worker hop as the no-hook read, so a deferred ``t
 The same rows run over Relay-node types, where the many side is a ``<field>Connection``
 sibling that builds its manager in one worker hop too. The sibling probes no instance, so
 strictness reports it before the manager is built, a loaded NULL key included.
+
+A ``Manager`` handed to the package is coerced to its ``QuerySet`` in one worker hop under
+async: a list or connection field's consumer ``resolver=`` return (plain ``def`` or
+``async def``), an optimized root's return and a ``get_queryset`` hook's result. A deferred
+branch's ``loans_lent`` manager reloads its ``isil`` key in ``all()``, whichever route left
+the key unloaded (``.defer``, ``.only``, a ``Prefetch`` queryset one level up, the parent
+type's ``get_queryset``), so each row reads under async as under sync, statement for statement.
 """
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
+import django
 import pytest
 import strawberry
 from apps.library import models
@@ -80,7 +88,7 @@ from asgiref.sync import async_to_sync, sync_to_async
 from config import schema as config_schema
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
-from django.db.models import Model, QuerySet
+from django.db.models import Model, Prefetch, QuerySet
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -90,16 +98,22 @@ from graphql_client import (
     json_str,
     response_json,
 )
+from strategy_schemas import make_django_type
 from strawberry import relay
 from typing_extensions import override
 
 from django_strawberry_framework import (
+    DjangoConnection,
+    DjangoConnectionField,
+    DjangoListField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
     finalize_django_types,
     strawberry_config,
 )
+from django_strawberry_framework.filters import FilterSet
+from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
 from tests._idioms import declare_django_type
@@ -945,5 +959,377 @@ def test_strictness_reports_a_reverse_fk_connection_before_it_builds_the_manager
     )
     assert titles == ((["Hidden"] if hook == "plain" else []) + ["Lent"] if deferred else [])
     tables = ("library_branch", "library_interlibraryloan") if deferred else ()
+    assert len(sql) == len(tables)
+    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+
+
+_LENT_TITLES = ["Lent volume", "Second volume"]
+
+
+class _LoanTitleFilter(FilterSet):
+    class Meta:
+        model = models.InterlibraryLoan
+        fields = {"title": ["exact"]}
+
+
+class _LoanTitleOrder(OrderSet):
+    class Meta:
+        model = models.InterlibraryLoan
+        fields = ("title",)
+
+
+def _seed_lending_branch() -> models.Branch:
+    """Create a branch keyed by its ``isil`` lending the two ``_LENT_TITLES`` loans."""
+    branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1")
+    for title in _LENT_TITLES:
+        _ = models.InterlibraryLoan.objects.create(lender=branch, title=title)
+    return branch
+
+
+def _loans_lent_resolver(kind: str) -> Callable[..., object]:
+    """A consumer ``resolver=`` returning its branch's ``loans_lent`` manager, ``def`` or ``async def``."""
+
+    def loans_lent(root: models.Branch, _info: object) -> object:
+        return root.loans_lent
+
+    async def loans_lent_async(root: models.Branch, _info: object) -> object:
+        return root.loans_lent
+
+    return loans_lent_async if kind == "async-def" else loans_lent
+
+
+def _lending_schema(
+    branch: models.Branch,
+    route: str,
+    lent: object,
+    annotation: object,
+) -> tuple[DjangoSchema, str]:
+    """Serve ``branch`` with ``lent`` on its type, its ``isil`` key unloaded by ``route``.
+
+    Returns the schema and the document prefix reaching one branch's fields, ``"rows"`` or,
+    for the ``Prefetch`` route, ``"rows { branch"`` (the caller closes its braces).
+    """
+    namespace: dict[str, object] = {"__annotations__": {"lent": annotation}, "lent": lent}
+    if route == "type-hook":
+
+        def defer_key(
+            _cls: type[DjangoType],
+            queryset: QuerySet[Model],
+            _info: object,
+        ) -> QuerySet[Model]:
+            return queryset.defer("isil")
+
+        namespace["get_queryset"] = classmethod(defer_key)
+    branch_type = make_django_type(
+        "LendingBranchType",
+        models.Branch,
+        ("name",),
+        node=False,
+        namespace_extra=namespace,
+    )
+    shelf_type = make_django_type("LendingShelfType", models.Shelf, ("code", "branch"), node=False)
+    finalize_django_types()
+    if route == "type-hook":
+        query = strawberry.type(
+            type(
+                "Query",
+                (),
+                {
+                    "__annotations__": {"rows": list[branch_type]},
+                    "rows": DjangoListField(branch_type),
+                },
+            ),
+        )
+    elif route == "prefetch":
+        _ = models.Shelf.objects.create(code="LEND-1", branch=branch)
+        shelves = list(
+            models.Shelf.objects.prefetch_related(
+                Prefetch("branch", queryset=models.Branch.objects.only("name")),
+            ),
+        )
+
+        @strawberry.type
+        class ShelfQuery:
+            rows: list[models.Shelf] = strawberry.field(
+                resolver=lambda: shelves,
+                graphql_type=list[shelf_type],
+            )
+
+        query = ShelfQuery
+    else:
+        branches = models.Branch.objects
+        row = (branches.defer("isil") if route == "defer" else branches.only("name")).get(
+            pk=branch.pk,
+        )
+
+        @strawberry.type
+        class BranchQuery:
+            rows: list[models.Branch] = strawberry.field(
+                resolver=lambda: [row],
+                graphql_type=list[branch_type],
+            )
+
+        query = BranchQuery
+    schema = DjangoSchema(query=query, config=strawberry_config(), error_policy={"enabled": False})
+    return schema, "rows { branch" if route == "prefetch" else "rows"
+
+
+def _post(
+    executor: str,
+    schema: DjangoSchema,
+    prefix: str,
+    selection: str,
+) -> JSONObject:
+    """POST ``selection`` under ``prefix`` on the ``executor`` view, closing every brace."""
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    return post(schema, f"{{ {prefix} {{ {selection} }}{' }' * prefix.count('{')} }}")
+
+
+def _lent_rows(payload: JSONObject, prefix: str, *, connection_field: bool) -> list[str]:
+    """The ``title`` of every row ``lent`` answered, in wire order."""
+    served = json_at(payload, "data", "rows", 0, *(("branch",) if "branch" in prefix else ()))
+    rows = (
+        [json_at(edge, "node") for edge in json_list(served, "lent", "edges")]
+        if connection_field
+        else json_list(served, "lent")
+    )
+    return [json_str(row, "title") for row in rows]
+
+
+# Every field x resolver kind x route on the async view, and every field x route under sync:
+# an ``async def`` resolver runs only on the async view, so the sync rows are the ``def`` ones.
+_CONSUMER_MANAGER_ROUTES = (
+    "defer",
+    "only",
+    "prefetch",
+    "type-hook",
+)
+_CONSUMER_MANAGER_CASES = [
+    pytest.param(field, kind, route, executor, id=f"{field}-{kind}-{route}-{executor}")
+    for executor, kinds in (("async", ("def", "async-def")), ("sync", ("def",)))
+    for field in ("list", "connection")
+    for kind in kinds
+    for route in _CONSUMER_MANAGER_ROUTES
+]
+
+
+@pytest.mark.parametrize(
+    (
+        "field",
+        "kind",
+        "route",
+        "executor",
+    ),
+    _CONSUMER_MANAGER_CASES,
+)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_consumer_resolver_returning_a_related_manager_over_a_deferred_key_reads_over_http(
+    field: str,
+    kind: str,
+    route: str,
+    executor: str,
+) -> None:
+    """A consumer ``resolver=`` returning a deferred branch's ``loans_lent`` reads its loans.
+
+    The manager's ``all()`` reloads the ``isil`` key, then the loans are read: two
+    statements, three where the parent type's ``get_queryset`` deferred the key (the root
+    reads the branches first). Under async the coercion runs in a worker hop.
+    """
+    branch = _seed_lending_branch()
+    connection_field = field == "connection"
+    loan_type = make_django_type(
+        "OrdinaryLoanType",
+        models.InterlibraryLoan,
+        ("id", "title") if connection_field else ("title",),
+        node=connection_field,
+    )
+    resolver = _loans_lent_resolver(kind)
+    lent, annotation = (
+        (DjangoConnectionField(loan_type, resolver=resolver), DjangoConnection[loan_type])
+        if connection_field
+        else (DjangoListField(loan_type, resolver=resolver), list[loan_type])
+    )
+    schema, prefix = _lending_schema(branch, route, lent, annotation)
+    selection = "lent { edges { node { title } } }" if connection_field else "lent { title }"
+    with _completed_selects() as sql:
+        payload = _post(executor, schema, prefix, selection)
+
+    assert payload.get("errors") is None, payload
+    assert sorted(_lent_rows(payload, prefix, connection_field=connection_field)) == _LENT_TITLES
+    tables = (*(("library_branch",) if route == "type-hook" else ()), "library_branch")
+    tables = (*tables, "library_interlibraryloan")
+    assert len(sql) == len(tables)
+    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+
+
+@pytest.mark.parametrize(
+    (
+        "arguments",
+        "selection",
+        "titles",
+        "total",
+    ),
+    [
+        pytest.param('(filter: { title: { exact: "Lent volume" } })', "", ["Lent volume"], None),
+        pytest.param("(orderBy: [{ title: DESC }])", "", ["Second volume", "Lent volume"], None),
+        pytest.param("", " totalCount", ["Lent volume", "Second volume"], 2),
+    ],
+    ids=["filter", "orderBy", "totalCount"],
+)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_connection_sidecars_over_a_consumer_related_manager_read_over_http(
+    executor: str,
+    arguments: str,
+    selection: str,
+    titles: list[str],
+    total: int | None,
+) -> None:
+    """``filter:``, ``orderBy:`` and ``totalCount`` run over a deferred branch's ``loans_lent``.
+
+    The coerced manager's queryset takes the sidecars; ``totalCount`` adds its count.
+    """
+    branch = _seed_lending_branch()
+    loan_type = make_django_type(
+        "OrdinaryLoanType",
+        models.InterlibraryLoan,
+        ("id", "title"),
+        meta_extra={
+            "filterset_class": _LoanTitleFilter,
+            "orderset_class": _LoanTitleOrder,
+            "connection": {"total_count": True},
+        },
+    )
+    lent = DjangoConnectionField(loan_type, resolver=_loans_lent_resolver("def"))
+    schema, prefix = _lending_schema(branch, "defer", lent, DjangoConnection[loan_type])
+    with _completed_selects() as sql:
+        payload = _post(
+            executor,
+            schema,
+            prefix,
+            f"lent{arguments} {{ edges {{ node {{ title }} }}{selection} }}",
+        )
+
+    assert payload.get("errors") is None, payload
+    assert _lent_rows(payload, prefix, connection_field=True) == titles
+    if total is not None:
+        assert json_at(payload, "data", "rows", 0, "lent", "totalCount") == total
+    tables = ("library_branch", *["library_interlibraryloan"] * (2 if total else 1))
+    assert len(sql) == len(tables)
+    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("kind", "executor"),
+    [("def", "sync"), ("def", "async"), ("async-def", "async")],
+)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_optimized_root_returning_a_related_manager_over_a_deferred_key_reads_over_http(
+    kind: str,
+    executor: str,
+) -> None:
+    """A plain root returning a deferred branch's ``loans_lent`` is optimized and read.
+
+    ``DjangoOptimizerExtension`` coerces the root ``Manager`` (in a worker hop under
+    async), plans the queryset, and the key's reload and the loans are the two statements.
+    Below Django 6.1 the related manager's known-object assignment also reads each loan's
+    ``lender_id``, which the planned ``.only()`` defers, one statement per loan on either
+    executor.
+    """
+    branch = _seed_lending_branch()
+    row = models.Branch.objects.defer("isil").get(pk=branch.pk)
+    loan_type = make_django_type(
+        "OrdinaryLoanType",
+        models.InterlibraryLoan,
+        ("title",),
+        node=False,
+    )
+    finalize_django_types()
+
+    def loans() -> object:
+        return row.loans_lent
+
+    async def loans_async() -> object:
+        return row.loans_lent
+
+    lent = strawberry.field(resolver=loans_async if kind == "async-def" else loans)
+    query = strawberry.type(
+        type("Query", (), {"__annotations__": {"lent": list[loan_type]}, "lent": lent}),
+    )
+
+    optimizer = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+        error_policy={"enabled": False},
+    )
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    with _completed_selects() as sql:
+        payload = post(schema, "{ lent { title } }")
+
+    assert payload == {"data": {"lent": [{"title": title} for title in _LENT_TITLES]}}
+    reloads = len(_LENT_TITLES) if django.VERSION < (6, 1) else 0
+    tables = ("library_branch", *["library_interlibraryloan"] * (1 + reloads))
+    assert len(sql) == len(tables)
+    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("hook", "executor"),
+    [("sync", "sync"), ("sync", "async"), ("async-def", "async")],
+)
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_get_queryset_returning_a_related_manager_over_a_deferred_key_reads_over_http(
+    hook: str,
+    executor: str,
+) -> None:
+    """A ``get_queryset`` returning a deferred branch's ``loans_lent`` serves those loans.
+
+    The hook fetches the branch, the sealed result's coercion reloads its key (in a worker
+    hop under async), then the loans are read: three statements.
+    """
+    branch = _seed_lending_branch()
+
+    def lender_loans(_cls: type[DjangoType], _queryset: QuerySet[Model], _info: object) -> object:
+        return models.Branch.objects.defer("isil").get(pk=branch.pk).loans_lent
+
+    async def lender_loans_async(
+        _cls: type[DjangoType],
+        _queryset: QuerySet[Model],
+        _info: object,
+    ) -> object:
+        return (await models.Branch.objects.defer("isil").aget(pk=branch.pk)).loans_lent
+
+    loan_type = make_django_type(
+        "LenderLoanType",
+        models.InterlibraryLoan,
+        ("title",),
+        node=False,
+        namespace_extra={
+            "get_queryset": classmethod(
+                lender_loans_async if hook == "async-def" else lender_loans,
+            ),
+        },
+    )
+    finalize_django_types()
+    query = strawberry.type(
+        type(
+            "Query",
+            (),
+            {"__annotations__": {"lent": list[loan_type]}, "lent": DjangoListField(loan_type)},
+        ),
+    )
+    schema = DjangoSchema(query=query, config=strawberry_config(), error_policy={"enabled": False})
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    with _completed_selects() as sql:
+        payload = post(schema, "{ lent { title } }")
+
+    assert payload == {"data": {"lent": [{"title": title} for title in _LENT_TITLES]}}
+    tables = ("library_branch", "library_branch", "library_interlibraryloan")
     assert len(sql) == len(tables)
     assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))

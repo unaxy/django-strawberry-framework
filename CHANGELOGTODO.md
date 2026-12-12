@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 268 to do.
+Progress: 0 done, 269 to do.
 
 ## From dry-0_0_15_3
 
@@ -1307,6 +1307,10 @@ Progress: 0 done, 268 to do.
   uncached content type, no longer raises `SynchronousOnlyOperation`: it builds the related manager off the event
   loop, as the list field does; optimizer strictness `"raise"` refuses such an unplanned nested connection before it
   reloads a deferred key, running no query
+- [ ] 1030. CHANGELOG entry for item 1027: under the async view or `await schema.execute()`, a `Manager` returned by
+  a `DjangoListField` or `DjangoConnectionField` `resolver=`, by a root `DjangoOptimizerExtension` serves, or by a
+  `get_queryset` hook is coerced to its queryset off the event loop, so a related manager over a deferred `to_field`
+  key, or a project manager whose `get_queryset` queries, no longer raises `SynchronousOnlyOperation`
 
 ## From dry-upstream-0_0_15
 
