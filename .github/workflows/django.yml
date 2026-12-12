@@ -21,6 +21,14 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels its run in flight, which that push
+# supersedes. Every other event takes a group of its own run id, so each push to
+# main, each dispatch and each weekly run reports for its own commit and none
+# waits on or replaces another.
+concurrency:
+  group: django-ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   lint:
     name: Lint & Format Check
@@ -55,13 +63,13 @@ jobs:
         # Every tracked file; `[tool.typos]` in pyproject.toml owns the ignores.
         run: uv run typos
       - name: Workflow audit (zizmor)
-        # Every workflow, the Dependabot config and the pre-commit config, at
-        # zizmor's default persona. The job token turns on the online audits
+        # Every workflow, the Dependabot config and the pre-commit config, at the
+        # pedantic persona (code smells too). The job token turns on the online audits
         # (impostor commits, known-vulnerable actions, a pin whose version comment
         # names another ref); a run without one, the copy gate's, is offline.
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run zizmor .
+        run: uv run zizmor --persona=pedantic .
       - name: Type check (basedpyright)
         # `[tool.basedpyright]` in pyproject.toml owns the scope, the Python it
         # checks against (the lowest its stubs support; the floor cells prove the
@@ -297,10 +305,17 @@ jobs:
           cache-suffix: test-${{ matrix.python }}-${{ matrix.django }}-${{ matrix.fakeshop_sharded }}
 
       - name: Set up Python ${{ matrix.python }}
-        run: uv python install ${{ matrix.python }}
+        # Matrix values reach a script through `env:`, never a `${{ }}` inside
+        # `run:`, which pastes the value into the script text before the shell
+        # parses it (zizmor `template-injection`).
+        env:
+          PYTHON: ${{ matrix.python }}
+        run: uv python install "$PYTHON"
 
       - name: Install dependencies
-        run: uv sync --locked --python ${{ matrix.python }}
+        env:
+          PYTHON: ${{ matrix.python }}
+        run: uv sync --locked --python "$PYTHON"
 
       - name: Install Django ${{ matrix.django }}
         # ``--upgrade-package Django`` is not redundant with the pin beside it:
@@ -312,11 +327,13 @@ jobs:
         # transitive pin at its uv.lock version unless the installed Django's
         # requirements force it up (e.g. asgiref, sqlparse), directly or
         # through another package's bound.
+        env:
+          DJANGO: ${{ matrix.django }}
         run: |
-          if [ "${{ matrix.django }}" == "latest" ]; then
+          if [ "$DJANGO" == "latest" ]; then
             uv pip install --upgrade-package Django "Django"
           else
-            uv pip install --upgrade-package Django "Django==${{ matrix.django }}"
+            uv pip install --upgrade-package Django "Django==$DJANGO"
           fi
           uv run --no-sync django-admin --version
 
@@ -341,8 +358,10 @@ jobs:
         # notification -- do not pin strawberry-graphql on the coverage node to
         # float, which would move the alarm onto main.
         if: matrix.strawberry
+        env:
+          STRAWBERRY: ${{ matrix.strawberry }}
         run: |
-          uv pip install "strawberry-graphql==${{ matrix.strawberry }}"
+          uv pip install "strawberry-graphql==$STRAWBERRY"
           uv run --no-sync python -c "import importlib.metadata as m; print('strawberry-graphql', m.version('strawberry-graphql'))"
 
       - name: Install the soft dependencies at their floors (minimum supported floor)
@@ -374,23 +393,27 @@ jobs:
         # tests' global-registry fixtures require.
         env:
           FAKESHOP_SHARDED: ${{ matrix.fakeshop_sharded }}
+          SHARD: ${{ matrix.shard }}
+          COVERAGE: ${{ matrix.coverage }}
         run: |
           live=examples/fakeshop/test_query
-          if [ "${{ matrix.shard }}" = "library-keyset" ]; then
+          if [ "$SHARD" = "library-keyset" ]; then
             addopts="-v -n auto --dist load --durations=25"
             targets="$live/test_library_api.py $live/test_keyset_api.py"
           else
             addopts="-v -n auto --dist loadscope --durations=25"
             targets="--ignore=$live/test_library_api.py --ignore=$live/test_keyset_api.py"
           fi
-          if [ "${{ matrix.coverage }}" = "1" ]; then
+          if [ "$COVERAGE" = "1" ]; then
             addopts="$addopts --cov --cov-report= --cov-fail-under=0"
           fi
           uv run --no-sync pytest -o addopts="$addopts" $targets
 
       - name: Keep the shard's coverage data
         if: matrix.coverage == '1'
-        run: mv .coverage ".coverage.${{ matrix.shard }}"
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: mv .coverage ".coverage.$SHARD"
 
       - name: Upload the shard's coverage data
         if: matrix.coverage == '1'

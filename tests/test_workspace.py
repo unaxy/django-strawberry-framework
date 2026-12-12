@@ -3246,9 +3246,9 @@ def test_the_floor_gate_suite_installs_and_runs_what_the_ci_floor_cell_does(
 
     commands = workspace.floor_install_commands(tmp_path / "gate", venv, pins)
 
-    assert "uv sync --locked --python ${{ matrix.python }}" in lines
-    assert 'uv pip install --upgrade-package Django "Django==${{ matrix.django }}"' in lines
-    assert 'uv pip install "strawberry-graphql==${{ matrix.strawberry }}"' in lines
+    assert 'uv sync --locked --python "$PYTHON"' in lines
+    assert 'uv pip install --upgrade-package Django "Django==$DJANGO"' in lines
+    assert 'uv pip install "strawberry-graphql==$STRAWBERRY"' in lines
     assert "uv pip install " + " ".join(f'"{pin}"' for pin in soft) in lines
     pip = [
         "uv",

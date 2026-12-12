@@ -94,8 +94,8 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-      id-token: write
-      pages: write
+      id-token: write # the OIDC token actions/deploy-pages presents to Pages
+      pages: write # publishes the uploaded artifact as the site
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

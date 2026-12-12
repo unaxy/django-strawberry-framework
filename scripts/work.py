@@ -354,7 +354,7 @@ Commands
         blob; a symlinked folder, a gitlink or a live database journal
         refuses), whose tree must differ from the ``HEAD`` in exactly them;
         then check-only gates run (``commit_checks``: ``ruff check``, ``ruff
-        format --check``, ``typos``, ``zizmor --offline`` and the source-layout
+        format --check``, ``typos``, pedantic ``zizmor --offline`` and the source-layout
         ``--check`` on the held files,
         the tracked-path constants and citations ``--check`` against the
         private index, and the suppression checkers' growth walks over the new
@@ -5953,10 +5953,11 @@ def commit_checks(
 
     ``commit`` is ``(base, new, index)``: the shared ``HEAD`` the commit is made on, the
     commit made (no ref names it yet) and the private index holding its tree. ``ruff
-    check``, ``ruff format --check``, ``typos``, ``zizmor --offline`` on the committed
-    workflow and config files (:data:`ZIZMOR_INPUT`; both binaries the interpreter's own
-    scripts folder's, as ``ruff`` is its module) and the source-layout ``--check`` read
-    the committed ``paths`` from the working tree, which holds exactly their landed bytes; the
+    check``, ``ruff format --check``, ``typos``, ``zizmor --offline --persona=pedantic``
+    on the committed workflow and config files (:data:`ZIZMOR_INPUT`; both binaries the
+    interpreter's own scripts folder's, as ``ruff`` is its module) and the source-layout
+    ``--check`` read the committed ``paths`` from the working tree, which holds exactly
+    their landed bytes; the
     tracked-path constants and the citations ``--check`` read the file list from the
     private index (``GIT_INDEX_FILE``); the suppression growth walks read git objects
     (:data:`SUPPRESSION_WALK`). A fixing hook never runs: a needed rewrite is a refusal.
@@ -6020,6 +6021,7 @@ def commit_checks(
                 (
                     str(Path(sysconfig.get_path("scripts")) / "zizmor"),
                     "--offline",
+                    "--persona=pedantic",
                     "--",
                     *audited,
                 ),

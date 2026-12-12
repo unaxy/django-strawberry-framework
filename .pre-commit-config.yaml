@@ -63,7 +63,7 @@ repos:
 
       - id: zizmor
         name: zizmor (GitHub Actions audit)
-        entry: uv run zizmor --offline
+        entry: uv run zizmor --offline --persona=pedantic
         language: system
         # Each staged workflow, Dependabot or pre-commit config, offline (no token,
         # no network). The CI lint job runs it over the whole tree with the job
