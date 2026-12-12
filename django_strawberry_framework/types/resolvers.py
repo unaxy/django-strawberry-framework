@@ -65,9 +65,9 @@ from django_strawberry_framework.utils.execution_mode import async_execution
 from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_async,
     apply_type_visibility_sync,
-    is_manager,
     materialized_rows,
     model_for,
+    related_manager_rows,
     related_queryset,
 )
 from django_strawberry_framework.utils.relations import (
@@ -225,9 +225,11 @@ def _check_n1(
     ``filter`` / ``order_by`` kwarg), and the
     handed-off window's fallback calls it with ``force_unplanned`` when
     ``resolve_connection`` refuses the window
-    (``connection.py::_build_windowed_fallback``). Both always query, so the
-    access counts as lazy without re-probing ``root``: an attribute that is
-    present but refused is still a per-parent query. ``reason`` (the per-parent-fallback cause, supplied by
+    (``connection.py::_build_windowed_fallback``), both through
+    ``connection.py::_relation_pipeline`` before it builds the related manager.
+    Both always query, so the access counts as lazy without probing ``root`` (none
+    is handed in): an attribute that is present but refused is still a per-parent
+    query. ``reason`` (the per-parent-fallback cause, supplied by
     the connection call site) is appended to the ``"raise"`` / ``"warn"``
     message when present so a flagged fallback reads as actionable rather
     than as an optimizer defect; the list-relation calls pass no ``reason``
@@ -580,13 +582,15 @@ def _make_relation_resolver(
         ) -> models.QuerySet[models.Model]:
             """Return the manager's ``all()``, reporting the read to strictness when it queries.
 
-            Called for a read no prefetch entry of the instance serves, and for a hook
-            re-read of one the optimizer did not plan, whose cache entry keeps strictness
-            silent. A deferred key column is reported before the manager is built, since
-            building it (many-to-many) or its ``all()`` (reverse FK) reloads the key. With
-            the key loaded, an ``EmptyQuerySet`` (a NULL key) runs no query, and with
-            ``rows_served`` neither do rows Django already fetched (from Django 6.0, an MTI
-            ancestor's many-to-many prefetch); a hook re-read queries those rows again.
+            The rows come from ``utils/querysets.py::related_manager_rows``, the read the
+            ``<field>Connection`` sibling shares. Called for a read no prefetch entry of the
+            instance serves, and for a hook re-read of one the optimizer did not plan, whose
+            cache entry keeps strictness silent. A deferred key column is reported before
+            the manager is built, since building it (many-to-many) or its ``all()`` (reverse
+            FK) reloads the key. With the key loaded, an ``EmptyQuerySet`` (a NULL key) runs
+            no query, and with ``rows_served`` neither do rows Django already fetched (from
+            Django 6.0, an MTI ancestor's many-to-many prefetch); a hook re-read queries those
+            rows again.
             """
             deferred_fields: set[str] = (
                 root.get_deferred_fields() if isinstance(root, models.Model) else set()
@@ -603,7 +607,7 @@ def _make_relation_resolver(
             )
             if deferred:
                 report()
-            source = require(read_attr(root, accessor_name), is_manager).all()
+            source = related_manager_rows(root, accessor_name)
             if not deferred and not (
                 isinstance(source, EmptyQuerySet)
                 or (rows_served and materialized_rows(source) is not None)

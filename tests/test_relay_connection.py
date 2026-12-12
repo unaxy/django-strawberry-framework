@@ -45,6 +45,7 @@ from django_strawberry_framework.connection import (
 from django_strawberry_framework.exceptions import ConfigurationError, OptimizerError
 from django_strawberry_framework.filters import FilterSet, filter_input_type
 from django_strawberry_framework.optimizer._context import (
+    DST_OPTIMIZER_PLANNED,
     DST_OPTIMIZER_STRICTNESS,
     begin_execution_frame,
     end_execution_frame,
@@ -54,6 +55,7 @@ from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
     PlannedWindow,
     resolver_key,
+    runtime_path_from_info,
 )
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.finalizer import (
@@ -706,19 +708,19 @@ def test_fast_path_refuses_a_window_planned_under_other_bounds(strictness: str) 
     The rows here were fetched for ``first: 3`` (``planned``) while the page
     asks ``first: 2``; serving them would hand back rows of a page nobody
     asked for, so ``resolve_connection`` runs the carried per-parent fallback
-    instead. The relation is planned, so that per-parent query reaches
-    strictness through the fallback itself: ``"raise"`` refuses it.
+    instead. The relation is planned (its key sits in the published planned keys),
+    so that per-parent query reaches strictness only through the fallback's
+    ``force_unplanned`` report: ``"raise"`` refuses it.
     """
     _seed_library_books(["a", "b", "c"])
     book_type = make_django_type("BookType", Book, ("id", "title"))
     finalize_django_types()
     definition = book_type.__django_strawberry_definition__
     connection_cls = _connection_type_for(book_type, definition)
-    info = _page_info(
-        connection_cls,
-        "{ edges { node { title } } }",
-        context={DST_OPTIMIZER_STRICTNESS: strictness},
-    )
+    context: dict[str, object] = {DST_OPTIMIZER_STRICTNESS: strictness}
+    info = _page_info(connection_cls, "{ edges { node { title } } }", context=context)
+    planned_key = resolver_key(book_type, "books", runtime_path_from_info(info))
+    context[DST_OPTIMIZER_PLANNED] = frozenset({planned_key})
     window = _WindowedConnectionRows(
         # Decoy rows (no title) standing for the first-three page.
         rows=_window_rows(1, 2, 3),
@@ -1051,10 +1053,11 @@ async def test_consume_window_unservable_window_runs_the_async_fallback() -> Non
 async def test_consume_window_recovery_runs_the_async_pipeline_under_async_execution() -> None:
     """The recovery the synthesized resolver carries is colored per call, like the resolver.
 
-    Under the asynchronous executor ``_build_windowed_fallback`` hands back
-    ``_pipeline_async``'s coroutine, and ``_consume_window`` awaits it before the
-    per-parent tail. The target's ``get_queryset`` is ``async def``, which the
-    synchronous pipeline refuses, so a served page proves the async pipeline ran.
+    Under the asynchronous executor ``_build_windowed_fallback`` hands back a
+    coroutine that reads the source in a worker and awaits ``_pipeline_async``, and
+    ``_consume_window`` awaits it before the per-parent tail. The target's
+    ``get_queryset`` is ``async def``, which the synchronous pipeline refuses, so a
+    served page proves the async pipeline ran.
     """
 
     async def _visible_books(

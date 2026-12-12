@@ -2145,6 +2145,18 @@ def _seal_or_defect(
     return queryset, None
 
 
+def related_manager_rows(instance: object, accessor_name: str) -> models.QuerySet[models.Model]:
+    """Return the related manager ``instance`` holds under ``accessor_name``, and its ``all()``.
+
+    The one many-side read the generated list field and its ``<field>Connection``
+    sibling share. Building it can query: a deferred ``to_field`` key reloads (a
+    many-to-many manager reads it on construction, a reverse foreign key in
+    ``all()``) and a ``GenericRelation`` manager looks up its content type, so an
+    asynchronous caller runs it in a ``sync_to_async`` hop.
+    """
+    return require(read_attr(instance, accessor_name), is_manager).all()
+
+
 def materialized_rows(value: object) -> list[object] | None:
     """Return the rows a row source has already fetched, or ``None`` when it has none.
 

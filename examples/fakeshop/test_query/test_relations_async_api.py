@@ -64,6 +64,9 @@ reports only a keyed read and a deferred key, which the manager reloads. A hooke
 builds its manager in the same worker hop as the no-hook read, so a deferred ``to_field`` key
 (plain, sync-hook and ``async def``-hook targets) and a ``GenericRelation`` on a cold
 ``ContentType`` cache (the manager looks up its content type) read under async as under sync.
+The same rows run over Relay-node types, where the many side is a ``<field>Connection``
+sibling that builds its manager in one worker hop too. The sibling probes no instance, so
+strictness reports it before the manager is built, a loaded NULL key included.
 """
 
 from collections.abc import Callable, Generator
@@ -87,6 +90,7 @@ from graphql_client import (
     json_str,
     response_json,
 )
+from strawberry import relay
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -591,18 +595,25 @@ def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
         assert len(sql) == int(deferred)
 
 
-def _target_type(
+def _local_type(
     name: str,
     model: type[Model],
     field: str,
-    target: str,
+    target: str = "plain",
+    *,
+    node: bool = False,
 ) -> type[DjangoType]:
     """Declare ``name`` over ``model`` exposing ``field``; a hooked target hides ``field="Hidden"``.
 
     ``target`` is ``"plain"`` (no ``get_queryset``), ``"sync-hook"`` or ``"async-hook"``
-    (an ``async def get_queryset``), each hook excluding the same row.
+    (an ``async def get_queryset``), each hook excluding the same row. A ``node`` type
+    implements ``relay.Node``, so a many side between two of them gets its
+    ``<field>Connection`` sibling instead of the list field.
     """
-    namespace: dict[str, object] = {"Meta": type("Meta", (), {"model": model, "fields": (field,)})}
+    meta: dict[str, object] = {"model": model, "fields": ("id", field) if node else (field,)}
+    if node:
+        meta["interfaces"] = (relay.Node,)
+    namespace: dict[str, object] = {"Meta": type("Meta", (), meta)}
 
     def hide(_cls: type[DjangoType], queryset: QuerySet[Model], _info: object) -> QuerySet[Model]:
         return queryset.exclude(**{field: "Hidden"})
@@ -621,6 +632,23 @@ def _target_type(
     return declare_django_type(name, namespace)
 
 
+def _relation_selection(field: str, leaf: str, *, node: bool) -> str:
+    """Select ``leaf`` on ``field``'s rows through the list field or its ``<field>Connection``."""
+    return (
+        f"{field}Connection {{ edges {{ node {{ {leaf} }} }} }}"
+        if node
+        else f"{field} {{ {leaf} }}"
+    )
+
+
+def _relation_rows(served: object, field: str, *, node: bool) -> list[object]:
+    """The rows ``served`` answered for ``_relation_selection(field, ..., node=node)``."""
+    if not node:
+        return json_list(served, field)
+    return [json_at(edge, "node") for edge in json_list(served, f"{field}Connection", "edges")]
+
+
+@pytest.mark.parametrize("shape", ["list", "connection"])
 @pytest.mark.parametrize("target", ["plain", "sync-hook", "async-hook"])
 @pytest.mark.parametrize("executor", ["sync", "async"])
 @pytest.mark.usefixtures("private_registry")
@@ -628,55 +656,66 @@ def _target_type(
 def test_reverse_fk_over_a_deferred_to_field_key_reads_over_http(
     executor: str,
     target: str,
+    shape: str,
 ) -> None:
     """An unprefetched reverse FK whose ``to_field`` key the root deferred loads the key, then the rows.
 
-    A hooked target builds the manager, which reloads the key, in the same worker hop
-    as the no-hook read under async, then runs its hook (``"Hidden"`` stays off the
-    wire). The sync executor refuses an ``async def`` hook after the reload.
+    The list field and its ``<field>Connection`` sibling build the manager, which
+    reloads the key, in one worker hop under async, then run the target's hook
+    (``"Hidden"`` stays off the wire). The sync executor refuses an ``async def`` hook
+    after the reload.
     """
+    node = shape == "connection"
     branch = models.Branch.objects.create(name="Lending branch", isil="ISIL-1")
     _ = models.InterlibraryLoan.objects.create(lender=branch, title="Lent volume")
     _ = models.InterlibraryLoan.objects.create(lender=branch, title="Hidden")
     row = models.Branch.objects.defer("isil").get(pk=branch.pk)
-    loan_type = _target_type("OrdinaryLoanType", models.InterlibraryLoan, "title", target)
+    loan_type = _local_type(
+        "OrdinaryLoanType",
+        models.InterlibraryLoan,
+        "title",
+        target,
+        node=node,
+    )
     assert registry.get(models.InterlibraryLoan) is loan_type
-
-    class OrdinaryBranchType(DjangoType):
-        class Meta:
-            model = models.Branch
-            fields = ("loans_lent",)
-
+    branch_type = _local_type("OrdinaryBranchType", models.Branch, "loans_lent", node=node)
     finalize_django_types()
 
     @strawberry.type
     class Query:
         branches: list[models.Branch] = strawberry.field(
             resolver=lambda: [row],
-            graphql_type=list[OrdinaryBranchType],
+            graphql_type=list[branch_type],
         )
 
     schema = DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    selection = _relation_selection("loansLent", "title", node=node)
     with _completed_selects() as sql:
-        payload = post(schema, "{ branches { loansLent { title } } }")
+        payload = post(schema, f"{{ branches {{ {selection} }} }}")
 
     if target == "async-hook" and executor == "sync":
+        reader = (
+            "A connection field runs its synchronous pipeline"
+            if node
+            else "A generated relation resolver reads its target type's get_queryset"
+        )
         refusal = (
             "OrdinaryLoanType.get_queryset returned a coroutine in a sync resolver context. "
-            "A generated relation resolver reads its target type's get_queryset under "
-            "schema.execute_sync(), which cannot await an async get_queryset hook; run the "
-            "operation with await schema.execute() (or the async view), or redefine "
+            f"{reader} under schema.execute_sync(), which cannot await an async get_queryset "
+            "hook; run the operation with await schema.execute() (or the async view), or redefine "
             "get_queryset as a sync method."
         )
+        path = ["branches", 0, "loansLentConnection" if node else "loansLent"]
         assert [
             (json_at(error, "message"), json_at(error, "path"))
             for error in json_list(payload, "errors")
-        ] == [(refusal, ["branches", 0, "loansLent"])]
+        ] == [(refusal, path)]
         tables: tuple[str, ...] = ("library_branch",)
     else:
         [served] = json_list(payload, "data", "branches")
-        titles = sorted(json_str(loan, "title") for loan in json_list(served, "loansLent"))
+        rows = _relation_rows(served, "loansLent", node=node)
+        titles = sorted(json_str(loan, "title") for loan in rows)
         assert titles == (["Hidden"] if target == "plain" else []) + ["Lent volume"]
         assert payload.get("errors") is None, payload
         tables = ("library_branch", "library_interlibraryloan")
@@ -684,6 +723,7 @@ def test_reverse_fk_over_a_deferred_to_field_key_reads_over_http(
     assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
 
 
+@pytest.mark.parametrize("shape", ["list", "connection"])
 @pytest.mark.parametrize(
     ("executor", "target"),
     [("sync", "sync-hook"), ("async", "sync-hook"), ("async", "async-hook")],
@@ -693,13 +733,16 @@ def test_reverse_fk_over_a_deferred_to_field_key_reads_over_http(
 def test_hooked_generic_relation_on_a_cold_content_type_cache_reads_over_http(
     executor: str,
     target: str,
+    shape: str,
 ) -> None:
     """A hooked ``GenericRelation`` read looks up its content type, then the visible tags.
 
     Building a ``GenericRelation`` manager reads ``ContentType.objects.get_for_model``,
-    which queries on a cold cache, so under async it runs in the worker hop before the
-    hook. The cache is cleared right before the request so the row is order-independent.
+    which queries on a cold cache, so under async the list field and its
+    ``<field>Connection`` sibling run it in the worker hop before the hook. The cache is
+    cleared right before the request so the row is order-independent.
     """
+    node = shape == "connection"
     branch = models.Branch.objects.create(name="Tagged branch")
     branch_type = ContentType.objects.get_for_model(models.Branch)
     for tag in ("kept", "Hidden"):
@@ -708,29 +751,27 @@ def test_hooked_generic_relation_on_a_cold_content_type_cache_reads_over_http(
             content_type=branch_type,
             object_id=branch.pk,
         )
-    _ = _target_type("OrdinaryTagType", models.TaggedItem, "tag", target)
-
-    class TaggedBranchType(DjangoType):
-        class Meta:
-            model = models.Branch
-            fields = ("tags",)
-
+    _ = _local_type("OrdinaryTagType", models.TaggedItem, "tag", target, node=node)
+    tagged_type = _local_type("TaggedBranchType", models.Branch, "tags", node=node)
     finalize_django_types()
 
     @strawberry.type
     class Query:
         branches: list[models.Branch] = strawberry.field(
             resolver=lambda: [branch],
-            graphql_type=list[TaggedBranchType],
+            graphql_type=list[tagged_type],
         )
 
     schema = DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    selection = _relation_selection("tags", "tag", node=node)
     ContentType.objects.clear_cache()
     with _completed_selects() as sql:
-        payload = post(schema, "{ branches { tags { tag } } }")
+        payload = post(schema, f"{{ branches {{ {selection} }} }}")
 
-    assert payload == {"data": {"branches": [{"tags": [{"tag": "kept"}]}]}}
+    assert payload.get("errors") is None, payload
+    [served] = json_list(payload, "data", "branches")
+    assert [json_str(tag, "tag") for tag in _relation_rows(served, "tags", node=node)] == ["kept"]
     tables = ("django_content_type", "library_taggeditem")
     assert len(sql) == len(tables)
     assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
@@ -829,3 +870,80 @@ def test_strictness_reports_a_reverse_fk_only_when_its_read_queries_over_http(
     assert titles == (([] if hook else ["Hidden"]) + ["Lent"] if keyed else [])
     # The deferred key's reload, then the loans read when the key is set.
     assert len(sql) == int(deferred) + int(keyed)
+
+
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.parametrize("mode", ["warn", "raise"])
+@pytest.mark.parametrize("key", ["loaded-null", "deferred"])
+@pytest.mark.parametrize("target", ["plain", "hook"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_strictness_reports_a_reverse_fk_connection_before_it_builds_the_manager_over_http(
+    executor: str,
+    mode: str,
+    key: str,
+    target: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unplanned ``<field>Connection`` is reported before its manager is built.
+
+    The connection's per-parent read probes no instance, so a loaded NULL ``to_field``
+    key is reported as a deferred one is. The report goes first: ``"raise"`` refuses with
+    no query (the deferred key's reload included), ``"warn"`` logs, then the deferred key
+    reloads and the rows are read; a NULL key's ``none()`` reads nothing.
+    """
+    deferred = key == "deferred"
+    branch = models.Branch.objects.create(
+        name="Lending branch",
+        isil="ISIL-1" if deferred else None,
+    )
+    _ = models.InterlibraryLoan.objects.create(lender=branch if deferred else None, title="Lent")
+    _ = models.InterlibraryLoan.objects.create(lender=branch if deferred else None, title="Hidden")
+    branches = models.Branch.objects.defer("isil") if deferred else models.Branch.objects
+    row = branches.get(pk=branch.pk)
+    hook = "sync-hook" if target == "hook" else "plain"
+    _ = _local_type("OrdinaryLoanType", models.InterlibraryLoan, "title", hook, node=True)
+    branch_type = _local_type("OrdinaryBranchType", models.Branch, "loans_lent", node=True)
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        branches: list[models.Branch] = strawberry.field(
+            resolver=lambda: [row],
+            graphql_type=list[branch_type],
+        )
+
+    optimizer = DjangoOptimizerExtension(strictness=mode)
+    schema = DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+        error_policy={"enabled": False},
+    )
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    selection = _relation_selection("loansLent", "title", node=True)
+    with (
+        caplog.at_level("WARNING", logger="django_strawberry_framework"),
+        _completed_selects() as sql,
+    ):
+        payload = post(schema, f"{{ branches {{ {selection} }} }}")
+
+    flagged = "loans_lent (not window-planned; resolving per-parent)"
+    warnings = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
+    assert warnings == ([f"Potential N+1 on {flagged}"] if mode == "warn" else [])
+    if mode == "raise":
+        assert [
+            (json_at(error, "message"), json_at(error, "path"))
+            for error in json_list(payload, "errors")
+        ] == [(f"Unplanned N+1: {flagged}", ["branches", 0, "loansLentConnection"])]
+        assert not sql
+        return
+    assert payload.get("errors") is None, payload
+    [served] = json_list(payload, "data", "branches")
+    titles = sorted(
+        json_str(loan, "title") for loan in _relation_rows(served, "loansLent", node=True)
+    )
+    assert titles == ((["Hidden"] if hook == "plain" else []) + ["Lent"] if deferred else [])
+    tables = ("library_branch", "library_interlibraryloan") if deferred else ()
+    assert len(sql) == len(tables)
+    assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))

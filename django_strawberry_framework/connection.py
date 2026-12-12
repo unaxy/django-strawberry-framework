@@ -62,6 +62,7 @@ from typing import (
 )
 
 import strawberry
+from asgiref.sync import sync_to_async
 from django.db import models
 from graphql import GraphQLError
 from strawberry import relay
@@ -152,11 +153,11 @@ from .utils.querysets import (
     apply_type_visibility_async,
     apply_type_visibility_sync,
     base_queryset,
-    is_manager,
     prepared_resolver_source,
     reject_async_iterable_in_sync_context,
     reject_awaitable_sync_source,
     reject_residual_async_source,
+    related_manager_rows,
     selected_order,
 )
 from .utils.typing import is_async_callable, object_result, peel_strawberry_containers
@@ -263,6 +264,64 @@ class _WindowedConnectionRows:
     planned: PlannedWindow | None = None
 
 
+def _relation_pipeline(
+    target_type: type[DjangoType],
+    read_source: Callable[[], object],
+    info: Info[object, object],
+    definition: DjangoTypeDefinition,
+    *,
+    relation_field_name: str,
+    declaring_type: type[DjangoType],
+    reason: str,
+    force_unplanned: bool = False,
+    filter_input: object = None,
+    order_by_input: object = None,
+) -> AwaitableOrValue[object]:
+    """Report a relation connection's per-parent read to strictness, then run its pipeline.
+
+    Both per-parent entries of the synthesized relation connection run here: the
+    resolver's own branch and the windowed fallback (``_build_windowed_fallback``).
+    The report goes first, through ``types/resolvers.py::_check_n1`` with
+    ``kind="connection_to_attr"``, which probes no instance (so no root is handed
+    in): under strictness ``"raise"`` the read is refused before anything queries.
+    ``read_source`` then builds the parent's related manager and its ``all()``
+    (``utils/querysets.py::related_manager_rows``), which can query, so under the
+    asynchronous executor it runs in one ``sync_to_async`` hop and the call returns
+    the coroutine ``DjangoConnection.resolve_connection`` awaits, which then awaits
+    ``_pipeline_async``. Under the synchronous executor it runs ``_pipeline_sync``.
+    """
+    _check_n1(
+        info,
+        None,
+        relation_field_name,
+        declaring_type,
+        kind="connection_to_attr",
+        reason=reason,
+        force_unplanned=force_unplanned,
+    )
+    if async_execution():
+
+        async def _resolve() -> object:
+            return await _pipeline_async(
+                target_type,
+                await sync_to_async(read_source)(),
+                info,
+                definition=definition,
+                filter_input=filter_input,
+                order_by_input=order_by_input,
+            )
+
+        return _resolve()
+    return _pipeline_sync(
+        target_type,
+        read_source(),
+        info,
+        definition=definition,
+        filter_input=filter_input,
+        order_by_input=order_by_input,
+    )
+
+
 def _build_windowed_fallback(
     target_type: type[DjangoType],
     source_factory: Callable[[], object],
@@ -278,41 +337,27 @@ def _build_windowed_fallback(
     the shipped per-parent queryset when a handed-off wrapper cannot be served
     safely, without the walker's slice helper or the live relation manager
     (which the resolver, not ``resolve_connection``, holds). Normal marker-only
-    empty pages do not call it. ``source_factory`` is a zero-arg callable
-    returning the same ``getattr(root, accessor).all()`` value the fallback
-    path consumes; it runs only when the fallback runs, so a served window
-    constructs no queryset. An active sidecar value or a required own filter
-    leaves the selection on the per-parent path. This callback therefore runs the
-    pipeline with empty sidecars, using the current executor
-    (``_pipeline_for_executor``).
+    empty pages do not call it. ``source_factory`` is the resolver's own zero-arg
+    reader of the relation's rows; it runs only when the fallback runs, so a
+    served window constructs no queryset. An active sidecar value or a required
+    own filter leaves the selection on the per-parent path, so this callback runs
+    ``_relation_pipeline`` with empty sidecars.
 
     The relation is planned, so its resolver key sits in the published planned
-    keys. The fallback reports the failed handoff through
-    ``types/resolvers.py::_check_n1`` with
-    ``force_unplanned`` (``kind="connection_to_attr"`` probes no instance, so no
-    root is handed in), the same check the resolver's own per-parent branch runs.
+    keys. The fallback reports the failed handoff with ``force_unplanned``, the
+    same report the resolver's own per-parent branch makes.
     """
-
-    def _fallback() -> object:
-        _check_n1(
-            info,
-            None,
-            relation_field_name,
-            declaring_type,
-            kind="connection_to_attr",
-            reason="planned window unservable; resolving per-parent",
-            force_unplanned=True,
-        )
-        return _pipeline_for_executor(
-            target_type,
-            source_factory(),
-            info,
-            definition=definition,
-            filter_input=None,
-            order_by_input=None,
-        )
-
-    return _fallback
+    return functools.partial(
+        _relation_pipeline,
+        target_type,
+        source_factory,
+        info,
+        definition,
+        relation_field_name=relation_field_name,
+        declaring_type=declaring_type,
+        reason="planned window unservable; resolving per-parent",
+        force_unplanned=True,
+    )
 
 
 def _is_edge_class(value: object) -> TypeIs[type[relay.Edge[relay.Node]]]:
@@ -1211,11 +1256,11 @@ class DjangoConnection(relay.ListConnection[NodeType], Generic[NodeType]):  # py
         resolver's return before calling this method: Strawberry's sync
         ``ConnectionExtension.resolve`` hands a sync resolver's return over
         unawaited and returns whatever this method returns, and the asynchronous
-        executor completes that coroutine. That is how the synthesized
-        sync-shaped resolvers dispatch per call (``_pipeline_for_executor``):
-        under the asynchronous executor they return ``_pipeline_async``'s
-        coroutine, and every check below then runs on the pipeline's result in
-        the same order an ``async def`` resolver's result meets them.
+        executor completes that coroutine. That is how the sync-shaped resolvers
+        dispatch per call (``_pipeline_for_executor``, ``_relation_pipeline``):
+        under the asynchronous executor they return a coroutine that runs
+        ``_pipeline_async``, and every check below then runs on the pipeline's
+        result in the same order an ``async def`` resolver's result meets them.
         """
         if is_awaitable(nodes):
             return _resolve_awaited_source(
@@ -1800,10 +1845,11 @@ async def _pipeline_async(
 ) -> object:
     """Async sibling of ``_pipeline_sync`` - awaits the colored visibility / filter / order steps.
 
-    Two entries reach it: the ``async def`` consumer-resolver branch, with the
-    resolver's return already awaited once, and ``_pipeline_for_executor``, with
+    Three entries reach it: the ``async def`` consumer-resolver branch, with the
+    resolver's return already awaited once, ``_pipeline_for_executor``, with
     a sync-shaped resolver's ``QuerySet`` / ``Manager`` under the asynchronous
-    executor. A value that is STILL awaitable here can only be a nested async
+    executor, and ``_relation_pipeline``, with a relation connection's rows built
+    in a worker. A value that is STILL awaitable here can only be a nested async
     resolver's inner awaitable, which would otherwise pass the non-queryset
     sidecar guard and skip visibility entirely. The shared
     ``reject_residual_async_source`` guard (the same one the list field's
@@ -1859,8 +1905,9 @@ def _pipeline_for_executor(
     """Run the pipeline for a sync-shaped resolver, colored by the executor driving this call.
 
     Every connection resolver that is not ``async def`` enters here: the default
-    field, a plain ``def`` ``resolver=``, a declared async-generator resolver, the
-    synthesized ``<field>Connection`` sibling and its windowed fallback. A
+    field, a plain ``def`` ``resolver=`` and a declared async-generator resolver.
+    The synthesized ``<field>Connection`` sibling and its windowed fallback build
+    their source off the loop first (``_relation_pipeline``). A
     ``QuerySet`` or ``Manager`` source under the asynchronous executor
     (``utils/execution_mode.py::async_execution``) is handed back as
     ``_pipeline_async``'s coroutine, which ``DjangoConnection.resolve_connection``
@@ -2054,13 +2101,13 @@ def _build_relation_connection_resolver(
 
     Use the pipeline tail from ``_build_connection_resolver``'s default branch
     (spec-032 Decision 6), starting from the parent's relation manager
-    (``getattr(root, accessor_name).all()``) - keeping Django's prefetch caches
+    (``utils/querysets.py::related_manager_rows``) - keeping Django's prefetch caches
     reachable as the cooperation seam window-pagination planning uses - instead of
     ``model._default_manager.all()``. ``accessor_name`` is the
     ``utils/relations.py::instance_accessor`` value the shipped many-side
-    list resolver reads (``types/resolvers.py::many_resolver``), so the
-    list field and its connection sibling can never disagree about which
-    manager they traverse.
+    list resolver reads through the same ``related_manager_rows``
+    (``types/resolvers.py::_make_relation_resolver``), so the list field and its
+    connection sibling can never disagree about which manager they traverse.
 
     The fast-path handoff (spec-033 Decision 5): when the walker's windowed
     prefetch fired it lands the page under the package-reserved ``to_attr``
@@ -2086,13 +2133,12 @@ def _build_relation_connection_resolver(
     and overshot ``after:`` marker pages are served directly. The resolver never
     sees the pagination arguments - ``ConnectionExtension`` consumes them.
 
-    A sync resolver whose pipeline is colored per call, as on
-    ``_build_connection_resolver``'s sync-shaped branch
-    (``_pipeline_for_executor``): under ``await execute`` the per-parent
-    pipeline comes back as a coroutine ``DjangoConnection.resolve_connection``
-    awaits. Strictness (spec-033 Decision 8): before running the
-    per-parent fallback pipeline, the resolver consults the union-published
-    optimizer sentinels via the parameterized
+    A sync resolver whose per-parent pipeline is colored per call
+    (``_relation_pipeline``): under ``await execute`` it comes back as a coroutine
+    ``DjangoConnection.resolve_connection`` awaits, which builds the related manager
+    off the event loop before ``_pipeline_async`` runs. Strictness (spec-033
+    Decision 8): before building the related manager, the resolver consults the
+    union-published optimizer sentinels via the parameterized
     ``types/resolvers.py::_check_n1`` (``kind="connection_to_attr"``) - an
     unplanned, unserved nested-connection access fires ``OptimizerError`` under
     ``"raise"`` / a logged warning under ``"warn"`` through the SAME machinery
@@ -2130,6 +2176,7 @@ def _build_relation_connection_resolver(
             relation_field_name,
             require_instance(info.path.key, str),
         )
+        read_source = functools.partial(related_manager_rows, root, accessor_name)
         window_rows: object = getattr(root, per_key_attr, None)
         if window_rows is None:
             window_rows = getattr(root, to_attr, None)
@@ -2158,7 +2205,7 @@ def _build_relation_connection_resolver(
                 rows=window_rows,
                 fallback=_build_windowed_fallback(
                     target_type,
-                    lambda: require(read_attr(root, accessor_name), is_manager).all(),
+                    read_source,
                     info,
                     definition,
                     relation_field_name=relation_field_name,
@@ -2186,20 +2233,14 @@ def _build_relation_connection_resolver(
             )
         else:
             reason = "not window-planned; resolving per-parent"
-        source = require(read_attr(root, accessor_name), is_manager).all()
-        _check_n1(
-            info,
-            root,
-            relation_field_name,
-            declaring_type,
-            kind="connection_to_attr",
-            reason=reason,
-        )
-        return _pipeline_for_executor(
+        return _relation_pipeline(
             target_type,
-            source,
+            read_source,
             info,
-            definition=definition,
+            definition,
+            relation_field_name=relation_field_name,
+            declaring_type=declaring_type,
+            reason=reason,
             filter_input=filter_input,
             order_by_input=order_by_input,
         )

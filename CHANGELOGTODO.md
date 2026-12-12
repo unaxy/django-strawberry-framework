@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 267 to do.
+Progress: 0 done, 268 to do.
 
 ## From dry-0_0_15_3
 
@@ -1302,6 +1302,11 @@ Progress: 0 done, 267 to do.
   related manager queries (a deferred `to_field` key on a reverse foreign key or many-to-many, a `GenericRelation`
   on an uncached content type), for sync and `async def` hooks alike; optimizer strictness `"raise"` reports a
   many-to-many whose deferred `to_field` key would reload before running any query
+- [ ] 1028. CHANGELOG entry for item 1025: under the async view or `await schema.execute()`, a generated
+  `<field>Connection` whose parent row deferred the relation's `to_field` key, or whose `GenericRelation` met an
+  uncached content type, no longer raises `SynchronousOnlyOperation`: it builds the related manager off the event
+  loop, as the list field does; optimizer strictness `"raise"` refuses such an unplanned nested connection before it
+  reloads a deferred key, running no query
 
 ## From dry-upstream-0_0_15
 
