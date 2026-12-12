@@ -18,7 +18,7 @@ Skim these [`docs/GLOSSARY.md`][glossary] entries first — they anchor the voca
 
 Project conventions to follow:
 
-- [`AGENTS.md`][agents] — #"Add a settings key only when the feature that needs it lands"; test placement at `tests/test_apps.py` per #"Test placement: `tests/` = package tests", paired with the flat `tests/test_<module>.py` mirror layout in [`docs/TREE.md #"## Test layout"`][tree].
+- [`AGENTS.md`][agents] #"Add a settings key only when the feature that needs it lands"; test placement at `tests/test_apps.py` per [`AGENTS.md`][agents] #"Test placement: `tests/` = package tests", paired with the flat `tests/test_<module>.py` mirror layout in [`docs/TREE.md #"## Test layout"`][tree].
 - [`CONTRIBUTING.md`][contributing] — 100% coverage target.
 - [`docs/TREE.md`][tree] — package layout; tests mirror source one-to-one. `apps.py` sits in both `docs/TREE.md #"## django_strawberry_framework (current source layout)"` and `docs/TREE.md #"## django_strawberry_framework (target package layout)"`.
 

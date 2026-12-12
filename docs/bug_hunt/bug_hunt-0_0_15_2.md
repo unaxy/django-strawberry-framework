@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 605 done, 81 to do. The CHANGELOG entries filed here moved to
+Progress: 606 done, 81 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4059,6 +4059,23 @@ Progress: 605 done, 81 to do. The CHANGELOG entries filed here moved to
   Live rows in `test_relations_async_api.py` (the 1027 pin without its Django-version branch, plus a hidden-parent
   row; a sealed `DjangoListField(resolver=...)` twin), run on Django 5.2.16, 6.0.11 and 6.1.3. One verifier round
   (a stale spec pinpoint). Filed 1033. CHANGELOG entry: 1032
+- [x] 1033. fixed: the `unread-head` refusal (item 930) now covers `KANBAN.md` and the spec corpus as well as
+  first-party `.py`: `scripts/check_citations.py::evaluate_source` reads `unread_heads=source.suffix == ".py" or not
+  require_file`, so a `#"..."` pinpoint behind a head the gate cannot read (a symbol link such as
+  ``[`::_seal_or_defect`][querysets]``, a `spec-NNN` or section label, a span opening before the path, prose) fails
+  instead of passing unchecked; a standing doc `--paths` names and a backticked `` `#"..."` `` example stay exempt.
+  Item 1015 had read the code-span heads and recorded the rest as unread without ruling on them; this turns that
+  limit into the refusal hook 18's "every pinpoint ... must resolve" asks for, with no new reader. The 41 sites it
+  reached were respelled to read heads (spec-021, 023, 024, 028, 034, 038, 039, 045; KANBAN items 1354, 1373, 1466
+  through the board DB), their quotes kept to the same claim; a quote of the citing file's own text (spec-046's 20,
+  KANBAN item 1613) became a plain quote, and an example became a backticked one (item 1599). Rot they hid: stale
+  quotes in spec-039 and spec-055 (the latter behind an exempt example, repaired by hand), an unspellable quote in
+  spec-038 (no grammar for `"` inside a quote: a `"`-free part of the line is quoted) and an ambiguous one in
+  spec-045. Docs: the module docstring, START hook 18 and the source-refs bullet. Pinned by
+  `tests/test_check_citations.py::test_a_pinpoint_behind_a_head_the_gate_cannot_read_fails_on_the_board_and_in_specs`,
+  `::test_an_unread_head_is_no_finding_in_a_synthetic_source_or_a_named_standing_doc` and the adjusted code-span row;
+  four mutants killed. One verifier round (comment wording, wrap width). Filed 1034. No CHANGELOG entry (repo
+  tooling)
 
 ## To do: found along the way
 
@@ -4069,12 +4086,13 @@ reference only: main has been refactored since.
 
 ## To do: holes found re-checking the fixes
 
-- [ ] 1033. `scripts/check_citations.py` reads no `#"..."` pinpoint behind a link head whose text is a symbol
-  (``[`::_seal_or_defect`][querysets] #"..."``) in the spec corpus, so a quote of a deleted line passes the gate:
-  spec-045 Decision 3 "Enforcing symbols" carries three such pinpoints, and one went stale unnoticed while fixing
-  1031. START "Pre-commit and CI gates" (hook 18) says every pinpoint in the spec corpus must resolve; the read heads
-  it lists are `` `path` #"..." `` and `` [`path`][ref] #"..." `` (optionally a `` `::Symbol` `` span between).
-  Found fixing 1031.
+- [ ] 1034. `scripts/check_citations.py` checks no symbol link whose span names a symbol with no path
+  (``[`::_seal_or_defect`][querysets]``, its path only in the link definition): 31 such links in the spec corpus
+  (spec-045 18, spec-027 5, spec-028 2, the spec-045 and spec-050 rationale companions 3 each) are unchecked
+  `path::Symbol` citations, so a renamed or deleted symbol rots silently. All 31 resolve at the time of filing. START
+  hook 18 says every `path::Symbol` in the spec corpus must resolve; AGENTS' source-refs rule names only
+  `path::QualifiedName` spellings. Options: refuse the spelling (respell the 31 to a path head, as item 1033 did for
+  pinpoints) or read it through the file's link definitions. Found fixing 1033.
 
 ## Waiting on you
 

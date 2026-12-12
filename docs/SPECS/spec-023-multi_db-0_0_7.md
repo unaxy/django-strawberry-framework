@@ -21,7 +21,7 @@ Skim these [`docs/GLOSSARY.md`][glossary] entries first — they anchor the voca
 
 Project conventions to follow:
 
-- [`AGENTS.md`][agents] — #"Test placement:" (package tests live under `tests/` with `__init__.py` shells in subdirectories like `tests/optimizer/`, example-project non-HTTP tests under `examples/fakeshop/tests/`, live HTTP tests under `examples/fakeshop/test_query/`, and no `__init__.py` in either fakeshop test tree); #"Test through real usage, prefer the example project" (a line reachable via a real GraphQL query against fakeshop is covered in `examples/fakeshop/test_query/`); #"Add a settings key only when the feature that needs it lands".
+- [`AGENTS.md`][agents] #"Test placement:" (package tests live under `tests/` with `__init__.py` shells in subdirectories like `tests/optimizer/`, example-project non-HTTP tests under `examples/fakeshop/tests/`, live HTTP tests under `examples/fakeshop/test_query/`, and no `__init__.py` in either fakeshop test tree); [`AGENTS.md`][agents] #"Test through real usage, prefer the example project" (a line reachable via a real GraphQL query against fakeshop is covered in `examples/fakeshop/test_query/`); [`AGENTS.md`][agents] #"Add a settings key only when the feature that needs it lands".
 - [`CONTRIBUTING.md`][contributing] — 100% coverage target.
 - [`docs/TREE.md`][tree] — tests mirror source one-to-one; `tests/optimizer/` is an established test package, so `tests/optimizer/test_multi_db.py` extends it in place.
 

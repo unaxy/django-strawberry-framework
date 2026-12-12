@@ -1747,9 +1747,10 @@ and at every opted-in nested level
 can still drop a field `serializer.is_valid()` will require, finalizing a schema that
 can never be satisfied (the client has no way to supply the omitted field). The form
 flavor guards this ([`forms/inputs.py`][forms-inputs] `guard_create_required_fields`,
-run per declaration by [`forms/sets.py`][forms-sets] `_cached_build_form_input`
-#"Run the create-required-narrowing guard PER declaration"); the serializer flavor
-has the DRF-adapted analog, `guard_create_required_serializer_fields`: for a **create**
+run per declaration by
+[`forms/sets.py`][forms-sets] `::_cached_build_form_input` #"required-field guards");
+the serializer flavor has the DRF-adapted analog,
+`guard_create_required_serializer_fields`: for a **create**
 input, raise [`ConfigurationError`][glossary-configurationerror] naming any **writable**
 serializer field with `field.required` (and no serializer `default`) that the effective
 set drops. `read_only` / `HiddenField` fields are never client inputs, so they do **not**

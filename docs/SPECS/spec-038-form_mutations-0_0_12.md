@@ -1495,9 +1495,8 @@ unauthorized caller probe related-object visibility by id, and a write-auth deni
 first collapses both to the denial. Every flavor reusing this pipeline (including
 [`SerializerMutation`][glossary-serializermutation]) authorizes before decoding
 relations. The order is single-sited in
-[`mutations/resolvers.py`][mutations-resolvers]`::run_write_pipeline_sync`,
-whose own docstring pins it (#"authorize BEFORE decode") and which every
-write flavor rides.
+[`mutations/resolvers.py`][mutations-resolvers] `::run_write_pipeline_sync` #"BEFORE decode",
+whose own docstring pins it and which every write flavor rides.
 
 1. **Locate** (`update`, `ModelForm` only): the top-level `id:` argument is
    `strawberry.ID` (a raw GlobalID **string** the package decodes server-side via the
@@ -2112,8 +2111,9 @@ mutation class ([Decision 5](#decision-5--public-surface-djangoformmutation--dja
 base's pair dispatches to the module and entries its `_resolver_module` /
 `_resolver_entries` class attributes name, [`mutations/resolvers.py`][mutations-resolvers]
 by default. The `ModelForm` flavor sets them to the form entries; the plain flavor declares its own
-pair with the model-less `(info, *, data)` signature — matching the `id`-gate
-[`mutations/fields.py`][mutations-fields] applies on its #"operation != \"form\"" test,
+pair with the model-less `(info, *, data)` signature — matching the `id`-gate that
+skips the `"form"` operation
+([`mutations/fields.py`][mutations-fields] #"mutation_cls._mutation_meta.operation !="),
 so a model-less mutation is never given an `id:`
 argument. `bind_form_mutations()` is likewise one call to the shared
 `bind_write_declarations`, and the operation vocabulary the sentences above spell out

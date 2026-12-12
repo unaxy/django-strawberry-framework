@@ -51,21 +51,26 @@ otherwise read as no citation at all; a file path split after a ``/`` whose
 continuation is no joinable citation is a bare path the gate cannot check and no
 search for the whole path finds. Reflowing the citing text is the fix.
 
-In first-party ``.py`` sources a ``#"text"`` pinpoint opening a word (after a
-blank, a ``(`` or a line start) with its quote closed on its line must follow a
-head the gate reads: a ``path`` or ``path::Symbol`` the source-refs rule names. Any
-other head (``spec-NNN``, a ``Decision N`` or section label, a code span closed
-before the ``#"``, prose) leaves the quote unchecked, so its rot is silent; the
-gate reports it as ``unread-head``. Restate it with the cited file's path (a spec
-by its file name, ``spec-NNN-<topic>-<release>.md #"..."``), or drop the quote.
+In every gated source (first-party ``.py``, ``KANBAN.md`` and the spec corpus) a
+``#"text"`` pinpoint opening a word (after a blank, a ``(`` or a line start) with
+its quote closed on its line must follow a head the gate reads: a ``path`` or
+``path::Symbol`` the source-refs rule names. Any other head (``spec-NNN``, a
+``Decision N`` or section label, a symbol with no path, a code span the gate does
+not read, prose) leaves the quote unchecked, so its rot is silent; the gate reports
+it as ``unread-head``. Restate it with the cited file's path (a spec by its file
+name, ``spec-NNN-<topic>-<release>.md #"..."``), or drop the quote. A quote of the
+citing file's own text is never unique (the citer holds it too): it stays a plain
+quote beside the section link.
 
 In ``KANBAN.md`` and the spec corpus a code span closed before the ``#"`` is a
 head the gate reads (``CODE_SPAN_SUBSTRING_RE``): `` `path` #"text" `` (one or two
 backticks, the span opening right at the path), a reference link
 `` [`path`][ref] #"text" ``, and either followed by a `` `::Symbol` `` span, the
 quote resolved like any ``path #"..."`` pinpoint. A span opening before the path
-(`` `upstream permissions.py` ``) names no path and stays unread. A quote such a
-head opens and leaves open at its line end is a ``wrapped-pinpoint`` finding.
+(`` `upstream permissions.py` ``, `` [`::Symbol`][ref] ``) names no path: its
+pinpoint is an ``unread-head``. In first-party ``.py`` no code-span head is read.
+A quote a read head opens and leaves open at its line end is a
+``wrapped-pinpoint`` finding.
 
 Two corpora, deliberately different strictness:
 
@@ -271,9 +276,10 @@ CODE_SPAN_WRAPPED_PINPOINT_RE = re.compile(_CODE_SPAN_HEAD + r'#"([^"\n]*)$', re
 # A pinpoint whose opening quote runs to the end of its line: the quoted text was
 # wrapped across a line break, so `SUBSTRING_RE` never parses it.
 WRAPPED_PINPOINT_RE = re.compile(_PINPOINT_HEAD + r'#"([^"\n]*)$', re.MULTILINE)
-# A `#"text"` pinpoint opening a word, its quote closed on its line. In a first-party
-# `.py` source every one must be the `#"` of a `SUBSTRING_RE` match; any other is
-# behind a head no resolver reads.
+# A `#"text"` pinpoint opening a word, its quote closed on its line. In a gated source
+# (first-party `.py`, the board, the spec corpus) every one must be the `#"` of a
+# `SUBSTRING_RE` match, or on the board and in specs of a `CODE_SPAN_SUBSTRING_RE`
+# match; any other is behind a head no resolver reads.
 OPEN_PINPOINT_RE = re.compile(r'(?<![^\s(])#"([^"\n]+)"')
 # A file path split after a `/` whose continuation is not a citation the scanner
 # joins (`file.py::Symbol`, or a path a `#"` pinpoint follows): the gate reads no
@@ -791,7 +797,7 @@ def iter_citation_records(
         text: The source text to scan.
         substrings: Also yield ``#"substring"`` pinpoints as ``substring`` records.
         unread_heads: Also yield every ``OPEN_PINPOINT_RE`` pinpoint no pinpoint
-            pattern reads as an ``unread-head`` record (first-party ``.py``).
+            pattern reads as an ``unread-head`` record (every gated source).
         code_span_heads: Also read ``CODE_SPAN_SUBSTRING_RE`` pinpoints and report
             a ``CODE_SPAN_WRAPPED_PINPOINT_RE`` match as ``wrapped-pinpoint`` (board
             and spec markdown).
@@ -1223,7 +1229,10 @@ def _unread_head_outcome(
     *,
     require_file: bool,
 ) -> Outcome:
-    """Report one ``unread-head`` pinpoint: a violation in a first-party ``.py`` source."""
+    """Report one ``unread-head`` pinpoint: a violation in every gated source.
+
+    The gated sources are first-party ``.py``, ``KANBAN.md`` and the spec corpus.
+    """
     del source, corpus, index, require_file
     return Outcome(
         relative,
@@ -1250,10 +1259,12 @@ def evaluate_source(
         source: The file whose citations are checked.
         corpus: Every first-party ``.py`` file, for the "now lives in" hint.
         index: ``suffix_index`` over ``corpus``.
-        require_file: Fail a citation whose file half resolves to nothing; in a
-            ``.py`` source also fail a pinpoint behind a head no resolver reads.
+        require_file: Fail a citation whose file half resolves to nothing.
             ``False`` (the board and the spec corpus) also reads a code-span or
-            reference-link head before a pinpoint (``CODE_SPAN_SUBSTRING_RE``).
+            reference-link head before a pinpoint (``CODE_SPAN_SUBSTRING_RE``). A
+            pinpoint behind a head no resolver reads fails in a ``.py`` source and
+            where this is ``False``; a fail-closed markdown file ``--paths`` names
+            (a standing doc) is left unread.
         substrings: Also check ``#"substring"`` pinpoints.
 
     Returns:
@@ -1286,7 +1297,7 @@ def evaluate_source(
         for citation in iter_citation_records(
             text,
             substrings=substrings,
-            unread_heads=require_file and source.suffix == ".py",
+            unread_heads=source.suffix == ".py" or not require_file,
             code_span_heads=not require_file,
         )
     ]

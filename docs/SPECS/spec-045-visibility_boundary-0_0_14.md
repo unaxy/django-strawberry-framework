@@ -208,8 +208,10 @@ so identity licenses no shortcut.
 
 **Enforcing symbols.**
 [`utils/querysets.py::apply_type_visibility_sync`][querysets] #"No identity fast path";
-[`::apply_type_visibility_async`][querysets] #"No identity fast path";
-[`::_seal_or_defect`][querysets] #"queryset = clone_without_known_related_objects(candidate)".
+[`utils/querysets.py::apply_type_visibility_async`][querysets]
+#"No identity fast path";
+[`utils/querysets.py::_seal_or_defect`][querysets]
+#"queryset = clone_without_known_related_objects(candidate)".
 
 **Tests that pin it.** [`tests/utils/test_querysets.py`][queryset-tests]
 `test_identity_hook_result_is_resealed_dropping_injected_cache_sync` and
@@ -303,7 +305,8 @@ defect; a window annotation the query selects but never compares is served.
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets] #"is_sliced" (slice /
 projection rejections);
-[`::_seal_or_defect`][querysets] #"contains_over_clause",
+[`utils/querysets.py::_seal_or_defect`][querysets]
+#"elif query.where.contains_over_clause",
 [`::_window_filter_detail`][querysets] and
 [`::_with_prefetch_children_served`][querysets] (the window rejection);
 [`::_foreign_combined_model`][querysets] (the branch-table check);

@@ -15,7 +15,7 @@ It is this spec's project-specific term; the companion [`docs/SPECS/appx/spec-02
 
 Project conventions to follow:
 
-- [`AGENTS.md`][agents] — #"Test placement:" (package tests live under `tests/`; live HTTP tests under `examples/fakeshop/test_query/`); #"Test through real usage, prefer the example project" (with the unreachable-from-a-query fallback this card takes, see [Decision 3](#decision-3--coverage-lives-in-the-package-test-tree)); #"Source refs in docs and code comments use symbol paths never line numbers".
+- [`AGENTS.md`][agents] #"Test placement:" (package tests live under `tests/`; live HTTP tests under `examples/fakeshop/test_query/`); [`AGENTS.md`][agents] #"Test through real usage, prefer the example project" (with the unreachable-from-a-query fallback this card takes, see [Decision 3](#decision-3--coverage-lives-in-the-package-test-tree)); [`AGENTS.md`][agents] #"Source refs in docs and code comments use symbol paths never line numbers".
 - [`KANBAN.md`][kanban] — card-ID format and the `DONE-024-0.0.7` card body.
 - [`docs/TREE.md`][tree] — rendered from module docstrings; the summary lines of this card's two surface modules are inputs to it — `django_strawberry_framework/testing/_wrap.py` and `tests/testing/test_wrap.py` — so a docstring edit to either is followed by a regenerate.
 

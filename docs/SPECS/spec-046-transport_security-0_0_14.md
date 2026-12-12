@@ -130,13 +130,13 @@ Each top-level item maps to one commit / PR.
         that declares itself unseekable, a `tell()` raising `io.UnsupportedOperation`, or a
         probed count of zero or less sends the request to the bounded read
         ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
-        #"An unmeasurable stream goes to the bounded read").
+        "An unmeasurable stream goes to the bounded read").
   - [ ] `_request_body.py::body_exceeds_limit`'s bounded read: reading the request stream,
         closing it and installing the replacement failing is the module's fail-closed `True`
         plus one operator-side `WARNING` — never an `UnreadablePostError` escaping past
         upstream's `except HTTPException` as a `500`
         ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
-        #"The bounded read is guarded against a broken client").
+        "The bounded read is guarded against a broken client").
   - [ ] One settings key, `MAX_REQUEST_BODY_BYTES`, in
         `django_strawberry_framework/conf.py`, with a per-mount view-kwarg override
         (constructor > setting > default) — the `NESTED_CONNECTION_STRATEGY` precedence shape.
@@ -212,14 +212,14 @@ Each top-level item maps to one commit / PR.
         operation's result loop **ends** rather than being cancelled, and its inner source is
         closed in the wrapper's own `finally`
         ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-        #"How a revoked operation stops").
+        "How a revoked operation stops").
   - [ ] `consumers.py::_ConnectionRevocation` on `consumer._revocation`: the five-state
         revocation / close machine, its synchronous published decision, its connection-owned
         shielded close attempt bounded by `_MAX_REVOCATION_CLOSE_ATTEMPTS`, the outcome recorded
         by the attempt itself, the cancelled-attempt ruling, and the consumer's `disconnect`
         settling it
         ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-        #"The close is a state machine").
+        "The close is a state machine").
   - [ ] The derived adapter's delegated arm is conditional: once the revocation is
         **decided** it writes nothing further to the socket, delegated connection-control frames
         included, so the end-of-operation `complete` upstream emits when a revoked operation's
@@ -227,7 +227,7 @@ Each top-level item maps to one commit / PR.
         reads the latch and writes under the connection's actor lease, so a control frame cannot
         commit after a concurrently published decision; it performs no actor validation
         ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-        #"Delegation is not unconditional").
+        "Delegation is not unconditional").
   - [ ] `websocket_revalidation_window=` — an explicit, bounded, opt-in revocation delay
         (default `0.0` = revalidate at every admission **and** every information-bearing
         outbound operation frame), with a typed construction-time
@@ -426,7 +426,7 @@ The Django, Channels and Strawberry behavior this design rests on:
   rather than replacing it. It owns exactly **one** piece of an operation's lifecycle: the
   stop-aware result source
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  #"How a revoked operation stops") wraps the generator upstream's own `schema.subscribe` /
+  "How a revoked operation stops") wraps the generator upstream's own `schema.subscribe` /
   `schema.stream` returns, so that a revoked operation can end and its generator can be
   closed. It produces no result of its own: every value is the real schema's, masked per
   event by the production error policy ([`spec-048`][spec-048] Decision 11).
@@ -440,7 +440,7 @@ The Django, Channels and Strawberry behavior this design rests on:
   deliberately injected consumer
   ([Decision 12](#decision-12--maximum-connection-lifetime-is-documented-and-seamed-not-silently-enforced),
   [Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  #"The idle-socket consequence"). They are DoS-relevant and documented as such; they are
+  "The idle-socket consequence"). They are DoS-relevant and documented as such; they are
   not required to make the package's authorization boundary true.
 - **A private copy, subclass, or monkeypatch of Django's `MultiPartParser`.** Django owns
   multipart framing, limits, and file streaming outright
@@ -717,7 +717,7 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   past that bound the connection is abandoned with the outbound gate still refusing every
   information-bearing frame — the refusal never depends on the close having reached the wire
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  #"The close is a state machine"). And once the revocation is decided the client sees
+  "The close is a state machine"). And once the revocation is decided the client sees
   **nothing further from the package at all** — not the pending payload, and not the
   end-of-operation `complete` upstream produces when the revoked operation's result loop ends —
   so the `4403` close is the last thing on the wire.
@@ -1339,7 +1339,7 @@ function, return without admitting the operation if it refused, otherwise delega
 the per-protocol subclasses carry no revalidation logic of their own. Each also carries an `__init__` that
 delegates with `super()` and then calls one shared installer for the stop-aware result source
 ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-#"How a revoked operation stops") — the same single-siting rule, and the reason a mechanism
+"How a revoked operation stops") — the same single-siting rule, and the reason a mechanism
 that has to serve both protocols is spelled once rather than twice.
 
 Admission is only **half** the boundary. An admitted subscription iterates its result
@@ -1472,7 +1472,7 @@ information-bearing operation frame, and dies at the attempt — but it remains 
 *how long the socket, its subscription task, its session object, and its stale actor
 reference occupy the server*. That residue is DoS-relevant and is named as such
 ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-#"The idle-socket consequence"); it is not an authorization hole, because the idle socket has
+"The idle-socket consequence"); it is not an authorization hole, because the idle socket has
 no authorization capability while idle.
 
 *Rejected alternatives: [rationale companion, Decision 12][rationale-d12].*
@@ -1519,7 +1519,7 @@ its own `ProtocolTypeRouter` over Strawberry's `GraphQLHTTPConsumer` / `GraphQLW
 because the package router serves no GraphQL over HTTP while the auth layer still supports a
 consumer-mounted Channels HTTP consumer
 ([Decision 2](#decision-2--http-dispatches-directly-to-a-required-consumer-supplied-django-asgi-application)
-#"What this does not remove"). `utils/permissions.py::ChannelsRequestAdapter.__getattr__` and
+"What this does not remove"). `utils/permissions.py::ChannelsRequestAdapter.__getattr__` and
 `utils/permissions.py::_channels_scope` are covered by `tests/utils/test_permissions.py`.
 
 **The wire contract.** The UTF-16/32/BOM rows of
@@ -1555,7 +1555,7 @@ and strips the BOM itself, so an adapter-only assertion would record that body a
 - `tests/test_views.py`'s stream-shape rows carry the probe's fall-back to the bounded read —
   a stand-in whose `tell()` raises and one whose probe answers zero
   ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
-  #"An unmeasurable stream goes to the bounded read").
+  "An unmeasurable stream goes to the bounded read").
 
 **Placement.** The middleware / Host / CSRF / header / cache / routing regressions and
 the entire body-cap matrix live in `examples/fakeshop/test_query/` over the real
@@ -2357,7 +2357,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   revalidation, is single-sited and serves both protocols from one mechanism rather than
   being spelled once per protocol
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  #"How a revoked operation stops").
+  "How a revoked operation stops").
   The actor lease, the revocation state machine and the last-validated timestamp are all
   **connection-scoped**, in the two homes a connection already has: the state machine on the
   one consumer instance Channels creates per connection, the timestamp and the lease on that
@@ -2506,7 +2506,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   A probe answering zero or less therefore yields no measurement at all and the bounded read
   supplies the bound
   ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
-  #"An unmeasurable stream goes to the bounded read"). What no probe can catch is stated rather than implied away: a *plausible*
+  "An unmeasurable stream goes to the bounded read"). What no probe can catch is stated rather than implied away: a *plausible*
   lie — an end that is wrong but still ahead of the position — is indistinguishable from a
   measurement without reading the bytes it describes, which is the work the probe exists to
   avoid.
@@ -2589,7 +2589,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   nothing at all once the revocation is decided, so `complete` is dropped in the same arm as
   every other delegated frame rather than landing after the `4403`
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  #"Delegation is not unconditional").
+  "Delegation is not unconditional").
 - **Once revocation is decided the package writes nothing further to the socket.** The
   suppression covers frames the adapter otherwise delegates untouched, because an end-of-operation
   `complete` committed after the `4403` would contradict the close, and because an ASGI send past
@@ -2598,14 +2598,14 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   the latch and writes under the connection's actor lease, so a control frame cannot commit
   after a concurrently published decision; it performs no session read
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  #"Delegation is not unconditional").
+  "Delegation is not unconditional").
 - **A revoked operation ends itself, and the ending is bounded.** The outbound checkpoint
   suppresses and revokes; it does not unwind the operation, and it adds no suspension point of
   its own. The operation's own result loop ends at its next iteration through the stop-aware
   result source, the package closes the inner generator so the subscription's `finally` runs
   at the revocation, and the resolver is asked for no value after the suppressed one
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  #"How a revoked operation stops"). Cancellation is deliberately not the mechanism: a
+  "How a revoked operation stops"). Cancellation is deliberately not the mechanism: a
   cancellation requested from a path that never yields to the event loop is never delivered,
   and on the legacy protocol `cleanup_operation` awaits the operation task, so an operation
   that never ends deadlocks the disconnect rather than merely lagging it.
@@ -2617,7 +2617,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   attempt is made. Information-bearing frames stay refused in every one of those states, which
   is the property that does not depend on the close reaching the wire
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  #"The close is a state machine").
+  "The close is a state machine").
 - **A cancelled close attempt is never retried, and that is a ruling.** ASGI's `send` is
   unacknowledged, so a cancellation delivered mid-close leaves the outcome unobservable and a
   retry would risk a second `4403` for a close that probably succeeded. The attempt is the
@@ -2742,7 +2742,7 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     `limit + 1` size, so the probe's zero is never taken on trust. A stream whose `tell()`
     raises `io.UnsupportedOperation` is bounded by the read too
     ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
-    #"An unmeasurable stream goes to the bounded read"). The **bounded read's own** failure
+    "An unmeasurable stream goes to the bounded read"). The **bounded read's own** failure
     gets two rows on both views, backed by a non-seekable stream whose `read` raises after zero
     bytes and after a partial prefix: the package's own controlled rejection with its exact
     reason (never `UnreadablePostError` escaping as a `500`), a read count showing the loop
@@ -2751,7 +2751,7 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     body can reach Strawberry, and exactly one `WARNING` naming the stream's class and
     carrying the `UnreadablePostError` traceback
     ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)
-    #"The bounded read is guarded against a broken client").
+    "The bounded read is guarded against a broken client").
 16. Which ceiling fired: package cap vs. Django's `DATA_UPLOAD_MAX_MEMORY_SIZE`, both
     directions.
 17. `max_request_body_bytes=` view kwarg beats `MAX_REQUEST_BODY_BYTES`; the setting beats

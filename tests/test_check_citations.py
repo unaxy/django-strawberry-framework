@@ -587,20 +587,93 @@ def test_a_pinpoint_behind_a_head_the_gate_cannot_read_fails_in_first_party_pyth
     assert "Restate it as `path #" in (outcomes[0].message or "")
 
 
-def test_an_unread_head_is_no_finding_on_the_board_in_specs_or_in_a_synthetic_source(
+UNREAD_MARKDOWN_HEADS = """\
+spec-000 #"Spec" and [Decision 1](#decision-1) #"Spec" name no file;
+[`::build`][widgets] #"scratch_total" names a symbol with no path;
+[`upstream widgets.py`][up] #"LIMIT = 3" opens its span before the path;
+the entry at #"Spec" is prose, and a `#"..."` span names the form.
+[`widgets.py::build`][widgets] #"scratch_total" is read.
+"""
+
+
+@pytest.mark.parametrize("name", ["KANBAN.md", "docs/SPECS/spec-001-later.md"])
+def test_a_pinpoint_behind_a_head_the_gate_cannot_read_fails_on_the_board_and_in_specs(
+    tree: Path,
+    name: str,
+) -> None:
+    source = _write(tree, name, UNREAD_MARKDOWN_HEADS)
+    corpus = check_citations.iter_python_sources()
+    outcomes = check_citations.evaluate_source(
+        source,
+        corpus,
+        check_citations.suffix_index(corpus),
+        require_file=False,
+        substrings=True,
+    )
+    assert [
+        (
+            o.citation.line,
+            o.citation.kind,
+            o.citation.text,
+            o.violation,
+        )
+        for o in outcomes
+        if o.citation.kind != "symbol"
+    ] == [
+        (
+            1,
+            "unread-head",
+            '#"Spec"',
+            True,
+        ),
+        (
+            1,
+            "unread-head",
+            '#"Spec"',
+            True,
+        ),
+        (
+            2,
+            "unread-head",
+            '#"scratch_total"',
+            True,
+        ),
+        (
+            3,
+            "unread-head",
+            '#"LIMIT = 3"',
+            True,
+        ),
+        (
+            4,
+            "unread-head",
+            '#"Spec"',
+            True,
+        ),
+        (
+            5,
+            "substring",
+            'widgets.py::build #"scratch_total"',
+            False,
+        ),
+    ]
+
+
+def test_an_unread_head_is_no_finding_in_a_synthetic_source_or_a_named_standing_doc(
     tree: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write(tree, "KANBAN.md", 'planned work keeps spec-000 #"Spec" as written\n')
-    _write(tree, "docs/SPECS/spec-001-later.md", '# Later\n\nspec-000 #"Spec" stays prose.\n')
     _write(tree, "scripts/check_citations.py", '"""Cites `path #"<line text>"` as a form."""\n')
+    _write(tree, "docs/README.md", 'spec-000 #"Spec" stays ungated prose.\n')
     _write(tree, "tests/test_citer.py", '# spec-000-fixture.md #"Spec" resolves.\n')
     assert check_citations.main(["--check", "--substrings"]) == 0
     assert capsys.readouterr().out.startswith("OK: 1 citations resolve")
-    _write(tree, "tests/test_citer.py", '# spec-000 #"Spec" is unread.\n')
+    assert check_citations.main(["--paths", "docs/README.md", "--substrings"]) == 0
+    assert capsys.readouterr().out.startswith("OK: 0 citations resolve")
+    _write(tree, "KANBAN.md", 'planned work keeps spec-000 #"Spec" as written\n')
     assert check_citations.main(["--check", "--substrings"]) == 1
     out = capsys.readouterr().out
-    assert 'tests/test_citer.py:1: cites `#"Spec"` -- the gate reads no head' in out
+    assert 'KANBAN.md:1: cites `#"Spec"` -- the gate reads no head' in out
 
 
 CODE_SPAN_HEADS = """\
@@ -660,7 +733,8 @@ def test_a_code_span_or_reference_link_head_is_read_on_the_board_and_in_specs(
             True,
         ),
     ]
-    assert "does not occur in `widgets.py::build`" in (outcomes[-1].message or "")
+    assert "does not occur in `widgets.py::build`" in (outcomes[-2].message or "")
+    assert (outcomes[-1].citation.kind, outcomes[-1].violation) == ("unread-head", True)
 
 
 def test_a_code_span_head_stays_unread_in_first_party_python(tree: Path) -> None:
