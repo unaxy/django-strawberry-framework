@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 606 done, 81 to do. The CHANGELOG entries filed here moved to
+Progress: 607 done, 81 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4076,6 +4076,22 @@ Progress: 606 done, 81 to do. The CHANGELOG entries filed here moved to
   `::test_an_unread_head_is_no_finding_in_a_synthetic_source_or_a_named_standing_doc` and the adjusted code-span row;
   four mutants killed. One verifier round (comment wording, wrap width). Filed 1034. No CHANGELOG entry (repo
   tooling)
+- [x] 1034. fixed: on the board and in the spec corpus `scripts/check_citations.py` reads a `` `::Symbol` `` span after a
+  code-span `.py` path head (``[`path.py`][ref] `::Symbol` ``; flush, after a blank or on the next line) as a
+  `path::Symbol` citation with or without a pinpoint after it (`CODE_SPAN_SYMBOL_RE`; 1015's pinpoint head now takes
+  the flush spelling too, and a no-link pair the wrapped reader already holds is read once), and refuses a reference
+  link whose span names a symbol with no path (``[`::Symbol`][ref]``, an optional `()` included) as the new kind
+  `pathless-symbol`, through one `_refusal_outcome` keyed by `REFUSAL_FIXES` (the `unread-head` outcome folded in).
+  93 more symbol citations are read; the 32 path-less links are respelled with the path their link definition opens
+  (spec-027, spec-028, spec-045, the spec-045 and spec-050 rationale companions); rot the reading exposed is repaired
+  (spec-011's renamed test, spec-017's deleted test, KANBAN item 1354's `_leaf_of` through the board DB) and spec-044's
+  upstream `schema.py` span names `strawberry/schema/schema.py`. Docs: the module docstring and `--json` kind list,
+  START hook 18 and the source-refs bullet. Pinned by
+  `tests/test_check_citations.py::test_a_symbol_span_after_a_path_head_is_read_and_a_pathless_symbol_link_fails`,
+  `::test_a_symbol_span_and_a_pathless_symbol_link_stay_unread_in_first_party_python`,
+  `::test_a_pathless_symbol_link_fails_the_default_run` and a flush-pinpoint row. Two verifier rounds (a duplicate
+  record for a wrapped no-link pair, an unpinned guard). A bare `` `::Symbol` `` span with no path in its text is
+  question 1035. No CHANGELOG entry (repo tooling)
 
 ## To do: found along the way
 
@@ -4085,14 +4101,6 @@ and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-
 reference only: main has been refactored since.
 
 ## To do: holes found re-checking the fixes
-
-- [ ] 1034. `scripts/check_citations.py` checks no symbol link whose span names a symbol with no path
-  (``[`::_seal_or_defect`][querysets]``, its path only in the link definition): 31 such links in the spec corpus
-  (spec-045 18, spec-027 5, spec-028 2, the spec-045 and spec-050 rationale companions 3 each) are unchecked
-  `path::Symbol` citations, so a renamed or deleted symbol rots silently. All 31 resolve at the time of filing. START
-  hook 18 says every `path::Symbol` in the spec corpus must resolve; AGENTS' source-refs rule names only
-  `path::QualifiedName` spellings. Options: refuse the spelling (respell the 31 to a path head, as item 1033 did for
-  pinpoints) or read it through the file's link definitions. Found fixing 1033.
 
 ## Waiting on you
 
@@ -4653,6 +4661,18 @@ reference only: main has been refactored since.
   (a) hop the seed too (a wide change across every seed site); (b) document the limit (a default manager's
   `get_queryset` must stay lazy under the async view). Measured at `f982b736` by the item 1027 research probe (two
   default-seed rows).
+- [ ] 1035. Decide: is a bare `` `::Symbol` `` code span on the board or in a spec a source ref that must be spelled
+  `path::Symbol` and gated, or prose naming a symbol? At `8398e0c4` there are 687 such spans in 32 files, plus 7
+  `` `…::Symbol` `` in spec-024; `scripts/check_citations.py` cannot check them, because their file is only in nearby
+  prose. Of the 687, 636 resolve against the nearest earlier path, 34 only against a file named elsewhere, and 13
+  name graphene_django, channels, a prose term or `::QualifiedName` placeholders; two had rotted (spec-017's deleted
+  bigint test, KANBAN item 1354's `_leaf_of` against `orders/inputs.py`), repaired by item 1034. Options: (a) prose:
+  no gate, the AGENTS `::OldName` grep-sweep stays the only guard (an author can then sidestep item 1034's
+  `pathless-symbol` refusal by dropping the link); (b) a source ref: refuse `` `::Symbol` `` and `` `…::Symbol` `` in
+  board and spec text and respell about 690 sites to `path::Symbol`, mostly lists continuing a `path.py::A`
+  citation; (c) read each against the nearest earlier path, a heuristic the 34 "elsewhere" rows show would fail
+  correct sites. Measured by item 1034's census of every `::Identifier` the gate records no citation for, at
+  `8398e0c4`. Found fixing 1034.
 
 ## Hunt not finished in t3
 

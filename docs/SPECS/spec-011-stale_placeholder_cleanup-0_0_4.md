@@ -15,7 +15,7 @@ Deliberation lives in its companion [rationale file][spec-011-rationale].
 
 Many-to-many relations and forward references are pinned by tests that run, not by skipped placeholders:
 
-- Many-to-many resolution in both directions is [definition-order][glossary-definition-order-independence] behavior and is pinned by [`tests/types/test_definition_order.py`][test-types-definition-order] `::test_many_to_many_forward_and_reverse_relations_resolve`; the optimizer's planning decision for the same relations is pinned by [`tests/optimizer/test_definition_order.py`][test-optimizer-definition-order] `::test_plan_relation_decisions_match_cardinality_after_finalization`.
+- Many-to-many resolution in both directions is [definition-order][glossary-definition-order-independence] behavior and is pinned by [`tests/types/test_definition_order.py`][test-types-definition-order] `::test_many_to_many_forward_and_reverse_relations_resolve`; the optimizer's planning decision for the same relations is pinned by [`tests/optimizer/test_definition_order.py`][test-optimizer-definition-order] `::test_relation_plans_match_cardinality_after_finalization`.
 - Relation targets declared after their source, same-module string annotations surviving finalization, and cross-module lazy relation overrides are pinned by [`tests/types/test_definition_order.py`][test-types-definition-order]; the schema those graphs produce builds end to end in [`tests/types/test_definition_order_schema.py`][test-types-definition-order-schema].
 
 No unconditional `skip` or `xfail` marker stands in for a test anywhere under `tests/types/` or `tests/optimizer/`.

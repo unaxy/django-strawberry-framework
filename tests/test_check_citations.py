@@ -634,6 +634,12 @@ def test_a_pinpoint_behind_a_head_the_gate_cannot_read_fails_on_the_board_and_in
         ),
         (
             2,
+            "pathless-symbol",
+            "::build",
+            True,
+        ),
+        (
+            2,
             "unread-head",
             '#"scratch_total"',
             True,
@@ -677,7 +683,8 @@ def test_an_unread_head_is_no_finding_in_a_synthetic_source_or_a_named_standing_
 
 
 CODE_SPAN_HEADS = """\
-`widgets.py` #"LIMIT = 3" and ``widgets.py::build`` #"scratch_total" resolve;
+`widgets.py` #"LIMIT = 3", ``widgets.py::build`` #"scratch_total" resolve;
+[`widgets.py`][widgets]`::build` #"scratch_total" read flush;
 [`widgets.py`][widgets] #"retired text" rots, and [`widgets.py`][widgets] `::build`
 #"rendered_markup" quotes another symbol's text.
 [`upstream widgets.py`][up] #"retired text" opens its span before the path: no head.
@@ -722,12 +729,18 @@ def test_a_code_span_or_reference_link_head_is_read_on_the_board_and_in_specs(
         ),
         (
             2,
+            'widgets.py::build #"scratch_total"',
+            True,
+            False,
+        ),
+        (
+            3,
             'widgets.py #"retired text"',
             False,
             True,
         ),
         (
-            2,
+            3,
             'widgets.py::build #"rendered_markup"',
             False,
             True,
@@ -742,6 +755,7 @@ def test_a_code_span_head_stays_unread_in_first_party_python(tree: Path) -> None
     outcomes = _cite(tree, text)
     assert [o.citation.text for o in outcomes if o.citation.kind != "symbol"] == [
         '#"LIMIT = 3"',
+        '#"scratch_total"',
         '#"scratch_total"',
         '#"retired text"',
         '#"rendered_markup"',
@@ -768,10 +782,154 @@ def test_a_code_span_head_with_a_quote_left_open_fails_on_the_board_and_in_specs
     )
     assert check_citations.main(["--check", "--substrings"]) == 1
     out = capsys.readouterr().out
-    assert out.startswith("FAIL: 3 unresolvable citation(s) of 3 checked")
+    assert out.startswith("FAIL: 3 unresolvable citation(s) of 4 checked")
     assert 'KANBAN.md:1: cites `widgets.py #"LIMIT =` -- the quoted text has no closing' in out
     assert 'KANBAN.md:3: cites `widgets.py #"LIMIT =` -- the quoted text has no closing' in out
     assert 'docs/SPECS/spec-001-later.md:3: cites `widgets.py::build #"scratch_total =` --' in out
+
+
+CODE_SPAN_SYMBOLS = """\
+[`widgets.py`][widgets] `::build` and [`widgets.py`][widgets]`::Widget.render` resolve;
+[`widgets.py`][widgets] `::retired` rots, as does [`widgets.py`][widgets]
+`::Widget.retired` on the next line, and `widgets.py` `::gone` with no link.
+[`notes.md`][notes] `::build` and `upstream widgets.py` `::build` name no `.py` path.
+`::build` alone is prose; [`::build`][widgets], [`::build()`][widgets] and the family
+[`::build_`][widgets] name no path. A span pair wrapped with no link, `widgets.py`
+`::gone`, reads once; [`widgets.py::build`][widgets] `::gone` and
+`widgets.py::build` `::gone` read only the symbol inside the path span.
+"""
+
+
+@pytest.mark.parametrize("name", ["KANBAN.md", "docs/SPECS/spec-001-later.md"])
+def test_a_symbol_span_after_a_path_head_is_read_and_a_pathless_symbol_link_fails(
+    tree: Path,
+    name: str,
+) -> None:
+    source = _write(tree, name, CODE_SPAN_SYMBOLS)
+    corpus = check_citations.iter_python_sources()
+    outcomes = check_citations.evaluate_source(
+        source,
+        corpus,
+        check_citations.suffix_index(corpus),
+        require_file=False,
+        substrings=True,
+    )
+    assert [
+        (
+            o.citation.line,
+            o.citation.kind,
+            o.citation.text,
+            o.resolved,
+            o.violation,
+        )
+        for o in outcomes
+    ] == [
+        (
+            1,
+            "symbol",
+            "widgets.py::build",
+            True,
+            False,
+        ),
+        (
+            1,
+            "symbol",
+            "widgets.py::Widget.render",
+            True,
+            False,
+        ),
+        (
+            2,
+            "symbol",
+            "widgets.py::retired",
+            False,
+            True,
+        ),
+        (
+            2,
+            "symbol",
+            "widgets.py::Widget.retired",
+            False,
+            True,
+        ),
+        (
+            3,
+            "symbol",
+            "widgets.py::gone",
+            False,
+            True,
+        ),
+        (
+            5,
+            "pathless-symbol",
+            "::build",
+            False,
+            True,
+        ),
+        (
+            5,
+            "pathless-symbol",
+            "::build",
+            False,
+            True,
+        ),
+        (
+            6,
+            "pathless-symbol",
+            "::build_",
+            False,
+            True,
+        ),
+        (
+            6,
+            "symbol",
+            "widgets.py::gone",
+            False,
+            True,
+        ),
+        (
+            7,
+            "symbol",
+            "widgets.py::build",
+            True,
+            False,
+        ),
+        (
+            8,
+            "symbol",
+            "widgets.py::build",
+            True,
+            False,
+        ),
+    ]
+    assert "Restate it as [`path::Symbol`][ref]" in (outcomes[-4].message or "")
+
+
+def test_a_symbol_span_and_a_pathless_symbol_link_stay_unread_in_first_party_python(
+    tree: Path,
+) -> None:
+    text = "".join(f"# {line}\n" for line in CODE_SPAN_SYMBOLS.splitlines())
+    assert [o.citation.text for o in _cite(tree, text)] == [
+        "widgets.py::gone",
+        "widgets.py::build",
+        "widgets.py::build",
+    ]
+
+
+def test_a_pathless_symbol_link_fails_the_default_run(
+    tree: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _write(tree, "docs/SPECS/spec-001-later.md", "# Later\n\n[`::build`][widgets] builds.\n")
+    assert check_citations.main(["--check"]) == 1
+    out = capsys.readouterr().out
+    assert "docs/SPECS/spec-001-later.md:3: cites `::build` -- the link names its symbol" in out
+    _write(
+        tree,
+        "docs/SPECS/spec-001-later.md",
+        "# Later\n\n[`widgets.py::build`][widgets] builds.\n",
+    )
+    assert check_citations.main(["--check"]) == 0
 
 
 def test_a_citation_wrapped_before_its_double_colon_is_joined(tree: Path) -> None:

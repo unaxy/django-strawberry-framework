@@ -147,11 +147,11 @@ This is the [sealed execution queryset][glossary-sealed-execution-queryset].
 
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets];
-[`::_prepared_visibility_source`][querysets];
-[`::_normalized_visibility_result`][querysets];
-[`::_coerced_manager_queryset`][querysets];
-[`::apply_type_visibility_sync`][querysets] and
-[`::apply_type_visibility_async`][querysets];
+[`utils/querysets.py::_prepared_visibility_source`][querysets];
+[`utils/querysets.py::_normalized_visibility_result`][querysets];
+[`utils/querysets.py::_coerced_manager_queryset`][querysets];
+[`utils/querysets.py::apply_type_visibility_sync`][querysets] and
+[`utils/querysets.py::apply_type_visibility_async`][querysets];
 [`django_strawberry_framework/permissions.py::apply_cascade_permissions`][permissions].
 
 **Tests that pin it.** [`tests/utils/test_querysets.py`][queryset-tests]
@@ -183,7 +183,7 @@ effective alias; an unrouted child follows its parent at fetch.
 
 **Enforcing symbols.**
 [`utils/querysets.py::_seal_or_defect`][querysets];
-[`::_with_prefetch_children_served`][querysets].
+[`utils/querysets.py::_with_prefetch_children_served`][querysets].
 
 **Tests that pin it.** [`tests/utils/test_querysets.py`][queryset-tests]
 `test_seal_policy_presets_answer_slice_and_combinator_independently`,
@@ -307,13 +307,15 @@ defect; a window annotation the query selects but never compares is served.
 projection rejections);
 [`utils/querysets.py::_seal_or_defect`][querysets]
 #"elif query.where.contains_over_clause",
-[`::_window_filter_detail`][querysets] and
-[`::_with_prefetch_children_served`][querysets] (the window rejection);
-[`::_foreign_combined_model`][querysets] (the branch-table check);
-[`::_pk_membership_query_or_defect`][querysets] and
-[`::_combined_lost_property`][querysets] (the combinator rewrite and its refusals);
-[`::_is_carried_order_term`][querysets] and [`::_rewrite_order_term`][querysets]
-(which outer ordering the rewrite carries, and its column spelling); the policy
+[`utils/querysets.py::_window_filter_detail`][querysets] and
+[`utils/querysets.py::_with_prefetch_children_served`][querysets] (the window
+rejection); [`utils/querysets.py::_foreign_combined_model`][querysets] (the
+branch-table check);
+[`utils/querysets.py::_pk_membership_query_or_defect`][querysets] and
+[`utils/querysets.py::_combined_lost_property`][querysets] (the combinator rewrite
+and its refusals); [`utils/querysets.py::_is_carried_order_term`][querysets] and
+[`utils/querysets.py::_rewrite_order_term`][querysets] (which outer ordering the
+rewrite carries, and its column spelling); the policy
 threading in
 [`django_strawberry_framework/optimizer/walker.py::_build_child_queryset`][walker]
 and the nested-connection gate
@@ -354,9 +356,10 @@ nested awaitable after it.
 **Enforcing symbols.**
 [`utils/querysets.py::_visibility_result_error`][querysets] (defect-code ->
 `ConfigurationError` mapping + `render_error` seam);
-[`::_prepared_visibility_source`][querysets] (source-side typed errors);
-[`::_defect_message`][querysets] (exhaustive per-site dispatch);
-[`::SyncMisuseError`][querysets] and [`::reject_async_in_sync_context`][querysets];
+[`utils/querysets.py::_prepared_visibility_source`][querysets] (source-side typed
+errors); [`utils/querysets.py::_defect_message`][querysets] (exhaustive per-site
+dispatch); [`utils/querysets.py::SyncMisuseError`][querysets] and
+[`utils/querysets.py::reject_async_in_sync_context`][querysets];
 [`django_strawberry_framework/exceptions.py::ConfigurationError`][exceptions].
 
 **Tests that pin it.** [`tests/utils/test_querysets.py`][queryset-tests]
@@ -399,9 +402,9 @@ walk are recorded in the [rationale companion][rationale].
 
 The defect-code table the shared checker emits for a `get_queryset` result, in
 the order [Decision 6](#decision-6--typed-configurationerror-fail-closed-error-contract)
-states, each rendered by [`::_visibility_result_error`][querysets] (or the
-caller's `render_error` seam). The seal's `routing` and `evaluated` codes sit
-between `table` and `sliced` in that order and are rendered only by the
+states, each rendered by [`utils/querysets.py::_visibility_result_error`][querysets]
+(or the caller's `render_error` seam). The seal's `routing` and `evaluated` codes
+sit between `table` and `sliced` in that order and are rendered only by the
 post-sidecar result seal.
 
 | Code | Fails when | Consumer-facing wording (default) |

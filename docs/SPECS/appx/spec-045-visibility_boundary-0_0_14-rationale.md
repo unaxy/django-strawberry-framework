@@ -112,18 +112,19 @@ Spec decision: [Decision 6][spec-decision-6] (`#decision-6--typed-configuratione
   contract: the caller cannot distinguish a configuration mistake from a database outage.
 - *A distinct exception class per defect code.* `ConfigurationError` stays the single
   typed boundary error and the code selects bespoke wording, with
-  [`::SyncMisuseError`][querysets] the one subclass and only because it must also be
-  catchable as `RuntimeError` for consumers catching that after the `FilterSet.apply`
-  rethrow. A class per code would put a taxonomy in the public surface that no consumer
-  asked to branch on.
+  [`utils/querysets.py::SyncMisuseError`][querysets] the one subclass and only because it
+  must also be catchable as `RuntimeError` for consumers catching that after the
+  `FilterSet.apply` rethrow. A class per code would put a taxonomy in the public surface
+  that no consumer asked to branch on.
 - *Rendering the cascade's path-rich per-edge prose inside the shared boundary.* A
   caller-supplied `render_error` seam lets the shared checker own the codes and the
   caller own its wording, rather than the boundary accumulating per-caller message
-  branches ([`::_visibility_result_error`][querysets]).
+  branches ([`utils/querysets.py::_visibility_result_error`][querysets]).
 - *Ending each message ladder in an unconditional branch for its last code.* A code added
   to the seal without an arm at a site would then MISLABEL the rejection instead of
-  failing loudly. Dispatch is exhaustive ([`::_defect_message`][querysets]): an
-  unrendered code says it is a framework defect.
+  failing loudly. Dispatch is exhaustive
+  ([`utils/querysets.py::_defect_message`][querysets]): an unrendered code says it is a
+  framework defect.
 
 ## Decision 7 — No version bump: the `0.0.14` cut already landed
 

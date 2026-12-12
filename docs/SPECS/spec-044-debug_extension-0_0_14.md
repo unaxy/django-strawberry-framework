@@ -1165,9 +1165,9 @@ The documented opt-in is `extensions=[DjangoDebugExtension]` (the class
 object; a factory that builds a fresh instance is equivalently correct, and is
 how the spec-048 acknowledgement is spelled). From Strawberry `0.316.0`,
 non-instance entries are invoked per operation
-([`schema.py`][venv-schema] `::Schema.get_extensions`), so each operation gets
-a fresh instance; the package's `strawberry-graphql>=0.322.2` floor includes
-that release.
+([`strawberry/schema/schema.py`][venv-schema] `::Schema.get_extensions`), so
+each operation gets a fresh instance; the package's `strawberry-graphql>=0.322.2`
+floor includes that release.
 
 Grounds:
 
