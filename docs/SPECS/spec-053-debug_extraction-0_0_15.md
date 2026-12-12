@@ -529,7 +529,7 @@ Sequencing inside the card is strict: Slice 2 must not land until Slice 1's
   `extensions/operation_state.py`. Slice 1's verbatim move copies the file
   **as it stands at execution**.
 - **ASCII-only in `.py`**; trailing-comma layout; ruff format+check after
-  every edit; `::QualifiedName` doc references swept when
+  every edit; `path::QualifiedName` doc references swept when
   `extensions/debug.py` disappears (GLOSSARY/TREE/dry-file docs, Slice 3).
 
 ## Test plan

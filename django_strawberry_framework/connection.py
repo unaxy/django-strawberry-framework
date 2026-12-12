@@ -1131,14 +1131,14 @@ def _connection_field_requested(info: Info[object, object], selected: _Selection
 
     The predicates are the per-selection primitives
     ``optimizer/selections.py::connection_total_count_selected`` and
-    ``::connection_has_next_page_selected``, the SAME implementations the plan-time
-    ``nested_planner.py::plan_connection_relation`` uses, so resolve-time detection
-    cannot drift from the plan. They recurse only THROUGH fragment wrappers and never
-    into a regular field's selections (unlike strawberry-django's
-    ``_should_optimize_total_count``): a node-level ``totalCount`` inside
-    ``edges { node { ... } }`` must not make the OUTER connection count (a spurious
-    ``COUNT`` and, on a non-queryset source, a spurious spec-030 Decision 7 guard
-    raise).
+    ``optimizer/selections.py::connection_has_next_page_selected``, the SAME
+    implementations the plan-time ``nested_planner.py::plan_connection_relation``
+    uses, so resolve-time detection cannot drift from the plan. They recurse only
+    THROUGH fragment wrappers and never into a regular field's selections (unlike
+    strawberry-django's ``_should_optimize_total_count``): a node-level
+    ``totalCount`` inside ``edges { node { ... } }`` must not make the OUTER
+    connection count (a spurious ``COUNT`` and, on a non-queryset source, a spurious
+    spec-030 Decision 7 guard raise).
     """
     raw_info = _raw_resolve_info(info)
     selections = ast_to_converted_selections(raw_info, raw_info.field_nodes)
@@ -1743,7 +1743,7 @@ def _sidecar_steps(
     happens, never hidden behind a maybe-await. Each caller hands every step
     to the one post-sidecar seal
     (``django_strawberry_framework/utils/querysets.py::apply_sidecar_sync`` /
-    ``::apply_sidecar_async``).
+    ``django_strawberry_framework/utils/querysets.py::apply_sidecar_async``).
     """
     steps: list[_SidecarStep] = []
     filterset_class = definition.filterset_class

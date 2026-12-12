@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 609 done, 81 to do. The CHANGELOG entries filed here moved to
+Progress: 610 done, 80 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4118,6 +4118,25 @@ Progress: 609 done, 81 to do. The CHANGELOG entries filed here moved to
   (`node`, `nodes`, relation): each raises under `await execute` and answers under `execute_sync`. Two verifier rounds
   (a nested-relation claim one shape broke, the unpinned refetch, the order and filter seeds); the order and filter
   seeds' pins are item 1037. No CHANGELOG entry (no behaviour change)
+- [x] 1036. fixed: `scripts/check_citations.py` refuses as `pathless-symbol` any `` `::Symbol` `` code span (with
+  `` `…::Symbol` ``, `` `::Symbol()` `` and `` [`::Symbol`][ref] `` alike) that is not the symbol half of a citation the
+  gate reads (a `.py` path ending the line above it, or on the board and in specs the `.py` code-span head before it,
+  an upstream head included), in first-party `.py`, on the board and in the spec corpus; a `--paths` standing doc stays
+  unread. `PATHLESS_SYMBOL_RE` (renamed from the link-only pattern) matches CommonMark run-length spans, so a span
+  quoted inside a double-backtick example, `::integer[]` / `::type[]` casts, a bare `::`, a `::{a, b}` set and the
+  `path::QualifiedName` placeholder are not refused; `iter_citation_records` keeps one `read_symbols` set and runs the
+  refusal under the existing `unread_heads` flag (no new reader, flag or path inference). The 707 sites it refused are
+  respelled to `path::Symbol` (686 in markdown, the 8 on the board through 7 `CardItem` rows and both renders; 21 in 9
+  `.py` files), each resolving at the file its sentence means (13 upstream paths, 3 `path::QualifiedName`
+  placeholders, 3 odd shapes by hand), with the 65 paragraphs the respell grew refilled at their own width; the 6
+  citations in `docs/dry/DRY.md` and one in `examples/fakeshop/test_query/README.md` are respelled too, so
+  `--cited-by` finds them. Docs: the module docstring, `PATHLESS_SYMBOL_FIX`, START hook 18 and the source-refs bullet.
+  Pinned by `tests/test_check_citations.py::test_a_symbol_span_after_a_path_head_is_read_and_a_pathless_symbol_span_fails`,
+  `::test_a_pathless_symbol_span_fails_in_first_party_python`, `::test_a_span_that_is_no_pathless_symbol_is_not_refused`,
+  `::test_a_pathless_symbol_span_fails_the_default_run`, `::test_a_code_span_head_stays_unread_in_first_party_python`
+  and the standing-doc row of `::test_an_unread_head_is_no_finding_in_a_synthetic_source_or_a_named_standing_doc`.
+  Two verifier rounds (an ambiguous short spelling, the unpinned standing-doc scope, a `.py`-only exemption the docs
+  called "a path"). No CHANGELOG entry (repo tooling)
 
 ## To do: found along the way
 
@@ -4126,27 +4145,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 1036. `scripts/check_citations.py` reads no `` `::Symbol` `` code span that no path head precedes, so on the
-  board and in the spec corpus a renamed or deleted symbol cited that way rots silently (two had: spec-017's deleted
-  test and KANBAN item 1354's `_leaf_of`, repaired by 1034), though the AGENTS source-refs rule spells a symbol ref
-  `path::QualifiedName` and hook 18 says every one must resolve. At `a6fba837` there are 685 such spans in 32 files
-  (spec-027 208, spec-036 82, spec-038 57, KANBAN.md 8) plus 7 `` `…::Symbol` `` in spec-024, and `--cited-by
-  PATH::Symbol` finds none of them. Refuse the span as `pathless-symbol`: widen
-  `scripts/check_citations.py::PATHLESS_SYMBOL_LINK_RE` from the reference link to any `` `::Symbol` `` or
-  `` `…::Symbol` `` span outside a `CODE_SPAN_SYMBOL_RE` / `CODE_SPAN_SUBSTRING_RE` match (the read
-  `` [`path.py`][ref] `::Symbol` `` pair stays read), through the existing `_refusal_outcome` and `REFUSAL_FIXES`; no
-  new reader and no nearest-path inference. Respell every site to `path::Symbol`: 660 name a symbol defined in exactly
-  one tracked `.py` file (derive the path, then let the gate resolve each), 6 a name several files define (read the
-  sentence), 18 continue an upstream path (spell that path; an unresolvable file is no signal there) and 3 are the
-  `` `::QualifiedName` `` placeholder (spec-046, spec-053, spec-055: write `path::QualifiedName`). KANBAN.md's 8 go
-  through the board DB and both renders. Repair whatever rot the reading exposes. A respelled citation never wraps
-  across lines; a wrapped file keeps its width. The same refusal in first-party `.py` (24 spans in 10 files outside
-  the gate and its tests, e.g. `connection.py`, `orders/base.py`, `middleware/request_body.py`), where the rule binds
-  code comments alike; the gate's own docstring and `tests/test_check_citations.py` fixtures need an example
-  spelling that stays exempt. Docs: the module docstring and `--json` kind text, START hook 18 and the source-refs
-  bullet. Pin with rows in `tests/test_check_citations.py` (a bare span fails on the board, in a spec and in the
-  default run; the two-span pair after a path head still reads; a `path::QualifiedName` placeholder is no citation)
-  and mutants over the widened pattern. Repo tooling, no CHANGELOG entry. Ruled from question 1035
 - [ ] 1037. Under `AsyncDjangoGraphQLView` / `await schema.execute` two seeds item 1029 documents as calling a default
   manager on the event loop have no pin and no spec home: the related rows an `orderBy` crossing a relation to a type
   that declares `get_queryset` reads (`orders/sets.py::OrderSet._visible_rows_async` takes

@@ -206,11 +206,11 @@ Each top-level item maps to one commit / PR.
         The session store is resolved through
         `django_strawberry_framework/utils/sessions.py::session_store_class`, outside the
         structurally opt-in `auth` package ([`spec-040`][spec-040] Decision 3).
-  - [ ] `consumers.py::_StopAwareSchema` / `::_stop_aware_results`, installed on both protocol
-        handler subclasses by `consumers.py::_install_stop_aware_schema`: the package owns the
-        generator upstream's `schema.subscribe` / `schema.stream` returns, so a revoked
-        operation's result loop **ends** rather than being cancelled, and its inner source is
-        closed in the wrapper's own `finally`
+  - [ ] `consumers.py::_StopAwareSchema` / `consumers.py::_stop_aware_results`, installed on
+        both protocol handler subclasses by `consumers.py::_install_stop_aware_schema`: the
+        package owns the generator upstream's `schema.subscribe` / `schema.stream` returns,
+        so a revoked operation's result loop **ends** rather than being cancelled, and its
+        inner source is closed in the wrapper's own `finally`
         ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
         "How a revoked operation stops").
   - [ ] `consumers.py::_ConnectionRevocation` on `consumer._revocation`: the five-state
@@ -1171,11 +1171,12 @@ rather than having its bytes silently reinterpreted. The contract:
 
 **Method scope, with its one consequence stated rather than discovered.** The guard is skipped
 for `GET` only — deliberately the same scope as
-`::_enforce_request_body_limit`'s, so the two body boundaries do not disagree about which
-requests they govern. The consequence is that a method carrying an unhonourable `charset` which
-this endpoint does not serve is refused with `400` before method routing decides anything, where
-upstream would have answered `405`. The direction is stricter and the reason string is shared,
-which is why the scope agrees with the cap's rather than being widened to enumerate methods.
+`django_strawberry_framework/views.py::_enforce_request_body_limit`'s, so the two body
+boundaries do not disagree about which requests they govern. The consequence is that a method
+carrying an unhonourable `charset` which this endpoint does not serve is refused with `400`
+before method routing decides anything, where upstream would have answered `405`. The
+direction is stricter and the reason string is shared, which is why the scope agrees with the
+cap's rather than being widened to enumerate methods.
 
 **Nothing on this path is gated.** `APPLY_UPSTREAM_PATCHES` gates only the package's Relay
 connection-page rebind (`_strawberry_patches.py::apply`, dispatched from
@@ -1484,32 +1485,36 @@ by the [live-first coverage mandate][glossary-live-first-coverage-mandate].
 
 **The HTTP-branch contract** (`tests/test_routers.py`):
 
-- `::test_http_branch_is_the_supplied_django_application_by_identity` — the `"http"` value
-  **is** the supplied Django application object, identically; the HTTP branch is not
-  auth-wrapped and routes no GraphQL.
-- `::test_graphql_http_consumer_left_the_router_module_entirely` — `GraphQLHTTPConsumer` is
-  neither imported nor referenced in `routers.py`.
-- `::test_construction_requires_the_django_application_argument` and `::test_construction_rejects_an_unusable_django_application` — omission is a
-  `TypeError`, and explicit `None` or any non-callable is a
+- `tests/test_routers.py::test_http_branch_is_the_supplied_django_application_by_identity`
+  — the `"http"` value **is** the supplied Django application object, identically; the
+  HTTP branch is not auth-wrapped and routes no GraphQL.
+- `tests/test_routers.py::test_graphql_http_consumer_left_the_router_module_entirely` —
+  `GraphQLHTTPConsumer` is neither imported nor referenced in `routers.py`.
+- `tests/test_routers.py::test_construction_requires_the_django_application_argument` and
+  `tests/test_routers.py::test_construction_rejects_an_unusable_django_application` —
+  omission is a `TypeError`, and explicit `None` or any non-callable is a
   [`ConfigurationError`][glossary-configurationerror].
-- `::test_custom_websocket_url_pattern_reaches_only_the_websocket_re_path` and
-  `::test_default_websocket_url_pattern_matches_exactly` — `websocket_url_pattern`
-  reaches the WebSocket `re_path` only, and the default pattern is exact (`/graphql`,
-  `/graphql/` connect; `/graphql-admin`, `/graphqlanything`, `/graphql/extra` do not).
-- `::test_http_branch_delegates_every_path_to_the_supplied_application` — the HTTP branch
-  delegates every path to the supplied application unchanged.
+- `tests/test_routers.py::test_custom_websocket_url_pattern_reaches_only_the_websocket_re_path`
+  and `tests/test_routers.py::test_default_websocket_url_pattern_matches_exactly` —
+  `websocket_url_pattern` reaches the WebSocket `re_path` only, and the default
+  pattern is exact (`/graphql`, `/graphql/` connect; `/graphql-admin`,
+  `/graphqlanything`, `/graphql/extra` do not).
+- `tests/test_routers.py::test_http_branch_delegates_every_path_to_the_supplied_application`
+  — the HTTP branch delegates every path to the supplied application unchanged.
 
 **The WebSocket composition** (`tests/test_routers.py`):
-`::test_websocket_handshake_origin_directions` (matching / mismatched / missing Origin),
-`::test_an_allowed_origin_on_another_allowed_host_connects` (an `Origin` Channels admits on a
-host other than `Host` connects; upstream's consumer-side hook defers to that verdict),
-`::test_websocket_branch_wraps_origin_validator_outside_the_auth_stack` (the origin validator
-sits outside the auth stack, the walk gains an outer layer for the package's Host validator,
-and the `"http"` value is not an `OriginValidator`),
-`::test_schema_object_passes_through_unchanged_with_extensions_intact`,
-`::test_authenticated_session_round_trip_reaches_the_resolver` (a real session cookie flows
-through `AuthMiddlewareStack` to the actor), and
-`::test_request_contract_resolves_over_the_websocket_branch` (the
+`tests/test_routers.py::test_websocket_handshake_origin_directions` (matching / mismatched /
+missing Origin),
+`tests/test_routers.py::test_an_allowed_origin_on_another_allowed_host_connects` (an `Origin`
+Channels admits on a host other than `Host` connects; upstream's consumer-side hook defers to
+that verdict),
+`tests/test_routers.py::test_websocket_branch_wraps_origin_validator_outside_the_auth_stack`
+(the origin validator sits outside the auth stack, the walk gains an outer layer for the
+package's Host validator, and the `"http"` value is not an `OriginValidator`),
+`tests/test_routers.py::test_schema_object_passes_through_unchanged_with_extensions_intact`,
+`tests/test_routers.py::test_authenticated_session_round_trip_reaches_the_resolver` (a real
+session cookie flows through `AuthMiddlewareStack` to the actor), and
+`tests/test_routers.py::test_request_contract_resolves_over_the_websocket_branch` (the
 [Channels request adapter][glossary-channels-request-adapter] contract). The
 [eviction-simulated absence][glossary-eviction-simulated-absence] block and the cached-class
 tests construct no router.
@@ -1524,14 +1529,14 @@ consumer-mounted Channels HTTP consumer
 
 **The wire contract.** The UTF-16/32/BOM rows of
 `examples/fakeshop/test_query/test_products_api.py`
-(`::test_post_utf16_json_body_is_rejected_as_400`,
-`::test_post_utf16_le_json_body_is_rejected_as_400`,
-`::test_post_utf8_bom_json_body_is_rejected_as_400`) assert `400`.
-`tests/test_views.py::test_the_sync_view_hands_parse_json_raw_bytes` pins that the view's
-own adapter returns raw bytes, and the package view's `parse_json` is what refuses them. For
-the BOM row that distinction is load-bearing — `json.loads` on `bytes` detects `utf-8-sig`
-and strips the BOM itself, so an adapter-only assertion would record that body as
-*accepted*.
+(`examples/fakeshop/test_query/test_products_api.py::test_post_utf16_json_body_is_rejected_as_400`,
+`examples/fakeshop/test_query/test_products_api.py::test_post_utf16_le_json_body_is_rejected_as_400`,
+`examples/fakeshop/test_query/test_products_api.py::test_post_utf8_bom_json_body_is_rejected_as_400`)
+assert `400`. `tests/test_views.py::test_the_sync_view_hands_parse_json_raw_bytes` pins that
+the view's own adapter returns raw bytes, and the package view's `parse_json` is what
+refuses them. For the BOM row that distinction is load-bearing — `json.loads` on `bytes`
+detects `utf-8-sig` and strips the BOM itself, so an adapter-only assertion would record
+that body as *accepted*.
 
 **The revocation, ordering, Host and probe contracts.**
 
@@ -1691,12 +1696,13 @@ one documented connection-level code and a non-disclosing reason (`4403` / `"For
 package-owned stop-aware result source below, and lets upstream's existing disconnect /
 shutdown path cancel and await every remaining registered operation —
 `BaseGraphQLTransportWSHandler.shutdown` and, on the legacy protocol,
-`BaseGraphQLWSHandler.cleanup` / `::cleanup_operation` each already collect every registered
-operation task, cancel it, and await it from the `finally` of their own `handle` loop, so the
-package adds **no** teardown of its own beyond settling the one close attempt it owns
-(`consumers.py::build_revalidating_consumer_class`'s `GraphQLWebSocketConsumer.disconnect`,
-which runs *after* `super()`).
-`scope["user"]` is **never** downgraded to anonymous.
+`BaseGraphQLWSHandler.cleanup` /
+`strawberry/subscriptions/protocols/graphql_ws/handlers.py::BaseGraphQLWSHandler.cleanup_operation`
+each already collect every registered operation task, cancel it, and await it from the
+`finally` of their own `handle` loop, so the package adds **no** teardown of its own beyond
+settling the one close attempt it owns (`consumers.py::build_revalidating_consumer_class`'s
+`GraphQLWebSocketConsumer.disconnect`, which runs *after* `super()`). `scope["user"]` is
+**never** downgraded to anonymous.
 
 **How a revoked operation stops: a package-owned result source, and deliberately not
 cancellation.** A revoked operation must stop even when every value it would produce next is
@@ -2667,7 +2673,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
 - **ASCII-only in `.py`**; trailing-comma layout via `scripts/check_trailing_commas.py`
   with explicit paths (never the repo-wide auto-fix, which would touch untracked
   concurrent work); `ruff format` + `ruff check --fix` after every edit;
-  `::QualifiedName` doc references swept when `routers.py`'s symbols change.
+  `path::QualifiedName` doc references swept when `routers.py`'s symbols change.
 - **Coverage.** `fail_under = 100` holds over `views.py`, `_request_body.py`,
   `_boundary_ordering.py`, `middleware/request_body.py`, `consumers.py` and
   `utils/sessions.py`: the outbound-frame adapter and the Host validator both live in
@@ -3213,14 +3219,14 @@ Every generated doc is regenerated from its source, never hand-edited.
       revoked-session error message exists.
 - [ ] A revoked operation is stopped by **termination**, not cancellation: the package owns the
       generator upstream's `schema.subscribe` / `schema.stream` returns
-      (`consumers.py::_StopAwareSchema` / `::_stop_aware_results`, installed on both protocol
-      handlers by `consumers.py::_install_stop_aware_schema`), consults the revocation state
-      before each pull, ends the result loop normally, and closes the inner source in its own
-      `finally` — proven on a subscription whose next value is already available, where a
-      cancellation request could never be delivered, and with the resolver asked for no value
-      after the suppressed one. The consumer's own `schema` is not wrapped, and the wrapper
-      covers every schema read the installed handler modules make while refusing every other
-      name.
+      (`consumers.py::_StopAwareSchema` / `consumers.py::_stop_aware_results`, installed on
+      both protocol handlers by `consumers.py::_install_stop_aware_schema`), consults the
+      revocation state before each pull, ends the result loop normally, and closes the inner
+      source in its own `finally` — proven on a subscription whose next value is already
+      available, where a cancellation request could never be delivered, and with the resolver
+      asked for no value after the suppressed one. The consumer's own `schema` is not
+      wrapped, and the wrapper covers every schema read the installed handler modules make
+      while refusing every other name.
 - [ ] The revocation close is a **state machine**, not a boolean
       (`consumers.py::_ConnectionRevocation`): "decided", "in flight" and "completed" stay
       separable; the decision is published synchronously so every checkpoint denies read-free;

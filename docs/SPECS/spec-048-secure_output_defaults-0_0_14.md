@@ -145,9 +145,10 @@ output would hand it, on every `FileField` and `ImageField` column of every
 that can reach the row — whenever the storage backend supports one. So the default
 `DjangoFileType` and [`DjangoImageType`][glossary-djangoimagetype] carry no `path`; the
 subfield is defined once on `types/converters.py::_FileSystemPathFields.path` and published
-only by `types/converters.py::DjangoFilePathType` / `::DjangoImagePathType`, which a column
-reaches by naming itself in `Meta.filesystem_path_fields`. Row visibility still governs *which* file-bearing object a client
-can reach, but an absolute deployment path is unnecessary metadata on top of that: it
+only by `types/converters.py::DjangoFilePathType` /
+`types/converters.py::DjangoImagePathType`, which a column reaches by naming itself in
+`Meta.filesystem_path_fields`. Row visibility still governs *which* file-bearing object a
+client can reach, but an absolute deployment path is unnecessary metadata on top of that: it
 leaks usernames, release directory names, container mount points, tenant layout, and
 storage conventions, and it is exactly the material that turns a later traversal, template,
 or logging defect into an exploitable one. The stored `name` can also expose a storage key,

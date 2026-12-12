@@ -8827,7 +8827,7 @@ def test_library_branches_order_by_scalar_then_to_many_aggregate_no_multiplicati
     end-to-end on a real backend, and proves both terms are load-bearing AND no
     parent row is multiplied despite multi-shelf branches. The all-to-many
     spelling - two to-many terms, each earning its own aggregate - is
-    ``::test_library_books_order_by_two_to_many_terms_each_get_their_own_aggregate``.
+    ``test_library_api.py::test_library_books_order_by_two_to_many_terms_each_get_their_own_aggregate``.
 
     Seed -- each branch's MIN shelf code in parentheses:
       West  (Austin; shelves A + Z -> min A)
@@ -13596,7 +13596,7 @@ def test_genre_books_connection_probe_childless_and_populated_parents() -> None:
     at the seeded 2 parent genres. One cardinality, so the count is what
     distinguishes the window from a per-parent fallback here, not a comparison
     across cardinalities; the two-cardinality form of that property lives at
-    ``::test_nested_books_connection_fixed_query_count``.
+    ``test_library_api.py::test_nested_books_connection_fixed_query_count``.
     """
     shelf = _seed_shelf()
     populated = models.Genre.objects.create(name="Populated")
@@ -13766,9 +13766,9 @@ def test_genre_books_connection_divergent_aliases_batched_per_key() -> None:
     the seeded 2 parent genres (root genres + one window per alias, never one
     per parent) - one cardinality, so the absolute count is the distinguishing
     measurement and the two-cardinality form of the parent-count property lives
-    at ``::test_nested_books_connection_fixed_query_count``; each alias's
-    OWN page bound and ``hasNextPage`` (both served count-free by the n+1
-    probe - no alias observes ``totalCount``), and byte parity for both
+    at ``test_library_api.py::test_nested_books_connection_fixed_query_count``;
+    each alias's OWN page bound and ``hasNextPage`` (both served count-free by
+    the n+1 probe - no alias observes ``totalCount``), and byte parity for both
     aliases with the per-parent pipeline (the ``orderBy`` sidecar reference,
     whose title order equals the window's pk order for this seed).
     """
@@ -14137,13 +14137,14 @@ def _array_cursor(index: int) -> str:
 def test_genre_books_connection_page_info_four_fields() -> None:
     """All four ``pageInfo`` fields are correct across a forward walk of a RELATION page.
 
-    The relation-seeded colour of ``::test_page_info_four_fields`` (which walks
-    the ROOT ``allLibraryGenresConnection``): the nested ``booksConnection``
-    computes its flags and cursors from its own partition, not from the parent
-    page. Page 1 of 3 rows reports ``hasNextPage`` true / ``hasPreviousPage``
-    false with ``startCursor`` / ``endCursor`` equal to its own first / last edge
-    cursors; feeding that ``endCursor`` back as ``after:`` reports the mirror
-    image. Cursors come from the prior response, never hand-minted.
+    The relation-seeded colour of
+    ``test_library_api.py::test_page_info_four_fields`` (which walks the ROOT
+    ``allLibraryGenresConnection``): the nested ``booksConnection`` computes its
+    flags and cursors from its own partition, not from the parent page. Page 1 of
+    3 rows reports ``hasNextPage`` true / ``hasPreviousPage`` false with
+    ``startCursor`` / ``endCursor`` equal to its own first / last edge cursors;
+    feeding that ``endCursor`` back as ``after:`` reports the mirror image.
+    Cursors come from the prior response, never hand-minted.
     """
     _seed_genre_books("a", "b", "c")
     selection = "edges { cursor } pageInfo { hasNextPage hasPreviousPage startCursor endCursor }"
@@ -14169,12 +14170,13 @@ def test_genre_books_connection_page_info_four_fields() -> None:
 def test_genre_books_connection_backward_pagination_last_before() -> None:
     """``last`` / ``before`` pick rows by identity on a RELATION-seeded connection.
 
-    The relation-seeded colour of ``::test_backward_pagination_last_before``:
-    ``last: 2`` over five books returns the final two in order, and ``last: 2``
-    before the last row's own emitted cursor returns the two immediately
-    preceding it - with rows on both sides of that window, so both flags are
-    true. Wrong-end or off-by-one windowing changes WHICH rows come back, not
-    how many, so the assertion is on titles rather than a count.
+    The relation-seeded colour of
+    ``test_library_api.py::test_backward_pagination_last_before``: ``last: 2``
+    over five books returns the final two in order, and ``last: 2`` before the
+    last row's own emitted cursor returns the two immediately preceding it -
+    with rows on both sides of that window, so both flags are true. Wrong-end
+    or off-by-one windowing changes WHICH rows come back, not how many, so the
+    assertion is on titles rather than a count.
     """
     _seed_genre_books("a", "b", "c", "d", "e")
     selection = "edges { node { title } } pageInfo { hasNextPage hasPreviousPage }"
@@ -14206,7 +14208,7 @@ def test_genre_books_connection_before_without_page_argument_serves_one_capped_p
     """A nested ``before:`` with no ``first`` / ``last`` is one capped planned window.
 
     The relation-seeded colour of
-    ``::test_genre_connection_before_without_page_argument_serves_one_capped_page``:
+    ``test_library_api.py::test_genre_connection_before_without_page_argument_serves_one_capped_page``:
     the planned window is bounded by the same cap as the root page, so the served
     edges, cursors and ``pageInfo`` are those of ``first: <cap>`` over the same
     cursors, and the page is still served by the window in the fixed two-query
@@ -14243,9 +14245,10 @@ def test_genre_books_connection_last_zero_serves_the_first_zero_window(*, after:
     """Nested ``last: 0`` is the planned ``first: 0`` window over the same cursors.
 
     The relation-seeded colour of
-    ``::test_genre_connection_last_zero_serves_the_first_zero_page``: no edges and
-    ``first: 0``'s ``pageInfo`` over a genre with more books than the cap, served by
-    the same window SQL ``first: 0`` runs in the fixed two-query cost.
+    ``test_library_api.py::test_genre_connection_last_zero_serves_the_first_zero_page``:
+    no edges and ``first: 0``'s ``pageInfo`` over a genre with more books than the
+    cap, served by the same window SQL ``first: 0`` runs in the fixed two-query
+    cost.
     """
     _seed_genre_books(*[f"Book-{index:03d}" for index in range(_PAST_CAP_ROWS)])
     cursor = _last_zero_cursor(after=after)
@@ -15242,7 +15245,7 @@ def test_nested_books_connection_has_next_page_without_edges() -> None:
     genres-connection + one ``booksConnection`` prefetch) at the seeded 3 parent
     genres. One cardinality, so the count is the distinguishing measurement
     here; the two-cardinality form of the parent-count property lives at
-    ``::test_nested_books_connection_fixed_query_count``.
+    ``test_library_api.py::test_nested_books_connection_fixed_query_count``.
     """
     query = """
     query {
@@ -15433,7 +15436,7 @@ def test_nested_window_respects_book_visibility() -> None:
        fallback pays ~1 query per genre and cannot land at 2. One cardinality,
        so the count is what distinguishes the paths here, not a comparison
        across cardinalities; the two-cardinality form of the property lives at
-       ``::test_nested_books_connection_fixed_query_count``. And
+       ``test_library_api.py::test_nested_books_connection_fixed_query_count``. And
     2. the visible / hidden split is correct (post-``get_queryset`` row set).
 
     The window appends a deterministic pk-terminal order (Decision 4), so the
@@ -16372,8 +16375,8 @@ def test_nested_connection_first_zero_empty_page_live() -> None:
     books beyond the zero window. With no edges there is no cursor to report,
     so ``endCursor`` is null - the two halves of a well-formed empty page. The
     marker-row shape itself is pinned at
-    ``::test_nested_ambiguous_empty_served_from_marker_in_fixed_queries``; this
-    test is wire-only.
+    ``test_library_api.py::test_nested_ambiguous_empty_served_from_marker_in_fixed_queries``;
+    this test is wire-only.
     """
     shelf = _seed_shelf()
     _seed_genre_with_books("Empty", shelf, ("a", "b", "c"))

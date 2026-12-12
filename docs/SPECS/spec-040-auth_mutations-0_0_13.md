@@ -1260,9 +1260,10 @@ tests pin the cycle — finalize → `registry.clear()` → re-declare → final
 both that `register` is present in the second schema
 (`tests/auth/test_mutations.py::test_reload_idempotence_cycle_rebuilds_the_full_auth_surface`)
 AND, for a no-`UserType` schema, that the second finalize still fires the register-arm
-auth-specific error (`::test_register_arm_error_survives_a_reload_cycle`). Calls after
-[`finalize_django_types`][glossary-finalize_django_types] raise the standing
-declare-after-finalize [`ConfigurationError`][glossary-configurationerror].
+auth-specific error
+(`tests/auth/test_mutations.py::test_register_arm_error_survives_a_reload_cycle`).
+Calls after [`finalize_django_types`][glossary-finalize_django_types] raise the
+standing declare-after-finalize [`ConfigurationError`][glossary-configurationerror].
 
 Rationale companion: [Decision 6][rationale-d6].
 
@@ -1634,11 +1635,12 @@ before any credential or session work**:
    arrives without it raises a loud, actionable `ImportError` instead of failing later
    as an `AttributeError`.
 2. **Capability.** The per-surface predicate — `auth/sessions.py::login_supported` /
-   `::logout_supported` — answers whether this transport can honour *this* field
-   truthfully. Where it cannot, the refusal is raised here — before authentication and
-   before any session mutation — carrying that surface's own pinned message
-   (`auth/mutations.py::_WEBSOCKET_LOGIN_UNSUPPORTED` /
-   `::_WEBSOCKET_LOGOUT_UNSUPPORTED` — the table and its reasons below).
+   `auth/sessions.py::logout_supported` — answers whether this transport can honour
+   *this* field truthfully. Where it cannot, the refusal is raised here — before
+   authentication and before any session mutation — carrying that surface's own pinned
+   message (`auth/mutations.py::_WEBSOCKET_LOGIN_UNSUPPORTED` /
+   `auth/mutations.py::_WEBSOCKET_LOGOUT_UNSUPPORTED` — the table and its reasons
+   below).
 3. **Session.** [`auth/sessions.py::require_session`][auth-sessions] collapses the two
    missing-middleware shapes — a Django request carrying no `session` attribute, and an
    adapter whose scope exposes `session` as `None` — into one actionable error naming
@@ -1892,16 +1894,19 @@ so each carries a source comment at its site.
   No enumeration oracle; the live suite pins each class byte for byte against the
   wrong-password envelope
   (`examples/fakeshop/test_query/test_auth_api.py::test_wrong_password_and_unknown_username_return_identical_envelope`,
-  `::test_inactive_user_gets_the_same_envelope`,
-  `::test_backend_raising_permission_denied_returns_the_same_envelope`, and, for the
-  storability preflight,
-  `::test_login_surrogate_username_is_the_undifferentiated_envelope_not_a_crash` and
-  `::test_login_nul_credential_is_the_undifferentiated_envelope_not_a_crash`, with
-  `::test_login_nul_credential_never_reaches_the_backend` pinning that no backend sees
-  the refused credential). Any
-  other backend exception propagates as an execution error with the session untouched
-  (`::test_login_backend_crash_propagates_and_leaves_session_untouched`), and the
-  configured backends' order decides which one authenticates (first success wins).
+  `examples/fakeshop/test_query/test_auth_api.py::test_inactive_user_gets_the_same_envelope`,
+  `examples/fakeshop/test_query/test_auth_api.py::test_backend_raising_permission_denied_returns_the_same_envelope`,
+  and, for the storability preflight,
+  `examples/fakeshop/test_query/test_auth_api.py::test_login_surrogate_username_is_the_undifferentiated_envelope_not_a_crash`
+  and
+  `examples/fakeshop/test_query/test_auth_api.py::test_login_nul_credential_is_the_undifferentiated_envelope_not_a_crash`,
+  with
+  `examples/fakeshop/test_query/test_auth_api.py::test_login_nul_credential_never_reaches_the_backend`
+  pinning that no backend sees the refused credential). Any other backend exception
+  propagates as an execution error with the session untouched
+  (`examples/fakeshop/test_query/test_auth_api.py::test_login_backend_crash_propagates_and_leaves_session_untouched`),
+  and the configured backends' order decides which one authenticates (first success
+  wins).
 - **Login while already authenticated.** Allowed; `auth.login`'s session handling
   is three-branch (Django's `django/contrib/auth/__init__.py::login`): an
   **anonymous→authenticated** login cycles the session key

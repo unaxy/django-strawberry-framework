@@ -2922,8 +2922,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     past `numeric`'s format in a column with no `max_digits`, non-null and nullable, and
     a zero past the exponent limit in a bounded column, with the field's `invalid` error
     and nothing written, on create and update;
-    `::test_modelform_write_stores_a_decimal_within_postgresql_numeric` writes a decimal
-    `numeric` holds through the same alias.
+    `tests/forms/test_resolvers.py::test_modelform_write_stores_a_decimal_within_postgresql_numeric`
+    writes a decimal `numeric` holds through the same alias.
   - `test_converter.py` — each supported form-field class → annotation +
     required-ness; `ModelChoiceField` / `ModelMultipleChoiceField` id mapping
     (Relay-`GlobalID` vs raw pk); `forms.FileField`, and a field rendered with a
@@ -3002,29 +3002,30 @@ behavior reachable through `/graphql/`, package tests own internals.
     widget builds over a file column, or as an `Upload` with no column, and a text widget
     asking for a multipart form stays a `String`
     (`tests/forms/test_inputs.py::test_field_of_another_kind_than_its_column_is_refused`,
-    `::test_update_input_refuses_a_kind_mismatch_on_a_narrowed_out_field`,
-    `::test_create_input_admits_a_kind_mismatch_on_a_narrowed_out_field`,
-    `::test_scalar_field_over_relation_column_takes_the_relation_id`,
-    `::test_field_with_a_file_widget_over_a_file_column_builds`,
-    `::test_field_with_a_file_widget_maps_to_upload`,
-    `::test_field_with_a_multipart_text_widget_stays_a_string`,
-    `::test_field_with_a_multipart_text_widget_over_a_text_column_builds`). **Temporal
-    readers:** a built-in temporal field over a temporal column it cannot read, a subclass
-    overriding neither `to_python` nor `clean` included, is refused on both inputs, a
-    narrowed-out one on an update but not on a create, a `DateTimeField` over a `DateField`
-    included, while the column's own form class, `SplitDateTimeField` over a `DateTimeField`,
-    a `CharField` and a subclass overriding `to_python` build, and each column's first reader
-    is the class its `formfield()` builds
+    `tests/forms/test_inputs.py::test_update_input_refuses_a_kind_mismatch_on_a_narrowed_out_field`,
+    `tests/forms/test_inputs.py::test_create_input_admits_a_kind_mismatch_on_a_narrowed_out_field`,
+    `tests/forms/test_inputs.py::test_scalar_field_over_relation_column_takes_the_relation_id`,
+    `tests/forms/test_inputs.py::test_field_with_a_file_widget_over_a_file_column_builds`,
+    `tests/forms/test_inputs.py::test_field_with_a_file_widget_maps_to_upload`,
+    `tests/forms/test_inputs.py::test_field_with_a_multipart_text_widget_stays_a_string`,
+    `tests/forms/test_inputs.py::test_field_with_a_multipart_text_widget_over_a_text_column_builds`).
+    **Temporal readers:** a built-in temporal field over a temporal column it cannot read,
+    a subclass overriding neither `to_python` nor `clean` included, is refused on both
+    inputs, a narrowed-out one on an update but not on a create, a `DateTimeField` over a
+    `DateField` included, while the column's own form class, `SplitDateTimeField` over a
+    `DateTimeField`, a `CharField` and a subclass overriding `to_python` build, and each
+    column's first reader is the class its `formfield()` builds
     (`tests/forms/test_inputs.py::test_temporal_field_over_a_temporal_column_it_cannot_read_is_refused`,
-    `::test_temporal_refusal_names_the_form_the_column_and_the_remedy`,
-    `::test_datetime_over_date_refusal_names_the_zone_shift_and_the_remedy`,
-    `::test_update_input_refuses_an_unreadable_temporal_field_on_a_narrowed_out_field`,
-    `::test_temporal_field_reading_its_column_builds`,
-    `::test_temporal_readers_open_with_the_form_class_django_builds_for_the_column`). **Shape identity:**
-    the same form with two different `Meta.fields` narrowings → two **distinct**
-    generated names; two repeats of the **same** `(form_class, op, effective set)` →
-    **dedupe** (one materialized class, its fields in basis order whichever `Meta.fields`
-    order binds first: live in `examples/fakeshop/test_query/test_input_shapes_api.py::test_one_field_set_listed_in_two_orders_shares_an_input_in_basis_order_over_http`);
+    `tests/forms/test_inputs.py::test_temporal_refusal_names_the_form_the_column_and_the_remedy`,
+    `tests/forms/test_inputs.py::test_datetime_over_date_refusal_names_the_zone_shift_and_the_remedy`,
+    `tests/forms/test_inputs.py::test_update_input_refuses_an_unreadable_temporal_field_on_a_narrowed_out_field`,
+    `tests/forms/test_inputs.py::test_temporal_field_reading_its_column_builds`,
+    `tests/forms/test_inputs.py::test_temporal_readers_open_with_the_form_class_django_builds_for_the_column`).
+    **Shape identity:** the same form with two different `Meta.fields` narrowings → two
+    **distinct** generated names; two repeats of the **same**
+    `(form_class, op, effective set)` → **dedupe** (one materialized class, its fields in
+    basis order whichever `Meta.fields` order binds first: live in
+    `examples/fakeshop/test_query/test_input_shapes_api.py::test_one_field_set_listed_in_two_orders_shares_an_input_in_basis_order_over_http`);
     two **different** form classes with the **same `__name__`** → a finalize-time
     [`ConfigurationError`][glossary-configurationerror] collision **always** (distinct
     `form_class` identities never dedupe, even with matching field shapes); an **empty
@@ -3058,57 +3059,55 @@ behavior reachable through `/graphql/`, package tests own internals.
     update but not on a create, which never binds it, while a column unique alone
     (`unique=True`, a one-field `unique_together`, a total `UniqueConstraint`) is admitted
     (`tests/forms/test_inputs.py::test_require_readable_choice_keys_refuses_a_key_naming_no_one_row`,
-    `::test_require_readable_choice_keys_refuses_a_column_unique_only_with_others`,
-    `::test_require_readable_choice_keys_admits_a_column_unique_on_its_own`,
-    `::test_update_input_refuses_an_unreadable_key_on_a_narrowed_out_field`,
-    `::test_create_input_admits_an_unreadable_key_on_a_narrowed_out_field`); a bound
-    form whose `__init__` or `get_form` sets, clears or misnames a relation's key, single,
-    M2M or omitted from an update, or swaps its queryset to another model, is a
+    `tests/forms/test_inputs.py::test_require_readable_choice_keys_refuses_a_column_unique_only_with_others`,
+    `tests/forms/test_inputs.py::test_require_readable_choice_keys_admits_a_column_unique_on_its_own`,
+    `tests/forms/test_inputs.py::test_update_input_refuses_an_unreadable_key_on_a_narrowed_out_field`,
+    `tests/forms/test_inputs.py::test_create_input_admits_an_unreadable_key_on_a_narrowed_out_field`);
+    a bound form whose `__init__` or `get_form` sets, clears or misnames a relation's key,
+    single, M2M or omitted from an update, or swaps its queryset to another model, is a
     request-time `ConfigurationError` with nothing written, while a same-model queryset,
     any pk spelling, a name-for-attname respelling and a subclass queryset bind the
     decoded row, and a bound field whose queryset `get_form` clears is left to the form's
     own validation
     (`tests/forms/test_resolvers.py::test_bound_choice_disagreeing_with_the_decode_is_refused_before_validation`,
-    `::test_bound_choice_agreeing_with_the_decode_links_the_decoded_row`,
-    `::test_queryset_less_bound_choice_is_left_to_the_form`);
+    `tests/forms/test_resolvers.py::test_bound_choice_agreeing_with_the_decode_links_the_decoded_row`,
+    `tests/forms/test_resolvers.py::test_queryset_less_bound_choice_is_left_to_the_form`);
     a `get_form` form whose instance is no row of the mutation's model (another model on a
     coincident-pk create and update, a plain `Form`, an MTI parent, a concrete base and a
-    sibling proxy under a proxy-backed mutation, an unsaved instance whose `__str__` reads a
-    relation) is a request-time `ConfigurationError` with no table written, a `save()` that
-    swaps `form.instance` rolls its write back, and an MTI child's form, a proxy subclass's
-    form and another model's form handed the located row write
+    sibling proxy under a proxy-backed mutation, an unsaved instance whose `__str__` reads
+    a relation) is a request-time `ConfigurationError` with no table written, a `save()`
+    that swaps `form.instance` rolls its write back, and an MTI child's form, a proxy
+    subclass's form and another model's form handed the located row write
     (`tests/forms/test_resolvers.py::test_create_through_a_form_over_another_model_with_a_coincident_pk_is_refused`,
-    `::test_get_form_over_another_row_model_is_refused_before_validation`,
-    `::test_save_that_swaps_the_form_instance_rolls_its_write_back`,
-    `::test_get_form_whose_instance_is_a_row_of_the_model_writes`);
+    `tests/forms/test_resolvers.py::test_get_form_over_another_row_model_is_refused_before_validation`,
+    `tests/forms/test_resolvers.py::test_save_that_swaps_the_form_instance_rolls_its_write_back`,
+    `tests/forms/test_resolvers.py::test_get_form_whose_instance_is_a_row_of_the_model_writes`);
     a row whose stored key is `NULL` is the relation error, single and multi
     (`tests/forms/test_resolvers.py::test_decode_form_relation_refuses_a_row_whose_stored_key_is_null`);
-    **write-time `IntegrityError`** — a valid
-    `form.save()` raising `IntegrityError` (and the plain-form `perform_mutate` save
-    path) → `FieldError` envelope, not a top-level error (via `save_or_field_errors`;
-    `forced_save_or_field_errors` on a `ModelForm` update);
-    **write-time consumer `ValidationError`** — a save-time `ValidationError` on the
-    `ModelForm` and plain-form paths keys through each flavor's key map (form field
-    name, model field name, forward-relation `attname`, `NON_FIELD_ERRORS`, an
-    unexposed key kept as raised);
-    **write-time unstorable `null=False` column** — an integer choice column
-    omitted with no default, decimal and date choice columns sent `null`, an update sent
-    `null`, a plain integer column sent `null`, omitted or updated to `null`, and an
+    **write-time `IntegrityError`** — a valid `form.save()` raising `IntegrityError` (and
+    the plain-form `perform_mutate` save path) → `FieldError` envelope, not a top-level
+    error (via `save_or_field_errors`; `forced_save_or_field_errors` on a `ModelForm`
+    update); **write-time consumer `ValidationError`** — a save-time `ValidationError` on
+    the `ModelForm` and plain-form paths keys through each flavor's key map (form field
+    name, model field name, forward-relation `attname`, `NON_FIELD_ERRORS`, an unexposed
+    key kept as raised); **write-time unstorable `null=False` column** — an integer choice
+    column omitted with no default, decimal and date choice columns sent `null`, an update
+    sent `null`, a plain integer column sent `null`, omitted or updated to `null`, and an
     `ItemHold` update sending `itemId: null` each return the column-keyed `null` envelope
     with nothing written, as does a consumer form's optional `TypedChoiceField` or
     `CharField` over a `blank=False` integer column omitted on a create or sent `null` on
     a create and an update, sync and async
     (`tests/forms/test_resolvers.py::test_modelform_optional_field_over_required_column_cleaned_to_empty_string_is_null_error`),
-    and, on PostgreSQL, an optional single-value `ChoiceField`,
-    `TypedChoiceField` or `CharField` (also one whose `clean_tags` wraps only a non-empty
-    value) over a `blank=True` or `blank=False`, `null=False` `ArrayField` sent `""` or `null` on a create, a
-    client-assigned-key create and an update, or omitted on either create, sync and async
+    and, on PostgreSQL, an optional single-value `ChoiceField`, `TypedChoiceField` or
+    `CharField` (also one whose `clean_tags` wraps only a non-empty value) over a
+    `blank=True` or `blank=False`, `null=False` `ArrayField` sent `""` or `null` on a
+    create, a client-assigned-key create and an update, or omitted on either create, sync
+    and async
     (`tests/forms/test_resolvers.py::test_modelform_blank_array_cleaned_to_empty_string_is_field_keyed_null_error`);
-    a model `save()` filling the value in (`""` or `None`) writes; a
-    consumer `save()` `ValueError`, or a `DataError` PostgreSQL raises for it, with no such
-    column propagates; a model `save()` narrowing an update's `update_fields` away from a
-    `None` column answers the `"__all__"` `constraint` envelope for the other column it
-    refuses
+    a model `save()` filling the value in (`""` or `None`) writes; a consumer `save()`
+    `ValueError`, or a `DataError` PostgreSQL raises for it, with no such column
+    propagates; a model `save()` narrowing an update's `update_fields` away from a `None`
+    column answers the `"__all__"` `constraint` envelope for the other column it refuses
     (`tests/forms/test_resolvers.py::test_modelform_save_time_null_skips_a_column_outside_update_fields`),
     one naming the cleared foreign key by field name or `attname` keeps its `null` error,
     a consumer `ValidationError` raised before the row saves maps as raised, a refused
@@ -3118,43 +3117,42 @@ behavior reachable through `/graphql/`, package tests own internals.
     (`tests/forms/test_resolvers.py::test_modelform_save_time_null_is_read_from_the_refused_row_only`,
     `tests/forms/test_resolvers.py::test_modelform_failure_after_the_row_saved_names_no_column`,
     `tests/forms/test_resolvers.py::test_modelform_save_time_null_reads_the_latest_attempt_of_the_row`);
-    a `save()` override that swallows the instance's refused save (an `IntegrityError`, or a
-    `ValueError` before any statement) and then fails another write answers the envelope, or
-    lets another model's `ValueError` propagate (a fallback refused through a helper
-    and a delete the collector refuses too), and one that raises over the instance's
-    refusal (`from` it, without `from` or `from None` in the handler, a helper or a class
-    `__exit__`) keeps its `null` error, on create and update, and a receiver of the
-    instance failing (a startup `post_save` one after the save completed, or a `pre_save`
-    one the `save()` connects) is never its `null`
-    (`::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
-    `::test_a_startup_post_save_receiver_failure_answers_as_raised`,
-    `::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`)
-    ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]);
-    **explicit `null` coerced to a storable value** — `isPrivate: null` on create and on
-    update over a `True` row, a `blank=True` text choice column sent `null` on create
-    and update, and a consumer `CharField` over a `blank=True` or `blank=False`
-    `JSONField` sent `null` on create and update
+    a `save()` override that swallows the instance's refused save (an `IntegrityError`, or
+    a `ValueError` before any statement) and then fails another write answers the
+    envelope, or lets another model's `ValueError` propagate (a fallback refused through a
+    helper and a delete the collector refuses too), and one that raises over the
+    instance's refusal (`from` it, without `from` or `from None` in the handler, a helper
+    or a class `__exit__`) keeps its `null` error, on create and update, and a receiver of
+    the instance failing (a startup `post_save` one after the save completed, or a
+    `pre_save` one the `save()` connects) is never its `null`
+    (`test_save_time_refused_row_api.py::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
+    `test_save_time_refused_row_api.py::test_a_startup_post_save_receiver_failure_answers_as_raised`,
+    `test_save_time_refused_row_api.py::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`)
+    ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]); **explicit
+    `null` coerced to a storable value** — `isPrivate: null` on create and on update over
+    a `True` row, a `blank=True` text choice column sent `null` on create and update, and
+    a consumer `CharField` over a `blank=True` or `blank=False` `JSONField` sent `null` on
+    create and update
     (`tests/forms/test_resolvers.py::test_modelform_optional_char_field_over_json_column_explicit_null_is_null_error`),
-    each return the column-keyed `null` envelope with nothing written, a model `save()` that
-    would fill the column never running
+    each return the column-keyed `null` envelope with nothing written, a model `save()`
+    that would fill the column never running
     (`tests/forms/test_resolvers.py::test_modelform_null_coerced_on_a_not_null_column_is_refused_before_a_filling_save`;
-    `isPrivate: null`
-    over HTTP through the prefixed item forms,
+    `isPrivate: null` over HTTP through the prefixed item forms,
     `test_products_api.py::test_create_item_via_prefixed_form_explicit_null_is_a_field_error`,
-    `test_products_api.py::test_update_item_via_prefixed_form_explicit_null_is_a_field_error`); a
-    form-required `name: null` keeps the form's `required` error
+    `test_products_api.py::test_update_item_via_prefixed_form_explicit_null_is_a_field_error`);
+    a form-required `name: null` keeps the form's `required` error
     (`test_products_api.py::test_update_item_via_form_explicit_null_name_keeps_the_form_required_error`),
     and a `null=True` column sent `null` stores `NULL`, as an update omitting it over a
     stored `NULL` keeps it: live, a checkbox over `NullableScalarSpecimen.flag` sent
-    `null` on create and on update over `true`, `false` and `NULL`, or omitted over `NULL`,
-    stores `NULL`, sync and async, while `true` / `false` are written and an omission over
-    a value keeps it, a `CharField` over the JSON column `payload` the same way (a string
-    sent stored, one stored kept when omitted), a create omitting `flag` or `payload`
-    stores `NULL`, a `CharField` over the float column `score` sent `null` on create and
-    on update over a value or `NULL`, or omitted on a create, stores `NULL` with empty
-    `errors` where the column's `null` error would be false, sync and async (an omission
-    over a value kept, a value sent written), and the text column `label` sent `null` or
-    omitted on a create keeps `""`
+    `null` on create and on update over `true`, `false` and `NULL`, or omitted over
+    `NULL`, stores `NULL`, sync and async, while `true` / `false` are written and an
+    omission over a value keeps it, a `CharField` over the JSON column `payload` the same
+    way (a string sent stored, one stored kept when omitted), a create omitting `flag` or
+    `payload` stores `NULL`, a `CharField` over the float column `score` sent `null` on
+    create and on update over a value or `NULL`, or omitted on a create, stores `NULL`
+    with empty `errors` where the column's `null` error would be false, sync and async (an
+    omission over a value kept, a value sent written), and the text column `label` sent
+    `null` or omitted on a create keeps `""`
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_checkbox_over_a_nullable_boolean_stores_null_for_null`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_async_checkbox_over_a_nullable_boolean_stores_null_for_null`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_char_field_over_a_nullable_json_column_stores_null_for_null`,
@@ -3164,17 +3162,16 @@ behavior reachable through `/graphql/`, package tests own internals.
     a consumer `ModelChoiceField` whose `clean()` returns a row for `None`, over the
     integer-keyed `Edition.publisher_2` and the `to_field` `InterlibraryLoan.lender`,
     stores `NULL` for a `null` sent on create and update, keeps a stored `NULL` through a
-    `disabled` or omitted field, writes a sent key and a form `clean()` or model
-    `clean()` row, one remapping every key keeps a stored row through a `disabled` or
-    omitted field, and an omitted one cleaning a stored `NULL` to an unsaved row keeps
-    the `NULL`
+    `disabled` or omitted field, writes a sent key and a form `clean()` or model `clean()`
+    row, one remapping every key keeps a stored row through a `disabled` or omitted field,
+    and an omitted one cleaning a stored `NULL` to an unsaved row keeps the `NULL`
     (`examples/fakeshop/test_query/test_form_relation_binding_api.py::test_a_nullable_fk_field_default_cannot_replace_explicit_null`,
     `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_nullable_fk_cleaning_keeps_distinct_storage_authority`,
     `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_nullable_fk_cleaning_keeps_a_stored_null_and_a_supplied_key`,
     `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_a_remapping_fk_field_keeps_the_stored_row_it_would_rewrite`,
     `examples/fakeshop/test_query/test_form_relation_binding_api.py::test_an_omitted_fk_field_cleaning_a_stored_null_to_an_unsaved_row_keeps_the_null`);
-    an update omitting `label` and `payload` keeps a stored
-    `"  padded  "`, `NULL`, JSON object and JSON list as stored, sync and async
+    an update omitting `label` and `payload` keeps a stored `"  padded  "`, `NULL`, JSON
+    object and JSON list as stored, sync and async
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_update_omitting_a_column_keeps_its_stored_value`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_async_update_omitting_a_column_keeps_its_stored_value`);
     an update through `ScalarSpecimenLockedStampForm` keeps the disabled `occurred_at`,
@@ -3183,11 +3180,11 @@ behavior reachable through `/graphql/`, package tests own internals.
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_update_through_disabled_fields_keeps_their_stored_values`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_async_update_through_disabled_fields_keeps_their_stored_values`;
     at the unit tier a `DateField` subclass over a `DateTimeField` keeps the stored
-    datetime under `UTC` and, year 1, `Asia/Tokyo`, a `disabled` field and a hook's
-    fresh copy of the row keep the stored value, a `disabled` `DateTimeField` or
+    datetime under `UTC` and, year 1, `Asia/Tokyo`, a `disabled` field and a hook's fresh
+    copy of the row keep the stored value, a `disabled` `DateTimeField` or
     `SplitDateTimeField` keeps its stored microseconds, under an `initial=` equal to the
-    stored value too, while an `initial=` value or callable and a
-    `get_initial_for_field` override are written as the form cleans them
+    stored value too, while an `initial=` value or callable and a `get_initial_for_field`
+    override are written as the form cleans them
     (`tests/forms/test_resolvers.py::test_update_omitting_a_disabled_stamp_writes_only_the_consumers_initial`;
     a naive one under `USE_TZ = False` too,
     `tests/forms/test_resolvers.py::test_update_omitting_a_disabled_naive_stamp_keeps_its_microseconds`),
@@ -3196,8 +3193,8 @@ behavior reachable through `/graphql/`, package tests own internals.
     a `disabled` `FileField` and `ImageField` keep their stored file under a sent `null`,
     the storage's `size()` read once per update (no restore check cleans it again)
     (`tests/forms/test_resolvers.py::test_update_keeps_a_disabled_file_fields_stored_file`),
-    a hook's bound value (a copy or set in place), a `clean_<field>`, a form `clean()`
-    and a model `clean()` other than the form field's own cleaning are written, an empty
+    a hook's bound value (a copy or set in place), a `clean_<field>`, a form `clean()` and
+    a model `clean()` other than the form field's own cleaning are written, an empty
     cleaned value a model `clean()` fills is never converted, a stored `{}` / `[]` under
     the default `forms.JSONField` is kept rather than refused as `null`, and a hook's
     rebound instance's own value is written:
@@ -3211,128 +3208,139 @@ behavior reachable through `/graphql/`, package tests own internals.
     (`tests/forms/test_resolvers.py::test_modelform_null_a_text_column_form_field_cleans_to_a_non_empty_value_stores_null`),
     a `clean_<field>` value written over it unless it equals the checkbox's own `False`
     (`tests/forms/test_resolvers.py::test_modelform_null_a_consumer_form_resolves_on_a_nullable_column`),
-    and on PostgreSQL a `null=True` `ArrayField` under `SimpleArrayField` (a `default=None`
-    column too) and `SplitArrayField` with and without `remove_trailing_nulls`, sync and
-    async, a create omitting the column under those and a consumer `CharField` too, with
-    `[]` sent and an omission over a list kept as controls
+    and on PostgreSQL a `null=True` `ArrayField` under `SimpleArrayField` (a
+    `default=None` column too) and `SplitArrayField` with and without
+    `remove_trailing_nulls`, sync and async, a create omitting the column under those and
+    a consumer `CharField` too, with `[]` sent and an omission over a list kept as
+    controls
     (`tests/forms/test_resolvers.py::test_modelform_null_on_a_nullable_array_column_stores_null`);
     a model `clean()` filling a `null=True` integer column a consumer `CharField` cleaned
     empty (create omitted, create and update `null`) is written, sync and async
     (`tests/forms/test_resolvers.py::test_modelform_null_a_model_clean_fills_on_a_nullable_column_writes_the_models_value`);
-    a create omitting a `null=True` column keeps a `default=7`, writes a checkbox's `False`
-    over a `default=True` or `default=False` column and stores `NULL` under a `db_default`,
-    sync and async
+    a create omitting a `null=True` column keeps a `default=7`, writes a checkbox's
+    `False` over a `default=True` or `default=False` column and stores `NULL` under a
+    `db_default`, sync and async
     (`tests/forms/test_resolvers.py::test_modelform_create_omitting_a_nullable_column_with_a_default_keeps_djangos_answer`);
     a value a `get_form_kwargs` hook binds only under a `SplitDateTimeWidget`'s or
     `SelectDateWidget`'s part keys over such a column with no default is written, sync and
     async
     (`tests/forms/test_resolvers.py::test_modelform_create_omitting_a_field_a_hook_binds_under_its_widget_parts_writes_it`);
     a `""` a `clean_value` (create and update) or a `get_form_kwargs` binding sets on an
-    integer, decimal, date or UUID column is the
-    column's own `to_python` refusal (code `invalid`, Django's message) on a `null=True`
-    column and its `null` error on a `null=False` twin, nothing written
+    integer, decimal, date or UUID column is the column's own `to_python` refusal (code
+    `invalid`, Django's message) on a `null=True` column and its `null` error on a
+    `null=False` twin, nothing written
     (`tests/forms/test_resolvers.py::test_modelform_blank_consumer_code_sets_is_the_columns_own_refusal`),
     while a `to_python` raising another exception names no column and the save's own
     `ValueError` propagates
     (`tests/forms/test_resolvers.py::test_modelform_blank_a_nullable_column_to_python_refuses_otherwise_is_not_named`);
-    an `isPrivate: null` the consumer form resolves (a
-    `clean_is_private`, a `get_form_kwargs` override, a `disabled` field, a declared field
-    `Meta.fields` / `Meta.exclude` leaves out) writes with empty `errors`
-    (`::test_modelform_null_the_consumer_form_resolves_is_written`); a consumer
-    `add_prefix` override names the key the package binds and reads
-    (`::test_modelform_create_binds_and_reads_through_the_form_add_prefix`), and a
-    `get_form_kwargs` binding its own prefixed copy of `data` or of `files` (a plain
+    an `isPrivate: null` the consumer form resolves (a `clean_is_private`, a
+    `get_form_kwargs` override, a `disabled` field, a declared field `Meta.fields` /
+    `Meta.exclude` leaves out) writes with empty `errors`
+    (`tests/forms/test_resolvers.py::test_modelform_null_the_consumer_form_resolves_is_written`);
+    a consumer `add_prefix` override names the key the package binds and reads
+    (`tests/forms/test_resolvers.py::test_modelform_create_binds_and_reads_through_the_form_add_prefix`),
+    and a `get_form_kwargs` binding its own prefixed copy of `data` or of `files` (a plain
     `dict`) keeps it while the package re-keys the other, a bare immutable `QueryDict` and
     `MultiValueDict` are re-keyed into copies, data holding a prefixed key beside a bare
     one is left as bound, a `source` key no field names stays bare for the form's
     `clean()`, and a files `dict` the hook keeps a reference to reads unchanged after the
-    write (`::test_update_under_a_prefix_never_mutates_the_bound_files_mapping`)
-    (`::test_update_under_a_half_rekeyed_prefix_binds_both_mappings`);
+    write
+    (`tests/forms/test_resolvers.py::test_update_under_a_prefix_never_mutates_the_bound_files_mapping`)
+    (`tests/forms/test_resolvers.py::test_update_under_a_half_rekeyed_prefix_binds_both_mappings`);
     **a field whose widget reads several keys** (package-only: fakeshop declares no such
     form field and runs on SQLite, which has no `ArrayField`) — on PostgreSQL a
     `SplitArrayField` (text and integer elements, required and optional,
     `remove_trailing_nulls` both ways, a nullable-element column, a column default,
     unprefixed and prefixed) writes the list sent on create and update, `[]` included
-    (`::test_modelform_split_array_field_writes_the_list_sent`), keeps the stored list on
-    an update omitting it and the column default on a create omitting it
-    (`::test_modelform_split_array_field_omitted_keeps_the_stored_list`), refuses a list
-    longer than `size`, sent or an omitted field's stored list, as `max_length` with nothing written
-    (`::test_modelform_split_array_field_longer_than_size_is_refused`), and answers an
-    explicit `null` with the column's `null` error
-    (`::test_modelform_split_array_field_explicit_null_is_the_column_null_error`), sync
-    and async, reads the whole list a `doseq` `QueryDict` or a hook's own prefixed copy
-    holds (`::test_modelform_split_array_field_reads_a_hook_bound_mapping`), and a
-    `disabled` one keeps a stored list longer than `size`
-    (`::test_modelform_disabled_split_array_field_keeps_a_stored_list_past_size`); live, a
-    `SplitDateTimeField` over `ScalarSpecimen.occurred_at` writes the datetime sent and
-    keeps it when omitted, unprefixed, under the form's prefix and beside a `get_form`'s
-    own prefixed copy
+    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_writes_the_list_sent`),
+    keeps the stored list on an update omitting it and the column default on a create
+    omitting it
+    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_omitted_keeps_the_stored_list`),
+    refuses a list longer than `size`, sent or an omitted field's stored list, as
+    `max_length` with nothing written
+    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_longer_than_size_is_refused`),
+    and answers an explicit `null` with the column's `null` error
+    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_explicit_null_is_the_column_null_error`),
+    sync and async, reads the whole list a `doseq` `QueryDict` or a hook's own prefixed
+    copy holds
+    (`tests/forms/test_resolvers.py::test_modelform_split_array_field_reads_a_hook_bound_mapping`),
+    and a `disabled` one keeps a stored list longer than `size`
+    (`tests/forms/test_resolvers.py::test_modelform_disabled_split_array_field_keeps_a_stored_list_past_size`);
+    live, a `SplitDateTimeField` over `ScalarSpecimen.occurred_at` writes the datetime
+    sent and keeps it when omitted, unprefixed, under the form's prefix and beside a
+    `get_form`'s own prefixed copy
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_split_datetime_form_field_writes_the_datetime_sent`),
-    and a `get_form_kwargs` binding each value's text is the masked `AttributeError`
-    with nothing written through it on create, update and an update omitting it
-    (`::test_posted_text_over_a_split_datetime_widget_is_a_masked_decompress_error`)
+    and a `get_form_kwargs` binding each value's text is the masked `AttributeError` with
+    nothing written through it on create, update and an update omitting it
+    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_posted_text_over_a_split_datetime_widget_is_a_masked_decompress_error`)
     while the same hook over the one-key `DateTimeField` stores the datetime
-    (`::test_posted_text_over_a_one_key_datetime_widget_is_parsed_and_stored`); a filter
-    form `__init__` doing the same over nested split widgets is the same masked error
+    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_posted_text_over_a_one_key_datetime_widget_is_parsed_and_stored`);
+    a filter form `__init__` doing the same over nested split widgets is the same masked
+    error
     (`examples/fakeshop/test_query/test_filter_widget_binding_api.py::test_split_datetime_widgets_bound_to_their_text_are_a_masked_decompress_error`);
-    a datetime whose wall clock in the current time zone leaves years 1..9999 is the
-    split field's `invalid` error with nothing written on create, update and an update
-    omitting it over such a stored value, sync and async
+    a datetime whose wall clock in the current time zone leaves years 1..9999 is the split
+    field's `invalid` error with nothing written on create, update and an update omitting
+    it over such a stored value, sync and async
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_split_datetime_the_current_time_zone_cannot_present_is_the_field_error`,
-    `::test_split_update_omitting_a_stored_datetime_the_zone_cannot_present_is_the_field_error`,
-    `::test_async_form_write_holds_the_zone_and_hook_refusals`), a `clean_occurred_on`
-    answering an aware datetime whose date leaves years 1..9999 is the `occurredOn`
-    `invalid` error (`::test_clean_hook_datetime_the_date_column_cannot_store_is_the_field_error`),
+    `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_split_update_omitting_a_stored_datetime_the_zone_cannot_present_is_the_field_error`,
+    `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_async_form_write_holds_the_zone_and_hook_refusals`),
+    a `clean_occurred_on` answering an aware datetime whose date leaves years 1..9999 is
+    the `occurredOn` `invalid` error
+    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_clean_hook_datetime_the_date_column_cannot_store_is_the_field_error`),
     and a nested split range bound the same is the filter's `FILTER_INVALID`
     (`examples/fakeshop/test_query/test_filter_widget_binding_api.py::test_a_nested_split_range_bound_the_zone_cannot_present_is_filter_invalid`);
     a consumer `MultiValueField` over a text column (no fakeshop form declares one) does
     the same unprefixed, prefixed, from a `MultiValueDict` a `get_form_kwargs` binds and
     beside a hook's own prefixed copy
-    (`::test_modelform_multi_widget_field_writes_the_compressed_value`); the padding, the
-    refusal (also from a `MultiValueDict`, a `doseq` `QueryDict` and a hook's prefixed
-    copy), a `disabled` field's stored value and an omitted field's initial under a
-    split widget run on SQLite through a driver-free `SplitArrayWidget` double
-    (`::test_modelform_split_array_widget_binds_each_element_padded_to_size`,
-    `::test_modelform_split_array_widget_value_past_size_is_refused`,
-    `::test_disabled_split_widget_field_keeps_its_stored_value_past_size`,
-    `::test_omitted_field_cleans_its_initial_under_a_split_widget`), and the key and entry
-    walk on its own in `tests/utils/test_widgets.py` (with a `decompress` that answers
-    no list, a `decompress` `ValidationError` kept, its `OverflowError` the value's `invalid`
-    refusal only when Django's native `to_current_timezone` also overflows, otherwise a
-    chained `ConfigurationError`, including a naive datetime and `USE_TZ=False`);
-    a consumer signed-32-bit epoch widget's overflow on a representable aware datetime is
-    a chained `ConfigurationError`, masked over HTTP with nothing written, while an
-    in-range epoch writes the datetime, with one widget call in either case
-    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_a_custom_widget_overflow_on_a_representable_datetime_is_a_configuration_error`); a value refused before
-    model validation inside `is_valid()` converts or binds it: a `clean_<field>`'s beside
-    a form error, a bounded decimal past `numeric` under a two-field and a conditional
-    `UniqueConstraint` and `unique_together` through the PostgreSQL stand-in, a model's own
-    `clean_fields` / `validate_unique` / `validate_constraints` each run once with the
-    refused column excluded, a `validate_unique` a `get_form` hook sets on the instance run
-    and kept, a form `clean()` skipping `super().clean()`, a disabled field's kept column
-    sent or omitted and a refused column the form declares no field for answered after
-    `is_valid()`
-    (`::test_a_hook_value_the_date_column_cannot_store_is_refused_beside_the_form_s_errors`,
-    `::test_update_through_a_disabled_lossy_date_field_keeps_the_stored_datetime`,
-    `::test_a_refused_column_without_a_form_field_is_answered_after_is_valid`,
-    `::test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check`,
-    `::test_model_validation_overrides_run_once_with_the_refused_column_excluded`,
-    `::test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept`,
-    `::test_a_form_clean_skipping_super_still_refuses_the_unstorable_value`), live over the
-    unique columns of `UniqueScalarSpecimen`, an `amount` SQLite would store past its
-    digits included
+    (`tests/forms/test_resolvers.py::test_modelform_multi_widget_field_writes_the_compressed_value`);
+    the padding, the refusal (also from a `MultiValueDict`, a `doseq` `QueryDict` and a
+    hook's prefixed copy), a `disabled` field's stored value and an omitted field's
+    initial under a split widget run on SQLite through a driver-free `SplitArrayWidget`
+    double
+    (`tests/forms/test_resolvers.py::test_modelform_split_array_widget_binds_each_element_padded_to_size`,
+    `tests/forms/test_resolvers.py::test_modelform_split_array_widget_value_past_size_is_refused`,
+    `tests/forms/test_resolvers.py::test_disabled_split_widget_field_keeps_its_stored_value_past_size`,
+    `tests/forms/test_resolvers.py::test_omitted_field_cleans_its_initial_under_a_split_widget`),
+    and the key and entry walk on its own in `tests/utils/test_widgets.py` (with a
+    `decompress` that answers no list, a `decompress` `ValidationError` kept, its
+    `OverflowError` the value's `invalid` refusal only when Django's native
+    `to_current_timezone` also overflows, otherwise a chained `ConfigurationError`,
+    including a naive datetime and `USE_TZ=False`); a consumer signed-32-bit epoch
+    widget's overflow on a representable aware datetime is a chained `ConfigurationError`,
+    masked over HTTP with nothing written, while an in-range epoch writes the datetime,
+    with one widget call in either case
+    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_a_custom_widget_overflow_on_a_representable_datetime_is_a_configuration_error`);
+    a value refused before model validation inside `is_valid()` converts or binds it: a
+    `clean_<field>`'s beside a form error, a bounded decimal past `numeric` under a
+    two-field and a conditional `UniqueConstraint` and `unique_together` through the
+    PostgreSQL stand-in, a model's own `clean_fields` / `validate_unique` /
+    `validate_constraints` each run once with the refused column excluded, a
+    `validate_unique` a `get_form` hook sets on the instance run and kept, a form
+    `clean()` skipping `super().clean()`, a disabled field's kept column sent or omitted
+    and a refused column the form declares no field for answered after `is_valid()`
+    (`tests/forms/test_resolvers.py::test_a_hook_value_the_date_column_cannot_store_is_refused_beside_the_form_s_errors`,
+    `tests/forms/test_resolvers.py::test_update_through_a_disabled_lossy_date_field_keeps_the_stored_datetime`,
+    `tests/forms/test_resolvers.py::test_a_refused_column_without_a_form_field_is_answered_after_is_valid`,
+    `tests/forms/test_resolvers.py::test_decimal_past_postgresql_numeric_is_refused_before_its_uniqueness_check`,
+    `tests/forms/test_resolvers.py::test_model_validation_overrides_run_once_with_the_refused_column_excluded`,
+    `tests/forms/test_resolvers.py::test_a_validate_unique_a_get_form_hook_sets_on_the_instance_runs_and_is_kept`,
+    `tests/forms/test_resolvers.py::test_a_form_clean_skipping_super_still_refuses_the_unstorable_value`),
+    live over the unique columns of `UniqueScalarSpecimen`, an `amount` SQLite would store
+    past its digits included
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_value_a_uniqueness_check_would_bind_is_the_field_error`,
-    `::test_form_decimal_postgresql_numeric_endpoint_under_a_conditional_constraint`); a
-    date check whose year the activated zone cannot bound answered as the date field's
-    `invalid` error, the validated fields' on an update omitting it, and duration text past
-    `timedelta`'s range as `forms.DurationField`'s `overflow` error, live, sync and async
+    `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_form_decimal_postgresql_numeric_endpoint_under_a_conditional_constraint`);
+    a date check whose year the activated zone cannot bound answered as the date field's
+    `invalid` error, the validated fields' on an update omitting it, and duration text
+    past `timedelta`'s range as `forms.DurationField`'s `overflow` error, live, sync and
+    async
     (`examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_year_the_current_time_zone_cannot_bound_is_the_field_error`,
-    `::test_update_omitting_a_stored_unbounded_year_is_the_validated_fields_error`,
-    `::test_span_text_no_timedelta_holds_is_the_field_error`,
-    `::test_async_write_answers_the_same_errors`); and
-    a form `clean()`'s own `OverflowError`, any other exception and a plain form's
-    propagating (`tests/forms/test_resolvers.py::test_an_exception_naming_no_unstorable_column_propagates_from_is_valid`,
-    `::test_an_overflow_inside_a_plain_form_s_is_valid_propagates`);
+    `examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_update_omitting_a_stored_unbounded_year_is_the_validated_fields_error`,
+    `examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_span_text_no_timedelta_holds_is_the_field_error`,
+    `examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_async_write_answers_the_same_errors`);
+    and a form `clean()`'s own `OverflowError`, any other exception and a plain form's
+    propagating
+    (`tests/forms/test_resolvers.py::test_an_exception_naming_no_unstorable_column_propagates_from_is_valid`,
+    `tests/forms/test_resolvers.py::test_an_overflow_inside_a_plain_form_s_is_valid_propagates`);
     **the `get_form_kwargs` / `get_form` hook** — an override injecting `user` and one
     scoping a `ModelChoiceField.queryset` (input shape unchanged); **partial-update
     disabled omitted fields at the unit tier** — omitted scalar / FK / M2M preserved from

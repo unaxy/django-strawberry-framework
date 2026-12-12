@@ -8,7 +8,7 @@ Companion to [`spec-020-list_field-0_0_7.md`][spec-020]. The spec is the contrac
 
 **Why `list_field.py`.** `docs/TREE.md` places a single-file subsystem as a flat module at the package root, and the flat module pairs with `tests/test_list_field.py` by the `tests/test_<module>.py` mirror rule. `connection.py` holds the Relay connection field, a richer API (edges, `pageInfo`, cursors); putting both primitives there would mix two return-shape contracts in one module.
 
-**Why the target guards live here.** `list_field.py::_validate_djangotype_target` and `::_validate_relay_djangotype_target` are imported by `connection.py` and `relay.py`, so "registered target" means one thing at every field entry point and a guard change lands once.
+**Why the target guards live here.** `list_field.py::_validate_djangotype_target` and `list_field.py::_validate_relay_djangotype_target` are imported by `connection.py` and `relay.py`, so "registered target" means one thing at every field entry point and a guard change lands once.
 
 **Rejected alternatives.**
 

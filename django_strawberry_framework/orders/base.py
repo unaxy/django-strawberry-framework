@@ -2,11 +2,11 @@
 
 ``RelatedOrder`` resolves an ordering branch's target ``OrderSet`` on first read.
 It combines the cookbook's ``django_graphene_filters/orders.py::BaseRelatedOrder``
-and ``::RelatedOrder`` in one public declaration (spec-028 Decision 2).
-``RelatedOrder`` inherits lazy resolution through ``RelatedSetTargetMixin``, imported
-from ``django_strawberry_framework.sets_mixins``. ``RelatedSetTargetMixin`` inherits
-the resolver from ``LazyRelatedClassMixin``. The shared import keeps order
-construction independent of the filter subsystem.
+and ``django_graphene_filters/orders.py::RelatedOrder`` in one public declaration
+(spec-028 Decision 2). ``RelatedOrder`` inherits lazy resolution through
+``RelatedSetTargetMixin``, imported from ``django_strawberry_framework.sets_mixins``.
+``RelatedSetTargetMixin`` inherits the resolver from ``LazyRelatedClassMixin``. The
+shared import keeps order construction independent of the filter subsystem.
 
 Declare a ``RelatedOrder`` as an ``OrderSet`` class attribute. When
 ``field_name`` is omitted, use the declaration name as the ORM relation path.

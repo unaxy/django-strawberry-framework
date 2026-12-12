@@ -98,7 +98,7 @@ class CategoryType(TenantScopedType):
         fields = "__all__"
 ```
 
-`Meta` validation must reject a future-surface key rather than silently accept noop config: a key naming a feature whose spec has not shipped raises [`ConfigurationError`][glossary-configurationerror], and so does any key in neither the allowed nor the deferred set (the typo guard). The two sets are `django_strawberry_framework/types/base.py::ALLOWED_META_KEYS` and `::DEFERRED_META_KEYS`, and a key moves from deferred to allowed in the change that ships its feature. `aggregate_class`, `fields_class`, and `search_fields` are the deferred set.
+`Meta` validation must reject a future-surface key rather than silently accept noop config: a key naming a feature whose spec has not shipped raises [`ConfigurationError`][glossary-configurationerror], and so does any key in neither the allowed nor the deferred set (the typo guard). The two sets are `django_strawberry_framework/types/base.py::ALLOWED_META_KEYS` and `django_strawberry_framework/types/base.py::DEFERRED_META_KEYS`, and a key moves from deferred to allowed in the change that ships its feature. `aggregate_class`, `fields_class`, and `search_fields` are the deferred set.
 
 ```python
 # Minimal, scalars only
@@ -146,7 +146,7 @@ Field-selection defaults: when neither `fields` nor `exclude` is declared on `Me
 
 ## [Scalar field conversion][glossary-scalar-field-conversion]
 
-The converter layer mirrors graphene-django's coverage but emits Strawberry/Python-native types instead of graphene field instances. The map itself is `django_strawberry_framework/types/converters.py::SCALAR_MAP`, and `::scalar_for_field` is the single lookup shared by field conversion and filter-input conversion, so a column resolves to the same scalar on both sides.
+The converter layer mirrors graphene-django's coverage but emits Strawberry/Python-native types instead of graphene field instances. The map itself is `django_strawberry_framework/types/converters.py::SCALAR_MAP`, and `django_strawberry_framework/types/converters.py::scalar_for_field` is the single lookup shared by field conversion and filter-input conversion, so a column resolves to the same scalar on both sides.
 
 `CharField`, `TextField`, `SlugField`, `EmailField`, `URLField`, `GenericIPAddressField` -> `str`
 
@@ -210,8 +210,8 @@ The first reader of a given `(model, field_name)` (a `DjangoType`, or a `FilterS
 `django_strawberry_framework/types/converters.py::convert_choices_to_enum`, signature `(field, type_name) -> type[Enum]`:
 
 1. Check `registry.get_enum(field.model, field.name)`; if a cached enum exists, return it unchanged. The cache check comes first so a cached column never re-derives a name or re-runs the rejections.
-2. Compute `enum_name = choice_enum_name(type_name, field.name)` (`<TypeName><FieldName>Enum`; `::choice_enum_name` is the one name template the serializer and form flavors' generated choice enums share, so all three publish into the one schema namespace by the same rule).
-3. Delegate the build to `::build_enum_from_choices`, which owns every rule below, passing `include_blank=field.blank and field.empty_strings_allowed` (see "Blank member" below).
+2. Compute `enum_name = choice_enum_name(type_name, field.name)` (`<TypeName><FieldName>Enum`; `django_strawberry_framework/types/converters.py::choice_enum_name` is the one name template the serializer and form flavors' generated choice enums share, so all three publish into the one schema namespace by the same rule).
+3. Delegate the build to `django_strawberry_framework/types/converters.py::build_enum_from_choices`, which owns every rule below, passing `include_blank=field.blank and field.empty_strings_allowed` (see "Blank member" below).
 4. Cache via `registry.register_enum(field.model, field.name, enum_cls)` and return the enum class.
 
 `build_enum_from_choices(choice_pairs, enum_name, *, source_label, include_blank=False)` is the shared core, and it is shared on purpose: the DRF serializer `ChoiceField` / `MultipleChoiceField` / `ListField(child=ChoiceField)` path (`django_strawberry_framework/rest_framework/serializer_converter.py`) builds its enums through the same function, and so does a `ModelForm` choice field admitting fewer of its column's values (`django_strawberry_framework/forms/inputs.py::_field_triple_and_spec`, from the column's pairs the field admits), so the rejections and the sanitization rules cannot drift between the flavors. `source_label` names the offending field in every raised message — `"Model.field"` on the read side, the serializer or form field on the others — so every caller shares one message shape. The key spaces stay separate: the read side keys the cache on `(model, field_name)`, the serializer side on the descriptor-derived enum name, and the form side builds one enum per generated input class, named `<InputTypeName><FieldName>Enum`.
@@ -419,7 +419,7 @@ registry behaviour
 
 FK / reverse / M2M relation field generation
 
-the declaration refusal of a `GenericForeignKey` (`tests/types/test_generic_foreign_key.py::test_generic_foreign_key_raises_configuration_error`, `::test_generic_foreign_key_works_if_excluded`) and of a visible reverse `GenericRel` (`::test_visible_reverse_generic_relation_is_refused_at_declaration`, `::test_consumer_authored_reverse_generic_relation_is_exempt`) and the forward `ForeignObject` mapping (`tests/types/test_base.py::test_multi_column_forward_foreign_object_maps_to_its_related_type` over explicit `Meta.fields` and `"__all__"`, required and nullable; execution in `examples/fakeshop/test_query/test_relation_link_api.py::test_generated_two_column_forward_link_resolves_every_parent`, `::test_generated_two_column_forward_link_id_selection_joins_the_parent`, `::test_generated_two_column_forward_link_round_trips_through_the_reverse_side` and `::test_generated_nullable_two_column_forward_link_resolves_absent_parents_to_null`)
+the declaration refusal of a `GenericForeignKey` (`tests/types/test_generic_foreign_key.py::test_generic_foreign_key_raises_configuration_error`, `tests/types/test_generic_foreign_key.py::test_generic_foreign_key_works_if_excluded`) and of a visible reverse `GenericRel` (`tests/types/test_generic_foreign_key.py::test_visible_reverse_generic_relation_is_refused_at_declaration`, `tests/types/test_generic_foreign_key.py::test_consumer_authored_reverse_generic_relation_is_exempt`) and the forward `ForeignObject` mapping (`tests/types/test_base.py::test_multi_column_forward_foreign_object_maps_to_its_related_type` over explicit `Meta.fields` and `"__all__"`, required and nullable; execution in `examples/fakeshop/test_query/test_relation_link_api.py::test_generated_two_column_forward_link_resolves_every_parent`, `examples/fakeshop/test_query/test_relation_link_api.py::test_generated_two_column_forward_link_id_selection_joins_the_parent`, `examples/fakeshop/test_query/test_relation_link_api.py::test_generated_two_column_forward_link_round_trips_through_the_reverse_side` and `examples/fakeshop/test_query/test_relation_link_api.py::test_generated_nullable_two_column_forward_link_resolves_absent_parents_to_null`)
 
 optimizer query counts on relation traversal
 
@@ -477,9 +477,9 @@ That deferred set is a live constraint on the example project: a `search_fields`
 
 The two upstream packages are read from the local checkouts AGENTS.md names: graphene-django at `~/projects/django-graphene-filters/.venv/lib/python*/site-packages/graphene_django`, strawberry-graphql-django at `~/projects/strawberry-django-main/strawberry_django`.
 
-graphene-django Meta and registry foundation: `graphene_django/types.py::DjangoObjectType` (with `::DjangoObjectTypeOptions` and `::construct_fields`), `graphene_django/registry.py::Registry`
+graphene-django Meta and registry foundation: `graphene_django/types.py::DjangoObjectType` (with `graphene_django/types.py::DjangoObjectTypeOptions` and `graphene_django/types.py::construct_fields`), `graphene_django/registry.py::Registry`
 
-graphene-django field conversion coverage: `graphene_django/converter.py::convert_django_field` and its `singledispatch` registrations, plus `::convert_django_field_with_choices` and `::convert_choice_field_to_enum` for the choices path
+graphene-django field conversion coverage: `graphene_django/converter.py::convert_django_field` and its `singledispatch` registrations, plus `graphene_django/converter.py::convert_django_field_with_choices` and `graphene_django/converter.py::convert_choice_field_to_enum` for the choices path
 
 strawberry-graphql-django type generation: `https://strawberry.rocks/docs/django/guide/types`
 

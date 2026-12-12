@@ -514,7 +514,7 @@ def test_registry_clear_does_not_import_the_auth_subsystem() -> None:
     exists on the registry once its owner module has been imported and
     self-registered, so clearing can never import an unloaded subsystem as a side
     effect. The finalizer's own guarded bind is the other half and is pinned by
-    ``::test_finalize_in_an_auth_free_process_never_imports_the_auth_subsystem``,
+    ``test_mutations.py::test_finalize_in_an_auth_free_process_never_imports_the_auth_subsystem``,
     which actually finalizes; this row does not.
     """
     run_in_fresh_process(
@@ -1189,8 +1189,8 @@ def test_gate_introspecting_the_mutation_object_raises_on_the_model_less_fields(
 # Register rider internals
 # ---------------------------------------------------------------------------
 
-# The reject message ``::derive_register_fields`` raises, named once so a reword of
-# the production string is a one-site sweep inside this file.
+# The reject message ``auth/mutations.py::derive_register_fields`` raises, named
+# once so a reword of the production string is a one-site sweep inside this file.
 _PROTECTED_FIELD_REJECT = (
     r"register_mutation\(\) cannot auto-expose protected user field\(s\) "
     r"\['is_staff'\].*PrivilegeRequiredUser"

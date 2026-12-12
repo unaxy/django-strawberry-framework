@@ -1716,20 +1716,25 @@ of truth.
 **Naming + dedupe.** The canonical `<Serializer>Input` / `<Serializer>PartialInput` is
 granted only when the shape's per-field identity **equals the identity the default,
 no-argument schema discovery produces** (`rest_framework/inputs.py::_default_full_shape_identity`,
-consumed by `::build_serializer_input_class`) — not merely when the shape happens to look
-full. A `get_serializer_for_schema()` hook returning a differently-shaped "full" field set
-therefore takes a descriptor-derived name; granting it the canonical name would let two
-distinct descriptors collide there at materialize. Any shape that differs (narrowed by
-`Meta.fields` / `Meta.exclude`,
-`optional_fields`-modified, or hook-varied) derives a **deterministic name from the
-descriptor** (a stable suffix), so two same-name-set-but-different-shape inputs get
-**distinct** names rather than silently colliding. Identical descriptors dedupe; two
-**distinct** descriptors that would still land on one generated name → a finalize-time
-[`ConfigurationError`][glossary-configurationerror] (the reused
-`materialize_generated_input_class` ledger raise, keyed by descriptor). The family ledger is per family; a name another family also derives (a model input, a `ModelForm` or serializer class whose name meets it, a filter or order input) is the cross-family type-name claim at [`utils/inputs.py::claim_generated_type_name`][utils-inputs]: identical fields merge into one type, and two shapes fail any schema serving both with Strawberry's `DuplicatedTypeName`, which [`DjangoSchema`][glossary-djangoschema] restates naming both mutations. `Meta.fields`
-/ `Meta.exclude` / `Meta.optional_fields` are normalized + fail-loud against the
-serializer's field set — a **bare string (including `"__all__"`)**, a duplicate, an
-unknown name, or an empty effective set raises
+consumed by `rest_framework/inputs.py::build_serializer_input_class`) — not merely when the
+shape happens to look full. A `get_serializer_for_schema()` hook returning a
+differently-shaped "full" field set therefore takes a descriptor-derived name; granting it
+the canonical name would let two distinct descriptors collide there at materialize. Any
+shape that differs (narrowed by `Meta.fields` / `Meta.exclude`, `optional_fields`-modified,
+or hook-varied) derives a **deterministic name from the descriptor** (a stable suffix), so
+two same-name-set-but-different-shape inputs get **distinct** names rather than silently
+colliding. Identical descriptors dedupe; two **distinct** descriptors that would still land
+on one generated name → a finalize-time [`ConfigurationError`][glossary-configurationerror]
+(the reused `materialize_generated_input_class` ledger raise, keyed by descriptor). The
+family ledger is per family; a name another family also derives (a model input, a
+`ModelForm` or serializer class whose name meets it, a filter or order input) is the
+cross-family type-name claim at
+[`utils/inputs.py::claim_generated_type_name`][utils-inputs]: identical fields merge into
+one type, and two shapes fail any schema serving both with Strawberry's
+`DuplicatedTypeName`, which [`DjangoSchema`][glossary-djangoschema] restates naming both
+mutations. `Meta.fields` / `Meta.exclude` / `Meta.optional_fields` are normalized +
+fail-loud against the serializer's field set — a **bare string (including `"__all__"`)**, a
+duplicate, an unknown name, or an empty effective set raises
 [`ConfigurationError`][glossary-configurationerror]. A `set` / `frozenset` `Meta.fields` raises too, since its order is the generated input's field order and folds into the input type name; `Meta.exclude`, `Meta.optional_fields` and `Meta.injected_fields` (and a `NestedSerializerConfig`'s `exclude` / `optional_fields`) accept one, stored sorted by `utils/canonical.py::canonical_sort_key` so the snapshot is the same under every `PYTHONHASHSEED` (`utils/inputs.py::normalize_field_name_sequence`'s `ordered` switch). There is **no `"__all__"`
 sentinel** for these keys: the package's `"__all__"` is the non-field-error envelope key
 alone, never a field selector, so an all-optional create input is expressed by listing
@@ -1810,19 +1815,19 @@ detection could not roll back an already-escaped cross-alias write. That covers 
 signal-less `QuerySet.update()` / `bulk_create` / raw-cursor paths by construction; a
 thread-scoped `pre_save` guard gives the `Model.save()` path an earlier, clearer error.
 The guard grants exactly **one** narrow, phase-scoped exception: a dedicated
-**authorization phase** (`::authorization_phase`) wraps only the single
-permission-evaluation call and permits statements on the explicitly identified **auth
-aliases** ([`utils/permissions.py`][utils-permissions]`::resolve_auth_aliases` — the
+**authorization phase** (`utils/write_transaction.py::authorization_phase`) wraps only the
+single permission-evaluation call and permits statements on the explicitly identified
+**auth aliases** ([`utils/permissions.py`][utils-permissions]`::resolve_auth_aliases` — the
 router's read answer for the user model, `auth.Permission` / `Group`, `contenttypes`, and
-`sessions.Session`, which resolving the lazy user reads), so a divergent read/write router that keeps auth off the write alias can
-still resolve the user + permission set. That boundary is **transactional and
-database-enforced, never lexical**: each non-pinned auth alias runs inside a
-`transaction.atomic` put in a **backend-enforced read-only mode**
-(`::_enforce_read_only_barrier` — PostgreSQL `SET TRANSACTION READ ONLY`, SQLite
-`PRAGMA query_only`, the latter read and restored to its prior value on exit so a
-pre-existing setting or an enclosing barrier survives — stack-safe) **and**
-unconditionally rolled back when the phase ends. Forced rollback alone is **not** a
-portable barrier even against ordinary writes (non-transactional tables and
+`sessions.Session`, which resolving the lazy user reads), so a divergent read/write router
+that keeps auth off the write alias can still resolve the user + permission set. That
+boundary is **transactional and database-enforced, never lexical**: each non-pinned auth
+alias runs inside a `transaction.atomic` put in a **backend-enforced read-only mode**
+(`utils/write_transaction.py::_enforce_read_only_barrier` — PostgreSQL
+`SET TRANSACTION READ ONLY`, SQLite `PRAGMA query_only`, the latter read and restored to
+its prior value on exit so a pre-existing setting or an enclosing barrier survives —
+stack-safe) **and** unconditionally rolled back when the phase ends. Forced rollback alone
+is **not** a portable barrier even against ordinary writes (non-transactional tables and
 implicitly-committed DDL escape it), so an ordinary write a permission backend attempts
 is refused by the database itself and discarded on rollback; a backend that cannot
 provide the read-only guarantee **fails closed** — the pipeline raises rather than route
@@ -1842,15 +1847,17 @@ resolves the lazy user.
 **Phase separation on the pinned connection.** Permission checks, decoding, hooks,
 validation, and save-kwargs preparation are **database-read-only**: on the pinned
 connection the guard rejects write-shaped SQL outside the flavor's write phase
-(`::pipeline_write_phase()`, opened for exactly `serializer.save()` / `Model.save()` +
-M2M / `form.save()` / `instance.delete()`). There the conservative comment-stripped
-allow-list (`::is_read_only_sql`) is **phase-ordering enforcement, not the atomicity
-boundary** — a false negative still executes inside the pinned transaction and rolls back
-with it. `serializer.save()` runs inside its own nested-`atomic` **savepoint**, rolled
-back *before* a caught DRF / Django `ValidationError` or `IntegrityError` converts into
-the [`FieldError`][glossary-fielderror-envelope] envelope, so a custom `save()` that
-wrote rows and then raised leaves no partial write. The exceptions are caught **outside**
-the atomic block: an `IntegrityError` escaping `save_base`'s savepoint-less inner atomic
+(`django_strawberry_framework/utils/write_transaction.py::pipeline_write_phase()`, opened
+for exactly `serializer.save()` / `Model.save()` + M2M / `form.save()` /
+`instance.delete()`). There the conservative comment-stripped allow-list
+(`django_strawberry_framework/utils/write_transaction.py::is_read_only_sql`) is
+**phase-ordering enforcement, not the atomicity boundary** — a false negative still
+executes inside the pinned transaction and rolls back with it. `serializer.save()` runs
+inside its own nested-`atomic` **savepoint**, rolled back *before* a caught DRF / Django
+`ValidationError` or `IntegrityError` converts into the
+[`FieldError`][glossary-fielderror-envelope] envelope, so a custom `save()` that wrote
+rows and then raised leaves no partial write. The exceptions are caught **outside** the
+atomic block: an `IntegrityError` escaping `save_base`'s savepoint-less inner atomic
 flags `needs_rollback`, which only the enclosing atomic's own rollback clears.
 
 The pipeline steps:
@@ -1869,9 +1876,10 @@ The pipeline steps:
    The located row's other field values are not snapshotted: a permission method, hook or
    validator that mutates the instance is trusted application code, and DRF's `update()`
    saves the instance as it finds it. Pk equality everywhere goes through the model pk field's own `to_python`
-   canonicalization (`::pks_match`), never a `str()` comparison — a `UUID` pk spells the
-   same row several ways, and a forged pk of the wrong shape must read as a mismatch.
-   `Meta.select_for_update` governs whether the locate takes a row lock.
+   canonicalization (`utils/write_transaction.py::pks_match`), never a `str()` comparison —
+   a `UUID` pk spells the same row several ways, and a forged pk of the wrong shape must
+   read as a mismatch. `Meta.select_for_update` governs whether the locate takes a row
+   lock.
 2. **Authorize** via the inherited `check_permission` / `Meta.permission_classes`,
    **before any relation decoding** — `create` authorizes the **raw input payload**
    with `instance=None`; `update` authorizes the located instance + the raw payload.
@@ -2691,8 +2699,9 @@ model_column_write_kind}` (the **backing** model-relation read the converter doe
 apply_type_visibility_async, related_visibility_queryset, reject_async_in_sync_context}`
 locate + relation-visibility + async-guard substrate (a re-spell here is a data-leak risk,
 not just a DRY nit); and the read-side
-[`types/converters.py`][types-converters]`::{convert_scalar, scalar_for_field,
-build_enum_from_choices, choice_enum_name}` keyed on the backing `models.Field` via `source` —
+[`types/converters.py`][types-converters] (`types/converters.py::convert_scalar`,
+`types/converters.py::scalar_for_field`, `types/converters.py::build_enum_from_choices`,
+`types/converters.py::choice_enum_name`) keyed on the backing `models.Field` via `source` —
 the enum core and the generated-enum name the read side and the serializer converter share
 (Decision 7).
 
@@ -3102,42 +3111,43 @@ same transport, different app.
   `prefetch_related` retained and no `.only(...)` introduced by the stashed optimizer plan —
   is package-internal below, because no `/graphql/` response carries the stash. An
   `updateItemViaSerializer` whose located row is deleted after authorization
-  (`::test_update_of_an_item_deleted_after_authorization_is_conflict_over_http`) returns
-  the `conflict` envelope after the witnessed re-INSERT, rolled back, as does the
+  (`test_products_api.py::test_update_of_an_item_deleted_after_authorization_is_conflict_over_http`)
+  returns the `conflict` envelope after the witnessed re-INSERT, rolled back, as does the
   multi-table `updateLendingDeskViaSerializer` deleted whole or only from the desk's own
-  table ([`test_library_inheritance_api.py`][test-library-inheritance-api]`::test_lending_desk_update_of_a_row_deleted_after_authorization_is_conflict_over_http`).
+  table
+  ([`test_library_inheritance_api.py`][test-library-inheritance-api]`::test_lending_desk_update_of_a_row_deleted_after_authorization_is_conflict_over_http`).
   A custom `create()` / `update()` saving a proxy or multi-table child row of the
-  serializer's model answers its payload, a child saved over a stored parent row on
-  create included, and an INSERT through the concrete base under a proxy model is no re-INSERT
+  serializer's model answers its payload, a child saved over a stored parent row on create
+  included, and an INSERT through the concrete base under a proxy model is no re-INSERT
   ([`test_library_inheritance_api.py`][test-library-inheritance-api]`::test_a_serializer_returning_a_row_of_its_models_family_answers_the_payload`,
-  `::test_a_create_promoting_a_stored_venue_to_a_child_is_its_insert`,
-  `::test_an_update_restoring_its_row_through_a_class_outside_the_family_answers_the_payload`);
-  such a row's refused save names its `None` column, a parent-table or a child-table
-  one, and a refused save of the concrete base, a multi-table parent or an unrelated
-  model is the `"__all__"` envelope
+  `test_library_inheritance_api.py::test_a_create_promoting_a_stored_venue_to_a_child_is_its_insert`,
+  `test_library_inheritance_api.py::test_an_update_restoring_its_row_through_a_class_outside_the_family_answers_the_payload`);
+  such a row's refused save names its `None` column, a parent-table or a child-table one,
+  and a refused save of the concrete base, a multi-table parent or an unrelated model is
+  the `"__all__"` envelope
   ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]`::test_a_serializer_names_the_null_of_a_refused_row_of_its_models_family`).
   An `updateItemViaSerializer` whose category delete cascaded to the row after
-  authorization (`::test_item_update_whose_category_delete_cascaded_to_the_row_is_conflict_over_http`:
-  the omitted category and another named category through DRF's
-  `UniqueTogetherValidator` `DoesNotExist`, the named one through the relation's
-  `invalid`) and an
+  authorization
+  (`test_products_api.py::test_item_update_whose_category_delete_cascaded_to_the_row_is_conflict_over_http`:
+  the omitted category and another named category through DRF's `UniqueTogetherValidator`
+  `DoesNotExist`, the named one through the relation's `invalid`) and an
   `updatePrintingViaSerializer` naming the edition that vanished with the row
   (`test_library_api.py::test_update_whose_row_vanished_before_validation_failed_is_conflict_over_http`)
-  return `conflict`, the located-row probe the last read, rolled back.
-  A `createItemHoldViaSerializer` leaving `itemId` out or sending it `null`
-  (`::test_create_item_hold_null_item_is_a_field_error`, the omission also over
-  `/graphql-async/`) answers the `itemId` `null` error the model and `ModelForm`
+  return `conflict`, the located-row probe the last read, rolled back. A
+  `createItemHoldViaSerializer` leaving `itemId` out or sending it `null`
+  (`test_products_api.py::test_create_item_hold_null_item_is_a_field_error`, the omission
+  also over `/graphql-async/`) answers the `itemId` `null` error the model and `ModelForm`
   flavors answer, with no row written; a `create()` / `update()` that swallows the row's
   refused save, or fails another write (directly, through a helper, or a delete the
-  collector refuses), answers the
-  envelope, one that raises over the row's refusal (`from` it, without `from` or `from
-  None` in the handler, a helper or a class `__exit__`) keeps its `null`, a second
-  hold refused inside the write is named by its own `itemId`, and a receiver of the row
-  failing (a startup `post_save` one after the save completed, or a `pre_save` one the
-  `create()` / `update()` connects) is never its `null`
-  (`::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
-  `::test_a_startup_post_save_receiver_failure_answers_as_raised`,
-  `::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`)
+  collector refuses), answers the envelope, one that raises over the row's refusal (`from`
+  it, without `from` or `from
+  None` in the handler, a helper or a class `__exit__`) keeps its `null`, a second hold
+  refused inside the write is named by its own `itemId`, and a receiver of the row failing
+  (a startup `post_save` one after the save completed, or a `pre_save` one the `create()` /
+  `update()` connects) is never its `null`
+  (`test_save_time_refused_row_api.py::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
+  `test_save_time_refused_row_api.py::test_a_startup_post_save_receiver_failure_answers_as_raised`,
+  `test_save_time_refused_row_api.py::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`)
   ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]).
 - **Package-internal** ([`tests/rest_framework/`][test-rest-framework]):
   - `tests/rest_framework/test_resolvers.py::test_serializer_write_refuses_a_decimal_past_postgresql_numeric`
@@ -3147,46 +3157,47 @@ same transport, different app.
     `numeric`'s format over a column with no `max_digits`, non-null and nullable, and a
     zero past the exponent limit over a bounded column, with the field's `invalid` error
     and nothing written, on create and update;
-    `::test_serializer_write_stores_a_decimal_within_postgresql_numeric` writes a
-    decimal `numeric` holds through the same alias.
+    `tests/rest_framework/test_resolvers.py::test_serializer_write_stores_a_decimal_within_postgresql_numeric`
+    writes a decimal `numeric` holds through the same alias.
   - `tests/rest_framework/test_resolvers.py::test_serializer_duration_past_the_backend_integer_is_refused_before_its_uniqueness_query`
     — a duration past 64 bits of microseconds under `unique=True`, `unique_together` and a
     conditional `UniqueConstraint` is the field's `invalid` error before DRF's uniqueness
     validator binds it, on create and update, and one that fits is written;
-    `::test_serializer_validate_setting_an_aware_unique_time_is_refused_after_is_valid`
+    `tests/rest_framework/test_resolvers.py::test_serializer_validate_setting_an_aware_unique_time_is_refused_after_is_valid`
     refuses an aware time `validate()` sets after every validator ran, and
-    `::test_serializer_hold_passes_a_non_mapping_value_on_to_drf` passes a
-    `to_internal_value` override's non-mapping value through untouched. Live, over
+    `tests/rest_framework/test_resolvers.py::test_serializer_hold_passes_a_non_mapping_value_on_to_drf`
+    passes a `to_internal_value` override's non-mapping value through untouched. Live, over
     `UniqueScalarSpecimen`, a `validate_opened_at` instant past year 9999 in UTC under
     `unique_together`, an aware unique time and an `amount` SQLite would store past its
     digits
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_value_a_uniqueness_check_would_bind_is_the_field_error`),
-    and on PostgreSQL a digitless `amount` past `numeric`'s server-version boundary,
-    with a field hook that changes a fitting input before an explicit
-    `UniqueTogetherValidator` queries it
-    (`::test_serializer_decimal_postgresql_numeric_endpoint_with_a_digitless_field`,
-    `::test_serializer_decimal_field_hook_operand_is_checked_at_uniqueness_query`).
+    and on PostgreSQL a digitless `amount` past `numeric`'s server-version boundary, with a
+    field hook that changes a fitting input before an explicit `UniqueTogetherValidator`
+    queries it
+    (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_serializer_decimal_postgresql_numeric_endpoint_with_a_digitless_field`,
+    `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_serializer_decimal_field_hook_operand_is_checked_at_uniqueness_query`).
   - `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_a_uniqueness_validator_cannot_bind_is_the_item_error`
     — a duration past 64 bits of microseconds in a single, `many=True` and two-deep nested
     item under `unique=True`, `unique_together` and a conditional `UniqueConstraint` is
     the item field's `invalid` error at its dotted path before the bind, on create and
     partial update, and one that fits reaches the consumer's `create()` / `update()`;
-    `::test_serializer_nested_duration_a_constraint_condition_binds_is_the_item_error`
+    `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_a_constraint_condition_binds_is_the_item_error`
     refuses it in a conditional constraint's `condition` (a `condition_fields` entry);
-    `::test_serializer_nested_duration_only_a_validator_bind_holds` refuses it under
-    `unique_for_date` and leaves a nested duration no validator binds to the consumer's
-    `create()`; `::test_serializer_declared_unique_validator_over_another_model_holds_its_bind`
+    `tests/rest_framework/test_resolvers.py::test_serializer_nested_duration_only_a_validator_bind_holds`
+    refuses it under `unique_for_date` and leaves a nested duration no validator binds to
+    the consumer's `create()`;
+    `tests/rest_framework/test_resolvers.py::test_serializer_declared_unique_validator_over_another_model_holds_its_bind`
     holds a declared `UniqueValidator` over another model on a root serializer-only field
     and a plain nested `Serializer`;
-    `::test_serializer_together_value_drf_binds_in_no_query_is_not_held` writes a nested
-    duration beside a `null` partner unheld, holds it under `nulls_distinct=False` and keeps
-    DRF's `required` error for an omitted partner;
-    `::test_serializer_together_condition_value_is_held_only_where_drf_queries` follows
-    the installed DRF's changed-field decision, asked by the same write with a fitting
-    duration: an update whose constraint fields are unchanged is held only where that
-    DRF queries for a changed condition-only field;
-    `::test_serializer_unique_for_date_value_is_held_only_with_its_date` keeps DRF's
-    `required` error for a missing `date_field`;
+    `tests/rest_framework/test_resolvers.py::test_serializer_together_value_drf_binds_in_no_query_is_not_held`
+    writes a nested duration beside a `null` partner unheld, holds it under
+    `nulls_distinct=False` and keeps DRF's `required` error for an omitted partner;
+    `tests/rest_framework/test_resolvers.py::test_serializer_together_condition_value_is_held_only_where_drf_queries`
+    follows the installed DRF's changed-field decision, asked by the same write with a
+    fitting duration: an update whose constraint fields are unchanged is held only where
+    that DRF queries for a changed condition-only field;
+    `tests/rest_framework/test_resolvers.py::test_serializer_unique_for_date_value_is_held_only_with_its_date`
+    keeps DRF's `required` error for a missing `date_field`;
     `django_strawberry_framework/utils/query_bind.py::guard_query` holds only
     parameters that survive the validator's actual ORM compilation. Live, a nested
     `UniqueScalarSpecimen`
@@ -3377,7 +3388,8 @@ same transport, different app.
   `examples/fakeshop/test_query/test_write_id_exact_value_api.py::test_a_collation_only_id_names_no_row_at_a_write_site`
   — the `serializerUpdate*` `id` and the single relation ids (pk, `relay.NodeID` column,
   raw key) equal to a SQLite `NOCASE` key only through the collation answer as an absent
-  id does, sync and async; `::test_a_collation_only_relation_id_stays_refused_by_the_set_decode`
+  id does, sync and async;
+  `examples/fakeshop/test_query/test_write_id_exact_value_api.py::test_a_collation_only_relation_id_stays_refused_by_the_set_decode`
   pins the many-relation members.
 - **Cross-cutting.** The full suite is green at the 100% coverage gate
   (`fail_under = 100`); the `036` / `038` mutation surfaces and the read side keep their

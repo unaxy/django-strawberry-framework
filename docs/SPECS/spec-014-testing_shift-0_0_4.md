@@ -26,7 +26,7 @@ The optimizer publishes its plan for introspection as the `dst_optimizer_plan` c
 ## Optimizer extension behavior across the tiers
 Optimizer extension cases in `tests/optimizer/test_extension.py` belong in the live tier wherever the behavior is consumer-visible. The live tier carries:
 - [Strictness mode][glossary-strictness-mode] is asserted over HTTP by test-local `/graphql/` holders armed with `strictness="raise"`, for example `examples/fakeshop/test_query/test_combined_visibility_api.py::test_strictness_raise_plans_a_combined_child`.
-- Queryset cooperation is covered by `examples/fakeshop/test_query/test_library_api.py::test_library_consumer_prefetched_queryset_cooperates_with_optimizer_over_http`, and custom `Prefetch(...)` objects carrying shaped querysets are served live by `examples/fakeshop/test_query/test_combined_visibility_api.py::test_consumer_prefetch_of_a_combined_queryset_serves_its_rows` and `::test_hinted_prefetch_of_a_combined_queryset_serves_its_rows`.
+- Queryset cooperation is covered by `examples/fakeshop/test_query/test_library_api.py::test_library_consumer_prefetched_queryset_cooperates_with_optimizer_over_http`, and custom `Prefetch(...)` objects carrying shaped querysets are served live by `examples/fakeshop/test_query/test_combined_visibility_api.py::test_consumer_prefetch_of_a_combined_queryset_serves_its_rows` and `examples/fakeshop/test_query/test_combined_visibility_api.py::test_hinted_prefetch_of_a_combined_queryset_serves_its_rows`.
 Layer-3 features are outside this spec's scope, each owned by its own spec or card: filters, orders, permissions, Relay nodes, [`DjangoConnectionField`][glossary-djangoconnectionfield], fieldsets, and aggregates.
 
 <!-- LINK DEFINITIONS -->

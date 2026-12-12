@@ -101,7 +101,7 @@ Spec: [Resolver sentinel keys][spec-003-sentinel] and
   the resolver can rebuild the runtime branch from `info.path`; that asymmetry is in inputs, not in
   the format. Two mirrored private formatters held in step by an instruction drift on the first edit
   to one side, so `django_strawberry_framework/optimizer/plans.py::resolver_key` and
-  `::runtime_path_from_info` are imported by both.
+  `django_strawberry_framework/optimizer/plans.py::runtime_path_from_info` are imported by both.
 - **No separate elision predicate on the resolver side.** The forward resolver walks `info.path` once
   for both the B2 elision check and the B3 strictness check; a predicate per check would walk the
   same linked list twice per resolved field on the hot path.

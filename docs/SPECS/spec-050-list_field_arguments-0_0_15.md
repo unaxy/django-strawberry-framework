@@ -1978,8 +1978,8 @@ which are functions in `test_list_field_async_api.py`, or given with their modul
     `[offset:offset + effective_ceiling]`; the captured SQL keeps the policy `LIMIT` and adds
     the `OFFSET` (`LIMIT 100 OFFSET 2` under the default policy and offset 2).
     `tests/test_resource_policy.py::test_bounded_rows_window_parameter_matrix` and
-    `::test_bounded_rows_slices_with_offset_and_requested_limit` pin the same arithmetic at the
-    bounding seam.
+    `tests/test_resource_policy.py::test_bounded_rows_slices_with_offset_and_requested_limit`
+    pin the same arithmetic at the bounding seam.
 20. The omitted/all-null branch is asserted against a LEGACY REFERENCE FIELD mounted beside
     the current one, not against the absence of an argument error and not against a second
     run of the current implementation. The test-only field's resolver composes the no-argument

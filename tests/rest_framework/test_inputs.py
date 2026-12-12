@@ -774,9 +774,9 @@ def test_descriptor_name_distinguishes_relation_target_model() -> None:
 # ``::test_create_shelf_via_hook_narrowed_serializer_recovers_unsupported_default_field``
 # (an unsupported ``SlugRelatedField(many=True)`` default field a schema hook narrows away).
 # The companion discovery-error -> None branch is earned live by the same suite's
-# ``::test_create_shelf_via_schema_hook_serializer_executes_over_http``. The converter's
-# non-PK relation rejects are covered by ``test_converter.py``; the pure-function name
-# derivation is unit-tested above by
+# ``test_library_api.py::test_create_shelf_via_schema_hook_serializer_executes_over_http``.
+# The converter's non-PK relation rejects are covered by ``test_converter.py``; the
+# pure-function name derivation is unit-tested above by
 # ``test_descriptor_name_distinguishes_relation_target_model``.
 
 

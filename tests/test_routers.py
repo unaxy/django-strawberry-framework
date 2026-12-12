@@ -6218,7 +6218,8 @@ def test_the_stop_aware_schema_covers_every_upstream_schema_read() -> None:
 # process-wide ledger the fixture below clears on both sides, the discipline
 # ``tests/auth/test_mutations.py``'s autouse fixture follows), and importing the
 # opt-in auth subsystem at collection time would leave it in ``sys.modules``
-# where ``::test_revalidation_resolves_its_session_store_outside_the_opt_in_auth_package``
+# where
+# ``test_routers.py::test_revalidation_resolves_its_session_store_outside_the_opt_in_auth_package``
 # reads it. Every auth import below is therefore function-local.
 # ---------------------------------------------------------------------------
 

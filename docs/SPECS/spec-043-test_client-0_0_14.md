@@ -1177,15 +1177,17 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
 3. **`operation_name` dispatch.** A two-operation document with
    `operation_name="ItemNames"` executes only the named second operation; the
    same document with no `operation_name` executes the first operation on
-   this Strawberry endpoint (`::test_operation_name_dispatch_via_test_client`).
-   `::test_build_body_sends_empty_operation_name_instead_of_dropping_it`
+   this Strawberry endpoint
+   (`examples/fakeshop/test_query/test_products_api.py::test_operation_name_dispatch_via_test_client`).
+   `tests/testing/test_client.py::test_build_body_sends_empty_operation_name_instead_of_dropping_it`
    inspects the envelope directly for omission with `None` and transmission
    of an explicit `""`.
 4. **`login()` scoping.** A write-auth-gated `createItem`: denied anonymous,
    succeeds inside `with client.login(user_with_perm):`, denied again after the
    block, on one client instance —
-   `::test_create_item_login_bracket_via_test_client`. The logout-on-raise leg
-   is `examples/fakeshop/test_query/test_client_api.py::test_sync_login_bracket_logs_out_when_the_block_raises`.
+   `examples/fakeshop/test_query/test_products_api.py::test_create_item_login_bracket_via_test_client`.
+   The logout-on-raise leg is
+   `examples/fakeshop/test_query/test_client_api.py::test_sync_login_bracket_logs_out_when_the_block_raises`.
 5. **Multipart upload — nested input object, two files, with
    `operation_name`.** `createMediaSpecimen` through
    `query(mutation, variables={"data": {"label": ..., "attachment": None,
@@ -1194,66 +1196,75 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
    `examples/fakeshop/test_query/test_uploads_api.py::test_multipart_create_uploads_real_files_over_http`,
    the shape the base's map builder cannot produce, with `operationName` riding
    inside `operations`. The top-level and list-index shapes are package-tier,
-   `::test_build_body_map_rule_is_uniform_across_path_shapes`; `files={}` as a
-   plain JSON post is `::test_empty_files_dict_is_a_plain_json_post`.
+   `tests/testing/test_client.py::test_build_body_map_rule_is_uniform_across_path_shapes`;
+   `files={}` as a plain JSON post is
+   `tests/testing/test_client.py::test_empty_files_dict_is_a_plain_json_post`.
 
 **Endpoint resolution (package-tier, DB-free):**
 
-6. **Default.** `::test_default_endpoint_is_graphql_with_trailing_slash` —
-   `TestClient().path == "/graphql/"` with no settings key.
+6. **Default.**
+   `tests/testing/test_client.py::test_default_endpoint_is_graphql_with_trailing_slash`
+   — `TestClient().path == "/graphql/"` with no settings key.
 7. **Settings key.**
-   `::test_settings_key_sets_the_endpoint_and_the_default_restores_after_override`
+   `tests/testing/test_client.py::test_settings_key_sets_the_endpoint_and_the_default_restores_after_override`
    — under `override_settings(DJANGO_STRAWBERRY_FRAMEWORK={"TESTING_ENDPOINT":
    "/alt/"})` a fresh `TestClient` and `AsyncTestClient` both read `/alt/`, and
    after the override exits a fresh client is back on the default (the
    settings read is live).
-8. **Precedence ladder.** `::test_constructor_path_outranks_the_settings_key`
+8. **Precedence ladder.**
+   `tests/testing/test_client.py::test_constructor_path_outranks_the_settings_key`
    (constructor > settings; the base's inherited `url` mirrors `path`) and
-   `::test_per_call_url_outranks_the_constructor_and_never_persists` (a
-   recording stand-in for the wrapped Django client records each `post`
+   `tests/testing/test_client.py::test_per_call_url_outranks_the_constructor_and_never_persists`
+   (a recording stand-in for the wrapped Django client records each `post`
    target: `/percall/` for the overridden call, `/constructor/` for the next,
    `self.path` unchanged). The stand-in replaces the **transport**, never
    `request()`, so the real `request()` selects the target the row reads. The
-   mixin: `::test_mixin_query_delegates_to_the_test_cases_own_client` (posts
-   through `self.client`, default rung) and one row per rung —
-   `::test_mixin_class_attr_rung_beats_the_settings_key_and_the_default`,
-   `::test_mixin_per_call_url_rung_beats_the_class_attr`,
-   `::test_mixin_settings_rung_applies_when_the_class_attr_is_unset`.
+   mixin:
+   `tests/testing/test_client.py::test_mixin_query_delegates_to_the_test_cases_own_client`
+   (posts through `self.client`, default rung) and one row per rung —
+   `tests/testing/test_client.py::test_mixin_class_attr_rung_beats_the_settings_key_and_the_default`,
+   `tests/testing/test_client.py::test_mixin_per_call_url_rung_beats_the_class_attr`,
+   `tests/testing/test_client.py::test_mixin_settings_rung_applies_when_the_class_attr_is_unset`.
 
 **The async client (live, in [`test_client_api.py`][test-client-api]):**
 
 9. **Async happy path + raise direction.**
-   `::test_async_query_happy_path` — the scenario-1 typed
-   assertions through the awaited transport, plus the async
-   `assert_no_errors=True` raise.
-10. **Async `login()`.** `::test_async_login_brackets_the_write_authorized_mutation`
+   `examples/fakeshop/test_query/test_client_api.py::test_async_query_happy_path`
+   — the scenario-1 typed assertions through the awaited
+   transport, plus the async `assert_no_errors=True` raise.
+10. **Async `login()`.**
+    `examples/fakeshop/test_query/test_client_api.py::test_async_login_brackets_the_write_authorized_mutation`
     (the scenario-4 bracket through `async with client.login(user):`) and
-    `::test_async_login_bracket_logs_out_when_the_block_raises`.
+    `examples/fakeshop/test_query/test_client_api.py::test_async_login_bracket_logs_out_when_the_block_raises`.
 
 10b. **Async multipart upload.**
-    `::test_async_multipart_upload_creates_media_specimen` — the scenario-5
-    nested two-file upload through `AsyncTestClient` (superuser seeded in a
-    sync `transactional_db` fixture, `MEDIA_ROOT=tmp_path`), the ASGI-scope
-    multipart parse the sync path cannot exercise.
+    `examples/fakeshop/test_query/test_client_api.py::test_async_multipart_upload_creates_media_specimen`
+    — the scenario-5 nested two-file upload through `AsyncTestClient`
+    (superuser seeded in a sync `transactional_db` fixture,
+    `MEDIA_ROOT=tmp_path`), the ASGI-scope multipart parse the sync path
+    cannot exercise.
 
 **The unittest family (live, in [`test_client_api.py`][test-client-api]) and
 the transport error:**
 
 11. **`GraphQLTestCase` end-to-end.** `GraphQLTestCaseEndToEndTests` — a seeded
     `self.query(...)` passes `assertResponseNoErrors`
-    (`::test_seeded_query_via_self_client_passes_no_errors`); an invalid query
-    returns rather than raising, then passes `assertResponseHasErrors`
-    (`::test_invalid_query_returns_instead_of_raising_then_has_errors`); a
-    per-call `self.query(..., url="/alt/")` reaches the alternate endpoint
-    (`::test_per_call_url_routes_to_the_probe_endpoint`) — and
+    (`examples/fakeshop/test_query/test_client_api.py::test_seeded_query_via_self_client_passes_no_errors`);
+    an invalid query returns rather than raising, then passes
+    `assertResponseHasErrors`
+    (`examples/fakeshop/test_query/test_client_api.py::test_invalid_query_returns_instead_of_raising_then_has_errors`);
+    a per-call `self.query(..., url="/alt/")` reaches the alternate endpoint
+    (`examples/fakeshop/test_query/test_client_api.py::test_per_call_url_routes_to_the_probe_endpoint`)
+    — and
     `GraphQLTestCaseClassAttrEndpointTests::test_class_attr_endpoint_hits_the_real_view`
     pins the `GRAPHQL_URL = "/alt/"` rung. Both endpoint rows run against a
     **probe URLconf** that maps `"/alt/"` to the same schema view and stamps a
     marker response header the real `/graphql/` mount does not set, so a
-    request that fell back to `/graphql/` cannot pass. The wrong-endpoint shape
-    is pinned on both colors —
-    `::test_wrong_configured_endpoint_surfaces_django_non_json_decode_error`
-    and `::test_async_wrong_endpoint_surfaces_the_same_non_json_decode_error`
+    request that fell back to `/graphql/` cannot pass. The wrong-endpoint
+    shape is pinned on both colors —
+    `examples/fakeshop/test_query/test_client_api.py::test_wrong_configured_endpoint_surfaces_django_non_json_decode_error`
+    and
+    `examples/fakeshop/test_query/test_client_api.py::test_async_wrong_endpoint_surfaces_the_same_non_json_decode_error`
     — as Django's `ValueError` naming the non-JSON `Content-Type`
     ([Error shapes](#error-shapes)).
 12. **Assertion-helper failure directions (package-tier) + the transaction
@@ -1268,13 +1279,14 @@ the transport error:**
 
 **Surface guards (package-tier, DB-free):**
 
-13. **Collection guard.** `::test_clients_carry_the_pytest_collection_guard` —
-    `TestClient.__test__ is False` and `AsyncTestClient.__test__ is False`.
+13. **Collection guard.**
+    `tests/testing/test_client.py::test_clients_carry_the_pytest_collection_guard`
+    — `TestClient.__test__ is False` and `AsyncTestClient.__test__ is False`.
 14. **Export surface.**
-    `::test_export_surface_is_the_testing_root_not_the_package_root` — the six
-    names are in `django_strawberry_framework.testing.__all__`; the package
-    root has none (`not hasattr(...)`, `pytest.raises(AttributeError)` around
-    `getattr(...)`, and `pytest.raises(ImportError)` around the
+    `tests/testing/test_client.py::test_export_surface_is_the_testing_root_not_the_package_root`
+    — the six names are in `django_strawberry_framework.testing.__all__`; the
+    package root has none (`not hasattr(...)`, `pytest.raises(AttributeError)`
+    around `getattr(...)`, and `pytest.raises(ImportError)` around the
     `from django_strawberry_framework import TestClient` statement)
     (Decision 4).
 
@@ -1284,10 +1296,12 @@ the transport error:**
     `tests/testing/test_client.py` (Decision 5):
 
     - the transport is selected by presence, not truthiness —
-      `::test_clients_preserve_an_explicit_falsy_transport` (both colors),
-      `::test_async_client_defaults_to_djangos_async_transport` (the async
-      default arm is a `django.test.AsyncClient`, never the sync client), and
-      `::test_async_client_posts_a_real_query_through_a_falsy_transport`
+      `tests/testing/test_client.py::test_clients_preserve_an_explicit_falsy_transport`
+      (both colors),
+      `tests/testing/test_client.py::test_async_client_defaults_to_djangos_async_transport`
+      (the async default arm is a `django.test.AsyncClient`, never the sync
+      client), and
+      `tests/testing/test_client.py::test_async_client_posts_a_real_query_through_a_falsy_transport`
       (one awaited request through a `__bool__`-falsy and an empty-`__len__`
       transport).
 

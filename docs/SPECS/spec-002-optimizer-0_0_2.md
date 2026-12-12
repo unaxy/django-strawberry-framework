@@ -53,7 +53,7 @@ The `_is_default_get_queryset` sentinel and `has_custom_get_queryset` introspect
 The `TypeRegistry` model/type reverse lookup is shared by both halves.
 
 ## References
-graphene-django relation resolver wrap: the three relation converters registered on `graphene_django/converter.py::convert_django_field` - `::convert_onetoone_field_to_djangomodel`, `::convert_field_to_list_or_connection`, and `::convert_field_to_djangomodel`.
+graphene-django relation resolver wrap: the three relation converters registered on `graphene_django/converter.py::convert_django_field` - `graphene_django/converter.py::convert_onetoone_field_to_djangomodel`, `graphene_django/converter.py::convert_field_to_list_or_connection`, and `graphene_django/converter.py::convert_field_to_djangomodel`.
 
 graphene-django-optimizer top-level walk: `https://github.com/tfoxy/graphene-django-optimizer`.
 

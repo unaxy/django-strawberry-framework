@@ -130,7 +130,8 @@ def test_definition_for_graphql_name_returns_match() -> None:
     Registry lifecycle: definition-object identity or ``ConfigurationError``, which the wire
     collapses to ``GLOBALID_INVALID``. No live request can show the registry object. Live sibling:
     ``examples/fakeshop/test_query/test_library_api.py::test_node_refetch_genre`` (acceptance) and
-    ``::test_node_malformed_id_live`` (coded refusal).
+    ``examples/fakeshop/test_query/test_library_api.py::test_node_malformed_id_live`` (coded
+    refusal).
     """
 
     class ItemNode(DjangoType):
@@ -195,7 +196,8 @@ def test_definition_for_graphql_name_unknown_raises() -> None:
     Registry lifecycle: definition-object identity or ``ConfigurationError``, which the wire
     collapses to ``GLOBALID_INVALID``. No live request can show the registry object. Live sibling:
     ``examples/fakeshop/test_query/test_library_api.py::test_node_refetch_genre`` (acceptance) and
-    ``::test_node_malformed_id_live`` (coded refusal).
+    ``examples/fakeshop/test_query/test_library_api.py::test_node_malformed_id_live`` (coded
+    refusal).
     """
 
     class ItemNode(DjangoType):

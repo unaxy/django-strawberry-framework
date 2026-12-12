@@ -577,11 +577,11 @@ is a membership list, which means a mutation's relation payload is measured agai
 `max_membership_items` and never against either relation bound. The bind spec is the write
 input's own record of what each field IS, read through
 `extensions/resource_policy.py::_mutation_input_specs` for the top-level input and
-`::_nested_specs_map` for a nested serializer's own fields, and it is the same record the
-request-time relation decode walks — so the budget and the decode cannot disagree about what
-a list is. Both maps are keyed by the input attr the decode walks by, and a wire field reaches
-its spec through the attr the executable schema back-referenced on it
-(`django_strawberry_framework/utils/typing.py::published_python_name`), never through a
+`extensions/resource_policy.py::_nested_specs_map` for a nested serializer's own fields, and
+it is the same record the request-time relation decode walks — so the budget and the decode
+cannot disagree about what a list is. Both maps are keyed by the input attr the decode walks
+by, and a wire field reaches its spec through the attr the executable schema back-referenced
+on it (`django_strawberry_framework/utils/typing.py::published_python_name`), never through a
 name: a consumer input field declared without `name=` is named by the schema's converter
 after the specs are recorded. A field the package did not generate has no spec, which is exactly when rule 3
 takes over.
@@ -713,7 +713,7 @@ resolved twice or differently for the two shapes.
 `utils/connections.py::derive_connection_window_bounds` resolves the cap through
 `resolve_relay_max_results` before it builds the slice metadata, so the clamp reaches the
 window arithmetic rather than only the field entry point. Its keyset twin
-`::derive_keyset_window_bounds` does the same.
+`utils/connections.py::derive_keyset_window_bounds` does the same.
 
 **The over-cap rejection has one owner on both forks.**
 `utils/connections.py::assert_relay_pagination_bound` is the single spelling of the
@@ -721,10 +721,11 @@ negative and over-cap check, and it raises `PaginationArgumentError` with
 `SliceMetadata`'s own wording, naming the argument as the executing schema published it
 (upstream's text byte for byte under the default `NameConverter`). The offset fork reaches it through
 `utils/connections.py::offset_engine_arguments`, which runs
-for `::derive_connection_window_bounds` and `connection.py::_consume_fallback` against the
-resolved cap before Strawberry's `SliceMetadata.from_arguments` or `ListConnection` sees
-the arguments, so the engine itself never rejects one. A keyset cursor is not an offset,
-so the keyset fork calls the helper directly, at `::derive_keyset_window_bounds` and
+for `utils/connections.py::derive_connection_window_bounds` and
+`connection.py::_consume_fallback` against the resolved cap before Strawberry's
+`SliceMetadata.from_arguments` or `ListConnection` sees the arguments, so the engine itself
+never rejects one. A keyset cursor is not an offset, so the keyset fork calls the helper
+directly, at `utils/connections.py::derive_keyset_window_bounds` and
 `connection.py::_resolve_keyset_connection`. The two forks therefore cannot answer the same
 over-cap request with different errors, and a message change is one edit.
 
@@ -734,12 +735,13 @@ default page only when no `before` cursor set the window's end, and Strawberry's
 `utils/connections.py::page_arguments` rewrites the page arguments before anything slices:
 with neither an integer, the page is `first = <cap>` (the rule graphene-django's `max_limit`
 applies), and `last: 0` with no integer `first` is the `first: 0` page.
-`::derive_connection_window_bounds`, `::derive_keyset_window_bounds` and
-`connection.py::_consume_fallback` all call it, so the planned window and the per-parent page
-are the same bounded page on both forks, and the `_collection_rows` charge (0 for `last: 0`) is
-what the field serves. Nor does a negative cursor: `utils/connections.py::decode_offset_cursor`
-rejects a negative or non-canonical `after` / `before` index inside
-`::offset_engine_arguments`, which `::derive_connection_window_bounds` and
+`utils/connections.py::derive_connection_window_bounds`,
+`utils/connections.py::derive_keyset_window_bounds` and `connection.py::_consume_fallback` all
+call it, so the planned window and the per-parent page are the same bounded page on both
+forks, and the `_collection_rows` charge (0 for `last: 0`) is what the field serves. Nor does
+a negative cursor: `utils/connections.py::decode_offset_cursor` rejects a negative or
+non-canonical `after` / `before` index inside `utils/connections.py::offset_engine_arguments`,
+which `utils/connections.py::derive_connection_window_bounds` and
 `connection.py::_consume_fallback` run before anything slices, so `before` on a list source
 can never cut a wrapped Python slice wider than the cap. Every other shape is unchanged.
 
@@ -1335,11 +1337,12 @@ charge that does not happen, so one side pins the charge and the other pins its 
 `tests/test_list_field.py` adds the constructor-site `max_rows` rejection and the
 `trusted_max_rows` flag rejection; the field-level narrowing and trusted widening are live
 rows in `examples/fakeshop/test_query/test_list_field_api.py`
-(`::test_holder_untrusted_max_rows_caps_an_omitted_limit`,
-`::test_holder_trusted_max_rows_rejects_a_limit_above_the_field_bound`). `tests/test_schema.py`
-pins the schema-owned enforcement: a policy declared by an entry and by the argument, or by
-two entries, refused; an entry's policy becoming the schema's own; and a subclass of either
-enforcement extension, or a factory producing one, running as an ordinary entry.
+(`examples/fakeshop/test_query/test_list_field_api.py::test_holder_untrusted_max_rows_caps_an_omitted_limit`,
+`examples/fakeshop/test_query/test_list_field_api.py::test_holder_trusted_max_rows_rejects_a_limit_above_the_field_bound`).
+`tests/test_schema.py` pins the schema-owned enforcement: a policy declared by an entry and by
+the argument, or by two entries, refused; an entry's policy becoming the schema's own; and a
+subclass of either enforcement extension, or a factory producing one, running as an ordinary
+entry.
 
 ## Doc updates
 

@@ -33,7 +33,7 @@ Four site populations; only the first must count one:
   persist call = five enforcement sites, not five copies.
 - **Independent oracle** — externally specified expectation that can contradict a broken owner. A
   test expecting `iContains` spells it; never reads
-  [filters/inputs.py][filters-inputs]`::LOOKUP_NAME_MAP`. Map changes → test fails, not oracle
+  [`filters/inputs.py::LOOKUP_NAME_MAP`][filters-inputs]. Map changes → test fails, not oracle
   updates.
 - **Explanation / projection** — prose, generated doc, rendered artifact. Describes; never owns.
 
@@ -100,7 +100,7 @@ same move makes things worse.
 10. **Write the grammar at the owner.** Convention living only in code gets bypassed by the next
     capable person, who sees custom logic, not a rule. Each grammar + each intentional separation
     stated in prose where owned ([sets_mixins.py][sets-mixins] module docstring; `"__all__"` note
-    in [filters/sets.py][filters-sets]`::FilterSet.get_fields`). That prose = projection, not
+    in [`filters/sets.py::FilterSet.get_fields`][filters-sets]). That prose = projection, not
     definition: verify every stated reason against the body before designing on it. Wrong stated
     reason < none; the next author honors it.
 11. **Ask whether the abstraction should exist.** Deletion = first-class outcome: indirection w/
@@ -121,16 +121,16 @@ the system less DRY.
 
 ## Worked example
 
-[sets_mixins.py][sets-mixins]`::SetLifecycleAttrs`.
+[`sets_mixins.py::SetLifecycleAttrs`][sets-mixins].
 
 - **Before.** Each set family reset binding state under three class attrs (owner, expansion cache,
   reentry guard). Expansion path spelled the names; `registry.clear()` path spelled them again. A
   fourth attr = remember both spellings; filter family's metadata snapshot could survive a clear
   that rebuilt its filters.
 - **After.** Family declares ONE `SetLifecycleAttrs` on its set class (`_lifecycle` on
-  [filters/sets.py][filters-sets]`::FilterSet`, [orders/sets.py][orders-sets]`::OrderSet`).
+  [`filters/sets.py::FilterSet`][filters-sets], [`orders/sets.py::OrderSet`][orders-sets]).
   `binding_attrs` derives the reset population incl. `extra`. `sets_mixins.py::expanded_once`
-  consumes cache + guard names; [utils/inputs.py][utils-inputs]`::make_set_input_namespace`
+  consumes cache + guard names; [`utils/inputs.py::make_set_input_namespace`][utils-inputs]
   clear consumes `binding_attrs`. Neither path spells a slot.
 - **Change challenge.** Add a family-specific cached slot → only the declaration gains its
   identity; generic reset discovers it. Independent regression test proves the clear removes the

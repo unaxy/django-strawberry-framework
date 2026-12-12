@@ -71,13 +71,21 @@ pinpoint. The same head's `` `::Symbol` `` span with no pinpoint after it is a
 ``path::Symbol`` citation in two spans (`` [`path.py`][ref] `::Symbol` ``,
 ``CODE_SPAN_SYMBOL_RE``), resolved like one. A span opening before the path
 (`` `upstream permissions.py` ``, `` [`::Symbol`][ref] ``) names no path: its
-pinpoint is an ``unread-head``. A reference link whose span names a symbol with
-no path (`` [`::Symbol`][ref] ``) leaves its file to the link definition, which
-the gate does not read, so the symbol is never checked: it fails as
-``pathless-symbol``; restate it as `` [`path::Symbol`][ref] `` or
-`` [`path.py`][ref] `::Symbol` ``. In first-party ``.py`` no code-span head is
+pinpoint is an ``unread-head``. In first-party ``.py`` no code-span head is
 read. A quote a read head opens and leaves open at its line end is a
 ``wrapped-pinpoint`` finding.
+
+In every gated source a code span naming a symbol with no path in its text
+(`` `::Symbol` ``, the same after an ellipsis or with ``()``, in a reference link
+or not; ``PATHLESS_SYMBOL_RE``) leaves its file to the reader, so the symbol is
+never checked and ``--cited-by`` never finds it: it fails as ``pathless-symbol``
+unless it is the symbol half of a citation the gate reads (a ``.py`` path ending
+the line above it, or on the board and in specs the ``.py`` code-span head before
+it, an upstream path included; an absolute-path code span is no read head).
+Restate it as `` `path::Symbol` `` (in a link `` [`path::Symbol`][ref] `` or
+`` [`path.py`][ref] `::Symbol` ``). A span quoted inside a longer one (a
+double-backtick example) and a span that names no symbol (``::integer[]``, a bare
+``::``) are not refused; ``path::QualifiedName`` names the form and is no citation.
 
 Two corpora, deliberately different strictness:
 
@@ -283,9 +291,19 @@ CODE_SPAN_SUBSTRING_RE = re.compile(_CODE_SPAN_HEAD + _PINPOINT_QUOTE)
 # citation in two spans (`` [`path.py`][ref] `::Symbol` ``), resolved like one.
 # Group 2 is the path, 3 a symbol inside the path span (never matched), 4 the symbol.
 CODE_SPAN_SYMBOL_RE = re.compile(_CODE_SPAN_PATH + _SYMBOL_SPAN)
-# A reference link whose span names a symbol with no path (`` [`::Symbol`][ref] ``):
-# its file is only in the link definition, which the gate does not read.
-PATHLESS_SYMBOL_LINK_RE = re.compile(r"\[(`{1,2})::([A-Za-z_][\w.]*)(?:\(\))?\1\]\[[^\]\n]*\]")
+# A code span naming a symbol with no path in its text: `` `::Symbol` ``, the same
+# after an ellipsis (a path cut short) or with ``()``, in a reference link or not.
+# A span is one or two backticks closed by a run of the same length; any other span
+# matches with group 2 empty and is passed over whole, so a span quoted inside a
+# longer one (a double-backtick example) is never read as its own.
+_SPAN_CLOSE = r"(?=\1(?!`))"
+PATHLESS_SYMBOL_RE = re.compile(
+    r"(?<!`)(`{1,2})(?!`)(?:(?:\u2026)?::([A-Za-z_][\w.]*)(?:\(\))?"
+    + _SPAN_CLOSE
+    + r"|[^\n]+?(?<!`)"
+    + _SPAN_CLOSE
+    + r")\1",
+)
 # The `WRAPPED_PINPOINT_RE` twin behind the same markdown head: its quote left open
 # at its line end is a `wrapped-pinpoint` finding on the board and in specs too.
 CODE_SPAN_WRAPPED_PINPOINT_RE = re.compile(_CODE_SPAN_HEAD + r'#"([^"\n]*)$', re.MULTILINE)
@@ -357,9 +375,9 @@ UNREAD_HEAD_FIX = (
     "drop the quote."
 )
 PATHLESS_SYMBOL_FIX = (
-    "the link names its symbol with no path, so the gate never checks it. Restate it as "
-    "[`path::Symbol`][ref] or [`path.py`][ref] `::Symbol`, the path naming the file the "
-    "link opens (AGENTS.md source-refs rule)."
+    "the span names its symbol with no path, so the gate never checks it. Restate it as "
+    "`path::Symbol` (in a link [`path::Symbol`][ref] or [`path.py`][ref] `::Symbol`), the "
+    "path naming the file that defines the symbol (AGENTS.md source-refs rule)."
 )
 # A spelling the gate refuses in every source it scans for it, whatever it cites.
 REFUSAL_FIXES = {KIND_UNREAD_HEAD: UNREAD_HEAD_FIX, KIND_PATHLESS_SYMBOL: PATHLESS_SYMBOL_FIX}
@@ -823,12 +841,13 @@ def iter_citation_records(
         text: The source text to scan.
         substrings: Also yield ``#"substring"`` pinpoints as ``substring`` records.
         unread_heads: Also yield every ``OPEN_PINPOINT_RE`` pinpoint no pinpoint
-            pattern reads as an ``unread-head`` record (every gated source).
+            pattern reads as an ``unread-head`` record, and every
+            ``PATHLESS_SYMBOL_RE`` span no citation reads as ``pathless-symbol``
+            (every gated source).
         code_span_heads: Also read ``CODE_SPAN_SUBSTRING_RE`` pinpoints and
-            ``CODE_SPAN_SYMBOL_RE`` symbol citations, report a
-            ``CODE_SPAN_WRAPPED_PINPOINT_RE`` match as ``wrapped-pinpoint`` and a
-            ``PATHLESS_SYMBOL_LINK_RE`` match as ``pathless-symbol`` (board and spec
-            markdown).
+            ``CODE_SPAN_SYMBOL_RE`` symbol citations and report a
+            ``CODE_SPAN_WRAPPED_PINPOINT_RE`` match as ``wrapped-pinpoint`` (board
+            and spec markdown).
 
     Yields:
         One ``Citation`` per checkable reference; upstream and family citations
@@ -852,9 +871,11 @@ def iter_citation_records(
         found.append(
             (match.start(), _symbol_citation(text, match.start(), match.group(1), match.group(2))),
         )
-    wrapped_symbols: set[int] = set()
-    for match in _finditer_in(WRAPPED_COLON_RE, text, _scan_windows(text, "::", wrap=True)):
-        wrapped_symbols.add(match.start(2))
+    # The offset of every `::Symbol` span a symbol citation reads: never refused too.
+    read_symbols: set[int] = set()
+    symbol_spans = _scan_windows(text, "::", wrap=True)
+    for match in _finditer_in(WRAPPED_COLON_RE, text, symbol_spans):
+        read_symbols.add(match.start(2))
         found.append(
             (match.start(), _symbol_citation(text, match.start(), match.group(1), match.group(2))),
         )
@@ -867,25 +888,17 @@ def iter_citation_records(
         )
         found.append((match.start(), record))
     if code_span_heads:
-        symbol_spans = _scan_windows(text, "`::", wrap=True)
         for match in _finditer_in(CODE_SPAN_SYMBOL_RE, text, symbol_spans):
             # A path span closing a line with the symbol span opening the next is
             # already a `WRAPPED_COLON_RE` citation: read it once.
-            if match.start(4) in wrapped_symbols:
+            if match.start(4) in read_symbols:
                 continue
             cited = _joined(match.group(2))
             if cited.endswith(".py") and match.group(3) is None:
+                read_symbols.add(match.start(4))
                 found.append(
                     (match.start(), _symbol_citation(text, match.start(), cited, match.group(4))),
                 )
-        for match in _finditer_in(PATHLESS_SYMBOL_LINK_RE, text, symbol_spans):
-            record = Citation(
-                _line_of(text, match.start()),
-                "",
-                match.group(2),
-                KIND_PATHLESS_SYMBOL,
-            )
-            found.append((match.start(), record))
     pinpoint_spans = _scan_windows(text, '#"', wrap=True)
     read_quotes: set[int] = set()
     for match in _finditer_in(SUBSTRING_RE, text, pinpoint_spans):
@@ -914,6 +927,15 @@ def iter_citation_records(
                 )
                 found.append((match.start(), record))
     if unread_heads:
+        for match in _finditer_in(PATHLESS_SYMBOL_RE, text, symbol_spans):
+            if match.group(2) and match.start(2) not in read_symbols:
+                record = Citation(
+                    _line_of(text, match.start()),
+                    "",
+                    match.group(2),
+                    KIND_PATHLESS_SYMBOL,
+                )
+                found.append((match.start(), record))
         for match in _finditer_in(OPEN_PINPOINT_RE, text, pinpoint_spans):
             if match.start(1) not in read_quotes:
                 record = Citation(
@@ -1281,8 +1303,8 @@ def _refusal_outcome(
 ) -> Outcome:
     """Report one ``REFUSAL_FIXES`` spelling: a violation in every source that scans for it.
 
-    An ``unread-head`` pinpoint is scanned for in first-party ``.py``, ``KANBAN.md``
-    and the spec corpus; a ``pathless-symbol`` link on the board and in specs.
+    An ``unread-head`` pinpoint and a ``pathless-symbol`` span are scanned for in
+    first-party ``.py``, ``KANBAN.md`` and the spec corpus.
     """
     del source, corpus, index, require_file
     fix = REFUSAL_FIXES[citation.kind]
@@ -1314,9 +1336,9 @@ def evaluate_source(
         require_file: Fail a citation whose file half resolves to nothing.
             ``False`` (the board and the spec corpus) also reads a code-span or
             reference-link head before a pinpoint or a `` `::Symbol` `` span
-            (``CODE_SPAN_SUBSTRING_RE``, ``CODE_SPAN_SYMBOL_RE``) and refuses a
-            symbol link with no path (``pathless-symbol``). A
-            pinpoint behind a head no resolver reads fails in a ``.py`` source and
+            (``CODE_SPAN_SUBSTRING_RE``, ``CODE_SPAN_SYMBOL_RE``). A pinpoint
+            behind a head no resolver reads, and a `` `::Symbol` `` span no
+            citation reads (``pathless-symbol``), fail in a ``.py`` source and
             where this is ``False``; a fail-closed markdown file ``--paths`` names
             (a standing doc) is left unread.
         substrings: Also check ``#"substring"`` pinpoints.

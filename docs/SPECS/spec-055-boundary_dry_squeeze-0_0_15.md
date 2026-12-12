@@ -483,8 +483,8 @@ symbol moves, no behavior change. After this, contract 2 of Decision 3 is
 enforceable.
 
 **Alternative rejected**: moving the shared symbols out of the optimizer
-into a neutral module — churns every `::QualifiedName` doc reference for no
-gain; the re-export achieves the same seam without relocation.
+into a neutral module — churns every `path::QualifiedName` doc reference
+for no gain; the re-export achieves the same seam without relocation.
 
 ### Decision 5 — Packaging extras advertise the existing soft-dependency seams
 
