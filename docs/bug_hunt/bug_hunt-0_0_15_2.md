@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 607 done, 81 to do. The CHANGELOG entries filed here moved to
+Progress: 608 done, 81 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4092,6 +4092,12 @@ Progress: 607 done, 81 to do. The CHANGELOG entries filed here moved to
   `::test_a_pathless_symbol_link_fails_the_default_run` and a flush-pinpoint row. Two verifier rounds (a duplicate
   record for a wrapped no-link pair, an unpinned guard). A bare `` `::Symbol` `` span with no path in its text is
   question 1035. No CHANGELOG entry (repo tooling)
+- [x] 1035. ruled: a bare `` `::Symbol` `` span on the board or in a spec is a source ref, refused and respelled
+  (item 1036). 670 of the 685 name a symbol of a file their text names, most continuing a `path.py::A` list; the
+  AGENTS source-refs rule spells a symbol ref `path::QualifiedName`, START "Past mistakes" makes the missing gate the
+  fix for a forbidden form, and items 1033 and 1034 already refuse the same head behind a pinpoint and inside a link.
+  Reading each against the nearest earlier path fails correct sites (34 to 66 by the reader used). Measured at
+  `a6fba837`: 685 bare spans in 32 files and 7 `` `…::Symbol` `` in spec-024 that the gate records no citation for
 
 ## To do: found along the way
 
@@ -4099,6 +4105,44 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 (tip `4e851c84`, pinned `refs/work/spike-review-unpushed/start`). Each one's test was ported onto main without its fix
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
+
+- [ ] 1029. Ruled (the rules settle it): document the limit, no code. Under `AsyncDjangoGraphQLView` / `await
+  schema.execute` the package's own seed calls the model's default manager on the event loop (a default
+  `DjangoListField` or `DjangoConnectionField` resolver, a `node` / `nodes` refetch: `utils/querysets.py::base_queryset`),
+  so a default manager whose `get_queryset` reads the database raises `SynchronousOnlyOperation` where the sync view
+  answers. No README, GLOSSARY or spec row promises such a manager; Django's own async ORM calls
+  `Manager.get_queryset()` on the loop (`await Model.objects.acount()` raises for the same manager) and
+  strawberry-graphql-django seeds the same way, so hopping every seed is scope growth (AGENTS defect and root-cause
+  rules, GOAL "Non-goals"). State the limit and the supported spellings (move the read into the type's
+  `get_queryset`, or return the manager from `resolver=`) in docs/README.md "Transport" and "Visibility and
+  permissions", GLOSSARY `#djangographqlview`, `#get_queryset-visibility-hook` and `#async-queryset-completion`
+  (through the DB), spec-020 Decision 2 and its custom-manager edge case, spec-030 where it names the default seed,
+  and the `utils/querysets.py::base_queryset` docstring; pin the limit with one package row beside
+  `tests/utils/test_querysets.py::test_a_manager_whose_get_queryset_reads_the_database_is_coerced_off_the_event_loop`
+  (raises under `await execute`, answers under `execute_sync`). CHANGELOGTODO 1030 should say "returned by a resolver
+  or hook". Probed at `a6fba837`: default list, default connection and node refetch raise under async and answer
+  under sync; a `resolver=` returning the same manager answers under both
+- [ ] 1036. `scripts/check_citations.py` reads no `` `::Symbol` `` code span that no path head precedes, so on the
+  board and in the spec corpus a renamed or deleted symbol cited that way rots silently (two had: spec-017's deleted
+  test and KANBAN item 1354's `_leaf_of`, repaired by 1034), though the AGENTS source-refs rule spells a symbol ref
+  `path::QualifiedName` and hook 18 says every one must resolve. At `a6fba837` there are 685 such spans in 32 files
+  (spec-027 208, spec-036 82, spec-038 57, KANBAN.md 8) plus 7 `` `…::Symbol` `` in spec-024, and `--cited-by
+  PATH::Symbol` finds none of them. Refuse the span as `pathless-symbol`: widen
+  `scripts/check_citations.py::PATHLESS_SYMBOL_LINK_RE` from the reference link to any `` `::Symbol` `` or
+  `` `…::Symbol` `` span outside a `CODE_SPAN_SYMBOL_RE` / `CODE_SPAN_SUBSTRING_RE` match (the read
+  `` [`path.py`][ref] `::Symbol` `` pair stays read), through the existing `_refusal_outcome` and `REFUSAL_FIXES`; no
+  new reader and no nearest-path inference. Respell every site to `path::Symbol`: 660 name a symbol defined in exactly
+  one tracked `.py` file (derive the path, then let the gate resolve each), 6 a name several files define (read the
+  sentence), 18 continue an upstream path (spell that path; an unresolvable file is no signal there) and 3 are the
+  `` `::QualifiedName` `` placeholder (spec-046, spec-053, spec-055: write `path::QualifiedName`). KANBAN.md's 8 go
+  through the board DB and both renders. Repair whatever rot the reading exposes. A respelled citation never wraps
+  across lines; a wrapped file keeps its width. The same refusal in first-party `.py` (24 spans in 10 files outside
+  the gate and its tests, e.g. `connection.py`, `orders/base.py`, `middleware/request_body.py`), where the rule binds
+  code comments alike; the gate's own docstring and `tests/test_check_citations.py` fixtures need an example
+  spelling that stays exempt. Docs: the module docstring and `--json` kind text, START hook 18 and the source-refs
+  bullet. Pin with rows in `tests/test_check_citations.py` (a bare span fails on the board, in a spec and in the
+  default run; the two-span pair after a path head still reads; a `path::QualifiedName` placeholder is no citation)
+  and mutants over the widened pattern. Repo tooling, no CHANGELOG entry. Ruled from question 1035
 
 ## To do: holes found re-checking the fixes
 
@@ -4652,27 +4696,6 @@ reference only: main has been refactored since.
   build, a name past an unscoped undeclared hop that the target model lacks (a new contract, which also moves today's
   plain-rows `FieldError`), or leave it to Django? Optionally file the fallback with Django (a ticket draft from the
   779 evidence). Found fixing 779
-- [ ] 1029. Decide: must the package's own default seed run off the event loop for a project default manager whose
-  `get_queryset` reads the database? Under `AsyncDjangoGraphQLView` the default resolver of a `DjangoListField` with
-  no `resolver=` (and every seed built from `_default_manager.all()`: `utils/querysets.py::base_queryset`,
-  `initial_queryset`, `related_queryset`, 47 call lines) calls that manager on the loop, so such a manager raises
-  `SynchronousOnlyOperation` where the sync view answers. Item 1027 moved the coercion of a `Manager` a consumer
-  hands the package into a worker; no doc states whether a default manager's own `get_queryset` may query. Options:
-  (a) hop the seed too (a wide change across every seed site); (b) document the limit (a default manager's
-  `get_queryset` must stay lazy under the async view). Measured at `f982b736` by the item 1027 research probe (two
-  default-seed rows).
-- [ ] 1035. Decide: is a bare `` `::Symbol` `` code span on the board or in a spec a source ref that must be spelled
-  `path::Symbol` and gated, or prose naming a symbol? At `8398e0c4` there are 687 such spans in 32 files, plus 7
-  `` `…::Symbol` `` in spec-024; `scripts/check_citations.py` cannot check them, because their file is only in nearby
-  prose. Of the 687, 636 resolve against the nearest earlier path, 34 only against a file named elsewhere, and 13
-  name graphene_django, channels, a prose term or `::QualifiedName` placeholders; two had rotted (spec-017's deleted
-  bigint test, KANBAN item 1354's `_leaf_of` against `orders/inputs.py`), repaired by item 1034. Options: (a) prose:
-  no gate, the AGENTS `::OldName` grep-sweep stays the only guard (an author can then sidestep item 1034's
-  `pathless-symbol` refusal by dropping the link); (b) a source ref: refuse `` `::Symbol` `` and `` `…::Symbol` `` in
-  board and spec text and respell about 690 sites to `path::Symbol`, mostly lists continuing a `path.py::A`
-  citation; (c) read each against the nearest earlier path, a heuristic the 34 "elsewhere" rows show would fail
-  correct sites. Measured by item 1034's census of every `::Identifier` the gate records no citation for, at
-  `8398e0c4`. Found fixing 1034.
 
 ## Hunt not finished in t3
 
