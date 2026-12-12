@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 601 done, 80 to do. The CHANGELOG entries filed here moved to
+Progress: 602 done, 80 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4006,6 +4006,19 @@ Progress: 601 done, 80 to do. The CHANGELOG entries filed here moved to
   Visible SDL move: `RegisterInput` lists `password, username, email` (stock `User` column order). Docs: spec-038
   Decision 7 and its homes, spec-036, spec-040 (incl. its SDL example), GLOSSARY `meta.exclude`, docstrings. Live
   rows over form and model x either declaration first. One verifier round (docs gaps). CHANGELOG entry: 1024
+- [x] 1022. fixed: under `AsyncDjangoGraphQLView` / `await schema.execute`, a many-side relation onto a target whose
+  type defines `get_queryset` builds its related manager in a worker. `types/resolvers.py::_visible_many_rows` takes
+  a `read_source` callable it runs in one `sync_to_async` hop before the hook (a sync hook keeps its own worker, an
+  `async def` hook stays on the loop), and `_make_relation_resolver`'s two hook sites (a miss, a cache the optimizer
+  did not plan) are one call passing `manager_source`. Building the manager can query: a deferred `to_field` key
+  reloads (reverse FK in `.all()`, many-to-many in the manager itself) and a `GenericRelation` manager looks up its
+  content type on a cold cache; each raised `SynchronousOnlyOperation` and now reads as under sync. `manager_source`
+  also reports a deferred key before it builds the manager, so strictness `"raise"` over a deferred many-to-many
+  `to_field` key runs no query (it ran 1 SELECT sync, one per parent async), as the GLOSSARY "Strictness mode"
+  row and spec-004 state. Live rows in `test_relations_async_api.py` (the hook x deferred x async skip removed, the
+  deferred `to_field` test over plain / sync / `async def` hooks, a cold-ContentType `GenericRelation` test) and a
+  package row over the link models for the `"raise"` order. One verifier round (docstring wording). Filed 1025.
+  CHANGELOG entry: 1026
 
 ## To do: found along the way
 
@@ -4016,10 +4029,11 @@ reference only: main has been refactored since.
 
 ## To do: holes found re-checking the fixes
 
-- [ ] 1022. Under `AsyncDjangoGraphQLView`, an unplanned many-side relation onto a target whose type defines
-  `get_queryset`, read from a root row that deferred the relation's key, answers "You cannot call this from an async
-  context": the hook branch of `types/resolvers.py::_make_relation_resolver` builds the related manager (which reloads
-  the deferred key) outside the worker hop the no-hook branch's `read_many` runs in. Found verifying 1020.
+- [ ] 1025. Under `AsyncDjangoGraphQLView`, a generated `<field>Connection` over a many-side relation read from a
+  root row that deferred the relation's `to_field` key answers "You cannot call this from an async context", with or
+  without a target `get_queryset`: `connection.py::_build_relation_connection_resolver` builds the related manager
+  and its `.all()` (and its windowed-fallback lambda) on the event loop, where the list resolver's
+  `types/resolvers.py::_make_relation_resolver` builds it in a `sync_to_async` hop. Found fixing 1022.
 
 ## Waiting on you
 

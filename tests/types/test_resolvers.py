@@ -27,14 +27,16 @@ from typing import TYPE_CHECKING, Literal, NoReturn
 from unittest.mock import Mock
 
 import pytest
+import strawberry
 from apps.library.models import Book, Branch, Patron, Shelf
 from apps.products import services
 from apps.products.models import Category, Item
 from apps.scalars.models import ScalarSpecimen
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from django.db import connection as db_connection
 from django.db import router
 from django.db.models import Model, QuerySet
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from graphql import OperationType
 from strawberry.types import Info
@@ -43,8 +45,11 @@ from typing_extensions import override
 import django_strawberry_framework.types.resolvers as resolvers_mod
 import django_strawberry_framework.types.resolvers as resolvers_module
 from django_strawberry_framework import (
+    DjangoOptimizerExtension,
+    DjangoSchema,
     DjangoType,
     finalize_django_types,
+    strawberry_config,
 )
 from django_strawberry_framework.exceptions import OptimizerError
 from django_strawberry_framework.optimizer._context import (
@@ -79,6 +84,7 @@ from django_strawberry_framework.utils._narrowing import is_awaitable, is_iterab
 from tests._catalog_data import categories_from_seed, items_from_seed
 from tests._idioms import saved_pk
 from tests._info import make_info, response_path, unread_info
+from tests.optimizer._link_models import LnkParent, LnkTag, link_fixture_tables
 
 if TYPE_CHECKING:
     from django_strawberry_framework.utils.typing import ModelField
@@ -1718,3 +1724,55 @@ def test_unplanned_relation_recheck_reads_every_target_row_in_the_default_manage
 
         assert _visible_related_object(loaded, ShapedShelfType, make_info()) == hidden
     assert seen == [queryset_class]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("model", "deferred", "relation"),
+    [(LnkParent, "slug", "tags"), (LnkTag, "code", "parents")],
+)
+def test_raise_reports_a_deferred_many_to_many_to_field_key_before_the_manager_reloads_it(
+    executor: str,
+    model: type[Model],
+    deferred: str,
+    relation: str,
+) -> None:
+    """Strictness ``"raise"`` names a many-to-many whose deferred ``to_field`` key it would reload.
+
+    A ``ManyToManyField`` through ``to_field`` keys reads the key in the related
+    manager's constructor, so the deferred check runs before the manager is built
+    and the request runs no statement, under ``execute_sync`` and ``execute`` alike.
+    """
+    with link_fixture_tables(db_connection):
+        rows = list(model._default_manager.defer(deferred).order_by("pk"))
+        root_type = _parent_type(model, f"{model.__name__}RootType", (relation,))
+        _ = _parent_type(LnkTag if model is LnkParent else LnkParent, fields=("id",))
+        finalize_django_types()
+
+        @strawberry.type
+        class Query:
+            rows: list[Model] = strawberry.field(
+                resolver=lambda: rows,
+                graphql_type=list[root_type],
+            )
+
+        optimizer = DjangoOptimizerExtension(strictness="raise")
+        schema = DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: optimizer],
+            error_policy={"enabled": False},
+        )
+        query = f"{{ rows {{ {relation} {{ id }} }} }}"
+        with CaptureQueriesContext(db_connection) as sql:
+            result = (
+                async_to_sync(schema.execute)(query)
+                if executor == "async"
+                else schema.execute_sync(query)
+            )
+
+    assert [(error.message, error.path) for error in result.errors or []] == [
+        (f"Unplanned N+1: {relation}", ["rows", 0, relation]),
+    ]
+    assert not sql.captured_queries

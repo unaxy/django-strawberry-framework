@@ -367,11 +367,17 @@ async def _bounded_list(
 
 
 def _visible_many_rows(
-    source: models.QuerySet[models.Model],
+    read_source: "Callable[[], models.QuerySet[models.Model]]",
     target_type: "type[DjangoType]",
     info: Info[object, object],
 ) -> AwaitableOrValue[list[object]]:
-    """Apply target visibility, then bound and materialize a many-side relation.
+    """Build a many-side relation's queryset, apply target visibility, bound and materialize.
+
+    ``read_source`` builds the related manager and its ``all()``. Building them can
+    query (a deferred ``to_field`` key reloads, a ``GenericRelation`` manager looks up
+    its content type), so under async it runs in one ``sync_to_async`` hop before the
+    hook, which ``apply_type_visibility_async`` runs in a worker of its own when it is
+    synchronous and awaits on the loop when it is ``async def``.
 
     The async branch hands the visible queryset to ``_bounded_list``
     unconditionally: the visibility boundary normalizes every hook return to a
@@ -381,11 +387,17 @@ def _visible_many_rows(
     if async_execution():
 
         async def _resolve() -> list[object]:
+            source = await sync_to_async(read_source)()
             visible = await apply_type_visibility_async(target_type, source, info)
             return await _bounded_list(visible, info)
 
         return _resolve()
-    visible = apply_type_visibility_sync(target_type, source, info, _RELATION_ASYNC_RECOURSE)
+    visible = apply_type_visibility_sync(
+        target_type,
+        read_source(),
+        info,
+        _RELATION_ASYNC_RECOURSE,
+    )
     return list(bounded_rows(visible, info))
 
 
@@ -496,8 +508,8 @@ def _make_relation_resolver(
     do rows Django already fetched (an MTI ancestor's prefetch), so neither is
     reported.
 
-    Every branch that would otherwise reach a SYNCHRONOUS descriptor read under
-    an async execution is gated on ``_will_lazy_load_single(...) and
+    Every single-valued branch that would otherwise reach a SYNCHRONOUS descriptor
+    read under an async execution is gated on ``_will_lazy_load_single(...) and
     async_execution()`` and routed through one
     ``sync_to_async(thread_sensitive=True)`` hop.
     The lazy-load predicate is load-bearing, not
@@ -511,9 +523,12 @@ def _make_relation_resolver(
     actually be built.
 
     A loaded NULL nullable forward FK answers ``None`` with no probe and no hop (Django's
-    descriptor answers it in memory). Without a hook, an unprefetched many-side read builds
-    the manager queryset and evaluates it in one ``sync_to_async`` hop under async: building
-    it can read a deferred ``to_field`` key.
+    descriptor answers it in memory). A many-side read no prefetch entry of the instance
+    serves (with a hook, no entry the optimizer planned) builds the manager queryset in a
+    ``sync_to_async`` hop under async, since building it can query (a deferred ``to_field``
+    key reloads, a ``GenericRelation`` manager looks up its content type): without a hook
+    that hop also evaluates it, and with one ``_visible_many_rows`` then runs the hook and
+    the fetch.
     """
     field_name = field.name
     # Instance reads go through the accessor; ``field_name`` stays the
@@ -565,13 +580,14 @@ def _make_relation_resolver(
         ) -> models.QuerySet[models.Model]:
             """Return the manager's ``all()``, reporting the read to strictness when it queries.
 
-            Called only for a read no prefetch entry of the instance serves. A deferred
-            key column is reported before ``all()`` reloads it. With the key loaded, an
-            ``EmptyQuerySet`` (a NULL key) runs no query, and with ``rows_served`` neither
-            do rows Django already fetched (from Django 6.0, an MTI ancestor's
-            many-to-many prefetch); a hook re-read queries those rows again.
+            Called for a read no prefetch entry of the instance serves, and for a hook
+            re-read of one the optimizer did not plan, whose cache entry keeps strictness
+            silent. A deferred key column is reported before the manager is built, since
+            building it (many-to-many) or its ``all()`` (reverse FK) reloads the key. With
+            the key loaded, an ``EmptyQuerySet`` (a NULL key) runs no query, and with
+            ``rows_served`` neither do rows Django already fetched (from Django 6.0, an MTI
+            ancestor's many-to-many prefetch); a hook re-read queries those rows again.
             """
-            manager = require(read_attr(root, accessor_name), is_manager)
             deferred_fields: set[str] = (
                 root.get_deferred_fields() if isinstance(root, models.Model) else set()
             )
@@ -587,7 +603,7 @@ def _make_relation_resolver(
             )
             if deferred:
                 report()
-            source = manager.all()
+            source = require(read_attr(root, accessor_name), is_manager).all()
             if not deferred and not (
                 isinstance(source, EmptyQuerySet)
                 or (rows_served and materialized_rows(source) is not None)
@@ -614,35 +630,25 @@ def _make_relation_resolver(
             # Django's per-instance prefetch cache: cache name -> fetched queryset.
             prefetched: Mapping[str, object] = getattr(root, "_prefetched_objects_cache", {})
             cached = prefetched.get(prefetch_cache_name)
+            # With a hook, only a cache the optimizer planned was offered to it: the
+            # optimizer prefetches a planned relation on the queryset that produced
+            # this very instance, so the key read above serves it. Anything else -
+            # a consumer's own ``prefetch_related``, an unprefetched read, or a cache
+            # the instance does not own (from Django 6.0 a many-to-many manager also
+            # answers from the prefetch of an MTI ancestor the instance was reached
+            # through) - is re-read through the boundary rather than trusted.
+            if visibility_type is not None and (
+                cached is None or not _optimizer_scoped_relation(info, parent_type, field_name)
+            ):
+                read_source = partial(manager_source, root, info, rows_served=False)
+                return _visible_many_rows(read_source, visibility_type, info)
             if cached is not None:
-                # A cache the optimizer did not plan (a consumer's own
-                # ``prefetch_related``) was never offered to the target's
-                # visibility hook, so it is re-read through the boundary
-                # rather than trusted.
-                if visibility_type is not None and not _optimizer_scoped_relation(
-                    info,
-                    parent_type,
-                    field_name,
-                ):
-                    manager_rows = require(read_attr(root, accessor_name), is_manager).all()
-                    return _visible_many_rows(manager_rows, visibility_type, info)
                 # The cache entry is a queryset holding the rows Django
                 # fetched, so the prefetched path costs no query whichever
                 # class the relation manager built.
                 result_cache = materialized_rows(cached)
                 cached_rows = result_cache if result_cache is not None else cached
                 return bounded_rows(cached_rows, info)
-            if visibility_type is not None:
-                # A relation the optimizer planned is prefetched on the queryset that
-                # produced this very instance, so Django keeps it in the instance's own
-                # cache and the key read above serves it. Whatever reaches this line
-                # was therefore never offered to the target's hook for this instance -
-                # it is unprefetched, or Django serves it from a cache the instance
-                # does not own (from Django 6.0 a many-to-many manager also answers
-                # from the prefetch of an MTI ancestor the instance was reached
-                # through) - so with a hook it is re-read through the boundary.
-                source = manager_source(root, info, rows_served=False)
-                return _visible_many_rows(source, visibility_type, info)
             # Building the manager queryset can read a deferred key column, so under
             # async the whole read takes one worker hop.
             if async_execution():

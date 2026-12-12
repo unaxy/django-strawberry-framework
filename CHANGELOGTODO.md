@@ -9,7 +9,7 @@ The test-compliance-review entries have no tracker in the repository; they conti
 section's numbers. The entries from the 2026-12-03 audit of main continue from 112. Tick an entry once it is written
 into `CHANGELOG.md`.
 
-Progress: 0 done, 266 to do.
+Progress: 0 done, 267 to do.
 
 ## From dry-0_0_15_3
 
@@ -1297,6 +1297,11 @@ Progress: 0 done, 266 to do.
   set share one input with a stable SDL field order (before, the first-imported declaration's order won); the
   generated `RegisterInput` now lists `password` first for the stock `User`. Serializer inputs keep their declared
   order
+- [ ] 1026. CHANGELOG entry for item 1022: under the async view or `await schema.execute()`, a generated many-side
+  relation whose target type defines `get_queryset` no longer raises `SynchronousOnlyOperation` when building its
+  related manager queries (a deferred `to_field` key on a reverse foreign key or many-to-many, a `GenericRelation`
+  on an uncached content type), for sync and `async def` hooks alike; optimizer strictness `"raise"` reports a
+  many-to-many whose deferred `to_field` key would reload before running any query
 
 ## From dry-upstream-0_0_15
 
