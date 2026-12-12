@@ -6697,6 +6697,25 @@ def test_gate_puts_an_untracked_file_and_a_deletion_into_the_copies_own_index(
     assert work.locate(repo, "fix-gate-index").note["gated"] == work.content_tree(path)
 
 
+def test_the_gate_runs_zizmor_offline_whatever_the_caller_exported(
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``gate`` sets ``workspace.LINT_ENV`` over the copy's environment, a caller's value too."""
+    assert work.gate_settings() == {"ZIZMOR_OFFLINE": "true"}
+
+    def offline_check() -> tuple[str, ...]:
+        return ('test "$ZIZMOR_OFFLINE" = true',)
+
+    monkeypatch.setattr(work, "gate_commands", offline_check)
+    monkeypatch.setenv("ZIZMOR_OFFLINE", "false")
+    path = _new("fix-gate-offline")
+    _fake_venv(path)
+    _ = _write(path / PACKAGE / "core.py", "CORE = 3\n")
+    assert work.main(["gate", "fix-gate-offline"]) == 0
+    assert "gated" in work.locate(repo, "fix-gate-offline").note
+
+
 def test_the_gate_runs_cis_lint_commands_and_never_pytest(
     repo: Path,
     monkeypatch: pytest.MonkeyPatch,

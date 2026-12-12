@@ -6400,14 +6400,14 @@ class GateResult:
     output: str
 
 
-def gate_commands() -> tuple[str, ...]:
-    """Return the commands ``gate`` runs: CI's lint job in check form (``workspace.LINT_COMMANDS``).
+def _workspace_strings(name: str) -> tuple[str, ...]:
+    """Return ``workspace.<name>``, a tuple of strings.
 
     ``scripts.workspace`` is the fallback only when ``workspace`` itself is not on the
     path (``work`` imported as ``scripts.work``).
 
     Raises:
-        WorkError: the list is not a tuple of strings.
+        WorkError: the value is not a tuple of strings.
 
     """
     try:
@@ -6416,15 +6416,26 @@ def gate_commands() -> tuple[str, ...]:
         if error.name != "workspace":
             raise
         module = importlib.import_module("scripts.workspace")
-    commands = _attribute(module, "LINT_COMMANDS")
-    if not _is_tuple(commands):
-        msg = "workspace.LINT_COMMANDS is not a tuple"
+    values = _attribute(module, name)
+    if not _is_tuple(values):
+        msg = f"workspace.{name} is not a tuple"
         raise WorkError(msg)
-    texts = tuple(command for command in commands if isinstance(command, str))
-    if len(texts) != len(commands):
-        msg = "workspace.LINT_COMMANDS holds a command that is not a string"
+    texts = tuple(value for value in values if isinstance(value, str))
+    if len(texts) != len(values):
+        msg = f"workspace.{name} holds a value that is not a string"
         raise WorkError(msg)
     return texts
+
+
+def gate_commands() -> tuple[str, ...]:
+    """Return the commands ``gate`` runs: CI's lint job in check form (``workspace.LINT_COMMANDS``)."""
+    return _workspace_strings("LINT_COMMANDS")
+
+
+def gate_settings() -> dict[str, str]:
+    """Return what ``gate`` sets over the copy's environment (``workspace.LINT_ENV``)."""
+    settings = (setting.partition("=") for setting in _workspace_strings("LINT_ENV"))
+    return {name: value for name, _, value in settings}
 
 
 def gate_label(command: str) -> str:
@@ -6474,6 +6485,7 @@ def cmd_gate(args: _Args) -> int:
     root, env = copy_run_env(copy)
     for name in ("SINCE", "UNTIL"):
         _ = env.pop(name, None)
+    env.update(gate_settings())
     results: list[GateResult] = []
     for command in commands:
         code, output = run_in_copy(root, env, ("sh", "-c", command), capture=True)

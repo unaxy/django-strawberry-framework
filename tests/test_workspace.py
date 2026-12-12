@@ -6003,11 +6003,12 @@ def test_the_lint_suite_runs_without_the_callers_suppression_range(
     syncs: _Syncs,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A shell exporting ``SINCE`` or ``UNTIL`` never reaches the suppression lines of the suite."""
+    """A shell's ``SINCE`` or ``UNTIL`` never reaches the suite, and ``LINT_ENV`` overrides it."""
     for name in ("pyproject.toml", "uv.lock"):
         _ = _write(layout.repo_root / name, f"{name}\n")
     for name, value in exported.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setenv("ZIZMOR_OFFLINE", "false")
     seen: list[dict[str, str]] = []
 
     def recording_stream(
@@ -6032,6 +6033,7 @@ def test_the_lint_suite_runs_without_the_callers_suppression_range(
     assert syncs == [layout.gate_dir]
     (env,) = seen
     assert not {"SINCE", "UNTIL"} & set(env)
+    assert env["ZIZMOR_OFFLINE"] == "true"
 
 
 def test_the_floor_suite_installs_and_runs_holding_the_locks_the_gate_holds(

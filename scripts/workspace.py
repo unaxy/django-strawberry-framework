@@ -470,6 +470,10 @@ LINT_COMMANDS = (
     "python scripts/build_glossary_md.py --check",
     "python scripts/build_tree_md.py --check",
 )
+#: What a gate run sets over its environment for :data:`LINT_COMMANDS`, one ``NAME=value``
+#: each: zizmor offline, so a token the calling shell exports never turns on the online
+#: audits that only the CI step's job token is meant to add.
+LINT_ENV = ("ZIZMOR_OFFLINE=true",)
 
 #: The suite that runs in the floor virtualenv instead of the gate copy's own ``.venv``.
 FLOOR_SUITE = "floor"
@@ -3708,7 +3712,8 @@ def gate_env(layout: Layout, cell: str) -> tuple[dict[str, str], str | None]:
     """Return the gate copy's environment for ``cell`` and its Postgres database, if any.
 
     The caller's ``SINCE`` and ``UNTIL`` are dropped (:data:`LINT_COMMANDS`): a gate run
-    walks no suppression range, whatever the shell that started it exported.
+    walks no suppression range, whatever the shell that started it exported; :data:`LINT_ENV`
+    is set over the rest.
     """
     if cell != "pg":
         env, database = cell_env(layout, "gate", cell)
@@ -3720,6 +3725,9 @@ def gate_env(layout: Layout, cell: str) -> tuple[dict[str, str], str | None]:
         env = clean_env(FAKESHOP_PG_DSN=postgres.dsn(database))
     for name in ("SINCE", "UNTIL"):
         _ = env.pop(name, None)
+    for setting in LINT_ENV:
+        name, _, value = setting.partition("=")
+        env[name] = value
     return env, database
 
 
