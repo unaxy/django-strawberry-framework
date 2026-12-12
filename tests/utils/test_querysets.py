@@ -60,7 +60,7 @@ from django.apps.registry import Apps
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth.models import AnonymousUser, Group, Permission, User
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ValidationError
+from django.core.exceptions import SynchronousOnlyOperation, ValidationError
 from django.db import (
     DEFAULT_DB_ALIAS,
     DataError,
@@ -102,6 +102,8 @@ from django_strawberry_framework import (
     DjangoConnection,
     DjangoConnectionField,
     DjangoListField,
+    DjangoNodeField,
+    DjangoNodesField,
     DjangoOptimizerExtension,
     DjangoSchema,
     DjangoType,
@@ -110,6 +112,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.orders import Ordering, OrderSet
+from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils import querysets as querysets_module
 from django_strawberry_framework.utils._narrowing import (
     call_method,
@@ -4469,11 +4472,11 @@ def test_an_unrouted_prefetch_child_follows_its_parent_alias_at_fetch() -> None:
 _counting_apps = Apps([])
 
 
-class _CountingManager(models.Manager["_CountedRow"]):
+class _CountingManager(models.Manager[_M]):
     """A project manager whose ``get_queryset`` reads the database before it answers."""
 
     @override
-    def get_queryset(self) -> "models.QuerySet[_CountedRow]":
+    def get_queryset(self) -> "models.QuerySet[_M]":
         rows = super().get_queryset()
         _ = rows.count()
         return rows
@@ -4484,7 +4487,19 @@ class _CountedRow(models.Model):
 
     name: "models.TextField[str | Combinable, str]" = models.TextField()
     objects: "ClassVar[models.Manager[_CountedRow]]" = models.Manager()
-    counting: ClassVar[_CountingManager] = _CountingManager()
+    counting: "ClassVar[_CountingManager[_CountedRow]]" = _CountingManager()
+
+    class Meta:
+        app_label = "products"
+        managed = False
+        apps = _counting_apps
+
+
+class _ReadingDefaultRow(models.Model):
+    """A row whose default manager, the package's own root seed, counts before it answers."""
+
+    name: "models.TextField[str | Combinable, str]" = models.TextField()
+    objects: "ClassVar[_CountingManager[_ReadingDefaultRow]]" = _CountingManager()
 
     class Meta:
         app_label = "products"
@@ -4604,3 +4619,156 @@ def test_a_manager_whose_get_queryset_reads_the_database_is_coerced_off_the_even
     finally:
         with connection.schema_editor() as editor:
             editor.delete_model(_CountedRow)
+
+
+@pytest.mark.parametrize("root", ["list", "connection"])
+@pytest.mark.django_db(transaction=True)
+def test_a_default_manager_whose_get_queryset_reads_the_database_raises_on_the_event_loop(
+    root: str,
+) -> None:
+    """A package root seeds from the default manager on the caller's thread, with no worker hop.
+
+    A default list or connection resolver calls ``_default_manager.all()`` where the read
+    starts, as Django's own async ORM calls ``get_queryset()``: under ``await execute`` a
+    ``get_queryset`` that queries raises Django's ``SynchronousOnlyOperation``, and under
+    ``execute_sync`` the same root answers.
+    """
+    with connection.schema_editor() as editor:
+        editor.create_model(_ReadingDefaultRow)
+    try:
+        _ = _ReadingDefaultRow._base_manager.create(name="first")
+
+        class ReadingDefaultRowType(DjangoType):
+            class Meta:
+                model = _ReadingDefaultRow
+                fields = ("id", "name")
+                interfaces = (relay.Node,)
+
+        @strawberry.type
+        class Query:
+            rows: list[ReadingDefaultRowType] = DjangoListField(ReadingDefaultRowType)
+            rows_connection: DjangoConnection[ReadingDefaultRowType] = DjangoConnectionField(
+                ReadingDefaultRowType,
+            )
+
+        finalize_django_types()
+        optimizer = DjangoOptimizerExtension()
+        schema = DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            extensions=[lambda: optimizer],
+            error_policy={"enabled": False},
+        )
+        query, data = {
+            "list": ("{ rows { name } }", {"rows": [{"name": "first"}]}),
+            "connection": (
+                "{ rowsConnection { edges { node { name } } } }",
+                {"rowsConnection": {"edges": [{"node": {"name": "first"}}]}},
+            ),
+        }[root]
+        answered = schema.execute_sync(query)
+        assert answered.errors is None, answered.errors
+        assert answered.data == data
+        raised = async_to_sync(schema.execute)(query)
+        assert raised.errors is not None
+        assert [type(error.original_error) for error in raised.errors] == [
+            SynchronousOnlyOperation,
+        ]
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(_ReadingDefaultRow)
+
+
+@pytest.mark.parametrize("site", ["node", "nodes", "relation"])
+@pytest.mark.django_db(transaction=True)
+def test_a_relay_refetch_or_hooked_relation_check_reads_the_default_manager_on_the_event_loop(
+    site: str,
+) -> None:
+    """A refetch and an unplanned hooked relation check seed from the default manager inline.
+
+    ``node`` / ``nodes`` seed the type's default manager, and a single-valued relation whose
+    target type declares ``get_queryset`` re-checks the row from it when no optimizer plans
+    the relation, each on the caller's thread: under ``await execute`` a ``get_queryset``
+    that queries raises Django's ``SynchronousOnlyOperation``, and under ``execute_sync``
+    the same selection answers.
+    """
+
+    class NodeReadingRow(models.Model):
+        name: "models.TextField[str | Combinable, str]" = models.TextField()
+        objects: "ClassVar[_CountingManager[NodeReadingRow]]" = _CountingManager()
+
+        class Meta:
+            app_label = "products"
+            managed = False
+
+    class NodeReadingHolder(models.Model):
+        row: "models.ForeignKey[NodeReadingRow | Combinable, NodeReadingRow]" = models.ForeignKey(
+            NodeReadingRow,
+            on_delete=models.CASCADE,
+            related_name="+",
+        )
+
+        class Meta:
+            app_label = "products"
+            managed = False
+
+    with connection.schema_editor() as editor:
+        editor.create_model(NodeReadingRow)
+        editor.create_model(NodeReadingHolder)
+    try:
+        row = NodeReadingRow._base_manager.create(name="first")
+        _ = NodeReadingHolder._base_manager.create(row=row)
+
+        class NodeReadingRowType(DjangoType):
+            class Meta:
+                model = NodeReadingRow
+                fields = ("id", "name")
+                interfaces = (relay.Node,)
+
+            @classmethod
+            @override
+            def get_queryset(
+                cls,
+                queryset: "models.QuerySet[models.Model]",
+                info: object,
+            ) -> "models.QuerySet[models.Model]":
+                return queryset
+
+        class NodeReadingHolderType(DjangoType):
+            class Meta:
+                model = NodeReadingHolder
+                fields = ("row",)
+
+        @strawberry.type
+        class Query:
+            row: NodeReadingRowType | None = DjangoNodeField(NodeReadingRowType)
+            rows: list[NodeReadingRowType | None] = DjangoNodesField(NodeReadingRowType)
+            holders: list[NodeReadingHolderType] = DjangoListField(NodeReadingHolderType)
+
+        finalize_django_types()
+        schema = DjangoSchema(
+            query=Query,
+            config=strawberry_config(),
+            error_policy={"enabled": False},
+        )
+        gid = global_id_for(NodeReadingRowType, saved_pk(row))
+        query, data = {
+            "node": (f'{{ row(id: "{gid}") {{ name }} }}', {"row": {"name": "first"}}),
+            "nodes": (f'{{ rows(ids: ["{gid}"]) {{ name }} }}', {"rows": [{"name": "first"}]}),
+            "relation": (
+                "{ holders { row { name } } }",
+                {"holders": [{"row": {"name": "first"}}]},
+            ),
+        }[site]
+        answered = schema.execute_sync(query)
+        assert answered.errors is None, answered.errors
+        assert answered.data == data
+        raised = async_to_sync(schema.execute)(query)
+        assert raised.errors is not None
+        assert [type(error.original_error) for error in raised.errors] == [
+            SynchronousOnlyOperation,
+        ]
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(NodeReadingHolder)
+            editor.delete_model(NodeReadingRow)

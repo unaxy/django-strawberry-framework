@@ -40,7 +40,7 @@ Each top-level item maps to one of the five steps in the "Implementation plan" s
 - [ ] Slice 4: Interface base-class injection + Relay resolver defaults
   - [ ] Populate `django_strawberry_framework/types/relay.py` with the two `_resolve_*_default` implementations
     - [ ] `_resolve_id_attr_default(cls)` (sync; reads the Phase-2.5 id-attribute stamp)
-    - [ ] `_resolve_nodes_default(cls, *, info, node_ids=None, required=False)` (sync + async paths per Decision 9)
+    - [ ] `_resolve_nodes_default(cls, *, info, node_ids=None, required=False)` (sync + async paths per Decision 9; the async path seeds the default manager on the event loop)
   - [ ] Add the helper surface in `types/relay.py`
     - [ ] `apply_interfaces(type_cls, definition)`
     - [ ] `implements_relay_node(type_cls)`
@@ -329,6 +329,7 @@ The installed `resolve_*` resolvers must work in both sync and async resolver co
 - `_resolve_id_attr_default(cls)` and Strawberry's `resolve_id` are sync. They touch no database; they read class state and `getattr`. Promoting them to async would force `await` plumbing through every Relay node serialization for no benefit.
 - `_resolve_nodes_default` executes querysets and ships both paths. The executor driving the operation is read from `django_strawberry_framework/utils/execution_mode.py::async_execution`; on the async branch it returns a coroutine that awaits the visibility hook, applies the id filter, and materializes through Django's native async ORM (`async for`). Strawberry's `Node.resolve_node` awaits that coroutine for a single id. No path wraps a sync call in `sync_to_async`.
 - The seam between the two colors is the shared visibility boundary, not the resolvers: the async branch awaits `apply_type_visibility_async`, so a consumer's `async def get_queryset` is honored, and the sync branch calls `apply_type_visibility_sync`, which **rejects** a coroutine return with `SyncMisuseError` rather than letting it surface as `AttributeError: 'coroutine' object has no attribute 'filter'`. `SyncMisuseError` multiple-inherits `ConfigurationError` and `RuntimeError` so a consumer catching either base class still matches, and the unawaited coroutine is closed before the raise.
+- The async branch seeds `initial_queryset(cls)` (the default manager's `all()`) on the event loop, as Django's own async ORM calls `get_queryset()` (`await Model.objects.acount()`), so a default manager whose `get_queryset` reads the database raises `SynchronousOnlyOperation` at a `node` / `nodes` refetch where the sync branch answers; that read belongs in the type's synchronous `get_queryset`, which `apply_type_visibility_async` runs in a `sync_to_async` worker.
 - Optimizer cooperation is not part of this contract on either color: per Decision 3 the node defaults consult no optimizer extension. The root-gated optimizer's own async support is unaffected because these resolvers do not call into it.
 - A consumer-authored `async def resolve_nodes(...)` overrides the framework default per Decision 3's stored-function identity test, exactly the same way a sync override does, and a consumer `async def resolve_node(...)` replaces Strawberry's delegating one. The override discriminator does not care about the function's awaitability.
 ## Internal helper surface
@@ -400,10 +401,11 @@ The slice is five steps, each naming the symbols it owns.
 - **Composite primary keys (Django 5.2+).** A Relay-shaped type over a composite-pk model raises `ConfigurationError` at finalization unless it declares an explicit `id: relay.NodeID[...]` annotation on a column other than `pk`, which the gate accepts (Decision 2). The error names the model and points to that annotation or to removing `relay.Node` from `Meta.interfaces`. Deterministic composite-key encoding is parked as `BACKLOG.md` `composite_pk_globalid`.
 - **Models without an `AutoField`/`BigAutoField`/`SmallAutoField` primary key.** With no `relay.NodeID` annotation the stamp `_resolve_id_attr_default` reads is `"pk"`; Django resolves that to the actual primary-key attname (`UUIDField`, custom-typed pk, etc.). No special-casing is required as long as the column has a single-column pk.
 - **Nullable primary keys.** Not supported by Django for normal models; out of scope.
+- **A default manager whose `get_queryset` reads the database, under the asynchronous executor.** The refetch seeds that manager on the event loop (Decision 9), so `node` / `nodes` raise `SynchronousOnlyOperation` where the sync executor answers; the read moves into the type's synchronous `get_queryset`.
 - **Inherited interfaces via parent `DjangoType`.** A subclass of a Relay-declared `DjangoType` inherits `relay.Node` through `__bases__`. The validation rule in Decision 4 accepts this case as a no-op when the subclass also declares `Meta.interfaces = (relay.Node,)`.
 - **Schema reload during tests.** `registry.clear()` plus fresh class definitions is the only supported reset path. Any HTTP-level test that rebuilds a schema holding a Relay-declared `DjangoType` goes through the shared complete-reload helper `examples/fakeshop/schema_reload.py`.
 ## Test plan
-Tests are placed by the tree rules in `docs/TREE.md` and `AGENTS.md`: package-internal behavior in `tests/`, and anything reachable from a real GraphQL query in the live `examples/fakeshop/test_query/` tier. Test-tree placement is mandatory; the spec's pinning is a deliberate copy of that rule. Coverage: the slice must keep the package coverage gate at 100% (`fail_under = 100`).
+Tests are placed by the tree rules in `docs/TREE.md` and `AGENTS.md`: package-internal behavior in `tests/`, and anything reachable from a real GraphQL query in the live `examples/fakeshop/test_query/` tier. Test-tree placement is mandatory; the spec's pinning is a deliberate copy of that rule. Coverage: the slice must keep the package coverage gate at 100% (`fail_under = 100`). The refetch seed's event-loop limit (Edge cases, a default manager that reads the database) is pinned by `tests/utils/test_querysets.py::test_a_relay_refetch_or_hooked_relation_check_reads_the_default_manager_on_the_event_loop`.
 ### `tests/types/test_relay_interfaces.py`
 Package-internal tests, system-under-test is `django_strawberry_framework`.
 
@@ -499,7 +501,7 @@ The slice is complete when all of the following are true:
 8. `docs/GLOSSARY.md`, `docs/README.md`, `KANBAN.md`, and `CHANGELOG.md` carry the shipped state per the "Doc updates" section.
 9. `KANBAN.md` carries this work as the Done card `DONE-015-0.0.5` describing the shipped scope.
 10. No new public exports. Every Relay helper stays internal to `django_strawberry_framework/types/relay.py`; nothing it defines appears in `django_strawberry_framework/__init__.py #"__all__ = ("`, beside [`OptimizerHint`][glossary-optimizerhint], [`finalize_django_types`][glossary-finalize-django-types] and the rest of the root surface. The slice changes what `Meta.interfaces` enables, not the import surface.
-11. `_resolve_nodes_default`, and `resolve_node` through it, work in both sync and async resolver contexts per Decision 9. A consumer-authored `async def resolve_node(...)` is preserved by the override contract.
+11. `_resolve_nodes_default`, and `resolve_node` through it, work in both sync and async resolver contexts per Decision 9, the async path seeding the default manager on the event loop. A consumer-authored `async def resolve_node(...)` is preserved by the override contract.
 
 <!-- LINK DEFINITIONS -->
 

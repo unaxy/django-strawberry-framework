@@ -1310,7 +1310,9 @@ Progress: 0 done, 270 to do.
 - [ ] 1030. CHANGELOG entry for item 1027: under the async view or `await schema.execute()`, a `Manager` returned by
   a `DjangoListField` or `DjangoConnectionField` `resolver=`, by a root `DjangoOptimizerExtension` serves, or by a
   `get_queryset` hook is coerced to its queryset off the event loop, so a related manager over a deferred `to_field`
-  key, or a project manager whose `get_queryset` queries, no longer raises `SynchronousOnlyOperation`
+  key, or a project manager whose `get_queryset` queries returned by a resolver or hook, no longer raises
+  `SynchronousOnlyOperation` (a model's default manager the package seeds from stays on the loop: docs/README.md
+  "Transport")
 - [ ] 1032. CHANGELOG entry for item 1031: under `DjangoOptimizerExtension`, a root returning a reverse foreign
   key's related manager (`branch.loans_lent`) or a queryset derived from it no longer runs one extra query per row
   on Django 5.2 and 6.0; on every Django version a selected relation back to the parent is read through its type's

@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 608 done, 81 to do. The CHANGELOG entries filed here moved to
+Progress: 609 done, 81 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4098,6 +4098,26 @@ Progress: 608 done, 81 to do. The CHANGELOG entries filed here moved to
   fix for a forbidden form, and items 1033 and 1034 already refuse the same head behind a pinpoint and inside a link.
   Reading each against the nearest earlier path fails correct sites (34 to 66 by the reader used). Measured at
   `a6fba837`: 685 bare spans in 32 files and 7 `` `…::Symbol` `` in spec-024 that the gate records no citation for
+- [x] 1029. ruled, documented limit, no code: wherever the package seeds a read from a model's default manager
+  (`utils/querysets.py::base_queryset`) that manager's `get_queryset` runs on the caller's thread, as in Django's own
+  async ORM (`await Model.objects.acount()`), which under `AsyncDjangoGraphQLView` / `await schema.execute` is the
+  event loop at a default `DjangoListField` or `DjangoConnectionField` root, a `node` / `nodes` refetch
+  (`types/relay.py::_resolve_nodes_async`), the visibility re-check of a single-valued relation whose target type
+  declares `get_queryset` when no optimizer plans it (`types/resolvers.py::_visible_related_object`), the related rows
+  an `orderBy` across such a relation reads (`orders/sets.py::OrderSet._visible_rows_async`) and the related rows a
+  `filter` across a related branch reads (`filters/sets.py::FilterSet._branch_visibility_seed`). A default manager
+  whose `get_queryset` reads the database raises `SynchronousOnlyOperation` there where the sync view answers. Not a
+  defect: no doc row promised such a manager, Django's async ORM and strawberry-graphql-django seed the same way, and
+  hopping every seed is scope growth. The supported spellings (the type's synchronous `get_queryset`, which runs in a
+  worker; at a list or connection root, a `resolver=` returning the manager) are stated in docs/README.md "Transport"
+  and "Visibility and permissions", GLOSSARY `#djangographqlview`, `#get_queryset-visibility-hook` and
+  `#async-queryset-completion`, spec-015 (Decision 9 and its homes), spec-020 (Decision 2 and its homes), spec-030
+  (Decision 7 and its homes) and the `base_queryset` docstring. Pinned by
+  `tests/utils/test_querysets.py::test_a_default_manager_whose_get_queryset_reads_the_database_raises_on_the_event_loop`
+  (list, connection) and `::test_a_relay_refetch_or_hooked_relation_check_reads_the_default_manager_on_the_event_loop`
+  (`node`, `nodes`, relation): each raises under `await execute` and answers under `execute_sync`. Two verifier rounds
+  (a nested-relation claim one shape broke, the unpinned refetch, the order and filter seeds); the order and filter
+  seeds' pins are item 1037. No CHANGELOG entry (no behaviour change)
 
 ## To do: found along the way
 
@@ -4106,22 +4126,6 @@ Items 970 to 979 come from the copy audit of 2026-12-05: fixes committed on a fl
 and fails there (`refs/work/verify-unpushed-repro/save-1`; the port is not lint-clean). The original commit is a
 reference only: main has been refactored since.
 
-- [ ] 1029. Ruled (the rules settle it): document the limit, no code. Under `AsyncDjangoGraphQLView` / `await
-  schema.execute` the package's own seed calls the model's default manager on the event loop (a default
-  `DjangoListField` or `DjangoConnectionField` resolver, a `node` / `nodes` refetch: `utils/querysets.py::base_queryset`),
-  so a default manager whose `get_queryset` reads the database raises `SynchronousOnlyOperation` where the sync view
-  answers. No README, GLOSSARY or spec row promises such a manager; Django's own async ORM calls
-  `Manager.get_queryset()` on the loop (`await Model.objects.acount()` raises for the same manager) and
-  strawberry-graphql-django seeds the same way, so hopping every seed is scope growth (AGENTS defect and root-cause
-  rules, GOAL "Non-goals"). State the limit and the supported spellings (move the read into the type's
-  `get_queryset`, or return the manager from `resolver=`) in docs/README.md "Transport" and "Visibility and
-  permissions", GLOSSARY `#djangographqlview`, `#get_queryset-visibility-hook` and `#async-queryset-completion`
-  (through the DB), spec-020 Decision 2 and its custom-manager edge case, spec-030 where it names the default seed,
-  and the `utils/querysets.py::base_queryset` docstring; pin the limit with one package row beside
-  `tests/utils/test_querysets.py::test_a_manager_whose_get_queryset_reads_the_database_is_coerced_off_the_event_loop`
-  (raises under `await execute`, answers under `execute_sync`). CHANGELOGTODO 1030 should say "returned by a resolver
-  or hook". Probed at `a6fba837`: default list, default connection and node refetch raise under async and answer
-  under sync; a `resolver=` returning the same manager answers under both
 - [ ] 1036. `scripts/check_citations.py` reads no `` `::Symbol` `` code span that no path head precedes, so on the
   board and in the spec corpus a renamed or deleted symbol cited that way rots silently (two had: spec-017's deleted
   test and KANBAN item 1354's `_leaf_of`, repaired by 1034), though the AGENTS source-refs rule spells a symbol ref
@@ -4143,6 +4147,18 @@ reference only: main has been refactored since.
   bullet. Pin with rows in `tests/test_check_citations.py` (a bare span fails on the board, in a spec and in the
   default run; the two-span pair after a path head still reads; a `path::QualifiedName` placeholder is no citation)
   and mutants over the widened pattern. Repo tooling, no CHANGELOG entry. Ruled from question 1035
+- [ ] 1037. Under `AsyncDjangoGraphQLView` / `await schema.execute` two seeds item 1029 documents as calling a default
+  manager on the event loop have no pin and no spec home: the related rows an `orderBy` crossing a relation to a type
+  that declares `get_queryset` reads (`orders/sets.py::OrderSet._visible_rows_async` takes
+  `related_queryset(model_for(scope), ...)` on the loop before `apply_type_visibility_async`) and the related rows a
+  `filter` crossing a related branch reads (`filters/sets.py::FilterSet._branch_visibility_seed`, through
+  `_derive_related_visibility_querysets_async`), hooked target or not. A default manager whose `get_queryset` reads
+  the database raises `SynchronousOnlyOperation` at both, under a `resolver=` root too, where the sync executor
+  answers (probed by item 1029's second verifier round, at `2e1dfa22`). Add `order` and `filter` legs beside
+  `tests/utils/test_querysets.py::test_a_relay_refetch_or_hooked_relation_check_reads_the_default_manager_on_the_event_loop`
+  (function-local models, a minimal `OrderSet` / `FilterSet` with `RelatedOrder` / `RelatedFilter`, a request in
+  `context_value`), with production mutants on each seed, and state the limit in the OrderSet and FilterSet specs'
+  homes for their async paths. Test and docs only; no CHANGELOG entry. Found fixing 1029
 
 ## To do: holes found re-checking the fixes
 

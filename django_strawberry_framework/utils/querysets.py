@@ -321,6 +321,11 @@ def base_queryset(model: type[_ModelT], *, using: str | None = None) -> models.Q
     wrapper. A read that reaches ``model`` across a relation seeds from
     :func:`related_queryset` instead.
 
+    The manager's ``get_queryset`` runs on the caller's thread, which under the
+    asynchronous executor is the event loop for every seed taken outside a worker (a
+    default root, a Relay id lookup, a relation, ordering or filter visibility seed),
+    and nothing here hops, so a default manager that reads the database raises there.
+
     ``using`` pins the seed to a database alias: a sharded parent must seed
     its children on the SAME connection, and the conditional-on-``None`` shape
     was being written out at each such site.
