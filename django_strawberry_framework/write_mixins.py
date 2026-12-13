@@ -37,7 +37,7 @@ from typing_extensions import override
 
 from .exceptions import ConfigurationError
 from .mutations.inputs import build_payload_type, materialize_mutation_input_class
-from .mutations.operations import NON_DELETE_WRITE_OPERATIONS, non_delete_operation_error
+from .mutations.operations import NON_DELETE_WRITE_OPERATIONS
 from .mutations.permissions import DjangoModelPermission, is_permission_class
 from .registry import registry
 from .utils import introspection
@@ -90,20 +90,52 @@ MODEL_BACKED_WRITE_META_KEYS: frozenset[str] = COMMON_WRITE_META_KEYS | frozense
 )
 
 
-def require_non_delete_operation(base_label: str, name: str, meta: type[object]) -> str:
-    """Return ``Meta.operation`` if it is create/update, else raise the shared reject.
+def require_operation(
+    base_label: str,
+    name: str,
+    meta: type[object],
+    *,
+    allowed: frozenset[str],
+    note: str = "",
+) -> str:
+    """Return ``Meta.operation`` (read up the MRO, as its exact ``str`` text) if in ``allowed``.
 
-    Read the declared operation through static attribute lookup. Model-backed
-    forms and serializers share this check after validating their backing classes.
-    Plain forms reject any ``operation`` declaration at their own boundary.
+    Every model-backed flavor's gate; flavors vary only ``allowed`` and ``note`` (an
+    optional second sentence). The plain ``DjangoFormMutation`` refusal stays at that
+    flavor: it refuses any declared ``Meta.operation`` (``None`` included) and accepts
+    absence, which this gate refuses; it joins here once a model-less flavor gains an
+    operation set.
     """
     raw_operation = introspection.mro_attr(meta, "operation")
     if (
         not is_str(raw_operation)
-        or (operation := introspection.text(raw_operation)) not in NON_DELETE_WRITE_OPERATIONS
+        or (operation := introspection.text(raw_operation)) not in allowed
     ):
-        raise non_delete_operation_error(base_label, name, raw_operation)
+        message = (
+            f"{base_label} {name}.Meta.operation must be one of {sorted(allowed)}; "
+            f"got {raw_operation!r}."
+        )
+        if note:
+            message = f"{message} {note}"
+        raise ConfigurationError(message)
     return operation
+
+
+def require_non_delete_operation(base_label: str, name: str, meta: type[object]) -> str:
+    """``require_operation`` for the ``ModelForm`` and serializer flavors: no delete pipeline.
+
+    Both flavors call it; the redirect of a delete to ``DjangoMutation`` lives here once.
+    """
+    return require_operation(
+        base_label,
+        name,
+        meta,
+        allowed=NON_DELETE_WRITE_OPERATIONS,
+        note=(
+            "(This flavor has no delete pipeline - declare a 036 DjangoMutation with "
+            "operation='delete' instead.)"
+        ),
+    )
 
 
 def normalize_meta_field_selection(

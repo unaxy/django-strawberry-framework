@@ -1172,11 +1172,10 @@ lives in [`utils/querysets.py`][utils-querysets] beside the shared decode primit
 [`utils/inputs.py`][utils-inputs]; the **build/stash core** (`build_and_stash_input`) in
 [`write_mixins.py`][write-mixins]; the
 **`reject_unknown_meta_keys`** typo-guard in [`utils/inputs.py`][utils-inputs], which the
-set metaclasses share; the **non-delete ops constant** and its
-single-sited reject message in `mutations/operations.py`
-(`NON_DELETE_WRITE_OPERATIONS` / `NON_DELETE_OPERATION_INPUT_KIND` /
-`non_delete_operation_error`), reached from both flavors through
-`write_mixins.py::require_non_delete_operation`; the **sync write-pipeline skeleton**
+set metaclasses share; the **non-delete ops constant** in `mutations/operations.py`
+(`NON_DELETE_WRITE_OPERATIONS` / `NON_DELETE_OPERATION_INPUT_KIND`) and its
+single-sited reject message in `write_mixins.py::require_non_delete_operation`, reached
+from both flavors; the **sync write-pipeline skeleton**
 lives in [`mutations/resolvers.py`][mutations-resolvers]; the unified
 **input-namespace trio / field-spec** and the shared conversion base
 `FieldConversionBase` in [`utils/inputs.py`][utils-inputs]; the shared **leaf-error
@@ -2388,10 +2387,11 @@ the [Risks and open questions][rationale-risks] `model_operations` item.
 `{create, update}` set the serializer `_validate_meta` checks against is **byte-identical**
 to the form flavor's (both being "a validating write flavor that does not delete"), and
 `mutations/operations.py::_VALID_OPERATIONS` is the `{create, update, delete}` superset. One
-`NON_DELETE_WRITE_OPERATIONS` constant and one `non_delete_operation_error` message live in
-`mutations/operations.py` and reach **both** the form and serializer `_validate_meta`
-overrides through `write_mixins.py::require_non_delete_operation`, so the rule and the
-"no serializer/form delete" message single-site.
+`NON_DELETE_WRITE_OPERATIONS` constant lives in `mutations/operations.py`, and one
+`write_mixins.py::require_non_delete_operation` carries it and the "no serializer/form
+delete" message to **both** the form and serializer `_validate_meta` overrides, over the
+one `write_mixins.py::require_operation` read-and-gate the model flavor calls with the
+superset, so the rule and the message single-site.
 
 Rationale companion — this Decision's justification and its two rejected alternatives:
 [Decision 10][rationale-d10].
@@ -2615,7 +2615,7 @@ held by the identity ratchet where a symbol is shared:
 | Shared helper | Home | Serializer obligation | Pin |
 | --- | --- | --- | --- |
 | **Relation-decode core** | `visible_related_object(related_model, pk, info, async_recourse, key_attname=None) -> models.Model \| None` (plus the batched `pks_present(queryset, query_pks, key_attname=None) -> dict[object, object]` over `related_visibility_queryset_or_default(related_model, info, async_recourse)`, which maps each visible pk, keyed by its column value (`utils/querysets.py::identity_key`, so `"3"` and `3`, or a decimal `2.50` and a stored `2.5`, are one pk), to the key the relation stores for that row: the pk itself, or the `key_attname` column; the single helper gates the row its lookup returned by the same value, `utils/querysets.py::names_row`) in [`utils/querysets.py`][utils-querysets], beside `related_visibility_queryset`, whose composition it uses; the form decoder and the model flavor's `decode_visible_relation_ids` ride the same visibility composition | The serializer relation decoder re-keys over `visible_related_object` / `utils/write_values.py::decode_visible_relation_ids`; it does **not** re-implement the visibility / membership check. The serializer is **stricter on the no-primary-type case** — it guards at class creation (a relation target with no registered primary `DjangoType` is a `ConfigurationError`), so it never reaches the helper's default-manager fallback, which stays the **form flavor's** behavior | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |
-| **Non-delete operation set** | `NON_DELETE_WRITE_OPERATIONS` plus its reject message `non_delete_operation_error` in `mutations/operations.py` (the `{create, update, delete}` superset is `_VALID_OPERATIONS` there), reached from both flavors through `write_mixins.py::require_non_delete_operation` | Call `require_non_delete_operation`; the "no serializer/form delete" message is single-sited | [Decision 10](#decision-10--operations-create--update-no-serializer-delete) + Slice 2 `_validate_meta` |
+| **Non-delete operation set** | `NON_DELETE_WRITE_OPERATIONS` in `mutations/operations.py` (the `{create, update, delete}` superset is `_VALID_OPERATIONS` there), with its reject message in `write_mixins.py::require_non_delete_operation`, reached from both flavors | Call `require_non_delete_operation`; the "no serializer/form delete" message is single-sited | [Decision 10](#decision-10--operations-create--update-no-serializer-delete) + Slice 2 `_validate_meta` |
 | **Shape-build cache** | a per-flavor module dict whose bound `clear` is registered through `register_subsystem_clear` (the model flavor's `_shape_build_cache`, the form flavor's `_form_shape_build_cache` and the serializer's cache are three instances), read through `utils/inputs.py::get_or_store_shape_build` | The `SerializerInputShape` descriptor identity is serializer-specific; only the dict-plus-clear shape and the lookup are shared | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) + Slice 2 finalizer-reset checklist |
 | **Converter dispatch skeleton** | `convert_with_mro` and `make_kind_converter` in `utils/converters.py`, with the shared conversion base `FieldConversionBase` and `InputFieldSpec` in [`utils/inputs.py`][utils-inputs]. [`forms/converter.py`][forms-converter] shares the dispatcher. | `convert_serializer_field` validates the selected registry converter's return. The dispatcher raises on a miss in either flavor. | [Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth) (converter) + [Decision 4](#decision-4--module-and-test-locations-rest_framework-subpackage-mirroring-forms) (skeleton home) + Slice 1 |
 | **Sync write-pipeline skeleton** | `run_write_pipeline_sync(...)` in [`mutations/resolvers.py`][mutations-resolvers] — owning atomicity, the create-vs-update branch, the locate→authorize preamble, **authorization before `decode_step`**, and the `refetch_optimized` → slot-payload tail, with a `tail_step` seam for delete's snapshot payload and a no-primary-type `{ ok: true }` tail for the model-less plain form, so **every** flavor rides it | The serializer supplies only `decode_step(ctx) -> decoded \| StepFailure` and `write_step(ctx, decoded) -> saved \| StepFailure` (construct / `is_valid()` / `save()`); it does **not** re-spell the atomic block or the **authorize-before-decode security ordering** (a security invariant, not just a shape) | [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload) + Slice 3 resolver checklist |

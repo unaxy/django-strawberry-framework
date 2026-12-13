@@ -45,7 +45,6 @@ from django_strawberry_framework.registry import register_subsystem_clear, regis
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     is_class,
-    is_str,
     read_attr,
     require,
 )
@@ -68,6 +67,7 @@ from django_strawberry_framework.write_mixins import (
     model_backed_permission_and_lock,
     normalize_meta_field_selection,
     require_model_class,
+    require_operation,
 )
 
 from .inputs import (
@@ -292,7 +292,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
           ``types/base.py::_validate_meta``; without this the bind crashes with a
           raw ``AttributeError`` / ``TypeError``).
         - **bad ``operation``** - missing or not in
-          ``{"create", "update", "delete"}``.
+          ``{"create", "update", "delete"}``, via ``require_operation``.
         - **``fields`` + ``exclude`` both supplied** - mutual exclusion.
         - **unknown field names or a selection leaving no fields** on create or
           update, checked by ``editable_input_fields``.
@@ -332,15 +332,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         # ``require_model_class`` so those overrides cannot skip the gate.
         model = require_model_class(name, model, base_label="DjangoMutation")
 
-        raw_operation = introspection.mro_attr(meta, "operation")
-        if (
-            not is_str(raw_operation)
-            or (operation := introspection.text(raw_operation)) not in _VALID_OPERATIONS
-        ):
-            raise ConfigurationError(
-                f"DjangoMutation {name}.Meta.operation must be one of "
-                f"{sorted(_VALID_OPERATIONS)}; got {raw_operation!r}.",
-            )
+        operation = require_operation("DjangoMutation", name, meta, allowed=_VALID_OPERATIONS)
 
         # The model-flavor field-sequence pair routes through the shared
         # ``normalize_meta_field_selection`` (spec-039 - no per-flavor

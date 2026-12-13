@@ -3,7 +3,8 @@
 Covers ``django_strawberry_framework/write_mixins.py``: the shared ``Meta``
 vocabulary each flavor composes its allowed keys from; the ``Meta`` validation
 primitives (``normalize_meta_field_selection``,
-``require_subclass`` / ``require_model_class`` / ``require_non_delete_operation``,
+``require_subclass`` / ``require_model_class`` / ``require_operation`` /
+``require_non_delete_operation``,
 ``_validate_permission_classes``, ``validate_select_for_update``,
 ``model_backed_permission_and_lock``), including their hostile-input reads; the
 declaration-ledger factory and the ``Meta``-validating metaclass; the frozen
@@ -695,6 +696,56 @@ def test_every_flavor_applies_the_shared_meta_rules(
     """
     with pytest.raises(ConfigurationError, match=match):
         _ = _declare_item_mutation(flavor, **meta)
+
+
+_NO_DELETE_NOTE = (
+    "(This flavor has no delete pipeline - declare a 036 DjangoMutation with "
+    "operation='delete' instead.)"
+)
+
+
+@pytest.mark.parametrize(
+    ("flavor", "operation", "message"),
+    [
+        pytest.param(
+            "mutation",
+            "upsert",
+            "DjangoMutation CreateItem.Meta.operation must be one of "
+            "['create', 'delete', 'update']; got 'upsert'.",
+            id="mutation",
+        ),
+        pytest.param(
+            "model-form",
+            "delete",
+            "DjangoModelFormMutation CreateItem.Meta.operation must be one of "
+            f"['create', 'update']; got 'delete'. {_NO_DELETE_NOTE}",
+            id="model-form",
+        ),
+        pytest.param(
+            "serializer",
+            "delete",
+            "SerializerMutation CreateItem.Meta.operation must be one of "
+            f"['create', 'update']; got 'delete'. {_NO_DELETE_NOTE}",
+            id="serializer",
+        ),
+    ],
+)
+def test_every_flavor_refuses_an_operation_outside_its_set_in_its_own_words(
+    flavor: str,
+    operation: str,
+    message: str,
+) -> None:
+    """Each flavor names its own accepted set; only the non-delete flavors redirect a delete."""
+    with pytest.raises(ConfigurationError) as exc:
+        _ = _declare_item_mutation(flavor, operation=operation)
+    assert str(exc.value) == message
+
+
+@pytest.mark.parametrize("flavor", _FLAVORS)
+def test_every_flavor_refuses_a_lazy_text_operation(flavor: str) -> None:
+    """A lazy translation spelling ``create`` is no ``str``: refused, never rendered and accepted."""
+    with pytest.raises(ConfigurationError, match=r"Meta\.operation must be one of .*; got "):
+        _ = _declare_item_mutation(flavor, operation=gettext_lazy("create"))
 
 
 @pytest.mark.parametrize("flavor", _FLAVORS)
