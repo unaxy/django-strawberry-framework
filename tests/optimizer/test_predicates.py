@@ -9,17 +9,23 @@ and
 ``examples/fakeshop/test_query/test_library_api.py::test_library_loans_deep_leaf_sql_shape_is_row_preserving``.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
 from apps.library.models import Book, Branch, Genre, Shelf, TaggedItem
-from django.db import connection
+from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
+from django.contrib.contenttypes.models import ContentType
+from django.db import connection, models
 from django.db.models import CompositePrimaryKey, Exists, F, Model, Q, QuerySet, Value
 from django.db.models.functions import Upper
 from django.db.models.lookups import Lookup
+from django.test.utils import isolate_apps
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.optimizer.predicates import (
     _condition_names,
     correlated_inner_root,
+    correlates_related_rows,
     related_rows_exist,
     visible_value,
 )
@@ -31,7 +37,18 @@ from tests._relation_fixtures import (
     relation_fixture_tables,
 )
 
+if TYPE_CHECKING:
+    from django.db.models.expressions import Combinable
+
 pytestmark = pytest.mark.django_db
+
+
+class _PrLibraryModel(Model):
+    """Abstract base giving this module's test-local models the ``library`` app label."""
+
+    class Meta:
+        abstract = True
+        app_label = "library"
 
 
 def _compose(outer: QuerySet[Model], child_predicate: dict[str, object]) -> QuerySet[Model]:
@@ -168,6 +185,69 @@ def test_related_rows_exist_correlates_both_directions_of_a_multi_column_link() 
             ),
         )
         assert list(children.values_list("name", flat=True)) == ["other"]
+
+
+@isolate_apps("apps.library")
+def test_related_rows_exist_skips_the_parent_link_join_inside_a_split_level_through() -> None:
+    """A through model with its keys on two inheritance levels is two links, two ``EXISTS``.
+
+    Django's join plan adds a parent-link join between the two through keys; the through
+    rows read the ancestor's key onto the target as an inherited column instead.
+    """
+
+    class PrSplitTarget(_PrLibraryModel):
+        """The many-to-many target."""
+
+    class PrSplitSource(_PrLibraryModel):
+        targets: "models.ManyToManyField[PrSplitTarget, PrSplitLink]" = models.ManyToManyField(
+            PrSplitTarget,
+            through="PrSplitLink",
+        )
+
+    class PrSplitLinkBase(_PrLibraryModel):
+        target: "models.ForeignKey[PrSplitTarget | Combinable, PrSplitTarget]" = models.ForeignKey(
+            PrSplitTarget,
+            on_delete=models.CASCADE,
+        )
+
+    class PrSplitLink(PrSplitLinkBase):
+        source: "models.ForeignKey[PrSplitSource | Combinable, PrSplitSource]" = models.ForeignKey(
+            PrSplitSource,
+            on_delete=models.CASCADE,
+        )
+
+    rows = PrSplitTarget._base_manager.all()
+    test = related_rows_exist(PrSplitSource, "targets", rows, using="default")
+    assert str(PrSplitSource._base_manager.filter(test).query).count("EXISTS") == 2
+
+
+@isolate_apps("apps.library")
+def test_a_generic_relation_over_an_inherited_object_id_reads_the_related_model_rows() -> None:
+    """A ``GenericRelation`` whose ``object_id`` sits on a parent of its model is one link.
+
+    Its rows are the related model's own: an ancestor's rows include rows no related row
+    extends, so they supply no target rows; the parent-link join Django adds is no ``EXISTS``.
+    """
+
+    class PrTagBase(_PrLibraryModel):
+        content_type: "models.ForeignKey[ContentType | Combinable, ContentType]" = (
+            models.ForeignKey(ContentType, on_delete=models.DO_NOTHING, related_name="+")
+        )
+        object_id: "models.PositiveIntegerField[float | int | str | Combinable, int]" = (
+            models.PositiveIntegerField()
+        )
+        content_object = GenericForeignKey("content_type", "object_id")
+
+    class PrTag(PrTagBase):
+        """The multi-table child inheriting the generic link columns."""
+
+    class PrTagHolder(_PrLibraryModel):
+        tags = GenericRelation(PrTag)
+
+    assert correlates_related_rows(PrTagHolder, "tags", PrTag)
+    assert not correlates_related_rows(PrTagHolder, "tags", PrTagBase)
+    test = related_rows_exist(PrTagHolder, "tags", PrTag._base_manager.all(), using="default")
+    assert str(PrTagHolder._base_manager.filter(test).query).count("EXISTS") == 1
 
 
 def test_related_rows_exist_rejects_a_segment_without_link_columns() -> None:

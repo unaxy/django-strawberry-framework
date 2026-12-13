@@ -119,7 +119,7 @@ from .plans import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Sequence
+    from collections.abc import Iterable, Sequence
     from typing import TypeAlias
 
     from django.db import models
@@ -134,8 +134,6 @@ if TYPE_CHECKING:
 
     #: A compiled SQL fragment: ``(sql, params)``.
     CompiledSQL: TypeAlias = tuple[str, list[object]]
-    #: A field's database-value adapter (``Field.get_db_prep_value`` bound to a connection).
-    PrepareValue: TypeAlias = Callable[[ConcreteField, object], object]
 
 #: The stem prefix for synthesized lateral SQL table aliases.
 #: Single root source of truth for the package-owned lateral SQL namespace.
@@ -234,7 +232,6 @@ def build_lateral_sql(
     *,
     using: str,
     parent_cast: str | None = None,
-    prepare_value: PrepareValue | None = None,
 ) -> CompiledSQL:
     """Render the lateral page query for ``spec`` over ``parent_ids``.
 
@@ -249,10 +246,8 @@ def build_lateral_sql(
     ``unnest``; structured or unknown target fields use one typed ``VALUES``
     parameter per id so field-specific adapters retain their value semantics.
     ``None`` leaves parent values to the driver's parameter typing and thus
-    uses ``VALUES``. ``prepare_value`` applies the parent-link field's
-    database adapter to each id. Production passes
-    ``Field.get_db_prep_value``; tests may omit it for already-adaptable
-    scalar values.
+    uses ``VALUES``. Each id goes through the parent-link field's own
+    database adapter (``Field.get_db_prep_value``) for ``using``.
 
     The row-number range predicate reproduces ``apply_window_pagination``
     branch for branch (forward bounds, the ``OR rn = 1`` marker row for the
@@ -269,13 +264,14 @@ def build_lateral_sql(
     still evaluates the full partition. Every other shape drops the branch's
     ``ORDER BY``: the outer query orders the rows.
     """
-    qn = connections[using].ops.quote_name
+    connection = connections[using]
+    qn = connection.ops.quote_name
     pid = f"{qn(LATERAL_PARENT_ALIAS)}.{qn(spec.parent_link_column)}"
     window = qn(LATERAL_WINDOW_ALIAS)
     rn = f"{window}.{qn(WINDOW_ROW_NUMBER)}"
+    adapt = spec.parent_link_field.get_db_prep_value
     prepared_parent_ids = [
-        prepare_value(spec.parent_link_field, value) if prepare_value is not None else value
-        for value in parent_ids
+        object_result(adapt, value, connection, prepared=False) for value in parent_ids
     ]
     use_parent_array = (
         parent_cast is not None
@@ -390,12 +386,6 @@ def _fetch_lateral_rows(queryset: LateralQuerySet) -> list[models.Model] | None:
             branch,
             using=db,
             parent_cast=spec.parent_link_field.db_type(connection),
-            prepare_value=lambda field, value: object_result(
-                field.get_db_prep_value,
-                value,
-                connection,
-                prepared=False,
-            ),
         )
     except EmptyResultSet:
         return None

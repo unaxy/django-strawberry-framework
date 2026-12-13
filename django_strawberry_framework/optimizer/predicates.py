@@ -59,7 +59,7 @@ from django.db.models import Case, Exists, F, FilteredRelation, ForeignKey, Oute
 from django.db.models.constants import LOOKUP_SEP
 from django.db.models.expressions import BaseExpression, Col
 from django.db.models.fields.reverse_related import ForeignObjectRel
-from django.db.models.query_utils import refs_expression
+from django.db.models.query_utils import PathInfo, refs_expression
 from django.db.models.sql.datastructures import Join
 
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -79,12 +79,10 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils.querysets import VisibleRowExists
 from django_strawberry_framework.utils.relations import (
     is_model_class,
-    is_source_carried_relation_kind,
     m2m_through_link_fields,
     non_pk_forward_link,
     relation_bool,
     relation_kind,
-    relation_link,
     relation_name,
 )
 from django_strawberry_framework.utils.typing import object_result
@@ -325,8 +323,8 @@ def _correlation_steps(
 ) -> tuple[_CorrelationStep, ...]:
     """Read ``relation_path`` from ``model`` as the links an existence test crosses.
 
-    Each segment is read off its own link columns (``utils/relations.py::relation_link``),
-    never a reverse query name, so a relation whose reverse side is hidden
+    Each segment is read off the link columns of Django's own join plan for it (its
+    ``path_infos``), never a reverse query name, so a relation whose reverse side is hidden
     (``related_name="+"``) correlates like any other. A forward single relation
     (and the reverse ``GenericRel`` of a ``GenericRelation``, whose ``object_id``
     carrier is an outer-row column) is one link whose carriers sit on the outer
@@ -348,48 +346,30 @@ def _correlation_steps(
     for index, segment in enumerate(relation_path.split(LOOKUP_SEP)):
         field = current._meta.get_field(segment)
         kind = relation_kind(field)
-        if kind == "many":
-            source_fk, target_fk = m2m_through_link_fields(field, correlated=correlated)
-            source, target = relation_link(source_fk), relation_link(target_fk)
-            links = [
-                (
-                    getattr(source_fk, "model", None),
-                    tuple(zip(source.carriers, source.targets, strict=True)),
-                    None,
-                    False,
-                ),
-                (
-                    field.related_model,
-                    tuple(zip(target.targets, target.carriers, strict=True)),
-                    index,
-                    _enforces_reference(target_fk),
-                ),
-            ]
-        else:
-            link = relation_link(field)
-            source_carried = is_source_carried_relation_kind(kind)
-            pairs = (
-                zip(link.targets, link.carriers, strict=True)
-                if source_carried
-                else zip(link.carriers, link.targets, strict=True)
+        infos = [
+            require_instance(i, PathInfo) for i in list_of(read_attr(field, "path_infos", ()))
+        ]
+        if not infos:
+            raise ConfigurationError(
+                f"{model.__qualname__}.{relation_path}: segment {segment!r} is not a "
+                "relation with link columns, so a related row cannot be correlated to "
+                "the outer row.",
             )
-            links = [
-                (
-                    field.related_model,
-                    tuple(pairs),
-                    index,
-                    # A reverse ``GenericRel``'s ``object_id`` is no foreign key, so it
-                    # proves no target row exists.
-                    kind == "forward_single" and _enforces_reference(field),
-                ),
-            ]
-        for link_model, pairs, link_segment, referenced in links:
-            if not pairs or not isinstance(link_model, type):
-                raise ConfigurationError(
-                    f"{model.__qualname__}.{relation_path}: segment {segment!r} is not a "
-                    "relation with link columns, so a related row cannot be correlated to "
-                    "the outer row.",
-                )
+        if kind == "many":
+            _ = m2m_through_link_fields(field, correlated=correlated)
+        # Django's join plan for the segment, its own link (a many-to-many's two through
+        # keys) read off each join's ``get_joining_fields`` as ``Join`` reads it, ``(outer,
+        # inner)``; a parent-link join Django adds between them is no link of its own, the
+        # link's rows reading the ancestor's columns as inherited ones.
+        hops = (infos[0], infos[-1]) if kind == "many" else (infos[0],)
+        for info in hops:
+            joins = list_of(call_method(info.join_field, "get_joining_fields"))
+            pairs = tuple(
+                (require(inner, is_concrete_field), require(outer, is_concrete_field))
+                for outer, inner in (require(pair, is_tuple) for pair in joins)
+            )
+            last = info is hops[-1]
+            link_model = (infos[-1] if last else info).to_opts.model
             restriction: tuple[tuple[str, object], ...] = ()
             outer_restriction: tuple[type[models.Model], str, str, str] | None = None
             if kind == "generic":
@@ -427,8 +407,9 @@ def _correlation_steps(
                     link_model,
                     pairs,
                     restriction,
-                    link_segment,
-                    referenced,
+                    index if last else None,
+                    # A reverse join's field is a relation object, never a ``ForeignKey``.
+                    _enforces_reference(info.join_field),
                     outer_restriction,
                 ),
             )

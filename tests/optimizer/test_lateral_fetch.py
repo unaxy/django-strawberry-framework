@@ -676,14 +676,19 @@ def test_sql_reverse_shape_applies_the_offset_filter_when_present() -> None:
 
 
 def test_sql_non_scalar_parent_keys_keep_typed_values_rows() -> None:
-    """Structured parent keys avoid the value-changing array-of-values adapter."""
+    """Structured parent keys avoid the value-changing array-of-values adapter.
+
+    Each key still binds as the link's field adapts it, here a JSON key's text.
+    """
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
     spec = _lateral_spec(queryset)
     _ids, branch = _recognized(queryset, spec)
+    key = models.JSONField()
     spec = dataclasses.replace(
         spec,
         parent_link_field=SimpleNamespace(
-            target_field=models.JSONField(),
+            target_field=key,
+            get_db_prep_value=key.get_db_prep_value,
         ),
     )
     sql, params = build_lateral_sql(
@@ -694,7 +699,7 @@ def test_sql_non_scalar_parent_keys_keep_typed_values_rows() -> None:
         parent_cast="jsonb",
     )
     assert "FROM (VALUES (%s::jsonb), (%s::jsonb))" in sql
-    assert params == [{"tenant": 1}, {"tenant": 2}, 1]
+    assert params == ['{"tenant": 1}', '{"tenant": 2}', 1]
 
 
 # ---------------------------------------------------------------------------

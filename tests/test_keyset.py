@@ -95,12 +95,10 @@ from tests._info import make_info, raw_info_of
 from tests._soft_dependency import simulated_absence
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
+    from django.db.backends.base.base import BaseDatabaseWrapper
     from typing_extensions import Never
 
     from django_strawberry_framework.optimizer.lateral_fetch import LateralWindowSpec
-    from django_strawberry_framework.utils.typing import ConcreteField
 
 ISSUE_ORDER = ("-number", "id")
 
@@ -711,7 +709,6 @@ def _issue_seek(
 
 def _issue_lateral_sql(
     seek: KeysetSeek,
-    prepare_value: "Callable[[ConcreteField, object], object] | None" = None,
     order: tuple[str, ...] = ISSUE_ORDER,
 ) -> tuple[str, list[object]]:
     """The lateral SQL a count-free probe page over ``seek`` renders for periodicals 1 and 2."""
@@ -728,7 +725,6 @@ def _issue_lateral_sql(
         parent_ids,
         branch,
         using="default",
-        prepare_value=prepare_value,
     )
 
 
@@ -773,15 +769,20 @@ def test_lateral_uniform_keyset_seeks_by_row_value_in_branch(
     ]
 
 
-def test_lateral_keyset_prepares_parent_ids_through_the_link_field() -> None:
-    prepared: list[tuple[str, object]] = []
+def test_lateral_keyset_prepares_parent_ids_through_the_link_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each parent id binds as the parent-link field's ``get_db_prep_value`` adapts it."""
+    seen: list[tuple[object, str, bool]] = []
 
-    def prepare_value(field: "ConcreteField", value: object) -> str:
-        prepared.append((field.attname, value))
-        return f"{field.attname}:{value}"
+    def adapt(value: object, connection: "BaseDatabaseWrapper", *, prepared: bool) -> str:
+        seen.append((value, connection.alias, prepared))
+        return f"periodical_id:{value}"
 
-    _sql, params = _issue_lateral_sql(_issue_seek(), prepare_value=prepare_value)
-    assert prepared == [("periodical_id", 1), ("periodical_id", 2)]
+    link = Issue._meta.get_field("periodical")
+    monkeypatch.setattr(link, "get_db_prep_value", adapt)
+    _sql, params = _issue_lateral_sql(_issue_seek())
+    assert seen == [(1, "default", False), (2, "default", False)]
     assert params == [
         "periodical_id:1",
         "periodical_id:2",
