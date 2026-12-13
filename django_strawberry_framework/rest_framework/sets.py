@@ -91,7 +91,6 @@ from .inputs import (
     runtime_validated_data_fields,
     serializer_input_slot,
     serializer_model,
-    serializer_schema_fingerprint,
     validate_nested_config_keys,
     writable_serializer_fields,
 )
@@ -166,49 +165,6 @@ def _validate_schema_field_map(name: str, field_map: object) -> dict[str, DRFFie
             f"map: {details}. Return a mapping of bound field name -> DRF serializers.Field.",
         )
     return normalized
-
-
-def _checked_schema_field_map(
-    cls: type[SerializerMutation],
-    meta: _ValidatedMutationMeta,
-) -> tuple[dict[str, DRFField], dict[str, DRFField]]:
-    """Read the schema hook and return its full and effective field maps.
-
-    The single authoritative read of the schema hook for the bind window: calls the overridable
-    ``get_serializer_for_schema()`` and, when the class-validation fingerprint is present on the
-    snapshot, verifies the fingerprinted axes have NOT DRIFTED (``serializer_schema_fingerprint``
-    lists them; a nondeterministic hook that validates one shape and binds / names another on one
-    of them is a clear ``ConfigurationError``). ``build_input`` is the one caller, so the
-    hook is read once per bind.
-
-    The fingerprint is over the EFFECTIVE (writable + narrowed) field set - the SAME set the
-    input build uses - so a read-only / narrowed-away nested serializer is
-    never descended into. The create-required check uses the effective field names. The
-    recursion is gated on ``meta.nested_fields`` (the opt-in tree), the SAME map
-    passed at class validation, so both windows fingerprint the identical opt-in structure and an
-    unopted nested field is never descended into.
-    """
-    field_map = _validate_schema_field_map(cls.__name__, cls.get_serializer_for_schema())
-    effective = resolve_effective_serializer_fields(
-        require(meta.serializer_class, _is_serializer_class),
-        fields=meta.fields,
-        exclude=meta.exclude,
-        field_map=field_map,
-        operation_kind=NON_DELETE_OPERATION_INPUT_KIND[meta.operation],
-    )
-    if (
-        meta.schema_fingerprint is not None
-        and serializer_schema_fingerprint(effective, nested_configs=meta.nested_fields)
-        != meta.schema_fingerprint
-    ):
-        raise ConfigurationError(
-            f"SerializerMutation {cls.__name__}.get_serializer_for_schema() returned a "
-            "DIFFERENT field shape at bind than at class validation; the hook must be "
-            "deterministic and request-independent (the input is generated once at "
-            "finalization). Return a stable field map (do not read request state or "
-            "mutate per call).",
-        )
-    return field_map, effective
 
 
 def _validate_serializer_nested_fields(
@@ -583,17 +539,6 @@ class SerializerMutation(DjangoMutation):
             injected_fields=injected_fields,
             select_for_update=select_for_update,
             nested_fields=nested_fields,
-            # Capture a stable fingerprint of the schema-hook field shape NOW (class
-            # validation) so the phase-2.5 bind can detect a nondeterministic hook that drifted.
-            # Fingerprint the EFFECTIVE (writable + narrowed) set - the SAME set the
-            # input build uses - so a read-only / narrowed-away nested serializer (whose
-            # ``.fields`` need not even materialize no-arg) is never descended into. Gate
-            # the recursion on ``nested_fields`` so an UNOPTED nested field is not descended
-            # into either (the field walk raises the canonical opt-in error instead).
-            schema_fingerprint=serializer_schema_fingerprint(
-                effective,
-                nested_configs=nested_fields,
-            ),
         )
 
     @classmethod
@@ -613,7 +558,9 @@ class SerializerMutation(DjangoMutation):
         and cannot substitute for schema-time discovery).
 
         Consulted at class-creation validation AND at the phase-2.5 ``build_input`` bind;
-        never on the query path (the decode reads the bind-stashed reverse map).
+        never on the query path (the decode reads the bind-stashed reverse map). The hook is
+        application code trusted to return the same shape on every call: the bind builds the
+        input from its own read.
         """
         # Both windows read the serializer class ``_validate_meta`` gated before this hook runs.
         serializer_class = require(
@@ -632,8 +579,8 @@ class SerializerMutation(DjangoMutation):
         """Build and materialize the serializer-derived input for this operation.
 
         Create uses serializer requiredness and the mutation's ``Meta.optional_fields``;
-        update makes every input field optional. The schema hook is read once, through
-        ``_checked_schema_field_map``. Identical ``SerializerInputShape`` descriptors reuse one
+        update makes every input field optional. The schema hook is read once per bind.
+        Identical ``SerializerInputShape`` descriptors reuse one
         class (``inputs.dedupe_serializer_input_shape``); the descriptor exists only after the
         build walks, so the build runs before the lookup.
 
@@ -648,10 +595,16 @@ class SerializerMutation(DjangoMutation):
         operation_kind = NON_DELETE_OPERATION_INPUT_KIND[meta.operation]
         # The serializer flavor's ``_validate_meta`` stored a validated serializer class.
         serializer_class = require(meta.serializer_class, _is_serializer_class)
-        # Read the schema hook through the ONE guarded path, so the determinism
-        # fingerprint is checked before the build reads it. Then stash the schema-time
-        # specs for ``Meta.injected_fields`` for the resolver's relation scoping.
-        field_map, effective = _checked_schema_field_map(cls, meta)
+        # Read the schema hook once, then stash the schema-time specs for
+        # ``Meta.injected_fields`` for the resolver's relation scoping.
+        field_map = _validate_schema_field_map(cls.__name__, cls.get_serializer_for_schema())
+        effective = resolve_effective_serializer_fields(
+            serializer_class,
+            fields=meta.fields,
+            exclude=meta.exclude,
+            field_map=field_map,
+            operation_kind=operation_kind,
+        )
         cls._injected_field_specs = resolve_injected_field_specs(
             serializer_class,
             field_map,

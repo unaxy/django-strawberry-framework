@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import MISSING, replace
 from typing import TYPE_CHECKING, NoReturn
 
@@ -60,8 +60,6 @@ from django_strawberry_framework.rest_framework.inputs import (
     SERIALIZER_INPUTS_MODULE_PATH,
     NestedSerializerConfig,
     SerializerInputShape,
-    _fingerprint_choices,
-    _fingerprint_relation_target,
     _serializer_shape_build_cache,
     build_serializer_input_class,
     clear_serializer_shape_build_cache,
@@ -78,7 +76,6 @@ from django_strawberry_framework.rest_framework.inputs import (
     resolve_optional_fields,
     runtime_validated_data_fields,
     serializer_input_type_name,
-    serializer_schema_fingerprint,
     validate_nested_config_keys,
 )
 from django_strawberry_framework.rest_framework.serializer_converter import (
@@ -1601,150 +1598,6 @@ def test_materialize_collision_message_enriched_with_shape_description() -> None
     assert "serializer:" in message
 
 
-def test_schema_fingerprint_sensitive_to_choices_and_help_text() -> None:
-    """The hook fingerprint changes when only choice members or help_text differ."""
-
-    class RedColor(serializers.Serializer[object]):
-        color = serializers.ChoiceField(choices=[("r", "R")])
-
-    class BlueColor(serializers.Serializer[object]):
-        color = serializers.ChoiceField(choices=[("b", "B")])
-
-    assert serializer_schema_fingerprint(
-        dict(bound_fields(RedColor())),
-    ) != serializer_schema_fingerprint(
-        dict(bound_fields(BlueColor())),
-    )
-
-    class H1(serializers.Serializer[object]):
-        note = serializers.CharField(help_text="one")
-
-    class H2(serializers.Serializer[object]):
-        note = serializers.CharField(help_text="two")
-
-    assert serializer_schema_fingerprint(
-        dict(bound_fields(H1())),
-    ) != serializer_schema_fingerprint(
-        dict(bound_fields(H2())),
-    )
-
-
-def test_schema_fingerprint_sensitive_to_converter_extras() -> None:
-    """The fingerprint changes when a ``ModelField`` wrapped field or a ``ListField`` child differs."""
-
-    class ModelFieldA(serializers.Serializer[object]):
-        wrapped = serializers.ModelField(
-            model_field=concrete_field(product_models.Item, "name"),
-        )
-
-    class ModelFieldB(serializers.Serializer[object]):
-        wrapped = serializers.ModelField(
-            model_field=concrete_field(product_models.Item, "is_private"),
-        )
-
-    assert serializer_schema_fingerprint(
-        {"wrapped": bound_fields(ModelFieldA())["wrapped"]},
-    ) != serializer_schema_fingerprint({"wrapped": bound_fields(ModelFieldB())["wrapped"]})
-
-    class ListA(serializers.Serializer[object]):
-        items = serializers.ListField(child=serializers.IntegerField())
-
-    class ListB(serializers.Serializer[object]):
-        items = serializers.ListField(child=serializers.CharField())
-
-    assert serializer_schema_fingerprint(
-        dict(bound_fields(ListA())),
-    ) != serializer_schema_fingerprint(
-        dict(bound_fields(ListB())),
-    )
-
-
-def _list_of_choices(
-    *,
-    choices: Sequence[tuple[str, str]],
-    allow_blank: bool = False,
-) -> serializers.ListField:
-    """A ``ListField`` whose choice child carries the choices: the third list-of-choices shape."""
-    return serializers.ListField(
-        child=serializers.ChoiceField(choices=choices, allow_blank=allow_blank),
-    )
-
-
-@pytest.mark.parametrize(
-    "make_field",
-    [serializers.ChoiceField, serializers.MultipleChoiceField, _list_of_choices],
-    ids=["choice", "multiple-choice", "listfield-choice-child"],
-)
-def test_choice_fingerprint_folds_allow_blank(
-    make_field: Callable[..., serializers.ChoiceField | serializers.ListField],
-) -> None:
-    """Every choice-sourced shape fingerprints its ``allow_blank`` beside its values."""
-    strict = make_field(choices=[("r", "R")])
-    blank = make_field(choices=[("r", "R")], allow_blank=True)
-    assert _fingerprint_choices(strict) == (("r",), False)
-    assert _fingerprint_choices(blank) == (("r",), True)
-
-
-def test_schema_fingerprint_sensitive_to_listfield_choice_child_values() -> None:
-    """A ``ListField`` choice child's values build its enum, so a hook changing them is drift."""
-
-    class RedTags(serializers.Serializer[object]):
-        tags = serializers.ListField(child=serializers.ChoiceField(choices=[("r", "R")]))
-
-    class BlueTags(serializers.Serializer[object]):
-        tags = serializers.ListField(child=serializers.ChoiceField(choices=[("b", "B")]))
-
-    assert serializer_schema_fingerprint(
-        dict(bound_fields(RedTags())),
-    ) != serializer_schema_fingerprint(
-        dict(bound_fields(BlueTags())),
-    )
-
-
-def test_schema_fingerprint_sensitive_to_choice_allow_blank() -> None:
-    """``allow_blank`` adds the enum's ``BLANK`` member, so the choice fingerprint folds it.
-
-    The whole-field fingerprint also differs through the description's constraint summary;
-    the choice discriminant is asserted directly so the member-set axis stands on its own.
-    """
-
-    class Strict(serializers.Serializer[object]):
-        color = serializers.ChoiceField(choices=[("r", "R")])
-
-    class Blank(serializers.Serializer[object]):
-        color = serializers.ChoiceField(choices=[("r", "R")], allow_blank=True)
-
-    assert _fingerprint_choices(bound_fields(Strict())["color"]) == (("r",), False)
-    assert _fingerprint_choices(bound_fields(Blank())["color"]) == (("r",), True)
-    assert serializer_schema_fingerprint(
-        dict(bound_fields(Strict())),
-    ) != serializer_schema_fingerprint(
-        dict(bound_fields(Blank())),
-    )
-
-
-@pytest.mark.parametrize(
-    "child_cls",
-    [serializers.CharField, serializers.IntegerField, serializers.BooleanField],
-)
-def test_schema_fingerprint_sensitive_to_list_child_allow_null(
-    child_cls: type[serializers.CharField | serializers.IntegerField | serializers.BooleanField],
-) -> None:
-    """A ``ListField`` child's ``allow_null`` decides element nullability, so it is fingerprinted."""
-
-    class Strict(serializers.Serializer[object]):
-        tags = serializers.ListField(child=child_cls())
-
-    class Nullable(serializers.Serializer[object]):
-        tags = serializers.ListField(child=child_cls(allow_null=True))
-
-    assert serializer_schema_fingerprint(
-        dict(bound_fields(Strict())),
-    ) != serializer_schema_fingerprint(
-        dict(bound_fields(Nullable())),
-    )
-
-
 # ===========================================================================
 # Opt-in nested serializer inputs
 # ===========================================================================
@@ -1887,7 +1740,7 @@ def test_nested_config_narrows_nested_fields() -> None:
 
 @pytest.mark.parametrize("operation", ["create", "update"])
 def test_build_serializer_inputs_materializes_one_shot_nested_selectors(operation: str) -> None:
-    """A nested public Meta selector survives fingerprinting and the final input build."""
+    """A nested public Meta selector survives class validation and the final input build."""
     register_products_types()
     child = _nested_child_serializer()
 
@@ -2117,56 +1970,6 @@ def test_build_serializer_inputs_threads_nested_into_both_shapes() -> None:
     )
 
 
-def test_recursive_fingerprint_sensitive_to_nested_shape_change() -> None:
-    """The fingerprint recurses into an OPTED-IN nested serializer's fields (a nested change is detected)."""
-
-    class ChildA(serializers.Serializer[object]):
-        code = serializers.CharField()
-
-    class ChildB(serializers.Serializer[object]):
-        code = serializers.CharField()
-        extra = serializers.CharField()
-
-    class ParentA(serializers.Serializer[object]):
-        detail = ChildA()
-
-    class ParentB(serializers.Serializer[object]):
-        detail = ChildB()
-
-    # Opt the nested field in: only then does the fingerprint descend.
-    configs = {"detail": NestedSerializerConfig()}
-    fp_a = serializer_schema_fingerprint(dict(bound_fields(ParentA())), nested_configs=configs)
-    fp_b = serializer_schema_fingerprint(dict(bound_fields(ParentB())), nested_configs=configs)
-    assert fp_a != fp_b
-    # The recursion actually descended into the child map (not a shallow marker): ``extra`` shows up.
-    assert "extra" in repr(fp_b)
-    assert "extra" not in repr(fp_a)
-
-
-def test_recursive_fingerprint_terminates_on_nested_cycle() -> None:
-    """The recursive fingerprint terminates (a cycle marker) for an OPTED-IN self-nesting serializer."""
-
-    class SelfNest(serializers.Serializer[object]):
-        x = serializers.CharField()
-
-        @override
-        def get_fields(self) -> dict[str, DRFField]:
-            fields: dict[str, DRFField] = base_fields(super())
-            fields["me"] = SelfNest()
-            return fields
-
-    # Opt ``me`` in at two levels so the recursion re-enters SelfNest and hits the on-path cycle
-    # guard - an unopted nested field is not descended into at all.
-    configs = {"me": NestedSerializerConfig(nested_fields={"me": NestedSerializerConfig()})}
-    fingerprint = serializer_schema_fingerprint(
-        dict(bound_fields(SelfNest())),
-        nested_configs=configs,
-    )
-    # It terminated (no RecursionError) and the nested axis carries the cycle marker.
-    flat = repr(fingerprint)
-    assert "<cycle>" in flat
-
-
 def test_describe_serializer_input_reports_nested_fields() -> None:
     """``describe_serializer_input`` lists a nested field's own child field names."""
     child = _nested_child_serializer()
@@ -2185,12 +1988,11 @@ def test_describe_serializer_input_reports_nested_fields() -> None:
     assert "nested_fields=[code, note]" in description
 
 
-def test_fingerprint_skips_read_only_nested_serializer() -> None:
-    """The fingerprint does NOT descend into a read-only nested serializer.
+def test_input_build_skips_read_only_nested_serializer() -> None:
+    """The input build does NOT descend into a read-only nested serializer.
 
     A read-only nested output serializer whose ``get_fields()`` raises if read must not break
-    class validation - it never produces an input field, so the writable-scoped fingerprint
-    skips it (its ``.fields`` is never materialized).
+    the build - it never produces an input field, so its ``.fields`` is never materialized.
     """
 
     class RaisingChild(serializers.Serializer[object]):
@@ -2202,22 +2004,17 @@ def test_fingerprint_skips_read_only_nested_serializer() -> None:
         name = serializers.CharField()
         child = RaisingChild(read_only=True)
 
-    # No RuntimeError: the read-only nested field is dropped before fingerprinting.
-    fingerprint = serializer_schema_fingerprint(dict(bound_fields(Parent())))
-    # Only the writable ``name`` field is fingerprinted (the read-only child is absent).
-    assert len(fingerprint) == 1
-    assert fingerprint[0][0] == "name"
+    # No RuntimeError: the read-only nested field is dropped before the walk reads it.
+    _cls, shape = build_serializer_input_class(Parent, operation_kind="create")
+    assert [spec.target_name for spec in shape.field_specs] == ["name"]
 
 
-def test_fingerprint_unopted_nested_raising_child_is_shallow_not_materialized() -> None:
+def test_unopted_nested_raising_child_reports_the_opt_in_error() -> None:
     """An UNOPTED nested field is NOT descended into - a raising ``get_fields()`` is never read.
 
-    A fingerprint that descended into every writable nested serializer would make an unopted,
-    context-sensitive child raise a misleading "opted in via Meta.nested_fields..."
-    materialization error at class validation - shadowing the canonical opt-in error the field
-    walk raises. The fingerprint records a shallow marker for an unopted nested field without
-    reading its ``.fields``; the field walk (``build_serializer_input_class``) is what raises the
-    opt-in error.
+    Reading an unopted, context-sensitive child would raise a misleading "opted in via
+    Meta.nested_fields..." materialization error, shadowing the canonical opt-in error the
+    field walk (``build_serializer_input_class``) raises.
     """
 
     class RaisingChild(serializers.Serializer[object]):
@@ -2229,10 +2026,6 @@ def test_fingerprint_unopted_nested_raising_child_is_shallow_not_materialized() 
         name = serializers.CharField()
         child = RaisingChild()  # writable but NOT opted in
 
-    # No nested_configs -> the unopted child is a shallow marker, not descended into (no RuntimeError).
-    fingerprint = serializer_schema_fingerprint(dict(bound_fields(Parent())))
-    child_entry = next(entry for entry in fingerprint if entry[0] == "child")
-    assert child_entry[-1] == ("<unopted-nested>", "RaisingChild", False)
     # The canonical opt-in error surfaces from the field walk, not the materialization wrap.
     with pytest.raises(ConfigurationError, match="opt-in only"):
         build_serializer_input_class(Parent, operation_kind="create")
@@ -2282,55 +2075,6 @@ def test_nested_dotted_source_rejected() -> None:
         )
 
 
-def test_fingerprint_propagates_nested_configuration_error_unwrapped() -> None:
-    """A nested ``get_fields()`` raising ConfigurationError propagates it unchanged, not double-wrapped."""
-
-    class BadConfigChild(serializers.Serializer[object]):
-        @override
-        def get_fields(self) -> NoReturn:
-            raise ConfigurationError("a specific nested config error")
-
-    class Parent(serializers.Serializer[object]):
-        child = BadConfigChild()
-
-    with pytest.raises(ConfigurationError) as exc:
-        serializer_schema_fingerprint(
-            dict(bound_fields(Parent())),
-            nested_configs={"child": NestedSerializerConfig()},
-        )
-    # The WHOLE message, never a substring of it: the double-wrap this docstring rules out
-    # would still carry the child's text inside the determinism-fingerprint message.
-    assert str(exc.value) == "a specific nested config error"
-
-
-def test_fingerprint_propagates_deep_nested_configuration_error_unwrapped() -> None:
-    """A ConfigurationError from a SECOND-level nested ``get_fields()`` propagates unchanged too."""
-
-    class BadConfigGrandchild(serializers.Serializer[object]):
-        @override
-        def get_fields(self) -> NoReturn:
-            raise ConfigurationError("a specific deep nested config error")
-
-    class Middle(serializers.Serializer[object]):
-        grandchild = BadConfigGrandchild()
-
-    class Parent(serializers.Serializer[object]):
-        child = Middle()
-
-    # The recursion reads each level's ``.fields`` inside its own guard, so the unwrapped
-    # propagation is a per-LEVEL contract: a top-level row cannot observe the arm at depth 2.
-    with pytest.raises(ConfigurationError) as exc:
-        serializer_schema_fingerprint(
-            dict(bound_fields(Parent())),
-            nested_configs={
-                "child": NestedSerializerConfig(
-                    nested_fields={"grandchild": NestedSerializerConfig()},
-                ),
-            },
-        )
-    assert str(exc.value) == "a specific deep nested config error"
-
-
 _NESTED_REQUEST_READ_MESSAGE = (
     "Could not read .fields from nested serializer 'RequestChild' under no-arg construction: "
     "KeyError: 'request'. Nested serializer fields are read at schema build, where no request "
@@ -2369,20 +2113,6 @@ def test_nested_request_reading_get_fields_is_configuration_error_from_input_bui
     assert str(exc.value) == f"child: {_NESTED_REQUEST_READ_MESSAGE}"
 
 
-def test_nested_request_reading_get_fields_is_configuration_error_from_fingerprint() -> None:
-    """The determinism fingerprint reads the nested fields through the same path and message."""
-    parent = _request_reading_nested_parent()
-    with pytest.raises(ConfigurationError) as exc:
-        serializer_inputs.serializer_schema_fingerprint(
-            dict(bound_fields(parent())),
-            nested_configs={"child": NestedSerializerConfig()},
-        )
-    assert str(exc.value) == _NESTED_REQUEST_READ_MESSAGE
-    cause = exc.value.__cause__
-    assert type(cause) is KeyError
-    assert cause.args == ("request",)
-
-
 def test_read_nested_serializer_fields_chains_the_key_error() -> None:
     """The typed error carries the original ``KeyError`` as its cause."""
     child = bound_fields(_request_reading_nested_parent()())["child"]
@@ -2395,7 +2125,7 @@ def test_read_nested_serializer_fields_chains_the_key_error() -> None:
     assert cause.args == ("request",)
 
 
-def test_nested_serializer_non_key_error_propagates_from_build_and_fingerprint() -> None:
+def test_nested_serializer_non_key_error_propagates_from_build() -> None:
     """A nested ``get_fields()`` failure other than ``KeyError`` propagates as itself."""
 
     class BrokenChild(serializers.Serializer[object]):
@@ -2410,11 +2140,6 @@ def test_nested_serializer_non_key_error_propagates_from_build_and_fingerprint()
         build_serializer_input_class(
             Parent,
             operation_kind="create",
-            nested_configs={"child": NestedSerializerConfig()},
-        )
-    with pytest.raises(RuntimeError, match="nested get_fields exploded"):
-        serializer_inputs.serializer_schema_fingerprint(
-            dict(bound_fields(Parent())),
             nested_configs={"child": NestedSerializerConfig()},
         )
 
@@ -2523,25 +2248,6 @@ def test_build_nested_serializer_spec_child_fields_configuration_error() -> None
     # UNWRAPPED under the field-name aggregation prefix, and the only way to see the
     # difference is equality - a wrap in the generic read failure still contains the text.
     assert str(exc.value) == "child: Explicit config error in child fields"
-
-
-def test_fingerprint_relation_target() -> None:
-    """_fingerprint_relation_target resolves target model qualname for single/many relations, else None."""
-
-    class RelSer(serializers.Serializer[object]):
-        category: _PkRelation[product_models.Category] = serializers.PrimaryKeyRelatedField(
-            queryset=product_models.Category.objects.all(),
-        )
-        categories: _PkRelation[product_models.Category] = serializers.PrimaryKeyRelatedField(
-            many=True,
-            queryset=product_models.Category.objects.all(),
-        )
-        plain = serializers.CharField()
-
-    fields = dict(bound_fields(RelSer()))
-    assert _fingerprint_relation_target(fields["category"]) == "apps.products.models.Category"
-    assert _fingerprint_relation_target(fields["categories"]) == "apps.products.models.Category"
-    assert _fingerprint_relation_target(fields["plain"]) is None
 
 
 def test_runtime_validated_data_fields_defaults_and_supplied() -> None:

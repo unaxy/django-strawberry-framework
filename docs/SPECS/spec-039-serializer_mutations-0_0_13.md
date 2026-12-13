@@ -535,8 +535,8 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     still present in the generated input), `Meta.select_for_update` through the shared
     `validate_select_for_update`, `Meta.nested_fields` including the
     `create()` / `update()`-override requirement, validation of the
-    `get_serializer_for_schema()` field map, capture of the schema fingerprint, and
-    the recursive writable-`source` ownership walk.
+    `get_serializer_for_schema()` field map, and the recursive writable-`source`
+    ownership walk.
 - [ ] Slice 3: the serializer resolver pipeline **+ the products live serializer
   surface** (per
   [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--serializererrors--save--optimizer-re-fetch--payload)
@@ -1300,8 +1300,8 @@ is-a-`ModelSerializer` (+ resolvable `Meta.model`) check, `optional_fields` norm
 still present in the generated input), `Meta.select_for_update` through the shared
 `validate_select_for_update`, `Meta.nested_fields` including the
 `create()` / `update()`-override requirement, validation of the
-`get_serializer_for_schema()` field map, capture of the schema fingerprint, and
-the recursive writable-`source` ownership walk.
+`get_serializer_for_schema()` field map, and the recursive writable-`source`
+ownership walk.
 
 ### Decision 7 — Serializer-field → Strawberry input mapping: the serializer is the input source of truth
 
@@ -2663,7 +2663,7 @@ held by the identity ratchet where a symbol is shared:
   `utils/inputs.py::normalize_field_name_sequence(..., flavor=…)` entry point. The
   serializer-specific validation is the `serializer_class` is-a-`ModelSerializer`
   (+ resolvable `Meta.model`) check plus the `optional_fields` / `injected_fields` /
-  `select_for_update` / `nested_fields` / schema-field-map / fingerprint /
+  `select_for_update` / `nested_fields` / schema-field-map /
   writable-`source` work
   [Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven)
   enumerates. ([Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven) / Slice 2.)
@@ -3511,8 +3511,8 @@ The completion contract.
    basis and against a name still present in the generated input),
    `Meta.select_for_update` through the shared `validate_select_for_update`,
    `Meta.nested_fields` including its `create()` / `update()`-override requirement,
-   validation of the `get_serializer_for_schema()` field map, capture of the schema
-   fingerprint, and the recursive writable-`source` ownership walk
+   validation of the `get_serializer_for_schema()` field map, and the recursive
+   writable-`source` ownership walk
    ([Decision 6](#decision-6--base-class-strategy-serializermutation-rides-the-djangomutation-base-modelserializer-driven));
    [`DEFERRED_META_KEYS`][types-base] / `ALLOWED_META_KEYS` carry no serializer key;
    `SerializerMutation` rides `bind_mutations()` (no separate bind entry) with
@@ -3894,25 +3894,15 @@ exactly as an input relation's is. Live-tested (`createShelfWithInjectedTopic` n
 required `topic` and injects it); package-tested (subtraction / still-raise / writable class
 validation).
 
-### Fingerprint `get_serializer_for_schema()` for determinism
+### Trust `get_serializer_for_schema()` to return one shape
 
-The schema hook must return a STABLE, request-independent field shape, but it runs at class
-validation AND again at the phase-2.5 bind — a nondeterministic hook could validate one shape
-and bind another. `rest_framework/inputs.py::serializer_schema_fingerprint(field_map, *,
-nested_configs=None)` returns an ordered, hashable tuple over the axes below of each
-writable field: name, class, source, write-only flag, `required`, `allow_null`, relation
-target model, the description inputs (`help_text` + the constraint summary), the enumerable
-choice MEMBERS (the choice values and `allow_blank`), and the converter discriminants
-(`ModelField` wrapped field class / a `ListField`'s DIRECT child class and its `allow_null`) —
-so a hook that changes one of them still trips the guard; a drift on an unrecorded axis (a
-grandchild inside nested `ListField`s) builds from the bind-time read, and staying stable is the
-hook's contract. `_validate_meta` captures it on
-`_ValidatedMutationMeta.schema_fingerprint` at class validation; `build_input` reads the
-hook through the ONE guarded path `rest_framework/sets.py::_checked_schema_field_map` (neither
-the build nor the descriptor-derived name reads an unguarded field map), raising
-`ConfigurationError` on drift. graphene-django has no equivalent (no schema/runtime hook
-split). Package-tested (drift raises at bind; the fingerprint is sensitive to choices /
-help_text / converter extras; a stable hook binds cleanly).
+The schema hook must return a STABLE, request-independent field shape. It runs at class
+validation AND again at the phase-2.5 bind, and `build_input` builds the input, its
+descriptor-derived name and the decode reverse map from the bind-time read alone. The hook is
+application Python (GOAL.md "Trust boundary"), trusted to return the same shape on every call;
+the framework does not compare the two reads. graphene-django has no equivalent (no
+schema/runtime hook split). Package-tested (an override binds the input from the map it
+returns); live-tested by `createShelfViaSchemaHookSerializer`.
 
 ### Preserve DRF `ErrorDetail.code` in the error envelope
 
@@ -3965,22 +3955,16 @@ contract:
   records the same normalized one-segment source axis scalar / relation fields do; a dotted source /
   `source="*"` fails loud in `_resolve_nested_field` (via `require_one_segment_source`, the
   model-column path's detection).
-- **Recursively fingerprinted, scoped to the writable set, gated on the opt-in tree.**
-  `serializer_schema_fingerprint` folds an OPTED-IN nested serializer's own field map into the
-  determinism fingerprint (bounded by an on-path cycle guard), so a nondeterministic hook that
-  changes a recorded axis of a nested shape is caught at the phase-2.5 bind. The fingerprint runs over the EFFECTIVE
-  (writable + narrowed) field set — the SAME set the input build uses — and drops `read_only` /
-  `HiddenField` at every level, so a read-only or narrowed-away nested serializer (e.g.
-  a context-sensitive nested OUTPUT serializer whose `.fields` cannot materialize no-arg) is NEVER
-  descended into and cannot break class creation; a residual reachable nested-`.fields` failure is
-  wrapped as `ConfigurationError`. The recursion is ALSO gated on the `Meta.nested_fields` opt-in
-  tree, threaded into the fingerprint at BOTH class validation and bind: an UNOPTED nested field
-  records a shallow marker (class name + many-ness) WITHOUT reading its `.fields` — nesting is
-  opt-in only, so it produces no nested input and its child shape cannot affect the SDL, and the
-  field walk raises the canonical `_reject_nested_serializer` opt-in error. Descending into an
-  unopted, context-sensitive nested child would otherwise surface a misleading
-  "opted in via Meta.nested_fields..." materialization error at class validation, shadowing the
-  canonical opt-in error.
+- **Scoped to the writable set, gated on the opt-in tree.** Class validation (the
+  writable-`source` ownership walk) and the input build read the EFFECTIVE (writable + narrowed)
+  field set and descend only into nested fields `Meta.nested_fields` names, so a read-only or
+  narrowed-away nested serializer (e.g. a context-sensitive nested OUTPUT serializer whose
+  `.fields` cannot materialize no-arg) is NEVER descended into and cannot break class creation;
+  an opted-in nested `get_fields()` that reads a missing context key is wrapped as
+  `ConfigurationError`, and any other failure propagates as itself. An UNOPTED nested field is
+  never read either: nesting is opt-in only, so it produces no nested input, and the field walk
+  raises the canonical `_reject_nested_serializer` opt-in error instead of a misleading
+  "opted in via Meta.nested_fields..." materialization error.
 - **Depth / cycle guarded.** Recursion is bounded by the finite, immutable `NestedSerializerConfig`
   tree; a serializer class that reappears on the recursion path (the same class object,
   compared by identity, never by a metaclass `__eq__`) is a fail-loud cycle, and a
@@ -4014,7 +3998,7 @@ and materializes through the same ledger. Earned live by `createBranchWithNested
 write, the hidden-nested-relation structured-path error + rollback, the nested DRF
 validation-error flattening, and a nested item failed by `create()` (a duplicate shelf code)
 keyed to `shelves.<i>.code`; the fail-loud / guard / config-validation / source-axis / recursive
-re-keying / opt-in-gated-fingerprint branches are package-tested.
+re-keying / opt-in-gating branches are package-tested.
 
 <!-- LINK DEFINITIONS -->
 

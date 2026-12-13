@@ -795,8 +795,8 @@ def normalize_serializer_source(field: DRFField, field_name: str) -> str | None:
     requires to equal the bound ``field.field_name`` on every build path.
 
     This is only the RECORDING rule (falsy/equal folds to ``None``). The
-    effective-source READS - ``backing_model_field``'s resolve, the fingerprint's
-    raw ``field.source``, and the ``spec.source or target`` consumers - answer
+    effective-source READS - ``backing_model_field``'s resolve and the
+    ``spec.source or target`` consumers - answer
     which attribute to use or detect and never fold; they join this rule only if
     a consumer needs the default-vs-renamed distinction the fold erases. The
     dotted/star REJECTION stays in ``require_one_segment_source`` (a raising
@@ -975,7 +975,7 @@ def serializer_choice_source(field: DRFField) -> serializers.ChoiceField | None:
     empty name, so the child never names the field: callers keep naming the top-level field).
     A ``MultipleChoiceField`` child is not peeled: each element is itself a list, so the field
     keeps its ``list[list[str]]`` scalar conversion. Every reader of a field's choice values or
-    ``allow_blank`` (the enum upgrade, the column-subset check, the schema fingerprint) peels
+    ``allow_blank`` (the enum upgrade, the column-subset check) peels
     through this one accessor, so the two list-of-choices shapes cannot drift apart. Any other
     field yields ``None``.
     """

@@ -98,7 +98,6 @@ from django_strawberry_framework.rest_framework.sets import (
     SerializerMutation as SerializerMutationFromSets,
 )
 from django_strawberry_framework.rest_framework.sets import (
-    _checked_schema_field_map,
     _validate_schema_field_map,
     _validate_serializer_nested_fields,
 )
@@ -1092,10 +1091,7 @@ def test_update_over_only_the_primary_key_raises_at_class_creation() -> None:
                 permission_classes = []
 
 
-def _serializerless_meta(
-    *,
-    schema_fingerprint: tuple[tuple[object, ...], ...] | None = None,
-) -> _ValidatedMutationMeta:
+def _serializerless_meta() -> _ValidatedMutationMeta:
     """A create snapshot that carries no serializer class."""
     return _ValidatedMutationMeta(
         model=None,
@@ -1105,7 +1101,6 @@ def _serializerless_meta(
         fields=None,
         exclude=None,
         permission_classes=(),
-        schema_fingerprint=schema_fingerprint,
     )
 
 
@@ -1120,15 +1115,6 @@ def _declared_item_mutation() -> type[SerializerMutation]:
             permission_classes = []
 
     return CreateItem
-
-
-def test_checked_schema_field_map_refuses_a_fingerprinted_snapshot_with_no_serializer_class() -> (
-    None
-):
-    """The fingerprint check reads only a serializer-flavor snapshot's class."""
-    mutation_cls = _declared_item_mutation()
-    with pytest.raises(TypeError, match="expected the type the source guarantees, got NoneType"):
-        _checked_schema_field_map(mutation_cls, _serializerless_meta(schema_fingerprint=()))
 
 
 def test_build_input_refuses_a_snapshot_with_no_serializer_class() -> None:
@@ -2428,17 +2414,16 @@ def test_djangotype_meta_key_sets_carry_no_serializer_mutation_key() -> None:
 
 
 # ---------------------------------------------------------------------------
-# get_serializer_for_schema() determinism fingerprint
+# get_serializer_for_schema() override
 # ---------------------------------------------------------------------------
 
 
-def test_nondeterministic_schema_hook_raises_at_bind() -> None:
-    """A ``get_serializer_for_schema()`` that DRIFTS between class validation and bind fails loud."""
+def test_schema_hook_override_shapes_the_bound_input() -> None:
+    """A ``get_serializer_for_schema()`` override binds the input from the map it returns."""
     declare_products_primaries()
     serializer_cls = _item_serializer()
-    drift = {"drop": False}
 
-    class DriftMut(SerializerMutation):
+    class HookMut(SerializerMutation):
         class Meta:
             serializer_class = serializer_cls
             operation = "create"
@@ -2448,37 +2433,14 @@ def test_nondeterministic_schema_hook_raises_at_bind() -> None:
         @override
         def get_serializer_for_schema(cls) -> dict[str, DRFField]:
             fields = dict(bound_fields(serializer_cls()))
-            if drift["drop"]:
-                # Drop a field ONLY on the post-validation call -> a nondeterministic shape.
-                del fields["description"]
+            del fields["description"]
             return fields
 
-    assert DriftMut in iter_mutations()
-
-    # Class validation captured the fingerprint WITH ``description``; now make the hook drift.
-    drift["drop"] = True
-    with pytest.raises(ConfigurationError, match="DIFFERENT field shape"):
-        finalize_django_types()
-
-
-def test_deterministic_schema_hook_binds_without_drift_error() -> None:
-    """A stable ``get_serializer_for_schema()`` binds without the drift error (its happy path)."""
-    declare_products_primaries()
-    serializer_cls = _item_serializer()
-
-    class StableMut(SerializerMutation):
-        class Meta:
-            serializer_class = serializer_cls
-            operation = "create"
-            permission_classes = []
-
-        @classmethod
-        @override
-        def get_serializer_for_schema(cls) -> dict[str, DRFField]:
-            return dict(bound_fields(serializer_cls()))
-
-    finalize_django_types()  # no raise
-    assert StableMut._input_class is not None
+    finalize_django_types()
+    assert HookMut._input_class is not None
+    input_fields = set(field_map(HookMut._input_class))
+    assert "name" in input_fields
+    assert "description" not in input_fields
 
 
 # ---------------------------------------------------------------------------
@@ -2923,9 +2885,8 @@ def test_nested_star_source_field_raises_at_class_creation() -> None:
 def test_read_only_nested_serializer_narrowed_away_does_not_break_class_creation() -> None:
     """A read-only nested serializer whose fields raise, narrowed away, still validates + binds.
 
-    The fingerprint is scoped to the writable + narrowed (effective) set, so a read-only nested
-    OUTPUT serializer (whose ``get_fields()`` raises if read) that is narrowed away is never
-    descended into - class creation AND the phase-2.5 bind both succeed.
+    A read-only nested OUTPUT serializer (whose ``get_fields()`` raises if read) that is
+    narrowed away is never descended into - class creation AND the phase-2.5 bind both succeed.
     """
 
     class RaisingChild(serializers.Serializer[object]):
@@ -2958,16 +2919,16 @@ def test_read_only_nested_serializer_narrowed_away_does_not_break_class_creation
         create_item_narrowed = DjangoMutationField(CreateItemNarrowed)
 
     del ItemT
-    # No RuntimeError at class creation OR at the bind (the fingerprint never read child.fields).
+    # No RuntimeError at class creation OR at the bind (nothing read child.fields).
     finalize_django_types()
     sdl = str(_sb.Schema(query=PingQuery, mutation=Mutation))
     assert "createItemNarrowed" in sdl
 
 
-def test_narrowed_away_writable_nested_not_fingerprinted() -> None:
-    """A WRITABLE nested serializer narrowed away by ``Meta.fields`` is not fingerprinted.
+def test_narrowed_away_writable_nested_does_not_break_class_creation() -> None:
+    """A WRITABLE nested serializer narrowed away by ``Meta.fields`` is never read.
 
-    Because the fingerprint is over the EFFECTIVE (narrowed) set, a writable nested field whose
+    Class validation reads the EFFECTIVE (narrowed) set, so a writable nested field whose
     ``.fields`` cannot materialize no-arg does not break class creation when it is narrowed away.
     """
 
@@ -2983,7 +2944,7 @@ def test_narrowed_away_writable_nested_not_fingerprinted() -> None:
             model = product_models.Item
             fields = ("name", "child")
 
-    # ``child`` is narrowed away, so the effective-scoped fingerprint never reads its .fields.
+    # ``child`` is narrowed away, so class validation never reads its .fields.
     class CreateItemNarrowedWritable(SerializerMutation):
         class Meta:
             serializer_class = ItemWithWritableChild
@@ -2991,19 +2952,17 @@ def test_narrowed_away_writable_nested_not_fingerprinted() -> None:
             fields = ("name",)
             permission_classes = []
 
-    # Class creation succeeded (no RuntimeError); the snapshot carries the effective fingerprint.
-    assert CreateItemNarrowedWritable._mutation_meta.schema_fingerprint is not None
+    # Class creation succeeded (no RuntimeError); the snapshot carries the narrowing.
+    assert CreateItemNarrowedWritable._mutation_meta.fields == ("name",)
 
 
 def test_unopted_writable_nested_reports_opt_in_error_not_materialization() -> None:
     """An UNOPTED writable nested child that raises from ``get_fields()`` reports the opt-in error.
 
-    A fingerprint that descended into EVERY writable nested serializer would make an unopted,
-    context-sensitive child raise a misleading "opted in via Meta.nested_fields..."
-    materialization error at class validation - shadowing the canonical opt-in error. The
-    fingerprint is gated on ``Meta.nested_fields`` (the opt-in tree): an unopted nested field
-    is a shallow marker, so class creation succeeds and the phase-2.5 bind's field walk raises the
-    canonical opt-in error instead.
+    Reading an unopted, context-sensitive child would raise a misleading "opted in via
+    Meta.nested_fields..." materialization error at class validation - shadowing the canonical
+    opt-in error. Class validation descends only into the ``Meta.nested_fields`` opt-in tree, so
+    class creation succeeds and the phase-2.5 bind's field walk raises the canonical opt-in error.
     """
     declare_products_primaries()
 
@@ -3026,9 +2985,8 @@ def test_unopted_writable_nested_reports_opt_in_error_not_materialization() -> N
             operation = "create"
             permission_classes = []
 
-    # Class creation succeeded: the fingerprint recorded a shallow marker (the child's
-    # ``get_fields()`` never ran), and the snapshot carries the fingerprint.
-    assert CreateItemUnopted._mutation_meta.schema_fingerprint is not None
+    # Class creation succeeded: the child's ``get_fields()`` never ran.
+    assert CreateItemUnopted._mutation_meta.nested_fields is None
     # The phase-2.5 bind's field walk raises the CANONICAL opt-in error (the child is never read).
     with pytest.raises(ConfigurationError, match="opt-in only"):
         finalize_django_types()

@@ -515,10 +515,6 @@ class _ValidatedMutationMeta:
     # ``build_serializer_input_class`` so it participates in the input shape and descriptor
     # identity.
     optional_fields: tuple[str, ...] | None = None
-    # The serializer flavor's ``get_serializer_for_schema()`` field-shape digest captured at
-    # class validation, so the phase-2.5 bind can raise on a nondeterministic hook that
-    # drifted.
-    schema_fingerprint: tuple[tuple[object, ...], ...] | None = None
     # Writable fields declared in ``Meta.injected_fields`` stay out of GraphQL input.
     # ``get_serializer_injected_data`` supplies their values. The declaration
     # excludes these fields from the required-create-field check.

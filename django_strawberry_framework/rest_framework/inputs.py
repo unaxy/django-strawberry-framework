@@ -69,7 +69,6 @@ from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     is_class,
     is_mapping,
-    read_attr,
 )
 from django_strawberry_framework.utils.inputs import (
     InputFieldSpec,
@@ -89,7 +88,7 @@ from django_strawberry_framework.utils.inputs import (
 from django_strawberry_framework.utils.relations import is_row_key_column, written_model_field
 from django_strawberry_framework.write_mixins import require_model_class
 
-from .accessors import bound_fields, child_relation_of, choices_of
+from .accessors import bound_fields
 from .serializer_converter import (
     NESTED_MULTI,
     NESTED_SINGLE,
@@ -98,7 +97,6 @@ from .serializer_converter import (
     normalize_serializer_source,
     require_one_segment_source,
     resolve_serializer_field,
-    serializer_choice_source,
     serializer_field_description,
 )
 
@@ -245,9 +243,8 @@ class NestedSerializerConfig:
     graphene-django converts nested serializers automatically and caches the generated input by
     the serializer's CLASS NAME (conflating two shapes of one class) with little write-contract
     validation. This is the fail-loud counterpart: opt-in only, descriptor-keyed (folded into the
-    ``SerializerInputShape`` identity so two nested shapes never collide on one name), recursively
-    fingerprinted (a nondeterministic hook that changes a recorded axis of a nested shape is
-    caught), depth / cycle guarded, and - crucially - the framework NEVER auto-saves the nested
+    ``SerializerInputShape`` identity so two nested shapes never collide on one name), depth /
+    cycle guarded, and - crucially - the framework NEVER auto-saves the nested
     relation: the decoded nested data is passed to the parent serializer's OWN ``create()`` /
     ``update()`` (which the mutation's ``Meta`` validation requires the serializer to override),
     so the nested write is the serializer author's, done correctly, inside the pipeline
@@ -278,7 +275,7 @@ class NestedSerializerConfig:
 
         The selectors accept the same flexible values as the public ``Meta.fields`` /
         ``Meta.exclude`` keys, and the input build reads them in several phases (create and
-        partial shapes, the fingerprint, the ownership walk): a generator would be drained by
+        partial shapes, the ownership walk): a generator would be drained by
         the first. A bare string is refused here, when the config is constructed.
         """
         for attr, value, ordered in (
@@ -301,9 +298,8 @@ def read_nested_serializer_fields(
     """Return an OPTED-IN nested serializer's bound field map.
 
     The one read path for a nested serializer's LAZILY-built ``.fields``: the input build
-    (``_resolve_nested_field``), the determinism fingerprint (``_fingerprint_nested``) and
-    the schema-time ownership walk
-    (``rest_framework/sets.py::_assert_schema_source_ownership``) all need the child's
+    (``_resolve_nested_field``) and the schema-time ownership walk
+    (``rest_framework/sets.py::_assert_schema_source_ownership``) both need the child's
     bound field map, read through ``_schema_time_fields``.
     """
     return _schema_time_fields(
@@ -407,196 +403,6 @@ def get_serializer_for_schema(
         "serializer whose get_fields() reads the request or other context must override "
         "get_serializer_for_schema() to return a stable, request-independent field map.",
     )
-
-
-def _fingerprint_relation_target(field: DRFField) -> str | None:
-    """Return a relation field's target model qualname for the fingerprint, or ``None``.
-
-    Peels a ``ManyRelatedField`` to its ``child_relation`` and reads the relation's
-    ``queryset.model``; a non-relation field yields ``None``.
-    """
-    if isinstance(field, serializers.ManyRelatedField):
-        field = child_relation_of(field)
-    if isinstance(field, serializers.RelatedField):
-        # drf-stubs: ``RelatedField.queryset`` is a ``QuerySet`` / ``Manager`` (or ``None``).
-        model: type[models.Model] | None = getattr(getattr(field, "queryset", None), "model", None)
-        if model is not None:
-            return f"{model.__module__}.{model.__qualname__}"
-    return None
-
-
-def _fingerprint_choices(field: DRFField) -> tuple[tuple[str, ...], bool] | None:
-    """Return choices and ``allow_blank`` for a direct choice field or a list's single-value choice child.
-
-    The fingerprint stringifies the choice values. The values and blank flag can affect
-    enum members for enumerable choices. The fingerprint also includes ``FilePathField``
-    choices, which are ineligible for serializer-generated enums.
-    Return ``None`` for fields without a choice source.
-    """
-    choice = serializer_choice_source(field)
-    if choice is not None:
-        choices = choices_of(choice)
-        return tuple(str(value) for value in choices), bool(choice.allow_blank)
-    return None
-
-
-def _fingerprint_converter_extra(field: DRFField) -> tuple[object, ...] | None:
-    """Return converter-affecting discriminants (``ModelField`` wrapped / ``ListField`` child), else ``None``.
-
-    A ``ModelField``'s wrapped ``model_field`` and a ``ListField``'s DIRECT ``child`` (its class
-    and its ``allow_null``, which decides the element's nullability) determine the generated
-    annotation, so a hook that swaps them changes the SDL - folded into the fingerprint. A deeper
-    nested child is not read.
-    """
-    if isinstance(field, serializers.ModelField):
-        return (type(read_attr(field, "model_field", None)).__name__,)
-    if isinstance(field, serializers.ListField):
-        child: object = getattr(field, "child", None)
-        return type(child).__name__, bool(getattr(child, "allow_null", False))
-    return None
-
-
-def _fingerprint_nested(
-    field: DRFField,
-    field_name: str,
-    seen: tuple[type[DRFBaseSerializer], ...],
-    nested_configs: Mapping[str, NestedSerializerConfig] | None,
-) -> tuple[object, ...] | None:
-    """Return a fingerprint of a nested serializer field, else ``None``.
-
-    A nested ``Serializer`` / ``ListSerializer`` field's generated input derives from the NESTED
-    serializer's fields, so a hook that changes an OPTED-IN nested shape changes the SDL - folded
-    into the fingerprint recursively so the phase-2.5 drift guard is sensitive to nested changes
-    too. The recursion is bounded by the visited-class ``seen`` path: a serializer class already on
-    the recursion path yields a terminal cycle marker instead of recursing forever (a
-    self-referential nested serializer terminates). A non-nested field yields ``None``.
-
-    **Gated on the opt-in tree.** A nested field is descended into ONLY when it
-    is declared in ``nested_configs`` (this level's ``Meta.nested_fields`` / the parent
-    ``NestedSerializerConfig.nested_fields``) - the SAME tree the input builder walks. A nested
-    field NOT opted in produces NO nested input (nesting is opt-in only; the field walk raises the
-    canonical opt-in error), so its child shape cannot affect the SDL - it records a SHALLOW marker
-    (class name + many-ness) WITHOUT reading the child's ``.fields``. This matters because an
-    unopted, context-sensitive nested serializer's ``get_fields()`` may raise; descending into it
-    here would surface a misleading "opted in via Meta.nested_fields" materialization error at
-    class validation, shadowing the canonical opt-in error the field walk would raise. The shallow
-    marker still changes if the hook flips a field between nested and scalar, so drift is detected.
-
-    Reads an OPTED-IN nested serializer's ``.fields`` lazily through
-    ``read_nested_serializer_fields``, so a context-reading nested ``get_fields()`` fails
-    with the same ``ConfigurationError`` the input build raises, and any other failure
-    propagates through the fingerprint as itself. Only WRITABLE nested fields ever reach here - the caller
-    (``_fingerprint_field_map``) drops ``read_only`` / ``HiddenField`` fields BEFORE
-    fingerprinting, so a read-only nested output field is never descended into (its
-    ``.fields`` never read).
-    """
-    if not is_nested_serializer_field(field):
-        return None
-    child, many = nested_serializer_child(field)
-    child_class = type(child)
-    nested_config = nested_configs.get(field_name) if nested_configs else None
-    if nested_config is None:
-        # Not opted in: no nested input is built (opt-in only), so the child shape cannot affect
-        # the SDL and the field walk raises the canonical opt-in error. Record a shallow marker
-        # WITHOUT reading child.fields (an unopted context-sensitive child may raise).
-        return ("<unopted-nested>", child_class.__name__, many)
-    if child_class in seen:
-        return ("<cycle>", child_class.__name__, many)
-    child_field_map = read_nested_serializer_fields(child)
-    child_fingerprint = _fingerprint_field_map(
-        child_field_map,
-        (*seen, child_class),
-        nested_config.nested_fields,
-    )
-    return (many, child_fingerprint)
-
-
-def _fingerprint_field_map(
-    field_map: dict[str, DRFField],
-    seen: tuple[type[DRFBaseSerializer], ...],
-    nested_configs: Mapping[str, NestedSerializerConfig] | None = None,
-) -> tuple[tuple[object, ...], ...]:
-    """Compute the recursive fingerprint core (the nested recursion).
-
-    Captures the axes ``serializer_schema_fingerprint`` lists, per WRITABLE field,
-    plus the recursive nested fingerprint for OPTED-IN nested fields. ``seen`` carries
-    the serializer classes already on the recursion path so a nested cycle terminates;
-    ``nested_configs`` is THIS level's opt-in tree (``Meta.nested_fields`` at the top, the parent
-    ``NestedSerializerConfig.nested_fields`` deeper) - only fields it names are descended
-    into, so an unopted nested field's ``.fields`` is never read.
-
-    **Scoped to the writable field set.** ``read_only`` / ``HiddenField``
-    fields are DROPPED - they never produce an input field at any nesting level (the input builder
-    drops them too), so their nested structure cannot affect the SDL, and fingerprinting them
-    would needlessly read a read-only nested serializer's ``.fields`` (a context-sensitive nested
-    OUTPUT serializer's ``get_fields()`` may raise). A field flipping read-only<->writable between
-    hook reads still changes the fingerprint (it appears / disappears), so drift is still detected.
-    The top-level callers additionally pass the NARROWED effective map, so a nested field narrowed
-    away by ``Meta.fields`` / ``Meta.exclude`` is likewise never descended into.
-
-    The writable filter is ``writable_serializer_fields`` (the same basis
-    ``resolve_effective_serializer_fields`` / the create-required guard use) - never a
-    second inlined ``read_only`` / ``HiddenField`` predicate that could drift.
-    """
-    return tuple(
-        (
-            name,
-            type(field).__name__,
-            field.source,
-            bool(getattr(field, "write_only", False)),
-            bool(field.required),
-            bool(getattr(field, "allow_null", False)),
-            _fingerprint_relation_target(field),
-            serializer_field_description(field),
-            _fingerprint_choices(field),
-            _fingerprint_converter_extra(field),
-            _fingerprint_nested(field, name, seen, nested_configs),
-        )
-        for name, field in writable_serializer_fields(field_map).items()
-    )
-
-
-def serializer_schema_fingerprint(
-    field_map: dict[str, DRFField],
-    *,
-    nested_configs: Mapping[str, NestedSerializerConfig] | None = None,
-) -> tuple[tuple[object, ...], ...]:
-    """Return a stable, request-independent fingerprint of a schema-time field map.
-
-    ``get_serializer_for_schema()`` must return a STABLE, request-independent field shape (the
-    input is generated once at finalization, BEFORE any request), but the hook is called at
-    class validation AND again at the phase-2.5 bind - a NONDETERMINISTIC hook could validate
-    one shape and bind another. This is a drift check over the axes listed here, not a proof the
-    two shapes are identical: the bind recomputes it and raises if the hook DRIFTED on one of
-    them. The input, its descriptor name and the reverse map are built from the bind-time read
-    alone, so a hook that drifts on an axis NOT recorded (the grandchild of a ``ListField`` nested
-    in a ``ListField``, since only the outer child's class and ``allow_null`` are recorded; a
-    field attribute a consumer-registered converter reads that the listed axes omit) still builds a
-    self-consistent input from its bind-time shape - staying stable is the hook's contract. It
-    records each WRITABLE field's name, class, source, write flag, required, allow_null, relation
-    target model, the description inputs (``help_text`` + the constraint summary), the enumerable
-    choice members, the converter discriminants (``ModelField`` wrapped field class /
-    ``ListField`` DIRECT child class and ``allow_null``), and - for an OPTED-IN nested serializer
-    field - a RECURSIVE fingerprint of the nested serializer's own field map (bounded by an
-    on-path cycle guard).
-
-    **Gated on the opt-in tree.** ``nested_configs`` is the mutation's
-    ``Meta.nested_fields`` map - the SAME opt-in tree the input builder walks. Only nested fields it
-    names are descended into; an unopted nested field records a shallow marker WITHOUT reading its
-    ``.fields`` (nesting is opt-in only, so it produces no nested input and the field walk raises the
-    canonical opt-in error - descending here would surface a misleading materialization error that
-    shadows it). Callers pass ``Meta.nested_fields`` so class-validation and the bind fingerprint the
-    identical opt-in structure.
-
-    **Scoped to the writable set.** ``read_only`` / ``HiddenField`` fields are
-    dropped (they never produce an input), so this must be fed the SAME field set the input build
-    uses: the callers pass the NARROWED effective map (post ``Meta.fields`` / ``Meta.exclude``), and
-    ``_fingerprint_field_map`` drops read-only / hidden at every nesting level - so a read-only or
-    narrowed-away nested serializer (whose ``.fields`` may not even be materializable no-arg) is
-    never descended into. Deterministic + hashable; the ordered tuple preserves field order (which
-    drives the descriptor identity).
-    """
-    return _fingerprint_field_map(field_map, (), nested_configs)
 
 
 def serializer_model(serializer_class: type[DRFBaseSerializer]) -> type[models.Model] | None:
