@@ -76,6 +76,7 @@ from .inputs import (
     NestedSerializerConfig,
     SerializerInputShape,
     _is_serializer_class,
+    _proven_nested_configs,
     build_serializer_input_class,
     dedupe_serializer_input_shape,
     guard_create_required_serializer_fields,
@@ -84,7 +85,6 @@ from .inputs import (
     raise_writable_source_ownership_errors,
     read_nested_serializer_fields,
     require_nested_fields_mapping,
-    require_nested_serializer_config,
     resolve_effective_serializer_fields,
     resolve_injected_field_specs,
     resolve_optional_fields,
@@ -97,7 +97,7 @@ from .inputs import (
 from .inputs import (
     get_serializer_for_schema as _default_serializer_schema_fields,
 )
-from .serializer_converter import is_nested_serializer_field, nested_serializer_child
+from .serializer_converter import nested_serializer_child
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -179,11 +179,10 @@ def _validate_serializer_nested_fields(
     ``Meta.nested_fields`` is the explicit opt-in for nested serializer writes: a
     ``{field_name: NestedSerializerConfig}`` map. Validated all at class creation:
 
-    - it must be a mapping of ``str -> NestedSerializerConfig`` (a wrong container /
-      wrong value type fails loud);
-    - each key must name a field in the schema-time ``field_map`` that IS a nested
-      ``Serializer`` / ``ListSerializer`` (a typo / non-nested field fails loud - the deeper
-      per-level key validation runs in the recursive build);
+    - it must be a mapping whose entries ``_proven_nested_configs`` proves: each value a
+      ``NestedSerializerConfig``, each key naming a nested ``Serializer`` / ``ListSerializer``
+      field of the schema-time ``field_map`` (the deeper levels are checked in the recursive
+      build);
     - when ANY nested field is declared, the serializer MUST override the write method the
       ``operation`` uses (``create()`` for create, ``update()`` for update): DRF's default
       ``ModelSerializer`` method ``assert``s against nested writable data (a raw
@@ -197,26 +196,16 @@ def _validate_serializer_nested_fields(
     """
     if nested_fields is None:
         return None
-    normalized: dict[str, NestedSerializerConfig] = {}
-    for field_name, config in dict_of(require_nested_fields_mapping(name, nested_fields)).items():
-        nested_config = require_nested_serializer_config(name, field_name, config)
-        if not isinstance(field_name, str) or (field := field_map.get(field_name)) is None:
-            raise ConfigurationError(
-                f"SerializerMutation {name}.Meta.nested_fields names {field_name!r}, which is not "
-                "in the serializer's schema-time field map. Nest only fields the serializer "
-                "declares.",
-            )
-        if not is_nested_serializer_field(field):
-            raise ConfigurationError(
-                f"SerializerMutation {name}.Meta.nested_fields names {field_name!r}, but it is a "
-                f"{type(field).__name__}, not a nested serializer. nested_fields is only for "
-                "nested Serializer / ListSerializer fields (a relation is a "
-                "PrimaryKeyRelatedField).",
-            )
-        normalized[field_name] = nested_config
+    proven = _proven_nested_configs(
+        serializer_class,
+        field_map,
+        dict_of(require_nested_fields_mapping(name, nested_fields)),
+        name,
+    )
+    normalized = {field_name: config for field_name, (config, _field) in proven.items()}
     if not normalized:
-        # An EMPTY declaration is no declaration (the ``_assert_schema_source_ownership`` /
-        # ``validate_nested_config_keys`` falsy-means-absent convention): it passes no nested
+        # An EMPTY declaration is no declaration (the ``_proven_nested_configs``
+        # falsy-means-absent convention): it passes no nested
         # data to the serializer, so the write-method-override requirement is vacuous and an
         # explicit ``{}`` must not spuriously demand a create()/update() override.
         return normalized
@@ -271,15 +260,12 @@ def _assert_schema_source_ownership(
         location=location,
         model=serializer_model(serializer_class),
     )
-    if not nested_fields:
-        return
-    nested_serializers = validate_nested_config_keys(
+    nested_configs = validate_nested_config_keys(
         serializer_class,
         {k: v for k, v in field_map.items() if k in supplied_fields},
         nested_fields,
     )
-    for field_name, config in nested_fields.items():
-        nested_field = nested_serializers[field_name]
+    for field_name, (config, nested_field) in nested_configs.items():
         child_serializer, _many = nested_serializer_child(nested_field)
         child_class = type(child_serializer)
         guard_nested_recursion(child_class, nested_path, field_name)

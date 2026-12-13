@@ -60,6 +60,7 @@ from django_strawberry_framework.rest_framework.inputs import (
     SERIALIZER_INPUTS_MODULE_PATH,
     NestedSerializerConfig,
     SerializerInputShape,
+    _proven_nested_configs,
     _serializer_shape_build_cache,
     build_serializer_input_class,
     clear_serializer_shape_build_cache,
@@ -70,7 +71,6 @@ from django_strawberry_framework.rest_framework.inputs import (
     materialize_serializer_input_class,
     raise_writable_source_ownership_errors,
     require_nested_fields_mapping,
-    require_nested_serializer_config,
     resolve_effective_serializer_fields,
     resolve_injected_field_specs,
     resolve_optional_fields,
@@ -79,6 +79,7 @@ from django_strawberry_framework.rest_framework.inputs import (
     validate_nested_config_keys,
 )
 from django_strawberry_framework.rest_framework.serializer_converter import (
+    _SERIALIZER_CHOICE_ENUMS,
     NESTED_MULTI,
     NESTED_SINGLE,
 )
@@ -1581,6 +1582,32 @@ def test_describe_serializer_input_reports_shape() -> None:
     assert describe_serializer_input("NoSuchGeneratedInput") is None
 
 
+@pytest.mark.parametrize(
+    ("operation_kind", "suffix"),
+    [(CREATE, "Input"), (PARTIAL, "PartialInput")],
+)
+def test_serializer_choice_enum_and_name_note_follow_the_operation(
+    operation_kind: str,
+    suffix: str,
+) -> None:
+    """A serializer-only choice enum takes its operation's canonical input name.
+
+    ``describe_serializer_input`` reads the same operation-aware canonical name.
+    """
+
+    class ToneSer(serializers.Serializer[object]):
+        tone = serializers.ChoiceField(choices=[("warm", "Warm"), ("cool", "Cool")])
+
+    shapes = _build_serializer_inputs(ToneSer)
+    input_cls, shape = shapes[2:] if operation_kind == PARTIAL else shapes[:2]
+    inner = inner_type(field_map(input_cls)["tone"])
+    assert isinstance(inner, StrawberryEnumDefinition)
+    assert inner.name == f"ToneSer{suffix}ToneEnum"
+    description = describe_serializer_input(shape.type_name)
+    assert description is not None
+    assert "canonical (the DEFAULT full shape)" in description
+
+
 def test_materialize_collision_message_enriched_with_shape_description() -> None:
     """A distinct-class materialize collision enriches the error with the registered shape."""
     register_products_types()
@@ -2153,8 +2180,19 @@ def test_nested_config_checks_accept_faithful_lazy_proxies() -> None:
     def load_config() -> NestedSerializerConfig:
         return NestedSerializerConfig()
 
+    class Child(serializers.Serializer[object]):
+        name = serializers.CharField()
+
+    class Parent(serializers.Serializer[object]):
+        child = Child()
+
     require_nested_fields_mapping("M", SimpleLazyObject(load_mapping))
-    require_nested_serializer_config("M", "child", SimpleLazyObject(load_config))
+    config = SimpleLazyObject(load_config)
+    effective = dict(bound_fields(Parent()))
+    proven = _proven_nested_configs(Parent, effective, {"child": config})
+    assert list(proven) == ["child"]
+    assert proven["child"][0] is config
+    assert proven["child"][1] is effective["child"]
 
 
 def test_build_serializer_input_class_rejects_non_nested_config_items() -> None:
@@ -2212,6 +2250,31 @@ def test_build_serializer_inputs_preserves_optional_fields_one_shot_iterator(
     assert fields["category_id"].default_value is (UNSET if operation == "update" else MISSING)
     if operation == "update":
         assert input_cls.__name__ == "ItemSerPartialInput"
+
+
+def test_injected_choice_field_resolves_under_its_operation_name() -> None:
+    """An injected choice field's enum takes the mutation's operation name, not the create one.
+
+    The create input already holds ``AInputToneEnum`` (``warm`` / ``cool``); an update's
+    injected ``tone`` over other choices resolves under ``APartialInputToneEnum``, so the
+    create enum is neither reused nor refused as a conflicting twin.
+    """
+
+    class A(serializers.Serializer[object]):
+        tone = serializers.ChoiceField(choices=[("warm", "Warm"), ("cool", "Cool")])
+
+    class Hot(serializers.Serializer[object]):
+        tone = serializers.ChoiceField(choices=[("hot", "Hot")])
+
+    build_serializer_input_class(A, operation_kind=CREATE)
+    specs = resolve_injected_field_specs(
+        A,
+        dict(bound_fields(Hot())),
+        ("tone",),
+        operation_kind=PARTIAL,
+    )
+    assert [spec.target_name for spec in specs] == ["tone"]
+    assert "APartialInputToneEnum" in _SERIALIZER_CHOICE_ENUMS
 
 
 def test_validate_nested_config_keys_not_a_mapping() -> None:

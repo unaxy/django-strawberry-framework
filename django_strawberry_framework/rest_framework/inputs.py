@@ -71,6 +71,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_mapping,
 )
 from django_strawberry_framework.utils.inputs import (
+    GeneratedFieldSources,
     InputFieldSpec,
     build_strawberry_input_class,
     generated_input_type_name,
@@ -353,24 +354,6 @@ def require_nested_fields_mapping(
             f"{{field_name: NestedSerializerConfig}}; got {nested_fields!r}.",
         )
     return nested_fields
-
-
-def require_nested_serializer_config(
-    owner_name: str,
-    field_name: object,
-    config: object,
-) -> NestedSerializerConfig:
-    """Return a ``nested_fields`` value as a ``NestedSerializerConfig``, rejecting one that is not.
-
-    The per-entry value rejection paired with ``require_nested_fields_mapping``; the same
-    two callers apply it, with the same ``isinstance`` test.
-    """
-    if not isinstance(config, NestedSerializerConfig):
-        raise ConfigurationError(
-            f"SerializerMutation {owner_name}.Meta.nested_fields[{field_name!r}] must be a "
-            f"NestedSerializerConfig; got {config!r}.",
-        )
-    return config
 
 
 def get_serializer_for_schema(
@@ -726,9 +709,10 @@ def resolve_injected_field_specs(
     if not injected_fields:
         return []
     model = serializer_model(serializer_class)
-    provisional_name = serializer_canonical_input_name(
+    provisional_name = serializer_input_type_name(
         serializer_class,
-        is_partial=operation_kind == PARTIAL,
+        operation_kind,
+        is_full_shape=True,
     )
     specs: list[InputFieldSpec] = []
     for name in injected_fields:
@@ -815,9 +799,10 @@ def describe_serializer_input(name: str) -> str | None:
     shape = _SERIALIZER_SHAPE_REGISTRY.get(name)
     if shape is None:
         return None
-    canonical_name = serializer_canonical_input_name(
+    canonical_name = serializer_input_type_name(
         shape.serializer_class,
-        is_partial=shape.operation_kind == PARTIAL,
+        shape.operation_kind,
+        is_full_shape=True,
     )
     name_note = (
         "canonical (the DEFAULT full shape)"
@@ -944,37 +929,20 @@ def _shape_token(spec: InputFieldSpec) -> str:
     return f"{base}{_shape_digest(discriminant)}"
 
 
-def serializer_canonical_input_name(
-    serializer_class: type[DRFBaseSerializer],
-    *,
-    is_partial: bool,
-) -> str:
-    """Return the full-shape ``<Serializer>Input`` / ``<Serializer>PartialInput`` name.
-
-    Final for the DEFAULT full shape; provisional for a derived shape, whose
-    descriptor-derived name ``serializer_input_type_name`` computes after the field walk.
-    """
-    return generated_input_type_name(
-        serializer_class.__name__,
-        is_partial=is_partial,
-        is_full_shape=True,
-        token="",
-    )
-
-
 def serializer_input_type_name(
     serializer_class: type[DRFBaseSerializer],
     operation_kind: str,
     *,
     is_full_shape: bool,
-    field_specs: tuple[InputFieldSpec, ...],
+    field_specs: tuple[InputFieldSpec, ...] = (),
     optional_fields: frozenset[str] | None = None,
 ) -> str:
     """Return the generated input-class name for a serializer shape (spec-039 Decision 7).
 
     The caller sets ``is_full_shape`` when the emitted shape matches default module-level
     discovery, both selectors are absent, and the effective optional override is empty.
-    The full shape takes the stable ``<Serializer>Input`` / ``<Serializer>PartialInput`` name.
+    The full shape takes the stable ``<Serializer>Input`` / ``<Serializer>PartialInput`` name,
+    which is also the provisional name a shape's choice enums take before its walk.
     A divergent shape (a ``Meta.fields`` / ``Meta.exclude`` narrowing, a nonempty effective
     ``optional_fields`` override, or a schema hook returning same-named fields with different
     annotations / source / kind / relation target / description) takes a deterministic
@@ -1046,10 +1014,11 @@ def guard_create_required_serializer_fields(
 
 
 class _WalkedFields(NamedTuple):
-    """One serializer field walk: each emitted field's spec, and its input-class triple."""
+    """One serializer field walk: each field's spec and input-class triple, and their sources."""
 
     field_specs: list[InputFieldSpec]
     triples: list[tuple[str, object, dict[str, object]]]
+    sources: GeneratedFieldSources
 
 
 class _ShapeIdentity(NamedTuple):
@@ -1180,15 +1149,16 @@ def _walk_serializer_fields(
     # ``write_source_key`` so a bare name collides with an alias naming it as ``source`` and
     # a ``source="pk"`` field with the primary key. Two names the schema's ``NameConverter``
     # names alike are refused per schema (``schema.py::_refuse_field_name_collisions``).
+    sources = write_input_sources(
+        f"SerializerMutation for {serializer_class.__name__!r}",
+        "serializer",
+        {spec.input_attr: spec.target_name for spec in field_specs},
+        rename_clause="Rename one,",
+    )
     problems = field_errors + list(
         iter_input_field_collisions(
             field_specs,
-            sources=write_input_sources(
-                f"SerializerMutation for {serializer_class.__name__!r}",
-                "serializer",
-                {spec.input_attr: spec.target_name for spec in field_specs},
-                rename_clause="Rename one,",
-            ),
+            sources=sources,
             name_of=lambda spec: spec.target_name,
             source_of=lambda spec: write_source_key(model, spec.source or spec.target_name),
         ),
@@ -1202,7 +1172,7 @@ def _walk_serializer_fields(
             f"SerializerMutation input for {serializer_class.__name__} has "
             f"{len(problems)} schema-time problem(s):\n{bullets}",
         )
-    return _WalkedFields(field_specs, triples)
+    return _WalkedFields(field_specs, triples, sources)
 
 
 def guard_nested_recursion(
@@ -1326,35 +1296,55 @@ def validate_nested_config_keys(
     serializer_class: type[DRFSerializer],
     effective: dict[str, DRFField],
     nested_configs: Mapping[str, NestedSerializerConfig] | None,
-) -> dict[str, DRFBaseSerializer]:
+) -> dict[str, tuple[NestedSerializerConfig, DRFBaseSerializer]]:
+    """Prove one nesting level's ``nested_fields`` (``_proven_nested_configs``)."""
+    return _proven_nested_configs(serializer_class, effective, nested_configs)
+
+
+def _proven_nested_configs(
+    serializer_class: type[DRFSerializer],
+    effective: dict[str, DRFField],
+    nested_configs: object,
+    owner: str | None = None,
+) -> dict[str, tuple[NestedSerializerConfig, DRFBaseSerializer]]:
     """Fail loud if a ``nested_fields`` key does not name an effective NESTED serializer field.
 
-    Runs at EVERY nesting level (so a typo in a deeper ``NestedSerializerConfig.nested_fields``
-    fails loud, not silently ignored): each key must be in the effective input set (not narrowed
-    away by ``fields`` / ``exclude``) AND be a nested ``Serializer`` / ``ListSerializer`` field -
-    configuring nesting for a scalar / relation field, an excluded field, or a typo is a
-    configuration error. Returns each key's nested serializer field, the map the check proved.
+    Runs on ``Meta.nested_fields`` (``owner`` names the mutation) and at EVERY nesting level
+    (so a typo in a deeper ``NestedSerializerConfig.nested_fields`` fails loud, not silently
+    ignored): each value must be a ``NestedSerializerConfig`` (an ``isinstance`` test, so a
+    faithful lazy proxy passes), and each key must be a ``str`` in the effective input set (not
+    narrowed away by ``fields`` / ``exclude``) AND name a nested ``Serializer`` /
+    ``ListSerializer`` field - configuring nesting for a scalar / relation field, an excluded
+    field, or a typo is a configuration error. Returns each key's config and nested serializer
+    field, the map the check proved.
     """
-    nested: dict[str, DRFBaseSerializer] = {}
+    nested: dict[str, tuple[NestedSerializerConfig, DRFBaseSerializer]] = {}
     if not nested_configs:
         return nested
-    _ = require_nested_fields_mapping(serializer_class.__name__, nested_configs)
-    for name, config in nested_configs.items():
-        _ = require_nested_serializer_config(serializer_class.__name__, name, config)
-        field = effective.get(name)
-        if field is None:
+    owner_name = owner or serializer_class.__name__
+    names = (
+        f"SerializerMutation {owner}.Meta.nested_fields names"
+        if owner
+        else f"SerializerMutation for {owner_name} declares nested_fields for"
+    )
+    for name, config in require_nested_fields_mapping(owner_name, nested_configs).items():
+        if not isinstance(config, NestedSerializerConfig):
             raise ConfigurationError(
-                f"SerializerMutation for {serializer_class.__name__} declares nested_fields for "
-                f"{name!r}, which is not in the effective input set (unknown, read-only, or "
-                "narrowed away by Meta.fields / Meta.exclude).",
+                f"SerializerMutation {owner_name}.Meta.nested_fields[{name!r}] must be a "
+                f"NestedSerializerConfig; got {config!r}.",
+            )
+        if not isinstance(name, str) or (field := effective.get(name)) is None:
+            raise ConfigurationError(
+                f"{names} {name!r}, which is not in the effective input set (unknown, "
+                "read-only, or narrowed away by Meta.fields / Meta.exclude).",
             )
         if not is_nested_serializer_field(field):
             raise ConfigurationError(
-                f"SerializerMutation for {serializer_class.__name__} declares nested_fields for "
-                f"{name!r}, but it is a {type(field).__name__}, not a nested serializer. "
-                "nested_fields is only for nested Serializer / ListSerializer fields.",
+                f"{names} {name!r}, but it is a {type(field).__name__}, not a nested serializer. "
+                "nested_fields is only for nested Serializer / ListSerializer fields (a relation "
+                "is a PrimaryKeyRelatedField).",
             )
-        nested[name] = field
+        nested[name] = (config, field)
     return nested
 
 
@@ -1478,7 +1468,11 @@ def build_serializer_input_class(
     # The provisional type name (for the choice-enum ``<TypeName><Field>Enum``
     # build) - the canonical name; the descriptor-derived divergent name is
     # computed after the field walk (it needs the resolved specs / annotations).
-    provisional_name = serializer_canonical_input_name(serializer_class, is_partial=is_partial)
+    provisional_name = serializer_input_type_name(
+        serializer_class,
+        operation_kind,
+        is_full_shape=True,
+    )
 
     # The per-field walk resolves each field, threads DRF metadata into descriptions,
     # and AGGREGATES every per-field conversion error + input-attr
@@ -1494,7 +1488,6 @@ def build_serializer_input_class(
         nested_configs=nested_configs,
         nested_path=(*_nested_path, serializer_class),
     )
-    field_specs, triples = walked
 
     # The canonical ``<Serializer>Input`` name is reserved for the DEFAULT full shape
     # ONLY: compare this shape's per-field identity against the identity the
@@ -1529,16 +1522,7 @@ def build_serializer_input_class(
         optional_fields=effective_optional,
     )
 
-    input_cls = build_strawberry_input_class(
-        type_name,
-        triples,
-        sources=write_input_sources(
-            f"SerializerMutation for {serializer_class.__name__!r}",
-            "serializer",
-            {spec.input_attr: spec.target_name for spec in field_specs},
-            rename_clause="Rename one,",
-        ),
-    )
+    input_cls = build_strawberry_input_class(type_name, walked.triples, sources=walked.sources)
     shape = SerializerInputShape(
         serializer_class=serializer_class,
         operation_kind=operation_kind,

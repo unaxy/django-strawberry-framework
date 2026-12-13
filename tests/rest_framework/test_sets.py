@@ -2650,7 +2650,10 @@ def test_validate_nested_fields_rejects_non_mapping() -> None:
 def test_validate_nested_fields_rejects_non_config_value() -> None:
     """A value that is not a ``NestedSerializerConfig`` fails loud."""
     serializer_cls, field_map = _category_field_map()
-    with pytest.raises(ConfigurationError, match="must be a NestedSerializerConfig"):
+    with pytest.raises(
+        ConfigurationError,
+        match=r"SerializerMutation M\.Meta\.nested_fields\['items'\] must be a NestedSerializerConfig",
+    ):
         _validate_serializer_nested_fields(
             "M",
             serializer_cls,
@@ -2672,7 +2675,7 @@ def test_validate_nested_fields_rejects_non_config_value() -> None:
             True,
             "create",
             "ghost",
-            "not in the serializer's schema-time field map",
+            r"SerializerMutation M\.Meta\.nested_fields names 'ghost', which is not in the effective",
             id="unknown_field",
         ),
         pytest.param(True, "create", "name", "not a nested serializer", id="non_nested_field"),
@@ -2765,7 +2768,7 @@ def test_validate_nested_fields_rejects_non_plain_string_keys(
 ) -> None:
     """A non-``str`` key names no field in the schema-time field map."""
     serializer_cls, field_map = _category_field_map()
-    with pytest.raises(ConfigurationError, match="not in the serializer's schema-time field map"):
+    with pytest.raises(ConfigurationError, match="not in the effective input set"):
         _validate_serializer_nested_fields(
             "M",
             serializer_cls,
