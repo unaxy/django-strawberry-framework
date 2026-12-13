@@ -1420,7 +1420,7 @@ form fails required-validation for any `field.required` field absent from its bo
 whose effective field set (after `Meta.fields` / `Meta.exclude`) omits a still-declared
 required form field would compile to a schema that *looks* valid but can **never**
 succeed. The bind therefore raises [`ConfigurationError`][glossary-configurationerror]
-([`forms/inputs.py`][forms-inputs]`::guard_create_required_fields`, run per mutation
+([`forms/inputs.py`][forms-inputs]`::guard_required_fields`, run per mutation
 declaration, not per cached input shape), naming the missing required field(s), when
 the input is create-shaped and the narrowing excludes any `field.required` form field
 (covering **both** `Meta.fields` and `Meta.exclude`). The escape hatch is an overridable
@@ -1429,15 +1429,15 @@ that supplies those values before binding: when the consumer has overridden that
 the guard is waived (it cannot know *which* fields the override injects, so it trusts
 the explicit override rather than block a legitimate scoped form).
 
-**There are TWO narrowing guards, keyed on that one waiver.** `update` is not exempt,
+**The guard narrows on `update`, keyed on that one waiver.** `update` is not exempt,
 only narrower: a required **model-backed** field dropped from a partial input is
 harmless, because [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload) cleans it
 from the located row — but a required **column-less** field (a declarative
 `confirm = forms.CharField(required=True)`) has no stored value, so
 dropping it finalizes a form whose bound validation fails on every request while the
-schema still builds. [`forms/inputs.py`][forms-inputs]`::guard_partial_required_column_less_fields`
-rejects that narrowing at bind, naming the field(s). Scoping the partial guard to
-column-less fields is load-bearing: reusing the create guard here would wrongly reject
+schema still builds. The same [`forms/inputs.py`][forms-inputs]`::guard_required_fields`,
+called with `partial=True`, rejects that narrowing at bind, naming the field(s). Scoping the
+partial check to column-less fields is load-bearing: the create check here would wrongly reject
 the model-backed fields with a stored value the partial path legitimately drops.
 
 **Materialization + the `data:`-ref seam.** [`forms/inputs.py`][forms-inputs] builds

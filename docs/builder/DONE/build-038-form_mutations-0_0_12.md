@@ -274,7 +274,7 @@ the "implemented later, or to optimize for later features" class: the code stand
 gains the contract.
 
 - **D-13 — the partial side has a required-column-less-field guard the spec says does not
-  exist.** `forms/inputs.py::guard_partial_required_column_less_fields` rejects an `update`
+  exist.** `forms/inputs.py::guard_required_fields` (`partial=True`) rejects an `update`
   narrowing that drops a **required column-less** form field, because
   `model_to_dict` cannot reconstruct it from the row. Decision 7's create-guard paragraph
   states "`update` is exempt", and the `## Edge cases` create-narrowing bullet repeats it.

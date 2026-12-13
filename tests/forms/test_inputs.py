@@ -76,8 +76,7 @@ from django_strawberry_framework.forms.inputs import (
     build_form_input_class,
     form_input_type_name,
     get_form_fields,
-    guard_create_required_fields,
-    guard_partial_required_column_less_fields,
+    guard_required_fields,
     materialize_form_input_class,
     normalize_form_field_basis,
     require_readable_choice_keys,
@@ -330,26 +329,21 @@ def test_build_form_input_class_with_custom_form_fields_basis() -> None:
     assert len(specs) == 2
 
 
-def test_guard_create_required_fields_with_custom_form_fields() -> None:
-    """``guard_create_required_fields`` honors an explicit ``form_fields`` basis."""
+@pytest.mark.parametrize("operation_kind", [CREATE, PARTIAL])
+def test_guard_required_fields_with_custom_form_fields(operation_kind: str) -> None:
+    """``guard_required_fields`` honors an explicit ``form_fields`` basis on either input."""
 
     class DynamicForm(forms.Form):
         pass
 
     custom = {"req": forms.CharField(required=True), "opt": forms.CharField(required=False)}
     with pytest.raises(ConfigurationError, match="req"):
-        guard_create_required_fields(DynamicForm, ("opt",), form_fields=custom)
-
-
-def test_guard_partial_required_column_less_fields_with_custom_form_fields() -> None:
-    """``guard_partial_required_column_less_fields`` honors an explicit ``form_fields`` basis."""
-
-    class DynamicForm(forms.Form):
-        pass
-
-    custom = {"req": forms.CharField(required=True), "opt": forms.CharField(required=False)}
-    with pytest.raises(ConfigurationError, match="req"):
-        guard_partial_required_column_less_fields(DynamicForm, ("opt",), form_fields=custom)
+        guard_required_fields(
+            DynamicForm,
+            ("opt",),
+            form_fields=custom,
+            partial=operation_kind == PARTIAL,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -557,8 +551,14 @@ def test_non_null_column_backed_null_boolean_stays_required() -> None:
     cre, _ = build_form_input_class(IssueForm, operation_kind=CREATE)
     fields = field_map(cre)
     assert not is_optional(fields["embargoed"])
-    with pytest.raises(ConfigurationError, match=r"drops required form field.*embargoed"):
-        guard_create_required_fields(IssueForm, ("title",))
+    with pytest.raises(ConfigurationError) as exc:
+        guard_required_fields(IssueForm, ("title",))
+    assert str(exc.value) == (
+        "DjangoFormMutation create input for IssueForm drops required form field(s) "
+        "['embargoed'] via Meta.fields / Meta.exclude; a bound form can never validate "
+        "without them. Keep them in the input, or override get_form_kwargs / get_form to "
+        "supply them (which waives this guard)."
+    )
 
 
 def test_column_backed_null_boolean_is_optional() -> None:
@@ -2372,14 +2372,14 @@ def test_create_guard_rejects_dropping_required_field_via_fields() -> None:
     """A create ``Meta.fields`` dropping a required form field raises naming it."""
     with pytest.raises(ConfigurationError, match="confirm"):
         # ``confirm`` is required; narrowing to only ``name`` drops it.
-        guard_create_required_fields(_item_model_form(), ("name", "category"))
+        guard_required_fields(_item_model_form(), ("name", "category"))
 
 
 def test_create_guard_rejects_dropping_required_field_via_exclude() -> None:
     """A create ``Meta.exclude`` dropping a required form field raises naming it."""
     effective = resolve_effective_form_fields(_item_model_form(), exclude=("confirm",))
     with pytest.raises(ConfigurationError, match="confirm"):
-        guard_create_required_fields(_item_model_form(), tuple(effective))
+        guard_required_fields(_item_model_form(), tuple(effective))
 
 
 def test_create_input_builds_without_the_guard() -> None:
@@ -2401,8 +2401,14 @@ def test_partial_guard_rejects_dropping_required_column_less_field() -> None:
     set here keeps only the model-backed fields, dropping ``confirm``.
     """
     effective = resolve_effective_form_fields(_item_model_form(), exclude=("confirm",))
-    with pytest.raises(ConfigurationError, match="confirm"):
-        guard_partial_required_column_less_fields(_item_model_form(), effective)
+    with pytest.raises(ConfigurationError) as exc:
+        guard_required_fields(_item_model_form(), effective, partial=True)
+    assert str(exc.value) == (
+        "DjangoModelFormMutation update input for ItemModelForm drops required column-less "
+        "form field(s) ['confirm'] via Meta.fields / Meta.exclude; the row holds no value for "
+        "them, so a bound form can never validate without them. Keep them in the input, or "
+        "override get_form_kwargs / get_form to supply them (which waives this guard)."
+    )
 
 
 def test_partial_guard_allows_dropping_model_backed_required_field() -> None:
@@ -2415,7 +2421,7 @@ def test_partial_guard_allows_dropping_model_backed_required_field() -> None:
     """
     # Drop the model-backed required ``name`` but keep the column-less required ``confirm``.
     effective = resolve_effective_form_fields(_item_model_form(), exclude=("name",))
-    guard_partial_required_column_less_fields(_item_model_form(), effective)  # no raise
+    guard_required_fields(_item_model_form(), effective, partial=True)  # no raise
 
 
 def test_exclude_naming_unknown_field_raises() -> None:
@@ -2660,8 +2666,8 @@ def test_extra_field_shadowing_generic_relation_stays_scalar() -> None:
     assert "tags_id" not in fields
 
 
-def test_guard_partial_required_column_less_fields_catches_dropped_gfk_extra() -> None:
-    """guard_partial_required_column_less_fields catches dropped required GFK-shadowing extra fields."""
+def test_partial_guard_catches_dropped_gfk_extra() -> None:
+    """The partial ``guard_required_fields`` catches a dropped required GFK-shadowing extra field."""
 
     class TaggedItemForm(forms.ModelForm[TaggedItem]):
         content_object = forms.CharField(required=True)
@@ -2672,7 +2678,7 @@ def test_guard_partial_required_column_less_fields_catches_dropped_gfk_extra() -
 
     effective = resolve_effective_form_fields(TaggedItemForm, exclude=("content_object",))
     with pytest.raises(ConfigurationError, match="content_object"):
-        guard_partial_required_column_less_fields(TaggedItemForm, effective)
+        guard_required_fields(TaggedItemForm, effective, partial=True)
 
 
 @pytest.mark.parametrize("to_field_name", [None, "name"])

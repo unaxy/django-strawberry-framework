@@ -89,8 +89,7 @@ from .inputs import (
     form_binds_class_fields,
     form_input_type_name,
     get_form_fields,
-    guard_create_required_fields,
-    guard_partial_required_column_less_fields,
+    guard_required_fields,
     materialize_form_input_class,
     normalize_form_field_basis,
     require_class_choice_models,
@@ -272,10 +271,12 @@ def _cached_build_form_input(
         else:
             require_class_choice_models(form_class, effective_fields, required_only=True)
     if guard_required:
-        if operation_kind == PARTIAL:
-            guard_partial_required_column_less_fields(form_class, effective, form_fields)
-        else:
-            guard_create_required_fields(form_class, effective, form_fields)
+        guard_required_fields(
+            form_class,
+            effective,
+            form_fields,
+            partial=operation_kind == PARTIAL,
+        )
 
     def _build() -> tuple[type[object], list[InputFieldSpec]]:
         # The guard already ran per-declaration above, so each operation builds only its

@@ -1308,7 +1308,11 @@ def test_plain_form_check_permission_seam() -> None:
 
 
 def test_cached_build_form_input_partial_column_less_guard() -> None:
-    """PARTIAL build path executes guard_partial_required_column_less_fields and builds partial."""
+    """PARTIAL build path runs the partial ``guard_required_fields`` and builds partial.
+
+    The create path runs the full guard: dropping the model-backed required ``category``
+    raises there, where the partial guard would let it through.
+    """
 
     class ExtraRequiredForm(forms.ModelForm[product_models.Item]):
         confirm = forms.CharField(required=True)
@@ -1337,6 +1341,15 @@ def test_cached_build_form_input_partial_column_less_guard() -> None:
     )
     assert input_cls is not None
     assert len(field_specs) == 2
+    with pytest.raises(ConfigurationError, match=r"create input .*\['category'\]"):
+        _cached_build_form_input(
+            _item_model_form(),
+            operation_kind=CREATE,
+            fields=("name",),
+            exclude=None,
+            guard_required=True,
+            binds_class_fields=True,
+        )
 
 
 def test_form_shape_build_cache_clears_via_registry_and_direct_clear() -> None:

@@ -998,7 +998,7 @@ def guard_create_required_serializer_fields(
     state, so a mutation that materializes a shape FIRST must not suppress the guard
     for a later mutation reusing the same cached shape. The guard is tied to the
     declaration, not the built input shape (the
-    ``forms/inputs.py::guard_create_required_fields`` per-declaration precedent).
+    ``forms/inputs.py::guard_required_fields`` per-declaration precedent).
     """
     required = {
         name for name, field in writable_serializer_fields(field_map).items() if field.required
