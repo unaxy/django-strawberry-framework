@@ -56,7 +56,7 @@
 "django_strawberry_framework/optimizer/nested_fetch.py::_builtin_strategies" = { PLC0415 = 1 }
 "django_strawberry_framework/optimizer/nested_planner.py::_every_backend_supports_index_column_ordering" = { BLE001 = 1 }
 "django_strawberry_framework/optimizer/nested_planner.py::plan_connection_relation" = { B009 = 1 }
-"django_strawberry_framework/optimizer/walker.py::_relay_id_field" = { PLC0415 = 2 }
+"django_strawberry_framework/optimizer/walker.py::_relay_id_field" = { PLC0415 = 1 }
 "django_strawberry_framework/orders/base.py::RelatedOrder._family_class" = { PLC0415 = 1 }
 "django_strawberry_framework/registry.py::TypeRegistry.definition_for_graphql_name" = { PLC0415 = 1 }
 "django_strawberry_framework/relay.py::DjangoNodeField" = { N802 = 1 }
@@ -183,6 +183,7 @@
 "scripts/workspace.py::_copy_entry" = { PTH115 = 1 }
 "scripts/workspace.py::file_hash" = { PTH115 = 1 }
 "tests/_idioms.py::consumer_module" = { S102 = 1 }
+"tests/_idioms.py::pickle_roundtrip" = { S301 = 1 }
 "tests/_idioms.py::run_capturing" = { BLE001 = 1 }
 "tests/_postgres_fields.py::real_array_of" = { PLC0415 = 1 }
 "tests/_postgresql_stand_in.py::numeric_refusing_postgresql.refuse" = { FBT001 = 1 }

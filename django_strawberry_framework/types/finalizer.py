@@ -850,7 +850,7 @@ def finalize_django_types() -> None:
     # share namespace ledgers across the sequence, so the reset precedes both.
     # A retry replaces the parked module globals as it republishes generated types.
     # Declaration registries survive the reset.
-    from django_strawberry_framework.mutations.sets import bind_mutations  # noqa: PLC0415 - binds only a subsystem the consumer imported
+    from django_strawberry_framework.mutations.sets import bind_mutations  # noqa: PLC0415 - import cycle
 
     for clear in iter_subsystem_clears(before_bind=True):
         clear()
@@ -887,7 +887,7 @@ def finalize_django_types() -> None:
     # resolves them. Function-local import (cycle-safe, mirroring the
     # ``bind_mutations`` idiom); the bind only matters when the consumer imported
     # the form-mutations subsystem.
-    from django_strawberry_framework.forms.sets import bind_form_mutations  # noqa: PLC0415 - binds only a subsystem the consumer imported
+    from django_strawberry_framework.forms.sets import bind_form_mutations  # noqa: PLC0415 - import cycle
 
     bind_form_mutations()
     _bind_filtersets()

@@ -30,7 +30,7 @@ import functools
 from collections.abc import Callable, Iterator
 from enum import Enum
 from types import SimpleNamespace
-from typing import NoReturn, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, NoReturn, ParamSpec, TypeVar
 
 import pytest
 import strawberry
@@ -49,14 +49,16 @@ from django_strawberry_framework.registry import (
     registry,
 )
 from django_strawberry_framework.types import finalizer as finalizer_module
-from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.types.relations import PendingRelationAnnotation
 from tests._connection_field_schemas import _make_node_type
 from tests._idioms import as_django_type, definition_raises
 from tests._soft_dependency import blocked_modules
 
+if TYPE_CHECKING:
+    from django_strawberry_framework.types.definition import DjangoTypeDefinition
 
-def _as_definition(stand_in: object) -> DjangoTypeDefinition:
+
+def _as_definition(stand_in: object) -> "DjangoTypeDefinition":
     """Hand a sentinel definition to a registry method that takes a ``DjangoTypeDefinition``."""
     # basedpyright: an ``object()`` sentinel the registry stores and returns by identity, never
     # reading a slot; the registry definition mutators type the parameter as DjangoTypeDefinition
@@ -69,7 +71,7 @@ def _register(
     type_cls: type[DjangoType],
     *,
     primary: bool = False,
-) -> DjangoTypeDefinition:
+) -> "DjangoTypeDefinition":
     """Register a stand-in definition of ``type_cls`` for ``model`` and return it."""
     definition = _as_definition(SimpleNamespace(origin=type_cls, model=model))
     target.register(definition, primary=primary)

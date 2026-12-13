@@ -185,6 +185,11 @@ exclude = ["*.md"]
 [tool.ruff.lint]
 # Every stable rule is either selected here or named in `ignore` below (docs/ruffing.md
 # keeps the count): a family is selected whole and its codes that still report are ignored.
+# Preview rules run only where `select` names their exact code (`explicit-preview-rules`), so a
+# ruff bump never turns on a preview rule unreviewed; `preview` also applies the preview behaviour
+# of stable rules (F811 reads a runtime import re-imported under `TYPE_CHECKING`).
+preview = true
+explicit-preview-rules = true
 select = [
     "A",      # flake8-builtins
     "AIR",    # Airflow
@@ -258,6 +263,18 @@ select = [
     "UP",     # pyupgrade
     "W",      # pycodestyle warnings
     "YTT",    # flake8-2020: sys.version misuse
+    # Preview rules, each named by its code.
+    "PLR0904", # too many public methods (ratchet, `max-public-methods`)
+    "PLR0914", # too many locals (ratchet, `max-locals`)
+    "PLR0916", # too many boolean expressions (ratchet, `max-bool-expr`)
+    "PLR1702", # too many nested blocks (ratchet, `max-nested-blocks`)
+    "PLR6104", # an assignment that is an augmented assignment
+    "PLW0717", # too many statements in a `try` body (ratchet, `max-statements-in-try`)
+    "PLW1514", # text I/O without an explicit encoding
+    "PLW3201", # a dunder method name Python gives no meaning (`allow-dunder-method-names`)
+    "RUF031",  # parenthesized tuple in a subscript
+    "RUF039",  # a regex pattern that is not a raw string
+    "RUF052",  # a dummy-named (`_x`) local that is read
 ]
 ignore = [
     # Off by design (docs/ruffing.md "Off by design").
@@ -284,11 +301,6 @@ extend-allowed-calls = ["django_strawberry_framework.utils._narrowing.read_attr"
 # Ratchet at the current maximum: no new function may exceed the most complex one today.
 max-complexity = 35
 
-[tool.ruff.lint.flake8-annotations]
-# `*args: Any, **kwargs: Any` forwards verbatim to a third-party signature that varies across the
-# supported Strawberry range; each site carries its own `# basedpyright:` reason.
-allow-star-arg-any = true
-
 [tool.ruff.lint.flake8-import-conventions.aliases]
 # ruff's default alias map minus `datetime = dt`: the project imports `datetime` plainly.
 "altair" = "alt"
@@ -307,6 +319,10 @@ allow-star-arg-any = true
 "tensorflow" = "tf"
 "tkinter" = "tk"
 "xml.etree.ElementTree" = "ET"
+
+[tool.ruff.lint.flake8-pytest-style]
+# Every `pytest.warns` names the warning text it expects.
+warns-require-match-for = ["*"]
 
 [tool.ruff.lint.flake8-quotes]
 inline-quotes = "double"
@@ -350,13 +366,6 @@ runtime-evaluated-base-classes = [
 # annotation when the schema is built, so a `strawberry` import must stay a real import.
 exempt-modules = ["typing", "typing_extensions", "strawberry"]
 
-[tool.ruff.lint.flake8-unused-arguments]
-# Unused ``*args`` / ``**kwargs`` are signature padding for protocol/forward
-# compatibility (Django ``handle(self, *args, **options)``, ``get_queryset(...,
-# **kwargs)``, signal receivers), not a real smell — don't flag them. ARG then
-# only fires on unused *named* args, where it carries signal.
-ignore-variadic-names = true
-
 [tool.ruff.lint.isort]
 # Imports are not a layout-script construct: isort's split-on-trailing-comma (default) keeps a
 # parenthesized import exploded once it has a trailing comma.
@@ -365,6 +374,9 @@ known-first-party = ["django_strawberry_framework"]
 [tool.ruff.lint.pep8-naming]
 # Django's `classonlymethod` (`View.as_view`) is a classmethod: its first argument is `cls`.
 classmethod-decorators = ["django.utils.decorators.classonlymethod"]
+# No name is exempt from the naming rules (the default exempts unittest's `setUp` family,
+# which nothing here defines).
+ignore-names = []
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = [
@@ -380,9 +392,8 @@ classmethod-decorators = ["django.utils.decorators.classonlymethod"]
     "S107",   # same
     "S603",   # subprocess runs git/uv/ruff/sys.executable by name with a fixed argv
     "S607",   # same
-    # TC001-TC003: test and example modules build strawberry / DjangoType classes inside functions,
-    # mostly without `from __future__ import annotations`; the fix would quote ~790 annotations.
-    "TC001",
+    # TC002-TC003: test modules build strawberry / DjangoType classes inside functions, mostly
+    # without `from __future__ import annotations`; the fix would quote hundreds of annotations.
     "TC002",
     "TC003",
     "PLR2004", # assertions compare against literal expected values
@@ -408,8 +419,8 @@ classmethod-decorators = ["django.utils.decorators.classonlymethod"]
 # makemigrations writes these files; a hand-added docstring is lost on the next regeneration.
 # DJ008: a data migration's historical row shapes are `TYPE_CHECKING`-only classes, never
 # built or printed.
-"examples/**/migrations/*.py" = ["D", "DJ008"]
-# PERF: one-shot build/maintenance scripts are not a performance surface.
+"examples/**/migrations/*.py" = ["D100", "D101", "D103", "D104", "D205", "DJ008"]
+# PERF203 / PERF401: one-shot build/maintenance scripts are not a performance surface.
 # T201: print is the CLI output of scripts and the root tools.
 # S603/S607: dev tooling runs the maintainer's own git/uv/ruff/docker/sys.executable by name, with no
 # untrusted argv; the package and examples have no subprocess calls and stay checked.
@@ -417,8 +428,8 @@ classmethod-decorators = ["django.utils.decorators.classonlymethod"]
 # test modules, and fakeshop's top-level modules on `pythonpath`).
 # PLR2004: CLI and report scripts compare against literal expected values.
 # docs/fleet/scripts/ holds the fleet scripts, the same kind of tooling.
-"scripts/**/*.py" = ["PERF", "T201", "INP001", "S603", "S607", "PLR2004"]
-"docs/fleet/scripts/**/*.py" = ["PERF", "T201", "INP001", "S603", "S607", "PLR2004"]
+"scripts/**/*.py" = ["PERF203", "PERF401", "T201", "INP001", "S603", "S607", "PLR2004"]
+"docs/fleet/scripts/**/*.py" = ["PERF203", "PERF401", "T201", "INP001", "S603", "S607", "PLR2004"]
 "line_count.py" = ["T201"]
 "docs/dry/export_dry_review.py" = ["T201", "INP001"]
 "examples/fakeshop/*.py" = ["INP001"]
@@ -426,7 +437,6 @@ classmethod-decorators = ["django.utils.decorators.classonlymethod"]
 # UP031: GraphQL query text is all braces; `%s` keeps it readable where `str.format` / f-strings
 # double them.
 "examples/fakeshop/test_query/**/*.py" = ["INP001", "UP031"]
-"conftest.py" = ["TID253"] # as in tests/
 
 [tool.ruff.lint.pycodestyle]
 # The formatter wraps code at line-length (99); E501 only flags lines past 110
@@ -435,12 +445,21 @@ classmethod-decorators = ["django.utils.decorators.classonlymethod"]
 max-line-length = 110
 
 [tool.ruff.lint.pylint]
-# Ratchets at the current maxima (PLR0911-PLR0917): lower one to list the functions above it.
+# Ratchets at the current maxima (PLR0904, PLR0911-PLR0917, PLR1702): lower one to list the
+# functions above it.
 max-args = 16
+max-bool-expr = 13
 max-branches = 38
+max-locals = 42
+max-nested-blocks = 6
 max-positional-args = 9
+max-public-methods = 23
 max-returns = 19
 max-statements = 125
+max-statements-in-try = 15
+# Dunder names Python itself does not define that a dependency reads: Django's async
+# middleware `__acall__` and `inspect.signature`'s `__signature__`.
+allow-dunder-method-names = ["__acall__", "__signature__"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

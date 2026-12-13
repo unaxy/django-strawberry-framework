@@ -2299,7 +2299,7 @@ def test_a_factory_whose_signature_cannot_be_read_is_judged_by_the_call() -> Non
 
         def __call__(
             self,
-            **kwargs: object,
+            **_kwargs: object,
         ) -> Callable[[object, object, object], Awaitable[None]]:
             return _valid_asgi_application
 
@@ -2326,7 +2326,7 @@ def test_a_factory_signature_descriptor_failure_propagates() -> None:
 
         def __call__(
             self,
-            **kwargs: object,
+            **_kwargs: object,
         ) -> Callable[[object, object, object], Awaitable[None]]:
             return _valid_asgi_application
 

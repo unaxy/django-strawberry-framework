@@ -70,7 +70,6 @@ from django_strawberry_framework.orders.inputs import (
     _materialized_names,
 )
 from django_strawberry_framework.registry import registry
-from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.types.finalizer import _bind_orderset_owner
 from django_strawberry_framework.types.relay import apply_interfaces
 from django_strawberry_framework.utils._narrowing import class_namespace, read_attr
@@ -81,6 +80,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from django.db.models.expressions import Combinable
+
+    from django_strawberry_framework.types.definition import DjangoTypeDefinition
 
 _M = TypeVar("_M", bound=models.Model)
 

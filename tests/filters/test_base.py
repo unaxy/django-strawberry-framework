@@ -113,7 +113,6 @@ from django_strawberry_framework.filters.factories import FilterArgumentsFactory
 from django_strawberry_framework.filters.inputs import convert_filter_to_input_annotation
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing.relay import global_id_for
-from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     list_of,
@@ -159,6 +158,7 @@ from tests.optimizer._link_models import (
 )
 
 if TYPE_CHECKING:
+    from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.utils.typing import ModelField
 
 _FilterT = TypeVar("_FilterT", bound=Filter)

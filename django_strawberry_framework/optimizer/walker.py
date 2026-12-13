@@ -17,6 +17,7 @@ from strawberry.types.field import StrawberryField
 
 from django_strawberry_framework.exceptions import ConfigurationError, OptimizerError
 from django_strawberry_framework.registry import registry
+from django_strawberry_framework.types.definition import _class_has_custom_id_resolver
 from django_strawberry_framework.types.relay import implements_relay_node
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
@@ -372,12 +373,8 @@ def _relay_id_field(node_type: type[_RelayDjangoType]) -> ConcreteField | None:
     is a one-to-one key; spec-015 Decision 7), and ``_selected_scalar_names``
     counts the selection as the field it reads.
     """
-    # Lazy imports: ``relay`` imports ``list_field``, whose ``types`` import
-    # loads this walker; ``types.definition`` pulls in ``optimizer.field_meta``.
+    # Lazy import: ``relay`` imports ``list_field``, whose ``types`` import loads this walker.
     from django_strawberry_framework.relay import _node_id_slot  # noqa: PLC0415 - import cycle
-    from django_strawberry_framework.types.definition import (  # noqa: PLC0415 - import cycle
-        _class_has_custom_id_resolver,
-    )
 
     if any(_class_has_custom_id_resolver(cls, "resolve_id") for cls in node_type.__mro__):
         return None

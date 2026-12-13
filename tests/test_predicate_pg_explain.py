@@ -24,6 +24,7 @@ it (root ``conftest.py``).
 import datetime
 import re
 import uuid
+from typing import TYPE_CHECKING
 
 import pytest
 from apps.library import filters as library_filters
@@ -36,12 +37,14 @@ from django.db.models.sql.compiler import SQLCompiler
 from django.http import HttpRequest
 from schema_reload import reload_all_project_schemas
 
-from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import first_column_texts, saved_pk
+
+if TYPE_CHECKING:
+    from django_strawberry_framework.filters import FilterSet
 
 pytestmark = [pytest.mark.pg, pytest.mark.django_db]
 
@@ -114,7 +117,7 @@ def _seed_specimens() -> list[int]:
 
 
 def _production_qs(
-    filterset_cls: type[FilterSet],
+    filterset_cls: type["FilterSet"],
     leaf: str,
     root: QuerySet[Model],
     value: object = _NEEDLE,

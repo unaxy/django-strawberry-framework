@@ -622,7 +622,7 @@ UNHASHABLE_AND_NON_STRING_OPERATIONS: tuple[object, ...] = (
 def pickle_roundtrip(value: _T) -> _T:
     """``value`` after a pickle dump and load: the one place a test unpickles."""
     # The bytes were produced from ``value`` on the same line, so loading them reads no untrusted input.
-    restored = object_result(pickle.loads, pickle.dumps(value))
+    restored = object_result(pickle.loads, pickle.dumps(value))  # noqa: S301 - loads only the bytes it dumps
     assert isinstance(restored, type(value)), restored
     return restored
 

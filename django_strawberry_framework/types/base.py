@@ -1271,7 +1271,7 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
             )
     orderset_class = read_attr(meta, "orderset_class", None)
     if orderset_class is not None:
-        from django_strawberry_framework.orders.sets import OrderSet  # noqa: PLC0415 - import cycle
+        from django_strawberry_framework.orders.sets import OrderSet  # noqa: PLC0415 - the root never loads the orders subsystem
 
         if not (is_class(orderset_class) and issubclass(orderset_class, OrderSet)):
             raise ConfigurationError(

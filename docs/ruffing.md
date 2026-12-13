@@ -32,14 +32,14 @@ Measured 2026-11-11 on the tree after 21cc9c7f, ruff 0.17.4; `# noqa` counts inc
 | | Count |
 | --- | --- |
 | Stable rules | 815: 806 on, 9 off by design |
-| Preview-only rules | 142, all off (`preview` is not enabled) |
+| Preview-only rules | 142; 11 on, each selected by its code (`preview` with `explicit-preview-rules`) |
 | Lines carrying `# noqa` | 375, in 121 files |
 | `# noqa` lines with no reason | 0 |
 | Site ledger (`scripts/noqa_suppressions.toml`) | 385 suppressed codes and 0 `bare` lines, at 313 sites |
-| Config ledger (`scripts/ruff_config_suppressions.toml`) | 9 rules off everywhere, 112 per-file entries over 14 globs |
+| Config ledger (`scripts/ruff_config_suppressions.toml`) | 9 rules off everywhere, 59 per-file entries over 12 globs |
 | `# ruff: disable[...]` fences | 9, every one `ERA001` around a TODO-anchored pseudo block, each with its reason |
 | File-level `# ruff: noqa` | 0 |
-| Complexity ratchets | `max-complexity` 35, `max-branches` 38, `max-returns` 19, `max-args` 16, `max-statements` 125, `max-positional-args` 9 |
+| Complexity ratchets | `max-complexity` 35, `max-branches` 38, `max-returns` 19, `max-args` 16, `max-statements` 125, `max-positional-args` 9, `max-locals` 42, `max-bool-expr` 13, `max-nested-blocks` 6, `max-public-methods` 23 |
 
 The complexity settings are ratchets at today's maxima: no new function may exceed the worst one. Lowering a
 threshold lists the functions above it.
@@ -55,7 +55,7 @@ per 1,000 lines of source.
 | tests/ | 217 | 257,748 | 102 | 0.40 | 17 codes, plus `D102` / `D103` on `test_*.py` |
 | examples/ | 266 | 202,432 | 94 | 0.46 | 12 codes, plus `D102` / `D103` on `test_*.py`, `D` / `DJ008` on migrations, `INP001` / `UP031` by folder |
 | scripts/ | 46 | 45,205 | 12 | 0.27 | 6 codes |
-| Root (`conftest.py`, `line_count.py`, `docs/dry/export_dry_review.py`) | 3 | 2,254 | 4 | 1.77 | `TID253`, `T201`, `INP001` per file |
+| Root (`conftest.py`, `line_count.py`, `docs/dry/export_dry_review.py`) | 3 | 2,254 | 4 | 1.77 | `T201`, `INP001` per file |
 
 ### Package, by subpackage
 
@@ -123,20 +123,20 @@ Each row gives the number of sites the ignore hides today and the reason.
 | `D102`, `D103` (`test_*.py`) | 1,468 | 419 | | the test name is the summary; most tests carry a contract docstring anyway |
 | `RUF012` | 1,232 | 969 | | `Meta.fields = [...]`, `permission_classes = [...]`, `Meta.ordering`: the consumer idiom, not a `ClassVar` |
 | `PLR2004` | 462 | 1,048 | 39 | assertions and reports compare against literal expected values |
-| `TC001`-`TC003` | 294 | 459 | | strawberry / `DjangoType` classes built inside functions, mostly without `from __future__ import annotations`; the fix would quote about 790 annotations |
+| `TC002`, `TC003` (tests/); `TC001`-`TC003` (examples/) | 290 | 459 | | strawberry / `DjangoType` classes built inside functions, mostly without `from __future__ import annotations`; the fix would quote hundreds of annotations |
 | `D401` | 544 | 431 | | a test docstring states the contract declaratively |
-| `TID253` | 197 | 378 | | pytest-django sets up Django and the fakeshop `pythonpath` before collection (also `conftest.py`) |
+| `TID253` | 197 | 378 | | pytest-django sets up Django and the fakeshop `pythonpath` before collection |
 | `DJ008` | 316 | 22 (migrations) | | throwaway test models; a migration's `TYPE_CHECKING`-only row shapes |
 | `D106` | 53 | 298 | | every site is `class Meta:` |
 | `N806` | 159 | | | a class built by `type(...)` or a factory binds to a PascalCase local |
 | `INP001` | | 120 | 46 | folders with no `__init__.py` by design: scripts/, fakeshop's top-level modules, `examples/fakeshop/tests/`, `test_query/` |
-| `D` (migrations) | | 80 | | `makemigrations` writes them |
+| `D100`, `D101`, `D103`, `D104`, `D205` (migrations) | | 85 | | `makemigrations` writes them |
 | `UP031` (`test_query/`) | | 78 | | GraphQL text is all braces; `str.format` / f-strings would double them |
 | `SLOT000`, `SLOT001` | 52 | 4 | | hostile `str` / `tuple` subclasses model consumer values, which carry an instance `__dict__` |
 | `S603`, `S607` | 87 | | 42 | a fixed argv of git, uv, ruff or `sys.executable` |
 | `S105`-`S107` | 5 | 13 | | fixture credentials and the example's dev `SECRET_KEY` |
 | `T201` | | | 325 | print is the CLI output (also `line_count.py`, `docs/dry/export_dry_review.py`) |
-| `PERF` | | | 22 | one-shot scripts are not a performance surface |
+| `PERF203`, `PERF401` | | | 24 | one-shot scripts are not a performance surface |
 
 ## Off by design
 
@@ -151,7 +151,6 @@ Each row gives the number of sites the ignore hides today and the reason.
 ## Config settings
 
 - `logger-objects`: the package logger, so `BLE001` and `LOG` see a handler that logs.
-- `flake8-annotations.allow-star-arg-any`: clears `*args: Any, **kwargs: Any` forwards.
 - `flake8-boolean-trap.extend-allowed-calls`: `utils/_narrowing.py::read_attr`, which is `getattr` typed `object`.
 - `flake8-import-conventions.aliases`: ruff's default map minus `datetime = dt`.
 - `flake8-tidy-imports`:
@@ -161,7 +160,14 @@ Each row gives the number of sites the ignore hides today and the reason.
 - `flake8-type-checking`: `quote-annotations`, `runtime-evaluated-decorators` / `-base-classes` (the Strawberry
   decorators and `DjangoType`), and `exempt-modules` (`strawberry`, since a resolver's `Info` is read from its
   annotation at schema build).
-- `pep8-naming.classmethod-decorators`: Django's `classonlymethod`.
+- `pep8-naming.classmethod-decorators`: Django's `classonlymethod`; `pep8-naming.ignore-names = []` exempts no name.
+- `flake8-pytest-style.warns-require-match-for = ["*"]`: every `pytest.warns` names its text.
+- `pylint.allow-dunder-method-names`: Django's `__acall__` and `inspect`'s `__signature__`; `max-statements-in-try`
+  15 is a ratchet like the complexity ones.
+- `preview` with `explicit-preview-rules`: a preview rule runs only when `select` names its exact code, so a ruff
+  bump never turns one on unreviewed; `preview` also applies stable rules' preview behaviour (`F811` across a
+  `TYPE_CHECKING` re-import, `S301` on a `pickle.loads` reference). `B043` and `FURB140` stay off: `del obj.attr`
+  on a dynamic attribute and `itertools.starmap` both lose what basedpyright checks.
 - `D400`, `D401`, `D404`, `D413` and `D204` / `D215` / `D406`-`D409` are selected by code: the Google convention
   drops them from a `D` prefix select.
 
@@ -229,7 +235,9 @@ Ruff against itself:
 
 ## To do
 
-Nothing open.
+- [ ] Preview `D421`: a property docstring states what the property is ("Whether ...", not "Return whether ..."),
+  the Google convention. 71 docstrings (package 12, scripts/ 38, docs/ 18, examples 3); select the code once they
+  are reworded.
 
 ## Waiting on you
 
@@ -242,6 +250,30 @@ Nothing open.
   - `N806` (159 PascalCase class bindings in tests, which would read as instances if renamed lowercase);
   - `D102` / `D103` on test functions (1,887 functions without a docstring; turning the rule on means writing that
     many true contract docstrings).
+- Preview `DOC201` / `DOC501` / `DOC402` / `DOC502` (pydoclint): a `Returns:`, `Raises:` or `Yields:` section on
+  every function that returns, raises or yields. Package 838 / 366 / 8 / 8 sites. Write the sections?
+- Preview `PLR6201` (a set literal for `in` over constants): 58 sites (package 28). Its fix hashes the left operand,
+  which changes what an unhashable consumer value does. Adopt it?
+- `[tool.ruff.format] docstring-code-format = true`: reformats the code examples in 7 docstrings (+17 / -13 lines,
+  about +6 package lines). Adopt it?
+
+## Measured and rejected
+
+Each needs new evidence before it is raised again.
+
+- `flake8-tidy-imports.banned-api` (`TID251`) cannot ban builtins (`getattr`, `hasattr`); banning `typing.cast` /
+  `typing.Any` needs a `# noqa` at each ledgered home, and basedpyright already counts both.
+- `flake8-type-checking.strict`: 71 hits, +92 package lines, no import-time saving.
+- `flake8-implicit-str-concat.allow-multiline = false`: 4,401 hits. `pycodestyle.max-doc-length = 99`: 1,582.
+- `pylint.allow-magic-value-types = []`: 217 (package 199). `isort.required-imports` (`from __future__ import
+  annotations`): 337, deliberate in Strawberry-evaluated modules.
+- `dummy-variable-rgx = "^_$"`: about 2,550 new hits. `raises-require-match-for = ["*"]`: 738 (tests 671).
+- Preview `B043` (`del obj.attr` for `delattr`) and `FURB140` (`itertools.starmap`): both lose what basedpyright
+  checks (a dynamic attribute's delete is a type error; `starmap` takes `Callable[..., T]`).
+- Preview `PLC1901`, `PLR6301`, `PLC2801`, `RUF067`, `RUF029`, `FURB189`, `RUF069`: deliberate at every site
+  (empty-string versus falsy, overridable hooks, unbound base calls, lazy exports, async on purpose, exact floats).
+- Preview `PLC2701` (1,191): off for the reason `SLF001` is. `RUF105` / `RUF106` / `RUF201`: code-to-name rules that
+  conflict with the noqa ledger's format.
 
 ## Done
 
