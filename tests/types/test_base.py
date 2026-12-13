@@ -47,6 +47,7 @@ from apps.library.models import (
     ProxyBranch,
     RepairTicket,
     Shelf,
+    Venue,
 )
 from apps.products.models import Category, Entry, Item, Property
 from apps.scalars.models import MediaSpecimen
@@ -2670,6 +2671,13 @@ def _seed_refusal(
             lambda: Prefetch("genres", queryset=Shelf.objects.all()),
             _seed_refusal("genres", "genres", "Shelf", "Genre"),
             id="unrelated-seed-many-to-many",
+        ),
+        pytest.param(
+            Venue,
+            "repairticket",
+            lambda: Prefetch("repairticket", queryset=Genre.objects.all()),
+            _seed_refusal("repairticket", "repairticket", "Genre", "RepairTicket"),
+            id="reverse-query-name-lookup",
         ),
         pytest.param(
             Branch,

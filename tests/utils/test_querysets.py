@@ -143,7 +143,6 @@ from django_strawberry_framework.utils.querysets import (
     _normalized_visibility_result,
     _prefetch_relation_target_or_none,
     _prepared_visibility_source,
-    _routing_repr,
     _seal_or_defect,
     _SealPolicy,
     _snapshot_routing_intent,
@@ -180,8 +179,6 @@ from tests._idioms import (
     FETCH_MODES,
     STR_ENUM,
     TEST_ASYNC_RECOURSE,
-    ClaimsClassBase,
-    ClassReadRaisesBase,
     UnrangedIntegerField,
     as_django_type,
     instances_of,
@@ -2116,38 +2113,6 @@ def test_exact_queryset_pending_deferred_filter_is_resolved() -> None:
     assert "later" in params
 
 
-def test_a_value_whose_class_property_raises_is_a_typed_seal_defect() -> None:
-    """The admission test itself must not dispatch the candidate's own code.
-
-    ``isinstance(candidate, QuerySet)`` falls back to the candidate's
-    ``__class__`` when the real type does not match, and that is a consumer
-    property on an arbitrary object: it can claim to be a queryset, or raise
-    straight out of the shape proof the boundary exists to fail closed. The real
-    type answers instead, so a value that cannot be one is the typed ``type``
-    defect every other unusable shape is.
-    """
-
-    class _RaisingClass(ClassReadRaisesBase):
-        pass
-
-    sealed, defect = _seal_or_defect(_RaisingClass(message="class bomb"), Category, None)
-    assert sealed is None
-    assert defect == ("type", "_RaisingClass")
-
-
-def test_a_value_that_only_claims_to_be_a_queryset_is_a_typed_seal_defect() -> None:
-    """A ``__class__`` that names ``QuerySet`` does not make a value one."""
-
-    class _ClaimsToBeAQuerySet(ClaimsClassBase):
-        claimed = models.QuerySet
-
-    candidate = _ClaimsToBeAQuerySet()
-    assert isinstance(candidate, models.QuerySet)
-    sealed, defect = _seal_or_defect(candidate, Category, None)
-    assert sealed is None
-    assert defect == ("type", "_ClaimsToBeAQuerySet")
-
-
 class _TermChoices(models.TextChoices):
     """Names and SQL a hook spells through ``TextChoices`` members."""
 
@@ -2729,37 +2694,6 @@ def test_value_payload_literals_seal_and_rows_survive() -> None:
     annotated: dict[str, object] = vars(rows[0])
     assert annotated["flag"] == 1
     assert annotated["label"] == "x"
-
-
-def test_concrete_model_probe_never_runs_a_metaclass_meta_hook(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A metaclass ``_meta`` hook never runs: the probe reads the real class namespace.
-
-    A model class whose metaclass raises on ``_meta`` is malformed by
-    construction, so no fakeshop model can carry it; ``_HostileModel`` alone
-    shows ``django_strawberry_framework/utils/querysets.py::_concrete_or_none``
-    answering the real concrete model past the hook.
-    """
-    model_base = type(models.Model)
-
-    class _HostileModelBase(model_base):
-        @override
-        def __getattribute__(self, name: str) -> object:
-            if name == "_meta" and type.__getattribute__(self, "_hostile_meta"):
-                raise RuntimeError("model metadata exploded")
-            return object_result(super().__getattribute__, name)
-
-    class _HostileModel(models.Model, metaclass=_HostileModelBase):
-        _hostile_meta = False
-
-        class Meta:
-            app_label = "test_querysets_hostile_meta"
-            managed = False
-
-    monkeypatch.setattr(_HostileModel, "_hostile_meta", True)
-
-    assert _concrete_or_none(_HostileModel) is _HostileModel
 
 
 class _AsyncOnlyIterable:
@@ -3572,51 +3506,6 @@ def test_validate_post_orderset_result_refuses_a_combined_result_ordered_through
         )
 
 
-def test_validate_post_orderset_result_routing_hints_hostile_repr() -> None:
-    """_validate_post_orderset_result never calls a consumer __repr__ on routing hints."""
-
-    class HostileValue:
-        @override
-        def __repr__(self) -> str:
-            raise AssertionError("Hostile consumer __repr__ invoked")
-
-    val_a = HostileValue()
-    val_b = HostileValue()
-
-    source_qs = Category.objects.all()
-    set_queryset_hints(source_qs, {"tag": val_a})
-
-    cand_same = Category.objects.all()
-    # Same instance (identity).
-    set_queryset_hints(cand_same, {"tag": val_a})
-
-    # The same hint object is the same routing intent.
-    sealed = _validate_post_orderset_result(
-        _snapshot_routing_intent(source_qs),
-        cand_same,
-        "MyOrderSet.apply_sync",
-        model=Category,
-    )
-    assert sealed is not None
-
-    cand_diff = Category.objects.all()
-    # Different instance.
-    set_queryset_hints(cand_diff, {"tag": val_b})
-
-    # Rejection formatting must not invoke HostileValue.__repr__
-    with pytest.raises(
-        ConfigurationError,
-        match="changed database routing intent",
-    ) as exc_info:
-        _validate_post_orderset_result(
-            _snapshot_routing_intent(source_qs),
-            cand_diff,
-            "MyOrderSet.apply_sync",
-            model=Category,
-        )
-    assert "HostileValue at 0x" in str(exc_info.value)
-
-
 def test_validate_post_orderset_result_routing_hints_none_vs_empty() -> None:
     """_validate_post_orderset_result preserves distinction between absent (None) and empty ({}) hints."""
     source_qs = Category.objects.all()
@@ -3656,25 +3545,6 @@ def test_validate_post_orderset_result_refuses_an_exact_dict_equal_to_subclass_h
             "MyOrderSet.apply_sync",
             model=Category,
         )
-
-
-def test_routing_repr_renders_a_non_dict_hints_mapping_by_its_repr() -> None:
-    """A ``dict`` SUBCLASS renders by its own repr rather than being walked as hints."""
-
-    class HintsSubclass(dict[str, object]):
-        pass
-
-    assert _routing_repr(HintsSubclass({"tag": "a"})) == "{'tag': 'a'}"
-
-
-def test_routing_repr_names_instance_hints_by_class_and_identity() -> None:
-    """An exact hints dict renders scalars by repr and instance hints as ``<Class at 0x...>``."""
-    instance = Category(name="c")
-    assert _routing_repr(None) == "None"
-    assert _routing_repr("default") == "'default'"
-    assert _routing_repr({"tag": "a", "instance": instance}) == (
-        f"{{'instance': <Category at {hex(id(instance))}>, 'tag': 'a'}}"
-    )
 
 
 def test_routing_rejects_a_renamed_hint_key_at_equal_length() -> None:

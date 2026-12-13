@@ -63,11 +63,11 @@ from graphql import GraphQLError
 from .conf import resource_policy_setting
 from .exceptions import ConfigurationError, DjangoStrawberryFrameworkError, _PickledByArguments
 from .utils import introspection
-from .utils._narrowing import iter_of, read_attr, require_instance
+from .utils._narrowing import is_queryset, iter_of, read_attr, require_instance
 from .utils.context import get_context_value, stash_on_context
 from .utils.errors import coded_error_extensions
 from .utils.policies import resolve_policy
-from .utils.querysets import _is_queryset, is_async_only_iterable
+from .utils.querysets import is_async_only_iterable
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterable, Iterable, Mapping
@@ -765,7 +765,7 @@ def _bounds_by_its_own_slice(
             bytes,
             bytearray,
         ),
-    ) or _is_queryset(result)
+    ) or is_queryset(result)
 
 
 def _raw_list_bound(info: object, declared: int | None, *, trusted: bool = False) -> int:

@@ -232,9 +232,6 @@ Spec: [Decision 8][spec-050-d8].
   observable behavior change on every relation list, not only on this field.
 - **Directly reading `source.query.is_sliced` or importing the private seal in list field:**
   Would duplicate the shared classifier in the visibility boundary.
-- **Treating `isinstance(value, QuerySet)` as the slice test:** `isinstance` falls back to the
-  value's own `__class__`, so a non-queryset could select the SQL-slice arm. The test reads the
-  real class instead.
 - **Exact type plus `islice` as the whole fix:** Restores the row ceiling and loses the SQL one.
   A project queryset class returned by a custom manager is ordinary Django, and demoting every
   one of them to a counted Python truncation would fetch the whole relation to discard its tail

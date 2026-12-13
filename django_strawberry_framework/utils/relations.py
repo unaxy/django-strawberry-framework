@@ -289,8 +289,8 @@ def classify_path(model: type[models.Model], field_path: str) -> ClassifiedPath:
     ``select_related`` path still needs under a ``.only()`` projection, or
     ``None`` when the path does not resolve; and
     ``utils/querysets.py::_prefetch_relation_target_or_none`` answers the
-    terminal model or ``None`` (fail-open, with the default ``<model>_set``
-    accessor spelling) for the consumer-``Prefetch`` target check. A caller needing
+    terminal model or ``None`` (fail-open, in ``_relation_spelled``'s accessor
+    then query spelling) for the consumer-``Prefetch`` target check. A caller needing
     another walker's answer, or this classifier gaining an accessor-name
     fallback or a non-raising mode, reopens the question.
     """

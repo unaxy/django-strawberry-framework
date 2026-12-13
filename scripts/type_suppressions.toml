@@ -104,7 +104,6 @@
 "django_strawberry_framework/utils/connections.py::derive_connection_window_bounds" = { cast = 1 }
 "django_strawberry_framework/utils/converters.py::convert_with_mro" = { reportExplicitAny = 1 }
 "django_strawberry_framework/utils/inputs.py::promote_set_meta_fields" = { cast = 1 }
-"django_strawberry_framework/utils/querysets.py::_snapshot_routing_intent" = { cast = 2 }
 "django_strawberry_framework/utils/querysets.py::_validate_post_orderset_result" = { cast = 1 }
 "django_strawberry_framework/utils/sessions.py::session_store_class" = { cast = 1 }
 "django_strawberry_framework/utils/typing.py::ConcreteField" = { reportExplicitAny = 1 }

@@ -124,10 +124,11 @@ from .errors import (
 )
 from .lazy import unwrap_lazy_object
 from .relations import (
+    _relation_spelled,
     generated_column,
+    is_model_class,
     leading_relation_hops,
     order_column_paths,
-    reverse_relation_by_accessor,
     stored_value_link,
 )
 from .typing import _OptionsAny, is_async_callable, object_result
@@ -397,7 +398,7 @@ def related_queryset(
     """
     # The manager's override runs (trusted project code) only to supply its class, alias and hints.
     supplied = base_queryset(model)
-    queryset_class = require(type(supplied), _is_queryset_class)
+    queryset_class = type(supplied)
     rows = queryset_class(model=model, using=using if using is not None else queryset_db(supplied))
     if not _yields_model_rows(rows):
         iterable = instance_state(rows).get("_iterable_class")
@@ -1230,18 +1231,11 @@ def reject_async_iterable_in_sync_context(
 def _concrete_or_none(candidate: object) -> type[models.Model] | None:
     """Return ``candidate._meta.concrete_model`` if ``candidate`` is a model class, else ``None``.
 
-    ``types/base.py::_validate_optimizer_hints`` compares a hinted ``Prefetch``
-    seed's model with the relation's target by their concrete models; a value that is
-    not a model class answers ``None``. ``_meta`` is read statically
-    (``utils/introspection.py::mro_attr``).
+    ``types/base.py::_validate_optimizer_hints`` compares a hinted ``Prefetch`` seed's model
+    with the relation's target by their concrete models; ``models.Model`` itself carries no
+    ``_meta`` and answers ``None``, as does a value that is not a model class.
     """
-    if not (is_class(candidate) and issubclass(candidate, models.Model)):
-        return None
-    meta: object = introspection.mro_attr(candidate, "_meta", None)
-    if meta is None:
-        return None
-    # ``ModelBase.__new__`` sets ``_meta.concrete_model`` on every model class to a
-    # model class (the class itself, or its concrete ancestor for a proxy).
+    meta: object = getattr(candidate, "_meta", None) if is_model_class(candidate) else None
     concrete: type[models.Model] | None = getattr(meta, "concrete_model", None)
     return concrete
 
@@ -1263,43 +1257,22 @@ def _prefetch_relation_target_or_none(
 ) -> type[models.Model] | None:
     """Return the model the prefetch lookup ``path`` terminates on, or ``None``.
 
-    Resolves ``prefetch_through`` one segment at a time through each model's
-    ``_meta`` (Django's own relation metadata -- no consumer dispatch, every
-    ``parent_model`` here is already a proven model class) and returns the
-    FINAL relation's ``related_model``. Each part is tried against the model's
-    reverse-ACCESSOR map first, the spelling Django's prefetch traversal itself
-    resolves by attribute access (the default ``<model>_set`` of a relation
-    declared WITHOUT ``related_name`` -- ``Permission.user_set``,
-    ``ContentType.permission_set`` -- or a ``related_name`` beside its own
-    ``related_query_name``), so a part that is one relation's accessor and
-    another's query name resolves to the relation prefetch fetches. On a miss
-    the field map answers (``_meta.get_field`` -- forward relations and reverse
-    query names). A path that does not resolve to a relation at every segment
-    (an unknown name, a plain column, a
-    ``GenericForeignKey``-shaped accessor Django resolves through descriptors at
-    fetch time rather than through the model's field map, an unresolved
-    lazy-FK string whose ``related_model`` stays a raw string) returns ``None``,
-    and the caller keeps the status-quo behavior for that entry -- the
-    fetch-time traversal is Django's own responsibility, and the check must
-    never fail-close a prefetch path Django supports. Multi-segment paths walk
-    intermediate relations, so the target of ``"items__entries"`` is the
-    reverse-relation target of ``entries`` on the child model, not the first
-    relation's model.
+    Each part is read in Django's prefetch spelling (``utils/relations.py::_relation_spelled``
+    under ``"accessor"``: a reverse relation by ``get_accessor_name()``, a forward field by its
+    name), then in the query spelling, which a hinted ``Prefetch`` may also name a reverse
+    relation in (the optimizer rebases it onto the accessor); so ``"items__entries"`` answers
+    the target of ``entries`` on the child model. A part naming no relation with a model
+    target (an unknown name, a column, a ``GenericForeignKey``, an unresolved lazy-FK string)
+    answers ``None`` and the fetch-time traversal is left to Django.
     """
     if not is_str(path):
         return None
     current: type[models.Model] = parent_model
     for part in str.split(path, LOOKUP_SEP):
-        field: object = reverse_relation_by_accessor(current, part)
-        if field is None:
-            try:
-                field = current._meta.get_field(part)
-            except FieldDoesNotExist:
-                return None
-        if not getattr(field, "is_relation", False):
-            return None
+        field = _relation_spelled(current, part, "accessor")
+        field = field or _relation_spelled(current, part, "query")
         related: object = getattr(field, "related_model", None)
-        if not (is_class(related) and issubclass(related, models.Model)):
+        if not getattr(field, "is_relation", False) or not is_model_class(related):
             return None
         current = related
     return current
@@ -1469,60 +1442,18 @@ def _snapshot_routing_intent(queryset: models.QuerySet[models.Model]) -> _Routin
     ``StrEnum`` alias a router answers is frozen as its exact text
     (``utils/introspection.py::text``), the alias the seal pins.
 
-    The raw ``_db`` / ``_hints`` reads come from the instance ``__dict__``; the
-    model ``QuerySet.db`` routes is the queryset's own, because the source reaching
+    The model ``QuerySet.db`` routes is the queryset's own, because the source reaching
     this seam is already a sealed queryset whose ``model`` the visibility boundary
     checked. The router is the deployment's own
     code and is trusted: whatever it raises propagates.
     """
-    state: dict[str, object] = instance_state(queryset)
-    # The source is a queryset this package built, so its routing slots are the ones
-    # Django's own ``QuerySet`` writes: ``_db`` an alias or ``None`` (``using``), and
-    # ``_hints`` a str-keyed dict.
-    db = cast("str | None", state.get("_db"))
-    hints = cast("dict[str, object] | None", state.get("_hints"))
+    db = queryset_db(queryset)
+    hints: dict[str, object] | None = queryset_hints(queryset)
     if type(hints) is dict:
         hints = dict(hints)
     if db is not None:
         return _RoutingIntent(db=db, hints=hints, effective_alias=db)
     return _RoutingIntent(db=None, hints=hints, effective_alias=introspection.text(queryset.db))
-
-
-_ROUTING_SCALAR_TYPES: frozenset[type[object]] = frozenset(
-    (
-        int,
-        float,
-        bool,
-        str,
-        bytes,
-        type(None),
-    ),
-)
-
-
-def _routing_repr(value: object) -> str:
-    """Format database routing intent for a ``routing`` defect.
-
-    Scalars render as their builtin repr; an exact ``dict`` of hints renders its
-    keys in ``str`` order and each non-scalar hint value as ``<ClassName at 0x...>``
-    (its real name and identity), so an instance hint is named by what it is
-    rather than by its own ``__repr__``.
-    """
-    if value is None:
-        return "None"
-    if type(value) is str:
-        return repr(value)
-    if is_exact_dict(value):
-        items: list[str] = []
-        for k in sorted(value.keys(), key=str):
-            v = value[k]
-            if type(v) in _ROUTING_SCALAR_TYPES:
-                v_repr = repr(v)
-            else:
-                v_repr = f"<{introspection.name(v)} at {hex(id(v))}>"
-            items.append(f"{k!r}: {v_repr}")
-        return "{" + ", ".join(items) + "}"
-    return repr(value)
 
 
 def _validate_post_orderset_result(
@@ -1885,16 +1816,6 @@ def _pk_membership_query_or_defect(
     return rewritten.query, None
 
 
-def _is_queryset_class(value: object) -> TypeIs[type[models.QuerySet[models.Model, object]]]:
-    """Whether ``value`` is a ``QuerySet`` class by its real MRO."""
-    return is_class(value) and issubclass(value, models.QuerySet)
-
-
-def _is_queryset(value: object) -> TypeIs[models.QuerySet[models.Model, object]]:
-    """Whether ``value`` is a ``QuerySet`` by its real class, never a ``__class__`` claim."""
-    return _is_queryset_class(type(value))
-
-
 def _foreign_combined_model(query: sql.Query, concrete: type[models.Model] | None) -> str | None:
     """Return the name of the first combinator branch's model off ``concrete``'s table, else ``None``.
 
@@ -2109,7 +2030,7 @@ def _seal_or_defect(
       (``_with_prefetch_children_served``). A combined child is served like a
       combined candidate.
     """
-    if not _is_queryset(candidate):
+    if not is_queryset(candidate):
         return None, ("type", introspection.kind(candidate))
     concrete = model._meta.concrete_model
     if candidate.model._meta.concrete_model is not concrete:
@@ -2121,9 +2042,9 @@ def _seal_or_defect(
             return None, (
                 "routing",
                 (
-                    f"expected db={_routing_repr(expected_routing.db)}, "
-                    f"hints={_routing_repr(expected_routing.hints)}, got "
-                    f"db={_routing_repr(db)}, hints={_routing_repr(hints)}"
+                    f"expected db={expected_routing.db!r}, "
+                    f"hints={expected_routing.hints!r}, got "
+                    f"db={db!r}, hints={hints!r}"
                 ),
             )
     # Read before the clone: ``all()`` starts the clone with no fetched rows.
@@ -2189,7 +2110,7 @@ def materialized_rows(value: object) -> list[object] | None:
     answers from that slot; every other shape answers ``None`` and is bounded as
     the source it is.
     """
-    if not _is_queryset(value):
+    if not is_queryset(value):
         return None
     return value._result_cache
 

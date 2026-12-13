@@ -1148,10 +1148,8 @@ manager and reverse-relation machinery hand the live plan a `QuerySet` subclass.
 manager is left out of migration state through Django's `use_in_migrations=False` default.
 
 Counting a project queryset class into a Python list would restore the row ceiling but lose
-the SQL `LIMIT`. The shape is read from the real class rather than `isinstance`, because
-`isinstance` falls back to a consumer-defined `__class__` and an object that merely claims to be
-a queryset would select the slice arm. *Derivation and rejected alternatives: see the
-[rationale][rationale-d8].*
+the SQL `LIMIT`, so any `QuerySet` instance (`isinstance`) takes the slice arm. *Derivation and
+rejected alternatives: see the [rationale][rationale-d8].*
 
 Evaluation state travels with the source wherever no visibility seal stands in front of the
 seam. A source that reaches the raw-list seam already evaluated - the generated many-side
@@ -2299,7 +2297,7 @@ routes through:
 - the post-`OrderSet` validator arms, one test each: valid, non-queryset, `None`, wrong model,
   evaluated, sliced, a served combined result and a refused lost property, a combined result
   ordered through a hiding type, projection, `_db` and `_hints` routing mismatch, a hint with a
-  hostile `__eq__` / `__repr__`, `None` versus empty hints, and zero consumer dispatch on
+  hostile `__eq__`, `None` versus empty hints, and zero consumer dispatch on
   `__getattribute__` (`test_validate_post_orderset_result_*`); the evaluated and combined arms
   assert the message text, not only the exception class; the `windowed` arm is pinned live
   through a `GenreFilter.apply_sync` override in
@@ -2318,11 +2316,7 @@ routes through:
   (`test_routing_intent_freezes_a_member_router_answer_as_its_exact_text`);
 - deferred-filter state: a subclass carrying a pending `_deferred_filter` seals with that
   predicate baked into the compiled SQL
-  (`test_a_subclass_result_with_a_pending_deferred_filter_seals_with_it_baked`);
-- the sealer's own admission: a value whose `__class__` raises and one whose `__class__` names
-  `QuerySet` are both the typed `type` defect rather than a raw exception or an admission
-  (`test_a_value_whose_class_property_raises_is_a_typed_seal_defect`,
-  `test_a_value_that_only_claims_to_be_a_queryset_is_a_typed_seal_defect`).
+  (`test_a_subclass_result_with_a_pending_deferred_filter_seals_with_it_baked`).
 
 [`tests/test_resource_policy.py`][test-resource-policy] pins the generic sequence,
 non-subscriptable iterable, and async-iterable behavior at the one raw-list seam: sequence
@@ -2658,8 +2652,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
       than a per-field pagination capability.
 - [ ] A raw-list row source is bounded by slicing when it is a `QuerySet` (a project queryset
       class included, so it keeps its SQL `LIMIT`) or an exact built-in sequence, and by
-      counting into a fresh list otherwise. An object whose `__class__` merely claims to be a
-      queryset cannot select the slice arm: the shape is read from the real class.
+      counting into a fresh list otherwise.
 - [ ] The generated many-side relation resolver reaches that seam on its no-custom-visibility
       branch too - the one path with no visibility seal in front of it. Proven live with the
       fakeshop `Loan` relation, whose manager returns a project queryset class, under a
