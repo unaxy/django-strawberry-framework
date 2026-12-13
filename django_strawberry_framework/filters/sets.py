@@ -54,6 +54,7 @@ from django.db.models.sql.datastructures import Join
 from django.db.models.sql.query import Query
 from django.db.models.sql.where import WhereNode
 from django.utils.functional import Promise
+from django.utils.version import get_version_tuple
 from django_filters import (
     BaseInFilter,
     BaseRangeFilter,
@@ -643,9 +644,11 @@ def _entry_by_mro(
 # every registered family's call graph, dynamic ``in`` / ``range`` construction,
 # and the effective relation-target reads) BEFORE the upper bound moves.
 #
-# Audited today: the 25.x and 26.x families -- the package test suite runs against
-# django-filter 25.2 (the locked development / CI version) and 26.1 (the
-# Python 3.10 + Django 5.2.16 compatibility-floor cell).
+# Audited today: the 25.x and 26.x families. The package test suite runs against
+# django-filter 26.2 (the locked version on Python 3.11 and later, the CI latest cells)
+# and 26.1 (the locked version on Python 3.10, the Django 5.2.16 compatibility-floor
+# cell); 25.2, the audited lower edge and the ``pyproject.toml`` bound, runs only in a
+# floor venv (BUILD.md "Floor verification").
 #
 # The generated ``in`` filter (``filters/base.py::membership_in_filter_class``) also reads
 # these upstream bodies, identical in every published release from 25.2 through 26.2:
@@ -658,34 +661,18 @@ _AUDITED_DJANGO_FILTER_RANGE: tuple[tuple[int, ...], tuple[int, ...]] = ((25, 2)
 
 
 def _release_is_audited(raw_version: str) -> bool:
-    """Return whether ``raw_version`` falls in the audited optimizer range.
+    """Return whether ``raw_version`` falls in the audited range, lower edge included.
 
-    Takes the version STRING (not the installed module) so the parse and the
-    range edges are directly unit-testable without touching global state.
-
-    Parsing FAILS CLOSED. The leading dot-separated numeric segments are read and
-    the scan stops at the first non-numeric one, so a development / pre-release
-    spelling (``"26.1.dev0"``) compares as its numeric prefix ``(26, 1)``. A
-    version with NO leading numeric segment yields an empty prefix, which cannot
-    be ``>=`` the lower bound, so an unparsable version is NOT audited.
-    ``str.isdecimal`` (not ``isdigit``) is the guard because ``isdigit`` accepts
-    characters ``int()`` rejects, which would raise instead of failing closed.
+    Django's ``get_version_tuple`` reads the leading numeric components (``"26.1.dev0"``
+    is ``(26, 1)``); a version with none is ``()``, below the lower bound, so it fails closed.
     """
-    parsed: list[int] = []
-    for segment in raw_version.split("."):
-        if not segment.isdecimal():
-            break
-        parsed.append(int(segment))
     lower, upper = _AUDITED_DJANGO_FILTER_RANGE
-    return lower <= tuple(parsed) < upper
+    return lower <= get_version_tuple(raw_version) < upper
 
 
 # Evaluated ONCE at import: the installed release either is or is not audited for
-# the lifetime of the process, so re-deriving it per build (let alone per query)
-# would buy nothing. ``FilterSet.get_filters`` reads this constant.
-_DJANGO_FILTER_OPTIMIZER_AUDITED: bool = _release_is_audited(
-    getattr(django_filters, "__version__", ""),
-)
+# the lifetime of the process. ``FilterSet.get_filters`` reads this constant.
+_DJANGO_FILTER_OPTIMIZER_AUDITED: bool = _release_is_audited(django_filters.__version__)
 
 
 # Private instance-attribute slot a filter instance's ``FilterOrigin`` is
@@ -1646,7 +1633,7 @@ def _null_sentinel_reading(
     seed = resolving_filtered_relations(base_queryset(model, using=source.db), source)
     # A default manager's own filter is no part of the comparison: only the lookups the
     # comparison adds are read (Django's ``WhereNode.clone`` carries each lookup over as is).
-    seeded = {id(lookup) for lookup in _where_lookups(seed.query.where)}
+    seeded = {id(lookup) for lookup in list_of(seed.query.where.leaves())}
     built = require(twin.filter(seed, value), is_queryset)
     if built is seed:
         # The comparison skips the whole value (``MultipleChoiceFilter.is_noop``): the leaf
@@ -1656,7 +1643,7 @@ def _null_sentinel_reading(
         if isinstance(twin, MultipleChoiceFilter):
             _replay_active_choice(twin)
         built = require(twin.filter(seed, [null_value]), is_queryset)
-    tested = [lookup for lookup in _where_lookups(built.query.where) if id(lookup) not in seeded]
+    tested = [lookup for lookup in list_of(built.query.where.leaves()) if id(lookup) not in seeded]
     if not tested or not all(
         isinstance(lookup, model_lookups.IsNull) and read_attr(lookup, "rhs", None) is True
         for lookup in tested
@@ -1672,20 +1659,6 @@ def _null_sentinel_reading(
     if not others:
         return _NullSentinelReading(null_test, None, None)
     return _NullSentinelReading(null_test, twin, others)
-
-
-def _where_lookups(node: WhereNode) -> Iterator[object]:
-    """Yield every lookup of a ``WhereNode`` tree, depth first."""
-    for child in list_of(node.children):
-        if isinstance(child, WhereNode):
-            yield from _where_lookups(child)
-        else:
-            yield child
-
-
-def _carries_null_sentinel(filter_instance: Filter, value: object) -> bool:
-    """Whether ``value`` carries the null sentinel ``filter_instance``'s shipped comparison reads."""
-    return _null_sentinel_members(filter_instance, value) is not None
 
 
 def _head_null_view(leaf: Filter, hops: tuple[RelationHop, ...]) -> _LeafChain | None:
@@ -2255,7 +2228,7 @@ class _KeyMatch:
     comparison (``_shipped_filter_class``) reads any other value. The consumer's code
     never runs a second time: a value that comparison would read through the consumer's
     ``get_filter_predicate`` names no row, and neither does a value carrying the null
-    sentinel that comparison reads (``_carries_null_sentinel``). A value naming no row runs
+    sentinel that comparison reads (``_null_sentinel_members``). A value naming no row runs
     the leaf on its chain's ``fallback`` instead (``_LeafChain.view``).
     """
 
@@ -2285,7 +2258,7 @@ class _KeyMatch:
         that comparison is django-filter's conjoined per-value loop (``_conjoined_reading``),
         one set per value, each the rows it keeps for that value alone, once the whole value
         named rows. A value naming no row (one carrying the null sentinel the shipped
-        comparison reads, ``_carries_null_sentinel``: a ``RelatedFilter`` head's or a declared
+        comparison reads, ``_null_sentinel_members``: a ``RelatedFilter`` head's or a declared
         ``ModelChoiceFilter`` / ``ModelMultipleChoiceFilter``'s ``null_value``, alone or beside
         keys, which its overriding ``filter`` receives unchanged; an empty or absent
         model-choice value; an instance of another model; a value the
@@ -2294,7 +2267,7 @@ class _KeyMatch:
         ``fallback`` (``_LeafChain.view``: as declared over the rows of the set declaring it,
         its relation joined only to visible related rows).
         """
-        if _carries_null_sentinel(self.terminal, value):
+        if _null_sentinel_members(self.terminal, value) is not None:
             # A null sentinel, which the shipped comparison answers with its relation's
             # null test, names no row of the relation's target.
             return None
@@ -5397,42 +5370,10 @@ class FilterSet(
             if lookup_type == "isnull"
             else type(cls._selected_column(resolved_field))
         )
-        # Replicate django-filter's EXACT class selection so the oracle cannot drift
-        # from it in EITHER direction. ``BaseFilterSet.filter_for_lookup`` builds
-        # ``DEFAULTS = dict(cls.FILTER_DEFAULTS)``, then ``DEFAULTS.update(
-        # cls._meta.filter_overrides)``, then runs ONE ``try_dbfield`` MRO walk over the
-        # MERGED map for the selection class. Merge order is load-bearing: because the
-        # walk returns the FIRST (most-derived) class on the MRO present in the map, a
-        # more-derived entry contributed by ``FILTER_DEFAULTS`` SHADOWS a less-derived
-        # ``filter_overrides`` entry -- e.g. a ``OneToOneField`` selection keeps the
-        # base ``OneToOneField`` default even when ``filter_overrides`` supplies a
-        # ``ForeignKey`` entry, since ``OneToOneField`` is nearer on the MRO than its
-        # ``ForeignKey`` base. Walking ``filter_overrides`` ALONE would mis-select
-        # that shadowed override and mis-classify the leaf
-        # ``override_generated`` -- declining a legitimate Relay conversion (wire-shape
-        # regression) and dropping a genuine framework leaf from routing (false-closed).
-        #
-        # Comparing the merged SELECTION by NORMALIZED VALUE against the selection off
-        # django-filter's ``BaseFilterSet.FILTER_DEFAULTS`` subsumes BOTH
-        # consumer-selection seams in one check:
-        #   * ``Meta.filter_overrides`` -- when an override entry ACTUALLY governs the
-        #     selection class (upstream would select it), the merged walk returns that
-        #     override entry; its normalized (filter_class, extra) pair differs from
-        #     upstream's -> ``override_generated``.
-        #   * a class-level ``FILTER_DEFAULTS`` shadow -- a subclass
-        #     that reassigns ``FILTER_DEFAULTS`` changes the whole generation policy; its
-        #     REPLACED entry normalizes to a different value -> ``override_generated``,
-        #     while an untouched shallow ``{**FilterSet.FILTER_DEFAULTS, Field: {...}}``
-        #     copy carries the SAME (filter_class, provider) pair for every unchanged
-        #     class, so those normalize equal to upstream's and stay
-        #     ``framework_default``.
-        # The comparison is by VALUE, so a copied table (``dict(...)`` / ``deepcopy``)
-        # does not matter: a pristine selection re-derives upstream's
-        # (filter_class, provider) pair. The compared members are the
-        # single ownership-bearing values django-filter selects (its ``filter_class`` AND
-        # its ``extra`` provider -- a restricted relation queryset, a ``to_field_name``,
-        # requiredness), so an ``extra``-only override is caught, not just a
-        # ``filter_class`` change.
+        # Merge order matters: a ``OneToOneField`` selection keeps the base ``OneToOneField``
+        # default even when ``filter_overrides`` supplies a ``ForeignKey`` entry, since
+        # ``OneToOneField`` is nearer on the MRO; walking ``filter_overrides`` alone would
+        # read that framework leaf as ``override_generated``.
         return cls._origin_for_selection_class(selection_cls)
 
     @classmethod
@@ -6048,7 +5989,7 @@ class FilterSet(
 
     @classmethod
     def _validate_logic_element_shape(cls, wire_key: str, element: object) -> None:
-        """Reject a non-filter-input element of a logical branch (report Defect 4).
+        """Reject a logical-branch element that is neither a filter input nor inactive.
 
         A filter input is a mapping or a Strawberry-input dataclass --
         ``iter_input_items`` returns a walkable pair list for those and ``None``
@@ -7459,13 +7400,12 @@ class FilterSet(
         key = (scope, parent_db)
         rows = visibility.get(key)
         if rows is None:
-            rows = apply_type_visibility_sync(
+            rows = visibility[key] = apply_type_visibility_sync(
                 scope,
                 related_queryset(model_for(scope), using=parent_db),
                 info,
                 async_recourse=_FILTER_ASYNC_RECOURSE,
             )
-            visibility[key] = rows
         return rows
 
     @staticmethod
@@ -7547,13 +7487,12 @@ class FilterSet(
                 related_filter,
                 parent_db,
             )
-            rows = apply_type_visibility_sync(
+            rows = visibility[key] = apply_type_visibility_sync(
                 target_type,
                 child_base,
                 info,
                 async_recourse=_FILTER_ASYNC_RECOURSE,
             )
-            visibility[key] = rows
         return rows
 
     @classmethod
@@ -7917,13 +7856,10 @@ class FilterSet(
         if not hops:
             return rows, terminal
         aliases: dict[str, FilteredRelation] = {}
-        # Every name the query already resolves: its annotations and aliases, and the
-        # ``FilteredRelation`` aliases Django keeps beside them. ``Query._filtered_relations``
-        # is a dict keyed by alias in every audited Django (5.2.16 through 6.1.3), and
-        # ``Query.add_filtered_relation`` overwrites an entry by name without refusing the
-        # repeat, so a name it holds is never reused; a release without the dict fails here.
-        filtered = require(read_attr(rows.query, "_filtered_relations", None), is_dict)
-        taken: set[str] = {str(name) for name in (*rows.query.annotations, *filtered)}
+        # Every name the query already resolves: its annotations and aliases, and its
+        # ``FilteredRelation`` aliases, which ``Query.add_filtered_relation`` overwrites by
+        # name without refusing the repeat, so a name it holds is never reused.
+        taken: set[str] = {*rows.query.annotations, *_query_aliases(rows)}
         names: list[str] = []
 
         def alias(stem: str, relation_name: str, condition: Q) -> str:
@@ -8171,7 +8107,7 @@ class FilterSet(
         Every other chain is returned as it is, naming nothing.
         """
         null_view = chain.null_view
-        if null_view is not None and _carries_null_sentinel(null_view.terminal, value):
+        if null_view is not None and _null_sentinel_members(null_view.terminal, value) is not None:
             return null_view, None
         match = chain.key_match
         if match is None:
@@ -8333,11 +8269,11 @@ class FilterSet(
             return recorded[1]
         return None
 
-    def _own_arms(self) -> Iterator[tuple[str, object]]:
-        """Yield ``(path, child input)`` for each ``and`` / ``or`` / ``not`` arm of this set's input.
+    def _own_arms(self) -> Iterator[tuple[LogicOperatorDescriptor, str, object]]:
+        """Yield ``(operator, path, child input)`` for each ``and`` / ``or`` / ``not`` arm.
 
-        The arm walk every probe and native build shares: this set's own data, the
-        depth cap at its logical depth, each arm's path under this set's branch path.
+        The arm walk ``filter_queryset``, every probe and native build share: this set's own
+        data, the depth cap at its logical depth, each arm's path under this set's branch path.
         """
         tree = self.data
         if not is_dict(tree) or not tree:
@@ -8346,7 +8282,7 @@ class FilterSet(
         cls._assert_logic_depth(self._logic_depth)
         for op, children in cls._iter_logic_branches(tree):
             for index, child_input in enumerate(children):
-                yield _branch_key(self._branch_path, op.arm_key(index)), child_input
+                yield op, _branch_key(self._branch_path, op.arm_key(index)), child_input
 
     async def _await_annotations_ready(
         self,
@@ -8405,7 +8341,7 @@ class FilterSet(
         leaf that constrains, which ``apply_async`` awaits before the ``.qs`` read.
         """
         hops: list[RelationHop] = []
-        for path, _child_input in self._own_arms():
+        for _op, path, _child_input in self._own_arms():
             arm = arms[path].instance
             arm._absent_leaf_verdicts = self._absent_leaf_verdicts
             _ = arm._finish_known_annotation_validation((), defer_bind=False)
@@ -8458,7 +8394,7 @@ class FilterSet(
         """Clean all logical forms before any new complete-field bind owner runs."""
         if stop_on_error:
             self._validate_native_errors()
-        for path, child_input in self._own_arms():
+        for _op, path, child_input in self._own_arms():
             arm = self._new_logic_arm(child_input, path, rows, arms)
             arm._prepare_annotation_hops_sync()
             _ = arm._stage_known_annotation_validation(native_only=True)
@@ -8476,7 +8412,7 @@ class FilterSet(
     ) -> None:
         """Await missing parser owners, then clean every arm on its one form."""
         await sync_to_async(self._validate_native_errors)()
-        for path, child_input in self._own_arms():
+        for _op, path, child_input in self._own_arms():
 
             def stage_arm(
                 child_input: object,
@@ -8496,7 +8432,7 @@ class FilterSet(
     ) -> tuple[RelationHop, ...]:
         """Finalize prebuilt logical siblings, awaiting postclean bind owners once."""
         hops: list[RelationHop] = []
-        for path, _child_input in self._own_arms():
+        for _op, path, _child_input in self._own_arms():
             arm = arms[path].instance
             arm._absent_leaf_verdicts = self._absent_leaf_verdicts
             needed, ready = await sync_to_async(arm._stage_known_annotation_validation)()
@@ -9072,24 +9008,10 @@ class FilterSet(
         cleaned and bind-asked over it (``_apply_flat_leaves``, ``_clean_late_comparisons``),
         as one over the queryset handed to the set is when the form cleans.
         """
-        # Framework-owned flat-leaf applicator. Replaces the wholesale
-        # ``super().filter_queryset(queryset)`` delegation with a loop in
-        # ``BaseFilterSet.filter_queryset``'s order, applying each leaf that walks
-        # a declared ``RelatedFilter`` hop through the branch restriction and
-        # routing eligible framework-generated to-many leaves through the
-        # row-preserving correlated-EXISTS primitive (``optimizer/predicates.py``)
-        # instead of the JOIN + global ``DISTINCT`` idiom.
-        #
-        # Multiset contract (why the applicator is a selection, not a
-        # normalization boundary): framework-generated relational predicates
-        # behave as SQL selections over the queryset they receive -- each
-        # root-row OCCURRENCE is retained exactly once or removed, never
-        # multiplied, and consumer duplicates arising from ``get_queryset`` /
-        # annotations / joins / earlier custom filters are never collapsed.
-        # Consumer ordering and any explicit consumer ``distinct()`` are
-        # preserved (GOAL.md: cooperate with consumer-shaped querysets). The
-        # framework-added GLOBAL ``distinct()`` is what the eligible branch
-        # drops, not consumer state.
+        # The applicator is a selection, not a normalization boundary: each root-row
+        # occurrence is kept once or removed, never multiplied; consumer duplicates, ordering
+        # and an explicit ``distinct()`` are kept, and only the framework's own global
+        # ``distinct()`` is what a routed leaf drops.
         qs = self._apply_flat_leaves(queryset)
         # ``_logic_depth`` is stashed on instances built by ``_q_for_branch``; for the top-level
         # instance (constructed by ``apply_sync`` / ``apply_async``) it is unset and the counter
@@ -9104,23 +9026,15 @@ class FilterSet(
         # visibility map is shared with every sibling the logic tree builds (one per request), and
         # so is the map of the siblings the probe built (``_probed_arms``), which ``_q_for_branch``
         # reuses; a sibling it builds afresh starts from this set's absent-leaf verdicts.
-        q = models.Q()
-        tree = self.data
         hop_visibility = self._hop_visibility()
-        if is_dict(tree) and tree:
-            cls = type(self)
-            cls._assert_logic_depth(self._logic_depth)
-            for op, children in cls._iter_logic_branches(tree):
-                arms = [
-                    self._q_for_branch(
-                        qs,
-                        child_input,
-                        _branch_key(self._branch_path, op.arm_key(index)),
-                        hop_visibility,
-                    )
-                    for index, child_input in enumerate(children)
-                ]
-                q &= op.compose(arms)
+        arms: dict[LogicOperatorDescriptor, list[models.Q]] = {}
+        for op, path, child_input in self._own_arms():
+            arms.setdefault(op, []).append(
+                self._q_for_branch(qs, child_input, path, hop_visibility),
+            )
+        q = models.Q()
+        for op, op_arms in arms.items():
+            q &= op.compose(op_arms)
         # An empty ``Q`` is the identity: the input queryset comes back BY IDENTITY when
         # no leaf and no logical key constrained anything, so ``_q_for_branch`` can tell
         # an arm that applied nothing from one that matched every row.

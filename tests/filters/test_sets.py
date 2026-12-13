@@ -159,6 +159,7 @@ from django_strawberry_framework.filters.inputs import (
 )
 from django_strawberry_framework.filters.sets import (
     _AUDITED_DJANGO_FILTER_RANGE,
+    _DJANGO_FILTER_OPTIMIZER_AUDITED,
     _FILTER_FAMILY_REGISTRY,
     _GENERATION_PROVENANCE_ATTR,
     _MODEL_CHOICE_ONLY_EXTRAS,
@@ -13109,29 +13110,19 @@ def test_unknown_family_leaf_is_ineligible_on_framework_many_side_path() -> None
 @pytest.mark.parametrize(
     ("raw_version", "audited"),
     [
-        ("25.2", True),  # the exact audited lower edge
-        ("25.2.1", True),  # a patch release inside the floor family
-        ("26.1", True),  # the compatibility-floor cell's version
-        ("26.9.9", True),  # anything below the exclusive upper bound
-        ("25.1", False),  # BELOW the audited floor
-        ("25", False),  # a bare major below the floor (25 < 25.2)
-        ("27.0", False),  # AT the exclusive upper bound
-        ("27", False),  # a bare major at the upper bound
-        ("28.4", False),  # a future unreviewed family
-        ("26.1.dev0", True),  # dev suffix -> compares as its numeric prefix (26, 1)
-        ("junk", False),  # unparsable -> FAIL CLOSED
-        ("", False),  # empty -> FAIL CLOSED
+        ("25.2", True),  # the audited lower edge, included
+        ("25.1", False),  # below the lower edge
+        ("26.9.9", True),  # below the upper edge
+        ("27.0", False),  # the upper edge, excluded
+        ("27", False),  # a bare major at the upper edge
+        ("26.1.dev0", True),  # a development release compares as its numeric prefix
+        ("junk", False),  # no numeric component: fails closed
+        ("", False),  # empty: fails closed
     ],
 )
 def test_release_is_audited_range_edges(raw_version: str, *, audited: bool) -> None:
-    """``_release_is_audited`` is an inclusive-lower / exclusive-upper numeric compare.
-
-    Pure-string parsing, so the edges are testable without touching global state.
-    Unparsable input must FAIL CLOSED (not audited): an optimizer that cannot prove
-    the installed release was reviewed must decline the rewrite, never assume it.
-    """
-    lower, upper = _AUDITED_DJANGO_FILTER_RANGE
-    assert (lower, upper) == ((25, 2), (27,)), "update this test with the audited range"
+    """The audited range includes its lower edge, excludes its upper one and fails closed."""
+    assert _AUDITED_DJANGO_FILTER_RANGE == ((25, 2), (27,)), "update this test with the range"
     assert _release_is_audited(raw_version) is audited
 
 
@@ -13145,7 +13136,7 @@ def test_installed_django_filter_is_inside_the_audited_range() -> None:
     package still INSTALLS and filters correctly on such a release; only the
     optimization is declined, so this failure is an audit prompt, not a breakage.)
     """
-    assert _release_is_audited(django_filters.__version__) is True, (
+    assert _DJANGO_FILTER_OPTIMIZER_AUDITED is True, (
         f"django-filter {django_filters.__version__} is outside the audited optimizer "
         f"range {_AUDITED_DJANGO_FILTER_RANGE}; re-audit, then widen the range."
     )
@@ -18436,6 +18427,49 @@ def test_a_relation_view_alias_never_takes_a_name_a_model_field_holds() -> None:
     assert sets_module._free_alias(_Holder, set(), "shelves_visible") == "shelves_visible_2"
     taken = {"shelves_visible_2"}
     assert sets_module._free_alias(_Holder, taken, "shelves_visible") == "shelves_visible_3"
+
+
+@pytest.mark.parametrize("held", ["filtered_relation", "annotation"])
+def test_a_relation_view_alias_never_takes_a_name_the_queryset_holds(held: str) -> None:
+    """A ``<relation>_visible`` alias is numbered past a name the input queryset holds.
+
+    ``Query.add_filtered_relation`` overwrites an alias by name, so reusing the consumer's
+    ``shelves_visible`` would drop its condition; the view reads ``shelves_visible_2``.
+    """
+    rows = (
+        library_models.Branch.objects.annotate(
+            shelves_visible=dj_models.FilteredRelation(
+                "shelves",
+                condition=Q(shelves__topic="open"),
+            ),
+        )
+        if held == "filtered_relation"
+        else library_models.Branch.objects.alias(shelves_visible=dj_models.Value(1))
+    )
+
+    class BranchNameFilter(FilterSet):
+        class Meta:
+            model = library_models.Branch
+            fields = {"name": ["exact"]}
+
+    hop = UndeclaredHop(None, "shelves", library_models.Shelf, None)
+    view, terminal = BranchNameFilter(data={}, queryset=rows)._relation_view(
+        (hop,),
+        CharFilter(field_name="shelves__topic"),
+        rows,
+        None,
+    )
+    assert terminal.field_name == "shelves_visible_2"
+    if held == "filtered_relation":
+        given, kept = (
+            require(read_attr(query, "_filtered_relations"), is_dict)["shelves_visible"]
+            for query in (rows.query, view.query)
+        )
+        relation = dj_models.FilteredRelation
+        assert (
+            require_instance(kept, relation).condition
+            == require_instance(given, relation).condition
+        )
 
 
 @isolate_apps("apps.library")
