@@ -411,19 +411,14 @@ def _relation_view_of(filter_instance: Filter) -> _RelationView | None:
     return optional_instance(getattr(filter_instance, _RELATION_VIEW_ATTR, None), _RelationView)
 
 
-def _query_aliases(queryset: models.QuerySet[models.Model, object]) -> Mapping[str, str]:
-    """Return each ``FilteredRelation`` alias ``queryset`` holds, to its ``relation_name``.
+def _query_aliases(query: Query) -> Mapping[str, str]:
+    """Return each ``FilteredRelation`` alias ``query`` holds, to its ``relation_name``.
 
     The aliases a filter's path may start at: a flat leaf's walk reads them
     (``filters/sets.py::FilterSet._flat_leaf_walk``), and a GlobalID filter resolves its
     target through them (``_globalid_target``). Read from ``Query._filtered_relations``,
     the dict Django resolves a path's first name against (``Query.names_to_path``).
     """
-    return _query_relation_aliases(queryset.query)
-
-
-def _query_relation_aliases(query: Query) -> Mapping[str, str]:
-    """Return the relation paths of ``query``'s ``FilteredRelation`` aliases."""
     filtered = require(read_attr(query, "_filtered_relations", None), is_dict)
     return {
         str(alias): require_instance(relation, models.FilteredRelation).relation_name
@@ -592,7 +587,7 @@ def _query_relation_field(
     lookup selection still uses that actual join field's registry.
     """
     first, *rest = names
-    aliases = _query_relation_aliases(query)
+    aliases = _query_aliases(query)
     if first not in aliases:
         return start
     path = LOOKUP_SEP.join((alias_relation_path(first, aliases), *rest))
@@ -1001,7 +996,8 @@ def _model_lookup_operand(
     The answer depends on the three keys alone (a fresh ``Query`` holds no annotation),
     each fixed when the FilterSet is defined, so it is kept for every key, a set bounded
     by the declared and generated filters: the per-request filter reads it on every form
-    build. A path naming no field is split as ``Query.build_filter`` splits it.
+    build. A path naming no field is split as ``Query.build_filter`` splits it. A field's
+    walk refusing the lookup is no null test: Django registers ``isnull`` on ``Field``.
     """
     column = _model_resolved_field(model, field_path).field
     if column is None:
@@ -1011,10 +1007,10 @@ def _model_lookup_operand(
         try:
             walk = _walk_lookup_expr(column, lookup_expr)
         except LookupValidationError:
-            return _LookupOperand(column, lookup_expr == "isnull")
+            return _LookupOperand(column, null_test=False)
         return _LookupOperand.resolved(column, walk.lookup, walk.node_types)
     operand = _lookup_operand(column, lookup_expr)
-    return _LookupOperand(column, lookup_expr == "isnull") if operand is None else operand
+    return _LookupOperand(column, null_test=False) if operand is None else operand
 
 
 def _query_lookup_lhs_path(query: Query, field_name: str, lookup_expr: str) -> str | None:
@@ -3099,7 +3095,7 @@ class GlobalIDFilter(Filter):
         """
         if value is None:
             return super().filter(qs, None)
-        target = _globalid_target(self, aliases=_query_aliases(qs))
+        target = _globalid_target(self, aliases=_query_aliases(qs.query))
         node_id = _decode_and_validate_global_id(
             value,
             self,
@@ -3239,7 +3235,7 @@ class GlobalIDMultipleChoiceFilter(MultipleChoiceFilter):
         )
         if not members:
             return _match_none_queryset(self, qs)
-        target = _globalid_target(self, aliases=_query_aliases(qs))
+        target = _globalid_target(self, aliases=_query_aliases(qs.query))
         node_ids = [
             _decode_and_validate_global_id(
                 item,

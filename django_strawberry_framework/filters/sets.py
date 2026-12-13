@@ -7695,7 +7695,9 @@ class FilterSet(
 
     def _leaf_aliases(self, aliases: Mapping[str, str] | None) -> Mapping[str, str]:
         """Return ``aliases``, or when ``None`` the ``FilteredRelation`` aliases of the set's own queryset."""
-        return _query_aliases(require(self.queryset, is_queryset)) if aliases is None else aliases
+        if aliases is None:
+            return _query_aliases(require(self.queryset, is_queryset).query)
+        return aliases
 
     @classmethod
     def _routed_leaf_chain(
@@ -7858,7 +7860,7 @@ class FilterSet(
         # Every name the query already resolves: its annotations and aliases, and its
         # ``FilteredRelation`` aliases, which ``Query.add_filtered_relation`` overwrites by
         # name without refusing the repeat, so a name it holds is never reused.
-        taken: set[str] = {*rows.query.annotations, *_query_aliases(rows)}
+        taken: set[str] = {*rows.query.annotations, *_query_aliases(rows.query)}
         names: list[str] = []
 
         def alias(stem: str, relation_name: str, condition: Q) -> str:
@@ -8546,7 +8548,7 @@ class FilterSet(
         copy runs in its child set in place of its child filter (``_leaf_chain``), as
         ``_apply_walked_leaf`` reads a null sentinel.
         """
-        aliases = _query_aliases(queryset)
+        aliases = _query_aliases(queryset.query)
         if not supplied:
             applies = self._recorded_verdict(name, value)
             if applies is None:
@@ -8732,9 +8734,9 @@ class FilterSet(
         ]
         if negate:
             chain = (
-                self._leaf_chain(filter_instance, _query_aliases(queryset), runs=null_test)
+                self._leaf_chain(filter_instance, _query_aliases(queryset.query), runs=null_test)
                 if projected
-                else self._leaf_chain(null_test, _query_aliases(queryset))
+                else self._leaf_chain(null_test, _query_aliases(queryset.query))
             )
             return queryset.filter(
                 ~(reached[0] | reached[1])
@@ -8939,7 +8941,7 @@ class FilterSet(
             if not self._leaf_absent(name):
                 _refuse_generated_filter_output(filter_instance, None, type(self))
             value = _held_integer_value(filter_instance, cleaned, queryset)
-            if self._walks_on_request(name, filter_instance, _query_aliases(queryset)):
+            if self._walks_on_request(name, filter_instance, _query_aliases(queryset.query)):
                 queryset = self._apply_walked_leaf(
                     queryset,
                     filter_instance,
@@ -9480,7 +9482,7 @@ class FilterSet(
         """
         cls._assert_logic_depth(_depth)
         flat_hop_visibility = {} if _hop_visibility is None else _hop_visibility
-        aliases = _query_aliases(queryset)
+        aliases = _query_aliases(queryset.query)
         child_qs_by_branch = await cls._derive_related_visibility_querysets_async(
             input_value,
             info,
