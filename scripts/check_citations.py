@@ -80,12 +80,16 @@ In every gated source a code span naming a symbol with no path in its text
 or not; ``PATHLESS_SYMBOL_RE``) leaves its file to the reader, so the symbol is
 never checked and ``--cited-by`` never finds it: it fails as ``pathless-symbol``
 unless it is the symbol half of a citation the gate reads (a ``.py`` path ending
-the line above it, or on the board and in specs the ``.py`` code-span head before
-it, an upstream path included; an absolute-path code span is no read head).
-Restate it as `` `path::Symbol` `` (in a link `` [`path::Symbol`][ref] `` or
+the line above it, an absolute one included and then skipped like an upstream
+path; or on the board and in specs the ``.py`` code-span head before it, an
+upstream path included; an absolute-path code span on the span's own line is no
+read head). Restate it as `` `path::Symbol` `` (in a link
+`` [`path::Symbol`][ref] ``, or on the board and in specs
 `` [`path.py`][ref] `::Symbol` ``). A span quoted inside a longer one (a
 double-backtick example) and a span that names no symbol (``::integer[]``, a bare
-``::``) are not refused; ``path::QualifiedName`` names the form and is no citation.
+``::``) are not refused; a cast naming one bare type is refused alone
+(`` `::text` ``) and passes with its operand (`` `%s::jsonb` ``);
+``path::QualifiedName`` names the form and is no citation.
 
 Two corpora, deliberately different strictness:
 
@@ -289,7 +293,8 @@ _CODE_SPAN_HEAD = _CODE_SPAN_PATH + r"(?:" + _SYMBOL_SPAN + r")?" + _PINPOINT_GA
 CODE_SPAN_SUBSTRING_RE = re.compile(_CODE_SPAN_HEAD + _PINPOINT_QUOTE)
 # The same head's `` `::Symbol` `` span with no pinpoint after it: a `path::Symbol`
 # citation in two spans (`` [`path.py`][ref] `::Symbol` ``), resolved like one.
-# Group 2 is the path, 3 a symbol inside the path span (never matched), 4 the symbol.
+# Group 2 is the path, 3 a symbol inside the path span (`` `widgets.py::build` `::gone` ``,
+# whose `::gone` is then read by no citation and fails as pathless), 4 the symbol.
 CODE_SPAN_SYMBOL_RE = re.compile(_CODE_SPAN_PATH + _SYMBOL_SPAN)
 # A code span naming a symbol with no path in its text: `` `::Symbol` ``, the same
 # after an ellipsis (a path cut short) or with ``()``, in a reference link or not.
@@ -376,8 +381,9 @@ UNREAD_HEAD_FIX = (
 )
 PATHLESS_SYMBOL_FIX = (
     "the span names its symbol with no path, so the gate never checks it. Restate it as "
-    "`path::Symbol` (in a link [`path::Symbol`][ref] or [`path.py`][ref] `::Symbol`), the "
-    "path naming the file that defines the symbol (AGENTS.md source-refs rule)."
+    "`path::Symbol` (in a link [`path::Symbol`][ref], or on the board and in specs "
+    "[`path.py`][ref] `::Symbol`), the path naming the file that defines the symbol "
+    "(AGENTS.md source-refs rule)."
 )
 # A spelling the gate refuses in every source it scans for it, whatever it cites.
 REFUSAL_FIXES = {KIND_UNREAD_HEAD: UNREAD_HEAD_FIX, KIND_PATHLESS_SYMBOL: PATHLESS_SYMBOL_FIX}

@@ -6599,6 +6599,10 @@ def test_commit_checks_spell_check_every_committed_file_and_skip_a_deletion(
     assert "gone.md" not in output
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 11),
+    reason="pyproject.toml installs zizmor only for python_version >= '3.11'",
+)
 def test_commit_checks_audit_each_committed_workflow_and_no_other_file(tmp_path: Path) -> None:
     """``commit_checks`` runs ``zizmor`` over a committed workflow, never another file."""
     workflow = tmp_path / ".github" / "workflows" / "ci.yml"

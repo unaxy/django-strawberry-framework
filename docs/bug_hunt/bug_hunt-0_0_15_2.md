@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 611 done, 88 to do. The CHANGELOG entries filed here moved to
+Progress: 615 done, 84 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4145,6 +4145,28 @@ Progress: 611 done, 88 to do. The CHANGELOG entries filed here moved to
   failed at `fc25cd32` on the bare class item 1031 added); the six parametrizations keep their exact counts. FIX.md's
   implementer verification list now names the governance rows a change can reach, since `work.py gate` and `commit`
   run no pytest. No CHANGELOG entry (test only)
+- [x] 1039. fixed: `tests/test_work.py::test_commit_checks_audit_each_committed_workflow_and_no_other_file` skips
+  below Python 3.11 (its reason names the `python_version >= '3.11'` marker zizmor carries in `pyproject.toml`), so the
+  `django.yml` 3.10 cells no longer run a binary they never install; `work.commit_checks` still refuses when zizmor is
+  missing. A logging plugin over the `commit`, gate and lint rows confirmed it is the only row that runs the binary.
+  Landed with 1042, 1043 and 1044 in one commit. No CHANGELOG entry (test only)
+- [x] 1042. fixed: `[tool.typos.files]` in `pyproject.toml` sets `ignore-hidden = false` and excludes `.git`, so a
+  bare `typos` (the CI lint step, `workspace.LINT_COMMANDS`) walks the 22 tracked hidden files too; `typos --files`
+  now walks exactly the tracked text files (the VCS ignore keeps `.venv`, `.work` and other ignored trees out), and
+  the tree stays clean. The all-caps ignore is narrowed to the closed list `\b(INSERT|SELECT|UPDATE|JOIN|AND)(s|d|ed|ing)\b`,
+  the only words the old pattern was hiding, so an all-caps misspelling with those suffixes is reported. typos still
+  skips `pyproject.toml` itself and the two `.sqlite3` files, as before. No CHANGELOG entry (repo tooling)
+- [x] 1043. fixed, text and pins only (the citations run is record-for-record unchanged, 8099):
+  `scripts/check_citations.py::PATHLESS_SYMBOL_FIX`, the module docstring, START hook 18 and the source-refs bullet offer
+  `` [`path.py`][ref] `::Symbol` `` on the board and in specs only; they say a cast naming one bare type needs its
+  operand (`` `%s::jsonb` ``) and that an absolute path ending the line above a `::Symbol` span is read and skipped
+  like an upstream path; the comment above `CODE_SPAN_SYMBOL_RE` says when group 3 matches. New row
+  `tests/test_check_citations.py::test_a_span_closes_only_at_a_backtick_run_of_its_own_length` (board, spec, `.py`)
+  pins both `PATHLESS_SYMBOL_RE` guards: dropping either fails all three parametrizations. No CHANGELOG entry (repo
+  tooling)
+- [x] 1044. fixed: the `django_strawberry_framework/optimizer/lateral_fetch.py::LateralWindowSpec` docstring says
+  `select_fields` holds the field of each `select_columns` entry and that its `get_col` builds the column expression
+  Django's converter chain reads; the AST is identical with docstrings stripped. No CHANGELOG entry (docstring only)
 
 ## To do: found along the way
 
@@ -4165,11 +4187,6 @@ reference only: main has been refactored since.
   (function-local models, a minimal `OrderSet` / `FilterSet` with `RelatedOrder` / `RelatedFilter`, a request in
   `context_value`), with production mutants on each seed, and state the limit in the OrderSet and FilterSet specs'
   homes for their async paths. Test and docs only; no CHANGELOG entry. Found fixing 1029
-- [ ] 1039. `tests/test_work.py::test_commit_checks_audit_each_committed_workflow_and_no_other_file` (`7e055555`)
-  runs the `zizmor` binary through `work.commit_checks`, but `pyproject.toml` installs `zizmor` only for
-  `python_version >= '3.11'` and the test has no version guard, so the `django.yml` 3.10 floor cells raise
-  `FileNotFoundError` there (traced, not run on 3.10). Skip the row below 3.11, or have `commit_checks` skip zizmor
-  when the binary is absent and say so. Found by the two-day review
 - [ ] 1040. `scripts/check_citations.py::PATHLESS_SYMBOL_RE` pairs backticks within one line, so a code span wrapped
   onto a line (or a stray backtick) flips the parity and hides every bare `` `::Symbol` `` span after it on that line:
   ``"a `long code\nspan` then `::build`"`` yields no refusal, though START hook 18 says every such span fails. 224
@@ -4184,27 +4201,6 @@ reference only: main has been refactored since.
   candidate files (spec-036's `test_inputs.py::` respells, six candidates) pass if any candidate defines the name. The
   module docstring and START say "any other `::Symbol` span ... names no path and fails". Refuse or read these shapes
   without a new reader, respell the live sites, and pin each. Found by the two-day review
-- [ ] 1042. Bare `typos` (`dbd1c83a`) runs with `ignore-hidden = true`, so CI lint and `workspace.LINT_COMMANDS` skip
-  the 22 tracked hidden files (`.github/workflows/*`, `.pre-commit-config.yaml`, `.claude/agents/*`, ...), though the
-  `django.yml` step comment says "every tracked file" and START hook 5 "over the whole tree" (all 22 clean today when
-  named). Pass the tracked hidden paths explicitly. Also: the `[tool.typos]` ignore `[A-Z]{2,}(s|d|ed|ing)\b` hides any
-  all-caps misspelling with those suffixes; narrow it. Found by the two-day review
-- [ ] 1043. Item 1036's gate text and pins: `PATHLESS_SYMBOL_FIX` and START offer `` [`path.py`][ref] `::Symbol` `` in
-  every corpus, though first-party `.py` refuses it (scope it to the board and specs); the docstring and START say a
-  cast such as `::integer[]` is not refused, while `` `::text` `` / `` `::jsonb` `` are (say a scalar cast needs its
-  operand); the docstring's "an absolute-path code span is no read head" misses that one wrapped onto the next line is
-  read; the comment above `CODE_SPAN_SYMBOL_RE` says group 3 is never matched, but it matches for
-  `` `widgets.py::build` `::gone` ``; and two guards of `PATHLESS_SYMBOL_RE` (the `(?<!`)` before `_SPAN_CLOSE`, the
-  `(?!`)` after the opener) survive every row (inputs `` `a`` and `::build` here `` and a triple-backtick opener). Fix
-  the text, add both rows. Found by the two-day review
-- [ ] 1044. A comment reworded by `9c0f6f90` says `select_fields` "provides the concrete fields that construct each
-  column expression", looser than the code, which builds the expression from them. State what the code does. Found by
-  the two-day review
-
-## To do: holes found re-checking the fixes
-
-## Waiting on you
-
 - [ ] 1045. Decide: `typos` and `zizmor` joined the dev dependency group with lock entries (`dbd1c83a`, `7e055555`);
   AGENTS allows a new dependency only with your consent, and no commit records it. Keep both, or remove them?
 - [ ] 1046. Decide: four modules share one module-level optimizer across several schemas

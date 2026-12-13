@@ -999,6 +999,36 @@ def test_a_span_that_is_no_pathless_symbol_is_not_refused(tree: Path, name: str)
     assert outcomes == []
 
 
+BACKTICK_RUNS = """\
+`a`` and `::build` here
+``` `::build` x``
+"""
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["KANBAN.md", "docs/SPECS/spec-001-later.md", "django_strawberry_framework/citer.py"],
+)
+def test_a_span_closes_only_at_a_backtick_run_of_its_own_length(tree: Path, name: str) -> None:
+    # A one-backtick span runs past a two-backtick run, and a three-backtick run opens
+    # no one- or two-backtick span (CommonMark code spans).
+    text = BACKTICK_RUNS
+    if name.endswith(".py"):
+        text = "".join(f"# {line}\n" for line in text.splitlines())
+    source = _write(tree, name, text)
+    corpus = check_citations.iter_python_sources()
+    outcomes = check_citations.evaluate_source(
+        source,
+        corpus,
+        check_citations.suffix_index(corpus),
+        require_file=name.endswith(".py"),
+        substrings=True,
+    )
+    assert [(o.citation.line, o.citation.text, o.citation.kind) for o in outcomes] == [
+        (2, "::build", "pathless-symbol"),
+    ]
+
+
 def test_a_pathless_symbol_span_fails_the_default_run(
     tree: Path,
     capsys: pytest.CaptureFixture[str],

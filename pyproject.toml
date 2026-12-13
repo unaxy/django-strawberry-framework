@@ -677,6 +677,13 @@ exclude_lines = [
     "raise NotImplementedError",
 ]
 
+[tool.typos.files]
+# Walk hidden files too (`.github/workflows/*`, `.pre-commit-config.yaml`, `.claude/agents/*`):
+# the `.gitignore` still keeps `.venv`, `.work` and other ignored trees out, and the
+# `.git` directory is excluded by name.
+ignore-hidden = false
+extend-exclude = [".git"]
+
 # typos (crate-ci/typos): the spell checker the `typos` pre-commit hook and the CI lint job
 # run over every tracked file. Each entry below names a real spelling typos misreads,
 # never a misspelling kept to avoid a fix.
@@ -685,9 +692,10 @@ extend-ignore-re = [
     # Hex digests and abbreviated commit ids (`f5f9ba79`, `89df6bf18145ba74`): any
     # all-hex token holding a digit.
     "\\b[0-9a-f]*[0-9][0-9a-f]*\\b",
-    # An uppercase SQL or boolean keyword with an English suffix: INSERTs, SELECTs,
-    # UPDATEs, UPDATEd, INSERTing, JOINed, ANDed.
-    "\\b[A-Z]{2,}(s|d|ed|ing)\\b",
+    # The uppercase SQL keywords typos splits when an English suffix follows: INSERTs,
+    # SELECTs, UPDATEs, UPDATEd, INSERTing, JOINed, ANDed. A closed list, so an all-caps
+    # misspelling with the same suffix is still caught.
+    "\\b(INSERT|SELECT|UPDATE|JOIN|AND)(s|d|ed|ing)\\b",
     # The hyphenated prefix: mis-keyed, mis-type, mis-attributed.
     "\\bmis-",
     # `look-alikes`.
