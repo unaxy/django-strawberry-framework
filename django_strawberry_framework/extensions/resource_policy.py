@@ -126,9 +126,8 @@ from typing_extensions import override
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations.fields import MUTATION_CLASS_MARKER
 from django_strawberry_framework.resource_policy import (
+    _DST_RESOURCE_KEYS,
     DEFAULT_RESOURCE_POLICY,
-    DST_RESOURCE_DEADLINE,
-    DST_RESOURCE_POLICY,
     ResourceLimitExceeded,
     ResourcePolicy,
     admission_rejection,
@@ -1437,7 +1436,8 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
         seams cannot be enforcing different budgets within one request.
 
         Two scopes, closed in the order they were opened: the published context
-        mirror is restored by ``restored_context_keys``, and the armed budget -
+        mirror is restored by ``restored_context_keys`` over the key tuple
+        ``begin_resource_budget`` publishes through, and the armed budget -
         the value the enforcement seams actually read - is disarmed by its own
         scope, so a nested execution restores the outer operation's budget
         rather than leaving the inner one armed.
@@ -1458,7 +1458,7 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
         # where the ``MISSING`` sentinel that decides "clear" from "restore"
         # lives. A sentinel minted here with a hand-rolled round trip would be
         # one ``is`` comparison away from restoring a key that was never set.
-        with restored_context_keys(context, DST_RESOURCE_POLICY, DST_RESOURCE_DEADLINE):
+        with restored_context_keys(context, *_DST_RESOURCE_KEYS):
             scope = begin_resource_budget(context, policy)
             state = self._operation_state()
             if state is not None and state.rebind_on_resume(*budget_resume_binding(scope)):

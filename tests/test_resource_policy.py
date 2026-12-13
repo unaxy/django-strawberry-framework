@@ -2799,7 +2799,7 @@ def test_the_context_is_cleared_even_when_the_document_scan_rejects() -> None:
     extension.execution_context = make_execution_context(context=context, query="{ a b c }")
     with pytest.raises(ResourceLimitExceeded):
         next(extension.on_operation())
-    assert DST_RESOURCE_POLICY not in context
+    assert context == {}
 
 
 def test_an_extension_policy_that_is_no_resource_policy_is_refused_at_construction() -> None:

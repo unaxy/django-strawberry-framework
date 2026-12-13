@@ -108,6 +108,15 @@ RESOURCE_LIMIT_ERROR_CODE = "RESOURCE_LIMIT_EXCEEDED"
 DST_RESOURCE_POLICY = "dst_resource_policy"
 DST_RESOURCE_DEADLINE = "dst_resource_deadline"
 
+#: Every key ``begin_resource_budget`` publishes, in the order it stashes them. It
+#: publishes through this tuple and the operation restores the same tuple
+#: (``extensions/resource_policy.py::DjangoResourcePolicyExtension.on_operation``), so a
+#: key published is a key put back. Not merged with
+#: ``optimizer/_context.py::DST_OPTIMIZER_KEYS``: that mirror is CLEARED at execution
+#: entry and this one is snapshot and restored around the operation, so the two lists
+#: change for different reasons until both mirrors share one lifecycle.
+_DST_RESOURCE_KEYS: tuple[str, ...] = (DST_RESOURCE_POLICY, DST_RESOURCE_DEADLINE)
+
 
 # basedpyright: ``GraphQLError.__init__`` calls ``super().__init__(message)``, which reaches
 # ``BaseException.__init__`` through the package base (it defines no ``__init__``)
@@ -572,14 +581,19 @@ def begin_resource_budget(context: object, policy: ResourcePolicy) -> _BudgetSco
     published mirror, so the authority and the mirror cannot disagree about when
     the operation's budget ends. :func:`end_resource_budget` closes the scope,
     restoring whatever budget an enclosing operation had armed.
+
+    The mirror is published under ``_DST_RESOURCE_KEYS`` and put back by the
+    operation bracketing this call, not by :func:`end_resource_budget`: the token
+    is one task's binding, which an adopted scope no longer holds, while the
+    mirror sits on the request context and is restored either way.
     """
     # ``execution_deadline_seconds`` is an exact built-in by construction
     # (:func:`_is_valid_deadline`), so this addition is plain ``float``
     # arithmetic and cannot be redirected through a consumer's ``__radd__``.
     seconds = policy.execution_deadline_seconds
     deadline = None if seconds is None else time.monotonic() + seconds
-    stash_on_context(context, DST_RESOURCE_POLICY, policy)
-    stash_on_context(context, DST_RESOURCE_DEADLINE, deadline)
+    for key, value in zip(_DST_RESOURCE_KEYS, (policy, deadline), strict=True):
+        stash_on_context(context, key, value)
     budget = _RequestBudget(policy, deadline)
     return _BudgetScope(budget, _active_budget.set(budget))
 

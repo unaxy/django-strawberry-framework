@@ -929,15 +929,22 @@ class _NestedInnerAsyncQuery:
 def _nested_report(
     info: strawberry.Info[object, object],
     before: ResourcePolicy,
+    context_before: dict[str, object],
     errors: object,
 ) -> str:
-    """The outer policy before and after an inner execution, and a later collection's rows."""
+    """The outer policy around an inner execution, a later collection's rows, an untouched context.
+
+    The last field says whether the request context holds exactly what it held
+    before the inner run.
+    """
     after = policy_from_info(info)
     rows = bounded_rows(list(range(10)), info)
     assert isinstance(rows, list)
+    context_after: dict[str, object] = dict(vars(info.context))
     return (
         f"{before.max_list_rows}:{after.max_list_rows}:{len(rows)}:"
-        f"{before.execution_deadline_seconds}:{after.execution_deadline_seconds}:{errors}"
+        f"{before.execution_deadline_seconds}:{after.execution_deadline_seconds}:{errors}:"
+        f"{context_after == context_before}"
     )
 
 
@@ -948,20 +955,22 @@ class _NestedQuery:
     @strawberry.field
     def nested(self, info: strawberry.Info[object, object]) -> str:
         before = policy_from_info(info)
+        context_before: dict[str, object] = dict(vars(info.context))
         inner = DjangoSchema(query=_NestedInnerQuery).execute_sync(
             "{ ping }",
             context_value=info.context,
         )
-        return _nested_report(info, before, inner.errors)
+        return _nested_report(info, before, context_before, inner.errors)
 
     @strawberry.field
     async def nested_async(self, info: strawberry.Info[object, object]) -> str:
         before = policy_from_info(info)
+        context_before: dict[str, object] = dict(vars(info.context))
         inner = await DjangoSchema(query=_NestedInnerAsyncQuery).execute(
             "{ ping }",
             context_value=info.context,
         )
-        return _nested_report(info, before, inner.errors)
+        return _nested_report(info, before, context_before, inner.errors)
 
 
 #: The outer policy the nested mounts run under: one list row and a one-minute
@@ -4335,7 +4344,11 @@ def test_a_nested_schema_restores_the_outer_policy_and_deadline(mount: str, fiel
     restores in series answer it: the inner teardown resets the armed binding
     (``resource_policy.py::end_resource_budget``) and puts the context mirror
     back (``extensions/resource_policy.py::DjangoResourcePolicyExtension.on_operation``),
-    so either alone keeps this row green.
+    so either alone keeps those values right. The last field is the mirror
+    restore alone: every attribute of the request context, the published
+    ``dst_resource_policy`` / ``dst_resource_deadline`` included, holds after the
+    inner run exactly what it held before, so a key the inner operation published
+    and did not put back fails it.
     """
     if mount.endswith("-async/"):
         response = _await_response(
@@ -4347,4 +4360,4 @@ def test_a_nested_schema_restores_the_outer_policy_and_deadline(mount: str, fiel
     assert "errors" not in payload, payload
     rows = NESTED_POLICY.max_list_rows
     deadline = NESTED_POLICY.execution_deadline_seconds
-    assert payload["data"] == {field: f"{rows}:{rows}:{rows}:{deadline}:{deadline}:None"}
+    assert payload["data"] == {field: f"{rows}:{rows}:{rows}:{deadline}:{deadline}:None:True"}
