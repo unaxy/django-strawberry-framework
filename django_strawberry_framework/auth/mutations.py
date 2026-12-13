@@ -89,7 +89,7 @@ from django_strawberry_framework.utils.errors import (
 from django_strawberry_framework.utils.execution_mode import async_execution
 from django_strawberry_framework.utils.inputs import published_input_specs
 from django_strawberry_framework.utils.permissions import ChannelsRequestAdapter, request_from_info
-from django_strawberry_framework.utils.sessions import actor_transition
+from django_strawberry_framework.utils.sessions import actor_transition, is_authenticated_actor
 from django_strawberry_framework.utils.write_values import unstorable_text_error
 from django_strawberry_framework.write_mixins import (
     DjangoMutationMetaclass,
@@ -474,23 +474,22 @@ def _authenticated_actor_or_none(request: object) -> _User | None:
     actor itself) so the classification cannot drift between the two fields.
 
     Anonymous: a request with no ``user`` attribute (SessionMiddleware without
-    AuthenticationMiddleware), a ``None`` user (a Channels adapter whose scope
-    carries no auth-middleware user), a user with no ``is_authenticated``
-    attribute, and a falsy ``is_authenticated``. ``getattr``'s default reads an
-    ``AttributeError`` from either attribute read as the attribute being absent.
+    AuthenticationMiddleware; ``getattr``'s default reads an ``AttributeError``
+    from that read as the attribute being absent), and every user
+    ``utils/sessions.py::is_authenticated_actor`` classifies as anonymous - a
+    ``None`` user (a Channels adapter whose scope carries no auth-middleware user),
+    a user with no ``is_authenticated`` attribute, and a falsy ``is_authenticated``.
+    That predicate is the classification the WebSocket revalidation applies too;
+    this helper adds only the request read and the returned actor.
 
-    ``is_authenticated`` is read as Django's own ``AbstractBaseUser`` /
-    ``AnonymousUser`` property. Anything else the attribute read or the
-    truthiness test raises propagates to the schema's error policy like any other
-    consumer behaviour, and never classifies the request as anonymous.
+    Anything else the attribute reads or the truthiness test raises propagates to
+    the schema's error policy like any other consumer behaviour, and never
+    classifies the request as anonymous.
     """
     user: object = getattr(request, "user", None)
-    if user is None:
-        return None
-    is_authenticated: object = getattr(user, "is_authenticated", False)
     # The auth middleware's ``user`` is the ``AUTH_USER_MODEL`` instance or
     # ``AnonymousUser``; only the former reports itself authenticated.
-    return cast("_User", user) if is_authenticated else None
+    return cast("_User", user) if is_authenticated_actor(user) else None
 
 
 def _transport_prologue(

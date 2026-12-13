@@ -275,7 +275,7 @@ Django's own ``ASGIRequest`` / ``DisallowedHost`` (a HARD dependency, and the wh
 point of the Host boundary below), this package's logger, the decode helper in
 ``_json_decode.py`` (whose own imports add ``strawberry.http.base``, a HARD
 dependency), ``exceptions.ConfigurationError``, the readers in
-``utils/introspection.py`` and ``utils/_narrowing.py``, and the connection-actor-lease helpers from
+``utils/introspection.py`` and ``utils/_narrowing.py``, and the connection-actor helpers from
 ``utils/sessions.py``. The session utilities can be imported independently of Channels
 and the opt-in auth package. The transport imports the session-store resolver from shared
 session utilities. The revalidation coroutine imports Channels' actor reader on demand.
@@ -365,6 +365,7 @@ from .utils._narrowing import (
 from .utils.sessions import (
     actor_lease,
     connection_was_authenticated,
+    is_authenticated_actor,
     note_authenticated_actor,
     scope_key,
     session_store_class,
@@ -1011,18 +1012,7 @@ async def _actor_is_current(consumer: _RevalidatedConsumer) -> bool:
     # it is the package's own ``logout`` having replaced the scope actor, which
     # is a connection-scoped revocation event, so it is refused here and the
     # caller closes the socket.
-    #
-    # The authenticated predicate's plain-attribute core is the one
-    # ``auth/mutations.py::_authenticated_actor_or_none`` applies - the None
-    # actor and the ``is_authenticated`` flag, without that helper's
-    # legacy-callable and awaitable arms, which no scope actor takes -
-    # deliberately spelled rather than imported - that helper is private to
-    # the auth-mutation surface, and importing it would pull the whole
-    # ``auth`` package (and the Strawberry type stack behind it) into a
-    # transport-layer coroutine. If a THIRD site ever needs this predicate,
-    # promote it to ``utils/permissions.py`` beside ``ChannelsRequestAdapter``
-    # instead.
-    if actor is None or not getattr(actor, "is_authenticated", False):
+    if not is_authenticated_actor(actor):
         return not connection_was_authenticated(scope)
     note_authenticated_actor(scope)
 
@@ -1064,7 +1054,7 @@ async def _actor_is_current(consumer: _RevalidatedConsumer) -> bool:
         )
         refreshed = None
 
-    if refreshed is None or not getattr(refreshed, "is_authenticated", False):
+    if not is_authenticated_actor(refreshed):
         # The stale actor stays on the scope. Downgrading it to ``AnonymousUser``
         # would let anything still holding this scope read an anonymous session
         # instead of a revoked one (spec-046 Decision 11); the connection is
