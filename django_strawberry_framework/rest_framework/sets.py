@@ -16,7 +16,7 @@ unchanged, Decision 11).
 **The whole module is behind the DRF soft-import guard (spec-039 Decision 12).** It
 ``import``s ``rest_framework.serializers`` at module top, so importing this module
 requires DRF; the root ``__getattr__`` (and ``rest_framework/__init__.py``'s
-``require_drf()``) gate that import for a DRF-absent consumer.
+import guard) gate that import for a DRF-absent consumer.
 
 **The resolver seams + the serializer-construction hook bodies.** The
 ``resolve_sync`` / ``resolve_async`` serializer-pipeline overrides (below) delegate

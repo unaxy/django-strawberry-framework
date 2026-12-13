@@ -248,7 +248,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     The floor (`>=3.17.0`) is written in **three gated places that must agree**:
     the `[dependency-groups].dev` `djangorestframework>=3.17.0` pin in
     [`pyproject.toml`][pyproject], `django_strawberry_framework/utils/imports.py::DRF_FLOOR`
-    (interpolated into the `require_drf()` guard's **install hint**), and the
+    (interpolated into the `rest_framework/` guard's **install hint**), and the
     `_HINT_SUBSTRING` literal re-typed in `tests/rest_framework/test_soft_dependency.py`.
     `tests/test_ci_governance.py::test_each_floor_constant_matches_its_pyproject_dependency_row`
     compares the constant to the pin and the absence tests match the hint against the
@@ -494,7 +494,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     **root-level `__getattr__`** (PEP 562) — every name in `_DRF_SOFT_EXPORTS` is
     resolvable by **name** (`from django_strawberry_framework import SerializerMutation`)
     through the
-    shared `require_drf()` guard (DRF absent → `ImportError` with the install hint), but is
+    shared `rest_framework/` guard (DRF absent → `ImportError` with the install hint), but is
     **NOT added to `__all__`** while DRF is soft, so `from django_strawberry_framework
     import *` stays DRF-free and never trips the guard (a star import consults
     `__all__` and would otherwise break for DRF-absent consumers). `import
@@ -775,7 +775,7 @@ replaces.
 ## Current state
 
 - **The flavor lives in `django_strawberry_framework/rest_framework/`**, behind the
-  soft-import guard in its `__init__.py` (`require_drf()`):
+  soft-import guard in its `__init__.py`:
   [`serializer_converter.py`][rf-converter] (`convert_serializer_field` + the
   serializer-only decode kinds), [`inputs.py`][rf-inputs] (the serializer-derived
   `<Serializer>Input` / `<Serializer>PartialInput` builder, the `SerializerInputShape`
@@ -1147,7 +1147,7 @@ Rationale companion — this Decision's justification and its two rejected alter
   (the DRF-field → annotation registry), `inputs.py`
   (the serializer-derived input + the namespace materialization), `sets.py`
   (`SerializerMutation` + `Meta` validation + the seam overrides), `resolvers.py`
-  (the serializer pipeline), `__init__.py` (the `require_drf()` guard,
+  (the serializer pipeline), `__init__.py` (the soft-import guard,
   [Decision 12](#decision-12--soft-djangorestframework-dependency-and-the-100-coverage-strategy)),
   and [`hook_context.py`][rf-hook-context] (the frozen `SerializerHookContext`
   every consumer hook receives). It reuses [`mutations/`][mutations-fields]'s
@@ -1186,7 +1186,7 @@ spans [`types/finalizer.py`][types-finalizer] + [`registry.py`][registry].
 ### Decision 5 — Public surface: `SerializerMutation` exported from the root, the `038`-generalized factory reused
 
 The flavor's public surface is **six names, every one a lazy export via the root
-`__getattr__`** under the shared `require_drf()` guard, and — while DRF is a soft
+`__getattr__`** under the shared `rest_framework/` guard, and — while DRF is a soft
 dependency — every one **deliberately NOT added to `__all__`** (so `from … import *`
 stays DRF-free for consumers who never write a serializer mutation; the named
 `from django_strawberry_framework import SerializerMutation` still resolves through
@@ -2426,10 +2426,10 @@ a root-level `__getattr__`** (PEP 562). The exact, pinned behavior:
 | --- | --- |
 | `import django_strawberry_framework` | **Always succeeds** — DRF absent or present. The root never eagerly imports `rest_framework/`. |
 | `from django_strawberry_framework import SerializerMutation` | Triggers the root `__getattr__("SerializerMutation")`, which imports `rest_framework.sets`. DRF present → the class; **DRF absent → `ImportError` with the install hint**. |
-| `import django_strawberry_framework.rest_framework` (or any submodule) | The `rest_framework/__init__.py` guard runs `require_drf()` first — DRF absent → `ImportError` with the hint. |
+| `import django_strawberry_framework.rest_framework` (or any submodule) | The `rest_framework/__init__.py` guard runs first — DRF absent → `ImportError` with the hint. |
 | `from django_strawberry_framework import *` | **Always succeeds and omits `SerializerMutation`** — the name is **not** in `__all__` while DRF is soft, so a star import never resolves it through `__getattr__` and never trips the DRF guard. |
 
-The subpackage initializer calls `require_drf()` and reaches the same install hint for
+The subpackage initializer runs the guard and reaches the same install hint for
 direct subpackage imports and named root exports. The guard uses
 `utils/imports.py::require_optional_module` to chain the original import failure.
 
@@ -2458,8 +2458,8 @@ flavor carries package tests **and** a live `ModelSerializer` test — both of w
 DRF *present* to exercise the `rest_framework/` code, while the DRF-absent guard path
 needs DRF *absent* to cover its raise. The resolution (points 1–2 are the
 [`spec-037`][spec-037] `pillow` posture: kept out of runtime deps, in the dev group so
-the suite covers the image path; point 3 is the guard pattern `require_drf()` shares
-with `require_channels()` and `require_debug_toolbar()`, each delegating to
+the suite covers the image path; point 3 is the guard pattern the `rest_framework/`
+guard shares with `require_channels()` and the toolbar leaf, each delegating to
 `utils/imports.py::require_optional_module`):
 
 1. **DRF stays out of `[project].dependencies`** — it remains a soft runtime dep. A
@@ -2475,7 +2475,7 @@ with `require_channels()` and `require_debug_toolbar()`, each delegating to
    support, warning-free under `-W error` across the matrix with **no** DRF-origin
    `ignore::` line. That floor is written in **three gated places that must agree**: the
    `[dependency-groups].dev` `djangorestframework>=<floor>` pin in
-   [`pyproject.toml`][pyproject], `utils/imports.py::DRF_FLOOR` (which the `require_drf()`
+   [`pyproject.toml`][pyproject], `utils/imports.py::DRF_FLOOR` (which the `rest_framework/`
    guard's install hint interpolates), and the re-typed `_HINT_SUBSTRING` test literal; a
    governance row compares the constant to the pin. This Decision is the floor's
    rationale, not one of the gated places.
@@ -2740,7 +2740,7 @@ the Slice-1 DRY bullet enumerates, and that one is executable
 | [`inputs.py`][rf-inputs] | `exceptions`, `registry`, `mutations/inputs.py`, `utils/inputs.py`, `.serializer_converter` | the input-namespace one-ledger trio, the shape-build cache pair, `build_strawberry_input_class`, `generated_input_type_name`, `iter_input_field_collisions`, `optional_input_field`, `resolve_effective_fields`, `normalize_field_name_sequence`, `pascalize_token`, `InputFieldSpec`, `predicted_input_field_name`, the `CREATE` / `PARTIAL` kinds, the `register_subsystem_clear` seam |
 | [`sets.py`][rf-sets] | `exceptions`, `mutations/inputs.py`, `mutations/operations.py`, `mutations/sets.py`, `utils/inputs.py`, `write_mixins.py`, `.inputs`, `.serializer_converter` | `DjangoMutation`, `_ValidatedMutationMeta`, `_validate_permission_classes`, `reject_unknown_meta_keys`, `MODEL_BACKED_WRITE_META_KEYS`, `NON_DELETE_OPERATION_INPUT_KIND` + `require_non_delete_operation`, `build_and_stash_input`, `normalize_meta_field_selection`, `own_backing_class`, `require_backing_class` / `require_subclass`, `resolve_backed_model_or_raise` (the no-model raise + `require_model_class`) / `resolve_meta_model`, `validate_select_for_update`, `normalize_field_name_sequence` |
 | [`resolvers.py`][rf-resolvers] | `exceptions`, `mutations/inputs.py`, `mutations/resolvers.py`, `utils/errors.py`, `utils/inputs.py`, `utils/permissions.py`, `utils/querysets.py`, `utils/relations.py`, `utils/write_transaction.py`, `utils/write_values.py`, `.hook_context`, `.inputs`, `.serializer_converter` | the shared sync-pipeline skeleton `run_write_pipeline_sync` + `make_resolver_entries`, the shared decode primitives in `utils/write_values.py` — `decode_visible_relation`, `decode_visible_relation_ids`, `decode_provided_fields`, `decode_field_handlers`, `decoded_into` — the shared leaf-error constructors in `utils/errors.py`, the `NON_FIELD_ERROR_KEY` sentinel and `FieldError`, the write-transaction substrate (`require_write_pipeline`, `pipeline_write_phase`, `pin_write_queryset`, `base_locked_queryset`, `pks_match`, `make_cross_alias_save_guard`), `related_visibility_queryset`, `request_from_info` |
-| [`__init__.py`][rf-init] | `utils/imports.py` | the shared `require_optional_module` core behind `require_drf()` (Decision 12) |
+| [`__init__.py`][rf-init] | `utils/imports.py` | the shared `require_optional_module` core behind the soft-import guard (Decision 12) |
 | [`hook_context.py`][rf-hook-context] | nothing | — (one frozen dataclass, no framework dependency) |
 
 **Cross-module (not `rest_framework/`):** the subsystem-clear registration seam touches
@@ -2766,7 +2766,7 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   `SerializerMutation` export resolves lazily through the root `__getattr__`, never
   eagerly importing `rest_framework/`); `from django_strawberry_framework import
   SerializerMutation` or any `rest_framework/` import raises `ImportError` with an
-  install hint via the shared `require_drf()` guard
+  install hint via the shared `rest_framework/` guard
   ([Decision 12](#decision-12--soft-djangorestframework-dependency-and-the-100-coverage-strategy)).
 - **Serializer-only fields (no model column).** A serializer field with no model
   column (a `confirm_password`, a write-only validation field) becomes an input field

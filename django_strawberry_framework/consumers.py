@@ -245,12 +245,13 @@ package default or an injected consumer, passed as
 ``DjangoGraphQLProtocolRouter(..., websocket_consumer_class=...)``.
 
 **A frame the protocol cannot dispatch ends the connection, not the connection
-task.** Both handlers' message loops are upstream's own and carry no
-containment: ``handle_message`` dispatches client-supplied values straight into
-indexing and mapping lookups, so a frame that is not the object the dispatcher
-assumes - a JSON scalar or array, an unhashable operation id, a missing or
-non-mapping payload - raises a raw ``TypeError``/``KeyError`` out of the loop and
-kills the connection task. The socket then sits OPEN with nothing reading it, a client-controlled dead
+task.** Both handlers' message loops are upstream's own: transport-ws's
+``handle_message`` closes ``4400`` on a ``KeyError`` (a frame missing a field it
+reads) and catches nothing else, and legacy ``graphql-ws``'s catches nothing. A frame
+that is not the object the dispatcher assumes - a JSON scalar or array, an
+unhashable operation id, a non-mapping payload, and on legacy a missing field -
+raises a raw ``TypeError``/``KeyError`` out of the loop and kills the connection task.
+The socket then sits OPEN with nothing reading it, a client-controlled dead
 connection the ASGI server never reclaims. Both generated handler subclasses
 therefore override ``handle`` (not ``handle_message``: the ``RecursionError`` a
 pathologically nested document raises inside ``iter_json`` unwinds the loop
@@ -539,11 +540,12 @@ _INTERNAL_ERROR_CLOSE_CODE = 1011
 _INTERNAL_ERROR_CLOSE_REASON = "Internal error"
 
 #: The exception classes a hostile or malformed FRAME actually raises out of
-#: either dispatch loop, and therefore the ones the invalid-message close speaks
+#: a dispatch loop, and therefore the ones the invalid-message close speaks
 #: for: ``TypeError`` (indexing or hashing a value that is not the object the
 #: dispatcher assumes - a JSON scalar or array frame, an unhashable operation id,
-#: a non-mapping payload), ``KeyError`` (a frame missing a field the dispatcher
-#: reads unconditionally - no ``type``, no ``payload``, no ``id``), and
+#: a non-mapping payload), ``KeyError`` (a legacy frame missing a field the
+#: dispatcher reads unconditionally - no ``type``, no ``payload``, no ``id``;
+#: transport-ws closes ``4400`` on its own ``KeyError``), and
 #: ``RecursionError`` (a document nested past the parser's stack budget, raised
 #: inside the ``async for`` over ``iter_json``).
 #: The type determines the refusal. A server-side exception in the frame-shape
@@ -1200,13 +1202,13 @@ async def _contain_message_loop_failure(
     """Run a handler's message ``loop``; refuse the connection if it escapes, saying whose fault.
 
     The wire boundary for what a frame can BE: a client-supplied frame is
-    untrusted input, and this is where its shape failures end. Neither protocol
-    handler's own message loop carries containment - ``handle_message``
-    dispatches client-supplied values straight into indexing and mapping
-    lookups, and a frame that is not the object the protocol's dispatcher
-    assumes (a JSON scalar or array instead of an object, an unhashable
-    operation id, a missing or non-mapping payload) raises a raw ``TypeError``
-    / ``KeyError`` out of the loop and kills the connection task. The socket
+    untrusted input, and this is where its shape failures end. Upstream's
+    ``handle_message`` dispatches client-supplied values straight into indexing
+    and mapping lookups; transport-ws's catches a ``KeyError`` alone and legacy's
+    nothing, so a frame that is not the object the protocol's dispatcher assumes
+    (a JSON scalar or array instead of an object, an unhashable operation id, a
+    non-mapping payload, a missing legacy field) raises a raw ``TypeError`` /
+    ``KeyError`` out of the loop and kills the connection task. The socket
     then sits OPEN with nothing reading it: no close, no frames, no teardown -
     a client-controlled dead connection the ASGI server will never reclaim.
 

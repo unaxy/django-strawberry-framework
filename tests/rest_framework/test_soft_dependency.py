@@ -1,6 +1,6 @@
 """The DRF soft-dependency import guard.
 
-Covers the ``rest_framework/__init__.py::require_drf()`` guard + the root
+Covers the ``rest_framework/__init__.py`` import guard + the root
 ``django_strawberry_framework.__getattr__`` plumbing:
 
 - ``import django_strawberry_framework`` succeeds without DRF;
@@ -14,7 +14,7 @@ Covers the ``rest_framework/__init__.py::require_drf()`` guard + the root
 
 DRF is INSTALLED in the test env, so absence is SIMULATED via the shared
 ``sys.modules["rest_framework"] = None`` sentinel (``tests/_soft_dependency.py``), which
-raises ``ImportError`` for ``require_drf()``'s import. The eviction discipline is strict -
+raises ``ImportError`` for the guard's import. The eviction discipline is strict -
 both ``rest_framework*`` AND ``django_strawberry_framework.rest_framework*`` are evicted
 and restored (the two-sided restore) so this test does not poison sibling tests that DO
 use DRF - and the fixture defensively
@@ -49,7 +49,7 @@ def _simulate_drf_absent() -> Iterator[None]:
     """Simulate DRF absence via the shared ``sys.modules[...] = None`` sentinel; restore on teardown.
 
     Evicts the framework's own ``rest_framework`` subpackage too so the module-body
-    ``require_drf()`` guard re-executes on the next import (the package/sets import tests
+    import guard re-executes on the next import (the package/sets import tests
     depend on it), and defensively clears any bound root ``SerializerMutation`` attribute
     (the non-memoizing ``__getattr__`` never binds one, but the delete keeps the absent
     path clean even if a prior test mutated globals). The two-sided restore belongs to the

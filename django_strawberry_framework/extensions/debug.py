@@ -98,6 +98,7 @@ import threading
 import traceback
 from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import accumulate
 from typing import TYPE_CHECKING, TypedDict
 
 from django.db import connections
@@ -114,7 +115,7 @@ from django_strawberry_framework.utils._narrowing import list_of, read_attr
 from .operation_state import OperationState, _OperationBoundExtension
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterator, Mapping, Sequence
 
     from django.db.backends.base.base import BaseDatabaseWrapper
     from strawberry.types import ExecutionContext
@@ -414,6 +415,11 @@ def _row_cost(row: "Mapping[str, object]") -> int:
     return sum(len(value) for value in row.values() if isinstance(value, str))
 
 
+def _affordable(rows: "Sequence[Mapping[str, object]]", budget: int) -> int:
+    """Return how many leading ``rows`` fit ``budget`` characters together."""
+    return sum(total <= budget for total in accumulate(map(_row_cost, rows)))
+
+
 def _apply_payload_caps(
     sql_rows: "list[_DebugSQLRow]",
     exception_rows: "list[_DebugExceptionRow]",
@@ -445,22 +451,10 @@ def _apply_payload_caps(
         }
         for row in exception_rows[:_MAX_EXCEPTION_ROWS]
     ]
-    remaining = _MAX_PAYLOAD_TEXT_CHARS
-    admitted_exceptions: list[_DebugExceptionRow] = []
-    for exception_row in truncated_exceptions:
-        cost = _row_cost(exception_row)
-        if cost > remaining:
-            break
-        remaining -= cost
-        admitted_exceptions.append(exception_row)
-    admitted_sql: list[_DebugSQLRow] = []
-    for sql_row in truncated_sql:
-        cost = _row_cost(sql_row)
-        if cost > remaining:
-            break
-        remaining -= cost
-        admitted_sql.append(sql_row)
-    return {"sql": admitted_sql, "exceptions": admitted_exceptions}
+    exceptions = truncated_exceptions[: _affordable(truncated_exceptions, _MAX_PAYLOAD_TEXT_CHARS)]
+    remaining = _MAX_PAYLOAD_TEXT_CHARS - sum(map(_row_cost, exceptions))
+    sql = truncated_sql[: _affordable(truncated_sql, remaining)]
+    return {"sql": sql, "exceptions": exceptions}
 
 
 def _serialized_sql_row_or_dropped(

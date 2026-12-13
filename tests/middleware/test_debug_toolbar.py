@@ -108,7 +108,7 @@ def _simulated_toolbar_absence() -> Generator[None, None, None]:
     """Simulate toolbar absence with the shared ``sys.modules["debug_toolbar"] = None`` sentinel.
 
     Importlib-compatible by construction (spec-042 Decision 9):
-    ``require_debug_toolbar()`` imports via ``importlib.import_module``, which never
+    the leaf's guard imports via ``importlib.import_module``, which never
     consults ``builtins.__import__`` - so the ``None`` sentinel, not an
     ``__import__`` block, is the technique that makes ``import_module`` raise
     ``ModuleNotFoundError`` for the guard to wrap. Eviction + two-sided restore are
@@ -143,7 +143,7 @@ def test_package_and_middleware_imports_stay_clean_without_toolbar() -> None:
 def test_leaf_import_raises_install_hint_when_toolbar_absent() -> None:
     """The leaf import raises the HINT-carrying ImportError, cause chained.
 
-    The hint (not a bare ``ModuleNotFoundError``) proves ``require_debug_toolbar()``
+    The hint (not a bare ``ModuleNotFoundError``) proves the leaf's guard
     wrapped the absence - which the ``None`` sentinel makes possible and a
     ``builtins.__import__`` block would not.
     """
@@ -171,7 +171,7 @@ def test_broken_toolbar_install_propagates_raw_import_error(toolbar_leaf: Module
 
     The guard imports only the TOP-LEVEL package, so with ``debug_toolbar``
     importable but its ``middleware`` submodule broken,
-    ``require_debug_toolbar()`` passes and the leaf's own statement import
+    the guard passes and the leaf's own statement import
     fails - naming the real missing module, WITHOUT the install hint (a broken
     install is never misreported as "not installed"). The raw statement-import
     error propagates unwrapped, so - unlike the absent-install guarded raise - it
@@ -213,15 +213,6 @@ def test_leaf_import_requires_debug_toolbar_in_installed_apps() -> None:
             pytest.raises(ImproperlyConfigured, match="INSTALLED_APPS"),
         ):
             importlib.import_module(_LEAF)
-
-
-def test_require_debug_toolbar_guard_unit(toolbar_leaf: ModuleType) -> None:
-    """The thin-wrapper contract - module identity when present, hint when absent."""
-    assert call_method(toolbar_leaf, "require_debug_toolbar") is sys.modules["debug_toolbar"]
-    with _simulated_toolbar_absence():
-        with pytest.raises(ImportError, match=_HINT_SUBSTRING) as excinfo:
-            call_method(toolbar_leaf, "require_debug_toolbar")
-        assert isinstance(excinfo.value.__cause__, ImportError)
 
 
 def test_install_hint_floor_matches_the_pyproject_dev_group_row(toolbar_leaf: ModuleType) -> None:

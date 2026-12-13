@@ -2354,13 +2354,15 @@ def test_a_scalar_where_a_list_is_declared_is_charged_as_one_item() -> None:
 
 
 def test_scalar_list_coercion_charges_synthetic_lists_as_input_nodes() -> None:
-    """The coerced one-item list itself counts toward the input-node budget."""
+    """The coerced one-item list itself counts toward the input-node budget.
+
+    The bare value is charged as itself, the coerced list, and the list's one item:
+    three nodes.
+    """
+    document = "query T($t: [String!]) { echo(tags: $t) }"
+    _charge(document, {"t": "solo"}, policy=ResourcePolicy(max_input_nodes=3))
     with pytest.raises(ResourceLimitExceeded) as caught:
-        _charge(
-            "query T($t: [String!]) { echo(tags: $t) }",
-            {"t": "solo"},
-            policy=ResourcePolicy(max_input_nodes=1),
-        )
+        _charge(document, {"t": "solo"}, policy=ResourcePolicy(max_input_nodes=2))
     assert caught.value.bound == "max_input_nodes"
 
 

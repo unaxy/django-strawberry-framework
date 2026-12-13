@@ -21,7 +21,8 @@ toolbar's own (spec-042 Decision 6).
 ``django-debug-toolbar`` is a SOFT dependency (the package's third, after
 djangorestframework and channels). Importing THIS leaf module is the opt-in
 boundary - Django's ``MIDDLEWARE`` dotted path reaches it via ``import_string``
-at server startup - so ``require_debug_toolbar()`` runs at module import time
+at server startup - so its ``utils/imports.py::require_optional_module`` guard runs at
+module import time
 (the ``rest_framework/`` shape, spec-042 Decision 5) and a toolbar-less machine
 gets one actionable install-hint ``ImportError`` at the first moment the
 integration is reached for, while ``import django_strawberry_framework`` and
@@ -68,7 +69,6 @@ from django_strawberry_framework.utils.imports import DEBUG_TOOLBAR_FLOOR, requi
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from types import ModuleType
 
     from debug_toolbar.panels import Panel
     from debug_toolbar.toolbar import DebugToolbar
@@ -80,7 +80,7 @@ if TYPE_CHECKING:
 _load_json: Callable[..., object] = json.loads
 
 # The single django-debug-toolbar install-hint string (spec-042 Decision 5).
-# Every toolbar-absent raise routes through ``require_debug_toolbar()`` so the
+# Every toolbar-absent raise routes through the import guard below so the
 # hint lives in exactly one source location. The hint interpolates the floor
 # constant ``utils/imports.py::DEBUG_TOOLBAR_FLOOR``.
 _DEBUG_TOOLBAR_INSTALL_HINT: str = (
@@ -103,18 +103,9 @@ _DEBUG_TOOLBAR_APP_HINT: str = (
 )
 
 
-def require_debug_toolbar() -> ModuleType:
-    """Import the top-level ``debug_toolbar`` package or raise an install-hint error.
-
-    ``utils/imports.py::require_optional_module`` converts an ``ImportError``
-    during that import into a new ``ImportError`` with the install hint and the
-    original exception as its cause. Later toolbar submodule imports propagate
-    their own errors. The wrapper runs the import on each call.
-    """
-    return require_optional_module("debug_toolbar", install_hint=_DEBUG_TOOLBAR_INSTALL_HINT)
-
-
-_debug_toolbar = require_debug_toolbar()
+# Import the top-level ``debug_toolbar`` package or raise the install-hint ``ImportError``
+# chaining the original; later toolbar submodule imports propagate their own errors.
+_debug_toolbar = require_optional_module("debug_toolbar", install_hint=_DEBUG_TOOLBAR_INSTALL_HINT)
 del _debug_toolbar  # only the raise is wanted; the module stays out of this namespace
 
 # Second wiring gate (spec-042 Error shapes): the top-level package imports, but

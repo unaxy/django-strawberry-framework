@@ -95,7 +95,7 @@ if TYPE_CHECKING:
 def __getattr__(name: str) -> Any:  # pyright: ignore[reportExplicitAny, reportAny]  # noqa: ANN401 - lazy re-export is whatever the attribute is
     """Resolve optional DRF exports by name through the subpackage's import guard.
 
-    Loading the ``rest_framework`` subpackage runs ``require_drf()``, which raises an
+    Loading the ``rest_framework`` subpackage runs that guard, which raises an
     install-hint ``ImportError`` when DRF is absent. An unrelated attribute miss raises
     the usual ``AttributeError``.
 

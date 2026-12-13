@@ -2883,7 +2883,7 @@ def test_each_floor_constant_matches_its_pyproject_dependency_row(row: str, cons
 
     Each ``*_FLOOR`` constant is interpolated into its package's install hints (the
     Channels router's, the router's broken-``strawberry.channels`` one, the toolbar
-    middleware's, ``require_drf()``'s, the keyset cursor's), so the hints cannot
+    middleware's, the ``rest_framework`` subpackage's, the keyset cursor's), so the hints cannot
     drift from each other, and nothing else compares the constant to its
     ``[project].dependencies`` or ``[dependency-groups].dev`` row: a bump on either
     side would otherwise be silent, and a hint could advise a version the install

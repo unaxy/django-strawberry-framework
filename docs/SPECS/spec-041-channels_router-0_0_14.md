@@ -98,7 +98,7 @@ used throughout the spec:
   `strawberry-django`'s `AuthGraphQLProtocolTypeRouter`. Read it before this spec when
   what you want is the shape rather than the reasoning.
 - [`SerializerMutation`][glossary-serializermutation] — the soft-dependency
-  precedent. Its `require_drf()` guard, single install-hint string, lazy
+  precedent. Its `rest_framework/` import guard, single install-hint string, lazy
   name-resolution through a PEP 562 `__getattr__`, and eviction-simulated absence
   tests are the architecture
   [Decision 5](#decision-5--soft-channels-dependency-a-lazy-module-__getattr__--one-require_channels-guard)
@@ -230,7 +230,7 @@ genuinely-unreachable-live case, not a live-first weakening
         [`utils/imports.py`][utils-imports]; `require_channels()` rides it.
         No `feature_label` parameter: the feature-specific text lives in the
         caller's `install_hint`, so a second label parameter would be unused
-        ceremony (the `require_drf()` shape passes its hint the same way)
+        ceremony (the `rest_framework/` guard passes its hint the same way)
         ([Decision 5](#decision-5--soft-channels-dependency-a-lazy-module-__getattr__--one-require_channels-guard)
         / Helper-reuse D-P1).
   - [ ] `django_strawberry_framework/routers.py` — the `require_channels()`
@@ -403,8 +403,8 @@ The repo facts the router rests on:
   **both** the `channels.*` imports and the `strawberry.channels` imports
   ([Decision 5](#decision-5--soft-channels-dependency-a-lazy-module-__getattr__--one-require_channels-guard)).
 - **The soft-dependency architecture is shared.**
-  [`rest_framework/__init__.py`][rf-init]'s `require_drf()` and this module's
-  `require_channels()` both wrap
+  [`rest_framework/__init__.py`][rf-init]'s import guard and this module's
+  `require_channels()` both call
   [`utils/imports.py::require_optional_module`][utils-imports], and the package
   root's PEP 562 [`__getattr__`][init] resolves the DRF names lazily so
   `import django_strawberry_framework` never pays the DRF import. Absence is
@@ -842,7 +842,7 @@ the same three-part architecture ([`spec-039`][spec-039] Decision 12, generalize
    fourth import-handling pattern beside that module's best-effort, loaded-only
    and strict helpers. The primitive takes **no `feature_label`**: the
    feature-specific text is entirely inside the caller's `install_hint`, so a
-   second label parameter would be dead ceremony (the `require_drf()` shape
+   second label parameter would be dead ceremony (the `rest_framework/` guard
    passes its hint the same way). The wrapper passes the single
    `_CHANNELS_INSTALL_HINT` string, which stays defined in `routers.py` (D2: one
    hint, one module constant) and **interpolates** the floor from
@@ -850,7 +850,7 @@ the same three-part architecture ([`spec-039`][spec-039] Decision 12, generalize
    governance row compares the constant to its [`pyproject.toml`][pyproject]
    dependency row, and prose restatements are ungated. No memoization: each access
    re-fires the guard so the absence test can evict modules and re-hit it, exactly
-   the [`require_drf()`][rf-init] contract.
+   the [`rest_framework/`][rf-init] guard's contract.
 2. **A lazy class, materialized on first access.** The class body subclasses
    `channels.routing.ProtocolTypeRouter`, so it **cannot** be defined at module
    import without paying the import. `routers.py` therefore defines the class
@@ -1231,8 +1231,8 @@ carries its reason.
   thin wrapper over it — `routers.py` must NOT hand-roll a fourth import-handling
   pattern. There is **no `feature_label`** parameter (the feature text lives in the
   caller's `install_hint`; an unused label is ceremony). The hint string itself stays
-  single-sited in `routers.py` as `_CHANNELS_INSTALL_HINT` (D2). `require_drf()`
-  wraps the same primitive with its own `_DRF_INSTALL_HINT`
+  single-sited in `routers.py` as `_CHANNELS_INSTALL_HINT` (D2). The `rest_framework/`
+  guard calls the same primitive with its own `_DRF_INSTALL_HINT`
   ([Decision 4](#decision-4--module-and-test-locations-a-top-level-routerspy-mirroring-both-upstreams-teststest_routerspy)
   / [Decision 5](#decision-5--soft-channels-dependency-a-lazy-module-__getattr__--one-require_channels-guard)).
 - [ ] **D-P2** — no local request decoders anywhere in this card: not in

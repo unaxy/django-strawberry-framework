@@ -2459,6 +2459,18 @@ def test_a_directive_value_on_a_type_system_definition_is_charged() -> None:
     _assert_over_bytes(_post("/rp-values/", query))
 
 
+def test_the_last_over_bound_directive_on_a_type_system_definition_is_reported() -> None:
+    """A definition's directives are charged last first, so the later breach is the one reported."""
+    longer = _OVER_BYTES + "y"
+    query = '{ __typename } scalar S @specifiedBy(url: "%s") @specifiedBy(url: "%s")' % (
+        _OVER_BYTES,
+        longer,
+    )
+    extensions = _rejection(_post("/rp-values/", query))
+    assert extensions["bound"] == "max_scalar_bytes"
+    assert extensions["charged"] == len(longer)
+
+
 def test_a_literal_in_an_operation_the_request_did_not_select_is_charged() -> None:
     """Validation walks every definition in the document, not only the selected one."""
     query = 'query A { __typename } query B { __type(name: "%s") { name } }' % _OVER_BYTES

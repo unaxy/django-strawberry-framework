@@ -129,7 +129,7 @@ with Django's `HistoryEntry` app-label `RuntimeError`, which never names the mis
 not self-actionable. The `apps.is_installed("debug_toolbar")` gate raising `ImproperlyConfigured`
 is the module's one step outside the pure-`ImportError` model, and it is not an inconsistency: an
 `INSTALLED_APPS` omission is a settings error and `ImproperlyConfigured` is Django's idiom for
-it, while the "top-level package only" scope still governs `require_debug_toolbar()`'s *import*
+it, while the "top-level package only" scope still governs the *import*
 guard — a separate concern from the *wiring* gate.
 
 **Why the three-places rule names the gated trio by mechanism, not by count.** The dev-group
@@ -219,8 +219,8 @@ Spec: [Decision 9][d9].
 - **Uninstall-based absence testing (a separate no-toolbar CI job).** The DRF and channels
   precedents both chose simulation (one env, one `uv run pytest` gate, no matrix).
 - **A `builtins.__import__` block for the absence simulation.** A no-op for this guard:
-  `require_debug_toolbar()` is a
-  [`require_optional_module`][glossary-require-optional-module] wrapper, i.e. an
+  the leaf's guard is a
+  [`require_optional_module`][glossary-require-optional-module] call, i.e. an
   `importlib.import_module("debug_toolbar")` call, and `importlib` routes through
   `importlib._bootstrap._gcd_import` without consulting `builtins.__import__`. Under the block the
   guard re-imports the still-installed toolbar and any raise comes from a later hintless
@@ -389,7 +389,7 @@ in the spec.
 [d2]: ../spec-042-debug_toolbar-0_0_14.md#decision-2--card-scope-boundary-the-server-side-toolbar-integration-ships-the-in-response-surface-and-async-verification-stay-out
 [d3]: ../spec-042-debug_toolbar-0_0_14.md#decision-3--the-symbol-is-debugtoolbarmiddleware--same-class-name-distinctly-ours-dotted-path
 [d4]: ../spec-042-debug_toolbar-0_0_14.md#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware
-[d5]: ../spec-042-debug_toolbar-0_0_14.md#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape
+[d5]: ../spec-042-debug_toolbar-0_0_14.md#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape
 [d6]: ../spec-042-debug_toolbar-0_0_14.md#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types
 [d7]: ../spec-042-debug_toolbar-0_0_14.md#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned
 [d8]: ../spec-042-debug_toolbar-0_0_14.md#decision-8--the-introspection-query-skip-is-preserved-verbatim

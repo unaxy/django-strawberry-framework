@@ -260,8 +260,8 @@ def require_channels() -> ModuleType:
 
     A thin wrapper over the shared optional-import owner
     (``utils/imports.py::require_optional_module``) passing this module's
-    ``_CHANNELS_INSTALL_HINT`` string - the ``require_drf()`` contract
-    generalized (spec-041 Decision 5). No memoization: each access re-fires the
+    ``_CHANNELS_INSTALL_HINT`` string - the ``rest_framework/__init__.py`` guard's
+    contract generalized (spec-041 Decision 5). No memoization: each access re-fires the
     guard so eviction-based absence tests can re-hit it in one process.
     """
     return require_optional_module("channels", install_hint=_CHANNELS_INSTALL_HINT)

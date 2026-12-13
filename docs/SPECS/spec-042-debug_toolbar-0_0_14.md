@@ -27,7 +27,7 @@ middleware lifecycle; the package contributes exactly the two overrides upstream
 contributes — Strawberry-view tagging and payload injection — plus the
 template that teaches the toolbar's frontend to consume the injected payload.
 `django-debug-toolbar` is a **[soft dependency][glossary-soft-dependency]**
-([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)) —
+([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)) —
 the package's third, after `djangorestframework` ([`spec-039`][spec-039]) and
 `channels` ([`spec-041`][spec-041]): `import django_strawberry_framework` and
 `import django_strawberry_framework.middleware` both succeed without it, and the
@@ -94,16 +94,15 @@ used throughout the spec:
   does NOT use it. The middleware module is a dedicated leaf whose import is
   itself the opt-in (the `rest_framework/` shape), so the guard runs at module
   import time
-  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
 - [Eviction-simulated absence][glossary-eviction-simulated-absence] — the test
   discipline for the toolbar-absent path: strict `sys.modules` eviction with the
   **two-sided** (parent-attribute) restore and an importlib-compatible
   `sys.modules["debug_toolbar"] = None` sentinel, through the shared
   `tests/_soft_dependency.py` helpers every soft-dependency suite uses (Decision 9).
 - [`require_optional_module`][glossary-require-optional-module] — the raising
-  optional-import primitive in [`utils/imports.py`][utils-imports];
-  `require_debug_toolbar()` is a thin wrapper over it, never a hand-rolled
-  import pattern of its own.
+  optional-import primitive in [`utils/imports.py`][utils-imports]; the toolbar
+  leaf calls it at import time, never a hand-rolled import pattern of its own.
 - [Joint version cut][glossary-joint-version-cut] — why no slice here bumps the
   version: the joint `0.0.14` cut owns the version and the release-status flips
   ([Decision 10](#decision-10--version-bumps-are-owned-by-the-joint-0014-cut)).
@@ -136,7 +135,7 @@ used throughout the spec:
   `0.0.14` predecessor whose soft-`channels` work built the guard primitive and
   the two-sided-restore test discipline this card reuses.
 - [`SerializerMutation`][glossary-serializermutation] — the original
-  soft-dependency precedent (`require_drf()`, the `_HINT_SUBSTRING` drift-check
+  soft-dependency precedent (the `rest_framework/` import guard, the `_HINT_SUBSTRING` drift-check
   discipline, the import-time-guard-in-a-leaf-package shape this card's
   Decision 5 mirrors).
 - [`TestClient`][glossary-testclient] / [`GraphQLTestCase`][glossary-graphqltestcase]
@@ -186,7 +185,7 @@ request tests.
         upstream's `django-debug-toolbar>=6.0.0` declaration is deliberately
         **not** copied: a `6.0.0` floor would let a Django 6.0 user follow the
         package's own install hint into an unsupported toolbar
-        ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+        ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
         The three-places-that-must-agree rule applies — the dev-group specifier,
         `utils/imports.py::DEBUG_TOOLBAR_FLOOR` (which the
         `_DEBUG_TOOLBAR_INSTALL_HINT` string interpolates), and the re-typed
@@ -217,9 +216,8 @@ request tests.
         toolbar-less machine
         ([Decision 4](#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware)).
   - [ ] `django_strawberry_framework/middleware/debug_toolbar.py` — the
-        `require_debug_toolbar()` guard (a thin
-        [`require_optional_module`][glossary-require-optional-module] wrapper;
-        one `_DEBUG_TOOLBAR_INSTALL_HINT` string, no memoization) executed **at
+        [`require_optional_module`][glossary-require-optional-module] guard
+        (one `_DEBUG_TOOLBAR_INSTALL_HINT` string, no memoization) executed **at
         module import time**, then the `apps.is_installed("debug_toolbar")`
         wiring gate, both before the `debug_toolbar` imports the class body
         needs; the `_HTML_TYPES` constant; the module-level `_get_payload`
@@ -231,7 +229,7 @@ request tests.
         inject the `debugToolbar` payload into Strawberry-view JSON operation
         responses; skip introspection queries; refresh `Content-Length` on both
         mutation paths)
-        ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)
+        ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)
         / [Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types)
         / [Decision 7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned)
         / [Decision 8](#decision-8--the-introspection-query-skip-is-preserved-verbatim)).
@@ -381,8 +379,8 @@ uninstalling anything.
 - **The soft-dependency architecture is shared.**
   [`utils/imports.py`][utils-imports]'s
   [`require_optional_module(module_name, *, install_hint)`][glossary-require-optional-module]
-  backs `require_drf()`, `require_channels()` in [`routers.py`][routers], and
-  `require_debug_toolbar()`; the absence suites share `tests/_soft_dependency.py`
+  backs the `rest_framework/` and toolbar-leaf import guards and
+  `require_channels()` in [`routers.py`][routers]; the absence suites share `tests/_soft_dependency.py`
   ([eviction-simulated absence][glossary-eviction-simulated-absence] with the
   two-sided parent-attribute restore and the `None` sentinel).
 - **The whole test suite runs against fakeshop settings, which wire the toolbar.**
@@ -406,7 +404,7 @@ uninstalling anything.
    actually imports the middleware module — which is what Django's `MIDDLEWARE`
    setting does at startup, so a consumer who lists the dotted path without the
    dependency gets one actionable error naming the floor
-   ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+   ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
 3. **One-line migration.** A `strawberry-graphql-django` migrant changes exactly
    one settings string —
    `"strawberry_django.middlewares.debug_toolbar.DebugToolbarMiddleware"` →
@@ -461,7 +459,7 @@ uninstalling anything.
   the package's DRF and channels precedents both rejected extras — an extra
   changes how consumers install, not whether the import needs guarding; rejected
   again in
-  [Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+  [Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
 - **Async-path verification.** The stock toolbar middleware is async-capable
   and the subclass inherits that; but the package's own test vehicle (fakeshop)
   is WSGI/sync, and this card asserts nothing about the toolbar under
@@ -645,7 +643,7 @@ predicate, so a dropped form fails its own rows and none can silently regress.
   extra and its docs gate who imports the module. This package's floor is
   "importable with zero optional dependencies"; the import stays
   at module top level (the class body needs it) but runs **behind the guard**
-  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
 - **The `middlewares/` (plural) package name.** The package's own subpackage
   names are singular-noun subsystems (`optimizer/`, `auth/`, `testing/`). Documented divergence, zero
   consumer impact — consumers type the dotted path once
@@ -653,7 +651,7 @@ predicate, so a dropped form fails its own rows and none can silently regress.
 - **Upstream's dependency floor.** `django-debug-toolbar>=6.0.0` is upstream's
   declaration; `6.0.0` predates the Django 6.0 classifier this package
   advertises, so the package's floor is `>=7.0.0`
-  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
 
 ## User-facing API
 
@@ -779,8 +777,8 @@ Consumer-visible behavior:
   is the error a deploying consumer follows — so it names the **one** floor
   the package verified, whose Django coverage reaches 6.0 and stops short of
   the `6.1` [`pyproject.toml`][pyproject] also advertises
-  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
-  `require_debug_toolbar()` runs first and imports **only the top-level
+  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
+  The import guard runs first and imports **only the top-level
   `debug_toolbar` package** (`require_optional_module("debug_toolbar", …)`), so
   it catches — and routes through the single hint, original `ImportError`
   chained (`__cause__`) — both a true absence **and** any `ImportError` raised
@@ -791,7 +789,7 @@ Consumer-visible behavior:
   optional imports, a genuine transitive failure would be mis-hinted as "not
   installed", and the guard would need widening — noted so the trade-off is
   explicit, not silent.
-- **Present-but-broken installs** — `require_debug_toolbar()` passes (the
+- **Present-but-broken installs** — the import guard passes (the
   top-level package imports) but a **class-body submodule import** then fails
   (`debug_toolbar.middleware` / `debug_toolbar.toolbar` / `strawberry.django.views`
   reshaped or half-installed). The guard does **not** cover these — it imported
@@ -805,7 +803,7 @@ Consumer-visible behavior:
   degraded path so the propagation shape is contractual, not accidental.
 - **`django-debug-toolbar` installed but `"debug_toolbar"` absent from
   `INSTALLED_APPS`** — a distinct, common misconfiguration (as likely as a
-  forgotten `debug_toolbar_urls()`): `require_debug_toolbar()` passes (the
+  forgotten `debug_toolbar_urls()`): the import guard passes (the
   top-level package imports), but the `debug_toolbar.middleware` import below
   reaches `debug_toolbar.models.HistoryEntry` (via `debug_toolbar.store`), and
   **defining a Django model whose app is not installed** raises Django's
@@ -818,7 +816,7 @@ Consumer-visible behavior:
   and names the fix. This is the one place the card diverges from a pure
   `ImportError` error model — an `INSTALLED_APPS` omission is a settings error
   and `ImproperlyConfigured` is Django's idiom for it; the earlier "top-level
-  package only" scope governs `require_debug_toolbar()`'s *import* guard, a
+  package only" scope governs the *import* guard, a
   separate concern from this *wiring* gate. The [Test plan](#test-plan) pins the
   shape (toolbar importable, app omitted, `ImproperlyConfigured` asserted).
 - **Middleware listed but the view never matches** (a consumer whose GraphQL
@@ -923,7 +921,7 @@ toolbar-free by construction. The module needs no `__all__` gymnastics and no
 `# noqa: F822`: unlike the router's [PEP 562 lazy
 export][glossary-pep-562-lazy-export], `DebugToolbarMiddleware` is a real
 module global once the module imports
-([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
 
 Alternatives rejected: [rationale][rationale-d3].
 
@@ -935,7 +933,7 @@ subpackage also holds [`spec-046`][spec-046]'s `request_body.py`). Two reasons:
 the leaf-module shape is what makes the import-time guard clean (the subpackage
 `__init__.py` stays importable while the leaf is the opt-in — the
 `rest_framework/` precedent,
-[Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape));
+[Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape));
 and upstream uses the same package-with-leaf shape (`middlewares/debug_toolbar.py`).
 The package name is **singular** `middleware/` where upstream is plural — the
 package's subpackage names are singular-noun subsystems (`optimizer/`, `auth/`,
@@ -965,7 +963,7 @@ shipped settings wire the toolbar ([Decision 9](#decision-9--test-strategy-live-
 
 Alternatives rejected: [rationale][rationale-d4].
 
-### Decision 5 — Soft `django-debug-toolbar` dependency: an import-time `require_debug_toolbar()` guard (the `rest_framework/` shape)
+### Decision 5 — Soft `django-debug-toolbar` dependency: an import-time `require_optional_module` guard (the `rest_framework/` shape)
 
 `django-debug-toolbar` joins `djangorestframework` and `channels` as the
 package's third [soft dependency][glossary-soft-dependency], with the
@@ -974,18 +972,17 @@ variant (the `rest_framework/` shape), not the router's [PEP 562
 lazy-symbol][glossary-pep-562-lazy-export] variant:
 
 1. **One guard, one hint — built on the shared optional-import owner.**
-   `middleware/debug_toolbar.py` defines `require_debug_toolbar()` as a thin
-   wrapper over
+   `middleware/debug_toolbar.py` calls
    [`require_optional_module`][glossary-require-optional-module]
    ([`utils/imports.py`][utils-imports] — no hand-rolled import pattern of its
    own), passing the single
    `_DEBUG_TOOLBAR_INSTALL_HINT` string naming the verified
    `django-debug-toolbar>=7.0.0` floor. No memoization: absence tests re-hit
-   the guard after eviction, the [`require_drf()`][rf-init] /
+   the guard after eviction, the [`rest_framework/`][rf-init] guard's /
    `require_channels()` contract.
 2. **The guard runs at module import time, and the class is a plain module
    global.** The module body is: the always-installed Django and Strawberry
-   imports (`strawberry.django.views` among them), then `require_debug_toolbar()`,
+   imports (`strawberry.django.views` among them), then the import guard,
    then the `apps.is_installed("debug_toolbar")` wiring gate
    ([Error shapes](#error-shapes)), then the `debug_toolbar.middleware` /
    `debug_toolbar.toolbar` imports, then `_HTML_TYPES`, `_get_payload`, and
@@ -1280,8 +1277,8 @@ parent package's `middleware` attribute is saved/restored alongside the
 `sys.modules` entries, putting the original module object back in both places,
 which closes the `pytest-xdist` order-dependence hole), and the absence itself
 simulated with an **importlib-compatible `sys.modules["debug_toolbar"] = None`
-sentinel**. The sentinel is load-bearing: `require_debug_toolbar()` is a thin
-[`require_optional_module`][glossary-require-optional-module] wrapper, i.e. an
+sentinel**. The sentinel is load-bearing: the import guard is a
+[`require_optional_module`][glossary-require-optional-module] call, i.e. an
 `importlib.import_module("debug_toolbar")` call, and `importlib` routes through
 `importlib._bootstrap._gcd_import` — it does **not** consult
 `builtins.__import__`. A `__import__` block is therefore a no-op for this guard: it
@@ -1331,7 +1328,7 @@ specified in the decisions cited; **no slice bumps the version** — the joint
 | --- | --- | --- |
 | [`pyproject.toml`][pyproject] + `uv.lock` | `django-debug-toolbar>=7.0.0` in `[dependency-groups].dev`, locked | 1 |
 | `django_strawberry_framework/middleware/__init__.py` | Subpackage marker, docstring only; imports nothing optional ([Decision 4](#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware)) | 1 |
-| `django_strawberry_framework/middleware/debug_toolbar.py` | `_DEBUG_TOOLBAR_INSTALL_HINT` / `require_debug_toolbar()` (thin [`require_optional_module`][glossary-require-optional-module] wrapper) executed at import; `_HTML_TYPES`; `_get_payload`; `DebugToolbarMiddleware` with `process_view` + `_postprocess` overrides ([Decision 3](#decision-3--the-symbol-is-debugtoolbarmiddleware--same-class-name-distinctly-ours-dotted-path) / [5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape) / [6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types) / [7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned) / [8](#decision-8--the-introspection-query-skip-is-preserved-verbatim)) | 1 |
+| `django_strawberry_framework/middleware/debug_toolbar.py` | `_DEBUG_TOOLBAR_INSTALL_HINT` / [`require_optional_module`][glossary-require-optional-module] guard executed at import; `_HTML_TYPES`; `_get_payload`; `DebugToolbarMiddleware` with `process_view` + `_postprocess` overrides ([Decision 3](#decision-3--the-symbol-is-debugtoolbarmiddleware--same-class-name-distinctly-ours-dotted-path) / [5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape) / [6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types) / [7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned) / [8](#decision-8--the-introspection-query-skip-is-preserved-verbatim)) | 1 |
 | `django_strawberry_framework/templates/django_strawberry_framework/debug_toolbar.html` | The GraphiQL-side JS asset, ported from [upstream][upstream-template] with the render path renamed ([Decision 4](#decision-4--module-template-and-test-locations-a-middleware-subpackage-an-in-package-template-asset-testsmiddleware)) | 1 |
 | `tests/middleware/__init__.py` + `tests/middleware/test_debug_toolbar.py` | The package tier of the [Test plan](#test-plan): the soft-dependency absence matrix, the coverage-only targeted units, and the template-port guard — the paths no live `/graphql/` request reaches ([Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)) | 1 |
 | `examples/fakeshop/test_query/test_debug_toolbar_api.py` | The live tier of the [Test plan](#test-plan): real fakeshop `/graphql/` traffic through the example's shipped toolbar wiring, incl. the panel-route fetch, the unrelated-JSON leak guard, the `Content-Encoding` rows, and the fixture's `DEBUG=True` + `config.urls` reload + cache save/clear/restore contract ([Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)) | 1 |
@@ -1348,9 +1345,9 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
 
 - [ ] **D1** — the guard rides
   [`django_strawberry_framework/utils/imports.py::require_optional_module`][glossary-require-optional-module]:
-  `require_debug_toolbar()` is a thin wrapper passing
+  the leaf calls it at import time passing
   `_DEBUG_TOOLBAR_INSTALL_HINT` — never a hand-rolled import pattern
-  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
 - [ ] **D2** — the install-hint string lives in exactly one module constant
   (`_DEBUG_TOOLBAR_INSTALL_HINT`), matched in tests by a **re-typed literal**
   (the `_HINT_SUBSTRING` drift-catch discipline the DRF
@@ -1369,7 +1366,7 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   class cache to manage**: unlike the router's `_router_class`, the class is a
   plain module global, so `sys.modules` eviction alone fully resets the
   module's state — one less moving part in the absence fixture
-  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+  ([Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
 - [ ] **D-N1** (non-reuse) — no re-implementation of anything
   `django-debug-toolbar` owns: no panel logic, no request-id assignment, no
   handle rendering, no history storage. The subclass calls
@@ -1392,7 +1389,7 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   toolbar-less machine.** Raises `ImportError` carrying the install hint, with
   the original chained — this IS the designed behavior (the module import is
   the opt-in,
-  [Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+  [Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
   The behavior matrix the tests pin: root package import → clean;
   `django_strawberry_framework.middleware` package import → clean; the leaf
   module import → `ImportError` with hint; `from django_strawberry_framework
@@ -1675,7 +1672,7 @@ two-sided restore with a `sys.modules["debug_toolbar"] = None` importlib sentine
    (`test_package_and_middleware_imports_stay_clean_without_toolbar`).
 10. `import django_strawberry_framework.middleware.debug_toolbar` raises
     `ImportError` whose message contains `django-debug-toolbar>=7.0.0` — the
-    **hint**, not the bare `ModuleNotFoundError` (proving `require_debug_toolbar()`
+    **hint**, not the bare `ModuleNotFoundError` (proving the import guard
     wrapped it) — matched against the **re-typed literal** in the test file (the
     `_HINT_SUBSTRING` discipline), with the original `ImportError` chained
     (`__cause__`) (`test_leaf_import_raises_install_hint_when_toolbar_absent`).
@@ -1688,7 +1685,7 @@ two-sided restore with a `sys.modules["debug_toolbar"] = None` importlib sentine
 
 **Test 11a — present-but-broken install (degraded path).** Leave the real top-level
 `debug_toolbar` importable but make its `middleware` submodule unimportable
-(`sys.modules["debug_toolbar.middleware"] = None`). `require_debug_toolbar()`
+(`sys.modules["debug_toolbar.middleware"] = None`). The import guard
 **passes** (it imports only the top-level package), then the leaf's own
 `from debug_toolbar.middleware import ...` statement fails: assert
 `import django_strawberry_framework.middleware.debug_toolbar` raises the **raw**
@@ -1705,7 +1702,7 @@ package and never misreports a broken install as "not installed".
 re-runs. (The inverse obligation holds too: the **first** leaf import in a process
 must happen with the app installed, because `debug_toolbar.middleware` defines a
 Django model, which is what the package tier's `toolbar_leaf` fixture owns.)
-`require_debug_toolbar()` **passes**, and — before the `debug_toolbar.middleware`
+The import guard **passes**, and — before the `debug_toolbar.middleware`
 import that would otherwise surface Django's cryptic `HistoryEntry` app-label
 `RuntimeError` — the `apps.is_installed("debug_toolbar")` gate raises
 `ImproperlyConfigured` naming the fix (asserted against the `INSTALLED_APPS`
@@ -1716,13 +1713,10 @@ model-registration `RuntimeError`.
 
 **Guard unit shape:**
 
-12. `require_debug_toolbar()` returns the imported `debug_toolbar` module when
-    present (identity with `sys.modules["debug_toolbar"]`), and under the `None`
-    sentinel raises the hint-carrying `ImportError` with the original chained — the
-    thin-wrapper contract over
-    [`require_optional_module`][glossary-require-optional-module], whose own unit
-    tests are not duplicated here (`test_require_debug_toolbar_guard_unit`). (Under
-    a `builtins.__import__` block this assertion would fail: the guard's
+12. The guard is a [`require_optional_module`][glossary-require-optional-module]
+    call, whose own unit tests are not duplicated here; tests 10 and 11 pin its
+    hint, its chained `__cause__` and the restored import. (Under a
+    `builtins.__import__` block test 10 would fail: the guard's
     `importlib.import_module` call bypasses the block and returns the still
     installed toolbar.)
 
@@ -1978,8 +1972,8 @@ each is in the [rationale][rationale-risks].
       (subclassing `debug_toolbar.middleware.DebugToolbarMiddleware`,
       overriding `process_view` + `_postprocess` per
       [Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types))
-      behind the import-time `require_debug_toolbar()` guard (a thin wrapper
-      over `django_strawberry_framework/utils/imports.py::require_optional_module` — Helper-reuse D1).
+      behind the import-time
+      `django_strawberry_framework/utils/imports.py::require_optional_module` guard (Helper-reuse D1).
 - [ ] The template asset ships at
       `django_strawberry_framework/templates/django_strawberry_framework/debug_toolbar.html`
       and the middleware renders it via `render_to_string(...)` into GraphiQL
@@ -2011,7 +2005,7 @@ each is in the [rationale][rationale-risks].
       django_strawberry_framework.middleware` succeed without it; importing the
       leaf module raises `ImportError` carrying the single install hint naming
       the verified floor (the card's DoD, sharpened by
-      [Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_debug_toolbar-guard-the-rest_framework-shape)).
+      [Decision 5](#decision-5--soft-django-debug-toolbar-dependency-an-import-time-require_optional_module-guard-the-rest_framework-shape)).
 - [ ] Strawberry-view detection targets `strawberry.django.views.BaseView`
       and is proven through fakeshop's real decorated URLconf
       ([Decision 7](#decision-7--strawberry-view-detection-issubclass-against-strawberrydjangoviewsbaseview-engine-owned)).

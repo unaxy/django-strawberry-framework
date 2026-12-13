@@ -487,33 +487,17 @@ class _ValueBudget:
                 )
                 continue
             if is_graphql_list(node_type):
-                list_type = node_type
                 # GraphQL coerces a bare value supplied for a list input into a
-                # one-item list. Charge that synthetic container just as the
-                # coerced value will be walked, including list-family bounds
-                # and one level of value depth. ``max_container_width`` is not
-                # charged: it is validated at or above 1, so a one-item
-                # container can never exceed it.
-                self.nodes += 1
-                self.policy.check(
-                    "max_input_nodes",
-                    self.nodes,
-                    "the request's argument values carry more input nodes than the policy allows",
-                )
-                self._charge_list_family(
-                    list_type.of_type,
-                    1,
-                    in_mutation=in_mutation,
-                    node_ids=node_ids,
-                    spec=spec,
-                )
+                # one-item list: that list is queued in its place, so it is charged
+                # as the container the coerced value is, a node and a level of
+                # value depth above the value.
                 stack.append(
                     (
-                        list_type.of_type,
-                        node_value,
-                        depth + 1,
-                        None,
-                        _nested_specs_map(spec),
+                        node_type,
+                        [node_value],
+                        depth,
+                        spec,
+                        spec_map,
                     ),
                 )
                 continue

@@ -46,7 +46,7 @@ STRAWBERRY_FLOOR = "0.328.0"
 # ``middleware/debug_toolbar.py``'s toolbar-absent hint.
 DEBUG_TOOLBAR_FLOOR = "7.0.0"
 
-# ``rest_framework/__init__.py``'s ``require_drf()`` hint.
+# ``rest_framework/__init__.py``'s DRF-absent hint.
 DRF_FLOOR = "3.17.0"
 
 # ``keyset.py``'s ``Meta.cursor_field`` hint (the AES-SIV floor).

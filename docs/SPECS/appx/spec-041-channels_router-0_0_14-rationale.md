@@ -125,8 +125,8 @@ Spec: [Decision 5][d5].
   it. Channels' own `[daphne]` extra keeps the floor and the daphne compatibility in one
   dependency row instead of two independently-drifting ones.
 - **A `feature_label` parameter on `require_optional_module`.** Dead ceremony: the
-  feature-specific text lives entirely in the caller's hint, which is how `require_drf()` passes
-  its own.
+  feature-specific text lives entirely in the caller's hint, which is how the `rest_framework/`
+  guard passes its own.
 - **A literal floor inside the hint string, checked by a test that reads `pyproject.toml`.** A
   test that reads the metadata to check a string is a second place to maintain; interpolating
   `CHANNELS_FLOOR` / `STRAWBERRY_FLOOR` from [`utils/imports.py`][utils-imports] leaves the hint
