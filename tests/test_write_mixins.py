@@ -742,6 +742,27 @@ def test_every_flavor_refuses_an_operation_outside_its_set_in_its_own_words(
 
 
 @pytest.mark.parametrize("flavor", _FLAVORS)
+def test_every_flavor_gates_an_operation_inherited_from_a_base_meta(flavor: str) -> None:
+    """``Meta.operation`` is read up the ``Meta`` MRO: an inherited value is gated like an own one."""
+    base, backing = _FLAVORS[flavor]
+
+    def declare(operation: str) -> type[DjangoMutation]:
+        shared = type("SharedMeta", (), {"operation": operation})
+
+        class CreateItem(base):
+            Meta = type("Meta", (shared,), backing())
+
+        return CreateItem
+
+    assert declare("create")._mutation_meta.operation == "create"
+    with pytest.raises(
+        ConfigurationError,
+        match=r"CreateItem\.Meta\.operation must be one of .*; got 'upsert'\.",
+    ):
+        _ = declare("upsert")
+
+
+@pytest.mark.parametrize("flavor", _FLAVORS)
 def test_every_flavor_refuses_a_lazy_text_operation(flavor: str) -> None:
     """A lazy translation spelling ``create`` is no ``str``: refused, never rendered and accepted."""
     with pytest.raises(ConfigurationError, match=r"Meta\.operation must be one of .*; got "):
