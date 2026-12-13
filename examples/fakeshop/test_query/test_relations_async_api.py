@@ -1350,10 +1350,11 @@ def test_list_field_resolver_returning_a_related_manager_reads_its_parent_throug
     query = strawberry.type(
         type("Query", (), {"__annotations__": {"lent": list[loan_type]}, "lent": lent}),
     )
+    optimizer_extension = DjangoOptimizerExtension()
     schema = DjangoSchema(
         query=query,
         config=strawberry_config(),
-        extensions=[DjangoOptimizerExtension] if optimizer == "on" else [],
+        extensions=[lambda: optimizer_extension] if optimizer == "on" else [],
         error_policy={"enabled": False},
     )
     post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload

@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 610 done, 89 to do. The CHANGELOG entries filed here moved to
+Progress: 611 done, 88 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4137,6 +4137,14 @@ Progress: 610 done, 89 to do. The CHANGELOG entries filed here moved to
   and the standing-doc row of `::test_an_unread_head_is_no_finding_in_a_synthetic_source_or_a_named_standing_doc`.
   Two verifier rounds (an ambiguous short spelling, the unpinned standing-doc scope, a `.py`-only exemption the docs
   called "a path"). No CHANGELOG entry (repo tooling)
+- [x] 1038. fixed: `examples/fakeshop/test_query/test_relations_async_api.py::test_list_field_resolver_returning_a_related_manager_reads_its_parent_through_the_hook`
+  builds its optimizer once beside the schema (`optimizer_extension = DjangoOptimizerExtension()`) and passes
+  `extensions=[lambda: optimizer_extension] if optimizer == "on" else []`, the per-site factory form spec-029 Decision 3
+  requires and `6839dc39` applied to the rest of that file, so
+  `tests/test_ci_governance.py::test_no_active_source_uses_a_forbidden_optimizer_extensions_form` passes again (it
+  failed at `fc25cd32` on the bare class item 1031 added); the six parametrizations keep their exact counts. FIX.md's
+  implementer verification list now names the governance rows a change can reach, since `work.py gate` and `commit`
+  run no pytest. No CHANGELOG entry (test only)
 
 ## To do: found along the way
 
@@ -4157,13 +4165,6 @@ reference only: main has been refactored since.
   (function-local models, a minimal `OrderSet` / `FilterSet` with `RelatedOrder` / `RelatedFilter`, a request in
   `context_value`), with production mutants on each seed, and state the limit in the OrderSet and FilterSet specs'
   homes for their async paths. Test and docs only; no CHANGELOG entry. Found fixing 1029
-- [ ] 1038. `examples/fakeshop/test_query/test_relations_async_api.py::test_list_field_resolver_returning_a_related_manager_reads_its_parent_through_the_hook`
-  (added by item 1031) builds its schema with `extensions=[DjangoOptimizerExtension]`, the bare-class form spec-029
-  Decision 3 forbids, so `tests/test_ci_governance.py::test_no_active_source_uses_a_forbidden_optimizer_extensions_form`
-  fails at `fc25cd32` ("bare class in a sequence"), a day after `6839dc39` cleaned the same form out of that file.
-  Build the optimizer once beside the schema and pass `lambda: optimizer_extension`. `work.py gate` and `commit` run no
-  pytest, so FIX.md's implementer and verifier verification lists name that governance row for any change that
-  builds a test schema. Found by the two-day review of `5828539b..fc25cd32`
 - [ ] 1039. `tests/test_work.py::test_commit_checks_audit_each_committed_workflow_and_no_other_file` (`7e055555`)
   runs the `zizmor` binary through `work.commit_checks`, but `pyproject.toml` installs `zizmor` only for
   `python_version >= '3.11'` and the test has no version guard, so the `django.yml` 3.10 floor cells raise
