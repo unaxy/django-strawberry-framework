@@ -27,6 +27,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import inspect
+import textwrap
 import types
 from typing import TYPE_CHECKING, TypeVar
 
@@ -213,13 +214,13 @@ def _syntax_shape(node: object) -> object:
     return node
 
 
-def source_digest(source: str) -> str:
-    """Hash the docstring-free syntax (sha256) of the one function ``source`` defines."""
-    function = ast.parse(source).body[0]
-    for node in ast.walk(function):
+def source_digest(function: types.FunctionType | types.CodeType) -> str:
+    """Hash the docstring-free syntax (sha256) of ``function``'s ``inspect.getsource`` text."""
+    defined = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
+    for node in ast.walk(defined):
         if (
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and ast.get_docstring(node) is not None
         ):
             del node.body[0]
-    return hashlib.sha256(repr(_syntax_shape(function)).encode()).hexdigest()
+    return hashlib.sha256(repr(_syntax_shape(defined)).encode()).hexdigest()

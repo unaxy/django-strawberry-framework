@@ -10,7 +10,7 @@ no-Meta bases; function-local UNRESOLVED forward refs; a cross-module
 ``strawberry.lazy`` relation (no fakeshop type declares one); direct ``relay.Node``
 inheritance; a ``Meta.name`` / ``__name__`` collision; the ``ImageField`` path opt-in
 (no shipped type opts an image column in); helper rendering
-(``_sdl_type_name``, ``_render_annotation``, ``_scalar_name``); and the
+(``_sdl_type_name``, ``_graphql_type``); and the
 ``ArrayField`` / ``HStoreField`` converter rows, which only PostgreSQL columns
 reach. A process-wide name converter in fakeshop would change the shipped SDL.
 The relation-pk rows read real library models (the ``PatronProfile.patron``
@@ -37,16 +37,15 @@ from django.db import models
 from django.utils.module_loading import import_string
 from strawberry import relay
 from strawberry.schema.name_converter import NameConverter
-from strawberry.types.base import StrawberryObjectDefinition
+from strawberry.types.base import StrawberryList, StrawberryObjectDefinition, StrawberryOptional
 from typing_extensions import override
 
 from django_strawberry_framework import DjangoType, finalize_django_types, strawberry_config
 from django_strawberry_framework.management.commands.inspect_django_type import (
     _NOT_PUBLISHED,
     Command,
-    _render_annotation,
+    _graphql_type,
     _scalar_converter,
-    _scalar_name,
     _sdl_type_name,
     _strawberry_field_type,
 )
@@ -63,8 +62,8 @@ if TYPE_CHECKING:
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
 
-# The namer a ``--schema``-less run uses: Strawberry's converter for a ``strawberry_config()`` schema.
-_COLD_NAMER = partial(_scalar_name, converter=_scalar_converter(None))
+# The renderer a ``--schema``-less run uses: Strawberry's converter for a ``strawberry_config()`` schema.
+_COLD_RENDERER = partial(_graphql_type, _scalar_converter(None))
 
 
 def _make_test_module(monkeypatch: pytest.MonkeyPatch, **attrs: object) -> types.ModuleType:
@@ -375,12 +374,6 @@ def test_sdl_type_name_ignores_inherited_strawberry_definition() -> None:
     assert "__strawberry_definition__" not in PendingChild.__dict__
     definition = PendingChild.__django_strawberry_definition__
     assert _sdl_type_name(PendingChild, definition, NameConverter()) == "PendingAlias"
-
-
-def test_render_annotation_renders_multi_member_union() -> None:
-    # A consumer-authored union annotation (>1 non-None member) renders each
-    # member name joined by " | " with no trailing "!" on the members.
-    assert _render_annotation(int | str, _COLD_NAMER) == "Int | String"
 
 
 def test_inspect_unresolved_forward_ref_relation_raises_command_error() -> None:
@@ -1033,7 +1026,7 @@ def test_bare_name_meta_name_collision_with_python_name_is_ambiguous() -> None:
     assert "fully-dotted object paths" in message
 
 
-def test_scalar_name_uses_custom_scalar_definition_name() -> None:
+def test_graphql_type_uses_custom_scalar_definition_name() -> None:
     """A custom scalar wrapper reports its explicit SDL name, never its object repr."""
 
     class TokenValue:
@@ -1042,30 +1035,41 @@ def test_scalar_name_uses_custom_scalar_definition_name() -> None:
     with pytest.warns(DeprecationWarning, match=r"Passing a class to strawberry\.scalar\(\)"):
         token = strawberry.scalar(TokenValue, name="OpaqueToken", serialize=str)
 
-    assert _COLD_NAMER(token) == "OpaqueToken"
+    assert _COLD_RENDERER(token) == "OpaqueToken!"
 
 
-def test_scalar_name_uses_named_union_metadata() -> None:
+def test_graphql_type_uses_named_union_metadata() -> None:
     """A finalized named union leaf reports its SDL name, never its object repr."""
-    assert _COLD_NAMER(strawberry.union("SearchResult")) == "SearchResult"
+    assert _COLD_RENDERER(strawberry.union("SearchResult")) == "SearchResult!"
 
 
-def test_scalar_name_falls_back_to_dunder_name_for_definitionless_type() -> None:
-    """A mapless leaf with no Strawberry definition falls back to ``__name__``."""
-
-    class UnmappedCustomScalar:
-        pass
-
-    assert _COLD_NAMER(UnmappedCustomScalar) == "UnmappedCustomScalar"
+class _Nameless:
+    @override
+    def __str__(self) -> str:
+        return "nameless-leaf"
 
 
-def test_scalar_name_reads_a_non_class_leaves_declared_name_or_its_text() -> None:
-    """A non-class leaf reports its stored ``__name__``, else its own text."""
+@pytest.mark.parametrize(
+    ("field_type", "expected"),
+    [
+        (type("UnmappedCustomScalar", (), {}), "UnmappedCustomScalar!"),
+        (NewType("OpaqueId", str), "OpaqueId!"),
+        (_Nameless(), "nameless-leaf!"),
+        (StrawberryOptional(StrawberryList(type("Unmapped", (), {}))), "[Unmapped!]"),
+    ],
+    ids=[
+        "definitionless-class",
+        "unregistered-newtype",
+        "non-class",
+        "optional-list",
+    ],
+)
+def test_graphql_type_names_a_leaf_strawberry_cannot_convert(
+    field_type: object,
+    expected: str,
+) -> None:
+    """A leaf the cold converter has no scalar for prints its declared name, else its text.
 
-    class _Nameless:
-        @override
-        def __str__(self) -> str:
-            return "nameless-leaf"
-
-    assert _COLD_NAMER(NewType("OpaqueId", str)) == "OpaqueId"
-    assert _COLD_NAMER(_Nameless()) == "nameless-leaf"
+    A project ``extra_scalar_map`` scalar inspected without ``--schema`` is such a leaf.
+    """
+    assert _COLD_RENDERER(field_type) == expected

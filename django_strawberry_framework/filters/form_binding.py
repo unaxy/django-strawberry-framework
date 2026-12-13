@@ -206,10 +206,6 @@ class _WidgetData(Mapping[str, object]):
         return len(dict.fromkeys((*self._current, *self._entries)))
 
     @override
-    def __contains__(self, key: object) -> bool:
-        return key in self._entries or key in self._current
-
-    @override
     def get(self, key: str, default: object = None) -> object:
         if key in self._entries:
             return self._entries[key]
@@ -242,7 +238,7 @@ class _ListedWidgetData(_WidgetData):
 
 @dataclass(eq=False, repr=False)
 class _AliasedWidgetData(Mapping[str, object]):
-    """Re-key one raw input without reading, copying or regrouping any values."""
+    """Re-key one raw input, reading only requested keys and never copying or regrouping values."""
 
     _current: Mapping[str, object]
     _alias: str
@@ -263,10 +259,6 @@ class _AliasedWidgetData(Mapping[str, object]):
     @override
     def __len__(self) -> int:
         return len(dict.fromkeys((*self._current, self._alias)))
-
-    @override
-    def __contains__(self, key: object) -> bool:
-        return self._source in self._current if key == self._alias else key in self._current
 
     @override
     def get(self, key: str, default: object = None) -> object:

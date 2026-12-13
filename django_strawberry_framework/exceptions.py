@@ -73,25 +73,16 @@ class ConfigurationError(DjangoStrawberryFrameworkError):
     """
 
 
-def _model_label(model: object) -> str:
-    """Return a model's ``app_label.ModelName``, or the value's kind when it has no ``_meta.label``."""
+def _label(value: object, attr: str, *, meta: bool = False) -> str:
+    """Return ``value``'s (with ``meta``, its ``_meta``'s) ``str`` ``attr``, else the value's kind.
+
+    A model labels as ``_meta.label`` (``app_label.ModelName``), a Django field as its ``name``.
+    """
     from .utils import introspection  # noqa: PLC0415 - import cycle
 
-    meta = introspection.mro_attr(model, "_meta")
-    label = None if meta is None else getattr(meta, "label", None)
-    if isinstance(label, str):
-        return introspection.text(label, fallback=introspection.kind(model))
-    return introspection.kind(model)
-
-
-def _terminal_label(terminal: object) -> str:
-    """Return a Django field's ``name``, or the value's kind for anything else."""
-    from .utils import introspection  # noqa: PLC0415 - import cycle
-
-    name = getattr(terminal, "name", None)
-    if isinstance(name, str):
-        return introspection.text(name, fallback=introspection.kind(terminal))
-    return introspection.kind(terminal)
+    label = getattr(introspection.mro_attr(value, "_meta") if meta else value, attr, None)
+    kind = introspection.kind(value)
+    return introspection.text(label, fallback=kind) if isinstance(label, str) else kind
 
 
 class PathResolutionError(_PickledByArguments, ConfigurationError):
@@ -125,7 +116,7 @@ class PathResolutionError(_PickledByArguments, ConfigurationError):
     ) -> None:
         """Build the message from the unclassifiable ``segment`` of ``field_path`` on ``model``."""
         super().__init__(
-            f"Cannot classify path {field_path!r} on model {_model_label(model)}: "
+            f"Cannot classify path {field_path!r} on model {_label(model, 'label', meta=True)}: "
             f"segment {segment!r} is not a traversable model-field relation.",
         )
         self.model: object = model
@@ -161,7 +152,7 @@ class LookupValidationError(_PickledByArguments, ConfigurationError):
         """Build the message from the invalid ``part`` of ``lookup_expr`` for ``terminal``."""
         super().__init__(
             f"Invalid lookup expression {lookup_expr!r} for terminal "
-            f"{_terminal_label(terminal)}: part {part!r} is not a valid transform "
+            f"{_label(terminal, 'name')}: part {part!r} is not a valid transform "
             "or lookup.",
         )
         self.terminal: object = terminal

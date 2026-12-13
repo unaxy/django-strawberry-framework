@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import datetime
 from contextlib import contextmanager
-from types import FunctionType, ModuleType, SimpleNamespace
+from types import CodeType, FunctionType, ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar
 
 import pytest
@@ -494,12 +494,12 @@ def test_unaudited_date_checks_body_is_never_shadowed(
 
 def test_date_checks_body_is_hashed_once_per_function(monkeypatch: pytest.MonkeyPatch) -> None:
     """A second guarded write over the same body reads the cached digest, never re-hashing."""
-    calls: list[str] = []
+    calls: list[FunctionType | CodeType] = []
     digest = introspection.source_digest
 
-    def counted(source: str) -> str:
-        calls.append(source)
-        return digest(source)
+    def counted(function: FunctionType | CodeType) -> str:
+        calls.append(function)
+        return digest(function)
 
     monkeypatch.setattr(introspection, "source_digest", counted)
     query_bind._date_checks_digest.cache_clear()

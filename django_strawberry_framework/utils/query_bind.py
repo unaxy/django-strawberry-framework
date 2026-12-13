@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import functools
 import inspect
-import textwrap
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -508,7 +507,6 @@ def _date_checks_digest(method: object) -> str | None:
     Cached per function object, so each body is read and hashed once per process.
     """
     try:
-        source = textwrap.dedent(inspect.getsource(require(method, inspect.isfunction)))
+        return introspection.source_digest(require(method, inspect.isfunction))
     except (OSError, TypeError):
         return None
-    return introspection.source_digest(source)

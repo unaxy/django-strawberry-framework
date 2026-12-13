@@ -2,8 +2,6 @@
 
 import asyncio
 import functools
-import inspect
-import textwrap
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import FunctionType, MappingProxyType
@@ -257,7 +255,7 @@ def _completion_method(method: "Callable[_P, _R]") -> "Callable[_P, _R]":
             "instrument the execution-context subclass instead of replacing the upstream method",
         )
     try:
-        source = textwrap.dedent(inspect.getsource(method.__code__))
+        digest = introspection.source_digest(method.__code__)
     except (OSError, TypeError) as error:
         raise RuntimeError(
             "Cannot start async generated-mutation completion without graphql-core source; "
@@ -265,7 +263,7 @@ def _completion_method(method: "Callable[_P, _R]") -> "Callable[_P, _R]":
             "do not require this adapter",
         ) from error
     method_name = introspection.name(method)
-    if introspection.source_digest(source) not in _AUDITED.get(method_name, frozenset()):
+    if digest not in _AUDITED.get(method_name, frozenset()):
         raise RuntimeError(
             f"Cannot start async generated-mutation completion: unaudited graphql-core "
             f"{method_name} implementation. Use a supported release or audit its completion "
