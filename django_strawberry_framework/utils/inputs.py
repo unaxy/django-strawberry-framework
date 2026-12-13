@@ -26,7 +26,7 @@ from __future__ import annotations
 import keyword
 import sys
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import MISSING, dataclass, replace
 from typing import TYPE_CHECKING, Annotated, ClassVar, Generic, TypeGuard, TypeVar, cast, final
 from weakref import WeakKeyDictionary
@@ -86,7 +86,7 @@ _FactorySetT = TypeVar("_FactorySetT", bound="ClassBasedTypeNameMixin")
 _SpecT = TypeVar("_SpecT", bound="_NamedInputSpec")
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
     from typing import Protocol, TypeAlias
 
     from django.db import models as django_models
@@ -1281,7 +1281,7 @@ def resolve_effective_fields(
     return effective
 
 
-def in_basis_order(basis: dict[str, _FieldT], selected: Collection[str]) -> dict[str, _FieldT]:
+def in_basis_order(basis: Mapping[str, _FieldT], selected: Collection[str]) -> dict[str, _FieldT]:
     """Return the ``basis`` entries ``selected`` names, in ``basis`` order.
 
     The model and form inputs order their fields this way: ``Meta.fields`` selects and the

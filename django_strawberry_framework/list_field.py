@@ -59,7 +59,7 @@ from .utils.querysets import (
 from .utils.typing import is_async_callable
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Sequence
+    from collections.abc import Callable, Coroutine, Mapping, Sequence
 
     from typing_extensions import Never
 
@@ -360,7 +360,7 @@ def _normalize_list_arguments(
     )
 
 
-def _optional_arguments(annotations: dict[str, object]) -> list[StrawberryArgument]:
+def _optional_arguments(annotations: Mapping[str, object]) -> list[StrawberryArgument]:
     """Return the field's GraphQL arguments, in order, each optional and defaulting to ``None``.
 
     The list and connection fields publish their sidecar arguments straight into

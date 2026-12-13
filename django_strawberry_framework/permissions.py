@@ -148,6 +148,7 @@ from .utils.relations import is_forward_single_relation, is_single_column_foreig
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
+    from collections.abc import Set as AbstractSet
 
     from .types.base import DjangoType
     from .utils.typing import ForeignKeyField
@@ -683,7 +684,7 @@ def _walk(
     model: type[models.Model],
     queryset: _QS,
     info: object,
-    names_to_walk: set[str] | None,
+    names_to_walk: AbstractSet[str] | None,
     state: _TraversalState,
 ) -> _QS:
     """Intersect one visibility constraint per qualifying edge of ``model``.

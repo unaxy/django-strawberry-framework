@@ -93,6 +93,28 @@ def test_every_file_level_directive_is_refused(directive: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "comment",
+    [
+        "# type: ignore",
+        "# type: ignore[attr-defined]",
+        "#type:ignore",
+        "# noqa: F401  # type: ignore",
+    ],
+)
+def test_an_inert_type_ignore_is_refused(comment: str) -> None:
+    """``enableTypeIgnoreComments = false``: the comment silences nothing, so it is refused."""
+    assert _messages(f"x = f()  {comment}\n") == [
+        (
+            1,
+            (
+                "`# type: ignore` is never read (`enableTypeIgnoreComments = false`): fix the "
+                "diagnostic, or write a rule-scoped `# pyright: ignore[<rule>]`"
+            ),
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
     "source",
     [
         "x = f()  # pyright: ignore[reportArgumentType]\n",
@@ -105,6 +127,73 @@ def test_every_file_level_directive_is_refused(directive: str) -> None:
 def test_what_the_comment_check_leaves_alone(source: str) -> None:
     """An unlocked rule's ignore, a bare ignore, and quoted comment text are not violations."""
     assert _messages(source) == []
+
+
+_NO_REASON = (
+    "ignore with no reason: write a `# basedpyright: <why>` line directly above it or above its "
+    "statement"
+)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "# basedpyright: why\nx = f()  # pyright: ignore[reportArgumentType]\n",
+        "x = f()  # pyright: ignore[reportArgumentType]  # basedpyright: why\n",
+        "# basedpyright: why\n# more of why\nx = f(\n    a,  # pyright: ignore[reportArgumentType]\n)\n",
+        "x = f(\n    # basedpyright: why\n    a,  # pyright: ignore[reportArgumentType]\n)\n",
+        "# basedpyright: why\n@d\ndef g() -> None:  # pyright: ignore[reportArgumentType]\n    pass\n",
+        "@d\n# basedpyright: why\ndef g() -> None:  # pyright: ignore[reportArgumentType]\n    pass\n",
+        "# basedpyright: why\n@d\ndef g() -> None: ...  # pyright: ignore[reportArgumentType]\n",
+        "with m():\n    # basedpyright: why\n    x = f()  # pyright: ignore[reportArgumentType]\n",
+    ],
+    ids=[
+        "above-line",
+        "after-ignore",
+        "above-statement",
+        "above-continuation-line",
+        "above-decorators",
+        "between-decorator-and-def",
+        "one-line-def",
+        "inside-a-with-body",
+    ],
+)
+def test_an_ignore_with_its_reason_passes(source: str) -> None:
+    """The reason sits above the ignore's line, above its statement (decorators first), or after it."""
+    assert list(cts.reason_violations("probe.py", source)) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "line"),
+    [
+        ("x = f()  # pyright: ignore[reportArgumentType, reportCallIssue]\n", 1),
+        ("# a plain comment\nx = f()  # pyright: ignore[reportArgumentType]\n", 2),
+        ("# basedpyright: why\n\nx = f()  # pyright: ignore[reportArgumentType]\n", 3),
+        (
+            "# basedpyright: why\nwith m():\n    x = f()  # pyright: ignore[reportArgumentType]\n",
+            3,
+        ),
+        (
+            (
+                "# basedpyright: why\ntry:\n"
+                "    x = f()  # pyright: ignore[reportArgumentType]\nfinally:\n    pass\n"
+            ),
+            3,
+        ),
+    ],
+    ids=[
+        "none",
+        "no-basedpyright-line",
+        "blank-line-between",
+        "above-a-with",
+        "above-a-try",
+    ],
+)
+def test_an_ignore_without_its_reason_is_refused_once(source: str, line: int) -> None:
+    """One refusal per ignore line, however many rules it names; an enclosing header's reason is not one."""
+    assert [(v.line, v.message) for v in cts.reason_violations("probe.py", source)] == [
+        (line, _NO_REASON),
+    ]
 
 
 def test_ignored_rules_names_each_rule_once_per_comment() -> None:
@@ -483,8 +572,9 @@ def test_main_exits_one_and_lists_each_violation(
     assert cts.main([]) == 1
     assert capsys.readouterr().out.splitlines() == [
         "bad.py:1: `reportRedeclaration` is locked: fix the diagnostic, never suppress it",
+        f"bad.py:1: {_NO_REASON}",
         f"{cts.LEDGER}:1: `cast` at `good.py::f`: 1, ledger 2: {_WRITE}",
-        "type-suppressions: checked 2 file(s); ignore comments 0, casts 1; violations 2",
+        "type-suppressions: checked 2 file(s); ignore comments 0, casts 1; violations 3",
     ]
 
 

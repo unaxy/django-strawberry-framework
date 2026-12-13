@@ -549,7 +549,7 @@ def decode_field_handlers(
     file_dest: dict[str, object] | None = None,
     field_name: Callable[[InputFieldSpec], str] = _GRAPHQL_NAME,
     extra: Callable[[InputFieldSpec], Mapping[str, object]] = _no_relation_extra,
-    extra_handlers: dict[str, _FieldHandler] | None = None,
+    extra_handlers: Mapping[str, _FieldHandler] | None = None,
 ) -> tuple[dict[str, _FieldHandler], _FieldHandler]:
     """Build the SCALAR / RELATION_* / FILE handler map the form + serializer flavors share.
 

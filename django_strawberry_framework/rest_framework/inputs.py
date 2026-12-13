@@ -103,6 +103,7 @@ from .serializer_converter import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Set as AbstractSet
 
     from django.db import models
     from typing_extensions import TypeIs
@@ -467,7 +468,7 @@ def writable_serializer_fields(
 def runtime_validated_data_fields(
     field_map: Mapping[str, DRFField],
     *,
-    supplied_fields: set[str],
+    supplied_fields: AbstractSet[str],
     apply_defaults: bool,
 ) -> dict[str, DRFField]:
     """Return every field capable of contributing to ``validated_data`` when the serializer runs.
@@ -562,7 +563,7 @@ def resolve_effective_serializer_fields(
     *,
     fields: object = None,
     exclude: object = None,
-    field_map: dict[str, DRFField] | None = None,
+    field_map: Mapping[str, DRFField] | None = None,
     operation_kind: str | None = None,
 ) -> dict[str, DRFField]:
     """Return the effective ``{name: serializers.Field}`` dict after dropping + narrowing.
@@ -684,7 +685,7 @@ def resolve_optional_fields(
 
 def resolve_injected_field_specs(
     serializer_class: type[DRFBaseSerializer],
-    field_map: dict[str, DRFField],
+    field_map: Mapping[str, DRFField],
     injected_fields: tuple[str, ...] | None,
     *,
     operation_kind: str,
@@ -1040,7 +1041,7 @@ class _ShapeIdentity(NamedTuple):
 
 
 def _walk_serializer_fields(
-    effective: dict[str, DRFField],
+    effective: Mapping[str, DRFField],
     model: type[models.Model] | None,
     provisional_name: str,
     *,
@@ -1294,7 +1295,7 @@ def _resolve_nested_field(
 
 def validate_nested_config_keys(
     serializer_class: type[DRFSerializer],
-    effective: dict[str, DRFField],
+    effective: Mapping[str, DRFField],
     nested_configs: Mapping[str, NestedSerializerConfig] | None,
 ) -> dict[str, tuple[NestedSerializerConfig, DRFBaseSerializer]]:
     """Prove one nesting level's ``nested_fields`` (``_proven_nested_configs``)."""
@@ -1303,7 +1304,7 @@ def validate_nested_config_keys(
 
 def _proven_nested_configs(
     serializer_class: type[DRFSerializer],
-    effective: dict[str, DRFField],
+    effective: Mapping[str, DRFField],
     nested_configs: object,
     owner: str | None = None,
 ) -> dict[str, tuple[NestedSerializerConfig, DRFBaseSerializer]]:

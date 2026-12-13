@@ -3,7 +3,7 @@
 basedpyright can only be told whether ignore comments are read at all: it has no
 per-rule switch, keeps no count, and a file-level ``pyright:`` comment can lower any
 rule for a whole file, and a file no execution environment claims takes the root table's
-levels. This gate closes all four over every git-tracked ``.py`` file:
+levels. This gate closes all five over every git-tracked ``.py`` file:
 
 1. an ignore comment naming a rule ``[tool.basedpyright]`` marks ``# Locked``. Each
    locked rule is on and has no suppression in the tree, so its diagnostics are fixed
@@ -19,7 +19,13 @@ levels. This gate closes all four over every git-tracked ``.py`` file:
    ledger entry, or at a site the ledger does not list, is a new suppression: fix the
    diagnostic instead. A count below it is a cleared one: ``--write`` lowers the entry
    so the cleared suppression cannot come back;
-4. the environment layout. The root table turns every rule on, and the environments that
+4. an ignore comment with no reason. Each one carries its ``# basedpyright: <why>`` line:
+   in the contiguous comment lines directly above the ignore's own line, or directly above
+   the statement it sits in (above its decorators, for a decorated definition), or after
+   the ignore on its own line. A reason above an enclosing ``with`` / ``try`` header
+   explains nothing about the statement inside it, so it does not count. An inert
+   ``# type: ignore``, which basedpyright is told never to read, is refused with them;
+5. the environment layout. The root table turns every rule on, and the environments that
    relax one say so; the last environment, rooted at ``.``, relaxes the rules tests/ is
    exempt from and catches whatever no earlier environment claims. A ``.`` environment
    listed anywhere but last, a last one rooted elsewhere, and a tracked file outside
@@ -97,6 +103,8 @@ _LOCKED_LINE = re.compile(r'^(report\w+)\s*=\s*"\w+"\s*#\s*Locked\b', re.MULTILI
 # inside one (a ruff suppression, then the ignore).
 _PYRIGHT_COMMENT = re.compile(r"(?:^|#)\s*pyright:\s*(?P<body>.*)")
 _IGNORE = re.compile(r"ignore\s*(?:\[(?P<rules>[^\]]*)\])?")
+# The mypy-style ignore comment, which ``enableTypeIgnoreComments = false`` never reads.
+_TYPE_IGNORE = re.compile(r"#\s*type:\s*ignore\b")
 
 #: The root of the last, lenient execution environment, which only tests/ may fall through to.
 CATCH_ALL = "."
@@ -334,12 +342,85 @@ def comment_violations(path: str, source: str, locked: frozenset[str]) -> Iterat
                 line,
                 f"file-level `# pyright: {body}` directive (pyproject.toml owns rule levels)",
             )
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type == tokenize.COMMENT and _TYPE_IGNORE.search(token.string):
+            yield Violation(
+                path,
+                token.start[0],
+                "`# type: ignore` is never read (`enableTypeIgnoreComments = false`): "
+                "fix the diagnostic, or write a rule-scoped `# pyright: ignore[<rule>]`",
+            )
     for line, rule in ignored_rules(source):
         if rule in locked:
             yield Violation(
                 path,
                 line,
                 f"`{rule}` is locked: fix the diagnostic, never suppress it",
+            )
+
+
+REASON = "basedpyright:"
+
+
+def _header_start(tree: ast.Module, line: int) -> int | None:
+    """Return the first line (decorators included) of the statement whose own text holds ``line``.
+
+    The innermost statement spanning ``line`` whose nested body does not start at or above
+    it, so a line inside a compound statement's body belongs to the body's statement, never
+    to the ``with`` / ``try`` / ``def`` header above it; ``None`` outside every statement.
+    """
+    found: ast.stmt | None = None
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.stmt) or not node.lineno <= line <= (node.end_lineno or 0):
+            continue
+        nested = [
+            child.pattern.lineno if isinstance(child, ast.match_case) else child.lineno
+            for child in ast.iter_child_nodes(node)
+            if isinstance(child, ast.stmt | ast.excepthandler | ast.match_case)
+        ]
+        if nested and node.lineno < min(nested) <= line:
+            continue
+        # ``ast.walk`` is breadth-first: on a tie the outer statement (a one-line ``def``
+        # rather than its ``...`` body) keeps its decorators.
+        if found is None or node.lineno > found.lineno:
+            found = node
+    if found is None:
+        return None
+    if isinstance(found, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return min([found.lineno, *(decorator.lineno for decorator in found.decorator_list)])
+    return found.lineno
+
+
+def _comment_block_above(lines: Sequence[str], line: int) -> str:
+    """Return the contiguous ``#`` lines directly above 1-based ``line``, joined."""
+    block: list[str] = []
+    index = line - 2
+    while index >= 0 and lines[index].lstrip().startswith("#"):
+        block.append(lines[index])
+        index -= 1
+    return "\n".join(block)
+
+
+def reason_violations(path: str, source: str) -> Iterator[Violation]:
+    """Yield each ignore comment in ``source`` that carries no ``# basedpyright:`` reason."""
+    lines = source.splitlines()
+    tree = ast.parse(source)
+    seen: set[int] = set()
+    for line, _rule in ignored_rules(source):
+        if line in seen:
+            continue
+        seen.add(line)
+        after = lines[line - 1].split("pyright:", 1)[1]
+        start = _header_start(tree, line)
+        candidates = [after, _comment_block_above(lines, line)]
+        if start is not None:
+            candidates.append(_comment_block_above(lines, start))
+        if not any(REASON in text for text in candidates):
+            yield Violation(
+                path,
+                line,
+                f"ignore with no reason: write a `# {REASON} <why>` line directly above it "
+                "or above its statement",
             )
 
 
@@ -573,6 +654,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             source = (REPO_ROOT / path).read_text(encoding="utf-8")
             violations.extend(comment_violations(path, source, locked))
+            violations.extend(reason_violations(path, source))
             # A locked rule's ignore is refused above; the ledger never lists one.
             measured.extend(
                 (path, line, entry)

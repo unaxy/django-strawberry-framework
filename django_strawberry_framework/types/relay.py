@@ -64,7 +64,7 @@ from django_strawberry_framework.utils.querysets import (
 from django_strawberry_framework.utils.typing import object_result
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
     from graphql import GraphQLType
     from strawberry.schema import Schema
@@ -999,8 +999,8 @@ def decode_global_id(
 
 def _order_nodes(
     cls: type[_RelayDjangoType],
-    results: list[_ModelT],
-    values: list[object],
+    results: Sequence[_ModelT],
+    values: Sequence[object],
     id_attr: str,
     *,
     field: ModelField | None,

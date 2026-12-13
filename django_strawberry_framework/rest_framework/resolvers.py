@@ -1162,7 +1162,7 @@ def _inserted_authorized_row(
     model: type[models.Model],
     authorized_pk: object,
     alias: str,
-    written: list[_WrittenRow],
+    written: Sequence[_WrittenRow],
 ) -> bool:
     """Return whether the witness saw the located row's table INSERTed under the authorized pk.
 

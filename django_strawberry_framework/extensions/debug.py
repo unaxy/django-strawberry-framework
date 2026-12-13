@@ -279,7 +279,7 @@ _coordinator = _CursorCaptureCoordinator()
 
 def _serialize_sql_row(
     database_connection: "BaseDatabaseWrapper",
-    entry: dict[str, str],
+    entry: "Mapping[str, str]",
 ) -> _DebugSQLRow:
     """Serialize one Django query-log ``entry`` to the six-key wire row.
 

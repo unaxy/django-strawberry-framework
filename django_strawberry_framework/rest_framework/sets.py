@@ -171,7 +171,7 @@ def _validate_serializer_nested_fields(
     name: str,
     serializer_class: type[DRFSerializer],
     operation: str,
-    field_map: dict[str, DRFField],
+    field_map: Mapping[str, DRFField],
     nested_fields: object,
 ) -> Mapping[str, NestedSerializerConfig] | None:
     """Validate + normalize ``Meta.nested_fields`` at class creation.

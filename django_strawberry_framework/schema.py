@@ -537,11 +537,11 @@ class DjangoSchema(strawberry.Schema):
             "execution_context_class": execution_context_class,
             "config": config,
         }
-        # basedpyright: Strawberry's schema/_graphql_core.py aliases graphql-core's bare generic
-        # Executor, so Schema.__init__'s execution_context_class carries Unknown; the other
-        # arguments are forwarded verbatim, and ``extensions`` carries the instances Strawberry
-        # accepts at run time but leaves out of its annotation
         try:
+            # basedpyright: Strawberry's schema/_graphql_core.py aliases graphql-core's bare
+            # generic Executor, so Schema.__init__'s execution_context_class carries Unknown;
+            # the other arguments are forwarded verbatim, and ``extensions`` carries the
+            # instances Strawberry accepts at run time but leaves out of its annotation
             super().__init__(*args, extensions=entries, **forwarded)  # pyright: ignore[reportUnknownMemberType, reportArgumentType]
         except DuplicatedTypeName as exc:
             # Two generated input classes of different fields under one name reached

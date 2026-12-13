@@ -18,6 +18,7 @@ the authoritative set.
 Selection lives in ``Meta.fields`` / ``Meta.exclude``. A field may also be
 written as a class annotation ``name: auto`` ("declare-but-infer"): the name
 must still be selected via ``Meta.fields``, and its GraphQL type is synthesized
+from collections.abc import Mapping, Sequence
 from the Django field exactly as bare selection would. ``auto`` never adds a
 field; it only lets a selected field appear as a class annotation alongside
 sibling overrides (or for IDE/type-checker visibility).
@@ -1011,7 +1012,7 @@ def _refuse_unknown_fields(
     *,
     model: type[models.Model],
     attr: str,
-    unknown: list[str],
+    unknown: Sequence[str],
     available: set[str],
 ) -> NoReturn:
     """Raise the standard "unknown fields ... Available: ..." ``ConfigurationError``.
@@ -1663,7 +1664,7 @@ def _validate_relation_shape_targets(
     model: type[models.Model],
     relation_shapes: dict[str, str] | None,
     selected_fields: "tuple[ModelField, ...]",
-    field_map: dict[str, FieldMeta],
+    field_map: Mapping[str, FieldMeta],
     consumer_authored_fields: frozenset[str],
 ) -> None:
     """Reject every illegal ``Meta.relation_shapes`` key at type creation.

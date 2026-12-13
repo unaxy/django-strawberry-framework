@@ -41,7 +41,7 @@ in a single pass once the walk completes.
 
 from __future__ import annotations
 
-from collections.abc import MutableSequence
+from collections.abc import Mapping, MutableSequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, NamedTuple, TypeVar, cast
 
@@ -90,7 +90,7 @@ from .field_meta import FieldMeta
 from .predicates import visible_value_path
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Sequence
     from typing import TypeAlias
 
     from django.db import models
@@ -564,7 +564,7 @@ def _flatten_select_related(sr: object) -> set[str]:
         return set()
     paths: set[str] = set()
 
-    def _walk(d: dict[object, object], prefix: str) -> None:
+    def _walk(d: Mapping[object, object], prefix: str) -> None:
         for key, child in d.items():
             path = f"{prefix}__{key}" if prefix else str(key)
             paths.add(path)
@@ -637,7 +637,10 @@ def _select_mask(model: type[models.Model], names: Iterable[str]) -> dict[object
     return require(QuerySet(model=model).only("pk", *names).query.get_select_mask(), is_dict)
 
 
-def _mask_covers(select_mask: dict[object, object], entry_mask: dict[object, object]) -> bool:
+def _mask_covers(
+    select_mask: Mapping[object, object],
+    entry_mask: Mapping[object, object],
+) -> bool:
     """Whether ``select_mask`` loads every field ``entry_mask`` loads, level by level."""
     return not select_mask or all(
         field_obj in select_mask

@@ -18,6 +18,8 @@ Rules of the road:
 - `scripts/check_type_suppressions.py` (pre-commit and the CI lint job) holds the line:
   - It refuses an ignore naming a rule `pyproject.toml` marks `# Locked`.
   - It refuses any file-level `# pyright:` directive.
+  - It refuses an ignore with no `# basedpyright: <why>` line directly above its line or its statement (or after
+    it on its line), and an inert `# type: ignore`.
   - It refuses an environment layout that would hand a new file the tests' leniency: the lenient environment rooted
     at `.` must be listed last, and no tracked file outside tests/ may fall through to it.
   - It refuses any per-site count above the generated ledger `scripts/type_suppressions.toml`. A count may only
@@ -40,7 +42,7 @@ Measured 2026-11-15 on the tree after 2567a406, basedpyright 1.40.2 (pyright 1.1
 | | Count |
 | --- | --- |
 | Errors, main and floor passes | 0 / 0 |
-| Rules locked (on everywhere, no suppression left) | 67 |
+| Rules locked (on everywhere, no suppression left) | 66 |
 | Ignore comments (rule hits) | 680, on 628 lines in 154 files (1,897 at the start of the 0.0.15 sweep) |
 | `typing.cast` calls | 101 (432 at the start of the cast work) |
 | Public API type completeness (`check_public_types.py`) | 100% |
@@ -156,29 +158,19 @@ says so in `pyproject.toml`. tests/ takes the last environment, rooted at the re
   rule means `@final` or `ClassVar[...]` on each, which changes the bare `class Meta:` the READMEs teach.
 - `reportUnusedCallResult`, in tests/ and the example test folders only. A test calls for side effects.
 
-Off at the 3.10 floor only: the five `reportUnknown*` rules and `reportUnnecessaryTypeIgnoreComment`. django-stubs
+Off at the 3.10 floor only: four `reportUnknown*` rules and `reportUnnecessaryTypeIgnoreComment`. django-stubs
 imports `typing.Self` (3.11), so at 3.10 every stub `-> Self` reads as `Unknown`. The main pass enforces them.
+`reportUnknownParameterType` stays on at the floor: it reads only the repo's own parameters.
 
 ## To do
 
 Do the items in order; each lands as its own commit.
 
-- [ ] 43. Lazy-export typing parity. The package root's `__getattr__` returns `Any`, so a lazy export missing from
-  its `TYPE_CHECKING` mirror types a consumer import as `Any`.
-  - Add a test row asserting that the `_DRF_SOFT_EXPORTS` keys equal the names the `TYPE_CHECKING` block imports,
-    both read from the module's AST.
-  - `tests/rest_framework/test_soft_dependency.py` pins the key set only.
-- [ ] 45. The reason rule, gated. About 37 ignore lines carry no reason (2026-11-02 count).
-  - `check_type_suppressions.py` refuses an ignore with no comment text on its line and no `#` line directly above
-    (or above its decorators).
-  - It also refuses an inert `# type: ignore`, which `enableTypeIgnoreComments = false` never reads.
-  - Write each missing reason with its real cause, and add the gate's rows to
-    `tests/test_check_type_suppressions.py`. The ledger counts do not move.
 - [ ] 47. Gates for what the ledger cannot see. `typing_delta.py` reports these today; the gates would refuse them:
   - a gate refusing a `getattr` default on a declared attribute;
   - a ledger kind for parameterized predicate claims (`TypeIs[...]` / `TypeGuard[...]` over a generic, 43 sites).
 - [ ] 48. Re-measure the pre-commit hooks, every hook with today's scope and timing (the last table was
-  4ce779e1, nine hooks). Do it after item 45, which changes hook scope.
+  4ce779e1, nine hooks).
 - [ ] 49. Public reads that infer `Any`. A consumer gets `Any` rows from each of these, and none can be pinned
   without a `reportExplicitAny` ignore:
   - `DjangoType.get_queryset` on a type that does not override it returns `QuerySet[Any, Any]`. The base's comment
@@ -189,6 +181,21 @@ Do the items in order; each lands as its own commit.
 
   Narrow each with a package type (a typed `qs`, `dict[str, object] | None`), then pin it in
   `tests/test_public_inference.py`.
+
+## Waiting on you
+
+- Item 47's gates record 9 seed entries (4 unproven predicate claims once `typing_delta.py` reads a TypeVar's bound
+  as proven, 5 declared-but-defaulted reads) as new ledger kinds; the CI growth walk refuses that commit without a
+  `Suppression-Growth-Approved:` trailer. Seed them?
+- `Literal["off", "warn", "raise"]` for the public `DjangoOptimizerExtension(strictness=...)` and its ten internal
+  annotations. A typed read of the stashed value refuses an unknown string that today reads as "no N+1 check".
+- `Mapping` for `get_form_kwargs(data, files)`: a public hook; narrowing it gives 18 incompatible-override errors in
+  examples and tests.
+- One data descriptor for `RelatedOrder.orderset` / `RelatedFilter.filterset` (getter returns the class, setter takes
+  a lazy target) would retire 2 of the 3 `reportPropertyTypeMismatch` ignores, but changes a public property.
+- The root `__getattr__ -> object` retires 3 suppressions and item 43's silent `Any`, but the dormant
+  `examples/fakeshop/apps/products/fields.py` subclasses the planned `fieldsets.AdvancedFieldSet` through it (8
+  errors). Retire that module's base classes?
 
 ## Waiting on upstream
 
@@ -266,6 +273,14 @@ These approaches were measured and rejected. Each needs new evidence before it i
   - typing without django-stubs;
   - measuring `reportImportCycles`;
   - `always_run` on the typing hooks (16s per commit; CI catches a deletion-only commit).
+- **Annotation precision with no checker gain** (measured 2026-12-12): `Final` on 418 module constants
+  (`reportConstantRedefinition` already refuses a rebind), `@final` on 313 never-subclassed classes (a line each,
+  no rule reads it), `TypedDict` for the 5 literal-keyed `dict[str, object]` returns (3 are consumer hooks that add
+  keys), `NamedTuple` for the 62 heterogeneous tuple shapes, `Literal` for the 82 `str` parameters fed only literals
+  (none drives a branch), and a ledger of the 261 public `object` parameters (8 of 8 flags on one range were
+  honest boundaries).
+- **Re-enabling the floor's `reportUnknown*` rules** other than `reportUnknownParameterType`: 1,524 / 287 / 5,402 /
+  2,682 hits, all stub `Self` reads; `reportUnnecessaryTypeIgnoreComment` there: 46.
 - **Third-party bare generics.** Strawberry's `Executor` alias, graphql-core's `GraphQLList` / `GraphQLNonNull`, the
   M2M `_To` default (django-stubs #1802), drf-stubs, django-debug-toolbar, pytest and asgiref were re-checked at the
   graphql-core 3.3.1 / strawberry-graphql 0.328.0 floor. Nothing retires.
@@ -324,6 +339,8 @@ Each item's commit holds the detail (`git log --grep 'item <N>'` or `git log -S`
     `check_type_suppressions.py` refuses that `.` environment anywhere but last and any tracked file outside tests/
     that falls through to it; `tests/test_check_type_suppressions.py` pins its matching against a basedpyright run.
     Both passes stayed at 0 errors, and the off-by-design site set was identical before and after (19,672).
+43. `tests/rest_framework/test_soft_dependency.py::test_each_lazy_export_has_its_type_checking_import`
+    holds the root's `TYPE_CHECKING` imports to `_DRF_SOFT_EXPORTS`, name and module.
 44. `tests/test_public_inference.py` pins what a consumer's checker infers, with `assert_type` (a no-op at run
     time, so both basedpyright passes are the check). It covers:
     - the field factories (`DjangoListField`, `DjangoConnectionField`, `DjangoNodeField`, `DjangoNodesField`, bare
@@ -335,6 +352,8 @@ Each item's commit holds the detail (`git log --grep 'item <N>'` or `git log -S`
     `QuerySet[Any, Any]`, which no pin can spell without an ignore, so it is checked by assignment instead: its
     return, inherited or through `super()`, must assign to the caller's `QuerySet[Genre]`, and the README override
     spelling must pass `@override`. The `Any`-typed reads are item 49.
+45. `check_type_suppressions.py` refuses an ignore with no `# basedpyright:` reason (directly above its line or
+    its statement, or after it) and an inert `# type: ignore`.
 46. Weakenings the ledger could not see were retired:
     - `related_queryset` proves its rows are model instances (`_yields_model_rows`) and raises
       `ConfigurationError` otherwise;

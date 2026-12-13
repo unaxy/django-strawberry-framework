@@ -223,6 +223,7 @@ from .permissions import _require_sync_bool_auth_result
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine, Iterable, Sequence
+    from collections.abc import Set as AbstractSet
     from typing import Protocol, TypeAlias, TypeVar
 
     from django.db import models
@@ -951,7 +952,7 @@ def _column_field_names(model: type[models.Model]) -> set[str]:
     return {field.name for field in model._meta.get_fields() if hasattr(field, "column")}
 
 
-def _unprovided_exclude(model: type[models.Model], provided_attrs: set[str]) -> list[str]:
+def _unprovided_exclude(model: type[models.Model], provided_attrs: AbstractSet[str]) -> list[str]:
     """Compute the ``validate_unique`` / ``validate_constraints`` exclude for a decoded row.
 
     The set of model fields the ``PartialInput`` did NOT provide, **minus any
@@ -1159,7 +1160,7 @@ def build_payload(
     payload_cls: type[object],
     slot: str,
     obj: object,
-    errors: list[FieldError],
+    errors: Sequence[FieldError],
 ) -> object:
     """Instantiate a bound payload with an object slot and its errors.
 

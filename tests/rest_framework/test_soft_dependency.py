@@ -25,9 +25,11 @@ detect a newly introduced eager DRF import.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, get_type_hints
 
 import pytest
@@ -178,3 +180,21 @@ def test_drf_soft_export_membership_is_exactly_the_six_lazy_names() -> None:
         "describe_serializer_input",
         "register_serializer_field_converter",
     }
+
+
+def test_each_lazy_export_has_its_type_checking_import() -> None:
+    """The ``TYPE_CHECKING`` block imports every lazy export, re-exported, from its table module.
+
+    ``__getattr__`` returns ``Any``, so a lazy name the block misses (or imports from another
+    module) reaches a consumer's checker as ``Any`` while the import still works at run time.
+    """
+    tree = ast.parse(Path(str(django_strawberry_framework.__file__)).read_text(encoding="utf-8"))
+    imported: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING":
+            for statement in node.body:
+                assert isinstance(statement, ast.ImportFrom), ast.unparse(statement)
+                for alias in statement.names:
+                    assert alias.asname == alias.name, ast.unparse(statement)
+                    imported[alias.name] = "." * statement.level + (statement.module or "")
+    assert imported == django_strawberry_framework._DRF_SOFT_EXPORTS

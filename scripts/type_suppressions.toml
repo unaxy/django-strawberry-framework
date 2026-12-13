@@ -66,15 +66,13 @@
 "django_strawberry_framework/mutations/sets.py::DjangoMutation.check_permission" = { reportAny = 3, reportExplicitAny = 2 }
 "django_strawberry_framework/optimizer/extension.py::DjangoOptimizerExtension._optimize" = { cast = 1 }
 "django_strawberry_framework/optimizer/extension.py::_raw_resolve_info" = { cast = 1 }
-"django_strawberry_framework/optimizer/extension.py::get_variable_values" = { reportUnknownVariableType = 1 }
 "django_strawberry_framework/optimizer/field_meta.py::FieldMeta.from_django_field" = { cast = 1 }
 "django_strawberry_framework/optimizer/lateral_fetch.py::_fetch_lateral_rows" = { reportArgumentType = 1 }
 "django_strawberry_framework/optimizer/nested_fetch.py::resolve_strategy" = { cast = 1 }
 "django_strawberry_framework/optimizer/nested_planner.py::plan_connection_relation" = { cast = 1 }
 "django_strawberry_framework/optimizer/plans.py::normalize_order_direction" = { cast = 1 }
 "django_strawberry_framework/optimizer/selections.py::convert_selections" = { reportUnknownVariableType = 2 }
-"django_strawberry_framework/optimizer/selections.py::included_field_selections" = { cast = 2 }
-"django_strawberry_framework/optimizer/selections.py::with_runtime_prefix" = { cast = 1 }
+"django_strawberry_framework/optimizer/selections.py::included_field_selections" = { cast = 1 }
 "django_strawberry_framework/orders/base.py::RelatedOrder.orderset" = { reportPropertyTypeMismatch = 1 }
 "django_strawberry_framework/resource_policy.py::ResourceLimitExceeded" = { reportUnsafeMultipleInheritance = 1 }
 "django_strawberry_framework/rest_framework/accessors.py::base_fields" = { reportUnknownMemberType = 1, reportUnknownVariableType = 1 }
@@ -237,7 +235,7 @@
 "tests/forms/test_inputs.py::test_form_basis_content_identity_propagates_a_raw_requiredness_read_failure._HostileRequiredField.required" = { reportIncompatibleVariableOverride = 1 }
 "tests/forms/test_inputs.py::test_get_form_fields_does_not_instantiate_kwarg_requiring_form" = { reportCallIssue = 1 }
 "tests/forms/test_sets.py::test_modelform_mutation_rejects_non_class_meta.BadModelMeta" = { reportAssignmentType = 1 }
-"tests/forms/test_sets.py::test_modelform_non_model_meta_model_raises_at_class_creation" = { reportAttributeAccessIssue = 1, reportGeneralTypeIssues = 1 }
+"tests/forms/test_sets.py::test_modelform_non_model_meta_model_raises_at_class_creation" = { reportAttributeAccessIssue = 1 }
 "tests/middleware/test_debug_toolbar.py::test_streaming_response_gets_no_package_mutation" = { reportArgumentType = 1 }
 "tests/mutations/test_fields.py::test_inherited_meta_target_rejected_at_construction.CreateItemRedeclared.Meta" = { reportIncompatibleVariableOverride = 1 }
 "tests/mutations/test_fields.py::test_non_class_target_raises_at_construction" = { reportArgumentType = 1 }
@@ -245,7 +243,6 @@
 "tests/mutations/test_fields.py::test_non_mutation_target_raises_at_construction" = { reportArgumentType = 1 }
 "tests/mutations/test_inputs.py::test_editable_fields_never_carry_a_consumer_auto_field_key.ConsumerAutoField" = { reportIncompatibleMethodOverride = 1, reportIncompatibleVariableOverride = 1, reportUnsafeMultipleInheritance = 1 }
 "tests/mutations/test_resolvers.py::KeyedDesk.Meta" = { reportIncompatibleVariableOverride = 1 }
-"tests/mutations/test_resolvers.py::test_async_mutation_does_not_leak_into_later_read_optimizer_execution.Query" = { reportGeneralTypeIssues = 1 }
 "tests/mutations/test_write_transaction.py::_HygieneWebsocketCommunicator.receive_output" = { reportArgumentType = 1, reportUnknownVariableType = 1 }
 "tests/mutations/test_write_transaction.py::_HygieneWebsocketCommunicator.send_input" = { reportUnknownMemberType = 1 }
 "tests/mutations/test_write_transaction.py::_with_fake_barrier_connection" = { reportArgumentType = 1 }

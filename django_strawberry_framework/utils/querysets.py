@@ -59,7 +59,7 @@ import dataclasses
 import datetime
 import inspect
 import math
-from collections.abc import AsyncIterable, Iterable
+from collections.abc import AsyncIterable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from decimal import Context as DecimalContext
 from decimal import Decimal, InvalidOperation
@@ -2245,7 +2245,7 @@ def _coerced_manager_queryset(
     return queryset
 
 
-def _defect_message(messages: dict[str, str], defect: tuple[str, str], subject: str) -> str:
+def _defect_message(messages: Mapping[str, str], defect: tuple[str, str], subject: str) -> str:
     """Return ``subject``'s wording for a ``(code, detail)`` seal defect.
 
     The seal's defect codes are a closed, canonically ordered set, but each

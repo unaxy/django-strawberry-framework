@@ -52,7 +52,7 @@ from django_strawberry_framework.utils._narrowing import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
 DJANGO_SETTINGS_KEY = "DJANGO_STRAWBERRY_FRAMEWORK"
 
@@ -217,7 +217,7 @@ class Settings:
 settings: Settings = Settings()
 
 
-def _validated_patch_flags(plain: dict[object, object]) -> dict[str, bool]:
+def _validated_patch_flags(plain: "Mapping[object, object]") -> dict[str, bool]:
     """Validate the plain copy of an ``APPLY_UPSTREAM_PATCHES`` mapping and return its flags.
 
     Raises ``ConfigurationError`` for a non-string key, an unknown dependency

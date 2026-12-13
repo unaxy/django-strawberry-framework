@@ -159,7 +159,7 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
         self,
         resp: _ResponseT,
         *,
-        files: dict[str, object] | None,
+        files: Mapping[str, object] | None,
         assert_no_errors: bool | None,
     ) -> Response[_ResponseT]:
         """Return the decoded GraphQL payload together with the raw Django response.

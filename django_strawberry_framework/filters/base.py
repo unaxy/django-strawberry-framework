@@ -2125,7 +2125,7 @@ def _held_column_value(filter_instance: Filter, qs: models.QuerySet[_M], value: 
 
 def _identifying_members(
     model_field: ModelField,
-    members: list[object],
+    members: Sequence[object],
     alias: str,
 ) -> list[object]:
     """Return each member coerced through ``model_field``, dropping one that names no row.

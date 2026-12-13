@@ -1822,7 +1822,7 @@ def _unstorable_value_errors(
     )
 
 
-def _file_clears(provided_files: dict[str, object]) -> dict[str, object]:
+def _file_clears(provided_files: Mapping[str, object]) -> dict[str, object]:
     """Bind an update's explicit ``null`` file as Django's clear sentinel ``False``.
 
     A Django ``FileField`` reads ``None`` as "no change" (``clean(None, initial)`` returns

@@ -89,6 +89,7 @@ from django_strawberry_framework.mutations.permissions import DenyAll
 from django_strawberry_framework.mutations.sets import iter_mutations
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import introspection
+from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.typing import call_forwarded
 from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
 from tests._idioms import (
@@ -232,7 +233,7 @@ def test_modelform_non_model_meta_model_raises_at_class_creation() -> None:
     form_cls = _item_model_form()
     # basedpyright: the string model swapped onto the form's options is the hostile input under
     # test; django-stubs types the slot as the model class and the options as generic in it
-    form_cls._meta.model = "Item"  # pyright: ignore[reportAttributeAccessIssue, reportGeneralTypeIssues]
+    read_attr(form_cls, "_meta").model = "Item"  # pyright: ignore[reportAttributeAccessIssue]
     with pytest.raises(ConfigurationError, match="must be a Django model class"):
 
         @definition_raises

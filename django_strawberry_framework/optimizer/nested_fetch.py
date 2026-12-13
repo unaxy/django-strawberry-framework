@@ -77,7 +77,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cache
 from types import MappingProxyType
-from typing import TYPE_CHECKING, ClassVar, Protocol, cast
+from typing import TYPE_CHECKING, ClassVar, Literal, Protocol, cast
 
 from django.db import models
 from django.db.models import Prefetch, QuerySet
@@ -127,7 +127,9 @@ if TYPE_CHECKING:
     WindowSignature: TypeAlias = tuple[object, ...]
 
 
-def unwindowable_child_queryset_reason(queryset: object) -> str | None:
+def unwindowable_child_queryset_reason(
+    queryset: models.QuerySet[models.Model, object],
+) -> Literal["sliced", "select_for_update", "combined", "distinct", "values"] | None:
     """Classify child queryset states that cannot be used for windowed prefetch.
 
     The planner checks the base child queryset from the related model's default

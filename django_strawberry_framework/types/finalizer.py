@@ -90,7 +90,7 @@ from .relay import (
 from .resolvers import _attach_generated_resolvers
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from django.db import models
 
@@ -409,7 +409,7 @@ def _register_relation_connection_teardown(
     field_obj: StrawberryField,
     relation_name: str,
     shape: str,
-    annotations: dict[str, object],
+    annotations: Mapping[str, object],
     annotations_snapshot: dict[str, object],
     list_resolver: object,
 ) -> None:
@@ -1268,7 +1268,7 @@ def _expand_orderset(orderset_cls: type[OrderSet]) -> None:
                 pending.append(target)
 
 
-def _audit_related_order_targets(wired: list[type[OrderSet]]) -> None:
+def _audit_related_order_targets(wired: Sequence[type[OrderSet]]) -> None:
     """Orders subpass 2.5: every ``RelatedOrder`` a wired set reaches is a relation its target scopes.
 
     The walk starts at each wired set with the model of each type serving it (the

@@ -158,7 +158,7 @@ class ActiveField:
 
 
 def assert_set_traversal_depth(
-    set_cls: object,
+    set_cls: type[object],
     depth: int,
     *,
     branch: str,

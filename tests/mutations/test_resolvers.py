@@ -1861,18 +1861,12 @@ async def test_async_mutation_does_not_leak_into_later_read_optimizer_execution(
     def _all_items() -> QuerySet[product_models.Item]:
         return product_models.Item.objects.all()
 
-    # ``from __future__ import annotations`` makes a ``-> list[ItemT]`` string
-    # annotation unresolvable from module scope (``ItemT`` is function-local), so
-    # set the return annotation to the real ``list[ItemT]`` type object before
-    # handing the resolver to ``strawberry.field`` - the read field still types to
-    # the list of the local node type without depending on global name lookup.
-    _all_items.__annotations__["return"] = list[ItemT]
-
     @strawberry.type
     class Query:
-        # basedpyright: Strawberry types the field from the resolver's run-time return annotation
-        # set above; a class annotation would be a string unresolvable from module scope
-        all_items = strawberry.field(resolver=_all_items)  # pyright: ignore[reportGeneralTypeIssues]
+        all_items: QuerySet[product_models.Item] = strawberry.field(
+            resolver=_all_items,
+            graphql_type=list[ItemT],
+        )
 
     @strawberry.type
     class Mutation:

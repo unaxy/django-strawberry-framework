@@ -123,7 +123,7 @@ from .relations import written_model_field
 from .typing import object_result
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Sequence
     from typing import TypeAlias
 
     from django.db.backends.base.base import BaseDatabaseWrapper
@@ -1270,7 +1270,7 @@ def psycopg_refuses_list_parameter(
 
 def _psycopg_refuses_list(
     connection: BaseDatabaseWrapper,
-    values: list[object],
+    values: Sequence[object],
     stored_type: type[object],
 ) -> bool:
     """Whether psycopg 3 refuses to dump ``values``, one list parameter's elements.

@@ -52,9 +52,6 @@ from graphql.type.definition import (
 from graphql.type.schema import GraphQLSchema
 from graphql.utilities.separate_operations import separate_operations
 from strawberry import Schema
-
-# basedpyright: Strawberry annotates ``info`` as graphql-core's bare generic ``GraphQLResolveInfo``
-from strawberry.types.nodes import get_variable_values  # pyright: ignore[reportUnknownVariableType]
 from typing_extensions import override
 
 from django_strawberry_framework.extensions.operation_state import (
@@ -125,6 +122,7 @@ from .plans import (
 from .selections import (
     ast_child_selections,
     ast_to_converted_selections,
+    coerced_variable_values,
     connection_node_children,
     named_children,
     node_children_with_runtime_prefix,
@@ -1459,7 +1457,9 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
                 schema_record.pagination_wire_names,
                 schema_record.sidecar_wire_names,
             )
-            variable_values: Mapping[str, object] = dict[str, object](get_variable_values(info))
+            variable_values: Mapping[str, object] = dict[str, object](
+                coerced_variable_values(info),
+            )
             # The name-keyed pagination collector deliberately over-collects, so
             # any GraphQL input shape (including an arbitrary custom-scalar
             # result) can reach this frozenset through a same-named argument on a

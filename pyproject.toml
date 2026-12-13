@@ -487,10 +487,14 @@ exclude = [
 # Lowest Python the stubs support (they import `typing.Self`; lower reads every `Self`
 # as `Unknown`). The 3.10 floor is proven by the floor CI cell and
 # pyrightconfig.floor.json, which re-checks this scope at 3.10 so a 3.11+ stdlib or
-# `typing` name fails. That config turns the five `reportUnknown*` rules off, since they
-# would measure the stubs, not the code, and `reportUnnecessaryTypeIgnoreComment` off,
+# `typing` name fails. That config turns four `reportUnknown*` rules off, since they
+# would measure the stubs, not the code (`reportUnknownParameterType` reads only this
+# repo's own parameters and stays on), and `reportUnnecessaryTypeIgnoreComment` off,
 # since a suppression this pass needs can be moot at 3.10.
 pythonVersion = "3.11"
+# Every platform's branches are reachable: the scripts carry darwin and Linux arms, and a
+# single platform would read the other's as unreachable.
+pythonPlatform = "All"
 # No plugin: only the stubs' and packages' own annotations (every dependency is typed),
 # so the package reads as a downstream checker sees it and fakeshop settings are never
 # imported. Every rule on (`all`) minus those below; a warning fails the run.
@@ -511,6 +515,7 @@ reportCallInDefaultInitializer = "error"  # Locked
 reportConstantRedefinition = "error"  # Locked
 reportDuplicateImport = "error"  # Locked
 reportEmptyAbstractUsage = "error"  # Locked
+reportGeneralTypeIssues = "error"  # Locked
 reportIgnoreCommentWithoutRule = "error"  # Locked
 reportImplicitAbstractClass = "error"  # Locked
 reportImplicitOverride = "error"  # Locked

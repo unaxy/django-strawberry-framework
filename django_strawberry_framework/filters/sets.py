@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import copy
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -315,8 +316,6 @@ if TYPE_CHECKING:
         Collection,
         Generator,
         ItemsView,
-        Mapping,
-        Sequence,
     )
     from typing import TypeAlias
 
@@ -1983,7 +1982,7 @@ def _relation_key_value(value: object, attname: str, declared: Filter | None = N
     return keys[0] if isinstance(value, models.Model) else keys
 
 
-def _free_alias(model: type[models.Model], taken: set[str], stem: str) -> str:
+def _free_alias(model: type[models.Model], taken: AbstractSet[str], stem: str) -> str:
     """Return ``stem``, or ``stem`` numbered, naming no field of ``model`` and none of ``taken``."""
     name, index = stem, 1
     while True:
@@ -8067,7 +8066,7 @@ class FilterSet(
         outer: models.QuerySet[_M],
         chain: _LeafChain,
         key_hop: RelationHop,
-        named: list[models.QuerySet[models.Model]] | None,
+        named: Sequence[models.QuerySet[models.Model]] | None,
         using: str,
     ) -> Q:
         """Return "the ``outer`` row reaches a visible row of ``key_hop``" for ``chain``'s relation-key leaf.
@@ -8308,7 +8307,7 @@ class FilterSet(
                 partial(self._stage_known_annotation_validation, native_only=native_only),
             )()
 
-    def _settle_sibling_bind_hooks(self, arms: dict[str, _ProbedArm]) -> None:
+    def _settle_sibling_bind_hooks(self, arms: Mapping[str, _ProbedArm]) -> None:
         """Suppress new bind-only owners when any bound form fails its own validation.
 
         The root and logical siblings share the held ``is_valid()`` decisions.
@@ -9285,9 +9284,6 @@ class FilterSet(
         ``branch_path`` as ``_branch_path`` so ``_validate_form_or_raise`` keys the
         form's errors under it. The root and logical siblings use the same construction.
         """
-        # basedpyright: typeshed narrows ``request`` to ``HttpRequest``; upstream only stores it,
-        # and the context request need not be a Django one. It rejects ``object`` for
-        # ``HttpRequest | None``
         with _pipeline_built(
             cls,
             form_bindings,
@@ -9297,6 +9293,9 @@ class FilterSet(
             instance = cls(
                 data=data,
                 queryset=constrained,
+                # basedpyright: typeshed narrows ``request`` to ``HttpRequest``; upstream only
+                # stores it, and the context request need not be a Django one. It rejects
+                # ``object`` for ``HttpRequest | None``
                 request=request,  # pyright: ignore[reportArgumentType]
             )
         instance._apply_info = info

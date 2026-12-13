@@ -16,7 +16,7 @@ frame.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, TypeGuard, cast
 
 from graphql import GraphQLError, get_named_type, is_composite_type, print_ast
 from graphql.execution.values import VariableValues, get_argument_values
@@ -312,6 +312,16 @@ def is_fragment(selection: object) -> bool:
     return hasattr(selection, "type_condition")
 
 
+def coerced_variable_values(info: GraphQLResolveInfo[object]) -> dict[str, object]:
+    """Return the operation's coerced variable values, through Strawberry's reader."""
+    return get_variable_values(info)
+
+
+def is_field_selection(selection: ConvertedSelection) -> TypeGuard[FieldSelection]:
+    """Return whether ``selection`` is a field selection: ``is_fragment``'s complement."""
+    return not is_fragment(selection)
+
+
 def should_include(selection: object) -> bool:
     """Evaluate ``@skip`` / ``@include`` directives on a converted selection."""
     # Strawberry's converted selections (and the walker clones copying them) carry
@@ -389,13 +399,12 @@ def included_field_selections(
     for selection in selections:
         if not should_include(selection):
             continue
-        if is_fragment(selection):
-            # No defensive ``list(...)`` copy: the recursion only iterates the
-            # child collection, so any sequence shape passes through as-is.
-            result.extend(included_field_selections(getattr(selection, "selections", None) or []))
+        if is_field_selection(selection):
+            result.append(selection)
             continue
-        # ``is_fragment`` rejected it, so it is a field selection.
-        result.append(cast("FieldSelection", selection))
+        # No defensive ``list(...)`` copy: the recursion only iterates the
+        # child collection, so any sequence shape passes through as-is.
+        result.extend(included_field_selections(getattr(selection, "selections", None) or []))
     return result
 
 
@@ -426,7 +435,7 @@ def with_runtime_prefix(
     would be meaningless - prefixes belong on the field selections the walker
     eventually plans.
     """
-    if is_fragment(selection):
+    if not is_field_selection(selection):
         members: Sequence[ConvertedSelection] = getattr(selection, "selections", None) or []
         return SimpleNamespace(
             name=getattr(selection, "name", None),
@@ -436,8 +445,7 @@ def with_runtime_prefix(
             selections=[with_runtime_prefix(child, runtime_prefixes) for child in members],
         )
     return SimpleNamespace(
-        # ``is_fragment`` rejected it, so it is a field selection.
-        name=cast("FieldSelection", selection).name,
+        name=selection.name,
         alias=getattr(selection, "alias", None),
         directives=getattr(selection, "directives", None) or {},
         arguments=getattr(selection, "arguments", None) or {},
