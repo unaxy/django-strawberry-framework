@@ -39,7 +39,7 @@ Measured 2026-11-11 on the tree after 21cc9c7f, ruff 0.17.4; `# noqa` counts inc
 | Config ledger (`scripts/ruff_config_suppressions.toml`) | 9 rules off everywhere, 112 per-file entries over 14 globs |
 | `# ruff: disable[...]` fences | 9, every one `ERA001` around a TODO-anchored pseudo block, each with its reason |
 | File-level `# ruff: noqa` | 0 |
-| Complexity ratchets | `max-complexity` 45, `max-branches` 39, `max-returns` 20, `max-args` 18, `max-statements` 133, `max-positional-args` 10 |
+| Complexity ratchets | `max-complexity` 35, `max-branches` 38, `max-returns` 19, `max-args` 16, `max-statements` 125, `max-positional-args` 9 |
 
 The complexity settings are ratchets at today's maxima: no new function may exceed the worst one. Lowering a
 threshold lists the functions above it.

@@ -8611,7 +8611,7 @@ def test_uncascaded_book_on_a_hidden_shelf_reads_its_shelf_as_missing_for_anonym
     payload = response_json(_post_graphql(_BOOK_SHELF_CODES))
     correlation_id = json_str(payload, "errors", 0, "extensions", "correlationId")
 
-    assert re.fullmatch("[0-9a-f]{32}", correlation_id), correlation_id
+    assert re.fullmatch(r"[0-9a-f]{32}", correlation_id), correlation_id
     assert payload == {
         "data": None,
         "errors": [

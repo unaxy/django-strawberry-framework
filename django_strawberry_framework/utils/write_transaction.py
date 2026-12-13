@@ -606,7 +606,7 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
 
         return _reject
 
-    _block_cross_alias_save = make_cross_alias_save_guard(
+    block_cross_alias_save = make_cross_alias_save_guard(
         alias,
         actor=f"{owner}: the mutation pipeline",
         recourse="the pinned write alias",
@@ -624,11 +624,11 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
                 )
                 continue
             stack.enter_context(connections[name].execute_wrapper(_reject_statements(name)))
-        pre_save.connect(_block_cross_alias_save, weak=False)
+        pre_save.connect(block_cross_alias_save, weak=False)
         try:
             yield
         finally:
-            _ = pre_save.disconnect(_block_cross_alias_save)
+            _ = pre_save.disconnect(block_cross_alias_save)
 
 
 def current_write_pipeline() -> WriteAliasContext | None:

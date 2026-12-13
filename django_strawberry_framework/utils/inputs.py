@@ -366,7 +366,7 @@ def emit_set_input_field_triples(
             )
         seen_attr[python_attr] = top_name
         triples.append((python_attr, annotation, field_kwargs))
-        staged_specs[(set_cls, python_attr)] = GeneratedInputFieldSpec(
+        staged_specs[set_cls, python_attr] = GeneratedInputFieldSpec(
             python_attr=python_attr,
             django_source_path=django_source_path,
             member=top_name,

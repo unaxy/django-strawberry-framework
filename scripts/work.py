@@ -2827,7 +2827,7 @@ def _misspelled(copy_root: Path, paths: Sequence[str]) -> list[str]:
             if not holds(here, part):
                 missing.append(path)
                 break
-            here = here / part
+            here /= part
         else:
             if not _present(copy_root, here):
                 missing.append(path)
@@ -4531,7 +4531,7 @@ def spelled_exactly(root: Path, path: str) -> bool:
             raise _unreadable(root, here, error) from error
         if part not in names:
             return False
-        here = here / part
+        here /= part
     return True
 
 
@@ -4547,7 +4547,7 @@ def symlinked_folder(root: Path, path: str) -> str | None:
     """
     here = root
     for part in PurePosixPath(path).parts[:-1]:
-        here = here / part
+        here /= part
         mode = _mode(root, here)
         if mode is None:
             return None

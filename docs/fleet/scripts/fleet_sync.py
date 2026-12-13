@@ -5496,9 +5496,9 @@ def handoff(
         return [Row(name, target.label, "failed", "no reached machine holds it")]
     if homes and homes[0] == target.id:
         return [Row(name, target.label, "fresh", "already its home")]
-    for _machine, info in held.values():
+    for holder, info in held.values():
         if info.problem:
-            return [Row(name, _machine.label, "skip", info.problem)]
+            return [Row(name, holder.label, "skip", info.problem)]
     target_info = held.get(target.id, (target, None))[1]
     rows: list[Row] = []
     lineage = ("", "")

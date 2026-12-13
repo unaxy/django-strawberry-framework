@@ -282,7 +282,7 @@ extend-allowed-calls = ["django_strawberry_framework.utils._narrowing.read_attr"
 
 [tool.ruff.lint.mccabe]
 # Ratchet at the current maximum: no new function may exceed the most complex one today.
-max-complexity = 45
+max-complexity = 35
 
 [tool.ruff.lint.flake8-annotations]
 # `*args: Any, **kwargs: Any` forwards verbatim to a third-party signature that varies across the
@@ -436,11 +436,11 @@ max-line-length = 110
 
 [tool.ruff.lint.pylint]
 # Ratchets at the current maxima (PLR0911-PLR0917): lower one to list the functions above it.
-max-args = 18
-max-branches = 39
-max-positional-args = 10
-max-returns = 20
-max-statements = 133
+max-args = 16
+max-branches = 38
+max-positional-args = 9
+max-returns = 19
+max-statements = 125
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

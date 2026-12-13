@@ -117,7 +117,6 @@ from tests._relation_fixtures import RpCompositeParent
 
 if TYPE_CHECKING:
     from django.db.models import Model
-    from django.db.models.expressions import Combinable
 
     from django_strawberry_framework.forms.inputs import FormClass
 

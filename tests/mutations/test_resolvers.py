@@ -2062,8 +2062,8 @@ def test_locate_instance_locks_through_base_manager_subquery_by_default() -> Non
     catalog_categories = categories_from_seed(("__fixture_category_0__", False))
     catalog_items = items_from_seed(catalog_categories[0], ("__fixture_item_0__", False))
     product_models.Entry.objects.filter(item__in=catalog_items).delete()
-    _schema_and_types = _build_item_schema()
-    ItemT = _schema_and_types[1][1]
+    schema_and_types = _build_item_schema()
+    ItemT = schema_and_types[1][1]
     cat = catalog_categories[0]
     product_models.Category.objects.filter(pk=cat.pk).update(
         description="",

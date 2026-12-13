@@ -375,7 +375,7 @@ def test_field_specs_populated_by_build_input_fields_for_leaf() -> None:
             fields = ["title"]
 
     _build_input_fields(BookOrderLeafSpec, None)
-    spec = _field_specs[(BookOrderLeafSpec, "title")]
+    spec = _field_specs[BookOrderLeafSpec, "title"]
     assert isinstance(spec, GeneratedInputFieldSpec)
     assert spec.python_attr == "title"
     assert spec.django_source_path == "title"
@@ -391,7 +391,7 @@ def test_field_specs_populated_by_build_input_fields_for_flat_shorthand() -> Non
             fields = ["shelf__code"]
 
     _build_input_fields(BookOrderFlat, None)
-    spec = _field_specs[(BookOrderFlat, "shelf_code")]
+    spec = _field_specs[BookOrderFlat, "shelf_code"]
     assert spec.python_attr == "shelf_code"
     assert spec.django_source_path == "shelf__code"
 
@@ -412,7 +412,7 @@ def test_field_specs_populated_by_build_input_fields_for_relatedorder() -> None:
             fields = ["title"]
 
     _build_input_fields(BookOrderRelSpec, None)
-    spec = _field_specs[(BookOrderRelSpec, "shelf")]
+    spec = _field_specs[BookOrderRelSpec, "shelf"]
     assert spec.django_source_path == "shelf"
 
 
@@ -814,7 +814,7 @@ def test_registry_clear_invokes_clear_order_input_namespace() -> None:
     materialize_input_class("LedgerStubOrderInputType", _LedgerStub)
     OrderArgumentsFactory.input_object_types["LedgerStubOrderInputType"] = _LedgerStub
     OrderArgumentsFactory._type_orderset_registry["LedgerStubOrderInputType"] = _LedgerOrder
-    _field_specs[(_LedgerOrder, "title")] = GeneratedInputFieldSpec("title", "title", "title")
+    _field_specs[_LedgerOrder, "title"] = GeneratedInputFieldSpec("title", "title", "title")
 
     registry.clear()
 

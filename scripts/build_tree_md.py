@@ -402,7 +402,7 @@ def display_path(path: Path) -> str:
 def python_docstring(path: Path) -> str:
     """Return the parsed module docstring for a Python source file."""
     try:
-        module = ast.parse(path.read_text())
+        module = ast.parse(path.read_text(encoding="utf-8"))
     except SyntaxError as error:
         raise ModuleDescriptionError(path, RULE_PARSES, f"cannot be parsed: {error}") from error
 
@@ -549,7 +549,7 @@ def markdown_paragraphs(path: Path) -> list[str]:
     paragraphs: list[str] = []
     current: list[str] = []
     in_fence = False
-    for raw_line in path.read_text().splitlines():
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
         if line.startswith("```"):
             if current:
@@ -1401,7 +1401,7 @@ def render_generated_tail(package_dir: Path) -> list[str]:
 
 def render_tree_doc(md_path: Path, package_dir: Path) -> str:
     """Return a full ``docs/TREE.md`` document with a regenerated dynamic tail."""
-    current = md_path.read_text()
+    current = md_path.read_text(encoding="utf-8")
     marker_index = current.find(DELIMITER)
     if marker_index == -1:
         raise TreeRenderError(f"{md_path} is missing delimiter line: {DELIMITER}")

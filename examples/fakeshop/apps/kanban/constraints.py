@@ -61,5 +61,5 @@ class OneHotLinkCount(models.Expression):
         # Left-associative ``+`` fold: ``((case_1 + case_2) + case_3) + ...``.
         summed: models.Expression = cases[0]
         for case in cases[1:]:
-            summed = summed + case
+            summed += case
         return summed.resolve_expression(query, allow_joins, reuse, summarize, for_save)

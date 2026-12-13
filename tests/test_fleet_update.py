@@ -577,7 +577,7 @@ def test_a_newer_node_than_the_default_is_a_shadow(
 def _executable(path: Path, target: Path | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if target is None:
-        _ = path.write_text("#!/bin/sh\n")
+        _ = path.write_text("#!/bin/sh\n", encoding="utf-8")
         path.chmod(0o755)
     else:
         path.symlink_to(target)

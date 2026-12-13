@@ -140,7 +140,7 @@ from .write_transaction import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
-    from typing import Literal, Protocol, TypeAlias
+    from typing import Protocol, TypeAlias
 
     from django.db.backends.base.base import BaseDatabaseWrapper
     from typing_extensions import TypeIs

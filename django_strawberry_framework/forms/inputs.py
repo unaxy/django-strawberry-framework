@@ -978,8 +978,8 @@ def _form_choice_narrowing(
     if not choice_column.choices:
         return None
     if model_column_write_kind(column) != SCALAR:
-        # A relation or file column declaring choices keeps its own kind and id / ``Upload``
-        # type: the published type must match the kind the decode routes the value by.
+        # A relation or file column declaring choices keeps its own kind and its id or
+        # ``Upload`` type: the published type must match the kind the decode routes the value by.
         return None
     writes_list = isinstance(field, forms.MultipleChoiceField)
     if writes_list and element is None:

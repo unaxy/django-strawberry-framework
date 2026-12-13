@@ -450,7 +450,7 @@ def test_build_input_fields_populates_field_specs_table() -> None:
             fields = {"name": ["exact"]}
 
     _build_input_fields(GalaxyFilter)
-    spec = _field_specs[(GalaxyFilter, "name")]
+    spec = _field_specs[GalaxyFilter, "name"]
     assert spec.python_attr == "name"
     assert spec.django_source_path == "name"
 
@@ -467,7 +467,7 @@ def test_field_spec_maps_galaxy_name_flat_field_to_django_source_path() -> None:
             fields = {"branch__name": ["exact"]}
 
     _build_input_fields(ShelfFilter)
-    spec = _field_specs[(ShelfFilter, "branch_name")]
+    spec = _field_specs[ShelfFilter, "branch_name"]
     assert spec.python_attr == "branch_name"
     assert spec.django_source_path == "branch__name"
 
@@ -708,7 +708,7 @@ def test_declared_filter_name_ending_in_lookup_keeps_its_form_key() -> None:
     by_attr = {python_attr: annotation for python_attr, annotation, _kwargs in triples}
     assert "name_exact" in by_attr
     assert "name" not in by_attr
-    assert _field_specs[(DeclaredLookupNameFilter, "name_exact")].django_source_path == (
+    assert _field_specs[DeclaredLookupNameFilter, "name_exact"].django_source_path == (
         "name__exact"
     )
     assert DeclaredLookupNameFilter._normalize_input(

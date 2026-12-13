@@ -218,7 +218,7 @@ def _census_tree(tree: ast.Module, path: Path | None) -> tuple[list[ModelNode], 
 @functools.cache
 def _top_level_models(path: Path) -> frozenset[str]:
     """Return the module-level model class names ``path`` declares."""
-    return frozenset(_census_tree(ast.parse(path.read_text()), path)[1])
+    return frozenset(_census_tree(ast.parse(path.read_text(encoding="utf-8")), path)[1])
 
 
 def model_classes(source: str, path: Path | None = None) -> list[ModelNode]:

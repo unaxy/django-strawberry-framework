@@ -363,7 +363,7 @@ def test_add_copies_the_script_the_path_block_and_the_pins(
     assert pushed == [
         (
             f"mkdir -p {root} && cat > {root}/fleet_setup.py",
-            Path(fleet_setup.__file__).read_text(),
+            Path(fleet_setup.__file__).read_text(encoding="utf-8"),
         ),
         (
             f"mkdir -p {root}/setup/files && cat > {root}/setup/files/path.sh",

@@ -6118,7 +6118,7 @@ def _upstream_handler_sources() -> list[str]:
     the INSTALLED upstream rather than a remembered one.
     """
     return [
-        Path(inspect.getfile(module)).read_text()
+        Path(inspect.getfile(module)).read_text(encoding="utf-8")
         for module in (transport_ws_handlers, legacy_ws_handlers)
     ]
 

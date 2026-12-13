@@ -125,7 +125,7 @@ def canonical(root: Path, target: Path) -> Path:
             names = [entry.name for entry in current.iterdir()]
         except FileNotFoundError:
             return current.joinpath(*parts[index:])
-        current = current / (part if part in names else _stored_name(current, names, part, held))
+        current /= part if part in names else _stored_name(current, names, part, held)
     return current
 
 

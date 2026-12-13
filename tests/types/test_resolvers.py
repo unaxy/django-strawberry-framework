@@ -1011,7 +1011,7 @@ def test_fk_id_elision_returns_none_for_null_fk_and_does_not_call_router(
 
 def test_strictness_check_is_connection_agnostic_under_non_default_alias() -> None:
     """Strictness mode raises ``OptimizerError`` whatever alias ``_state.db`` names."""
-    _ParentType = _parent_type(Item, "_ParentType")
+    ParentType = _parent_type(Item, "_ParentType")
 
     # ``_state.db = "shard_b"`` proves the non-default alias is accepted
     # without altering the check's shape; ``fields_cache`` is empty so
@@ -1034,7 +1034,7 @@ def test_strictness_check_is_connection_agnostic_under_non_default_alias() -> No
     )
 
     with pytest.raises(OptimizerError, match="Unplanned N\\+1: shelf"):
-        _check_n1(info, root, "shelf", _ParentType, kind="forward_single")
+        _check_n1(info, root, "shelf", ParentType, kind="forward_single")
 
 
 # ---------------------------------------------------------------------------

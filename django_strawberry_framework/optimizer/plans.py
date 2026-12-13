@@ -1546,7 +1546,7 @@ def apply_window_pagination(
             # marker alone proves the partition exists and carries the count
             # when annotated. A bounded offset probe can also fetch a separate
             # sentinel. Counted keyset uses its own absolute first-row marker.
-            range_q = range_q | Q(**{WINDOW_ROW_NUMBER: 1})
+            range_q |= Q(**{WINDOW_ROW_NUMBER: 1})
         queryset = queryset.filter(range_q)
     return queryset
 
@@ -1595,7 +1595,7 @@ def _apply_keyset_counted_window(
         # The keyset marker: the partition's ABSOLUTE first row, kept so an
         # empty page (all children before the cursor) and a childless parent
         # stay distinguishable and the pre-seek count reaches the resolver.
-        range_q = range_q | Q(**{WINDOW_ROW_NUMBER_ABS: 1})
+        range_q |= Q(**{WINDOW_ROW_NUMBER_ABS: 1})
     return queryset.filter(range_q)
 
 

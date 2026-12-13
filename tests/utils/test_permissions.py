@@ -1149,9 +1149,9 @@ def test_run_permission_checks_caps_related_recursion() -> None:
         ) -> tuple[list[str], list[tuple[str, object, object]]]:
             # Always yields a related branch pointing back at THIS class -- the
             # runtime shape of ``CardFilter.dependencies`` -> ``CardFilter``.
-            return [], [("child", _rel, {"x": 1})]
+            return [], [("child", rel, {"x": 1})]
 
-    _rel = type("Rel", (), {"child_set": _SelfRef})()
+    rel = type("Rel", (), {"child_set": _SelfRef})()
 
     with pytest.raises(ConfigurationError, match="nesting exceeded"):
         _SelfRef._run_permission_checks({"child": {"x": 1}}, HttpRequest())

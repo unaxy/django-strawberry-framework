@@ -391,7 +391,7 @@ def test_make_set_input_namespace_returns_heavy_ledger_field_specs_materialize_c
     materialize("ProbeSetInputType", _ProbeInput)
     assert ledger["ProbeSetInputType"] is _ProbeInput
     assert module_binding(module, "ProbeSetInputType") is _ProbeInput
-    field_specs[(_ProbeSet, "title")] = GeneratedInputFieldSpec(
+    field_specs[_ProbeSet, "title"] = GeneratedInputFieldSpec(
         python_attr="title",
         django_source_path="title",
         member="title",

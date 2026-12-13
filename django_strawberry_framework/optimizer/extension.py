@@ -1360,7 +1360,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         # A secondary registered type can expose a relation its primary hides.
         # Audit every reachable type and deduplicate by source model and field.
         warnings: dict[tuple[type[models.Model], str], str] = {}
-        for _model, type_cls in registry.iter_types():
+        for model, type_cls in registry.iter_types():
             if type_cls not in reachable:
                 continue
             definition = require_instance(registry.get_definition(type_cls), DjangoTypeDefinition)
@@ -1374,8 +1374,8 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
                     continue
                 if meta.related_model is not None and registry.get(meta.related_model) is None:
                     _ = warnings.setdefault(
-                        (_model, field_name),
-                        f"{introspection.name(type_cls)} ({introspection.name(_model)}.{field_name}) "
+                        (model, field_name),
+                        f"{introspection.name(type_cls)} ({introspection.name(model)}.{field_name}) "
                         "has no registered target DjangoType",
                     )
         return list(warnings.values())

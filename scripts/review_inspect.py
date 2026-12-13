@@ -1455,20 +1455,20 @@ def _import_time_work(tree: ast.Module) -> list[_ImportTimeRecord]:
             if isinstance(node, ast.Call):
                 name = _call_name(node.func) or ast.unparse(node.func)
                 if name in {"re.compile", "regex.compile"}:
-                    records[(node.lineno, "regex-compile", name)] = None
+                    records[node.lineno, "regex-compile", name] = None
                 elif any(
                     isinstance(arg, ast.Name) and arg.id == "settings"
                     for arg in [*node.args, *(keyword.value for keyword in node.keywords)]
                 ):
-                    records[(node.lineno, "settings-read", name)] = None
+                    records[node.lineno, "settings-read", name] = None
                 elif name not in DECLARATIVE_CALLS:
-                    records[(node.lineno, "call", name)] = None
+                    records[node.lineno, "call", name] = None
             elif (
                 isinstance(node, ast.Attribute)
                 and isinstance(node.value, ast.Name)
                 and node.value.id == "settings"
             ):
-                records[(node.lineno, "settings-read", f"settings.{node.attr}")] = None
+                records[node.lineno, "settings-read", f"settings.{node.attr}"] = None
     return [
         _ImportTimeRecord(lineno, kind, text)
         for lineno, kind, text in sorted(records, key=lambda item: item[0])

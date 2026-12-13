@@ -2086,12 +2086,12 @@ def _build_connection_resolver(
       the async path.
     """
     if is_async_callable(resolver):
-        _resolve = _async_connection_resolver(target_type, resolver, definition)
+        resolve = _async_connection_resolver(target_type, resolver, definition)
     else:
-        _resolve = _sync_connection_resolver(target_type, resolver, definition)
+        resolve = _sync_connection_resolver(target_type, resolver, definition)
     # ``ConnectionExtension.apply`` reads the node type off the resolver's return annotation.
-    _resolve.__annotations__["return"] = GenericAlias(Iterable, (target_type,))
-    return _resolve
+    resolve.__annotations__["return"] = GenericAlias(Iterable, (target_type,))
+    return resolve
 
 
 def _build_relation_connection_resolver(

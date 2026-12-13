@@ -239,9 +239,9 @@ def test_callable_inspection_target_raises_on_cyclic_staticmethod_stack() -> Non
     """A cyclic staticmethod wrapper stack raises RuntimeError instead of hanging."""
     # ``staticmethod`` is not subscriptable at runtime before Python 3.11 and a class base is
     # evaluated there, so the parametrized type is carried by an annotated local alias.
-    _StaticMethodBase: type[staticmethod[[], int]] = staticmethod
+    StaticMethodBase: type[staticmethod[[], int]] = staticmethod
 
-    class CyclicStaticMethod(_StaticMethodBase):
+    class CyclicStaticMethod(StaticMethodBase):
         @property
         @override
         def __func__(self) -> Self:

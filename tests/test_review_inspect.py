@@ -313,13 +313,13 @@ def test_per_row_leads_flag_loop_bodies_only(document: _JSONDocument) -> None:
         for lead in json_list(document, "performance_leads", "per_row")
     }
 
-    positive = per_row[(f"{REL_PATH}::Loader.resolve_items", _line_of(SAMPLE, "filter(pk=row)"))]
+    positive = per_row[f"{REL_PATH}::Loader.resolve_items", _line_of(SAMPLE, "filter(pk=row)")]
     assert json_at(positive, "reason") == "orm:.filter"
     assert json_at(positive, "loop") == {
         "kind": "for",
         "line": _line_of(SAMPLE, "for row in rows:"),
     }
-    awaited = per_row[(f"{REL_PATH}::Loader.afetch", _line_of(SAMPLE, "await row.asave()"))]
+    awaited = per_row[f"{REL_PATH}::Loader.afetch", _line_of(SAMPLE, "await row.asave()")]
     assert json_at(awaited, "loop", "kind") == "comprehension"
 
     # Negative controls: a queryset call outside any loop, a loop iterable (evaluated
@@ -361,19 +361,19 @@ def test_comments_census_flags(document: _JSONDocument) -> None:
         for entry in json_list(document, "comments_census")
     }
 
-    comment = census[("comment", "Loader._load")]
+    comment = census["comment", "Loader._load"]
     assert "previously" in json_list(comment, "flags", "provenance")
     assert json_at(comment, "flags", "line-cite") == ["walker.py:12"]
     assert json_at(comment, "flags", "symbol-cite") == ["walker.py::Walker.walk"]
-    assert json_at(census[("docstring", "test_behaviour")], "flags", "test-docstring-prefix") == [
+    assert json_at(census["docstring", "test_behaviour"], "flags", "test-docstring-prefix") == [
         "Tests",
     ]
-    assert json_at(census[("missing-docstring", "build")], "flags") == {
+    assert json_at(census["missing-docstring", "build"], "flags") == {
         "public-no-docstring": ["build"],
     }
-    assert json_at(census[("docstring", "Loader.afetch")], "flags") == {
+    assert json_at(census["docstring", "Loader.afetch"], "flags") == {
         "first-line-no-period": ["Fetch rows"],
     }
     # Negative control: a present-tense docstring ending in a period carries no flag.
-    assert json_at(census[("docstring", "Loader")], "flags") == {}
+    assert json_at(census["docstring", "Loader"], "flags") == {}
     assert ("missing-docstring", "Loader._load") not in census

@@ -4169,10 +4169,10 @@ def test_singleton_factory_extensions_form_emits_no_deprecation_warning() -> Non
     class Query:
         hello: str
 
-    _optimizer = DjangoOptimizerExtension()
+    optimizer = DjangoOptimizerExtension()
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always")
-        strawberry.Schema(query=Query, extensions=[lambda: _optimizer])
+        strawberry.Schema(query=Query, extensions=[lambda: optimizer])
 
     instance_form_warnings = [
         w
