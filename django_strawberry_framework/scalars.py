@@ -95,7 +95,12 @@ def _serialize_bigint(value: object) -> str:
         - float, str, Decimal, None, custom objects, anything else
 
     Successful output uses the same canonical decimal spelling accepted by
-    the parser.
+    the parser. The integer domain (``bool`` refused, a subclass read through
+    ``int``'s base slot) matches the parser's but is decided here on its own:
+    each direction raises its own exception class and message, and the two may
+    differ as graphql-core's ``Int`` does (its serializer coerces the ``bool``
+    its input coercion refuses); one shared read is owed once both directions
+    must admit the same new kind of integer, such as an ``__index__`` integer.
     """
     if type(value) is int:
         return int.__repr__(value)
