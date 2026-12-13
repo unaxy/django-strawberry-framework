@@ -86,11 +86,12 @@ from django.utils.module_loading import import_string
 from django.views import View
 
 from django_strawberry_framework._boundary_ordering import (
-    _BOUNDARY_ENFORCED,
     _BOUNDARY_MARKER,
     _BOUNDARY_METHOD,
     _BOUNDARY_MOUNT,
     _boundary_middleware_request,
+    boundary_enforced,
+    stamp_boundary_enforced,
     stamp_prepared_view,
 )
 from django_strawberry_framework.conf import django_setting
@@ -250,7 +251,7 @@ class GraphQLRequestBodyBoundaryMiddleware:
         no boundary run here, and therefore no stamp, which is what leaves that
         request on the view-local arrangement rather than on neither.
         """
-        if getattr(request, _BOUNDARY_ENFORCED, False):
+        if boundary_enforced(request):
             return None
         view = _package_view_instance(view_func)
         if view is None:
@@ -267,7 +268,7 @@ class GraphQLRequestBodyBoundaryMiddleware:
         mount = introspection.mro_attr(view_func, _BOUNDARY_MOUNT, None)
         if mount is not None:
             stamp_prepared_view(request, mount, view)
-        setattr(request, _BOUNDARY_ENFORCED, True)
+        stamp_boundary_enforced(request)
         return None
 
 

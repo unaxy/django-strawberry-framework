@@ -93,10 +93,10 @@ from strawberry.http.typevars import Context, RootValue
 from typing_extensions import override
 
 from django_strawberry_framework._boundary_ordering import (
-    _BOUNDARY_ENFORCED,
     _BOUNDARY_MARKER,
     _BOUNDARY_MOUNT,
     _CSRF_ORDERING_EXEMPTION,
+    boundary_enforced,
     consume_prepared_view,
 )
 from django_strawberry_framework._json_decode import decode_json
@@ -702,7 +702,7 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
         on a chain that has neither the package middleware nor
         ``CsrfViewMiddleware``.
         """
-        if getattr(request, _BOUNDARY_ENFORCED, False):
+        if boundary_enforced(request):
             return
         self._enforce_request_boundary(request)
 
