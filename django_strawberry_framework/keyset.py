@@ -42,11 +42,11 @@ Contract highlights (each enforced in this module or at finalization):
   per-parent fallback pipeline, and root connections all mint and decode
   through THIS module, so a cursor minted by any path replays on every
   other (the cross-strategy byte-parity invariant).
-- **One seek plan, two renderers.** ``KeysetSeek.plan`` owns the
-  dialect-agnostic predicate (directions + values); ``KeysetSeek.q`` and
-  ``keyset_seek_sql`` are the ORM and raw-SQL renderers. The backends stay
-  separate - portable ``Q`` for the windowed floor, parameterized SQL for
-  the lateral branch - but they cannot disagree on which side of a cursor
+- **One seek direction rule.** ``KeysetSeek.q`` renders the seek as portable
+  ORM ``Q`` for the windowed body and the per-parent and root slicers; the
+  lateral branch carries a uniform-direction seek as the equivalent row-value
+  comparison (``optimizer/lateral_fetch.py::_row_value_seek``). Both read
+  ``keyset_seek_greater``, so they cannot disagree on which side of a cursor
   they select.
 - **Order fingerprint.** The encrypted payload embeds the effective order the
   cursor was minted under; decode rejects replay under a different order
@@ -101,8 +101,6 @@ from .utils.relations import _resolve_segment_field, generated_column, is_stored
 from .utils.typing import object_result
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from cryptography.hazmat.primitives.ciphers.aead import AESSIV
 
     from .types.definition import DjangoTypeDefinition
@@ -157,9 +155,8 @@ class KeysetSeek:
     The value the plan-time walker threads to the fetch strategies
     (``NestedConnectionRequest.keyset_seek`` -> ``apply_window_pagination``
     / ``build_lateral_sql``) and the resolve-time slicer builds for the
-    root / per-parent paths - one carrier so every consumer renders the
-    SAME predicate: ORM consumers through ``q()``, the lateral SQL
-    renderer through ``plan()`` + ``keyset_seek_sql``. ``flip=False`` is
+    root / per-parent paths - one carrier for every consumer's seek
+    predicate. ``flip=False`` is
     the ``after:`` seek (rows past the cursor under the effective order);
     ``flip=True`` the ``before:`` seek.
     """
@@ -183,38 +180,21 @@ class KeysetSeek:
         cannot - ANDed with the REDUNDANT LEADING BOUND ``a CMP= v_a``. The
         leading bound adds a range condition that a matching index can use to
         seek to the cursor position. Columns are non-nullable by contract, so
-        the predicate needs no ``isnull`` arms.
-
-        Renders ``plan()`` as ORM ``Q`` objects; the raw-SQL twin is
-        ``keyset_seek_sql``.
+        the predicate needs no ``isnull`` arms. Per-column directions come from
+        ``keyset_seek_greater``.
         """
-        plan = self.plan()
+        greater = [
+            keyset_seek_greater(descending=column.descending, flip=self.flip)
+            for column in self.columns
+        ]
+        values = self.cursor.values
         seek = models.Q()
         equal_prefix = models.Q()
-        for index, column in enumerate(self.columns):
-            op = "gt" if plan.greater[index] else "lt"
-            seek |= equal_prefix & models.Q(**{f"{column.name}__{op}": plan.values[index]})
-            equal_prefix &= models.Q(**{column.name: plan.values[index]})
-        bound_op = "gte" if plan.lead_greater else "lte"
-        return models.Q(**{f"{self.columns[0].name}__{bound_op}": plan.values[0]}) & seek
-
-    def plan(self, values: Sequence[object] | None = None) -> KeysetSeekPlan:
-        """Return the dialect-agnostic seek plan (optionally over already-adapted ``values``).
-
-        The single owner of the seek STRUCTURE every dialect renders: direction
-        bits via ``keyset_seek_greater`` and the ``uniform`` / ``lead_greater``
-        derived facts the SQL renderer uses for its row-value shortcut. Default
-        values are the decoded cursor payload. SQL renderers that bind through
-        ``Field.get_db_prep_value`` pass the prepared sequence so the plan's
-        parameter list matches the dialect's bind adapters.
-        """
-        return KeysetSeekPlan(
-            greater=tuple(
-                keyset_seek_greater(descending=column.descending, flip=self.flip)
-                for column in self.columns
-            ),
-            values=tuple(self.cursor.values if values is None else values),
-        )
+        for column, value, up in zip(self.columns, values, greater, strict=True):
+            seek |= equal_prefix & models.Q(**{f"{column.name}__{'gt' if up else 'lt'}": value})
+            equal_prefix &= models.Q(**{column.name: value})
+        bound_op = "gte" if greater[0] else "lte"
+        return models.Q(**{f"{self.columns[0].name}__{bound_op}": values[0]}) & seek
 
 
 def order_fingerprint(order_refs: tuple[str, ...]) -> str:
@@ -610,74 +590,9 @@ def decode_keyset_cursor(
 def keyset_seek_greater(*, descending: bool, flip: bool) -> bool:
     """Whether a seek comparison on one column points 'greater' in the total order.
 
-    The single direction rule every seek dialect renders from: an ascending
+    The single direction rule the seek renders from: an ascending
     column seeks greater values going forward (``flip=False``, the
     ``after:`` seek); a descending column flips it; a ``before:`` seek
-    (``flip=True``) inverts again. Shared by ``KeysetSeek.plan`` (and
-    therefore both ``KeysetSeek.q`` and ``keyset_seek_sql``) plus the
-    lateral fetch-time structural verifier
-    (``optimizer/lateral_fetch.py::_keyset_seek_quals_match``), so the two
-    dialects can never seek opposite sides of the same cursor - the
-    module's cross-strategy byte-parity invariant applies to the seek
-    DIRECTION, not only the minted cursor bytes.
+    (``flip=True``) inverts again. ``KeysetSeek.q`` reads it per column.
     """
     return descending if flip else not descending
-
-
-@dataclass(frozen=True)
-class KeysetSeekPlan:
-    """Dialect-agnostic seek predicate: per-column directions + bind values.
-
-    ``greater[i]`` is whether column ``i`` compares strictly greater in the
-    total order (from ``keyset_seek_greater``). The canonical portable shape
-    is the redundant leading inclusive bound on column 0 plus the
-    OR-expansion of strict-comparison arms (one arm per column); the ORM
-    dialect always renders it, while the SQL dialect renders it only for
-    mixed directions (uniform directions emit the native row-value
-    comparison below).
-    ``uniform`` is True when every column shares that direction - the SQL
-    dialect may emit a native row-value comparison as a rendering
-    optimization; that is the same predicate, not a second rule.
-    """
-
-    greater: tuple[bool, ...]
-    values: tuple[object, ...]
-
-    @property
-    def uniform(self) -> bool:
-        """Whether every column shares one comparison direction."""
-        return len(set(self.greater)) == 1
-
-    @property
-    def lead_greater(self) -> bool:
-        """Whether the leading inclusive bound is ``>=`` (else ``<=``)."""
-        return self.greater[0]
-
-
-def keyset_seek_sql(column_refs: Sequence[str], plan: KeysetSeekPlan) -> tuple[str, list[object]]:
-    """Render ``plan`` as a parameterized SQL seek predicate over ``column_refs``.
-
-    The SQL renderer uses a scalar comparison for one column, a row-value
-    comparison for uniform multi-column directions, and the ORM's leading-bound
-    OR expansion for mixed directions. ``column_refs`` supplies already-quoted
-    SQL column references. ``plan.values`` supplies bind parameters.
-    """
-    values = list(plan.values)
-    if plan.uniform:
-        op = ">" if plan.greater[0] else "<"
-        if len(column_refs) == 1:
-            return f"{column_refs[0]} {op} %s", values
-        placeholders = ", ".join(["%s"] * len(column_refs))
-        return f"({', '.join(column_refs)}) {op} ({placeholders})", values
-    params: list[object] = [values[0]]
-    lead = f"{column_refs[0]} {'>=' if plan.lead_greater else '<='} %s"
-    or_parts: list[str] = []
-    for index in range(len(column_refs)):
-        arm_sql: list[str] = []
-        for j in range(index):
-            arm_sql.append(f"{column_refs[j]} = %s")
-            params.append(values[j])
-        arm_sql.append(f"{column_refs[index]} {'>' if plan.greater[index] else '<'} %s")
-        params.append(values[index])
-        or_parts.append(f"({' AND '.join(arm_sql)})" if len(arm_sql) > 1 else arm_sql[0])
-    return f"{lead} AND ({' OR '.join(or_parts)})", params

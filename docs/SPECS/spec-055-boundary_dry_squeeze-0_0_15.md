@@ -539,11 +539,12 @@ The audits verified the following as **intentional, load-bearing
 duplication**; they are recorded here as rejected candidates so future
 sweeps (and future maintainer-agents) do not re-flag them:
 
-- The ORM-vs-lateral window renderer pair
-  (`optimizer/plans.py::apply_window_pagination` ↔
-  `optimizer/lateral_fetch.py::build_lateral_sql`) — a byte-mirror contract,
-  two SQL dialects of one `WindowRangePlan`; the shared
-  `utils/connections.py` layer already IS the consolidation.
+- The ORM-vs-lateral row-number range pair
+  (`optimizer/plans.py::apply_window_pagination` ↔ the outer range
+  `optimizer/lateral_fetch.py::build_lateral_sql` writes around Django's
+  compiled branch) — a byte-mirror contract, two renderings of one
+  `WindowRangePlan`; the shared `utils/connections.py` layer already IS the
+  consolidation.
 - Sync/async color twins (`connection.py::_pipeline_sync` /
   `_pipeline_async` and kin) — the repo convention pins colored steps
   explicit, never maybe-await.

@@ -1,10 +1,11 @@
 """Tests for the Postgres lateral fetch strategy (``optimizer/lateral_fetch.py``).
 
-Everything here runs on SQLite (the coverage tier): ``build_lateral_sql`` is
-pure, plan-time spec building and downgrades never touch the DB, fetch-time
-parent-id extraction runs against real querysets shaped by Django's own
-``_filter_prefetch_queryset``, and the raw-SQL execution path runs through a
-Postgres facade over the real connection with a scripted cursor. The
+Everything here runs on SQLite (the coverage tier): ``build_lateral_sql``
+compiles the branch with the SQLite compiler, plan-time spec building and
+downgrades never touch the DB, fetch-time recognition runs against real
+querysets shaped by Django's own ``_filter_prefetch_queryset``, and the
+execution path runs through a Postgres facade over the real connection with a
+scripted cursor. The
 ``@pytest.mark.pg`` live tier re-proves the same SQL against a real Postgres
 server through ``examples/fakeshop/test_query/test_lateral_strategy_api.py``.
 ``tests/test_lateral_pg_parity.py`` keeps internal JSON adapters, connection
@@ -37,11 +38,8 @@ from django_strawberry_framework.optimizer.join_taxonomy import (
     classify_relation_join,
 )
 from django_strawberry_framework.optimizer.lateral_fetch import (
-    LATERAL_CHILD_ALIAS,
     LATERAL_PARENT_ALIAS,
-    LATERAL_PARENT_COLUMN,
     LATERAL_SQL_STEM,
-    LATERAL_THROUGH_ALIAS,
     LATERAL_WINDOW_ALIAS,
     LateralPrefetchStrategy,
     LateralQuerySet,
@@ -52,7 +50,6 @@ from django_strawberry_framework.optimizer.lateral_fetch import (
     _order_columns,
     _plain_single_table_where,
     _recognize_lateral_fetch,
-    _RecognizedLateralFetch,
     _select_columns,
     build_lateral_sql,
 )
@@ -79,16 +76,13 @@ from tests.optimizer._builders import filter_prefetch_queryset
 from tests.optimizer._builders import nested_connection_request as _request
 
 if TYPE_CHECKING:
+    from django.db.models.sql import Query
+
     from django_strawberry_framework.optimizer.lateral_fetch import CompiledSQL
 
 
 #: The column an M2M prefetch from ``Genre`` attaches each row's parent id under.
 _GENRE_PREFETCH_COLUMN = "_prefetch_related_val_genre_id"
-
-
-def _quote(name: str) -> str:
-    """The identifier quoting the pure-builder tests pin against."""
-    return f'"{name}"'
 
 
 def _shelf_books_request(**overrides: object) -> NestedConnectionRequest:
@@ -137,12 +131,8 @@ def test_spec_direct_fk_reverse_foreign_key() -> None:
     assert spec.model is Book
     assert spec.db_table == "library_book"
     assert spec.select_columns == (("id", "id"), ("title", "title"), ("shelf_id", "shelf_id"))
-    assert spec.order_columns == (("title", False), ("id", False))
     assert spec.parent_link_table == "library_book"
     assert spec.parent_link_column == "shelf_id"
-    assert spec.through_table is None
-    assert spec.through_child_column is None
-    assert spec.child_join_column == "id"
     assert spec.prefetch_value_aliases == ()
     assert (
         spec.offset,
@@ -167,9 +157,6 @@ def test_spec_forward_m2m_through_table() -> None:
     assert spec.select_columns == tuple((f.attname, f.column) for f in Genre._meta.concrete_fields)
     assert spec.parent_link_table == "library_book_genres"
     assert spec.parent_link_column == "book_id"
-    assert spec.through_table == "library_book_genres"
-    assert spec.through_child_column == "genre_id"
-    assert spec.child_join_column == "id"
     assert spec.prefetch_value_aliases == ("_prefetch_related_val_book_id",)
 
 
@@ -180,7 +167,6 @@ def test_spec_reverse_m2m_swaps_the_through_sides() -> None:
     assert spec.model is Book
     assert spec.parent_link_table == "library_book_genres"
     assert spec.parent_link_column == "genre_id"
-    assert spec.through_child_column == "book_id"
     assert spec.prefetch_value_aliases == ("_prefetch_related_val_genre_id",)
 
 
@@ -222,11 +208,9 @@ def test_spec_downgrades_for_unresolvable_through_link_fields() -> None:
     )
 
 
-def test_spec_maps_pk_alias_and_descending_order() -> None:
+def test_order_columns_map_pk_alias_and_descending_order() -> None:
     """``"pk"`` resolves to the pk column; a ``-`` prefix flips to DESC."""
-    spec = _build_lateral_spec(_shelf_books_request(order_by=("-title", "pk")))
-    assert spec is not None
-    assert spec.order_columns == (("title", True), ("id", False))
+    assert _order_columns(("-title", "pk"), Book.objects.all()) == (("title", True), ("id", False))
 
 
 # ---------------------------------------------------------------------------
@@ -248,19 +232,17 @@ def test_spec_maps_pk_alias_and_descending_order() -> None:
     ],
 )
 def test_spec_carries_single_table_visibility_where(child_queryset: models.QuerySet[Book]) -> None:
-    """A DIRECT_FK single-table plain-column scope rides the spec.
+    """A DIRECT_FK single-table plain-column scope plans lateral and rides the spec.
 
     The common anonymous-traffic shape: a target-type ``get_queryset``
-    ``exclude``/``filter`` on a base column does not downgrade - it is cloned
-    onto ``visibility_where`` for fetch-time compilation and splicing. The clone
-    is independent of the request queryset (a later mutation cannot reach it).
+    ``exclude``/``filter`` on a base column does not downgrade - the windowed
+    body's scope is the ``planned_where`` the fetch-time residue must equal.
     """
-    request = _shelf_books_request(child_queryset=child_queryset)
-    spec = _build_lateral_spec(request)
-    assert spec is not None
-    assert spec.visibility_where is not None
-    assert spec.visibility_where is not child_queryset.query.where  # a clone.
-    assert spec.visibility_where.children  # the qual survived the clone.
+    spec = _lateral_spec(
+        _planned_lateral_queryset(_shelf_books_request(child_queryset=child_queryset)),
+    )
+    assert spec.planned_where
+    assert spec.planned_where == tuple(child_queryset.query.where.children)
 
 
 def test_spec_refuses_visibility_where_on_m2m_through() -> None:
@@ -395,9 +377,10 @@ def test_spec_plans_lateral_for_shapes_django_compiles_onto_the_child_table(
     ``Col`` ``get_order_by`` resolves (an ``asc()`` / ``desc()`` expression, a
     relation key trimmed to the local ``shelf_id``).
     """
-    spec = _lateral_spec(_planned_lateral_queryset(_shelf_books_request(**overrides)))
+    request = _shelf_books_request(**overrides)
+    spec = _lateral_spec(_planned_lateral_queryset(request))
     assert spec.select_columns == select_columns
-    assert spec.order_columns == order_columns
+    assert _order_columns(request.order_by, request.child_queryset) == order_columns
 
 
 def test_order_columns_reject_random_and_raise_on_unresolvable_names() -> None:
@@ -528,111 +511,114 @@ def test_projection_readers_raise_djangos_refusal() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Building the lateral SQL (pure)
+# Building the lateral SQL
 # ---------------------------------------------------------------------------
 
 
+def _lateral_sql(
+    request: NestedConnectionRequest,
+    parent_ids: list[int],
+    parent_cast: str | None = None,
+) -> "CompiledSQL":
+    """The lateral SQL for a reverse-FK ``request`` over shelves ``parent_ids``."""
+    queryset = _prefetch_filtered(request, "shelf", [Shelf(pk=pk) for pk in parent_ids])
+    spec = _lateral_spec(queryset)
+    ids, branch = _recognized(queryset, spec)
+    return build_lateral_sql(spec, ids, branch, using="default", parent_cast=parent_cast)
+
+
 def test_sql_forward_page_shape() -> None:
-    """``first: 2``: an in-branch ORDER BY + LIMIT page (the plannable shape).
+    """``first: 2``: Django's compiled branch keeps its ORDER BY and gains a LIMIT.
 
     The unambiguous forward page paginates INSIDE the lateral branch - a
     ``LIMIT`` the Postgres planner can cost (it picks an order-satisfying
     index and stops each branch after the page, where an outer ``rn <= N``
     filter relies on the uncosted window run condition and degrades to a
-    full per-partition sort).
+    full per-partition sort). The prefetch ``__in`` is swapped for an
+    equality on the parent relation's column.
     """
-    spec = _built_spec(_shelf_books_request())
-    sql, params = build_lateral_sql(spec, [1, 2, 3], quote_name=_quote, parent_cast="bigint")
+    sql, params = _lateral_sql(_shelf_books_request(), [1, 2, 3], parent_cast="bigint")
     assert sql.startswith(
-        'SELECT "__dst_parents"."__dst_parent_id", "__dst_window"."id",'
+        'SELECT "__dst_parents"."shelf_id", "__dst_window"."id",'
         ' "__dst_window"."title", "__dst_window"."shelf_id",'
         ' "__dst_window"."_dst_row_number", "__dst_window"."_dst_total_count"'
-        " FROM unnest(%s::bigint[])"
-        ' AS "__dst_parents"("__dst_parent_id")'
-        " CROSS JOIN LATERAL (",
+        ' FROM unnest(%s::bigint[]) AS "__dst_parents"("shelf_id")'
+        " CROSS JOIN LATERAL (SELECT",
     )
-    # DIRECT_FK drops the child alias: every child column ref is the real
-    # ``library_book`` table name (so a spliced visibility WHERE, which Django
-    # compiles against the real name, agrees for free).
     assert (
-        'ROW_NUMBER() OVER (ORDER BY "library_book"."title" ASC, "library_book"."id" ASC)'
-        ' AS "_dst_row_number"' in sql
+        'FROM "library_book" WHERE "library_book"."shelf_id" = ("__dst_parents"."shelf_id")' in sql
     )
-    assert 'COUNT(1) OVER () AS "_dst_total_count"' in sql
-    assert 'FROM "library_book" WHERE' in sql  # unaliased child table.
-    assert 'WHERE "library_book"."shelf_id" = "__dst_parents"."__dst_parent_id"' in sql
     assert sql.endswith(
-        ' ORDER BY "library_book"."title" ASC, "library_book"."id" ASC LIMIT %s)'
+        ' ORDER BY "library_book"."title" ASC, "library_book"."id" ASC LIMIT 2)'
         ' "__dst_window"'
-        ' ORDER BY "__dst_parents"."__dst_parent_id", "__dst_window"."_dst_row_number"',
+        ' ORDER BY "__dst_parents"."shelf_id", "__dst_window"."_dst_row_number"',
     )
+    assert " IN (" not in sql
     assert '"__dst_window" WHERE' not in sql  # the page is bounded in-branch.
-    assert params == [[1, 2, 3], 2]
+    assert params == [[1, 2, 3], 1]  # the parent array, then the branch's COUNT(1).
 
 
 def test_sql_count_free_page_omits_the_count_window() -> None:
     """``with_total_count=False`` drops the count from both select lists."""
-    spec = _built_spec(_shelf_books_request(with_total_count=False))
-    sql, params = build_lateral_sql(spec, [1], quote_name=_quote)
+    sql, params = _lateral_sql(_shelf_books_request(with_total_count=False), [1])
     assert "_dst_total_count" not in sql
-    assert "COUNT(1)" not in sql
     assert "FROM (VALUES (%s))" in sql  # no cast when the caller has none.
-    assert params == [1, 2]
+    assert params == [1]
 
 
 def test_sql_next_page_probe_overfetches_one_row_in_branch() -> None:
     """The count-free ``hasNextPage`` probe: in-branch ``LIMIT limit + 1``, no count.
 
-    The lateral half of the win. ``fetch_limit`` (``2 + 1``) is a single-token
-    change to the plain-first-page ``LIMIT`` and the count window is gone, so a
-    ``first: 2`` page reads ~3 rows per partition instead of scanning it to
+    A ``first: 2`` page reads ~3 rows per partition instead of scanning it to
     ``COUNT``. The resolver drops the sentinel and derives ``hasNextPage`` from
     its presence.
     """
-    spec = _built_spec(
+    sql, params = _lateral_sql(
         _shelf_books_request(with_total_count=False, next_page_probe=True),
+        [7],
     )
-    sql, params = build_lateral_sql(spec, [7], quote_name=_quote)
     assert "_dst_total_count" not in sql
-    assert "COUNT(1)" not in sql
     assert sql.endswith(
-        ' ORDER BY "library_book"."title" ASC, "library_book"."id" ASC LIMIT %s)'
+        ' ORDER BY "library_book"."title" ASC, "library_book"."id" ASC LIMIT 3)'
         ' "__dst_window"'
-        ' ORDER BY "__dst_parents"."__dst_parent_id", "__dst_window"."_dst_row_number"',
+        ' ORDER BY "__dst_parents"."shelf_id", "__dst_window"."_dst_row_number"',
     )
     assert '"__dst_window" WHERE' not in sql  # bounded in-branch, no outer filter.
-    assert params == [7, 3]  # limit 2 + 1 sentinel row.
+    assert params == [7]
 
 
 def test_sql_offset_shape_keeps_the_marker_row() -> None:
     """Overshot ``after:``: the ambiguous-shape ``OR rn = 1`` marker survives."""
-    spec = _built_spec(_shelf_books_request(offset=3, limit=2))
-    sql, params = build_lateral_sql(spec, [7], quote_name=_quote)
+    sql, params = _lateral_sql(_shelf_books_request(offset=3, limit=2), [7])
     assert (
-        'WHERE ("__dst_window"."_dst_row_number" > %s'
+        ') "__dst_window" WHERE ("__dst_window"."_dst_row_number" > %s'
         ' AND "__dst_window"."_dst_row_number" <= %s)'
         ' OR "__dst_window"."_dst_row_number" = 1' in sql
     )
-    assert params == [7, 3, 5]
+    assert " LIMIT " not in sql
+    assert 'ASC) "__dst_window"' not in sql  # no branch ORDER BY: the outer query orders.
+    assert params == [
+        7,
+        1,
+        3,
+        5,
+    ]
 
 
 def test_sql_offset_probe_composes_marker_and_fetch_upper_bound() -> None:
     """The bounded offset page binds ``fetch_upper_bound`` and keeps the marker.
 
-    The load-bearing lateral half of the composed offset probe: the rn-filter
-    upper bound is ``fetch_upper_bound`` (page bound ``offset + limit`` plus the
-    probe sentinel), NOT the raw ``upper_bound`` - otherwise the lateral offset
-    page would never fetch the sentinel and ``hasNextPage`` would read constantly
-    False on PG only. ``after: 3``, ``first: 2`` with the probe:
-    ``(rn > 3 AND rn <= 6) OR rn = 1`` (6 == upper_bound 5 + 1), no count window,
-    byte-parity with the ORM Q.
+    The rn-filter upper bound is ``fetch_upper_bound`` (page bound
+    ``offset + limit`` plus the probe sentinel), NOT the raw ``upper_bound`` -
+    otherwise the lateral offset page would never fetch the sentinel and
+    ``hasNextPage`` would read constantly False on PG only. ``after: 3``,
+    ``first: 2`` with the probe: ``(rn > 3 AND rn <= 6) OR rn = 1``.
     """
-    spec = _built_spec(
+    sql, params = _lateral_sql(
         _shelf_books_request(offset=3, limit=2, with_total_count=False, next_page_probe=True),
+        [7],
     )
-    sql, params = build_lateral_sql(spec, [7], quote_name=_quote)
     assert "_dst_total_count" not in sql
-    assert "COUNT(1)" not in sql
     assert (
         'WHERE ("__dst_window"."_dst_row_number" > %s'
         ' AND "__dst_window"."_dst_row_number" <= %s)'
@@ -643,66 +629,57 @@ def test_sql_offset_probe_composes_marker_and_fetch_upper_bound() -> None:
 
 def test_sql_first_zero_shape_keeps_the_marker_row() -> None:
     """``first: 0``: upper bound zero plus the marker row."""
-    spec = _built_spec(_shelf_books_request(offset=0, limit=0))
-    sql, params = build_lateral_sql(spec, [7], quote_name=_quote)
+    sql, params = _lateral_sql(_shelf_books_request(offset=0, limit=0), [7])
     assert (
         'WHERE ("__dst_window"."_dst_row_number" <= %s)'
         ' OR "__dst_window"."_dst_row_number" = 1' in sql
     )
-    assert params == [7, 0]
+    assert params == [7, 1, 0]
 
 
 def test_sql_unbounded_shape_has_no_range_predicate() -> None:
     """``limit=None`` (or the relay maxsize sentinel): every row, no WHERE."""
-    spec = _built_spec(_shelf_books_request(limit=None))
-    sql, params = build_lateral_sql(spec, [7], quote_name=_quote)
+    sql, params = _lateral_sql(_shelf_books_request(limit=None), [7])
     assert ') "__dst_window" ORDER BY' in sql
-    assert params == [7]
+    assert params == [7, 1]
 
 
 def test_sql_reverse_shape_filters_the_reversed_row_number() -> None:
     """``last: 2``: a reversed row number bounds the page; forward rn returns."""
-    spec = _built_spec(_shelf_books_request(reverse=True, limit=2))
-    sql, params = build_lateral_sql(spec, [7], quote_name=_quote)
+    sql, params = _lateral_sql(_shelf_books_request(reverse=True, limit=2), [7])
     assert (
-        'ROW_NUMBER() OVER (ORDER BY "library_book"."title" DESC, "library_book"."id" DESC)'
+        'ORDER BY "library_book"."title" DESC, "library_book"."id" DESC)'
         ' AS "_dst_row_number_reversed"' in sql
     )
     assert 'WHERE "__dst_window"."_dst_row_number_reversed" <= %s' in sql
+    assert 'ASC) "__dst_window"' not in sql  # no forward branch ORDER BY over the reversed window.
     # The returned order stays FORWARD (cursor parity with the windowed body).
     assert sql.endswith(
-        'ORDER BY "__dst_parents"."__dst_parent_id", "__dst_window"."_dst_row_number"',
-    )
-    assert params == [7, 2]
-
-
-def test_sql_reverse_shape_applies_the_offset_filter_when_present() -> None:
-    """The reverse branch mirrors ``apply_window_pagination``'s offset filter."""
-    spec = _built_spec(_shelf_books_request(reverse=True, offset=1, limit=2))
-    sql, params = build_lateral_sql(spec, [7], quote_name=_quote)
-    assert (
-        'WHERE "__dst_window"."_dst_row_number" > %s'
-        ' AND "__dst_window"."_dst_row_number_reversed" <= %s' in sql
+        'ORDER BY "__dst_parents"."shelf_id", "__dst_window"."_dst_row_number"',
     )
     assert params == [7, 1, 2]
 
 
-def test_sql_through_table_shape_joins_inside_the_lateral() -> None:
-    """M2M: the through table drives the lateral branch and the parent match."""
-    spec = _built_spec(_request(Genre, "books"))
-    sql, params = build_lateral_sql(spec, [5, 6], quote_name=_quote, parent_cast="bigint")
+def test_sql_reverse_shape_applies_the_offset_filter_when_present() -> None:
+    """The reverse branch mirrors ``apply_window_pagination``'s offset filter."""
+    sql, params = _lateral_sql(_shelf_books_request(reverse=True, offset=1, limit=2), [7])
     assert (
-        'FROM "library_book_genres" AS "__dst_through"'
-        ' INNER JOIN "library_book" AS "__dst_child"'
-        ' ON "__dst_child"."id" = "__dst_through"."book_id"' in sql
+        'WHERE "__dst_window"."_dst_row_number" > %s'
+        ' AND "__dst_window"."_dst_row_number_reversed" <= %s' in sql
     )
-    assert 'WHERE "__dst_through"."genre_id" = "__dst_parents"."__dst_parent_id"' in sql
-    assert params == [[5, 6], 2]
+    assert params == [
+        7,
+        1,
+        1,
+        2,
+    ]
 
 
 def test_sql_non_scalar_parent_keys_keep_typed_values_rows() -> None:
     """Structured parent keys avoid the value-changing array-of-values adapter."""
-    spec = _built_spec(_shelf_books_request())
+    queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
+    spec = _lateral_spec(queryset)
+    _ids, branch = _recognized(queryset, spec)
     spec = dataclasses.replace(
         spec,
         parent_link_field=SimpleNamespace(
@@ -712,37 +689,12 @@ def test_sql_non_scalar_parent_keys_keep_typed_values_rows() -> None:
     sql, params = build_lateral_sql(
         spec,
         [{"tenant": 1}, {"tenant": 2}],
-        quote_name=_quote,
+        branch,
+        using="default",
         parent_cast="jsonb",
     )
     assert "FROM (VALUES (%s::jsonb), (%s::jsonb))" in sql
-    assert params == [{"tenant": 1}, {"tenant": 2}, 2]
-
-
-def test_sql_splices_the_compiled_visibility_where_into_the_branch() -> None:
-    """The compiled scope is ``AND (...)``-spliced into the branch.
-
-    The predicate lands next to the parent-link predicate (inside the lateral
-    branch, before the in-branch ``LIMIT``) and its params come after the parent
-    ids and before the ``LIMIT`` bind - the exact SQL/param order a real
-    ``compile(where_node)`` feeds it. The child column ref is the real
-    (unaliased) table name, so the compiled predicate agrees for free.
-    """
-    spec = _built_spec(_shelf_books_request(with_total_count=False))
-    compiled: CompiledSQL = ('NOT ("library_book"."circulation_status" = %s)', ["repair"])
-    sql, params = build_lateral_sql(
-        spec,
-        [1, 2],
-        quote_name=_quote,
-        parent_cast="bigint",
-        visibility_where_sql=compiled,
-    )
-    assert (
-        'WHERE "library_book"."shelf_id" = "__dst_parents"."__dst_parent_id"'
-        ' AND (NOT ("library_book"."circulation_status" = %s))' in sql
-    )
-    # parent ids array, then the visibility bind, then the in-branch LIMIT.
-    assert params == [[1, 2], "repair", 2]
+    assert params == [{"tenant": 1}, {"tenant": 2}, 1]
 
 
 # ---------------------------------------------------------------------------
@@ -786,7 +738,7 @@ def test_fetch_returns_none_off_postgres(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 # ---------------------------------------------------------------------------
-# Fetch-time parent-id extraction
+# Fetch-time recognition
 # ---------------------------------------------------------------------------
 
 
@@ -802,7 +754,10 @@ def _prefetch_filtered(
     return filtered
 
 
-def _recognized(queryset: LateralQuerySet, spec: LateralWindowSpec) -> _RecognizedLateralFetch:
+def _recognized(
+    queryset: LateralQuerySet,
+    spec: LateralWindowSpec,
+) -> "tuple[list[object], Query]":
     """Recognize ``queryset`` against ``spec``, failing when the recognizer declines it."""
     recognized = _recognize_lateral_fetch(queryset, spec)
     assert recognized is not None
@@ -816,7 +771,7 @@ def test_extract_reverse_fk_parent_ids() -> None:
         "shelf",
         [Shelf(pk=1), Shelf(pk=2), Shelf(pk=3)],
     )
-    assert _recognized(queryset, _lateral_spec(queryset)).parent_ids == [1, 2, 3]
+    assert _recognized(queryset, _lateral_spec(queryset))[0] == [1, 2, 3]
 
 
 def test_extract_recognizes_the_marker_or_node() -> None:
@@ -826,7 +781,7 @@ def test_extract_recognizes_the_marker_or_node() -> None:
         "shelf",
         [Shelf(pk=4)],
     )
-    assert _recognized(queryset, _lateral_spec(queryset)).parent_ids == [4]
+    assert _recognized(queryset, _lateral_spec(queryset))[0] == [4]
 
 
 def test_extract_recognizes_the_reversed_window_qual() -> None:
@@ -836,7 +791,7 @@ def test_extract_recognizes_the_reversed_window_qual() -> None:
         "shelf",
         [Shelf(pk=4)],
     )
-    assert _recognized(queryset, _lateral_spec(queryset)).parent_ids == [4]
+    assert _recognized(queryset, _lateral_spec(queryset))[0] == [4]
 
 
 def _shelf_books_visibility_request(**overrides: object) -> NestedConnectionRequest:
@@ -849,35 +804,23 @@ def _shelf_books_visibility_request(**overrides: object) -> NestedConnectionRequ
 
 
 def test_extract_recognizes_the_planned_visibility_scope() -> None:
-    """The planned single-table scope is proven byte-equal to the spec and consumed.
-
-    The scope sits in the fetch-time residue; consuming it leaves the parent ids
-    AND the APPROVED compiled predicate the executor reuses (so it never compiles
-    a third time).
-    """
+    """The planned single-table scope is the residue; the branch keeps it beside the parent link."""
     queryset = _prefetch_filtered(
         _shelf_books_visibility_request(),
         "shelf",
         [Shelf(pk=1), Shelf(pk=2)],
     )
-    spec = queryset._dst_lateral_spec
-    assert spec is not None
-    assert spec.visibility_where is not None
-    recognized = _recognize_lateral_fetch(queryset, spec)
-    assert recognized is not None
-    assert recognized.parent_ids == [1, 2]
-    # The recognizer carries the exact byte-equal ``(sql, params)`` it proved, so
-    # ``_fetch_lateral_rows`` splices those bytes rather than recompiling.
-    assert recognized.visibility_where_sql is not None
-    compiled_sql, compiled_params = recognized.visibility_where_sql
-    assert "circulation_status" in compiled_sql
-    assert compiled_params == ["repair"]
+    spec = _lateral_spec(queryset)
+    assert spec.planned_where
+    parent_ids, branch = _recognized(queryset, spec)
+    assert parent_ids == [1, 2]
+    assert tuple(branch.where.children[:-1]) == spec.planned_where
 
 
 def test_extract_returns_none_for_an_unmatched_visibility_residue() -> None:
-    """An extra consumer filter beyond the planned scope fails the byte-equal match.
+    """An extra consumer filter beyond the planned scope is not the planned residue.
 
-    The recognizer degrades to the windowed body (never double-applies).
+    The recognizer degrades to the windowed body.
     """
     queryset = _prefetch_filtered(_shelf_books_visibility_request(), "shelf", [Shelf(pk=1)])
     spec = _lateral_spec(queryset)
@@ -891,20 +834,19 @@ def test_extract_returns_none_when_the_planned_visibility_scope_is_missing() -> 
     Only the parent filter remains, so the recognizer falls back.
     """
     plain = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
-    visibility_spec = _build_lateral_spec(_shelf_books_visibility_request())
-    assert visibility_spec is not None
-    assert visibility_spec.visibility_where is not None
+    visibility_spec = _lateral_spec(_planned_lateral_queryset(_shelf_books_visibility_request()))
+    assert visibility_spec.planned_where
     # The plain queryset's residue is empty; the spec expects the scope.
     assert _recognize_lateral_fetch(plain, visibility_spec) is None
 
 
-def test_extract_returns_none_when_the_scope_compiles_to_an_empty_result_set() -> None:
+def test_fetch_returns_none_when_the_scope_compiles_to_an_empty_result_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A single-table scope that compiles to ``EmptyResultSet`` degrades to the windowed body.
 
-    The scope (an ``__in=[]``) passes the spec-time ``is_empty()`` gate (the queryset is not ``.none()``)
-    but cannot be proven byte-equal at fetch time: the byte-equal compile in
-    ``_visibility_quals_match`` raises and the recognizer degrades to the
-    windowed body rather than trusting the raw SQL.
+    The scope (an ``__in=[]``) passes the spec-time ``is_empty()`` gate (the
+    queryset is not ``.none()``); compiling the branch raises and nothing executes.
     """
     child = Book.objects.only("id", "title", "shelf_id").filter(pk__in=[])
     assert not child.query.is_empty()  # slips past the spec-time is_empty() gate.
@@ -913,10 +855,10 @@ def test_extract_returns_none_when_the_scope_compiles_to_an_empty_result_set() -
         "shelf",
         [Shelf(pk=1)],
     )
-    spec = queryset._dst_lateral_spec
-    assert spec is not None
-    assert spec.visibility_where is not None
-    assert _recognize_lateral_fetch(queryset, spec) is None
+    facade = _PostgresFacade(rows=[])
+    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    assert _fetch_lateral_rows(queryset) is None
+    assert facade.scripted_cursor.executed is None
 
 
 def test_extract_m2m_requires_the_predicted_extra_select() -> None:
@@ -929,13 +871,13 @@ def test_extract_m2m_requires_the_predicted_extra_select() -> None:
         select={"_prefetch_related_val_genre_id": '"library_book_genres"."genre_id"'},
     )
     assert isinstance(with_extra, LateralQuerySet)
-    assert _recognized(with_extra, spec).parent_ids == [5]
+    assert _recognized(with_extra, spec)[0] == [5]
 
 
 def test_extract_empty_parent_list_short_circuits_to_no_rows() -> None:
     """Zero parents extract as ``[]`` and fetch as ``[]`` without touching SQL."""
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [])
-    assert _recognized(queryset, _lateral_spec(queryset)).parent_ids == []
+    assert _recognized(queryset, _lateral_spec(queryset))[0] == []
 
 
 # ---------------------------------------------------------------------------
@@ -1234,7 +1176,7 @@ def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPa
     sql, params = facade.scripted_cursor.executed_call()
     assert "CROSS JOIN LATERAL" in sql
     assert "unnest(%s::bigint[])" in sql  # the FK db_type drives the parent array cast.
-    assert params == [[1, 2], 2]
+    assert params == [[1, 2], 1]
     assert [type(row) for row in rows] == [Book, Book, Book]
     assert [(saved_pk(row), row.title, row.shelf_id) for row in instances_of(Book, rows)] == [
         (101, "Alpha", 1),
@@ -1248,15 +1190,14 @@ def test_lateral_execution_instantiates_window_rows(monkeypatch: pytest.MonkeyPa
     assert rows[0]._state.db == "default"
 
 
-def test_lateral_execution_splices_the_visibility_predicate(
+def test_lateral_execution_compiles_the_visibility_scope_into_the_branch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The recognized visibility scope is compiled and spliced at execution.
+    """The recognized visibility scope rides Django's compiled branch at execution.
 
     The full path over the facade: a DIRECT_FK spec carrying a single-table
-    ``exclude`` scope compiles that scope through the fetch-time compiler and
-    splices ``AND (...)`` into the lateral branch, with its bind value in the
-    params between the parent ids and the in-branch ``LIMIT``.
+    ``exclude`` scope executes it beside the parent-link equality, with its
+    bind value after the parent ids.
     """
     queryset = _prefetch_filtered(
         _shelf_books_visibility_request(with_total_count=False),
@@ -1268,12 +1209,19 @@ def test_lateral_execution_splices_the_visibility_predicate(
     assert _fetch_lateral_rows(queryset) == []
     sql, params = facade.scripted_cursor.executed_call()
     assert "CROSS JOIN LATERAL" in sql
-    assert 'AND (NOT ("library_book"."circulation_status" = %s))' in sql
-    assert params == [[1], "repair", 2]  # parent array, scope bind, in-branch LIMIT.
+    assert (
+        'WHERE (NOT ("library_book"."circulation_status" = %s)'
+        ' AND "library_book"."shelf_id" = ("__dst_parents"."shelf_id"))' in sql
+    )
+    assert params == [[1], "repair"]  # parent array, scope bind.
 
 
 def test_lateral_execution_sets_m2m_prefetch_values(monkeypatch: pytest.MonkeyPatch) -> None:
-    """M2M rows carry the ``_prefetch_related_val_*`` parent id Django attaches by."""
+    """M2M rows carry the ``_prefetch_related_val_*`` parent id Django attaches by.
+
+    Django's one through join stays in the compiled branch and carries the
+    parent match.
+    """
     queryset = _prefetch_filtered(
         _request(Genre, "books", with_total_count=False),
         "genres",
@@ -1296,7 +1244,13 @@ def test_lateral_execution_sets_m2m_prefetch_values(monkeypatch: pytest.MonkeyPa
     assert not hasattr(instance, WINDOW_TOTAL_COUNT)
     sql, params = facade.scripted_cursor.executed_call()
     assert "_dst_total_count" not in sql
-    assert params == [[5], 2]
+    assert sql.count("INNER JOIN") == 1
+    assert (
+        'FROM "library_book" INNER JOIN "library_book_genres"'
+        ' ON ("library_book"."id" = "library_book_genres"."book_id")'
+        ' WHERE "library_book_genres"."genre_id" = ("__dst_parents"."genre_id")' in sql
+    )
+    assert params == [[5]]
 
 
 def test_lateral_execution_deduplicates_parent_ids(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1310,7 +1264,7 @@ def test_lateral_execution_deduplicates_parent_ids(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
     assert _fetch_lateral_rows(queryset) == []
     _sql, params = facade.scripted_cursor.executed_call()
-    assert params == [[1, 2], 2]
+    assert params == [[1, 2], 1]
 
 
 def test_parent_id_deduplication_handles_hashable_and_unhashable_values() -> None:
@@ -1474,93 +1428,43 @@ def test_spec_refuses_unsupported_lateral_join_shape() -> None:
     assert _build_lateral_spec(req) is None
 
 
-def test_keyset_seek_quals_match_single_and_multi_column() -> None:
-    """Test full keyset seek flow recognition for 1-column, 2-column, and 3-column plans."""
-    # 1-column seek
-    seek1 = KeysetSeek(
-        columns=cursor_columns_for(Book, ("id",)),
-        cursor=KeysetCursor(values=(100,)),
-    )
-    req1 = _shelf_books_request(
-        child_queryset=Book.objects.only("id", "title", "shelf_id"),
-        keyset_seek=seek1,
-        order_by=("id",),
-        with_total_count=False,
-    )
-    spec1 = _build_lateral_spec(req1)
-    assert spec1 is not None
-    assert spec1.keyset_seek is seek1
+@pytest.mark.parametrize(
+    ("order", "values", "other"),
+    [
+        pytest.param(("id",), (100,), (99,), id="one-column"),
+        pytest.param(("title", "-id"), ("Dune", 50), ("Dune", 49), id="two-column"),
+        pytest.param(
+            ("circulation_status", "title", "id"),
+            ("available", "Dune", 50),
+            ("available", "Different", 99),
+            id="three-column",
+        ),
+    ],
+)
+def test_lateral_fetch_recognizes_planned_seek_residue_by_width(
+    order: tuple[str, ...],
+    values: tuple[object, ...],
+    other: tuple[object, ...],
+) -> None:
+    """A count-free seek of any width is the planned residue; another cursor's is not."""
 
-    plan1 = OptimizationPlan()
-    assert LateralPrefetchStrategy().plan(req1, plan1) is True
-    (entry1,) = plan1.prefetch_related
-    assert isinstance(entry1, Prefetch)
-    assert isinstance(entry1.queryset, LateralQuerySet)
-    prefetched1 = filter_prefetch_queryset(
-        entry1.queryset,
-        "shelf_id",
-        [Shelf(id=1), Shelf(id=2)],
-    )
-    rec1 = _recognize_lateral_fetch(prefetched1, spec1)
-    assert rec1 is not None
-    assert rec1.parent_ids == [1, 2]
+    def seek_request(cursor_values: tuple[object, ...]) -> NestedConnectionRequest:
+        seek = KeysetSeek(
+            columns=cursor_columns_for(Book, order),
+            cursor=KeysetCursor(values=cursor_values),
+        )
+        return _shelf_books_request(
+            child_queryset=Book.objects.only("id", "title", "circulation_status", "shelf_id"),
+            keyset_seek=seek,
+            order_by=order,
+            with_total_count=False,
+        )
 
-    # 2-column seek (ASC + DESC)
-    seek2 = KeysetSeek(
-        columns=cursor_columns_for(Book, ("title", "-id")),
-        cursor=KeysetCursor(values=("Dune", 50)),
-    )
-    req2 = _shelf_books_request(
-        child_queryset=Book.objects.only("id", "title", "shelf_id"),
-        keyset_seek=seek2,
-        order_by=("title", "-id"),
-        with_total_count=False,
-    )
-    spec2 = _build_lateral_spec(req2)
-    assert spec2 is not None
-
-    plan2 = OptimizationPlan()
-    assert LateralPrefetchStrategy().plan(req2, plan2) is True
-    (entry2,) = plan2.prefetch_related
-    assert isinstance(entry2, Prefetch)
-    assert isinstance(entry2.queryset, LateralQuerySet)
-    prefetched2 = filter_prefetch_queryset(entry2.queryset, "shelf_id", [Shelf(id=3)])
-    rec2 = _recognize_lateral_fetch(prefetched2, spec2)
-    assert rec2 is not None
-    assert rec2.parent_ids == [3]
-
-    # 3-column seek
-    seek3 = KeysetSeek(
-        columns=cursor_columns_for(Book, ("circulation_status", "title", "id")),
-        cursor=KeysetCursor(values=("available", "Dune", 50)),
-    )
-    req3 = _shelf_books_request(
-        child_queryset=Book.objects.only("id", "title", "circulation_status", "shelf_id"),
-        keyset_seek=seek3,
-        order_by=("circulation_status", "title", "id"),
-        with_total_count=False,
-    )
-    spec3 = _build_lateral_spec(req3)
-    assert spec3 is not None
-
-    plan3 = OptimizationPlan()
-    assert LateralPrefetchStrategy().plan(req3, plan3) is True
-    (entry3,) = plan3.prefetch_related
-    assert isinstance(entry3, Prefetch)
-    assert isinstance(entry3.queryset, LateralQuerySet)
-    prefetched3 = filter_prefetch_queryset(entry3.queryset, "shelf_id", [Shelf(id=5)])
-    rec3 = _recognize_lateral_fetch(prefetched3, spec3)
-    assert rec3 is not None
-    assert rec3.parent_ids == [5]
-
-    # Mutated cursor value in spec fails recognition closed
-    different_seek = KeysetSeek(
-        columns=cursor_columns_for(Book, ("circulation_status", "title", "id")),
-        cursor=KeysetCursor(values=("available", "Different", 99)),
-    )
-
-    spec_mutated = dataclasses.replace(spec3, keyset_seek=different_seek)
-    assert _recognize_lateral_fetch(prefetched3, spec_mutated) is None
+    prefetched = _prefetch_filtered(seek_request(values), "shelf_id", [Shelf(id=1), Shelf(id=2)])
+    spec = _lateral_spec(prefetched)
+    assert _recognized(prefetched, spec)[0] == [1, 2]
+    other_spec = _lateral_spec(_planned_lateral_queryset(seek_request(other)))
+    assert _recognize_lateral_fetch(prefetched, other_spec) is None
 
 
 def test_build_window_spec_unsupported_shape_returns_none() -> None:
@@ -1571,9 +1475,6 @@ def test_build_window_spec_unsupported_shape_returns_none() -> None:
 
 
 def test_lateral_sql_namespace_derivation() -> None:
-    """All lateral SQL aliases and column names derive from the single LATERAL_SQL_STEM."""
+    """All lateral SQL aliases derive from the single LATERAL_SQL_STEM."""
     assert f"{LATERAL_SQL_STEM}_parents" == LATERAL_PARENT_ALIAS
-    assert f"{LATERAL_SQL_STEM}_parent_id" == LATERAL_PARENT_COLUMN
     assert f"{LATERAL_SQL_STEM}_window" == LATERAL_WINDOW_ALIAS
-    assert f"{LATERAL_SQL_STEM}_child" == LATERAL_CHILD_ALIAS
-    assert f"{LATERAL_SQL_STEM}_through" == LATERAL_THROUGH_ALIAS

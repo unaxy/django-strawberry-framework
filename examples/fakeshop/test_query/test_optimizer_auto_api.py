@@ -146,7 +146,9 @@ def test_auto_strategy_picks_the_vendor_body_and_pages_truthfully_over_http() ->
     assert len(windowed) == 1, book_sql
     if connection.vendor == "postgresql":
         assert "CROSS JOIN LATERAL" in windowed[0], book_sql
-        assert "PARTITION BY" not in windowed[0], book_sql
+        # One branch per parent id: the prefetch ``IN`` list became the lateral parent relation.
+        assert '"library_book"."shelf_id" = ("__dst_parents"."shelf_id")' in windowed[0], book_sql
+        assert '"library_book"."shelf_id" IN (' not in windowed[0], book_sql
     else:
         assert "PARTITION BY" in windowed[0], book_sql
         assert "LATERAL" not in windowed[0], book_sql

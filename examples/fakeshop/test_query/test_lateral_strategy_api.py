@@ -443,15 +443,11 @@ def test_reverse_m2m_parity_joins_the_through_table_once() -> None:
     query = f"{{ genres {{ id booksConnection(first: 2) {{ {_FULL_PAGE} }} }} }}"
     data, captured = _assert_parity(query)
     lateral_sql = captured[1]["sql"]
-    # The duplicate-join tripwire, lateral edition: each lateral branch scans
-    # the through table exactly once (as FROM, joining the child) - a second
-    # join would inflate the row numbers with duplicated M2M rows.
-    assert (
-        'FROM "library_book_genres" AS "__dst_through"'
-        ' INNER JOIN "library_book" AS "__dst_child"' in lateral_sql
-    )
+    # The duplicate-join tripwire, lateral edition: each lateral branch joins
+    # the through table to the child exactly once - a second join would
+    # inflate the row numbers with duplicated M2M rows.
+    assert 'FROM "library_book" INNER JOIN "library_book_genres"' in lateral_sql
     assert lateral_sql.count("INNER JOIN") == 1
-    assert lateral_sql.count('FROM "library_book_genres"') == 1
     # Overlap sanity: every genre relates to four books (5 two-genre shelf-A
     # books + the two-genre loner distribute evenly); each page shows 2 of 4.
     assert data is not None
@@ -564,8 +560,8 @@ def _visibility_schemas() -> tuple[strawberry.Schema, strawberry.Schema]:
 
     The anonymous-traffic substrate: ``get_queryset`` applies a single-table
     plain-column ``exclude`` (the ``BookType`` visibility shape), which rides
-    the lateral branch as a spliced WHERE rather than forcing the windowed
-    body. The scope is unconditional so both strategies filter identically.
+    Django's compiled lateral branch rather than forcing the windowed body.
+    The scope is unconditional so both strategies filter identically.
     """
 
     @classmethod
@@ -651,7 +647,7 @@ def test_visibility_scope_takes_the_lateral_path_with_parity() -> None:
 
 
 def test_visibility_scope_lateral_applies_the_filter_exactly_once() -> None:
-    """The scope predicate is spliced ONCE - no double-apply, correct rows.
+    """The scope predicate applies ONCE - no double-apply, correct rows.
 
     A double-apply would be invisible on this idempotent ``exclude``, so the pin
     is structural: the ``circulation_status`` predicate appears exactly once in
@@ -829,7 +825,7 @@ def test_request_varying_visibility_is_not_cached_across_callers() -> None:
 
     anon_sql = " ".join(entry["sql"] for entry in anon_captured)
     staff_sql = " ".join(entry["sql"] for entry in staff_captured)
-    # Both take the lateral path; only the anonymous branch splices the scope.
+    # Both take the lateral path; only the anonymous branch carries the scope.
     assert "CROSS JOIN LATERAL" in anon_sql
     assert "CROSS JOIN LATERAL" in staff_sql
     assert "circulation_status" in anon_sql
@@ -1020,12 +1016,12 @@ class _HookShape(NamedTuple):
     #: The child field each edge selects: the row's rank in pk order (1, 2, 3).
     label: str
     #: The child table's quoted name inside the lateral branch.
-    alias: str
+    table: str
 
 
 _HOOK_SHAPES = {
     "fk": _HookShape(Issue, Periodical, "issues", "number", '"library_issue"'),
-    "m2m": _HookShape(Book, Genre, "books", "subtitle", '"__dst_child"'),
+    "m2m": _HookShape(Book, Genre, "books", "subtitle", '"library_book"'),
 }
 
 
@@ -1129,8 +1125,10 @@ def _connection_of_a(data: JSONObject | None, shape: _HookShape) -> object:
 def _window_order(captured: list[dict[str, str]]) -> str:
     """The lateral branch's ``ROW_NUMBER()`` order with its table names dropped (``title ASC``)."""
     lateral_sql = next(sql for sql in (e["sql"] for e in captured) if "LATERAL" in sql)
-    window = lateral_sql.split("ROW_NUMBER() OVER (ORDER BY ", 1)[1].split(")", 1)[0]
-    return re.sub(r'"[^"]+"\."([^"]+)"', r"\1", window)
+    window = lateral_sql.split("ROW_NUMBER() OVER (PARTITION BY ", 1)[1]
+    window = window.split(" ORDER BY ", 1)[1].split(") AS ", 1)[0]
+    terms = re.sub(r'"[^"]+"\."([^"]+)"', r"\1", window).split(", ")
+    return ", ".join(term if term.endswith(("ASC", "DESC")) else f"{term} ASC" for term in terms)
 
 
 def _uniform_seek(shape: _HookShape, window_order: str) -> str:
@@ -1140,9 +1138,9 @@ def _uniform_seek(shape: _HookShape, window_order: str) -> str:
     follows an ascending order, ``<`` a descending one.
     """
     terms = [term.split() for term in window_order.split(", ")]
-    columns = ", ".join(f'{shape.alias}."{column}"' for column, _ in terms)
+    columns = ", ".join(f'{shape.table}."{column}"' for column, _ in terms)
     operator = ">" if terms[0][1] == "ASC" else "<"
-    return f"({columns}) {operator} (" if len(terms) > 1 else f"{columns} {operator} "
+    return f"({columns}) {operator} ("
 
 
 @pytest.mark.parametrize("shape", list(_HOOK_SHAPES))
@@ -1437,7 +1435,10 @@ def test_lateral_custom_through_joins_the_foreign_key_target_column() -> None:
             if "CROSS JOIN LATERAL" in entry["sql"]
         ]
         assert len(lateral_sqls) == 1, lateral_sqls
-        assert '"__dst_child"."code" = "__dst_through"."child_code"' in lateral_sqls[0]
+        assert (
+            'INNER JOIN "lateral_natural_membership"'
+            ' ON ("lateral_natural_child"."code" = "lateral_natural_membership"."child_code")'
+        ) in lateral_sqls[0]
     finally:
         with db_connection.schema_editor() as schema_editor:
             schema_editor.delete_model(NaturalMembership)

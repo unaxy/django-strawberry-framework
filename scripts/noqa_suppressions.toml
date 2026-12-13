@@ -51,7 +51,7 @@
 "django_strawberry_framework/mutations/sets.py::DjangoMutation.check_permission" = { ANN401 = 2 }
 "django_strawberry_framework/mutations/sets.py::DjangoMutation.resolve_async" = { A002 = 1 }
 "django_strawberry_framework/mutations/sets.py::DjangoMutation.resolve_sync" = { A002 = 1 }
-"django_strawberry_framework/optimizer/lateral_fetch.py::build_lateral_sql" = { S608 = 2 }
+"django_strawberry_framework/optimizer/lateral_fetch.py::build_lateral_sql" = { S608 = 1 }
 "django_strawberry_framework/optimizer/nested_fetch.py::AutoNestedConnectionStrategy.plan" = { PLC0415 = 1 }
 "django_strawberry_framework/optimizer/nested_fetch.py::WindowedPrefetchStrategy.plan" = { PLC0415 = 1 }
 "django_strawberry_framework/optimizer/nested_fetch.py::_builtin_strategies" = { PLC0415 = 1 }

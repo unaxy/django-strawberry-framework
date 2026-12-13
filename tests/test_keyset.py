@@ -20,15 +20,14 @@ These stay package-side because they assert what a live query cannot:
 - SQL shape of the two window renderings and ORM annotation attributes
   (``WINDOW_*``) the live nested pages pin only as ``totalCount`` / one batched
   query / no ``FILTER``;
-- the lateral seek's raw-SQL forms plus fetch-time structural recognition
-  (SQLite never emits LATERAL);
+- the lateral seek inside Django's compiled branch plus fetch-time
+  recognition (SQLite never emits LATERAL);
 - defensive fallbacks no planned query produces (reversed keyset
   ``OptimizerError``, lateral arity downgrade).
 """
 
 import base64
 from dataclasses import replace
-from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -37,8 +36,6 @@ from apps.scalars.models import ScalarSpecimen
 from django.conf import settings as django_settings
 from django.core.exceptions import FieldDoesNotExist
 from django.db.models import BigIntegerField, Field, Model, Prefetch, QuerySet
-from django.db.models.lookups import Lookup
-from django.db.models.sql.where import WhereNode
 from graphql import GraphQLError
 from strawberry.relay.utils import to_base64
 from strawberry.schema.config import StrawberryConfig
@@ -53,7 +50,6 @@ from django_strawberry_framework.keyset import (
     CursorState,
     KeysetCursor,
     KeysetSeek,
-    KeysetSeekPlan,
     _cursor_aessiv,
     _cursor_crypto_types,
     _decrypt_cursor_payload,
@@ -62,7 +58,6 @@ from django_strawberry_framework.keyset import (
     decode_keyset_cursor,
     encode_keyset_cursor,
     keyset_seek_greater,
-    keyset_seek_sql,
     order_fingerprint,
     serialize_cursor_value,
     split_order_ref,
@@ -72,14 +67,10 @@ from django_strawberry_framework.optimizer.join_taxonomy import classify_relatio
 from django_strawberry_framework.optimizer.lateral_fetch import (
     LATERAL_STRATEGY,
     LateralQuerySet,
-    _keyset_seek_quals_match,
     _recognize_lateral_fetch,
     build_lateral_sql,
 )
-from django_strawberry_framework.optimizer.nested_fetch import (
-    NestedConnectionRequest,
-    _is_window_qual,
-)
+from django_strawberry_framework.optimizer.nested_fetch import NestedConnectionRequest
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_KEYSET_SEEK_COUNT,
     WINDOW_ROW_NUMBER,
@@ -104,7 +95,8 @@ from tests._info import make_info, raw_info_of
 from tests._soft_dependency import simulated_absence
 
 if TYPE_CHECKING:
-    from django.utils.tree import _NodeChildren
+    from collections.abc import Callable
+
     from typing_extensions import Never
 
     from django_strawberry_framework.optimizer.lateral_fetch import LateralWindowSpec
@@ -415,51 +407,6 @@ def test_keyset_seek_greater_direction_table() -> None:
     assert keyset_seek_greater(descending=True, flip=True) is True
 
 
-def _seek_plan(
-    order: tuple[str, ...],
-    values: tuple[object, ...],
-    *,
-    flip: bool = False,
-) -> KeysetSeekPlan:
-    columns = cursor_columns_for(Issue, order)
-    return KeysetSeek(columns=columns, cursor=KeysetCursor(values=values), flip=flip).plan()
-
-
-def test_keyset_seek_plan_mixed_and_uniform() -> None:
-    """The shared plan owns directions, values, and the uniform/lead facts."""
-    mixed = _seek_plan(("-number", "id"), (3, 1))
-    assert mixed == KeysetSeekPlan(greater=(False, True), values=(3, 1))
-    assert mixed.uniform is False
-    assert mixed.lead_greater is False
-    flipped = _seek_plan(("-number", "id"), (3, 1), flip=True)
-    assert flipped.greater == (True, False)
-    assert flipped.lead_greater is True
-    uniform = _seek_plan(("number", "id"), (3, 1))
-    assert uniform.uniform is True
-    assert uniform.lead_greater is True
-
-
-def test_keyset_seek_sql_uniform_row_value_and_mixed_or_expansion() -> None:
-    """Render a scalar comparison for one column, a row-value or OR seek for two."""
-    uniform = _seek_plan(("number", "id"), (3, 1))
-    sql, params = keyset_seek_sql(['"number"', '"id"'], uniform)
-    assert sql == '("number", "id") > (%s, %s)'
-    assert params == [3, 1]
-    single = _seek_plan(("id",), (5,))
-    sql, params = keyset_seek_sql(['"id"'], single)
-    assert sql == '"id" > %s'
-    assert params == [5]
-    mixed = _seek_plan(("-number", "id"), (3, 1))
-    sql, params = keyset_seek_sql(['"number"', '"id"'], mixed)
-    assert sql == ('"number" <= %s AND ("number" < %s OR ("number" = %s AND "id" > %s))')
-    assert params == [
-        3,
-        3,
-        3,
-        1,
-    ]
-
-
 @pytest.mark.django_db
 def test_keyset_seek_q_mixed_directions_both_ways() -> None:
     periodical = Periodical.objects.create(name="P")
@@ -484,13 +431,6 @@ def test_keyset_seek_q_mixed_directions_both_ways() -> None:
     # Under (-number, id): "after" the cursor means SMALLER numbers.
     assert [issue.number for issue in after] == [1]
     assert [issue.number for issue in before] == [3]
-
-
-def test_keyset_seek_plan_takes_prepared_values() -> None:
-    seek = KeysetSeek(columns=_issue_columns(), cursor=KeysetCursor(values=(2, 1)))
-    assert seek.plan().values == (2, 1)
-    prepared = ("prep-3", "prep-1")
-    assert seek.plan(prepared).values == prepared
 
 
 # ---------------------------------------------------------------------------
@@ -769,21 +709,38 @@ def _issue_seek(
     )
 
 
+def _issue_lateral_sql(
+    seek: KeysetSeek,
+    prepare_value: "Callable[[ConcreteField, object], object] | None" = None,
+    order: tuple[str, ...] = ISSUE_ORDER,
+) -> tuple[str, list[object]]:
+    """The lateral SQL a count-free probe page over ``seek`` renders for periodicals 1 and 2."""
+    request = replace(_issue_lateral_request(seek, next_page_probe=True), order_by=order)
+    lateral_queryset = _plan_lateral(request)
+    spec = _lateral_spec(lateral_queryset)
+    filtered = lateral_queryset.filter(periodical__in=[1, 2])
+    assert isinstance(filtered, LateralQuerySet)
+    recognized = _recognize_lateral_fetch(filtered, spec)
+    assert recognized is not None
+    parent_ids, branch = recognized
+    return build_lateral_sql(
+        spec,
+        parent_ids,
+        branch,
+        using="default",
+        prepare_value=prepare_value,
+    )
+
+
 def test_lateral_count_free_keyset_renders_in_branch_seek() -> None:
-    seek = _issue_seek()
-    lateral_queryset = _plan_lateral(_issue_lateral_request(seek, next_page_probe=True))
-    assert isinstance(lateral_queryset, LateralQuerySet)
-    spec = lateral_queryset._dst_lateral_spec
-    assert spec is not None
-    assert spec.keyset_seek is seek
-    sql, params = build_lateral_sql(spec, [1, 2], quote_name=lambda name: f'"{name}"')
-    # Mixed directions (-number, id): redundant leading bound + OR expansion,
-    # inside the branch, before the in-branch ORDER BY ... LIMIT.
+    sql, params = _issue_lateral_sql(_issue_seek())
+    # Mixed directions (-number, id): ``KeysetSeek.q``'s redundant leading bound
+    # + OR expansion, inside the branch, before the in-branch ORDER BY ... LIMIT.
     assert (
         '"library_issue"."number" <= %s AND ("library_issue"."number" < %s '
         'OR ("library_issue"."number" = %s AND "library_issue"."id" > %s))'
     ) in sql
-    assert sql.index("LIMIT %s") > sql.index('"library_issue"."number" <=')
+    assert sql.index("LIMIT 3") > sql.index('"library_issue"."number" <=')
     assert params == [
         1,
         2,
@@ -791,58 +748,48 @@ def test_lateral_count_free_keyset_renders_in_branch_seek() -> None:
         3,
         3,
         1,
+    ]  # parents, then the seek values.
+
+
+@pytest.mark.parametrize(
+    ("order", "operator"),
+    [(("number", "id"), ">"), (("-number", "-id"), "<")],
+    ids=["ascending", "descending"],
+)
+def test_lateral_uniform_keyset_seeks_by_row_value_in_branch(
+    order: tuple[str, ...],
+    operator: str,
+) -> None:
+    """One seek direction: the branch compares the row value, the tight index condition."""
+    sql, params = _issue_lateral_sql(_issue_seek(order=order), order=order)
+    assert f'("library_issue"."number", "library_issue"."id") {operator} (%s, %s)' in sql
+    assert '"library_issue"."number" >=' not in sql
+    assert '"library_issue"."number" <=' not in sql
+    assert params == [
+        1,
+        2,
         3,
-    ]  # parents, seek values, page 2 + probe
+        1,
+    ]
 
 
-def test_lateral_keyset_prepares_values_through_model_fields() -> None:
-    spec = _lateral_spec(
-        _plan_lateral(_issue_lateral_request(_issue_seek(), next_page_probe=True)),
-    )
+def test_lateral_keyset_prepares_parent_ids_through_the_link_field() -> None:
     prepared: list[tuple[str, object]] = []
 
     def prepare_value(field: "ConcreteField", value: object) -> str:
         prepared.append((field.attname, value))
         return f"{field.attname}:{value}"
 
-    _sql, params = build_lateral_sql(
-        spec,
-        [1],
-        quote_name=lambda name: f'"{name}"',
-        prepare_value=prepare_value,
-    )
-    assert prepared == [("periodical_id", 1), ("number", 3), ("id", 1)]
+    _sql, params = _issue_lateral_sql(_issue_seek(), prepare_value=prepare_value)
+    assert prepared == [("periodical_id", 1), ("periodical_id", 2)]
     assert params == [
         "periodical_id:1",
-        "number:3",
-        "number:3",
-        "number:3",
-        "id:1",
+        "periodical_id:2",
         3,
-    ]
-
-
-def test_lateral_uniform_keyset_renders_row_value_seek() -> None:
-    seek = _issue_seek(order=("number", "id"))
-    request = replace(_issue_lateral_request(seek), order_by=("number", "id"))
-    spec = _lateral_spec(_plan_lateral(request))
-    sql, params = build_lateral_sql(spec, [1], quote_name=lambda name: f'"{name}"')
-    assert '("library_issue"."number", "library_issue"."id") > (%s, %s)' in sql
-    assert params == [
-        1,
+        3,
         3,
         1,
-        2,
     ]
-
-
-def test_lateral_single_column_keyset_renders_scalar_seek() -> None:
-    seek = _issue_seek(values=(5,), order=("pk",))
-    request = replace(_issue_lateral_request(seek), order_by=("pk",))
-    spec = _lateral_spec(_plan_lateral(request))
-    sql, params = build_lateral_sql(spec, [1], quote_name=lambda name: f'"{name}"')
-    assert '"library_issue"."id" > %s' in sql
-    assert params == [1, 5, 2]
 
 
 def test_lateral_counted_keyset_downgrades_to_windowed() -> None:
@@ -868,7 +815,7 @@ def test_lateral_fetch_recognizes_planned_seek_residue() -> None:
     assert isinstance(filtered, LateralQuerySet)
     recognized = _recognize_lateral_fetch(filtered, spec)
     assert recognized is not None
-    assert recognized.parent_ids == [1, 2]
+    assert recognized[0] == [1, 2]
 
 
 def test_lateral_fetch_rejects_foreign_filters_and_missing_seek() -> None:
@@ -884,114 +831,3 @@ def test_lateral_fetch_rejects_foreign_filters_and_missing_seek() -> None:
     )
     assert isinstance(stripped, LateralQuerySet)
     assert _recognize_lateral_fetch(stripped, spec) is None
-
-
-def _as_seek_nodes(*nodes: object) -> "_NodeChildren":
-    """Hand malformed seek-node doubles to the structural matcher."""
-    # basedpyright: the malformed seek-node doubles are the hostile input under test;
-    # _keyset_seek_quals_match types the parameter as django-stubs' WHERE children
-    return list(nodes)  # pyright: ignore[reportReturnType]
-
-
-def _seek_quals_match(nodes: "_NodeChildren", spec: "LateralWindowSpec") -> bool:
-    """Run the structural matcher against ``spec``'s own planned seek."""
-    assert spec.keyset_seek is not None
-    return _keyset_seek_quals_match(nodes, spec, spec.keyset_seek)
-
-
-def test_lateral_seek_quals_match_rejects_shape_drift() -> None:
-    """The structural matcher's mismatch arms, driven directly."""
-    lateral_queryset = _plan_lateral(_issue_lateral_request(_issue_seek(), next_page_probe=True))
-    spec = _lateral_spec(lateral_queryset)
-    seek_nodes = [
-        child for child in lateral_queryset.query.where.children if not _is_window_qual(child)
-    ]
-    assert len(seek_nodes) == 2
-    lead, expansion = seek_nodes
-    assert _seek_quals_match([lead, expansion], spec)
-    assert isinstance(lead, Lookup)
-    assert isinstance(expansion, WhereNode)
-    # Wrong count.
-    assert not _seek_quals_match([lead], spec)
-    # Swapped order (lead is not the comparison chain).
-    assert not _seek_quals_match([expansion, lead], spec)
-    # Wrong values: a seek for a DIFFERENT cursor.
-    other_spec = replace(spec, keyset_seek=_issue_seek(values=(9, 9)))
-    assert not _seek_quals_match([lead, expansion], other_spec)
-    # A flipped-direction seek is not the planned one.
-    flipped_spec = replace(spec, keyset_seek=_issue_seek(flip=True))
-    assert not _seek_quals_match([lead, expansion], flipped_spec)
-
-    # Missing/wrong-table lookup targets.
-    targetless_lead = SimpleNamespace(
-        lookup_name=lead.lookup_name,
-        lhs=SimpleNamespace(target=None),
-        rhs=read_attr(lead, "rhs"),
-    )
-    assert not _seek_quals_match(_as_seek_nodes(targetless_lead, expansion), spec)
-    foreign_target = SimpleNamespace(
-        column=spec.order_columns[0][0],
-        model=SimpleNamespace(_meta=SimpleNamespace(db_table="foreign_table")),
-    )
-    foreign_lead = SimpleNamespace(
-        lookup_name=lead.lookup_name,
-        lhs=SimpleNamespace(target=foreign_target),
-        rhs=read_attr(lead, "rhs"),
-    )
-    assert not _seek_quals_match(_as_seek_nodes(foreign_lead, expansion), spec)
-
-    # Single-column cursors take the scalar expansion branch.
-    single_seek = _issue_seek(values=(5,), order=("pk",))
-    single_request = replace(_issue_lateral_request(single_seek), order_by=("pk",))
-    single_queryset = _plan_lateral(single_request)
-    single_spec = _lateral_spec(single_queryset)
-    single_nodes = [
-        child for child in single_queryset.query.where.children if not _is_window_qual(child)
-    ]
-    assert _seek_quals_match(single_nodes, single_spec)
-
-    arms = list(expansion.children)
-    bad_lookup = SimpleNamespace(lookup_name="wrong")
-    invalid_expansion = SimpleNamespace(children=None, negated=False, connector="OR")
-    assert not _seek_quals_match(_as_seek_nodes(lead, invalid_expansion), spec)
-
-    bad_first_arm = SimpleNamespace(
-        children=[bad_lookup, arms[1]],
-        negated=False,
-        connector="OR",
-    )
-    assert not _seek_quals_match(_as_seek_nodes(lead, bad_first_arm), spec)
-
-    malformed_second_arm = SimpleNamespace(children=None, negated=False, connector="AND")
-    malformed_expansion = SimpleNamespace(
-        children=[arms[0], malformed_second_arm],
-        negated=False,
-        connector="OR",
-    )
-    assert not _seek_quals_match(_as_seek_nodes(lead, malformed_expansion), spec)
-
-    assert isinstance(arms[1], WhereNode)
-    second_children = list(arms[1].children)
-    bad_equal_arm = SimpleNamespace(
-        children=[bad_lookup, second_children[1]],
-        negated=False,
-        connector="AND",
-    )
-    bad_equal_expansion = SimpleNamespace(
-        children=[arms[0], bad_equal_arm],
-        negated=False,
-        connector="OR",
-    )
-    assert not _seek_quals_match(_as_seek_nodes(lead, bad_equal_expansion), spec)
-
-    bad_cmp_arm = SimpleNamespace(
-        children=[second_children[0], bad_lookup],
-        negated=False,
-        connector="AND",
-    )
-    bad_cmp_expansion = SimpleNamespace(
-        children=[arms[0], bad_cmp_arm],
-        negated=False,
-        connector="OR",
-    )
-    assert not _seek_quals_match(_as_seek_nodes(lead, bad_cmp_expansion), spec)

@@ -29,6 +29,7 @@ from django_strawberry_framework.optimizer.join_taxonomy import classify_relatio
 from django_strawberry_framework.optimizer.lateral_fetch import (
     LATERAL_STRATEGY,
     LateralQuerySet,
+    _recognize_lateral_fetch,
     build_lateral_sql,
 )
 from django_strawberry_framework.optimizer.nested_fetch import NestedConnectionRequest
@@ -138,12 +139,12 @@ def test_keyset_json_seek_uses_field_adapter_on_postgres(
     expected_labels: list[str],
     sql_fragment: str,
 ) -> None:
-    """Internal JSONB seek values are field-prepared before raw lateral execution.
+    """Internal JSONB seek values bind through Django's lookups in the lateral branch.
 
     JSONField is deliberately rejected at the public cursor-field and runtime
     orderBy validation gates because its ordering is not backend-portable.
-    This direct internal carrier still pins the raw SQL adapter boundary so a
-    future custom field with structured prepared values cannot bypass Django.
+    This direct internal carrier still pins the adapter boundary so a future
+    custom field with structured prepared values cannot bypass Django.
     """
 
     def create_specimen(
@@ -208,6 +209,9 @@ def test_keyset_json_seek_uses_field_adapter_on_postgres(
 def test_keyset_lateral_seek_is_an_index_seek() -> None:
     """EXPLAIN pin: with the composite index present, the count-free lateral branch seeks it.
 
+    One seek direction compiles to a row-value comparison, so the whole seek is
+    the index condition rather than a lead-column bound plus a filter on ties.
+
     The composite index is ``(periodical_id, number, id)``: the parent-link
     equality prefix followed by the cursor order.
 
@@ -248,10 +252,15 @@ def test_keyset_lateral_seek_is_an_index_seek() -> None:
     spec = lateral_queryset._dst_lateral_spec
     assert spec is not None
     parent_ids = list(Periodical.objects.values_list("pk", flat=True))
+    recognized = _recognize_lateral_fetch(
+        lateral_queryset.filter(periodical__in=parent_ids),
+        spec,
+    )
+    assert recognized is not None
     sql, params = build_lateral_sql(
         spec,
-        parent_ids,
-        quote_name=db_connection.ops.quote_name,
+        *recognized,
+        using=db_connection.alias,
         parent_cast=spec.parent_link_field.db_type(db_connection),
     )
     with db_connection.cursor() as cursor:
@@ -269,4 +278,7 @@ def test_keyset_lateral_seek_is_an_index_seek() -> None:
             cursor.execute("SET enable_seqscan = on")
             cursor.execute("DROP INDEX keyset_seek_pin_idx")
     assert "keyset_seek_pin_idx" in explain_plan
-    assert "Index" in explain_plan
+    # The tight row-value seek, not a lead-column bound with the tie arms filtered after.
+    assert "Index Cond: ((periodical_id = " in explain_plan
+    assert "AND (ROW(number, id) > ROW(" in explain_plan
+    assert "Filter:" not in explain_plan

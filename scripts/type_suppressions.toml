@@ -69,8 +69,6 @@
 "django_strawberry_framework/optimizer/extension.py::get_variable_values" = { reportUnknownVariableType = 1 }
 "django_strawberry_framework/optimizer/field_meta.py::FieldMeta.from_django_field" = { cast = 1 }
 "django_strawberry_framework/optimizer/lateral_fetch.py::_fetch_lateral_rows" = { reportArgumentType = 1 }
-"django_strawberry_framework/optimizer/lateral_fetch.py::_keyset_seek_quals_match" = { cast = 2 }
-"django_strawberry_framework/optimizer/lateral_fetch.py::_visibility_quals_match" = { cast = 1 }
 "django_strawberry_framework/optimizer/nested_fetch.py::resolve_strategy" = { cast = 1 }
 "django_strawberry_framework/optimizer/nested_planner.py::plan_connection_relation" = { cast = 1 }
 "django_strawberry_framework/optimizer/plans.py::normalize_order_direction" = { cast = 1 }
@@ -323,7 +321,6 @@
 "tests/test_error_policy.py::test_a_non_string_or_empty_message_is_rejected_at_construction" = { reportArgumentType = 1 }
 "tests/test_error_policy.py::test_the_enabled_rejection_message_names_the_value" = { reportArgumentType = 1 }
 "tests/test_error_policy.py::test_the_policy_is_frozen_so_a_plain_assignment_raises" = { reportAttributeAccessIssue = 1 }
-"tests/test_keyset.py::_as_seek_nodes" = { reportReturnType = 1 }
 "tests/test_keyset.py::_encrypted_payload_cursor" = { reportArgumentType = 1 }
 "tests/test_keyset.py::test_resolve_relay_max_results_precedence" = { reportArgumentType = 1 }
 "tests/test_lateral_pg_parity.py::test_keyset_lateral_seek_is_an_index_seek" = { reportArgumentType = 1 }

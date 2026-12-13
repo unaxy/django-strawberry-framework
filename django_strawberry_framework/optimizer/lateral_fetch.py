@@ -5,20 +5,22 @@ owns the seam contract). The windowed default computes ``ROW_NUMBER()`` over
 EVERY child of every selected parent before filtering to the page; a lateral
 join instead runs the page query once per parent id::
 
-    SELECT "__dst_parents"."__dst_parent_id", w.<cols>, w."_dst_row_number", ...
-    FROM unnest(%s::bigint[]) AS "__dst_parents"("__dst_parent_id")
-    CROSS JOIN LATERAL (
-        SELECT <only-cols>,
-               ROW_NUMBER() OVER (ORDER BY <order>) AS "_dst_row_number"
-               [, COUNT(1) OVER () AS "_dst_total_count"]
-        FROM <child> [INNER JOIN <through> ...]
-        WHERE <link>.<parent-column> = "__dst_parents"."__dst_parent_id"
-    ) "__dst_window"
+    SELECT "__dst_parents".<link>, w.<cols>, w."_dst_row_number", ...
+    FROM unnest(%s::bigint[]) AS "__dst_parents"(<link>)
+    CROSS JOIN LATERAL (<the windowed child query>) "__dst_window"
     WHERE <the exact row-number range ``apply_window_pagination`` plans>
-    ORDER BY "__dst_parents"."__dst_parent_id", "__dst_window"."_dst_row_number"
+    ORDER BY "__dst_parents".<link>, "__dst_window"."_dst_row_number"
 
-A bounded positive first page starting at offset zero emits a branch-local
-``ORDER BY ... LIMIT`` with an extra row when probing for a next page. For a
+Django's compiler writes the branch: the fetch-time windowed queryset's own
+query, its window-range quals dropped and its prefetch ``__in`` swapped for an
+equality against the parent relation's column, named after the parent-link
+column ``<link>``. The projection, the
+window annotations, an M2M through join, a keyset seek and a visibility scope
+are the planned body's, compiled as the windowed strategy compiles them; a
+uniform-direction seek becomes one row-value comparison, the tight index
+condition a ``(parent link, order columns...)`` index serves.
+A bounded positive first page starting at offset zero keeps the branch's
+``ORDER BY`` with a ``LIMIT`` that includes any next-page probe row. For a
 count-free page, a compatible ordered access path can stop at that bound.
 A counted page still evaluates the full partition. The other page shapes
 use the row-number range.
@@ -26,43 +28,40 @@ The row numbers, marker rows (spec-033 Decision 5) and forward order agree
 with ``plans.py::apply_window_pagination``, so the prefetched rows satisfy
 ``connection.py::_resolve_from_window``'s attachment contract.
 
-Correctness never rides on the raw SQL: ``LateralPrefetchStrategy.plan``
-builds the SAME windowed queryset the default strategy would and carries the
-lateral spec alongside it on a ``LateralQuerySet``. At fetch time the
-queryset swaps in the lateral SQL only when everything it expects holds -
-Postgres vendor, plain model iteration under Django's default fetch mode,
-and a query matching the planned window. Django's prefetch ``__in`` lookup
+``LateralPrefetchStrategy.plan`` builds the SAME windowed queryset the default
+strategy would and carries the lateral spec alongside it on a
+``LateralQuerySet``. At fetch time the queryset swaps in the lateral SQL only
+when everything it expects holds - Postgres vendor, plain model iteration
+under Django's default fetch mode, and a query matching the planned window:
+the projection, the window predicates, Django's prefetch ``__in`` lookup (it
 contains values of the relation's parent-side target field, commonly the
-primary key. The recognizer checks that lookup, the window predicates, and
-the applicable planned keyset seek or single-table scope. Anything
-unrecognized - a
-Django-internals drift, a consumer mutation, a non-Postgres ``.using()``
-route - falls through to the superclass ``_fetch_all``, which executes the
-windowed body: a performance downgrade, never a correctness cliff.
+primary key) and a WHERE residue equal to the planned body's. Anything
+unrecognized - a Django-internals drift, a consumer mutation, a non-Postgres
+``.using()`` route - falls through to the superclass ``_fetch_all``, which
+executes the windowed body: a performance downgrade, never a correctness
+cliff.
 
-Plan-time shapes the lateral SQL cannot express (``select_related``, child
+Plan-time shapes the lateral strategy does not take (``select_related``, child
 annotations, an order term Django does not compile to a bare child-table column,
 a composite primary key, selected/ordered columns from a multi-table
 inheritance parent, or a through model holding its two keys on different
 multi-table-inheritance levels) downgrade INSIDE the strategy to the windowed
 plan - the selection is still planned, so spec-033 Decision 6 strictness
-visibility is unaffected. A child ``get_queryset`` visibility scope is the one
-filter it CAN express when it is a single-table plain-column WHERE on the
-DIRECT_FK non-keyset shape: that WHERE rides the spec, is compiled at fetch
-time against the real child table, and is spliced into the lateral branch (the
-common anonymous-traffic case, which otherwise silently rode the windowed
-body). A multi-table / ``Exists`` / ``Subquery`` / expression qual, an
-``is_empty()`` (``qs.none()``) hook, an M2M through filter, or a keyset shape's
-filter still downgrades.
+visibility is unaffected. A child ``get_queryset`` visibility scope goes
+lateral when it is a single-table plain-column WHERE on the DIRECT_FK
+non-keyset shape (the common anonymous-traffic case). A multi-table /
+``Exists`` / ``Subquery`` / expression qual, an ``is_empty()`` (``qs.none()``)
+hook, an M2M through filter, or a keyset shape's filter downgrades.
 The refusal arms decided before any strategy runs - among them sidecar input,
 ``OptimizerHint.SKIP``, an unwindowable child queryset, a window the slice
 arithmetic cannot express, and an unwindowable relation kind - never reach any
 strategy; divergent aliases arrive as one request per response key, each
 self-contained.
 
-SQL-injection surface: every identifier in ``build_lateral_sql`` passes
-through ``connection.ops.quote_name`` and every VALUE (parent ids, offsets,
-limits) is a query parameter; nothing user-controlled is interpolated.
+SQL-injection surface: Django compiles the branch with its own parameters;
+every identifier the outer query adds passes through
+``connection.ops.quote_name`` and every VALUE (parent ids, row-number bounds)
+is a query parameter; nothing user-controlled is interpolated.
 
 Scalar parent keys use one typed Postgres array parameter, keeping SQL text and
 parameter count constant as the parent page grows. JSON, array, range, and
@@ -73,18 +72,19 @@ adaptation semantics and was the source of incorrect parent-key fidelity.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, cast
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, ClassVar
 
-from django.core.exceptions import EmptyResultSet, FullResultSet
+from django.core.exceptions import EmptyResultSet
 from django.db import connections
-from django.db.models import QuerySet
+from django.db.models import F, Field, Func, Q, QuerySet, Value
 from django.db.models.expressions import Col, OrderBy
+from django.db.models.lookups import Exact, GreaterThan, LessThan
 from django.db.models.sql.where import AND, WhereNode
 from django.utils.tree import Node
 from typing_extensions import override
 
-from django_strawberry_framework.keyset import keyset_seek_sql
+from django_strawberry_framework.keyset import keyset_seek_greater
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     is_iterable,
@@ -104,6 +104,8 @@ from .nested_fetch import (
     WINDOWED_STRATEGY,
     NestedConnectionRequest,
     RecognizedFetchQuerySet,
+    _is_window_qual,
+    _parent_in_values,
     attach_windowed_prefetch,
     selected_cols,
     unwindowable_child_queryset_reason,
@@ -122,8 +124,8 @@ if TYPE_CHECKING:
 
     from django.db import models
     from django.db.models.expressions import Expression
+    from django.db.models.sql import Query
     from django.db.models.sql.compiler import SQLCompiler
-    from django.utils.tree import _NodeChildren
 
     from django_strawberry_framework.keyset import KeysetSeek
     from django_strawberry_framework.utils.typing import ConcreteField, ForeignKeyField
@@ -135,17 +137,15 @@ if TYPE_CHECKING:
     #: A field's database-value adapter (``Field.get_db_prep_value`` bound to a connection).
     PrepareValue: TypeAlias = Callable[[ConcreteField, object], object]
 
-#: The stem prefix for synthesized lateral SQL table aliases and columns.
+#: The stem prefix for synthesized lateral SQL table aliases.
 #: Single root source of truth for the package-owned lateral SQL namespace.
 LATERAL_SQL_STEM = "__dst"
 
-#: The typed parent-relation alias/column the lateral SQL binds parent ids to.
-#: Derived from ``LATERAL_SQL_STEM`` so changing the SQL namespace is a single edit.
+#: The typed parent relation the lateral SQL binds parent ids to (its one column
+#: is named after the parent-link column) and the branch's alias. Derived from
+#: ``LATERAL_SQL_STEM`` so changing the SQL namespace is a single edit.
 LATERAL_PARENT_ALIAS = f"{LATERAL_SQL_STEM}_parents"
-LATERAL_PARENT_COLUMN = f"{LATERAL_SQL_STEM}_parent_id"
 LATERAL_WINDOW_ALIAS = f"{LATERAL_SQL_STEM}_window"
-LATERAL_CHILD_ALIAS = f"{LATERAL_SQL_STEM}_child"
-LATERAL_THROUGH_ALIAS = f"{LATERAL_SQL_STEM}_through"
 
 # Django scalar field identities that psycopg can safely adapt as one Postgres
 # array parameter after per-element ``get_db_prep_value``. Unknown/custom and
@@ -189,97 +189,70 @@ _WINDOW_ANNOTATIONS = frozenset(
 
 @dataclass(frozen=True)
 class LateralWindowSpec:
-    """Everything ``build_lateral_sql`` needs, resolved once at plan time.
+    """Everything the lateral fetch needs beyond the windowed body, resolved at plan time.
 
     ``select_columns`` is the ``(attname, db column)`` projection in
     ``concrete_fields`` order (the ``Model.from_db`` deferred-instance
-    contract); ``order_columns`` is the deterministic connection order as
-    ``(db column, descending)`` pairs; ``parent_link_field`` is the FK whose
-    column matches the declared parent-side target field's value. The FK
-    lives on the child table for ``DIRECT_FK`` and on the through table for
-    ``THROUGH_TABLE``. Its ``db_type`` provides the cast, and its target field
-    provides the converter for each parent-link value. The
+    contract); ``parent_link_field`` is the FK whose column matches the
+    declared parent-side target field's value. The FK lives on the child
+    table for ``DIRECT_FK`` and on the through table for ``THROUGH_TABLE``.
+    Its ``db_type`` provides the cast, and its target field provides the
+    converter for each parent-link value. The
     ``_prefetch_related_val_<attname>`` attributes in ``prefetch_value_aliases``
     carry the same value for Django's M2M attachment. ``query_order_by`` freezes
     the planned ordering. ``select_fields`` holds the field of each
     ``select_columns`` entry; its ``get_col`` builds the column expression
-    Django's converter chain reads.
+    Django's converter chain reads. ``planned_where`` is the windowed body's
+    WHERE beyond its window-range quals (a count-free keyset seek or a
+    single-table visibility scope), which the fetch-time residue must equal.
+    ``branch_seek`` is a uniform-direction seek's row-value form, which the
+    branch carries in place of that residue.
     """
 
     model: type[models.Model]
     db_table: str
     select_columns: tuple[tuple[str, str], ...]
     select_fields: tuple[ConcreteField, ...]
-    order_columns: tuple[tuple[str, bool], ...]
     query_order_by: tuple[OrderEntry, ...]
     parent_link_field: ForeignKeyField
     parent_link_table: str
     parent_link_column: str
-    through_table: str | None
-    through_child_column: str | None
-    child_join_column: str
     prefetch_value_aliases: tuple[str, ...]
     offset: int
     limit: int | None
     reverse: bool
     with_total_count: bool
     next_page_probe: bool = False
-    # The count-free keyset value seek (``keyset.KeysetSeek``) riding this
-    # spec, or ``None``. Only the COUNT-FREE shape reaches the lateral SQL -
-    # the counted keyset shape downgrades to the windowed strategy inside
-    # ``LateralPrefetchStrategy.plan`` (its qualify-wrapped filtered-count
-    # window is already the whole-partition scan the count forces, so raw
-    # SQL would buy nothing and cost a second dialect of the marker/count
-    # arithmetic). The seek's columns are the window's ``order_columns`` in
-    # the same sequence (the window's effective order IS the cursor
-    # vocabulary, ``plans.py::effective_cursor_state``), which
-    # ``build_lateral_sql`` relies on when rendering the seek.
-    keyset_seek: KeysetSeek | None = None
-    # A single-table plain-column visibility WHERE (a target type's
-    # ``get_queryset`` scope), cloned off the child query at plan time, or
-    # ``None``. Only the DIRECT_FK non-keyset shape carries it (see
-    # ``_build_lateral_spec``); at fetch time it is compiled through the child
-    # query's own compiler against the real (unaliased) child table and
-    # spliced into the lateral branch next to the parent-link predicate, and
-    # the fetch-time WHERE residue is proven byte-equal to it before the raw
-    # SQL is trusted (``_visibility_quals_match``). Per-user filter values
-    # never enter the plan cache: a custom ``get_queryset`` marks the plan
-    # non-cacheable (``nested_planner.py``).
-    visibility_where: WhereNode | None = None
+    planned_where: tuple[object, ...] = ()
+    branch_seek: Q | None = None
 
 
 def build_lateral_sql(
     spec: LateralWindowSpec,
     parent_ids: Sequence[object],
+    branch: Query,
     *,
-    quote_name: Callable[[str], str],
+    using: str,
     parent_cast: str | None = None,
     prepare_value: PrepareValue | None = None,
-    visibility_where_sql: CompiledSQL | None = None,
 ) -> CompiledSQL:
     """Render the lateral page query for ``spec`` over ``parent_ids``.
 
-    Pure: identifiers are quoted through the passed ``quote_name``
-    (``connection.ops.quote_name`` in production, so the builder is fully
-    unit-testable on SQLite), and every value - the parent ids and every
+    ``branch`` is the windowed child query ``_recognize_lateral_fetch`` reduced
+    to the planned residue plus the parent-link equality; Django's compiler for
+    ``using`` writes it, so a scope or seek it carries binds through Django's
+    own lookups and field adapters. Raises ``EmptyResultSet`` when that residue
+    matches no row. Every value the outer query adds - the parent ids and every
     row-number bound - is a parameter. ``parent_cast`` (the parent link
     column's ``db_type``, e.g. ``"bigint"``) types the parent relation.
     Scalar target fields bind all ids as one typed array parameter through
     ``unnest``; structured or unknown target fields use one typed ``VALUES``
     parameter per id so field-specific adapters retain their value semantics.
     ``None`` leaves parent values to the driver's parameter typing and thus
-    uses ``VALUES``.
-    ``prepare_value`` applies the parent-link and keyset-column fields'
-    database adapters to their values. Production passes
-    ``Field.get_db_prep_value``; pure builder tests may omit it for
-    already-adaptable scalar values.
-
-    ``visibility_where_sql`` is the ``(sql, params)`` a DIRECT_FK spec's
-    ``visibility_where`` compiled to (through the child query's own compiler,
-    against the real child table name - which is why DIRECT_FK drops the child
-    alias below); it is spliced ``AND (<sql>)`` into the lateral branch next to
-    the keyset seek. ``None`` (every non-visibility shape) leaves the branch
-    unfiltered beyond the parent-link predicate.
+    uses ``VALUES``. ``prepare_value`` applies the parent-link field's
+    database adapter to each id. Production passes
+    ``Field.get_db_prep_value``; tests may omit it for already-adaptable
+    scalar values.
 
     The row-number range predicate reproduces ``apply_window_pagination``
     branch for branch (forward bounds, the ``OR rn = 1`` marker row for the
@@ -287,107 +260,29 @@ def build_lateral_sql(
     windows, ``None``/``sys.maxsize`` as "no upper bound") so a lateral page
     is row-for-row the windowed page.
 
-    A forward page with zero offset and a bounded positive limit emits
-    ``ORDER BY <order> LIMIT %s`` (the probe row included) inside the lateral
-    branch instead of an outer row-number filter: the same rows and row numbers,
-    but a ``LIMIT`` the Postgres planner can cost, so it picks an order-satisfying
+    A forward page with zero offset and a bounded positive limit keeps the
+    branch's ``ORDER BY`` and adds ``LIMIT`` (the probe row included) instead
+    of an outer row-number filter: the same rows and row numbers, but a
+    ``LIMIT`` the Postgres planner can cost, so it picks an order-satisfying
     index and stops each branch at the bound, where an ``rn <= N`` filter relies
     on the uncosted window run condition. With ``with_total_count`` the branch
-    still evaluates the full partition.
+    still evaluates the full partition. Every other shape drops the branch's
+    ``ORDER BY``: the outer query orders the rows.
     """
-    qn = quote_name
-    child_table = qn(spec.db_table)
-    # DIRECT_FK drops the child alias: the child is the only table in the
-    # branch, so referring to every child column by the real table name lets a
-    # spliced visibility WHERE - which Django compiles against the real table
-    # name, not the alias - agree with the select/order/parent-link/seek refs
-    # for free. THROUGH_TABLE keeps its alias (it needs disambiguation from the
-    # through table, and the visibility WHERE is DIRECT_FK-only).
-    child = child_table if spec.through_table is None else qn(LATERAL_CHILD_ALIAS)
-    parents = qn(LATERAL_PARENT_ALIAS)
-    pid = f"{parents}.{qn(LATERAL_PARENT_COLUMN)}"
+    qn = connections[using].ops.quote_name
+    pid = f"{qn(LATERAL_PARENT_ALIAS)}.{qn(spec.parent_link_column)}"
     window = qn(LATERAL_WINDOW_ALIAS)
     rn = f"{window}.{qn(WINDOW_ROW_NUMBER)}"
-
-    def order_sql(*, descending_flip: bool) -> str:
-        return ", ".join(
-            f"{child}.{qn(column)} {'DESC' if descending != descending_flip else 'ASC'}"
-            for column, descending in spec.order_columns
-        )
-
-    inner_select = [f"{child}.{qn(column)}" for _, column in spec.select_columns]
-    inner_select.append(
-        f"ROW_NUMBER() OVER (ORDER BY {order_sql(descending_flip=False)}) AS {qn(WINDOW_ROW_NUMBER)}",
-    )
-    if spec.reverse:
-        inner_select.append(
-            f"ROW_NUMBER() OVER (ORDER BY {order_sql(descending_flip=True)})"
-            f" AS {qn(WINDOW_ROW_NUMBER_REVERSED)}",
-        )
-    if spec.with_total_count:
-        inner_select.append(f"COUNT(1) OVER () AS {qn(WINDOW_TOTAL_COUNT)}")
-    if spec.through_table is not None:
-        through_table = qn(spec.through_table)
-        through = qn(LATERAL_THROUGH_ALIAS)
-        from_sql = (
-            f"{through_table} AS {through} INNER JOIN {child_table} AS {child}"
-            # ``through_child_column`` is set exactly when ``through_table`` is.
-            f" ON {child}.{qn(spec.child_join_column)} = "
-            f"{through}.{qn(require(spec.through_child_column, is_str))}"
-        )
-        link_table = through
-    else:
-        # DIRECT_FK: the child table drives the branch unaliased (``child`` is
-        # already the real quoted table name), so the compiled visibility WHERE
-        # spliced below references the same name.
-        from_sql = child_table
-        link_table = child
-    lateral_sql = (
-        f"SELECT {', '.join(inner_select)} FROM {from_sql}"  # noqa: S608 - quote_name identifiers, bound values
-        f" WHERE {link_table}.{qn(spec.parent_link_column)} = {pid}"
-    )
-
-    # The range predicate: the shared ``window_range_plan`` decisions (the
-    # same plan ``apply_window_pagination`` renders as ``Q`` objects), here
-    # rendered as raw SQL - only the rendering is lateral-specific.
-    range_parts: list[str] = []
     prepared_parent_ids = [
         prepare_value(spec.parent_link_field, value) if prepare_value is not None else value
         for value in parent_ids
     ]
-    target_field = spec.parent_link_field.target_field
     use_parent_array = (
         parent_cast is not None
-        and target_field.get_internal_type() in _ARRAY_BINDABLE_PARENT_FIELD_TYPES
+        and spec.parent_link_field.target_field.get_internal_type()
+        in _ARRAY_BINDABLE_PARENT_FIELD_TYPES
     )
     params: list[object] = [prepared_parent_ids] if use_parent_array else list(prepared_parent_ids)
-    if spec.keyset_seek is not None:
-        # With a compatible index, a bounded, count-free ``first`` page can
-        # seek to the cursor and stop at the branch's LIMIT. When the parent
-        # link and order columns share a table, the index starts with the
-        # equality-constrained parent link, then the cursor order. Django's
-        # field adapters prepare the bound cursor values as query parameters
-        # (JSONField and custom fields cannot rely on the driver's
-        # native Python adaptation); nothing is interpolated. The SQL text
-        # itself is ``keyset.keyset_seek_sql`` - the raw-SQL twin of
-        # ``KeysetSeek.q`` - so the dialects cannot drift.
-        seek_sql, seek_params = _keyset_seek_sql(
-            spec.keyset_seek,
-            qn,
-            child,
-            prepare_value=prepare_value,
-        )
-        lateral_sql += f" AND ({seek_sql})"
-        params.extend(seek_params)
-    if visibility_where_sql is not None:
-        # The spec-carried visibility scope, compiled against the real child
-        # table by the caller (``_fetch_lateral_rows``): spliced into the
-        # branch exactly once. The fetch-time recognizer proves this predicate
-        # IS the planned WHERE before the raw SQL is trusted, so it is never
-        # double-applied against the windowed body's own copy.
-        where_text, where_params = visibility_where_sql
-        lateral_sql += f" AND ({where_text})"
-        params.extend(where_params)
     range_plan = window_range_plan(
         offset=spec.offset,
         limit=spec.limit,
@@ -395,40 +290,40 @@ def build_lateral_sql(
         next_page_probe=spec.next_page_probe,
     )
     if range_plan.plain_first_page:
-        # ``first: N``: in-branch ORDER BY + LIMIT (see the docstring). The
-        # row numbers are computed BEFORE the limit applies, so the returned
-        # rows carry rn 1..N exactly as the filtered shape would. ``fetch_limit``
-        # is the page size plus the one ``next_page_probe`` sentinel row (equal
-        # to ``limit`` when the probe is off), so the count-free ``hasNextPage``
-        # overfetch is a single-token change here and the resolver drops the
-        # sentinel.
-        lateral_sql += f" ORDER BY {order_sql(descending_flip=False)} LIMIT %s"
-        params.append(range_plan.fetch_limit)
-        where_sql = ""
+        # ``first: N``: in-branch ORDER BY + LIMIT (see the docstring). The row
+        # numbers are computed BEFORE the limit applies, so the returned rows
+        # carry rn 1..N exactly as the filtered shape would. ``fetch_limit`` is
+        # the page size plus the one ``next_page_probe`` sentinel row the
+        # resolver drops.
+        branch.set_limits(high=range_plan.fetch_limit)
     else:
-        if range_plan.lower_bound is not None:
-            range_parts.append(f"{rn} > %s")
-            params.append(range_plan.lower_bound)
-        if range_plan.fetch_upper_bound is not None:
-            # Bind the FETCH ceiling (page bound plus the probe sentinel) so the
-            # composed offset page fetches the ``rn == upper_bound + 1`` sentinel
-            # the resolver reads ``hasNextPage`` from; equals ``upper_bound`` when
-            # the probe is off (reverse pages never probe), so every non-probe
-            # shape is unchanged. Matches the ORM renderer's ``fetch_upper_bound``
-            # bind - the two dialects must not diverge (a raw ``upper_bound`` here
-            # would leave ``hasNextPage`` constantly False on PG only).
-            bound_column = (
-                f"{window}.{qn(WINDOW_ROW_NUMBER_REVERSED)}" if range_plan.reverse else rn
-            )
-            range_parts.append(f"{bound_column} <= %s")
-            params.append(range_plan.fetch_upper_bound)
-        where_sql = " AND ".join(range_parts)
-        if range_plan.add_marker_rows:
-            # The ambiguous-shape marker row (spec-033 Decision 5): keep each
-            # parent's row 1 so an empty page and a childless parent stay
-            # distinguishable.
-            where_sql = f"({where_sql}) OR {rn} = 1"
-
+        branch.clear_ordering(force=True)
+    branch_sql, branch_params = _query_compiler(branch, using).as_sql()
+    params.extend(branch_params)
+    # The range predicate: the shared ``window_range_plan`` decisions (the
+    # same plan ``apply_window_pagination`` renders as ``Q`` objects), here
+    # rendered as raw SQL - only the rendering is lateral-specific.
+    range_parts: list[str] = []
+    if range_plan.lower_bound is not None:
+        range_parts.append(f"{rn} > %s")
+        params.append(range_plan.lower_bound)
+    if range_plan.fetch_upper_bound is not None and not range_plan.plain_first_page:
+        # Bind the FETCH ceiling (page bound plus the probe sentinel) so the
+        # composed offset page fetches the ``rn == upper_bound + 1`` sentinel
+        # the resolver reads ``hasNextPage`` from; equals ``upper_bound`` when
+        # the probe is off (reverse pages never probe). Matches the ORM
+        # renderer's ``fetch_upper_bound`` bind - the two dialects must not
+        # diverge (a raw ``upper_bound`` here would leave ``hasNextPage``
+        # constantly False on PG only).
+        bound_column = f"{window}.{qn(WINDOW_ROW_NUMBER_REVERSED)}" if range_plan.reverse else rn
+        range_parts.append(f"{bound_column} <= %s")
+        params.append(range_plan.fetch_upper_bound)
+    where_sql = " AND ".join(range_parts)
+    if range_plan.add_marker_rows:
+        # The ambiguous-shape marker row (spec-033 Decision 5): keep each
+        # parent's row 1 so an empty page and a childless parent stay
+        # distinguishable.
+        where_sql = f"({where_sql}) OR {rn} = 1"
     outer_select = [pid]
     outer_select.extend(f"{window}.{qn(column)}" for _, column in spec.select_columns)
     outer_select.append(rn)
@@ -438,43 +333,15 @@ def build_lateral_sql(
         parent_relation = f"unnest(%s::{parent_cast}[])"
     else:
         parent_param = "%s" if parent_cast is None else f"%s::{parent_cast}"
-        parent_values = ", ".join(f"({parent_param})" for _ in prepared_parent_ids)
-        parent_relation = f"(VALUES {parent_values})"
+        parent_relation = f"(VALUES {', '.join(f'({parent_param})' for _ in prepared_parent_ids)})"
     sql = (
         f"SELECT {', '.join(outer_select)}"  # noqa: S608 - quote_name identifiers, bound values
-        f" FROM {parent_relation} AS {parents}({qn(LATERAL_PARENT_COLUMN)})"
-        f" CROSS JOIN LATERAL ({lateral_sql}) {window}"
+        f" FROM {parent_relation} AS {qn(LATERAL_PARENT_ALIAS)}({qn(spec.parent_link_column)})"
+        f" CROSS JOIN LATERAL ({branch_sql}) {window}"
     )
     if where_sql:
         sql += f" WHERE {where_sql}"
-    sql += f" ORDER BY {pid}, {rn}"
-    return sql, params
-
-
-def _keyset_seek_sql(
-    seek: KeysetSeek,
-    qn: Callable[[str], str],
-    child: str,
-    *,
-    prepare_value: PrepareValue | None,
-) -> CompiledSQL:
-    """Bind a spec's keyset ``seek`` into quoted child-column refs for ``keyset_seek_sql``.
-
-    Lateral-specific adapter only: prepares values through each cursor
-    column's Django field, quotes the child-table column refs, and hands
-    the shared ``KeysetSeekPlan`` to ``keyset.keyset_seek_sql``. The seek
-    columns ARE ``spec.order_columns`` (the window's effective order is the
-    cursor vocabulary), aligned index-for-index with the decoded cursor values -
-    ``_build_lateral_spec`` guarantees the arity.
-    """
-    values = [
-        prepare_value(column.field, value) if prepare_value is not None else value
-        for column, value in zip(seek.columns, seek.cursor.values, strict=True)
-    ]
-    plan = seek.plan(values)
-    # A cursor column is a concrete field, whose ``column`` is its db column name.
-    refs = [f"{child}.{qn(require(column.field.column, is_str))}" for column in seek.columns]
-    return keyset_seek_sql(refs, plan)
+    return f"{sql} ORDER BY {pid}, {rn}", params
 
 
 class LateralQuerySet(RecognizedFetchQuerySet):
@@ -495,33 +362,13 @@ class LateralQuerySet(RecognizedFetchQuerySet):
         return _fetch_lateral_rows(self)
 
 
-@dataclass(frozen=True)
-class _RecognizedLateralFetch:
-    """The proven fetch-time inputs a recognized lateral query yields.
-
-    Carries the de-duplicated parent ids ``_recognize_lateral_fetch`` pulled from the
-    prefetch ``__in`` filter and, for a DIRECT_FK visibility spec, the EXACT
-    ``(sql, params)`` its ``visibility_where`` compiled to during the byte-equal
-    recognizer check. Handing that approved pair straight to ``build_lateral_sql``
-    (instead of recompiling ``spec.visibility_where`` a second time at execution)
-    keeps the fail-closed proof honest: the bytes spliced into the lateral branch
-    ARE the bytes the recognizer proved byte-equal to the fetch-time residue, so
-    a stateful or consumption-based custom lookup compiler cannot make the
-    executed predicate diverge from the approved one. ``visibility_where_sql`` is
-    ``None`` for every non-visibility shape (plain windows and keyset seeks).
-    """
-
-    parent_ids: list[object]
-    visibility_where_sql: CompiledSQL | None = None
-
-
 def _fetch_lateral_rows(queryset: LateralQuerySet) -> list[models.Model] | None:
     """Execute the lateral SQL for ``queryset`` if its state is recognized.
 
     The superclass runs the windowed body when the spec is missing, the
-    connection is routed off Postgres, or Django's fetch mode needs its ORM
-    iterator. ``_recognize_lateral_fetch`` checks the remaining projection,
-    range, parent-link lookup and applicable planned seek or scope.
+    connection is routed off Postgres, Django's fetch mode needs its ORM
+    iterator, ``_recognize_lateral_fetch`` declines the query, or the branch's
+    residue compiles to ``EmptyResultSet``.
     """
     spec = queryset._dst_lateral_spec
     if spec is None:
@@ -533,27 +380,25 @@ def _fetch_lateral_rows(queryset: LateralQuerySet) -> list[models.Model] | None:
     recognized = _recognize_lateral_fetch(queryset, spec)
     if recognized is None:
         return None
-    parent_ids = recognized.parent_ids
+    parent_ids, branch = recognized
     if not parent_ids:
         return []
-    # The visibility scope was already compiled ONCE by the recognizer's
-    # byte-equal check (``_visibility_quals_match``); reuse that exact approved
-    # ``(sql, params)`` rather than recompiling ``spec.visibility_where`` a third
-    # time - the recognizer only returns a non-``None`` predicate here, so the
-    # bytes spliced below are precisely the ones it proved.
-    sql, params = build_lateral_sql(
-        spec,
-        parent_ids,
-        quote_name=connection.ops.quote_name,
-        parent_cast=spec.parent_link_field.db_type(connection),
-        prepare_value=lambda field, value: object_result(
-            field.get_db_prep_value,
-            value,
-            connection,
-            prepared=False,
-        ),
-        visibility_where_sql=recognized.visibility_where_sql,
-    )
+    try:
+        sql, params = build_lateral_sql(
+            spec,
+            parent_ids,
+            branch,
+            using=db,
+            parent_cast=spec.parent_link_field.db_type(connection),
+            prepare_value=lambda field, value: object_result(
+                field.get_db_prep_value,
+                value,
+                connection,
+                prepared=False,
+            ),
+        )
+    except EmptyResultSet:
+        return None
     with connection.cursor() as cursor:
         # basedpyright: django-stubs admits a closed set of Python scalars as ``execute`` params;
         # ``Field.get_db_prep_value`` returns whatever value the backend adapts, which the driver
@@ -589,27 +434,27 @@ def _apply_lateral_converters(
 def _recognize_lateral_fetch(
     queryset: LateralQuerySet,
     spec: LateralWindowSpec,
-) -> _RecognizedLateralFetch | None:
-    """Prove the fetch-time query IS the planned window and return its inputs, or ``None``.
+) -> tuple[list[object], Query] | None:
+    """Prove the fetch-time query IS the planned window; return its parent ids and branch.
 
     The fetch-time query must be EXACTLY the planned windowed body plus
     ``_filter_prefetch_queryset``'s additions: annotations limited to the
     window names, ``extra(select=...)`` limited to the M2M
     ``_prefetch_related_val_*`` aliases the spec predicted, and a WHERE tree
     whose children are window-range quals (their ``lhs`` is the cloned
-    ``Window`` expression - including the nested marker-row OR node)
-    plus ONE ``__in`` lookup on the spec's parent link column with an
+    ``Window`` expression - including the nested marker-row OR node), ONE
+    ``__in`` lookup on the spec's parent link column with an
     already-normalized value list (``RelatedIn`` reads the relation's
-    declared parent-side target field, commonly its primary key). The window
-    quals must match the planned range through the shared queryset wrapper's
-    normalized comparison. A changed window range uses the stored ORM body.
-    A DIRECT_FK spec may carry a single-table visibility WHERE. Its quals ride
-    the same base tree and are proven
-    byte-equal to the plan (``_visibility_quals_match``) before the raw SQL is
-    trusted - the APPROVED compiled ``(sql, params)`` rides back on the returned
-    ``_RecognizedLateralFetch`` so the executor splices the exact bytes proven
-    here, never a fresh compile. Anything else - an unexpected filter, a second
-    IN, an expression rhs, a slice - returns ``None`` (the windowed body runs).
+    declared parent-side target field, commonly its primary key), and a
+    residue equal to the spec's ``planned_where``. The window quals must
+    match the planned range through the shared queryset wrapper's normalized
+    comparison. Anything else - an unexpected filter, a second IN, an
+    expression rhs, a slice - returns ``None`` (the windowed body runs).
+
+    The branch is a clone of the query whose WHERE is that residue (or the
+    spec's ``branch_seek``) plus the ``__in`` lookup's own column compared
+    ``exact`` to the lateral parent column, so Django keeps an M2M prefetch's
+    through join.
     """
     if unwindowable_child_queryset_reason(queryset) is not None:
         return None
@@ -622,160 +467,22 @@ def _recognize_lateral_fetch(
         return None
     if set(query.extra or ()) != set(spec.prefetch_value_aliases):
         return None
-    planned = queryset._planned_parent_in(
-        spec.query_order_by,
-        column=spec.parent_link_column,
-        table=spec.parent_link_table,
+    column, table = spec.parent_link_column, spec.parent_link_table
+    planned = queryset._planned_parent_in(spec.query_order_by, column=column, table=table)
+    if planned is None or tuple(planned[1]) != spec.planned_where:
+        return None
+    parent_in = next(
+        child
+        for child in query.where.children
+        if _parent_in_values(child, column=column, table=table) is not None
     )
-    if planned is None:
-        return None
-    parent_ids, unrecognized = planned
-    visibility_where_sql: CompiledSQL | None = None
-    seek = spec.keyset_seek
-    if seek is not None:
-        # The planned count-free keyset body carries the seek in its base
-        # WHERE (the windowed-fallback correctness floor); the fetch-time
-        # tree must contain EXACTLY that seek - structurally verified
-        # against the spec - and nothing else. Any other residue means a
-        # consumer/Django mutation: fall back to the windowed body.
-        if not _keyset_seek_quals_match(unrecognized, spec, seek):
-            return None
-    elif spec.visibility_where is not None:
-        # The planned windowed body carries the same single-table scope in its
-        # base WHERE; the fetch-time residue must be EXACTLY that scope - proven
-        # by a byte-equal compile - and nothing else. Any divergence falls back
-        # to the windowed body. The recognizer returns the APPROVED compiled
-        # predicate (not just a boolean) so the executor reuses those exact
-        # bytes.
-        visibility_where_sql = _visibility_quals_match(queryset, unrecognized, spec)
-        if visibility_where_sql is None:
-            return None
-    elif unrecognized:
-        return None
-    return _RecognizedLateralFetch(
-        parent_ids=parent_ids,
-        visibility_where_sql=visibility_where_sql,
-    )
-
-
-def _keyset_seek_quals_match(
-    nodes: _NodeChildren,
-    spec: LateralWindowSpec,
-    seek: KeysetSeek,
-) -> bool:
-    """Whether ``nodes`` are exactly the planned keyset seek's WHERE residue.
-
-    ``seek`` is the spec's ``keyset_seek``, read by the caller that found it set.
-
-    Django flattens the seek into two children of the root AND: the
-    inclusive leading bound and the strict seek. The strict seek is one
-    comparison for a single column or an OR expansion for several columns.
-    This verifies that exact shape against the shared ``KeysetSeekPlan``
-    (columns, directions, decoded values), so the lateral SQL never
-    silently drops a filter that is NOT the seek (which would return wrong
-    rows) and never double-applies one that is.
-    """
-    plan = seek.plan()
-    column_names = [column.field.column for column in seek.columns]
-    match nodes:
-        case [lead, expansion] if len(column_names) == len(plan.values):
-            pass
-        case _:
-            return False
-
-    def is_lookup(node: object, lookup_name: str, index: int) -> bool:
-        if getattr(node, "lookup_name", None) != lookup_name:
-            return False
-        # A column lookup's ``lhs`` is a ``Col``, whose ``target`` is the field.
-        target: ConcreteField | None = getattr(getattr(node, "lhs", None), "target", None)
-        if target is None or getattr(target, "column", None) != column_names[index]:
-            return False
-        if target.model._meta.db_table != spec.db_table:
-            return False
-        # A qual carrying ``lookup_name`` is a ``Lookup``.
-        rhs = read_attr(node, "rhs")
-        return not hasattr(rhs, "resolve_expression") and rhs == plan.values[index]
-
-    def is_cmp(node: object, index: int) -> bool:
-        return is_lookup(node, "gt" if plan.greater[index] else "lt", index)
-
-    if not is_lookup(lead, "gte" if plan.lead_greater else "lte", 0):
-        return False
-    if len(column_names) == 1:
-        return is_cmp(expansion, 0)
-    arms: _NodeChildren | None = getattr(expansion, "children", None)
-    # A qual carrying ``children`` is a ``WhereNode``.
-    expansion_node = cast("Node", expansion)
-    if (
-        arms is None
-        or expansion_node.negated
-        or expansion_node.connector != "OR"
-        or len(arms) != len(column_names)
-    ):
-        return False
-    for index, arm in enumerate(arms):
-        if index == 0:
-            if not is_cmp(arm, 0):
-                return False
-            continue
-        arm_children: _NodeChildren | None = getattr(arm, "children", None)
-        # A qual carrying ``children`` is a ``WhereNode``; the reads below run only
-        # once ``arm_children`` proved it.
-        arm_node = cast("Node", arm)
-        if (
-            arm_children is None
-            or arm_node.negated
-            or arm_node.connector != "AND"
-            or len(arm_children) != index + 1
-        ):
-            return False
-        if not all(is_lookup(arm_children[j], "exact", j) for j in range(index)):
-            return False
-        if not is_cmp(arm_children[index], index):
-            return False
-    return True
-
-
-def _visibility_quals_match(
-    queryset: LateralQuerySet,
-    nodes: _NodeChildren,
-    spec: LateralWindowSpec,
-) -> CompiledSQL | None:
-    """Return the APPROVED compiled visibility predicate, or ``None`` on mismatch.
-
-    The fail-closed recognizer for a DIRECT_FK spec's single-table
-    ``visibility_where``: the planned windowed body carries the SAME quals in
-    its base WHERE, so the fetch-time residue must compile - through the
-    fetch-time query's own compiler, against the real (unaliased) child table -
-    to the byte-identical ``(sql, params)`` as ``spec.visibility_where``. On a
-    match it RETURNS that approved ``(sql, params)`` pair (the residue's own
-    compilation, which by the equality check IS the stored scope's), so
-    ``_fetch_lateral_rows`` splices exactly the bytes proven here rather than
-    recompiling ``spec.visibility_where`` a third time - closing the seam a
-    stateful or consumption-based custom lookup compiler could open by returning
-    different bytes on the executor's compile. Consuming the residue here exactly
-    once is also what keeps the predicate from being double-applied; ANY
-    divergence (an extra consumer filter, a dropped qual, a reordered tree, or a
-    second compile that differs from the first) returns ``None`` and the windowed
-    body runs. ``keyset_seek`` and ``visibility_where`` never coexist on a spec
-    (the plan gate refuses the combination), so this and
-    ``_keyset_seek_quals_match`` are mutually exclusive.
-    """
-    if not nodes:
-        return None
-    compiler = object_result(queryset.query.get_compiler, using=queryset.db)
-    residual = WhereNode(nodes, AND)
-    try:
-        # django-stubs types ``compile`` over ``BaseExpression``; it compiles any node with an
-        # ``as_sql``, a ``WhereNode`` included.
-        residual_compiled = call_method(compiler, "compile", residual)
-        stored_compiled = call_method(compiler, "compile", spec.visibility_where)
-    except (EmptyResultSet, FullResultSet):
-        return None
-    if residual_compiled != stored_compiled:
-        return None
-    # ``SQLCompiler.compile`` returns the ``(sql, params)`` pair.
-    return cast("CompiledSQL", residual_compiled)
+    parent_ref = Col(LATERAL_PARENT_ALIAS, spec.parent_link_field)
+    branch = query.clone()
+    branch.where = WhereNode(planned[1] if spec.branch_seek is None else [], AND)
+    if spec.branch_seek is not None:
+        branch.add_q(spec.branch_seek)
+    _ = object_result(branch.where.add, Exact(read_attr(parent_in, "lhs"), parent_ref), AND)
+    return planned[0], branch
 
 
 def _instantiate_row(spec: LateralWindowSpec, row: tuple[object, ...], db: str) -> models.Model:
@@ -820,13 +527,17 @@ class LateralPrefetchStrategy:
         spec = _build_lateral_spec(request)
         if spec is None:
             return WINDOWED_STRATEGY.plan(request, plan)
+
+        def wrap(queryset: QuerySet[models.Model]) -> QuerySet[models.Model]:
+            # The window-range quals aside, the windowed body's WHERE is the scope or
+            # seek it planned (Django's prefetch ``__in`` arrives at fetch time).
+            where = queryset.query.where.children
+            planned_where = tuple(child for child in where if not _is_window_qual(child))
+            return LateralQuerySet.rebind(queryset, replace(spec, planned_where=planned_where))
+
         # The shared windowed floor (``attach_windowed_prefetch``) with the
         # lateral spec riding alongside: the lateral body IS the windowed body.
-        return attach_windowed_prefetch(
-            request,
-            plan,
-            wrap=lambda queryset: LateralQuerySet.rebind(queryset, spec),
-        )
+        return attach_windowed_prefetch(request, plan, wrap=wrap)
 
 
 #: The shared lateral-strategy singleton (stateless, like the windowed one).
@@ -861,19 +572,17 @@ def _plain_single_table_where(node: Node, base_table: str) -> bool:
 def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec | None:
     """Resolve the request into a lateral spec, or ``None`` to downgrade.
 
-    ``None`` for every plan-time shape the lateral SQL cannot express:
+    ``None`` for every plan-time shape the lateral strategy does not take:
 
     - a custom ``QuerySet`` subclass (a manager or visibility hook's own
       class) - ``RecognizedFetchQuerySet.rebind``'s class swap would erase subclass
       ``_clone`` state and iterator behavior, so anything but a plain
       ``QuerySet`` keeps the windowed strategy, which preserves the class;
-    - a child queryset carrying ``select_related``, annotations, or ``extra``
-      - the lateral subquery reproduces none of those. A single-table
-      plain-column visibility WHERE (a DIRECT_FK non-keyset ``get_queryset``
-      scope) is the ONE filter it CAN reproduce: it is carried on the spec and
-      spliced at fetch time. A multi-table / ``Exists`` / ``Subquery`` /
-      expression qual, an ``is_empty()`` hook, an M2M through filter, or a
-      keyset shape's filter still downgrades;
+    - a child queryset carrying ``select_related``, annotations, or ``extra``.
+      A single-table plain-column visibility WHERE (a DIRECT_FK non-keyset
+      ``get_queryset`` scope) is the ONE child filter it takes. A multi-table /
+      ``Exists`` / ``Subquery`` / expression qual, an ``is_empty()`` hook, an
+      M2M through filter, or a keyset shape's filter downgrades;
     - an ordering whose compiled terms are not bare child-table columns
       (``_order_columns``: a non-column expression, explicit nulls placement, a
       joined alias - a relation traversal or a multi-table parent column), a
@@ -903,31 +612,21 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
         or query.group_by is not None
     ):
         return None
-    visibility_where = None
-    if query.where.children:
+    if query.where.children and (
         # A single-table plain-column visibility WHERE (a target type's
-        # ``get_queryset`` scope) is the one child filter the lateral SQL can
-        # reproduce - carry it here, compile and splice it at fetch time. The
-        # combined gate keeps refusing every shape the raw SQL cannot express:
-        # a keyset seek (its base WHERE already carries the seek residue, and
-        # combining the two matchers is unsupported), a THROUGH_TABLE M2M
-        # (the visibility WHERE is DIRECT_FK-only; the aliased child table would
-        # not agree with Django's real-name compile), an ``is_empty()`` hook
-        # (``qs.none()`` -> ``EmptyResultSet`` at compile), and any
-        # multi-table / ``Exists`` / ``Subquery`` / expression qual.
-        if (
-            request.keyset_seek is not None
-            or request.join.lateral_shape is not LateralJoinShape.DIRECT_FK
-            or query.is_empty()
-            or not _plain_single_table_where(query.where, child_queryset.model._meta.db_table)
-        ):
-            return None
-        visibility_where = query.where.clone()
+        # ``get_queryset`` scope) is the one child filter the lateral strategy
+        # takes; a keyset seek, a THROUGH_TABLE M2M, an ``is_empty()`` hook and
+        # any multi-table / ``Exists`` / ``Subquery`` / expression qual downgrade.
+        request.keyset_seek is not None
+        or request.join.lateral_shape is not LateralJoinShape.DIRECT_FK
+        or query.is_empty()
+        or not _plain_single_table_where(query.where, child_queryset.model._meta.db_table)
+    ):
+        return None
     child_meta = child_queryset.model._meta
     # A composite primary key carries no single ``column``.
-    child_pk_column: str | None = getattr(child_meta.pk, "column", None)
-    if child_pk_column is None:
-        return None  # composite primary key - no single default child join column.
+    if getattr(child_meta.pk, "column", None) is None:
+        return None
     if type(child_queryset) is not QuerySet:
         return None  # custom subclass - the lateral class rebind would erase it.
     order_columns = _order_columns(request.order_by, child_queryset)
@@ -942,15 +641,14 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
         ):
             # The seek rides the order columns index-for-index (the planner
             # derives both from the window's effective order); an arity/order
-            # mismatch means the two drifted - downgrade rather than misalign
-            # values against raw SQL columns.
+            # mismatch means the two drifted - downgrade.
             return None
     select_columns = _select_columns(child_queryset)
     if select_columns is None:
         return None
     fields_by_attname = {field.attname: field for field in child_meta.concrete_fields}
     select_fields = tuple(fields_by_attname[attname] for attname, _column in select_columns)
-    # Only the five link-shaped fields differ between the two join shapes;
+    # Only the link-shaped fields differ between the two join shapes;
     # the resolved link FIELD OBJECTS come from the request's join descriptor
     # (``join_taxonomy.classify_relation_join`` owns everything join-shaped a
     # relation field implies - this function only READS it).
@@ -958,30 +656,22 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
     parent_link_field = join.parent_link_field
     if parent_link_field is None:
         return None
-    child_join_column = child_pk_column
     if join.lateral_shape is LateralJoinShape.THROUGH_TABLE:
         through_child_field = join.through_child_field
         if through_child_field is None:
             return None
-        child_target_field = through_child_field.target_field
-        if child_target_field.model._meta.db_table != child_meta.db_table:
+        if through_child_field.target_field.model._meta.db_table != child_meta.db_table:
             return None
-        through_table = parent_link_field.model._meta.db_table
-        if through_child_field.model._meta.db_table != through_table:
+        parent_link_table = parent_link_field.model._meta.db_table
+        if through_child_field.model._meta.db_table != parent_link_table:
             return None  # keys on two inheritance levels: no one through table holds both.
-        # A foreign key targets a concrete field, whose ``column`` is its db column name.
-        child_join_column = require(child_target_field.column, is_str)
-        parent_link_table = through_table
-        through_child_column = through_child_field.column
         prefetch_value_aliases: tuple[str, ...] = (
             f"_prefetch_related_val_{parent_link_field.attname}",
         )
     elif join.lateral_shape is LateralJoinShape.DIRECT_FK:
         # DIRECT_FK: the child table itself carries the parent id (reverse FK /
         # reverse one-to-one; the walker never plans forward-single relations).
-        through_table = None
         parent_link_table = child_meta.db_table
-        through_child_column = None
         prefetch_value_aliases = ()
     else:
         return None
@@ -990,22 +680,42 @@ def _build_lateral_spec(request: NestedConnectionRequest) -> LateralWindowSpec |
         db_table=child_meta.db_table,
         select_columns=select_columns,
         select_fields=select_fields,
-        order_columns=order_columns,
         query_order_by=tuple(request.order_by),
         parent_link_field=parent_link_field,
         parent_link_table=parent_link_table,
         parent_link_column=parent_link_field.column,
-        through_table=through_table,
-        through_child_column=through_child_column,
-        child_join_column=child_join_column,
         prefetch_value_aliases=prefetch_value_aliases,
         offset=request.offset,
         limit=request.limit,
         reverse=request.reverse,
         with_total_count=request.with_total_count,
         next_page_probe=request.next_page_probe,
-        keyset_seek=request.keyset_seek,
-        visibility_where=visibility_where,
+        branch_seek=None if request.keyset_seek is None else _row_value_seek(request.keyset_seek),
+    )
+
+
+def _row_value_seek(seek: KeysetSeek) -> Q | None:
+    """Return a uniform-direction seek as one row-value comparison, or ``None`` when mixed.
+
+    Postgres turns ``(a, b) > (x, y)`` into a tight index condition on an index
+    leading ``(parent link, a, b)``, where ``KeysetSeek.q``'s portable OR
+    expansion seeks on ``a >= x`` alone and filters every tie of the lead value.
+    Each cursor value binds through its column's field.
+    """
+    greater = {keyset_seek_greater(descending=c.descending, flip=seek.flip) for c in seek.columns}
+    if len(greater) != 1:
+        return None
+
+    def row(expressions: Iterable[F | Value]) -> Func:
+        return Func(*expressions, template="(%(expressions)s)", output_field=Field())
+
+    values = zip(seek.columns, seek.cursor.values, strict=True)
+    lookup = GreaterThan if greater.pop() else LessThan
+    return Q(
+        lookup(
+            row(F(column.name) for column in seek.columns),
+            row(Value(value, output_field=column.field) for column, value in values),
+        ),
     )
 
 
