@@ -30,8 +30,8 @@ search honors the declaring type's existing FilterSet permission gates
 ([Decision 13](#decision-13--search-honors-filterset-permission-gates)).
 Both dependencies have shipped (`DONE-027-0.0.8`
 Filtering, `DONE-030-0.0.9` `DjangoConnectionField`) and the landing seams
-already exist in the tree: `filters/inputs.py::LOOKUP_PREFIXES` +
-`construct_search` (landed by spec-027 Decision 2 under a broad
+already exist in the tree: `filters/inputs.py::LOOKUP_PREFIXES`
+(landed by spec-027 Decision 2 under a broad
 future-search reservation that Slice 1 retargets to card 063) and the
 `connection.py::_connection_arguments` docstring's "The ``search:`` argument
 is NOT generated" reservation.
@@ -204,7 +204,7 @@ viewer cannot see.
   [`ConfigurationError`][glossary-configurationerror]
   (`exceptions.py` names `search_fields` in its reserved-key docstring).
 - `filters/inputs.py::LOOKUP_PREFIXES` (`^` → `istartswith`, `=` → `iexact`,
-  `@` → `search`, `$` → `iregex`) and `filters/inputs.py::construct_search`
+  `@` → `search`, `$` → `iregex`)
   landed with spec-027 Decision 2 under a broad future-search
   reservation. Card 062 is basic OR'd `icontains`; card 063 owns the
   shortcut parity decision and its Postgres guard. Slice 1 retargets the
@@ -523,8 +523,8 @@ helper and must never be presented as the search compiler.
 
 Alternatives rejected:
 
-- **Wire `construct_search(all_filters)` inside `FilterSet.get_filters`**
-  would translate prefixed *filter names*. A type with `Meta.search_fields`
+- **Translate `LOOKUP_PREFIXES` prefixes inside `FilterSet.get_filters`**
+  would read prefixed *filter names*. A type with `Meta.search_fields`
   needs a working `search:` argument even when it has no `filterset_class`.
   Slice 1 deletes the `filters/sets.py` TODO reminder.
 - **A `SearchSet` sidecar class** mirroring `FilterSet` / `OrderSet`:
@@ -673,7 +673,7 @@ already requires a clear non-Postgres posture for its full-text surface.
 
 This also keeps SQLite safe: `@` cannot become a late `__search` lookup and
 fail at query execution before card 063 has specified and tested the backend
-gate. Slice 1 retargets the stale `construct_search` docstring/TODO reservation
+gate. Slice 1 retargets the stale TODO reservation
 from this card to card 063 rather than deleting the shared
 `LOOKUP_PREFIXES` constant. Automatically adopting the vocabulary here is
 rejected because it expands the KANBAN contract and splits ownership of the
@@ -1312,7 +1312,7 @@ implement the original per-action policy.
 
 | Slice | Files touched | Delta |
 | --- | --- | --- |
-| 1 | `django_strawberry_framework/filters/search.py` (new), `django_strawberry_framework/filters/inputs.py`, `django_strawberry_framework/filters/sets.py`, `django_strawberry_framework/utils/permissions.py`, `tests/filters/test_search_fields.py` (new) | `apply_search_sync` / `apply_search_async` / `build_direct_search_q` / `build_search_path_plan(definition, paths)` / `SEARCH_MAX_LENGTH`; `active_search` re-export (canonical definition lands in `utils/connections.py`, Decision 3); the named path-driven permission-plan helper + runner (Decision 13); the lift of the request-scoped hop visible-row derivation off the filter-set instance (`FilterSet._hop_visible_rows` / `FilterSet._scoped_rows` and their async pre-pass), still called by the filter side (Decision 12); retarget the superseded `get_filters` TODO and `construct_search` reservation to card 063; unit tests for plan shape (declared-prefix, undeclared-remainder and re-entry hop resolution), prefix/duplicate/padding rejection, inactive-input identity, cap error, path-validation raises, permission-plan matrix |
+| 1 | `django_strawberry_framework/filters/search.py` (new), `django_strawberry_framework/filters/inputs.py`, `django_strawberry_framework/filters/sets.py`, `django_strawberry_framework/utils/permissions.py`, `tests/filters/test_search_fields.py` (new) | `apply_search_sync` / `apply_search_async` / `build_direct_search_q` / `build_search_path_plan(definition, paths)` / `SEARCH_MAX_LENGTH`; `active_search` re-export (canonical definition lands in `utils/connections.py`, Decision 3); the named path-driven permission-plan helper + runner (Decision 13); the lift of the request-scoped hop visible-row derivation off the filter-set instance (`FilterSet._hop_visible_rows` / `FilterSet._scoped_rows` and their async pre-pass), still called by the filter side (Decision 12); retarget the superseded `get_filters` TODO to card 063; unit tests for plan shape (declared-prefix, undeclared-remainder and re-entry hop resolution), prefix/duplicate/padding rejection, inactive-input identity, cap error, path-validation raises, permission-plan matrix |
 | 2 | `django_strawberry_framework/types/base.py`, `django_strawberry_framework/types/definition.py`, `django_strawberry_framework/types/finalizer.py`, `tests/types/` | shape validation + `DEFERRED_META_KEYS` → `ALLOWED_META_KEYS` promotion; `search_fields` + frozen search-path-plan definition slots; phase-2.5 `build_search_path_plan` call with the exact owning definition, permission-dispatch plan and declared-prefix hop resolution (Decision 12) built after `_bind_filtersets` (assign only after all succeed, retry-safe) |
 | 3 | `django_strawberry_framework/utils/connections.py`, `django_strawberry_framework/connection.py`, `tests/filters/test_search_fields.py`, `tests/test_connection.py` | `CONNECTION_SEARCH_KWARG` + sidecar-guard extension with the `active_search` presence predicate (canonical definition lands here — Decision 3); synthesized `search:` param; sync/async pipeline steps (visibility-aware, permission-gated) running every relational arm through `related_rows_exist` over each hop's visible rows; guard coverage |
 | 4 | `examples/fakeshop/apps/products/schema.py`, the library schema module declaring `GenreType`, `examples/fakeshop/test_query/` | uncomment all four products `search_fields` tuples; add `GenreType.Meta.search_fields = ("name", "books__title")` and the acceptance-only `LoanType` reverse-FK search surface (Decision 7); live HTTP tests per the required-live-case list (products cases in `test_products_api.py` seeded via `seed_data(N)` / `create_users(N)`, library cases in `test_library_api.py` with inline creates); the non-gating PostgreSQL plan-evidence artifact |
@@ -1854,7 +1854,7 @@ compiler shape.
 - [ ] `filters/search.py` ships `apply_search_sync` / `apply_search_async`
   / `build_search_path_plan` / `active_search` / `SEARCH_MAX_LENGTH`;
   prefix/duplicate/padded declarations fail loudly and the
-  `filters/sets.py` / `construct_search` reservations are retargeted to
+  `filters/sets.py` reservation is retargeted to
   card 063.
 - [ ] `Meta.search_fields` validates at declaration (shape) and finalize
   (one strict plan builder, assign-after-success), lands on

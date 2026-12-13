@@ -32,7 +32,7 @@ AggregateSet,aggregateset,Planned Layer-3 sidecar reusing the same architecture.
 get_child_queryset,get_child_queryset,Planned cascade hook on AggregateSet; cited in Out of scope.
 apply_cascade_permissions,apply_cascade_permissions,Shipped cascade helper a get_queryset hook can call before any filter clause runs.
 DjangoConnectionField,djangoconnectionfield,Reads Meta.filterset_class and builds its filter argument from this card's factory output.
-Meta.search_fields,metasearch_fields,Planned surface that reuses LOOKUP_PREFIXES and construct_search from this card.
+Meta.search_fields,metasearch_fields,Planned surface that refuses the LOOKUP_PREFIXES prefixes from this card.
 DjangoListField,djangolistfield,Exposes offset / limit / orderBy but no filter argument (Non-goals).
 DjangoConnection,djangoconnection,Connection return-type alias; out of scope.
 DjangoNodeField,djangonodefield,Root single-node field; out of scope.

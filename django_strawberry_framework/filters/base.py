@@ -982,11 +982,11 @@ def _filterset_lookup_operand(
     if read_attr(filter_instance, "method", None) is not None:
         return _LookupOperand(
             _filterset_model_field(filterset, filter_instance),
-            _names_null_test(lookup_expr),
+            lookup_expr == "isnull",
         )
     model = _set_model(filterset)
     if model is None:
-        return _LookupOperand(None, _names_null_test(lookup_expr))
+        return _LookupOperand(None, lookup_expr == "isnull")
     return _model_lookup_operand(model, *_filterset_walked_lookup(filterset, filter_instance))
 
 
@@ -1006,15 +1006,15 @@ def _model_lookup_operand(
     column = _model_resolved_field(model, field_path).field
     if column is None:
         operand = _query_lookup_operand(Query(model), field_path, lookup_expr)
-        return _LookupOperand(None, _names_null_test(lookup_expr)) if operand is None else operand
+        return _LookupOperand(None, lookup_expr == "isnull") if operand is None else operand
     if not is_concrete_field(column):
         try:
             walk = _walk_lookup_expr(column, lookup_expr)
         except LookupValidationError:
-            return _LookupOperand(column, _names_null_test(lookup_expr))
+            return _LookupOperand(column, lookup_expr == "isnull")
         return _LookupOperand.resolved(column, walk.lookup, walk.node_types)
     operand = _lookup_operand(column, lookup_expr)
-    return _LookupOperand(column, _names_null_test(lookup_expr)) if operand is None else operand
+    return _LookupOperand(column, lookup_expr == "isnull") if operand is None else operand
 
 
 def _query_lookup_lhs_path(query: Query, field_name: str, lookup_expr: str) -> str | None:
@@ -1054,11 +1054,6 @@ def _bound_lookup_lhs_path(filter_instance: Filter, field_name: str) -> str | No
     if path is not None or query is None:
         return path
     return _query_lookup_lhs_path(query, field_name, lookup_expr)
-
-
-def _names_null_test(lookup_expr: str) -> bool:
-    """Return whether an unresolved lookup is spelled ``isnull``."""
-    return lookup_expr == "isnull"
 
 
 def _column_form_field(

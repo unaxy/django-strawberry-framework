@@ -632,11 +632,8 @@ def node_type_returned_by(schema: Schema, field_type: GraphQLType, published_nam
     ``schema``'s graphql-core schema as graphql-core's own
     ``ensure_valid_runtime_type`` asks it when a row completes.
     """
-    returned = get_named_type(field_type)
-    if returned.name == published_name:
-        return True
     node = require_instance(schema._schema.get_type(published_name), GraphQLObjectType)
-    return is_type_sub_type_of(schema._schema, node, returned)
+    return is_type_sub_type_of(schema._schema, node, get_named_type(field_type))
 
 
 def require_returned_node(

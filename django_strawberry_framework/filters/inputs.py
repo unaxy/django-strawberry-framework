@@ -9,8 +9,8 @@ filter-instance -> Strawberry-annotation converter pair
 (``convert_filter_to_input_annotation`` /
 ``normalize_input_value``), the dataclass builder
 (``build_input_class``), the per-filterset operator-bag helpers
-(``filter_lookup_table`` / ``_build_input_fields`` / ``_build_logic_fields``
-/ ``construct_search``), and the module-global materialization /
+(``filter_lookup_table`` / ``_build_input_fields`` /
+``_build_logic_fields``), and the module-global materialization /
 namespace-clear pair (``materialize_input_class`` /
 ``clear_filter_input_namespace``).
 """
@@ -169,7 +169,7 @@ if TYPE_CHECKING:
 INPUTS_MODULE_PATH: str = "django_strawberry_framework.filters.inputs"
 
 
-# Search-key prefixes translated by ``construct_search``.
+# Upstream search-key prefixes the planned ``Meta.search_fields`` rejects (spec-062 Decision 5).
 LOOKUP_PREFIXES: dict[str, str] = {
     "^": "istartswith",
     "=": "iexact",
@@ -3050,21 +3050,6 @@ def _build_input_fields(
         module_path=INPUTS_MODULE_PATH,
         field_specs=_field_specs,
     )
-
-
-def construct_search(all_filters: Mapping[str, object]) -> dict[str, str]:
-    """Translate ``LOOKUP_PREFIXES``-vocabulary keys into a ``{name: lookup}`` map.
-
-    Only keys beginning with a recognized prefix contribute an entry.
-    The planned ``Meta.search_fields`` uses model paths and rejects these prefixes
-    (spec-062 Decision 5).
-    """
-    result: dict[str, str] = {}
-    for filter_name in all_filters:
-        prefix = filter_name[:1]
-        if prefix in LOOKUP_PREFIXES:
-            result[filter_name[1:]] = LOOKUP_PREFIXES[prefix]
-    return result
 
 
 # ---------------------------------------------------------------------------

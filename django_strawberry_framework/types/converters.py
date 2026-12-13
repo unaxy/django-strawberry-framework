@@ -338,9 +338,6 @@ FILESYSTEM_PATH_OUTPUT_TYPE_MAP: dict[type[DjangoFileType], type[DjangoFileType]
     DjangoFileType: DjangoFilePathType,
 }
 
-# A choices entry is a ``(value, label-or-group)`` pair.
-_CHOICE_ENTRY_LENGTH = 2
-
 _NON_IDENT = re.compile(r"\W+", flags=re.ASCII)
 
 
@@ -1085,16 +1082,10 @@ def choice_column_values(field: "ConcreteField") -> list[object]:
 def choice_column_is_grouped(field: "ConcreteField") -> bool:
     """Return whether a column declares Django's grouped-choices form, which has no read enum.
 
-    An entry is a group when its second slot holds the group's inner pairs (a list or tuple);
-    a malformed entry is no group here and is refused by whichever check reads it next.
+    Django's ``Field.flatchoices`` replaces each group with its inner pairs, so a column
+    holding a group lists other entries once flattened.
     """
-    entries: tuple[object, ...] = tuple(field.choices or [])
-    return any(
-        is_list_or_tuple(entry)
-        and len(entry) == _CHOICE_ENTRY_LENGTH
-        and is_list_or_tuple(entry[1])
-        for entry in entries
-    )
+    return field.flatchoices != list(field.choices or ())
 
 
 def choice_enum_name(type_name: str, field_name: str) -> str:

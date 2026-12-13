@@ -53,7 +53,7 @@ wrapper, in the spirit of ``mutations/inputs.py``.
 from __future__ import annotations
 
 from types import GenericAlias
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from django import forms
 from django.core.exceptions import FieldDoesNotExist, ValidationError
@@ -191,10 +191,7 @@ def get_form_fields(form_class: FormClass) -> dict[str, forms.Field]:
     ``get_form_fields(cls)`` classmethod on the base delegates here for its
     default; this module ships the module-level discovery function only.
     """
-    # The form metaclass stores ``base_fields`` as the name-keyed ``Field`` map.
-    return dict(
-        cast("Mapping[str, forms.Field]", introspection.mro_attr(form_class, "base_fields", None)),
-    )
+    return dict(form_class.base_fields)
 
 
 def _form_field_basis(form_class: FormClass, form_fields: object = None) -> dict[str, forms.Field]:

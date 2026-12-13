@@ -53,7 +53,6 @@
 "django_strawberry_framework/filters/sets.py::FilterSet.get_fields" = { cast = 3, reportIncompatibleMethodOverride = 1 }
 "django_strawberry_framework/filters/sets.py::FilterSetMetaclass.__new__" = { cast = 1 }
 "django_strawberry_framework/forms/inputs.py::FormClass" = { reportExplicitAny = 1 }
-"django_strawberry_framework/forms/inputs.py::get_form_fields" = { cast = 1 }
 "django_strawberry_framework/forms/sets.py::_FormConstructionHooks.get_form_kwargs" = { reportExplicitAny = 1 }
 "django_strawberry_framework/forms/sets.py::_ModelFormConstructionHooks.get_form" = { cast = 1, reportExplicitAny = 2 }
 "django_strawberry_framework/keyset.py::serialize_cursor_value" = { reportArgumentType = 1 }

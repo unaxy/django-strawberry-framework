@@ -349,12 +349,27 @@ def test_meta_delete_with_exclude_raises() -> None:
                 exclude = ("name",)
 
 
-def test_meta_input_class_not_strawberry_input_raises() -> None:
-    """A plain (non-``@strawberry.input``) ``input_class`` raises (Error-shapes)."""
+class _PlainClass:
+    pass
 
-    class NotAnInput:
-        pass
 
+@strawberry.type
+class _OutputType:
+    name: str
+
+
+@strawberry.input
+class _InputType:
+    name: str
+
+
+@pytest.mark.parametrize(
+    "not_an_input",
+    [_PlainClass, _OutputType, _InputType(name="x")],
+    ids=["plain", "output-type", "input-instance"],
+)
+def test_meta_input_class_not_strawberry_input_raises(not_an_input: object) -> None:
+    """A plain class, a ``@strawberry.type`` or an input instance as ``input_class`` raises."""
     with pytest.raises(ConfigurationError, match=r"@strawberry\.input"):
 
         @definition_raises
@@ -362,7 +377,7 @@ def test_meta_input_class_not_strawberry_input_raises() -> None:
             class Meta:
                 model = product_models.Item
                 operation = "create"
-                input_class = NotAnInput
+                input_class = not_an_input
 
 
 def test_meta_input_class_diverging_field_names_raises() -> None:

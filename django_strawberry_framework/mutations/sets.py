@@ -37,7 +37,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar, TypeGuard, get_origin
 
 import strawberry
-from strawberry.types.base import StrawberryObjectDefinition
+from strawberry.types import get_object_definition
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import register_subsystem_clear, registry
@@ -143,10 +143,8 @@ register_subsystem_clear(clear_mutation_registry, owner="mutations.declarations"
 
 def _is_input_type(value: object) -> TypeGuard[type[WithStrawberryObjectDefinition]]:
     """Return whether the value is a Strawberry input class."""
-    if not is_class(value):
-        return False
-    definition = introspection.mro_attr(value, "__strawberry_definition__")
-    return isinstance(definition, StrawberryObjectDefinition) and definition.is_input
+    definition = get_object_definition(value) if is_class(value) else None
+    return definition is not None and definition.is_input
 
 
 def _validate_input_class(

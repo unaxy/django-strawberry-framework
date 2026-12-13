@@ -1,7 +1,7 @@
 """Filter input-generation tests for lookup naming, field construction, normalization, references, and reset.
 
 Covers the lookup-name table, the `_build_logic_fields` /
-`_build_input_fields` operator-bag builders, `construct_search`,
+`_build_input_fields` operator-bag builders,
 `convert_filter_to_input_annotation` / `normalize_input_value` table
 cases, `FieldSpec` source-path mapping, and the `filter_input_type`
 consumer helper (Decision 11).
@@ -143,7 +143,6 @@ from django_strawberry_framework.filters.inputs import (
     _served_reach,
     build_input_class,
     clear_filter_input_namespace,
-    construct_search,
     convert_filter_to_input_annotation,
     filter_lookup_table,
     lookup_leaf_names,
@@ -2770,36 +2769,6 @@ def test_normalize_input_value_rejects_dict_on_expanded_range_csv() -> None:
 
     with pytest.raises(ConfigurationError, match="non-list container"):
         normalize_input_value(IntRange(), {"start": 1, "end": 5}, field_name="code__range")
-
-
-# ---------------------------------------------------------------------------
-# construct_search
-# ---------------------------------------------------------------------------
-
-
-def test_construct_search_translates_lookup_prefixes() -> None:
-    """Each `^` / `=` / `@` / `$` prefix maps to its `LOOKUP_PREFIXES` lookup."""
-    result = construct_search(
-        {
-            "^name": object(),
-            "=code": object(),
-            "@title": object(),
-            "$pattern": object(),
-            "no_prefix": object(),
-        },
-    )
-    assert result == {
-        "name": "istartswith",
-        "code": "iexact",
-        "title": "search",
-        "pattern": "iregex",
-    }
-    # `no_prefix` (no prefix character) -> not in the result.
-    assert "no_prefix" not in result
-
-
-def test_construct_search_empty_input_returns_empty_dict() -> None:
-    assert construct_search({}) == {}
 
 
 # ---------------------------------------------------------------------------
