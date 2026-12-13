@@ -129,9 +129,9 @@ The serializer-specific invariants this module owns:
   ``.only(...)`` on a queryset that carries none - no new optimizer code.
 
 - **One ``transaction.atomic()`` boundary; the async path runs the sync body in
-  one ``sync_to_async(thread_sensitive=True)`` call** - ``make_resolver_entries``'
-  async entry, which runs the body through ``sync_to_async`` for the model
-  and form flavors too, so the three flavors cannot drift on the boundary contract.
+  one ``sync_to_async(thread_sensitive=True)`` call** - ``DjangoMutation.resolve_async``,
+  the seam the model and form flavors run through too, so the three flavors cannot
+  drift on the boundary contract.
 
 Single-sourced: the locate / authorize / id-decode / re-fetch / payload / atomic
 boundary are the model flavor's shared skeleton; the shared save-time wrapper
@@ -169,7 +169,7 @@ from rest_framework.validators import (
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations.resolvers import (
     StepFailure,
-    make_resolver_entries,
+    make_resolver_entry,
     run_write_pipeline_sync,
     save_or_field_errors,
 )
@@ -266,10 +266,7 @@ if TYPE_CHECKING:
     from django.db import models
     from strawberry.types import Info
 
-    from django_strawberry_framework.mutations.resolvers import (
-        _AsyncResolverEntry,
-        _SyncResolverEntry,
-    )
+    from django_strawberry_framework.mutations.resolvers import _SyncResolverEntry
     from django_strawberry_framework.utils.errors import ErrorKeyMap
     from django_strawberry_framework.utils.inputs import InputFieldSpec
     from django_strawberry_framework.utils.write_values import AttemptedSave
@@ -1548,11 +1545,11 @@ def _run_serializer_pipeline_sync(
     """Run the serializer decode/write callbacks through the shared write skeleton.
 
     The serializer-flavor dispatcher matching ``_run_pipeline_sync`` /
-    ``_run_form_pipeline_sync``: ``make_resolver_entries`` owns the ``UNSET``-default
-    kwargs and the async boundary; this body supplies only the serializer
-    ``decode_step`` / ``write_step``, both keyed through the mutation's input specs as
-    the executing schema published them (``utils/inputs.py::published_input_specs``),
-    read once per request.
+    ``_run_form_pipeline_sync``: ``make_resolver_entry`` owns the ``UNSET``-default
+    kwargs and ``DjangoMutation.resolve_async`` the async boundary; this body supplies
+    only the serializer ``decode_step`` / ``write_step``, both keyed through the
+    mutation's input specs as the executing schema published them
+    (``utils/inputs.py::published_input_specs``), read once per request.
     """
     # Every error of the request is keyed through the names the executing schema published.
     specs = published_input_specs(info, mutation_cls._input_field_specs)
@@ -1572,11 +1569,8 @@ def _run_serializer_pipeline_sync(
     )
 
 
-# The serializer module entries, via the shared factory. The
-# full pair is taken so the three write flavors cannot drift on the UNSET-kwargs
-# or async-boundary contract.
-resolve_serializer_sync: _SyncResolverEntry[type[SerializerMutation]]
-resolve_serializer_async: _AsyncResolverEntry[type[SerializerMutation]]
-resolve_serializer_sync, resolve_serializer_async = make_resolver_entries(
+# The serializer module entry, via the shared factory, so the three write flavors
+# cannot drift on the UNSET-kwargs contract.
+resolve_serializer_sync: _SyncResolverEntry[type[SerializerMutation]] = make_resolver_entry(
     _run_serializer_pipeline_sync,
 )

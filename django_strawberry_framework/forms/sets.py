@@ -43,6 +43,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
+from asgiref.sync import sync_to_async
 from django import forms
 from typing_extensions import override
 
@@ -527,11 +528,10 @@ if TYPE_CHECKING:
 else:
     _ModelFormConstructionHooks = _FormConstructionHooks
 
-#: The form flavors' resolver module and its two entries, which both bases'
-#: ``resolve_sync`` / ``resolve_async`` seams dispatch to.
+#: The form flavors' resolver module and its entry, which both bases' ``resolve_sync``
+#: seams dispatch to.
 _FORM_RESOLVERS_MODULE = "django_strawberry_framework.forms.resolvers"
 _FORM_SYNC_ENTRY = "resolve_form_sync"
-_FORM_ASYNC_ENTRY = "resolve_form_async"
 
 
 class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
@@ -713,11 +713,10 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
             NON_DELETE_OPERATION_INPUT_KIND[meta.operation],
         )
 
-    # ``DjangoMutation.resolve_sync`` / ``resolve_async`` dispatch to the form pipeline,
-    # imported by name at resolve time, so ``forms/sets.py`` has no load-time edge to
-    # ``forms/resolvers.py``.
+    # ``DjangoMutation.resolve_sync`` dispatches to the form pipeline, imported by name at
+    # resolve time, so ``forms/sets.py`` has no load-time edge to ``forms/resolvers.py``.
     _resolver_module: ClassVar[str] = _FORM_RESOLVERS_MODULE
-    _resolver_entries: ClassVar[tuple[str, str]] = (_FORM_SYNC_ENTRY, _FORM_ASYNC_ENTRY)
+    _resolver_entry: ClassVar[str] = _FORM_SYNC_ENTRY
 
 
 class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetaclass):
@@ -961,7 +960,8 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
 
     # The sync / async plain-form resolver seams. A model-less form has no row to locate,
     # so the signature is ``(info, *, data)``; the entry is imported by name at resolve
-    # time, which keeps this module free of a load-time edge to ``forms/resolvers.py``.
+    # time, which keeps this module free of a load-time edge to ``forms/resolvers.py``, and
+    # ``resolve_async`` runs ``resolve_sync`` in one ``sync_to_async`` call.
     @classmethod
     def resolve_sync(cls, info: Info, *, data: object) -> object:
         """Dispatch the mutation synchronously."""
@@ -975,14 +975,8 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
 
     @classmethod
     def resolve_async(cls, info: Info, *, data: object) -> object:
-        """Dispatch the mutation asynchronously."""
-        return dispatch_resolver_entry(
-            _FORM_RESOLVERS_MODULE,
-            _FORM_ASYNC_ENTRY,
-            cls,
-            info,
-            data=data,
-        )
+        """Run the ``resolve_sync`` seam in one ``sync_to_async`` call."""
+        return sync_to_async(cls.resolve_sync)(info, data=data)
 
 
 def bind_form_mutations() -> None:

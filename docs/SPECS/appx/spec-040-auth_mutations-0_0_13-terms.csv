@@ -4,7 +4,7 @@ DjangoMutation,djangomutation,"the 036 base the register rider subclasses (group
 DjangoMutationField,djangomutationfield,"reused unchanged to expose the register rider (groups: signature injection, _lazy_ref, _synthesized_mutation_signature)"
 DjangoFormMutation,djangoformmutation,source of the pinned { ok errors } payload shape logout reuses (groups: bind_form_mutations)
 DjangoModelPermission,djangomodelpermission,"the write-auth default the auth AllowAny inversion is defined against (groups: DenyAll, Meta.permission_classes, request_from_info, check_permission, authorize_or_raise, has_permission, _validate_permission_classes, AllowAny, _mutation_meta)"
-FieldError,fielderror-envelope,"the frozen envelope every auth mutation returns (groups: build_payload_type, payload_object_slot, validation_error_to_field_errors, field_error, NON_FIELD_ERROR_KEY, save_or_field_errors, _full_clean_or_field_errors, build_payload)"
+FieldError,fielderror-envelope,"the frozen envelope every auth mutation returns (groups: build_payload_type, payload_object_slot, validation_error_to_field_errors, field_error, NON_FIELD_ERROR_KEY, save_or_field_errors, _full_clean_or_field_errors)"
 DjangoType,djangotype,the consumer-declared user type the payloads resolve
 DjangoOptimizerExtension,djangooptimizerextension,the register payload re-fetch rides the G2 path (groups: G2 gate)
 SerializerMutation,serializermutation,the sibling 0.0.13 flavor whose release-status wording shares this card's version cut

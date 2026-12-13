@@ -19,13 +19,12 @@ requires DRF; the root ``__getattr__`` (and ``rest_framework/__init__.py``'s
 import guard) gate that import for a DRF-absent consumer.
 
 **The resolver seams + the serializer-construction hook bodies.** The
-``resolve_sync`` / ``resolve_async`` serializer-pipeline overrides (below) delegate
-to ``rest_framework/resolvers.py::resolve_serializer_sync`` /
-``resolve_serializer_async`` - the Decision 8 carry-forward (an inert declaration
-inherits ``DjangoMutation``'s callable pair; both the overrides here AND the
-resolver bodies land, the same pairing the form flavor uses in
-``forms/sets.py``). The default ``get_serializer_kwargs`` construction hook ships
-here as the constructor-only customization seam; the resolver consumes
+``_resolver_module`` / ``_resolver_entry`` attributes (below) point ``DjangoMutation``'s
+``resolve_sync`` seam, and so its ``resolve_async`` seam, at
+``rest_framework/resolvers.py::resolve_serializer_sync`` - the Decision 8 carry-forward,
+the same pairing the form flavor uses in ``forms/sets.py``. The default
+``get_serializer_kwargs`` construction hook ships here as the constructor-only
+customization seam; the resolver consumes
 ``get_serializer_kwargs`` (spec-039 Decision 8's construction hook) and OWNS the
 framework merge / ``partial`` injection / ``context["request"]`` assignment on top
 of its return, so those framework-owned invariants never live in the
@@ -730,12 +729,9 @@ class SerializerMutation(DjangoMutation):
         del info, data, hook_context  # the default injects nothing; overrides may consult.
         return {}
 
-    # ``DjangoMutation.resolve_sync`` / ``resolve_async`` dispatch to the serializer
-    # pipeline (locate -> authorize -> decode -> construct -> validate -> save ->
-    # optimizer re-fetch -> payload, riding the shared write skeleton), imported by name
-    # at resolve time, so this module has no load-time edge to the resolver module.
+    # ``DjangoMutation.resolve_sync`` dispatches to the serializer pipeline (locate ->
+    # authorize -> decode -> construct -> validate -> save -> optimizer re-fetch ->
+    # payload, riding the shared write skeleton), imported by name at resolve time, so
+    # this module has no load-time edge to the resolver module.
     _resolver_module: ClassVar[str] = "django_strawberry_framework.rest_framework.resolvers"
-    _resolver_entries: ClassVar[tuple[str, str]] = (
-        "resolve_serializer_sync",
-        "resolve_serializer_async",
-    )
+    _resolver_entry: ClassVar[str] = "resolve_serializer_sync"

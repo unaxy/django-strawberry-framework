@@ -210,7 +210,7 @@ from django_strawberry_framework.mutations.resolvers import (
     StepFailure,
     adds_by_update_first,
     forced_save_or_field_errors,
-    make_resolver_entries,
+    make_resolver_entry,
     run_write_pipeline_sync,
     save_located_row,
     save_new_row,
@@ -291,10 +291,7 @@ if TYPE_CHECKING:
 
     from strawberry.types import Info
 
-    from django_strawberry_framework.mutations.resolvers import (
-        _AsyncResolverEntry,
-        _SyncResolverEntry,
-    )
+    from django_strawberry_framework.mutations.resolvers import _SyncResolverEntry
     from django_strawberry_framework.utils.errors import ErrorKeyMap, FieldError
     from django_strawberry_framework.utils.inputs import InputFieldSpec
     from django_strawberry_framework.utils.typing import ForeignKeyField
@@ -326,7 +323,7 @@ if TYPE_CHECKING:
 
 
 # The async-pipeline recourse explains that the form pipeline runs synchronously,
-# including when the async entry calls it through one ``sync_to_async`` worker.
+# including when the ``resolve_async`` seam calls it through one ``sync_to_async`` worker.
 # The pipeline cannot await an ``async def get_queryset``.
 _FORM_ASYNC_RECOURSE = sync_pipeline_recourse("form mutation")
 
@@ -2171,14 +2168,11 @@ def _run_form_pipeline_sync(
     )
 
 
-# Publish the form entries through the shared ``make_resolver_entries`` factory
-# (spec-038 Decision 8). ``resolve_form_sync``
-# normalizes the ``UNSET``-default kwargs to ``_run_form_pipeline_sync`` (the plain
-# flavor never passes ``id``, so it defaults to ``UNSET`` and the plain body ignores
-# it); ``resolve_form_async`` is ``make_resolver_entries``' async entry, which runs the
-# same body through one ``sync_to_async(thread_sensitive=True)``
-# call, so the ``transaction.atomic()`` + every ORM call run on one worker thread. Both
-# form bases' ``resolve_sync`` / ``resolve_async`` seams delegate here by name.
-resolve_form_sync: _SyncResolverEntry[_FormMutationClass]
-resolve_form_async: _AsyncResolverEntry[_FormMutationClass]
-resolve_form_sync, resolve_form_async = make_resolver_entries(_run_form_pipeline_sync)
+# Publish the form entry through the shared ``make_resolver_entry`` factory (spec-038
+# Decision 8). ``resolve_form_sync`` normalizes the ``UNSET``-default kwargs to
+# ``_run_form_pipeline_sync`` (the plain flavor never passes ``id``, so it defaults to
+# ``UNSET`` and the plain body ignores it). Both form bases' ``resolve_sync`` seams
+# delegate here by name.
+resolve_form_sync: _SyncResolverEntry[_FormMutationClass] = make_resolver_entry(
+    _run_form_pipeline_sync,
+)

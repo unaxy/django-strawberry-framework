@@ -20,7 +20,7 @@ Form-derived inputs follow these rules (spec-038 Decision 7):
   form, so even a form with required constructor arguments has a stable shape.
   A mutation's ``get_form_fields()`` hook can supply a validated replacement basis.
 - Where a ``ModelForm`` field has a backing model column, the annotation routes
-  through ``model_column_input_annotation`` so the wire contract is symmetric
+  through ``model_column_write_annotation`` so the wire contract is symmetric
   with the read ``DjangoType``, and the field's own kind must agree with the
   column's, a built-in temporal field reading the column's temporal kind
   (``require_column_kind_agreement``); a choice field whose static choices
@@ -65,7 +65,8 @@ from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations.inputs import (
     PARTIAL,
     annotate_queryset_relation,
-    model_column_input_annotation,
+    model_column_input_attr,
+    model_column_write_annotation,
     model_column_write_kind,
     related_model_of_queryset,
 )
@@ -1049,9 +1050,10 @@ def _field_triple_and_spec(
     """Resolve one form field to its ``(python_attr, base_annotation, InputFieldSpec, required)``.
 
     A ``ModelForm`` field with a backing column (one ``require_column_kind_agreement``
-    already admitted) routes through ``model_column_input_annotation`` (keyed on the
-    resolved ``models.Field``): a relation column -> ``<name>_id`` + the Relay-vs-raw-pk
-    id type, ``relation_single`` / ``relation_multi``; a file/image column ->
+    already admitted) routes through ``model_column_input_attr`` and
+    ``model_column_write_annotation`` (keyed on the resolved ``models.Field``): a
+    relation column -> ``<name>_id`` + the Relay-vs-raw-pk id type, ``relation_single``
+    / ``relation_multi``; a file/image column ->
     ``Upload`` (``file``); else the read-side scalar / choice-enum (``scalar``),
     except a choice field admitting fewer of a choice column's values than it
     lists, which publishes the generated enum of the admitted values
@@ -1100,7 +1102,8 @@ def _field_triple_and_spec(
         # ModelForm field with a backing model column: the shared column mapper
         # types the GraphQL id / Upload / scalar; kind comes from
         # ``model_column_write_kind``; related_model stays here for the reverse map.
-        python_attr, annotation = model_column_input_annotation(
+        python_attr = model_column_input_attr(typed_column)
+        annotation = model_column_write_annotation(
             typed_column,
             type_name,
             primary_of=registry.get,

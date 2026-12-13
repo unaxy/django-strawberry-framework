@@ -12,8 +12,11 @@ A request cannot observe ``CreateItemPayload!`` bind identity or a
 
 from __future__ import annotations
 
+import asyncio
 import importlib
+import inspect
 import sys
+from collections.abc import Awaitable
 
 import pytest
 import strawberry
@@ -60,8 +63,13 @@ def _sync_entry(mutation_cls: type[DjangoMutation]) -> object:
     """Return the resolver entry ``mutation_cls.resolve_sync`` dispatches to."""
     return read_attr(
         importlib.import_module(mutation_cls._resolver_module),
-        mutation_cls._resolver_entries[0],
+        mutation_cls._resolver_entry,
     )
+
+
+async def _awaited(awaitable: Awaitable[object]) -> object:
+    """Await ``awaitable`` (an async seam's return) and return its result."""
+    return await awaitable
 
 
 def _operation_mutations() -> tuple[type[DjangoMutation], ...]:
@@ -446,24 +454,24 @@ def test_django_mutation_field_generalizes_to_serializer_mutation() -> None:
 
 @pytest.mark.parametrize("mode", [0, 1], ids=["sync", "async"])
 @pytest.mark.parametrize(
-    ("base", "module", "entries"),
+    ("base", "module", "entry"),
     [
         pytest.param(
             DjangoMutation,
             "django_strawberry_framework.mutations.resolvers",
-            ("resolve_mutation_sync", "resolve_mutation_async"),
+            "resolve_mutation_sync",
             id="model",
         ),
         pytest.param(
             DjangoModelFormMutation,
             "django_strawberry_framework.forms.resolvers",
-            ("resolve_form_sync", "resolve_form_async"),
+            "resolve_form_sync",
             id="model-form",
         ),
         pytest.param(
             SerializerMutation,
             "django_strawberry_framework.rest_framework.resolvers",
-            ("resolve_serializer_sync", "resolve_serializer_async"),
+            "resolve_serializer_sync",
             id="serializer",
         ),
     ],
@@ -472,10 +480,14 @@ def test_seam_override_super_dispatches_the_flavor_entry(
     monkeypatch: pytest.MonkeyPatch,
     base: type[DjangoMutation],
     module: str,
-    entries: tuple[str, str],
+    entry: str,
     mode: int,
 ) -> None:
-    """A consumer seam override runs, and its ``super()`` reaches its flavor's own entry."""
+    """A consumer seam override runs, and its ``super()`` reaches its flavor's own entry.
+
+    The async seam's ``super()`` runs the ``resolve_sync`` seam, its override included,
+    in one ``sync_to_async`` call.
+    """
     calls: list[object] = []
 
     def dispatch(
@@ -525,12 +537,15 @@ def test_seam_override_super_dispatches_the_flavor_entry(
             return super().resolve_async(info, data=data, id=id)
 
     seam = (Consumer.resolve_sync, Consumer.resolve_async)[mode]
-    assert seam(unread_info(), data="d", id="i") == "dispatched"
+    result = seam(unread_info(), data="d", id="i")
+    if mode:
+        result = asyncio.run(_awaited(require(result, inspect.isawaitable)))
+    assert result == "dispatched"
     assert calls == [
-        "override",
+        *["override"] * (mode + 1),
         (
             module,
-            entries[mode],
+            entry,
             Consumer,
             {"data": "d", "id": "i"},
         ),

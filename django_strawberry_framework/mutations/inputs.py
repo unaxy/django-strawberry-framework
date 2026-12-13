@@ -465,7 +465,7 @@ def relation_input_annotation(
 def model_column_write_kind(field: ModelField) -> str:
     """Return the write-input decode kind for a backing model field.
 
-    ``model_column_input_annotation`` (036 naming + GraphQL annotation) and the
+    ``model_column_input_attr`` (036 naming), ``model_column_write_annotation`` and the
     form / serializer reverse maps all classify a column the same way: relation
     -> ``relation_single`` / ``relation_multi``, ``FileField`` / ``ImageField``
     -> ``file``, else ``scalar``. Naming, source, type-override, and the
@@ -556,8 +556,8 @@ def model_column_write_annotation(
 
     Relation rides ``relation_input_annotation`` (primary lookup via ``primary_of``);
     file -> ``Upload``; else ``convert_scalar(..., force_nullable=False)``.
-    ``model_column_input_annotation`` adds the 036 ``<name>_id`` naming; the
-    serializer overlay uses this for relation / file columns and then applies
+    The form generator pairs it with ``model_column_input_attr``'s 036 ``<name>_id``
+    naming; the serializer overlay uses this for relation / file columns and then applies
     ``serializer_field_input_attr``. Serializer SCALAR type-override stays at
     ``_model_backed_scalar_annotation``.
     """
@@ -571,25 +571,6 @@ def model_column_write_annotation(
     # ``model_column_write_kind`` classifies every reverse ``ForeignObjectRel`` as a
     # relation, so a SCALAR column is a concrete ``Field``.
     return convert_scalar(require(field, is_concrete_field), type_name, force_nullable=False)
-
-
-def model_column_input_annotation(
-    field: ConcreteField,
-    type_name: str,
-    *,
-    primary_of: Callable[[type[models.Model]], type[DjangoType] | None],
-) -> tuple[str, object]:
-    """Return ``(python_attr, annotation)`` for a model column.
-
-    The write kind selects the annotation. Relations use the related primary
-    lookup ``primary_of`` and the target ID shape. File and image columns use
-    ``Upload`` with the plain field name. Scalar and choice columns use
-    ``convert_scalar(..., force_nullable=False)`` so the caller applies
-    optionality (spec-036 Decision 6). The generated model input uses both
-    helpers separately to skip conversion for consumer-authored attributes.
-    """
-    annotation = model_column_write_annotation(field, type_name, primary_of=primary_of)
-    return model_column_input_attr(field), annotation
 
 
 class MutationInputShape(NamedTuple):

@@ -88,7 +88,6 @@ from django_strawberry_framework.mutations.inputs import (
     editable_input_fields,
     input_field_required,
     materialize_mutation_input_class,
-    model_column_input_annotation,
     model_column_input_attr,
     model_column_write_annotation,
     model_column_write_kind,
@@ -646,27 +645,28 @@ def test_annotate_queryset_relation_packages_id_type_and_related_model() -> None
 
 
 # ---------------------------------------------------------------------------
-# model_column_input_annotation - non-relation column typing
+# model_column_write_annotation - non-relation column typing
 # ---------------------------------------------------------------------------
 
 
-def test_model_column_input_annotation_maps_file_and_scalar_columns() -> None:
+def test_model_column_write_annotation_maps_file_and_scalar_columns() -> None:
     """A non-relation column types as ``Upload`` when it is a file, else ``convert_scalar``."""
-    python_attr, annotation = model_column_input_annotation(
-        concrete_field(MediaSpecimen, "attachment"),
+    attachment_field = concrete_field(MediaSpecimen, "attachment")
+    annotation = model_column_write_annotation(
+        attachment_field,
         "MediaSpecimenInput",
         primary_of=lambda _model: None,
     )
-    assert python_attr == "attachment"
+    assert model_column_input_attr(attachment_field) == "attachment"
     assert annotation is Upload
 
     label_field = concrete_field(MediaSpecimen, "label")
-    python_attr, annotation = model_column_input_annotation(
+    annotation = model_column_write_annotation(
         label_field,
         "MediaSpecimenInput",
         primary_of=lambda _model: None,
     )
-    assert python_attr == "label"
+    assert model_column_input_attr(label_field) == "label"
     assert annotation == convert_scalar(label_field, "MediaSpecimenInput", force_nullable=False)
 
 

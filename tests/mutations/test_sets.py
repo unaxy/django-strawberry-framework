@@ -1674,17 +1674,17 @@ def test_model_flavor_input_seams_produce_model_defaults() -> None:
 
 
 def test_model_flavor_resolve_seams_delegate_to_resolver_entry_points() -> None:
-    """``resolve_sync`` / ``resolve_async`` default to the model resolver entry points.
+    """``resolve_sync`` / ``resolve_async`` default to the model resolver entry point.
 
-    The seams delegate to ``mutations/resolvers.py::resolve_mutation_sync`` /
-    ``resolve_mutation_async`` (the model dispatch); ``fields.py::_resolve`` calls
-    them, so the model resolver path runs through the seams.
+    ``resolve_sync`` delegates to ``mutations/resolvers.py::resolve_mutation_sync`` (the
+    model dispatch) and ``resolve_async`` runs ``resolve_sync`` through
+    ``sync_to_async``; ``fields.py::_resolve`` calls them, so the model resolver path
+    runs through the seams.
     """
     assert "resolve_sync" in vars(DjangoMutation)
     assert "resolve_async" in vars(DjangoMutation)
 
     assert callable(mutation_resolvers.resolve_mutation_sync)
-    assert callable(mutation_resolvers.resolve_mutation_async)
 
 
 def test_mutation_shape_build_cache_clears_via_registry_and_direct_clear() -> None:

@@ -710,3 +710,40 @@ async def test_set_card_status_illegal_transition_async_envelope(
     assert res.data["setCardStatus"] == {"ok": False, "errors": _ILLEGAL_TODO_TO_DONE_ERRORS}
     assert await models.Card.objects.filter(pk=card.pk, status__key="todo").aexists()
     assert not await models.CardTransition.objects.filter(card_id=card.pk).aexists()
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_set_card_status_unknown_lookup_async_envelope(
+    async_kanban_card: tuple[models.Card, User],
+) -> None:
+    """A ``KanbanServiceError`` on the async transport maps to the ``__all__`` envelope.
+
+    The async color of ``test_set_card_status_unknown_lookup_envelope_uses_all_sentinel``:
+    the inherited ``resolve_async`` runs ``_ServiceErrorMixin.resolve_sync`` in one
+    ``sync_to_async`` call, so its ``except`` arm turns the service error into the
+    write envelope rather than a top-level GraphQL error.
+    """
+    card, user = async_kanban_card
+    client = AsyncTestClient("/graphql-kanban-async/")
+    async with client.login(user):
+        res = await client.query(
+            _SET_STATUS_WITH_PATH,
+            variables={
+                "d": {"cardId": _card_gid(card), "statusKey": "nope", "actorKey": "maintainer"},
+            },
+        )
+    assert res.errors is None
+    assert res.data is not None
+    assert res.data["setCardStatus"] == {
+        "ok": False,
+        "errors": [
+            {
+                "field": "__all__",
+                "messages": ["Unknown Status key='nope'. Valid values: backlog, done, todo, wip"],
+                "codes": ["unknown_lookup"],
+                "path": [],
+            },
+        ],
+    }
+    assert await models.Card.objects.filter(pk=card.pk, status__key="todo").aexists()
+    assert not await models.CardTransition.objects.filter(card_id=card.pk).aexists()

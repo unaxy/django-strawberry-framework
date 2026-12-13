@@ -1348,7 +1348,7 @@ def resolve_serializer_field(
 
     if column is not None:
         # Model-backed field: ``model_column_write_kind`` is the one column
-        # classifier (shared with ``model_column_input_annotation`` / form).
+        # classifier (shared with ``model_column_input_attr`` / form).
         # Relation / file annotations ride ``model_column_write_annotation``;
         # SCALAR keeps the type-override conflict policy.
         kind = model_column_write_kind(column)

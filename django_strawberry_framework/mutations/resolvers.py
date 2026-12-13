@@ -9,8 +9,8 @@ and the load-bearing invariants this module owns:
 
 - **The resolver's nested atomic block** runs the ORM pipeline on the managed
   write alias from locate through snapshot. The outer ``DjangoSchema`` mutation
-  transaction also covers response completion. The async entry runs the entire
-  synchronous ORM body in one thread-sensitive call.
+  transaction also covers response completion. The ``resolve_async`` seam runs the
+  entire synchronous ORM body in one thread-sensitive call.
 - **Relation ``GlobalID`` decode is type-checked against the relation's Django
   target model**: a Relay target's relation input is the raw ``ID`` string the
   package decodes, so a malformed id, or a well-formed id for the wrong model, is a
@@ -108,7 +108,6 @@ import datetime
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple, cast
 
-from asgiref.sync import sync_to_async
 from django.core.exceptions import NON_FIELD_ERRORS, ObjectDoesNotExist, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import (
@@ -222,7 +221,7 @@ from .operations import ID_OPERATIONS
 from .permissions import _require_sync_bool_auth_result
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
     from collections.abc import Set as AbstractSet
     from typing import Protocol, TypeAlias, TypeVar
 
@@ -269,7 +268,7 @@ if TYPE_CHECKING:
     _MutationClassT_contra = TypeVar("_MutationClassT_contra", contravariant=True)
 
     class _SyncResolverEntry(Protocol[_MutationClassT_contra]):
-        """A flavor's module-level sync resolver entry (``make_resolver_entries``)."""
+        """A flavor's module-level sync resolver entry (``make_resolver_entry``)."""
 
         def __call__(
             self,
@@ -279,18 +278,6 @@ if TYPE_CHECKING:
             data: object = UNSET,
             id: object = UNSET,  # noqa: A002 - the GraphQL argument name
         ) -> object: ...
-
-    class _AsyncResolverEntry(Protocol[_MutationClassT_contra]):
-        """A flavor's module-level async resolver entry (``make_resolver_entries``)."""
-
-        def __call__(
-            self,
-            mutation_cls: _MutationClassT_contra,
-            info: Info[object, object],
-            *,
-            data: object = UNSET,
-            id: object = UNSET,  # noqa: A002 - the GraphQL argument name
-        ) -> Coroutine[object, object, object]: ...
 
 
 # The async-pipeline recourse appended to a ``SyncMisuseError`` raised when an
@@ -393,7 +380,7 @@ def run_write_pipeline_sync(
        object or a ``StepFailure`` on a validation / write failure;
     6. success tail - ``tail_step(saved)`` when supplied (delete's snapshot
        payload); else ``{ ok: true }`` for a model-less mutation; else
-       ``refetch_optimized`` -> ``build_payload``.
+       ``refetch_optimized`` -> the payload over its object slot.
 
     ``decode_step`` / ``write_step`` (and delete's ``tail_step``) are the ONLY
     per-flavor seams: the model passes a relation-decode + ``setattr`` / construct
@@ -451,7 +438,7 @@ def run_write_pipeline_sync(
             transaction.set_rollback(True, using=using)
             if target is None:
                 return payload_cls(ok=False, errors=errors)
-            return build_payload(payload_cls, target.slot, None, errors)
+            return payload_cls(errors=errors, **{target.slot: None})
 
         pipeline_context = require_write_pipeline()
 
@@ -601,7 +588,6 @@ def run_write_pipeline_sync(
                 saved_pk,
                 info,
                 alias=using,
-                force_load=False,
             )
             if obj is None:
                 # The written row is gone at the pk re-fetch (a save hook or receiver
@@ -609,7 +595,7 @@ def run_write_pipeline_sync(
                 # would lie, so it is the in-band ``conflict`` envelope - which also
                 # rolls this transaction back (the disappearing-row contract).
                 return _error_payload([conflict_error()])
-            return build_payload(payload_cls, target.slot, obj, [])
+            return payload_cls(errors=[], **{target.slot: obj})
 
 
 def _decode_relations(
@@ -1111,7 +1097,6 @@ def refetch_optimized(
     info: Info[object, object],
     *,
     alias: str,
-    force_load: bool,
 ) -> models.Model | None:
     """Re-fetch the written row by pk + optimizer plan (spec-036 Decision 9).
 
@@ -1125,12 +1110,9 @@ def refetch_optimized(
     none, while a projection the target type's default manager carries is widened
     to every selected column (``OptimizationPlan.introduce_projection``).
 
-    ``force_load=True`` (the delete path) materializes the
-    snapshot fully BEFORE the row is deleted: evaluating the queryset loads
-    ``select_related`` joins and populates ``_prefetched_objects_cache`` for
-    ``prefetch_related`` children, so the detached instance's relations survive
-    the row's deletion. ``force_load=False`` (create / update) returns
-    ``qs.first()`` directly.
+    ``QuerySet.first()`` evaluates the queryset, loading ``select_related`` joins and
+    populating ``_prefetched_objects_cache`` for ``prefetch_related`` children, so the
+    delete path's snapshot, taken BEFORE the row is deleted, keeps its relations.
 
     The response selection nests the node type under the payload's ``node`` /
     ``result`` slot, so the optimizer's selection extractor is the slot-aware
@@ -1150,25 +1132,7 @@ def refetch_optimized(
         info,
         selection_extractor=mutation_payload_child_selections(slot),
     )
-    if force_load:
-        rows = list(queryset)
-        return rows[0] if rows else None
     return queryset.first()
-
-
-def build_payload(
-    payload_cls: type[object],
-    slot: str,
-    obj: object,
-    errors: Sequence[FieldError],
-) -> object:
-    """Instantiate a bound payload with an object slot and its errors.
-
-    The caller supplies the object slot, ``node`` for a Relay target or ``result``
-    otherwise (spec-036 Decision 7). The shared pipeline constructs model-less
-    form payloads separately with ``ok`` and ``errors``.
-    """
-    return payload_cls(**{slot: obj, "errors": errors})
 
 
 def _run_pipeline_sync(
@@ -1179,7 +1143,7 @@ def _run_pipeline_sync(
 ) -> object:
     """Run the synchronous model write in the shared pipeline's nested atomic.
 
-    The async entry submits this same ORM body in one thread-sensitive call.
+    The ``resolve_async`` seam submits this same ORM body in one thread-sensitive call.
     Dispatches on ``meta.operation``: create / update
     ride ``run_write_pipeline_sync`` with the model decode/write callbacks;
     delete rides the same skeleton with a snapshot-before-delete ``write_step``
@@ -1570,7 +1534,7 @@ def _run_delete(
             info,
             require_instance(instance, Model),
         ),
-        tail_step=lambda snapshot: build_payload(payload_cls, slot, snapshot, []),
+        tail_step=lambda snapshot: payload_cls(errors=[], **{slot: snapshot}),
     )
 
 
@@ -1615,7 +1579,6 @@ def _delete_write_step(
         authorized_pk,
         info,
         alias=pipeline_context.alias,
-        force_load=True,
     )
     # The DELETE statements run inside the pinned-alias write phase; the
     # snapshot re-fetch above and the permission phase stay read-only.
@@ -1968,7 +1931,7 @@ def payload_cls_for(mutation_cls: _AuthorizedClass) -> type[_GeneratedPayload]:
     )
 
 
-def make_resolver_entries(
+def make_resolver_entry(
     sync_body: Callable[
         [
             _MutationClassT,
@@ -1978,23 +1941,15 @@ def make_resolver_entries(
         ],
         object,
     ],
-) -> tuple[_SyncResolverEntry[_MutationClassT], _AsyncResolverEntry[_MutationClassT]]:
-    """Return the ``(resolve_sync, resolve_async)`` module-entry pair for a write flavor.
+) -> _SyncResolverEntry[_MutationClassT]:
+    """Return a write flavor's module-level resolver entry over ``sync_body``.
 
-    The two byte-parallel module-level entries every dispatcher-backed write flavor
-    exposes: a sync entry normalizing the ``UNSET``-default ``data`` / ``id`` kwargs
-    to ``sync_body``'s positional args, and an async entry running the SAME
-    ``sync_body`` through one
-    ``sync_to_async(thread_sensitive=True)`` call. That boundary is single-sourced
-    here so the flavors cannot drift on it: ``sync_body`` (the flavor's
-    ``_run_*_pipeline_sync``) runs on ONE worker thread, so its
-    ``transaction.atomic()`` and every ORM call never interleave with an ``await``; a
-    sync ``get_queryset`` runs synchronously inside that thread, while an ``async def
-    get_queryset`` raises ``SyncMisuseError`` there (no awaiting context). The model flavor
-    (``sync_body=_run_pipeline_sync``), the form flavor
-    (``_run_form_pipeline_sync``), and the serializer flavor
-    (``_run_serializer_pipeline_sync``) all take the full pair. Each factory call
-    produces FRESH functions, so each flavor's entry is a distinct function.
+    The entry normalizes the ``UNSET``-default ``data`` / ``id`` kwargs to ``sync_body``'s
+    positional args. The model flavor (``_run_pipeline_sync``), the form flavor
+    (``_run_form_pipeline_sync``) and the serializer flavor
+    (``_run_serializer_pipeline_sync``) each publish one; the bases' ``resolve_async``
+    seams run the ``resolve_sync`` seam, and so this entry, in one
+    ``sync_to_async(thread_sensitive=True)`` call.
     """
 
     def resolve_sync(
@@ -2007,23 +1962,11 @@ def make_resolver_entries(
         """Normalize the ``UNSET``-default kwargs to ``sync_body``'s positional args."""
         return sync_body(mutation_cls, info, data, id)
 
-    async def resolve_async(
-        mutation_cls: _MutationClassT,
-        info: Info[object, object],
-        *,
-        data: object = UNSET,
-        id: object = UNSET,  # noqa: A002 - the GraphQL argument name
-    ) -> object:
-        """Run ``sync_body`` in one ``sync_to_async(thread_sensitive=True)`` call."""
-        return await sync_to_async(sync_body)(mutation_cls, info, data, id)
-
-    return resolve_sync, resolve_async
+    return resolve_sync
 
 
-# The model-flavor module entry points (spec-036 Decision 8), via the shared factory.
-# ``resolve_mutation_sync`` normalizes the ``UNSET`` kwargs to
-# ``_run_pipeline_sync``; ``resolve_mutation_async`` runs it through the shared async
-# boundary. The field factory (``mutations/fields.py``) reads both by name.
-resolve_mutation_sync: _SyncResolverEntry[type[DjangoMutation]]
-resolve_mutation_async: _AsyncResolverEntry[type[DjangoMutation]]
-resolve_mutation_sync, resolve_mutation_async = make_resolver_entries(_run_pipeline_sync)
+# The model-flavor module entry point (spec-036 Decision 8), via the shared factory; the
+# ``DjangoMutation.resolve_sync`` seam reads it by name.
+resolve_mutation_sync: _SyncResolverEntry[type[DjangoMutation]] = make_resolver_entry(
+    _run_pipeline_sync,
+)

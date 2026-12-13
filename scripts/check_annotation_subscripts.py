@@ -185,7 +185,6 @@ SUBSCRIPTABLE: dict[str, bool | tuple[int, int]] = {
 CHECKER_ONLY: frozenset[str] = frozenset(
     {
         "django_strawberry_framework.forms.resolvers._FormBuilder",
-        "django_strawberry_framework.mutations.resolvers._AsyncResolverEntry",
         "django_strawberry_framework.mutations.resolvers._SyncResolverEntry",
         "django_strawberry_framework.write_mixins._BoundDeclaration",
     },

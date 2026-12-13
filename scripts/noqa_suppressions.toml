@@ -43,10 +43,8 @@
 "django_strawberry_framework/middleware/debug_toolbar.py::_DebugToolbarMiddleware" = { E402 = 1 }
 "django_strawberry_framework/mutations/fields.py::DjangoMutationField" = { N802 = 1 }
 "django_strawberry_framework/mutations/permissions.py::DjangoModelPermission.has_permission" = { ANN401 = 2, PLC0415 = 1 }
-"django_strawberry_framework/mutations/resolvers.py::_AsyncResolverEntry.__call__" = { A002 = 1 }
 "django_strawberry_framework/mutations/resolvers.py::_SyncResolverEntry.__call__" = { A002 = 1 }
-"django_strawberry_framework/mutations/resolvers.py::make_resolver_entries.resolve_async" = { A002 = 1 }
-"django_strawberry_framework/mutations/resolvers.py::make_resolver_entries.resolve_sync" = { A002 = 1 }
+"django_strawberry_framework/mutations/resolvers.py::make_resolver_entry.resolve_sync" = { A002 = 1 }
 "django_strawberry_framework/mutations/sets.py::DjangoMutation.check_permission" = { ANN401 = 2 }
 "django_strawberry_framework/mutations/sets.py::DjangoMutation.resolve_async" = { A002 = 1 }
 "django_strawberry_framework/mutations/sets.py::DjangoMutation.resolve_sync" = { A002 = 1 }

@@ -30,7 +30,7 @@ from django_strawberry_framework import (
     OptimizerHint,
 )
 from django_strawberry_framework.filters import FilterInput
-from django_strawberry_framework.forms.resolvers import resolve_form_async, resolve_form_sync
+from django_strawberry_framework.forms.resolvers import resolve_form_sync
 from django_strawberry_framework.mutations.resolvers import payload_cls_for
 from django_strawberry_framework.orders import OrderInput
 from django_strawberry_framework.utils.errors import field_error
@@ -1061,7 +1061,7 @@ class Query:
 # transition (the 2F state-machine guard). The framework maps a ``ValidationError``
 # out of ``perform_mutate`` onto the ``{ ok: false, errors }`` envelope itself (and
 # rolls the write back); ``KanbanServiceError`` is a ``ValueError``, which the
-# framework propagates, so ``_ServiceErrorMixin`` overrides the resolver seams to
+# framework propagates, so ``_ServiceErrorMixin`` overrides the resolver seam to
 # turn it into a single model-wide (``__all__``) ``FieldError`` whose ``codes``
 # carry the stable service code (the write already rolled back when the exception
 # propagated out of the pipeline's ``transaction.atomic()`` block).
@@ -1129,8 +1129,9 @@ class _ServiceErrorMixin(DjangoFormMutation):
     """Resolver-seam override translating ``KanbanServiceError`` into the write envelope.
 
     An intermediate ``DjangoFormMutation`` base (no ``Meta``, so it is never bound
-    itself) whose ``resolve_sync`` / ``resolve_async`` override the plain-form
-    seams for every board mutation built on it. It delegates to the framework's plain-form pipeline
+    itself) whose ``resolve_sync`` overrides the plain-form seam for every board mutation
+    built on it; the inherited ``resolve_async`` runs that override in one
+    ``sync_to_async`` call. It delegates to the framework's plain-form pipeline
     and only adds an outer ``except`` for the service error class; the pipeline's
     own ``transaction.atomic()`` has already rolled the partial write back by the time
     the exception surfaces here (mirrors the pipeline's own error-envelope contract).
@@ -1141,14 +1142,6 @@ class _ServiceErrorMixin(DjangoFormMutation):
     def resolve_sync(cls, info: Info[object, object], *, data: object) -> object:
         try:
             return resolve_form_sync(cls, info, data=data)
-        except services.KanbanServiceError as exc:
-            return _service_error_payload(cls, exc)
-
-    @classmethod
-    @override
-    async def resolve_async(cls, info: Info[object, object], *, data: object) -> object:
-        try:
-            return await resolve_form_async(cls, info, data=data)
         except services.KanbanServiceError as exc:
             return _service_error_payload(cls, exc)
 

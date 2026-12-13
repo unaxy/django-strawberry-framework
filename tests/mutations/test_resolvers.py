@@ -2542,10 +2542,9 @@ def test_write_pipeline_opens_atomic_on_managed_write_alias(
 
     monkeypatch.setattr(mutation_resolvers, "model_for", _fresh_mock)
     monkeypatch.setattr(mutation_resolvers, "payload_object_slot", _returning("node"))
-    monkeypatch.setattr(mutation_resolvers, "payload_cls_for", _fresh_mock)
+    monkeypatch.setattr(mutation_resolvers, "payload_cls_for", _returning(_returning("ok")))
     monkeypatch.setattr(mutation_resolvers, "authorize_or_raise", _noop)
     monkeypatch.setattr(mutation_resolvers, "refetch_optimized", _refetched)
-    monkeypatch.setattr(mutation_resolvers, "build_payload", _returning("ok"))
 
     with (
         patch.object(transaction, "atomic", side_effect=_Atomic),
@@ -2617,10 +2616,9 @@ def test_write_pipeline_resolves_auth_aliases_only_for_declared_permission_class
     monkeypatch.setattr(mutation_resolvers, "authorization_phase", _phase)
     monkeypatch.setattr(mutation_resolvers, "model_for", _fresh_mock)
     monkeypatch.setattr(mutation_resolvers, "payload_object_slot", _returning("node"))
-    monkeypatch.setattr(mutation_resolvers, "payload_cls_for", _fresh_mock)
+    monkeypatch.setattr(mutation_resolvers, "payload_cls_for", _returning(_returning("ok")))
     monkeypatch.setattr(mutation_resolvers, "authorize_or_raise", _noop)
     monkeypatch.setattr(mutation_resolvers, "refetch_optimized", _fresh_mock)
-    monkeypatch.setattr(mutation_resolvers, "build_payload", _returning("ok"))
 
     with (
         patch.object(transaction, "atomic", side_effect=_no_atomic),
@@ -2662,7 +2660,7 @@ def _pipeline_harness(
     )
     monkeypatch.setattr(mutation_resolvers, "model_for", _returning(fake_model))
     monkeypatch.setattr(mutation_resolvers, "payload_object_slot", _returning("node"))
-    monkeypatch.setattr(mutation_resolvers, "payload_cls_for", _fresh_mock)
+    monkeypatch.setattr(mutation_resolvers, "payload_cls_for", _returning(_returning("ok")))
     # ``**_kwargs`` absorbs the pinned ``using=`` alias the pipeline threads to the
     # real decode; this harness asserts drift handling, not alias propagation
     # (``test_custom_node_id_real_pk_lookup_uses_pinned_alias`` owns that).
@@ -2674,7 +2672,6 @@ def _pipeline_harness(
         authorize if authorize is not None else _noop,
     )
     monkeypatch.setattr(mutation_resolvers, "refetch_optimized", _fresh_mock)
-    monkeypatch.setattr(mutation_resolvers, "build_payload", _returning("ok"))
     return mutation_cls
 
 

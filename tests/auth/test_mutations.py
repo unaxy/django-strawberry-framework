@@ -1932,7 +1932,10 @@ def test_login_payload_construction_failure_is_execution_error_session_untouched
     def _boom(*_args: object, **_kwargs: object) -> NoReturn:
         raise RuntimeError("payload construction boom")
 
-    monkeypatch.setattr(mutation_resolvers, "build_payload", _boom)
+    def _payload_cls_for(_holder: object) -> Callable[..., NoReturn]:
+        return _boom
+
+    monkeypatch.setattr(mutation_resolvers, "payload_cls_for", _payload_cls_for)
     request = _request_with_store(DBSessionStore())
     res = _login_exec(schema, request)
     assert res.errors is not None

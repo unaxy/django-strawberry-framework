@@ -520,7 +520,11 @@ def _transport_prologue(
     return request, transport, session
 
 
-def _login_result_payload(payload_cls: type[object], slot: str, user: _User | None) -> object:
+def _login_result_payload(
+    payload_cls: type[_GeneratedPayload],
+    slot: str,
+    user: _User | None,
+) -> object:
     """Build the failed-login envelope when ``user`` is ``None``, else the success payload.
 
     The shared two-line payload construction both login bodies (sync + async) open
@@ -538,8 +542,8 @@ def _login_result_payload(payload_cls: type[object], slot: str, user: _User | No
     """
     if user is None:
         error = field_error("", _INCORRECT_CREDENTIALS_MESSAGE)
-        return resolvers.build_payload(payload_cls, slot, None, [error])
-    return resolvers.build_payload(payload_cls, slot, user, [])
+        return payload_cls(errors=[error], **{slot: None})
+    return payload_cls(errors=[], **{slot: user})
 
 
 def _login_authenticate(
@@ -547,7 +551,7 @@ def _login_authenticate(
     info: Info[object, object],
     username: str,
     password: str,
-) -> tuple[object, sessions.Transport, SessionBase, type[object], str, _User | None]:
+) -> tuple[object, sessions.Transport, SessionBase, type[_GeneratedPayload], str, _User | None]:
     """Run the all-sync login prologue: classify, capability, gate, preflight, authenticate.
 
     Runs steps 1-5 of the login state machine with NO session mutation:
@@ -1311,10 +1315,7 @@ def _synthesize_register_rider(
             return input_cls
 
         if not TYPE_CHECKING:
-            resolve_sync, resolve_async = map(
-                classmethod,
-                resolvers.make_resolver_entries(_run_register_pipeline_sync),
-            )
+            resolve_sync = classmethod(resolvers.make_resolver_entry(_run_register_pipeline_sync))
 
     return Register
 

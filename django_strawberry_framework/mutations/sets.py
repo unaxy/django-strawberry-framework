@@ -37,6 +37,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar, TypeGuard, get_origin
 
 import strawberry
+from asgiref.sync import sync_to_async
 from strawberry.types import get_object_definition
 
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -567,21 +568,20 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
             exclude=meta.exclude,
         ).type_name
 
-    #: The resolver module and its ``(sync, async)`` entry names the ``resolve_sync`` /
-    #: ``resolve_async`` seams dispatch to. The **model default** names
-    #: ``mutations/resolvers.py::resolve_mutation_sync`` / ``resolve_mutation_async``; the
-    #: ``ModelForm`` + serializer flavors set their own pipeline's module and entries.
+    #: The resolver module and the entry name the ``resolve_sync`` seam dispatches to. The
+    #: **model default** names ``mutations/resolvers.py::resolve_mutation_sync``; the
+    #: ``ModelForm`` + serializer flavors set their own pipeline's module and entry.
     _resolver_module: ClassVar[str] = "django_strawberry_framework.mutations.resolvers"
-    _resolver_entries: ClassVar[tuple[str, str]] = (
-        "resolve_mutation_sync",
-        "resolve_mutation_async",
-    )
+    _resolver_entry: ClassVar[str] = "resolve_mutation_sync"
 
     # The overridable sync / async resolver-dispatch seams
-    # (``mutations/fields.py::_resolve`` calls them). Each imports its entry by name at
-    # resolve time (``write_mixins.py::dispatch_resolver_entry``), so the module-load order
-    # stays independent of the resolver modules. Bare ``Info`` takes Strawberry's ``Any``
-    # TypeVar defaults, so an override may type ``info`` with its own context and root.
+    # (``mutations/fields.py::_resolve`` calls them). ``resolve_sync`` imports its entry by
+    # name at resolve time (``write_mixins.py::dispatch_resolver_entry``), so the
+    # module-load order stays independent of the resolver modules; ``resolve_async`` runs
+    # ``resolve_sync`` in one ``sync_to_async(thread_sensitive=True)`` call, so the
+    # pipeline's ``transaction.atomic()`` and every ORM call share one worker thread. Bare
+    # ``Info`` takes Strawberry's ``Any`` TypeVar defaults, so an override may type
+    # ``info`` with its own context and root.
     @classmethod
     def resolve_sync(
         cls,
@@ -593,7 +593,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         """Dispatch the mutation synchronously."""
         return dispatch_resolver_entry(
             cls._resolver_module,
-            cls._resolver_entries[0],
+            cls._resolver_entry,
             cls,
             info,
             data=data,
@@ -608,15 +608,8 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         data: object,
         id: object,  # noqa: A002 - the GraphQL argument name
     ) -> object:
-        """Dispatch the mutation asynchronously."""
-        return dispatch_resolver_entry(
-            cls._resolver_module,
-            cls._resolver_entries[1],
-            cls,
-            info,
-            data=data,
-            id=id,
-        )
+        """Run the ``resolve_sync`` seam in one ``sync_to_async`` call."""
+        return sync_to_async(cls.resolve_sync)(info, data=data, id=id)
 
     def check_permission(
         self,
