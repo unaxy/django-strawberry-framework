@@ -138,6 +138,16 @@ def _lookup_path(entry: PrefetchLookup) -> str:
     return entry if isinstance(entry, str) else entry.prefetch_to
 
 
+def record_path_resolver_keys(
+    path_map: dict[str, tuple[str, ...]],
+    lookup_path: str,
+    keys: tuple[str, ...],
+) -> None:
+    """Append unique resolver keys onto one path ledger entry (a select or a prefetch one)."""
+    if keys:
+        path_map[lookup_path] = tuple(dict.fromkeys((*path_map.get(lookup_path, ()), *keys)))
+
+
 class _IndexedList(list[_T]):
     """List with a construction-time membership index for optimizer builders.
 
@@ -168,16 +178,6 @@ class _IndexedList(list[_T]):
             return
         super().append(value)
         self._seen.add(index_key)
-
-
-def _indexed_list() -> _IndexedList[str]:
-    """Return an indexed list for string-like optimizer directive fields."""
-    return _IndexedList()
-
-
-def _prefetch_indexed_list() -> _IndexedList[PrefetchLookup]:
-    """Return an indexed list keyed by Django prefetch lookup path."""
-    return _IndexedList(key=_lookup_path)
 
 
 class JoinPrefix(NamedTuple):
@@ -262,10 +262,12 @@ class OptimizationPlan:
     ``dataclasses.replace`` to derive a plan with different directives.
     """
 
-    select_related: Sequence[str] = field(default_factory=_indexed_list)
+    select_related: Sequence[str] = field(default_factory=_IndexedList[str])
     """Query-spelled single-valued paths, including reverse one-to-one joins."""
 
-    prefetch_related: Sequence[PrefetchLookup] = field(default_factory=_prefetch_indexed_list)
+    prefetch_related: Sequence[PrefetchLookup] = field(
+        default_factory=lambda: _IndexedList(key=_lookup_path),
+    )
     """Strings or ``Prefetch`` objects for ``QuerySet.prefetch_related``.
 
     Generated relation plans use ``Prefetch`` objects so child querysets can
@@ -274,11 +276,11 @@ class OptimizationPlan:
     branches.
     """
 
-    only_fields: Sequence[str] = field(default_factory=_indexed_list)
+    only_fields: Sequence[str] = field(default_factory=_IndexedList[str])
     """Scalar column names for ``QuerySet.only``."""
-    fk_id_elisions: Sequence[str] = field(default_factory=_indexed_list)
+    fk_id_elisions: Sequence[str] = field(default_factory=_IndexedList[str])
     """Resolver keys elided because the source row already carries the target id."""
-    planned_resolver_keys: Sequence[str] = field(default_factory=_indexed_list)
+    planned_resolver_keys: Sequence[str] = field(default_factory=_IndexedList[str])
     """Resolver keys for relations covered by this plan, used by strictness."""
     select_path_resolver_keys: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """Resolver keys of the single-valued relation planned at each select path.
@@ -442,9 +444,7 @@ class OptimizationPlan:
             (self.prefetch_path_resolver_keys, other.prefetch_path_resolver_keys),
         ):
             for path, resolver_keys in other_ledger.items():
-                merged = list(ledger.get(path, ()))
-                append_unique_many(merged, resolver_keys)
-                ledger[path] = tuple(merged)
+                record_path_resolver_keys(ledger, path, resolver_keys)
         for path, seal in other.prefetch_path_seals.items():
             _ = self.prefetch_path_seals.setdefault(path, seal)
 

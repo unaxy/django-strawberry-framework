@@ -68,19 +68,11 @@ class FieldMeta:
             false for many-side relations, reverse relations, non-PK
             ``to_field`` relations, unresolved targets, and composite
             primary keys.
-        link_carrier_attnames: Django attribute names of the link carriers.
-            For a forward single relation or reverse ``GenericRel``, the source
-            row carries them. A one-column ``ForeignObject`` can carry
+        link_carrier_attnames: Django attribute names of the link carriers
+            the source row holds, for a forward single relation or reverse
+            ``GenericRel``. A one-column ``ForeignObject`` can carry
             ``("p_id",)`` even though the raw descriptor's ``attname`` is the
-            relation name. For a reverse FK or reverse one-to-one, the
-            related row carries them, one per link field. Other shapes
-            store ``()`` here.
-        link_target_attnames: Django attribute names of the columns those
-            carriers reference, in link order. For a forward single relation
-            or reverse ``GenericRel``, they belong to the related row.
-            For a reverse FK or reverse one-to-one, they belong to the source
-            row. A multi-column ``ForeignObject`` retains all link targets
-            here even though Django's ``target_field`` has no single target.
+            relation name. Other shapes store ``()`` here.
         source_target_attnames: When a link targets the source row, the
             Django attribute names of the non-primary-key columns it targets.
             This covers reverse FK, reverse one-to-one, M2M through its
@@ -129,7 +121,6 @@ class FieldMeta:
     target_pk_name: str | None = None
     fk_id_elision_eligible: bool = False
     link_carrier_attnames: tuple[str, ...] = ()
-    link_target_attnames: tuple[str, ...] = ()
     source_target_attnames: tuple[str, ...] = ()
     auto_created: bool = False
     accessor_name: str | None = None
@@ -187,7 +178,7 @@ class FieldMeta:
         # Trusted, not checked: a Django relation's ``related_model`` is a model class,
         # or ``None`` for a relation with no single target model.
         related_model = cast("type[models.Model] | None", read_attr(field, "related_model", None))
-        target_pk_name = _target_pk_name(related_model)
+        target_pk_name = related_model._meta.pk.name if related_model is not None else None
         target_field_name = optional_instance(read_attr(target_field, "name", None), str)
         is_m2m = relation_bool(field, "many_to_many")
         is_o2m = relation_bool(field, "one_to_many")
@@ -223,13 +214,10 @@ class FieldMeta:
         # projection loads the primary key, so only the other target columns need
         # projecting.
         link_carrier_attnames: tuple[str, ...] = ()
-        link_target_attnames: tuple[str, ...] = ()
         source_target_attnames: tuple[str, ...] = ()
-        source_carried = is_source_carried_relation_kind(kind)
-        if source_carried or kind in ("reverse_many_to_one", "reverse_one_to_one"):
+        if is_source_carried_relation_kind(kind):
             link_carrier_attnames = link.carrier_attnames
-            link_target_attnames = link.target_attnames
-        if not source_carried:
+        else:
             source_target_attnames = tuple(
                 target.attname for target in link.targets if not is_row_key_column(target)
             )
@@ -257,7 +245,6 @@ class FieldMeta:
                 and not related_model._meta.is_composite_pk
             ),
             link_carrier_attnames=link_carrier_attnames,
-            link_target_attnames=link_target_attnames,
             source_target_attnames=source_target_attnames,
             auto_created=auto_created,
             accessor_name=accessor_name,
@@ -265,13 +252,3 @@ class FieldMeta:
             content_type_field_name=content_type_field_name,
             object_id_field_name=object_id_field_name,
         )
-
-
-def _target_pk_name(model: type[models.Model] | None) -> str | None:
-    """Return the model's primary-key field name, including a composite key.
-
-    An unresolved target returns ``None``.
-    """
-    if model is None:
-        return None
-    return model._meta.pk.name

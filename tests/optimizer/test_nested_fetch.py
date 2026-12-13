@@ -37,7 +37,6 @@ from django_strawberry_framework.optimizer.nested_fetch import (
     resolve_strategy,
     unwindowable_child_queryset_reason,
 )
-from django_strawberry_framework.optimizer.nested_planner import _select_nested_strategy
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
     WINDOW_TOTAL_COUNT,
@@ -301,20 +300,6 @@ def test_extension_pins_strategy_at_construction() -> None:
     )
     with pytest.raises(ConfigurationError):
         DjangoOptimizerExtension(nested_connection_strategy="correlated")
-
-
-def test_select_nested_strategy_honors_a_per_field_hint() -> None:
-    """A connection field's ``OptimizerHint.strategy`` overrides the extension default.
-
-    The PG HTTP rows in ``test_optimizer_auto_api.py`` exercise the same branch
-    against LATERAL vs windowed SQL; the SQLite HTTP pin is
-    ``test_per_field_strategy_hint_windowed_emits_over_when_the_default_refuses``.
-    This row is the call-identity half.
-    """
-    assert _select_nested_strategy(OptimizerHint.strategy("windowed")) is WINDOWED_STRATEGY
-    assert _select_nested_strategy(OptimizerHint.strategy("auto")) is AUTO_STRATEGY
-    assert _select_nested_strategy(OptimizerHint()) is WINDOWED_STRATEGY
-    assert _select_nested_strategy(None) is WINDOWED_STRATEGY
 
 
 def test_optimizer_hint_strategy_accepts_and_drives_a_consumer_instance() -> None:

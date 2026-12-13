@@ -28,7 +28,7 @@ from apps.library.models import (
 from apps.products.models import Category, Item
 
 from django_strawberry_framework import DjangoType, finalize_django_types
-from django_strawberry_framework.optimizer.field_meta import FieldMeta, _target_pk_name
+from django_strawberry_framework.optimizer.field_meta import FieldMeta
 from django_strawberry_framework.optimizer.selections import PYTHON_NAME_ATTR
 from django_strawberry_framework.optimizer.walker import _resolve_field_map, plan_optimizations
 from django_strawberry_framework.registry import registry
@@ -289,12 +289,6 @@ def test_from_django_field_reverse_one_to_one_is_nullable() -> None:
     assert fm.target_pk_name == "id"
     assert fm.fk_id_elision_eligible is False
     assert fm.nullable is True
-
-
-def test_target_pk_name_resolves_or_answers_none() -> None:
-    """_target_pk_name returns the model's pk name, or None for no target model."""
-    assert _target_pk_name(None) is None
-    assert _target_pk_name(Category) == "id"
 
 
 def test_field_meta_is_frozen() -> None:
@@ -663,55 +657,30 @@ def test_from_django_field_many_side_nullability_short_circuits() -> None:
 
 
 _LINK_COLUMN_ROWS = {
-    "two_column_fo": (
-        "LnkParent",
-        "pair_children",
-        ("p_tenant", "p_code"),
-        ("tenant", "code"),
-    ),
-    "one_column_fo": (
-        "LnkParent",
-        "column_children",
-        ("p_id",),
-        (),
-    ),
-    "to_field_fk": (
-        "LnkParent",
-        "slug_children",
-        ("parent_id",),
-        ("slug",),
-    ),
-    "composite_pk": (
-        "RpCompositeParent",
-        "children",
-        ("parent_tenant_id", "parent_code"),
-        (),
-    ),
-    "plain_fk": (
-        "Category",
-        "items",
-        ("category_id",),
-        (),
-    ),
+    "two_column_fo": ("LnkParent", "pair_children", ("tenant", "code")),
+    "one_column_fo": ("LnkParent", "column_children", ()),
+    "to_field_fk": ("LnkParent", "slug_children", ("slug",)),
+    "composite_pk": ("RpCompositeParent", "children", ()),
+    "plain_fk": ("Category", "items", ()),
 }
 
 
 @pytest.mark.parametrize("row", list(_LINK_COLUMN_ROWS), ids=list(_LINK_COLUMN_ROWS))
 def test_from_django_field_stamps_reverse_link_columns(row: str) -> None:
-    """Stamp child carriers and non-key source targets for reverse links.
+    """Stamp non-key source targets, and no source carriers, for reverse links.
 
     The rows cover reverse FKs and ``ForeignObject`` links. The source
     projection includes only targets beyond its already-loaded key,
     including when that key is composite.
     """
-    owner, field_name, carriers, targets = _LINK_COLUMN_ROWS[row]
+    owner, field_name, targets = _LINK_COLUMN_ROWS[row]
     model = {
         "LnkParent": LnkParent,
         "RpCompositeParent": RpCompositeParent,
         "Category": Category,
     }[owner]
     meta = FieldMeta.from_django_field(model._meta.get_field(field_name))
-    assert meta.link_carrier_attnames == carriers
+    assert meta.link_carrier_attnames == ()
     assert meta.source_target_attnames == targets
     assert meta.source_link_attnames == targets
 
@@ -744,17 +713,15 @@ def test_from_django_field_stamps_forward_link_carriers(
 
 
 def test_from_django_field_multi_column_forward_foreign_object_has_no_single_target() -> None:
-    """Keep both link targets without a single-target lookup.
+    """Keep both link carriers without a single-target lookup.
 
-    The link supplies both target columns and both source carriers.
-    FK-id elision stays disabled.
+    The link supplies both source carriers. FK-id elision stays disabled.
     """
     meta = FieldMeta.from_django_field(LnkPairChild._meta.get_field("parent"))
     assert meta.relation_kind == "forward_single"
     assert meta.attname is None
     assert meta.fk_id_elision_eligible is False
     assert meta.link_carrier_attnames == ("p_tenant", "p_code")
-    assert meta.link_target_attnames == ("tenant", "code")
     assert meta.source_link_attnames == ("p_tenant", "p_code")
 
 

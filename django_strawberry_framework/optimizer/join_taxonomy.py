@@ -29,11 +29,9 @@ projection entries and any link fields needed to correlate a child query.
 Projection writers use ``prefetch_attach_columns`` for the complete tuple.
 Django's through-table lookup supplies its own M2M attach values.
 
-The nested planner classifies the raw Django relation. The ordinary projection writer can
-classify a ``FieldMeta`` snapshot. It can read the stamped carrier and target
-attnames or project the related pk for M2M. The M2M window path and through
-links require the raw relation. Optional partition and link metadata can
-be absent. Recognized shapes can still require related-model metadata.
+Both callers, the nested planner and the prefetch projection writer, classify
+the raw Django relation. Optional partition and link metadata can be absent.
+Recognized shapes can still require related-model metadata.
 """
 
 from __future__ import annotations
@@ -45,7 +43,6 @@ from typing import TYPE_CHECKING
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     is_str,
-    is_tuple,
     optional_instance,
     read_attr,
     require,
@@ -60,8 +57,6 @@ from django_strawberry_framework.utils.relations import (
 
 if TYPE_CHECKING:
     from django_strawberry_framework.utils.typing import ForeignKeyField, ModelField
-
-    from .field_meta import FieldMeta
 
 
 class LateralJoinShape(enum.Enum):
@@ -145,47 +140,6 @@ def _partition_expr(field: object) -> str | None:
     )
 
 
-def _precomputed_attnames(field: object, slot: str) -> tuple[str, ...]:
-    """Return the ``FieldMeta`` link slot stamped from ``relation_link``; ``()`` if absent or malformed."""
-    precomputed = read_attr(field, slot, None)
-    if is_tuple(precomputed):
-        attnames = tuple(attname for attname in precomputed if isinstance(attname, str))
-        if len(attnames) == len(precomputed):
-            return attnames
-    return ()
-
-
-def _carrier_attnames(field: object) -> tuple[str, ...]:
-    """Return the child columns carrying the parent key of a reverse FK / reverse O2O link.
-
-    A raw rel descriptor answers through ``utils/relations.py::relation_link``
-    (``("shelf_id",)`` for a reverse ``ForeignKey``, one entry per
-    ``from_fields`` member for a reverse ``ForeignObject``); a ``FieldMeta``
-    answers from its ``link_carrier_attnames`` slot, which its builder fills
-    from the same reader. ``()`` when neither resolves.
-    """
-    carriers = relation_link(field).carrier_attnames
-    if carriers:
-        return carriers
-    return _precomputed_attnames(field, "link_carrier_attnames")
-
-
-def _forward_join_columns(field: object) -> tuple[str, ...]:
-    """Return the related-model columns a forward single-valued relation's link targets.
-
-    Django's prefetch attach for a forward relation keys each related row by
-    these columns (the target pk, a ``to_field``, every ``to_fields`` member of
-    a ``ForeignObject``), so a prefetched related queryset must load them all. A
-    raw field answers through ``utils/relations.py::relation_link``; a
-    ``FieldMeta`` from its ``link_target_attnames`` slot, which its builder fills
-    from the same reader. ``()`` when neither resolves.
-    """
-    targets = relation_link(field).target_attnames
-    if targets:
-        return targets
-    return _precomputed_attnames(field, "link_target_attnames")
-
-
 def _generic_child_attname(field: object, name_attr: str) -> str:
     """Resolve a GenericRelation's named child field to its ORM attname.
 
@@ -199,8 +153,8 @@ def _generic_child_attname(field: object, name_attr: str) -> str:
     return require(read_attr(child, "attname"), is_str)
 
 
-def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescriptor:
-    """Describe one Django relation field or optimizer field snapshot.
+def classify_relation_join(field: ModelField) -> RelationJoinDescriptor:
+    """Describe one Django relation field.
 
     The reads use model metadata and perform no queries. Unsupported kinds
     and candidate relations without a single resolved partition return
@@ -239,8 +193,9 @@ def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescrip
         # multi-column ``ForeignObject`` has no single partition expression, so
         # it stays unwindowable (spec-033 Decision 4: an underivable partition
         # leaves the relation unplanned for per-parent resolution) while its
-        # list prefetch still attaches on every carrier.
-        parent_join_columns = _carrier_attnames(field)
+        # list prefetch still attaches on every carrier. ``relation_link`` reads
+        # the carriers (``shelf_id``; one per ``from_fields`` member).
+        parent_join_columns = relation_link(field).carrier_attnames
         if len(parent_join_columns) == 1:
             partition = parent_join_columns[0]
         lateral_shape = LateralJoinShape.DIRECT_FK
@@ -250,7 +205,10 @@ def classify_relation_join(field: ModelField | FieldMeta) -> RelationJoinDescrip
         if is_single_column_foreign_key(link):
             parent_link_field = link
     else:
-        parent_join_columns = _forward_join_columns(field)
+        # Django's forward prefetch attach keys each related row by the link's
+        # targets (the pk, a ``to_field``, every ``to_fields`` member), so a
+        # prefetched related queryset loads them all.
+        parent_join_columns = relation_link(field).target_attnames
         lateral_shape = LateralJoinShape.UNSUPPORTED
     return RelationJoinDescriptor(
         kind=kind,

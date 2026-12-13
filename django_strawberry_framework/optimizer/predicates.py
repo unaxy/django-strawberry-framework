@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, TypeVar
 from django.core.exceptions import FieldDoesNotExist
 from django.db.models import Case, Exists, F, FilteredRelation, ForeignKey, OuterRef, Q, When
 from django.db.models.constants import LOOKUP_SEP
-from django.db.models.expressions import Col
+from django.db.models.expressions import BaseExpression, Col
 from django.db.models.fields.reverse_related import ForeignObjectRel
 from django.db.models.query_utils import refs_expression
 from django.db.models.sql.datastructures import Join
@@ -666,25 +666,19 @@ def visible_value(field_path: str, tests: Sequence[VisibleRowExists]) -> Case:
 def visible_value_path(expression: object) -> str | None:
     """Return the field path a ``visible_value`` inside ``expression`` reads, or ``None``.
 
-    Walks ``expression``'s source tree without entering a ``VisibleRowExists``
-    (its subquery is the target type's rows, not part of the value). ``None``
-    when no such test guards a value anywhere in the tree.
+    Reads ``expression``'s tree through Django's ``BaseExpression.flatten``,
+    which never enters a subquery such as a ``VisibleRowExists`` (its rows are
+    the target type's, not part of the value). ``None`` when no such test
+    guards a value anywhere in the tree.
     """
-    stack: list[object] = [expression]
-    guarded = False
+    nodes = (
+        list_of(call_method(expression, "flatten"))
+        if isinstance(expression, BaseExpression)
+        else []
+    )
     path: str | None = None
-    while stack:
-        node = stack.pop()
-        if type(node) is VisibleRowExists:
-            guarded = True
-            continue
-        if type(node) is When:
-            result = read_attr(node, "result")
-            name = read_attr(result, "name", None)
-            if type(result) is F and type(name) is str:
-                path = name
-        sources = getattr(node, "get_source_expressions", None)
-        if callable(sources):
-            children = list_of(call_method(node, "get_source_expressions"))
-            stack.extend(source for source in children if source is not None)
-    return path if guarded else None
+    for node in nodes:
+        result = read_attr(node, "result") if type(node) is When else None
+        if type(result) is F and is_str(name := read_attr(result, "name", None)):
+            path = name
+    return path if any(type(node) is VisibleRowExists for node in nodes) else None

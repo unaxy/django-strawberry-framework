@@ -86,6 +86,7 @@ from django_strawberry_framework.optimizer.plans import (
     WINDOW_TOTAL_COUNT,
     OptimizationPlan,
     diff_plan_for_queryset,
+    record_path_resolver_keys,
 )
 from django_strawberry_framework.optimizer.selections import (
     PYTHON_ARGUMENTS_ATTR,
@@ -103,7 +104,6 @@ from django_strawberry_framework.optimizer.walker import (
     _merge_runtime_prefixes,
     _plan_connection_relation,
     _prefetch_hint_for_path,
-    _record_path_resolver_keys,
     _selected_scalar_names,
     plan_optimizations,
 )
@@ -508,7 +508,7 @@ def test_record_path_resolver_keys_ignores_an_empty_key_set() -> None:
     """An empty resolver-key tuple leaves the path ledger untouched."""
     plan = OptimizationPlan()
 
-    _record_path_resolver_keys(plan.prefetch_path_resolver_keys, "items", ())
+    record_path_resolver_keys(plan.prefetch_path_resolver_keys, "items", ())
 
     assert plan.prefetch_path_resolver_keys == {}
 
@@ -2323,25 +2323,13 @@ def test_ensure_connector_only_fields_adds_m2m_target_pk() -> None:
     # Build a fresh mutable plan to mirror the walker-internal call site.
 
     plan = OptimizationPlan(only_fields=["name"])
-    parent_field = FieldMeta.from_django_field(Book._meta.get_field("genres"))
-
-    _ensure_connector_only_fields(plan, parent_field, base_queryset=Genre.objects.all())
+    _ensure_connector_only_fields(
+        plan,
+        Book._meta.get_field("genres"),
+        base_queryset=Genre.objects.all(),
+    )
 
     assert plan.only_fields == ["name", "id"]
-
-
-def test_ensure_connector_only_fields_logs_when_connector_unknown(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Connector injection logs when a relation lacks connector metadata."""
-    plan = plan_optimizations([_sel("name")], Category)
-    parent_field = FieldMeta(name="generic", is_relation=True, one_to_many=True)
-
-    caplog.set_level("DEBUG", logger=logger.name)
-    _ensure_connector_only_fields(plan, parent_field, base_queryset=Category.objects.all())
-
-    assert plan.only_fields == ("name",)
-    assert any("could not resolve connector column" in r.message for r in caplog.records)
 
 
 def test_parent_join_columns_are_the_reverse_fk_child_attname() -> None:
@@ -2562,8 +2550,11 @@ def test_ensure_connector_only_fields_adds_reverse_o2o_connector() -> None:
     behavior in ``_ensure_connector_only_fields``).
     """
     plan = OptimizationPlan(only_fields=["id"])
-    parent_field = FieldMeta.from_django_field(Patron._meta.get_field("card"))
-    _ensure_connector_only_fields(plan, parent_field, base_queryset=MembershipCard.objects.all())
+    _ensure_connector_only_fields(
+        plan,
+        Patron._meta.get_field("card"),
+        base_queryset=MembershipCard.objects.all(),
+    )
 
     assert "patron_id" in plan.only_fields
 
@@ -2577,8 +2568,11 @@ def test_ensure_connector_only_fields_adds_generic_content_type() -> None:
     ``_ensure_connector_only_fields`` and must not omit the morph half.
     """
     plan = OptimizationPlan(only_fields=["tag"])
-    parent_field = FieldMeta.from_django_field(Branch._meta.get_field("tags"))
-    _ensure_connector_only_fields(plan, parent_field, base_queryset=TaggedItem.objects.all())
+    _ensure_connector_only_fields(
+        plan,
+        Branch._meta.get_field("tags"),
+        base_queryset=TaggedItem.objects.all(),
+    )
 
     object_id = _attname(TaggedItem, "object_id")
     content_type_id = _attname(TaggedItem, "content_type")
@@ -4720,7 +4714,7 @@ def test_window_subquery_wrap_preserves_only_mask_and_child_select_related() -> 
 def _op_info(operation: OperationType) -> GraphQLResolveInfo[object]:
     """Build the root resolve info of a one-field ``operation``.
 
-    ``_introduces_projection_for_operation`` reads ``info.operation.operation``; this
+    ``plan_optimizations`` reads ``info.operation.operation``; this
     factory exercises the QUERY / MUTATION / SUBSCRIPTION arms. Resolver keys planned
     under it start at the root field ``field``, as under ``_fake_info``.
     """

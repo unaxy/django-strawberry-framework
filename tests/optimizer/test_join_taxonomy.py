@@ -18,7 +18,6 @@ from apps.library.models import Book, Branch, Genre, Patron, TaggedItem
 from apps.products.models import Category, Item
 from django.db.models import Field, ForeignKey, ForeignObjectRel
 
-from django_strawberry_framework.optimizer.field_meta import FieldMeta
 from django_strawberry_framework.optimizer.join_taxonomy import (
     WINDOWABLE_RELATION_KINDS,
     LateralJoinShape,
@@ -36,7 +35,7 @@ if TYPE_CHECKING:
 def _as_field(stand_in: object) -> "ModelField":
     """Hand a duck-typed relation field to the classifier that takes a Django field."""
     # basedpyright: a stand-in field carrying only the slots the code under test reads;
-    # classify_relation_join types the parameter as ModelField | FieldMeta
+    # classify_relation_join types the parameter as ModelField
     return stand_in  # pyright: ignore[reportReturnType]
 
 
@@ -140,7 +139,6 @@ def test_windowable_kind_without_partition_classifies_unwindowable() -> None:
         auto_created=True,
         remote_field=None,
         field=None,
-        link_carrier_attnames=(),
     )
     descriptor = classify_relation_join(_as_field(double))
     assert descriptor.kind == "reverse_many_to_one"
@@ -354,30 +352,3 @@ def test_to_field_foreign_key_reverse_windows_on_its_fk_column_with_the_fk_as_li
     assert descriptor.partition_expr == "parent_id"
     assert descriptor.parent_join_columns == ("parent_id",)
     assert descriptor.parent_link_field is LnkSlugChild._meta.get_field("parent")
-
-
-def test_field_meta_classifies_through_its_precomputed_carriers() -> None:
-    """A ``FieldMeta`` snapshot attaches on the carriers its builder read from the link.
-
-    It carries no link field, so ``parent_link_field`` stays ``None``.
-    """
-    meta = FieldMeta.from_django_field(LnkParent._meta.get_field("pair_children"))
-    descriptor = classify_relation_join(meta)
-    assert descriptor.prefetch_attach_columns == ("p_tenant", "p_code")
-    assert descriptor.windowable is False
-    assert descriptor.parent_link_field is None
-
-
-def test_reverse_double_with_malformed_carrier_slot_has_no_connector() -> None:
-    """A reverse double whose carrier slot is not a tuple of strings resolves no connector."""
-    double = SimpleNamespace(
-        name="mystery",
-        many_to_many=False,
-        one_to_many=True,
-        one_to_one=False,
-        auto_created=True,
-        link_carrier_attnames=("p_id", 7),
-    )
-    descriptor = classify_relation_join(_as_field(double))
-    assert descriptor.parent_join_columns == ()
-    assert descriptor.windowable is False

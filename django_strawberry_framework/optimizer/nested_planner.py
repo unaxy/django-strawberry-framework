@@ -98,8 +98,6 @@ if TYPE_CHECKING:
     from django_strawberry_framework.utils.typing import ConcreteField, _OptionsAny
 
     from .field_meta import FieldMeta
-    from .hints import OptimizerHint
-    from .nested_fetch import NestedConnectionStrategy, StrategySelection
     from .plans import OrderEntry
     from .selections import FieldSelection
 
@@ -156,24 +154,6 @@ def _concrete_order_columns(order_by: Sequence[object], model: type[models.Model
         if is_concrete_field(field) and field.concrete:
             append_unique(columns, field.attname)
     return columns
-
-
-def _select_nested_strategy(hint: OptimizerHint | None) -> NestedConnectionStrategy:
-    """Return the fetch strategy for a connection field, honoring a per-field hint.
-
-    ``OptimizerHint.strategy(name)`` (``nested_strategy=...``) overrides the
-    extension-wide default for one Relay connection field; the name was already
-    validated through ``nested_fetch.py::resolve_strategy`` at
-    ``Meta.optimizer_hints`` build time (``optimizer/hints.py::OptimizerHint``),
-    so re-resolving it here cannot raise on a landed schema. When no hint sets a
-    strategy, fall back to the active extension instance's default
-    (``nested_fetch.py::active_strategy``). The knob is schema-static, so this
-    selection never enters the instance-bound plan cache key.
-    """
-    name: StrategySelection | None = getattr(hint, "nested_strategy", None)
-    if name is not None:
-        return resolve_strategy(name)
-    return active_strategy()
 
 
 def _target_has_custom_get_queryset(target_definition: DjangoTypeDefinition | None) -> bool:
@@ -1189,7 +1169,7 @@ def plan_connection_relation(
         sub_plan.cacheable = False
     child_queryset = build_prefetch_child_queryset_from_base(
         node_sel,
-        django_field,
+        raw_relation_field,
         sub_plan,
         info,
         runtime_paths,
@@ -1368,7 +1348,14 @@ def plan_connection_relation(
     # recommendation would apply to each accepted key. The bounded emission
     # cache deduplicates the shape while it is resident, even when a custom
     # queryset causes the plan to be rebuilt on each request.
-    strategy = _select_nested_strategy(hints_map.get(relation_field_name))
+    # ``OptimizerHint.strategy(name)`` overrides the active extension's default
+    # (``nested_fetch.py::active_strategy``) for this one field; the name was
+    # validated through ``nested_fetch.py::resolve_strategy`` at
+    # ``Meta.optimizer_hints`` build time, so resolving it cannot raise. The knob
+    # is schema-static, so it never enters the plan cache key.
+    hint = hints_map.get(relation_field_name)
+    name = hint.nested_strategy if hint is not None else None
+    strategy = active_strategy() if name is None else resolve_strategy(name)
     planned_keys: list[str | None] = []
     advised = False
     for resp_key, bounds, window_seek in keyed_windows:

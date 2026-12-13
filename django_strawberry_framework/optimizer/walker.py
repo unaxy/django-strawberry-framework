@@ -44,7 +44,6 @@ from django_strawberry_framework.utils.relations import (
 )
 from django_strawberry_framework.utils.typing import graphql_fields, schema_config_from_info
 
-from . import logger
 from .field_meta import FieldMeta
 from .hints import OptimizerHint, _PrefetchAny, hint_is_skip
 from .join_taxonomy import classify_relation_join
@@ -64,6 +63,7 @@ from .plans import (
     append_unique,
     append_unique_many,
     diff_plan_for_queryset,
+    record_path_resolver_keys,
     runtime_path_from_info,
 )
 from .selections import (
@@ -88,34 +88,9 @@ if TYPE_CHECKING:
     from django_strawberry_framework.types.base import DjangoType
     from django_strawberry_framework.types.definition import DjangoTypeDefinition
     from django_strawberry_framework.types.relay import _RelayDjangoType
-    from django_strawberry_framework.utils.typing import ConcreteField
+    from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
     from .selections import ConvertedSelection, FieldSelection
-
-
-def _record_path_resolver_keys(
-    path_map: dict[str, tuple[str, ...]],
-    lookup_path: str,
-    keys: tuple[str, ...],
-) -> None:
-    """Append unique resolver keys onto one path ledger entry (a select or a prefetch one)."""
-    if not keys:
-        return
-    recorded = path_map.get(lookup_path, ())
-    path_map[lookup_path] = recorded + tuple(key for key in keys if key not in recorded)
-
-
-def _introduces_projection_for_operation(info: GraphQLResolveInfo[object] | None) -> bool:
-    """Return whether the plan may introduce a column projection for ``info``'s operation.
-
-    Only a ``QUERY`` operation turns a queryset that carried no ``.only()`` /
-    ``.defer()`` into a projected one. ``MUTATION`` and ``SUBSCRIPTION`` plans
-    record the same columns but only widen a projection the queryset already
-    carries (``OptimizationPlan.apply``), so a mutation-returned queryset never
-    gains a deferred-field set of the optimizer's making. A walk with no resolve
-    info (a direct caller of ``plan_optimizations``) introduces.
-    """
-    return info is None or info.operation.operation is OperationType.QUERY
 
 
 def plan_optimizations(
@@ -136,10 +111,16 @@ def plan_optimizations(
     nested targets continue to route through the primary.
     """
     # The operation decides once, here, whether the plan may introduce a
-    # projection; the plan carries it (cached with the plan under a key that
-    # already names the operation), and every ``Prefetch`` child plan and
+    # projection: only a ``QUERY`` (or a walk with no resolve info) turns a
+    # queryset that carried no ``.only()`` / ``.defer()`` into a projected one.
+    # ``MUTATION`` and ``SUBSCRIPTION`` plans record the same columns but only
+    # widen a projection the queryset already carries (``OptimizationPlan.apply``),
+    # so a mutation-returned queryset never gains a deferred-field set of the
+    # optimizer's making. The plan carries the flag (cached with the plan under a
+    # key that already names the operation), and every ``Prefetch`` child plan and
     # scalar-only connection window reads it from its parent plan.
-    plan = OptimizationPlan(introduce_projection=_introduces_projection_for_operation(info))
+    introduce = info is None or info.operation.operation is OperationType.QUERY
+    plan = OptimizationPlan(introduce_projection=introduce)
     _walk_selections(
         selected_fields,
         model,
@@ -536,6 +517,7 @@ def _walk_selections(
                 runtime_paths,
                 resolver_identities,
                 lookup_prefix=lookup_prefix,
+                model=model,
             )
         else:
             _plan_select_relation(
@@ -583,7 +565,7 @@ def _plan_select_relation(
     append_unique_many(plan.planned_resolver_keys, resolver_identities)
     # Both outcomes below serve the relation without a prefetch, so a consumer
     # ``Prefetch`` that takes this path over withdraws these keys with them.
-    _record_path_resolver_keys(plan.select_path_resolver_keys, full_path, resolver_identities)
+    record_path_resolver_keys(plan.select_path_resolver_keys, full_path, resolver_identities)
     target_pk_name = django_field.target_pk_name
     if (
         django_field.fk_id_elision_eligible
@@ -637,6 +619,7 @@ def _plan_prefetch_relation(
     resolver_identities: tuple[str, ...],
     *,
     lookup_prefix: str,
+    model: type[models.Model],
 ) -> None:
     """Plan a queryset-boundary relation traversal with optional child optimization.
 
@@ -658,7 +641,7 @@ def _plan_prefetch_relation(
     if has_custom_get_queryset:
         plan.cacheable = False
     if django_field.related_model is None:
-        _record_path_resolver_keys(
+        record_path_resolver_keys(
             plan.prefetch_path_resolver_keys,
             lookup_path,
             resolver_identities,
@@ -676,7 +659,7 @@ def _plan_prefetch_relation(
     prior_planned = frozenset(plan.planned_resolver_keys)
     child_queryset = _build_prefetch_child_queryset_from_base(
         sel,
-        django_field,
+        model._meta.get_field(django_field.name),
         plan,
         info,
         runtime_paths,
@@ -687,7 +670,7 @@ def _plan_prefetch_relation(
         ),
     )
     nested_keys = tuple(k for k in plan.planned_resolver_keys if k not in prior_planned)
-    _record_path_resolver_keys(
+    record_path_resolver_keys(
         plan.prefetch_path_resolver_keys,
         lookup_path,
         (*resolver_identities, *nested_keys),
@@ -761,7 +744,7 @@ def _record_relation_carriers(
 
 def _build_prefetch_child_queryset_from_base(
     sel: FieldSelection,
-    django_field: FieldMeta,
+    relation_field: ModelField,
     parent_plan: OptimizationPlan,
     info: GraphQLResolveInfo[object] | None,
     runtime_paths: tuple[tuple[str, ...], ...],
@@ -779,13 +762,13 @@ def _build_prefetch_child_queryset_from_base(
     child_plan = OptimizationPlan(introduce_projection=parent_plan.introduce_projection)
     _walk_selections(
         sel.selections,
-        require(django_field.related_model, is_model_class),
+        require(relation_field.related_model, is_model_class),
         child_plan,
         prefix="",
         info=info,
         runtime_prefixes=runtime_paths,
     )
-    _ensure_connector_only_fields(child_plan, django_field, base_queryset=base_queryset)
+    _ensure_connector_only_fields(child_plan, relation_field, base_queryset=base_queryset)
     # The base is a consumer queryset too (the target type's hook, its default
     # manager), reconciled exactly as the root reconciles the resolver's: a
     # generated ``Prefetch`` never collides with a lookup the hook added
@@ -892,7 +875,7 @@ def _apply_hint(
         # Queryset-diffing coupling: attribute the relation's resolver keys to the rebased
         # lookup so a later consumer-wins drop strips them from strictness.
         hinted_lookup = rebased_prefetch.prefetch_to or rebased_prefetch.prefetch_through
-        _record_path_resolver_keys(
+        record_path_resolver_keys(
             plan.prefetch_path_resolver_keys,
             hinted_lookup,
             resolver_identities,
@@ -1092,7 +1075,7 @@ def _has_custom_id_resolver(
 
 def _ensure_connector_only_fields(
     plan: OptimizationPlan,
-    parent_field: FieldMeta,
+    parent_field: ModelField,
     *,
     base_queryset: QuerySet[models.Model],
 ) -> None:
@@ -1114,16 +1097,10 @@ def _ensure_connector_only_fields(
     """
     if not plan.only_fields and _consumer_projection(base_queryset) is None:
         return
-    columns = classify_relation_join(parent_field).prefetch_attach_columns
-    if not columns:
-        logger.debug(
-            "Optimizer: could not resolve connector column for Prefetch %s; "
-            "only() may be less precise.",
-            getattr(parent_field, "name", parent_field),
-        )
-        return
-    for attname in columns:
-        append_unique(plan.only_fields, attname)
+    append_unique_many(
+        plan.only_fields,
+        classify_relation_join(parent_field).prefetch_attach_columns,
+    )
 
 
 class _MergedSelection(SimpleNamespace):
