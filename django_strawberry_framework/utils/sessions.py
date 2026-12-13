@@ -271,6 +271,10 @@ def is_authenticated_actor(actor: object) -> bool:
     from the read as the attribute being absent. Anything else the read or the
     truthiness test raises propagates and never classifies the actor.
 
+    Not callers: ``views.py::_evaluate_request_user`` reads the flag only to force the
+    lazy proxy, and ``mutations/permissions.py::DjangoModelPermission`` leaves an
+    anonymous user to ``has_perm``; a reader that must branch on anonymity calls this.
+
     Hosted here, not in ``utils/permissions.py`` beside the Channels request adapter:
     that module imports the type-definition stack, which the channels-free transport
     import would then carry, while this one imports neither layer.
