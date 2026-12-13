@@ -73,9 +73,9 @@ from .querysets import (
     coerce_field_value_or_none,
     identity_key,
     lookup_read_alias,
-    pks_all_present,
+    pks_present,
+    related_visibility_queryset_or_default,
     visible_related_object,
-    visible_related_objects,
 )
 from .typing import _FieldAny, strawberry_schema_from_info
 
@@ -389,12 +389,12 @@ def decode_visible_relation_ids(
     non-pk NodeID values are mapped to real pks in one ``__in`` query per
     distinct ``(type, id_attr)`` group (a value matching no row is the same
     uniform error, indistinguishable from missing); (ii) an empty set returns
-    ``[]`` without touching the DB (a valid M2M clear); (iii)
-    ``visible_related_objects`` confirms the whole set in ONE ``pk__in`` query
-    through the related primary's ``get_queryset`` (or the default manager when
-    no primary is registered); (iv) a hidden / missing member is the same
-    ``relation_field_error`` (hidden and missing indistinguishable, no
-    existence leak).
+    ``[]`` without touching the DB (a valid M2M clear); (iii) ``pks_present`` confirms
+    the whole set in ONE ``pk__in`` query through the related primary's ``get_queryset``
+    (``related_visibility_queryset_or_default``: the default manager when no primary is
+    registered); (iv) a requested set, keyed by ``identity_key``, that is not a subset of
+    the present keys (so a repeated id still passes) is the same ``relation_field_error``
+    (hidden and missing indistinguishable, no existence leak).
 
     The ids name rows by pk; the answer is the key a relation stores for each, read by
     the same query: the pk itself when ``key_attname`` is ``None``, or the
@@ -469,9 +469,13 @@ def decode_visible_relation_ids(
             pks[position] = real_pk
     if not pks:
         return [], None
-    visible = visible_related_objects(related_model, pks, info, async_recourse, key_attname)
+    visible = pks_present(
+        related_visibility_queryset_or_default(related_model, info, async_recourse),
+        pks,
+        key_attname,
+    )
     pk_field = related_model._meta.pk
-    if not pks_all_present(pk_field, pks, visible.keys()):
+    if not {identity_key(pk_field, pk) for pk in pks} <= visible.keys():
         return None, relation_field_error(graphql_name)
     keys = [visible[identity_key(pk_field, pk)] for pk in pks]
     if project is None:

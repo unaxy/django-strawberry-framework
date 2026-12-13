@@ -1038,8 +1038,8 @@ answered over the rows each hop's target type lets the request see:
      `relation_target_type` per `leading_relation_hops` hop with
      `root=` the declaring type, so a hop re-entering the root's table
      (the same `_meta.concrete_model`) answers for the exact owner. A hop scopes only when that type
-     declares a `get_queryset` of its own (`UndeclaredHop.scope`,
-     `utils/querysets.py::relation_visibility_type`): a model with no
+     declares a `get_queryset` of its own
+     (`utils/permissions.py::UndeclaredHop.scope`): a model with no
      registered type, or a type keeping the identity default hook, reads
      the raw relation, since scoping would change no row. Search consumes
      that one resolution rather than carrying its own.
@@ -1334,7 +1334,7 @@ implement the original per-action policy.
   `utils/relations.py::leading_relation_hops`, the only path walker),
   `filters/sets.py::FilterSet._branch_visibility_seed` for each declared
   hop's target type, `utils/querysets.py::relation_target_type` /
-  `utils/querysets.py::relation_visibility_type` for each undeclared hop
+  `utils/permissions.py::UndeclaredHop.scope` for each undeclared hop
   (`utils/querysets.py::relation_path_visibility_types` for a declared
   hop's intermediate models), `filters/sets.py::_admitted_rows` for a
   walked `queryset=`, and `filters/sets.py::_reaches_related` over
@@ -1420,7 +1420,7 @@ implement the original per-action policy.
 - **Unscoped hop** — an undeclared hop to a model with no registered
   `DjangoType`, or whose type keeps the identity default `get_queryset`,
   reads the raw relation, every row of its model, as the filter side
-  does (`utils/querysets.py::relation_visibility_type` answers `None`);
+  does (`utils/permissions.py::UndeclaredHop.scope` answers `None`);
   for an unregistered model the declaration is the grant. A declared
   `RelatedFilter` to an unregistered target is already a finalize-time
   `ConfigurationError` (Decision 12).

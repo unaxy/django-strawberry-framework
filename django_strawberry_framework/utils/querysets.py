@@ -60,7 +60,6 @@ import datetime
 import inspect
 import math
 from collections.abc import AsyncIterable, Iterable, Mapping
-from collections.abc import Set as AbstractSet
 from decimal import Context as DecimalContext
 from decimal import Decimal, InvalidOperation
 from typing import (
@@ -2069,13 +2068,9 @@ def _seal_or_defect(
         queryset.query = rewritten[0]
     elif query.where.contains_over_clause:
         return None, ("windowed", _window_filter_detail(query))
-    if policy.require_shared_alias:
-        # A prefetch child: its explicit ``_db`` must EQUAL the outer effective alias,
-        # INCLUDING when that alias is ``None`` (an unrouted parent forces an unrouted
-        # child). ``required_alias`` here IS the outer effective alias.
-        if db is not None and db != required_alias:
-            return None, ("alias", str(db))
-    elif required_alias is not None and db is not None and db != required_alias:
+    if db not in (None, required_alias) and (
+        policy.require_shared_alias or required_alias is not None
+    ):
         return None, ("alias", str(db))
     with_children = _with_prefetch_children_served(
         queryset,
@@ -2557,10 +2552,10 @@ def related_visibility_queryset(
     """Return the related model's visibility-scoped queryset, or ``None`` when it has no primary.
 
     The ``registry.get(related_model)`` resolve + the "scope through the primary
-    ``DjangoType.get_queryset`` visibility hook, else no contract" branch that four
-    relation surfaces open with (``visible_related_object`` /
-    ``visible_related_objects`` here, the model
-    ``utils/write_values.py::decode_visible_relation``, and the serializer
+    ``DjangoType.get_queryset`` visibility hook, else no contract" branch the relation
+    surfaces open with (``visible_related_object`` here, which the model
+    ``utils/write_values.py::decode_visible_relation`` reads through, the batched
+    ``utils/write_values.py::decode_visible_relation_ids``, and the serializer
     ``rest_framework/resolvers.py::_scope_specs_over_serializer``). ``None`` means
     "the related model has no registered primary ``DjangoType``" - a raw-pk relation
     with no visibility contract - and each caller keeps its OWN None-handling
@@ -2589,12 +2584,12 @@ def related_visibility_queryset_or_default(
     """Return the visibility-scoped queryset, falling back to the default manager.
 
     The "no primary ``DjangoType`` => default-manager, no visibility contract"
-    fallback ``visible_related_object`` and ``visible_related_objects`` both
-    opened with - a security-adjacent rule written once: a related model
-    with a registered primary is scoped through its ``get_queryset`` visibility
-    hook; one without gets its plain ``_default_manager.all()`` (existence
-    semantics only). Each caller keeps its own tail (``.filter(pk=pk).first()``
-    vs the batched ``pk__in`` present-map).
+    fallback ``visible_related_object`` and ``utils/write_values.py::decode_visible_relation_ids``
+    both open with - a security-adjacent rule written once: a related model with a
+    registered primary is scoped through its ``get_queryset`` visibility hook; one
+    without gets its plain ``_default_manager.all()`` (existence semantics only). Each
+    caller keeps its own tail (``.filter(pk=pk).first()`` vs the batched ``pk__in``
+    present-map).
     """
     queryset = related_visibility_queryset(related_model, info, async_recourse)
     if queryset is None:
@@ -2633,40 +2628,26 @@ def relation_target_type(
     return registry.get(related_model)
 
 
-def relation_visibility_type(
-    related_model: type[models.Model],
-    *,
-    root: type[DjangoType] | None = None,
-) -> type[DjangoType] | None:
-    """Return the type whose ``get_queryset`` scopes ``related_model`` rows a path reaches, or ``None``.
-
-    ``relation_target_type``'s type when it declares a ``get_queryset`` of its
-    own: ``root`` for a path re-entering its table (the same
-    ``_meta.concrete_model``, proxies included), the registered type otherwise.
-    ``None`` for a model with no registered type and for a type keeping the
-    identity default hook (scoping would change no row): such a hop reads the
-    raw relation, as Django's join does.
-    """
-    related_type = relation_target_type(related_model, root=root)
-    if related_type is None or not related_type.has_custom_get_queryset():
-        return None
-    return related_type
-
-
 def relation_path_visibility_types(
     model: type[models.Model],
     relation_path: str,
     *,
     root: type[DjangoType] | None = None,
 ) -> tuple[type[DjangoType] | None, ...]:
-    """Return ``relation_visibility_type`` of each model ``relation_path`` reaches from ``model``.
+    """Return the type whose ``get_queryset`` scopes each model ``relation_path`` reaches.
 
-    One entry per relation hop ``utils/relations.py::leading_relation_hops``
-    reads, in path order, each for the model that hop's join reaches.
+    One entry per relation hop ``utils/relations.py::leading_relation_hops`` reads from
+    ``model``, in path order, for the model that hop's join reaches: ``relation_target_type``'s type when it
+    declares a ``get_queryset`` of its own (``root`` for a path re-entering its table, the
+    same ``_meta.concrete_model``, proxies included). ``None`` for a model with no registered
+    type and for a type keeping the identity default hook (scoping would change no row):
+    such a hop reads the raw relation, as Django's join does.
     """
+    hops = leading_relation_hops(model, relation_path)
+    targets = (relation_target_type(hop.target_model, root=root) for hop in hops)
     return tuple(
-        relation_visibility_type(hop.target_model, root=root)
-        for hop in leading_relation_hops(model, relation_path)
+        target if target is not None and target.has_custom_get_queryset() else None
+        for target in targets
     )
 
 
@@ -2677,19 +2658,17 @@ def pks_present(
 ) -> dict[object, object]:
     """Map the ``identity_key`` of each pk among ``query_pks`` present in ``queryset`` to its key.
 
-    The ``queryset.filter(pk__in=...)`` lookup the relation membership checks share:
-    the model ``utils/write_values.py::decode_visible_relation_ids`` and the
-    serializer ``visible_related_objects`` both build this present-map in one query,
-    keyed by each present pk's ``identity_key`` through ``queryset``'s pk field, the
-    basis ``pks_all_present`` keys the requested pks by (the keys are the present set),
-    so a requested pk matches the row whose pk holds the same column value however it
-    is spelled (``"3"`` and ``3``, ``2.50`` and a stored ``2.5``). Single-sites the query + the
-    comparison key so the no-existence-leak comparison basis cannot drift.
+    The ``queryset.filter(pk__in=...)`` present-map the batched relation membership check
+    (``utils/write_values.py::decode_visible_relation_ids``, the model and serializer set
+    decoders) builds in one query, keyed by each present pk's ``identity_key`` through
+    ``queryset``'s pk field, the basis that check keys the requested pks by (the keys are
+    the present set), so a requested pk matches the row whose pk holds the same column value
+    however it is spelled (``"3"`` and ``3``, ``2.50`` and a stored ``2.5``). Single-sites the
+    query + the comparison key so the no-existence-leak comparison basis cannot drift.
 
-    Each value is the key a relation stores for that row. ``key_attname`` ``None``
-    reads the pk alone (``values_list("pk", flat=True)``), so the value is the pk; a
-    relation keyed by another column (a ``to_field``) names it and the same query
-    reads it beside the pk, over ``linkable_rows`` only: a row whose key column is
+    Each value is the key a relation stores for that row, read beside the pk: the pk
+    itself when ``key_attname`` is ``None``; a relation keyed by another column (a
+    ``to_field``) names it, read over ``linkable_rows`` only: a row whose key column is
     ``NULL`` is left out, the same absence as a hidden or missing row.
 
     Inside an active write pipeline (``utils/write_transaction.py``) the query is
@@ -2706,11 +2685,7 @@ def pks_present(
     scoped = linkable_rows(pipeline_scoped_queryset(queryset, queryset.model), key_attname).filter(
         pk__in=list(query_pks),
     )
-    if key_attname is None:
-        pks: list[object] = list(scoped.values_list("pk", flat=True))
-        rows: list[tuple[object, object]] = [(pk, pk) for pk in pks]
-    else:
-        rows = list(scoped.values_list("pk", key_attname))
+    rows: list[tuple[object, object]] = list(scoped.values_list("pk", key_attname or "pk"))
     still_visible = pipeline_rows_visible_after_lock(
         queryset,
         queryset.model,
@@ -2738,25 +2713,6 @@ def linkable_rows(
     if key_attname is None:
         return queryset
     return queryset.filter(**{f"{key_attname}__isnull": False})
-
-
-def pks_all_present(
-    pk_field: ModelField | None,
-    declared_pks: Iterable[object],
-    present: AbstractSet[object],
-) -> bool:
-    """Return whether every ``declared_pks`` member's ``identity_key`` is in ``present``.
-
-    The subset-membership test the model relation guard
-    (``utils/write_values.py::decode_visible_relation_ids``) and the serializer M2M
-    decoder (``rest_framework/resolvers.py::_decode_relation_multi``) share: a
-    ``declared`` set is fully present iff its members, keyed through ``pk_field`` (the
-    related model's pk), are a subset of the ``present`` set (typically the keys of
-    ``pks_present``'s map, keyed the same way). A missing / hidden member fails the
-    subset check, which each caller maps to the uniform field-keyed relation error -
-    the same no-existence-leak outcome.
-    """
-    return {identity_key(pk_field, pk) for pk in declared_pks} <= present
 
 
 def visible_related_object(
@@ -2816,34 +2772,6 @@ def visible_related_object(
         return None
     still_visible = pipeline_rows_visible_after_lock(queryset, related_model, [pk_of(obj)])
     return None if still_visible is not None and pk_of(obj) not in still_visible else obj
-
-
-def visible_related_objects(
-    related_model: type[models.Model],
-    pks: Iterable[object],
-    info: object,
-    async_recourse: str,
-    key_attname: str | None = None,
-) -> dict[object, object]:
-    """Map the VISIBLE pks among ``pks`` to their stored keys in ONE visibility-scoped query.
-
-    The BATCHED counterpart to ``visible_related_object``: instead of one visibility query per
-    id (the per-element multi-relation decode), decode/type-check all ids first, then confirm
-    the whole set's visibility in ONE ``pk__in`` query through the related primary
-    ``DjangoType.get_queryset`` (or the target's default manager when no primary is registered -
-    no visibility contract). Returns ``pks_present``'s map: the pks actually visible (each
-    keyed by its ``identity_key``, the column's own value) to the value a relation keyed by
-    ``key_attname`` stores for each (the pk itself when ``None``); the caller asserts the
-    REQUESTED set is a subset of its keys, so a hidden / missing member collapses to the same
-    field-keyed relation error (no existence leak), exactly as the single decoder does. An
-    ``async def get_queryset`` raises ``SyncMisuseError``. ``related_model`` has a primary type
-    only when a typed relation input was generated for it; a raw-pk relation resolves its
-    primary the same way (``registry.get``).
-    """
-    # The visibility-or-default-manager base is single-sited in
-    # ``related_visibility_queryset_or_default``.
-    queryset = related_visibility_queryset_or_default(related_model, info, async_recourse)
-    return pks_present(queryset, pks, key_attname)
 
 
 @overload

@@ -391,12 +391,10 @@ class UndeclaredHop:
 
         ``target_type`` when it declares a ``get_queryset`` of its own (the
         identity default changes no row), as
-        ``utils/querysets.py::relation_visibility_type`` reads it.
+        ``utils/querysets.py::relation_path_visibility_types`` reads each hop.
         """
-        target_type = self.target_type
-        if target_type is None or not target_type.has_custom_get_queryset():
-            return None
-        return target_type
+        target = self.target_type
+        return target if target is not None and target.has_custom_get_queryset() else None
 
 
 #: One relation a flat source path walks through: a declared branch, or a relation none declares.
@@ -691,15 +689,8 @@ def relation_path_gates(
     gates = [(hop.owner, hop.declared_attr) for hop in hops]
     target = hops[-1].target if hops else None
     if target is not None:
-        terminal = LOOKUP_SEP.join(remainder) if remainder else _key_gate_path(target)
+        key = getattr(getattr(_set_model(target), "_meta", None), "pk", None)
+        terminal = LOOKUP_SEP.join(remainder) if remainder else getattr(key, "name", None)
         if terminal is not None:
             gates.append((target, terminal))
     return tuple(gates)
-
-
-def _key_gate_path(target: type[object]) -> str | None:
-    """Return the primary-key field name of ``target``'s model, ``None`` when it declares none."""
-    meta = getattr(getattr(getattr(target, "_meta", None), "model", None), "_meta", None)
-    pk = getattr(meta, "pk", None)
-    name = getattr(pk, "name", None)
-    return name if isinstance(name, str) else None

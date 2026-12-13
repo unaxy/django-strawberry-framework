@@ -629,8 +629,9 @@ inside plan objects are **injected by the caller** (the finalizer, the
 walker, the search builder) as opaque `DjangoTypeDefinition` handles —
 `graph/` never resolves a model to a type itself. The one compile-time
 resolution, each `PredicatePlan` hop's type at `graph.apply`, goes through
-the shipped `utils/querysets.py::relation_target_type` /
-`utils/querysets.py::relation_visibility_type` with `root=` the owner
+the shipped `utils/querysets.py::relation_target_type` with `root=` the owner,
+scoping only when that type declares a `get_queryset` of its own
+(`utils/permissions.py::UndeclaredHop.scope`)
 (Decision 4), never a `graph/`-local lookup. The card-062 amendment scope this boundary implies:
 `GraphPathPlan` + `GraphPathPlanSet` (chain-keyed grouping) subsume 062's
 path classification and arm grouping, while 062's `LOOKUP_PREFIXES` prefix
@@ -755,7 +756,7 @@ each pinned because the naive alternative is silently wrong:
   the filter walk's own resolution
   (`utils/permissions.py::walk_declared_relation_path`), so a re-entered table
   answers with the exact owner (Decision 6); it scopes only when
-  `utils/querysets.py::relation_visibility_type` names it. A hop whose
+  `utils/permissions.py::UndeclaredHop.scope` names it. A hop whose
   type declares its own `get_queryset` reads that hook's rows: the
   compiler seeds `related_queryset(<hop type's model>, using=queryset.db)`
   (`utils/querysets.py::model_for`; every row of that model, in its default

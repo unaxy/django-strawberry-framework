@@ -8,6 +8,7 @@ relation ids, batched ``pk__in`` cost, duplicate members, and empty M2M clears l
 ``examples/fakeshop/test_query/test_library_api.py``.
 """
 
+import datetime
 import importlib
 import inspect
 import sys
@@ -29,6 +30,7 @@ from django.db import IntegrityError, connection, models, transaction
 from django.db.models import Model
 from django.db.models.expressions import Combinable
 from django.dispatch import Signal
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from strawberry import relay
 from typing_extensions import override
@@ -956,7 +958,7 @@ def test_decode_visible_relation_ids_accepts_duplicate_pks_with_one_query() -> N
 
     Live ``test_serializer_m2m_duplicate_alt_branch_pks_still_one_visibility_query``
     unique-attaches on the wire. GraphQL cannot observe that the decoder returns
-    ``[a, b, a]`` rather than a set; a len-compare in ``pks_all_present`` would
+    ``[a, b, a]`` rather than a set; a len-compare in the membership check would
     still unique-attach.
     """
     first = Genre.objects.create(name="DupA")
@@ -1146,6 +1148,47 @@ def test_relation_ids_accept_a_string_the_primary_key_coerces() -> None:
     )
     assert error is None
     assert pks == [saved_pk(row)]
+
+
+class _StampKeyed(Model):
+    """A model keyed by a ``DateTimeField``."""
+
+    stamp: models.DateTimeField[str | datetime.datetime | Combinable, datetime.datetime] = (
+        models.DateTimeField(primary_key=True)
+    )
+
+    class Meta:
+        app_label = "products"
+        managed = False
+        apps = _gated_pk_apps
+
+
+@pytest.mark.django_db(transaction=True)
+@override_settings(USE_TZ=True, TIME_ZONE="America/New_York")
+def test_relation_ids_match_a_member_to_its_row_by_the_columns_value() -> None:
+    """A member names the row whose key holds the same column value, compared by ``identity_key``.
+
+    A naive wall clock the zone repeats (a DST fold) binds at its first offset and the
+    row reads back in UTC; PEP 495 holds those two aware values unequal, so only the
+    column-value key matches them.
+    """
+    row = datetime.datetime(2024, 11, 3, 5, 30, tzinfo=datetime.timezone.utc)
+    with connection.schema_editor() as editor:
+        editor.create_model(_StampKeyed)
+    try:
+        _StampKeyed.objects.create(stamp=row)
+        pks, error = decode_visible_relation_ids(
+            ["2024-11-03T01:30:00"],
+            graphql_name="stampIds",
+            related_model=_StampKeyed,
+            info=unread_info(),
+            async_recourse="Use a synchronous visibility hook.",
+        )
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(_StampKeyed)
+    assert error is None
+    assert pks == [row]
 
 
 def _relation_decoder_never_called(*_args: object, **_kwargs: object) -> NoReturn:

@@ -161,15 +161,15 @@ from django_strawberry_framework.utils.querysets import (
     lookup_target_fields,
     manager_queryset_async,
     normalize_query_source,
-    pks_all_present,
+    pks_present,
     reject_async_in_sync_context,
     reject_async_iterable_in_sync_context,
     reject_awaitable_sync_source,
     related_queryset,
+    related_visibility_queryset_or_default,
     split_lookup,
     truncates_to_integer,
     visible_related_object,
-    visible_related_objects,
 )
 from django_strawberry_framework.utils.typing import object_result
 from django_strawberry_framework.utils.write_transaction import write_pipeline
@@ -1290,14 +1290,12 @@ def test_relation_write_visibility_boundary_is_controlled_by_type_registration()
     """Unregistered targets use their default manager; registered targets apply visibility."""
     seed_data(0)
     (category,) = categories_from_seed(("VisibilityBoundary", False))
-    assert visible_related_objects(
-        Category,
-        [saved_pk(category)],
-        info=None,
-        async_recourse=TEST_ASYNC_RECOURSE,
-    ) == {
-        saved_pk(category): saved_pk(category),
-    }
+
+    def visible() -> dict[object, object]:
+        scoped = related_visibility_queryset_or_default(Category, None, TEST_ASYNC_RECOURSE)
+        return pks_present(scoped, [saved_pk(category)])
+
+    assert visible() == {saved_pk(category): saved_pk(category)}
 
     class CategoryType(DjangoType):
         class Meta:
@@ -1315,19 +1313,11 @@ def test_relation_write_visibility_boundary_is_controlled_by_type_registration()
             return queryset.exclude(pk=saved_pk(category))
 
     del CategoryType
-    assert (
-        visible_related_objects(
-            Category,
-            [saved_pk(category)],
-            info=None,
-            async_recourse=TEST_ASYNC_RECOURSE,
-        )
-        == {}
-    )
+    assert visible() == {}
 
 
 @pytest.mark.django_db
-def test_visible_related_objects_reads_a_non_pk_key_beside_the_pk_in_one_query() -> None:
+def test_pks_present_reads_a_non_pk_key_beside_the_pk_in_one_query() -> None:
     """A relation keyed by another column reads it in the membership query; NULL links nothing.
 
     Each visible pk maps to the ``key_attname`` value a relation keyed by that column
@@ -1337,22 +1327,12 @@ def test_visible_related_objects_reads_a_non_pk_key_beside_the_pk_in_one_query()
     keyed = NullableScalarSpecimen.objects.create(label="Keyed")
     unkeyed = NullableScalarSpecimen.objects.create(label=None)
     pks = [keyed.pk, unkeyed.pk]
+    rows = NullableScalarSpecimen.objects.all()
     with CaptureQueriesContext(connection) as ctx:
-        present = visible_related_objects(
-            NullableScalarSpecimen,
-            pks,
-            info=None,
-            key_attname="label",
-            async_recourse=TEST_ASYNC_RECOURSE,
-        )
+        present = pks_present(rows, pks, "label")
     assert present == {keyed.pk: "Keyed"}
     assert len(ctx.captured_queries) == 1
-    assert visible_related_objects(
-        NullableScalarSpecimen,
-        pks,
-        info=None,
-        async_recourse=TEST_ASYNC_RECOURSE,
-    ) == {keyed.pk: keyed.pk, unkeyed.pk: unkeyed.pk}
+    assert pks_present(rows, pks) == {keyed.pk: keyed.pk, unkeyed.pk: unkeyed.pk}
 
 
 @pytest.mark.django_db
@@ -2810,17 +2790,6 @@ def test_normalized_visibility_result_with_custom_render_error() -> None:
             required_alias=None,
             render_error=custom_render,
         )
-
-
-def test_pks_all_present_subset_check() -> None:
-    """pks_all_present keys each declared pk through the pk field and tests subset membership.
-
-    The key is the column's value, so ``"1"`` and ``1`` are one integer pk.
-    """
-    pk_field = Category._meta.pk
-    assert pks_all_present(pk_field, [1, 2], {1, 2, 3}) is True
-    assert pks_all_present(pk_field, ["1", "02"], {1, 2}) is True
-    assert pks_all_present(pk_field, [1, 4], {1, 2, 3}) is False
 
 
 @pytest.mark.django_db
