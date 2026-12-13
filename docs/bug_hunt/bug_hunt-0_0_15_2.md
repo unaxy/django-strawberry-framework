@@ -3,7 +3,7 @@
 Every finding from the 0.0.15 hunt in the t3 worktree (never merged), plus bugs found while fixing them.
 Each one is verified on main, fixed at the root, checked by a second agent, landed, then deleted from t3.
 
-Progress: 610 done, 80 to do. The CHANGELOG entries filed here moved to
+Progress: 610 done, 89 to do. The CHANGELOG entries filed here moved to
 [`CHANGELOGTODO.md`][changelogtodo], numbers kept.
 
 ## Done
@@ -4087,9 +4087,9 @@ Progress: 610 done, 80 to do. The CHANGELOG entries filed here moved to
   (spec-011's renamed test, spec-017's deleted test, KANBAN item 1354's `_leaf_of` through the board DB) and spec-044's
   upstream `schema.py` span names `strawberry/schema/schema.py`. Docs: the module docstring and `--json` kind list,
   START hook 18 and the source-refs bullet. Pinned by
-  `tests/test_check_citations.py::test_a_symbol_span_after_a_path_head_is_read_and_a_pathless_symbol_link_fails`,
-  `::test_a_symbol_span_and_a_pathless_symbol_link_stay_unread_in_first_party_python`,
-  `::test_a_pathless_symbol_link_fails_the_default_run` and a flush-pinpoint row. Two verifier rounds (a duplicate
+  `tests/test_check_citations.py::test_a_symbol_span_after_a_path_head_is_read_and_a_pathless_symbol_span_fails`,
+  `::test_a_pathless_symbol_span_fails_in_first_party_python` (item 1036 widened it),
+  `::test_a_pathless_symbol_span_fails_the_default_run` and a flush-pinpoint row. Two verifier rounds (a duplicate
   record for a wrapped no-link pair, an unpinned guard). A bare `` `::Symbol` `` span with no path in its text is
   question 1035. No CHANGELOG entry (repo tooling)
 - [x] 1035. ruled: a bare `` `::Symbol` `` span on the board or in a spec is a source ref, refused and respelled
@@ -4129,8 +4129,8 @@ Progress: 610 done, 80 to do. The CHANGELOG entries filed here moved to
   respelled to `path::Symbol` (686 in markdown, the 8 on the board through 7 `CardItem` rows and both renders; 21 in 9
   `.py` files), each resolving at the file its sentence means (13 upstream paths, 3 `path::QualifiedName`
   placeholders, 3 odd shapes by hand), with the 65 paragraphs the respell grew refilled at their own width; the 6
-  citations in `docs/dry/DRY.md` and one in `examples/fakeshop/test_query/README.md` are respelled too, so
-  `--cited-by` finds them. Docs: the module docstring, `PATHLESS_SYMBOL_FIX`, START hook 18 and the source-refs bullet.
+  citations in `docs/dry/DRY.md` and one in `examples/fakeshop/test_query/README.md` are respelled too (the
+  DRY.md ones `--cited-by` finds; it reads no standing doc outside `docs/`). Docs: the module docstring, `PATHLESS_SYMBOL_FIX`, START hook 18 and the source-refs bullet.
   Pinned by `tests/test_check_citations.py::test_a_symbol_span_after_a_path_head_is_read_and_a_pathless_symbol_span_fails`,
   `::test_a_pathless_symbol_span_fails_in_first_party_python`, `::test_a_span_that_is_no_pathless_symbol_is_not_refused`,
   `::test_a_pathless_symbol_span_fails_the_default_run`, `::test_a_code_span_head_stays_unread_in_first_party_python`
@@ -4157,11 +4157,60 @@ reference only: main has been refactored since.
   (function-local models, a minimal `OrderSet` / `FilterSet` with `RelatedOrder` / `RelatedFilter`, a request in
   `context_value`), with production mutants on each seed, and state the limit in the OrderSet and FilterSet specs'
   homes for their async paths. Test and docs only; no CHANGELOG entry. Found fixing 1029
+- [ ] 1038. `examples/fakeshop/test_query/test_relations_async_api.py::test_list_field_resolver_returning_a_related_manager_reads_its_parent_through_the_hook`
+  (added by item 1031) builds its schema with `extensions=[DjangoOptimizerExtension]`, the bare-class form spec-029
+  Decision 3 forbids, so `tests/test_ci_governance.py::test_no_active_source_uses_a_forbidden_optimizer_extensions_form`
+  fails at `fc25cd32` ("bare class in a sequence"), a day after `6839dc39` cleaned the same form out of that file.
+  Build the optimizer once beside the schema and pass `lambda: optimizer_extension`. `work.py gate` and `commit` run no
+  pytest, so FIX.md's implementer and verifier verification lists name that governance row for any change that
+  builds a test schema. Found by the two-day review of `5828539b..fc25cd32`
+- [ ] 1039. `tests/test_work.py::test_commit_checks_audit_each_committed_workflow_and_no_other_file` (`7e055555`)
+  runs the `zizmor` binary through `work.commit_checks`, but `pyproject.toml` installs `zizmor` only for
+  `python_version >= '3.11'` and the test has no version guard, so the `django.yml` 3.10 floor cells raise
+  `FileNotFoundError` there (traced, not run on 3.10). Skip the row below 3.11, or have `commit_checks` skip zizmor
+  when the binary is absent and say so. Found by the two-day review
+- [ ] 1040. `scripts/check_citations.py::PATHLESS_SYMBOL_RE` pairs backticks within one line, so a code span wrapped
+  onto a line (or a stray backtick) flips the parity and hides every bare `` `::Symbol` `` span after it on that line:
+  ``"a `long code\nspan` then `::build`"`` yields no refusal, though START hook 18 says every such span fails. 224
+  gated markdown lines and 611 gated `.py` lines have odd backtick parity; no live slip at `fc25cd32`. Let the
+  pass-over alternative cross a line break (or scan per paragraph) and add a row for a span wrapped onto the citing
+  line. Found by the two-day review
+- [ ] 1041. The `pathless-symbol` refusal (item 1036) catches only spans opening `::` or `…::`; other spans naming a
+  symbol with no resolvable path pass: `` `Class::test_x` ``, `` `pkg.module::Symbol` ``, an ASCII `` `...::build` ``,
+  `` `::build(count)` ``, `` `utils/querysets::_seal_or_defect` `` (no `.py`), and the method half of
+  `` `path.py::Class::method` `` is never checked. Live at `fc25cd32`: spec-043 (two `Class::test` spans), spec-027 and
+  spec-028 (`pkg.module::Symbol` spans), spec-042 (two `path.py::Class::method`). Short basename spellings with several
+  candidate files (spec-036's `test_inputs.py::` respells, six candidates) pass if any candidate defines the name. The
+  module docstring and START say "any other `::Symbol` span ... names no path and fails". Refuse or read these shapes
+  without a new reader, respell the live sites, and pin each. Found by the two-day review
+- [ ] 1042. Bare `typos` (`dbd1c83a`) runs with `ignore-hidden = true`, so CI lint and `workspace.LINT_COMMANDS` skip
+  the 22 tracked hidden files (`.github/workflows/*`, `.pre-commit-config.yaml`, `.claude/agents/*`, ...), though the
+  `django.yml` step comment says "every tracked file" and START hook 5 "over the whole tree" (all 22 clean today when
+  named). Pass the tracked hidden paths explicitly. Also: the `[tool.typos]` ignore `[A-Z]{2,}(s|d|ed|ing)\b` hides any
+  all-caps misspelling with those suffixes; narrow it. Found by the two-day review
+- [ ] 1043. Item 1036's gate text and pins: `PATHLESS_SYMBOL_FIX` and START offer `` [`path.py`][ref] `::Symbol` `` in
+  every corpus, though first-party `.py` refuses it (scope it to the board and specs); the docstring and START say a
+  cast such as `::integer[]` is not refused, while `` `::text` `` / `` `::jsonb` `` are (say a scalar cast needs its
+  operand); the docstring's "an absolute-path code span is no read head" misses that one wrapped onto the next line is
+  read; the comment above `CODE_SPAN_SYMBOL_RE` says group 3 is never matched, but it matches for
+  `` `widgets.py::build` `::gone` ``; and two guards of `PATHLESS_SYMBOL_RE` (the `(?<!`)` before `_SPAN_CLOSE`, the
+  `(?!`)` after the opener) survive every row (inputs `` `a`` and `::build` here `` and a triple-backtick opener). Fix
+  the text, add both rows. Found by the two-day review
+- [ ] 1044. A comment reworded by `9c0f6f90` says `select_fields` "provides the concrete fields that construct each
+  column expression", looser than the code, which builds the expression from them. State what the code does. Found by
+  the two-day review
 
 ## To do: holes found re-checking the fixes
 
 ## Waiting on you
 
+- [ ] 1045. Decide: `typos` and `zizmor` joined the dev dependency group with lock entries (`dbd1c83a`, `7e055555`);
+  AGENTS allows a new dependency only with your consent, and no commit records it. Keep both, or remove them?
+- [ ] 1046. Decide: four modules share one module-level optimizer across several schemas
+  (`examples/fakeshop/test_query/test_debug_extension_api.py`, `test_extension_isolation_api.py`,
+  `tests/extensions/test_operation_state.py`, `tests/test_schema.py`), while spec-029 Decision 3 asks for one optimizer
+  per construction site and the governance row refuses only the bare class and the constructing lambda. Add an
+  exception clause to the Decision, or align those modules (and gate the per-site half)?
 - [ ] 935. Decide: how should a `SerializerMutation` publish and bind a consumer-declared DRF
   `serializers.JSONField(binary=True)`? Today `rest_framework/serializer_converter.py` types every `JSONField` `JSON`
   (never reading `binary`) and hands the decoded GraphQL value to the serializer, whose `to_internal_value` with
