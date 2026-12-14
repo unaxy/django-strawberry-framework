@@ -3229,7 +3229,9 @@ class GlobalIDMultipleChoiceFilter(MultipleChoiceFilter):
         Non-``in`` lookups (per-element semantics, e.g. a multi-valued
         relation's ``exact``) keep the upstream OR delegation for non-empty
         lists only, on a copy carrying the predicate path when the target's id
-        is not its primary key.
+        is not its primary key. The copy carries no ``null_value``: a decoded id
+        equal to the filter's null sentinel (django-filter's ``NULL_CHOICE_VALUE``)
+        compares as that value, never as ``IS NULL``.
         """
         if value is None:
             return super().filter(qs, None)
@@ -3255,13 +3257,14 @@ class GlobalIDMultipleChoiceFilter(MultipleChoiceFilter):
         path = _globalid_predicate_path(self, target)
         lookup_expr = _bound_lookup_expr(self)
         if lookup_expr != "in":
-            if path is None:
-                return super().filter(qs, node_ids)
-            # Upstream's per-element predicates read ``field_name`` and ``lookup_expr``; a copy
-            # carries the path and the lookup applied where it ends.
+            # Upstream's per-element predicates read ``field_name``, ``lookup_expr`` and
+            # ``null_value``; a copy carries the path and the lookup applied where it ends,
+            # and no sentinel, since a decoded id is a value of the target's id column.
             rebound = copy.copy(self)
-            rebound.field_name = path
-            rebound.lookup_expr = lookup_expr
+            rebound.null_value = None
+            if path is not None:
+                rebound.field_name = path
+                rebound.lookup_expr = lookup_expr
             return super(GlobalIDMultipleChoiceFilter, rebound).filter(qs, node_ids)
         # ``_globalid_predicate_path`` DERIVES the path from the LIVE ``field_name``
         # (immune to ``_expand_related_filter`` rebasing): the target's id column for a

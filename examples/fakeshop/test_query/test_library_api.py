@@ -4672,6 +4672,32 @@ def test_library_globalid_filter_matches_a_house_code_the_column_validator_refus
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("shape", list(_HOUSE_SHAPES))
+def test_library_globalid_filter_matches_a_house_code_spelled_like_the_null_sentinel(
+    shape: str,
+) -> None:
+    """A GlobalID whose house code is django-filter's null sentinel names that house.
+
+    ``"null"`` is the value django-filter's list filters read as ``IS NULL``. The id
+    carrying Orbit's code ``"null"`` returns Orbit through every shape, the to-many
+    ``exact`` keys included (the ``not:`` arms every other house), as ``node(id:)``
+    answers Orbit for it.
+    """
+    _seed_houses()
+    house_shape = _HOUSE_SHAPES[shape]
+    models.Publisher.objects.filter(name="Orbit").update(house_code="null")
+    global_id = global_id_for(library_schema.PublisherType, "null")
+    node = _assert_graphql_success(
+        f"query {{ node(id: {json.dumps(global_id)}) {{ ... on PublisherType {{ name }} }} }}",
+    )
+    assert json_str(node, "node", "name") == "Orbit"
+    data = _assert_graphql_success(_house_document(house_shape, global_id))
+    matched = ["Orbit"]
+    expected = sorted(set(_HOUSE_RUN_SIZES) - set(matched)) if house_shape.negated else matched
+    assert _house_names(house_shape.root, data) == expected
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", list(_HOUSE_SHAPES))
 def test_library_globalid_filter_into_a_custom_node_id_refuses_an_uncoercible_code(
     shape: str,
 ) -> None:
