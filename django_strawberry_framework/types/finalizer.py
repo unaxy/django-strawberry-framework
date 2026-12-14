@@ -846,7 +846,7 @@ def finalize_django_types() -> None:
     #
     # Run the registered generated-state resets once before the bind sequence. The
     # phase filter selects emitted namespaces and per-pass caches, including the
-    # serializer build cache. Each binder clears its own build cache. The binders
+    # serializer and form build caches ``bind_mutations()`` reads. The binders
     # share namespace ledgers across the sequence, so the reset precedes both.
     # A retry replaces the parked module globals as it republishes generated types.
     # Declaration registries survive the reset.

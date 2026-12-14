@@ -168,15 +168,14 @@ register_subsystem_clear(clear_form_mutation_registry, owner="forms.declarations
 # ``(input_cls, field_specs)`` pair: the reverse-map
 # ``field_specs`` MUST survive the dedupe so the bind can stash them on the mutation
 # (``_input_field_specs``) for the decode - caching only ``input_cls`` would
-# discard the load-bearing decode reverse map. Cleared at the start of
-# ``bind_form_mutations()`` and co-cleared from ``registry.clear()`` so a stale class
-# from a prior (failed or re-run) finalize never leaks. Both flavors' ``build_input``
-# consult it via ``_cached_build_form_input``.
+# discard the load-bearing decode reverse map. Both flavors' ``build_input`` consult it
+# via ``_cached_build_form_input``; the ``ModelForm`` flavor builds inside
+# ``bind_mutations()``, before ``bind_form_mutations()`` runs.
 #
 # The form + serializer + mutation caches share one dict-plus-bound-``clear`` shape, each
-# registered + cleared separately. ``clear_form_shape_build_cache`` is co-cleared from
-# ``registry.clear()`` (a ``registry.clear()``-only reset, NOT a pre-bind input clear -
-# it is a per-pass build cache).
+# registered + cleared separately. ``clear_form_shape_build_cache`` is a pre-bind reset
+# (``before_bind=True``), so ``finalize_django_types`` empties it before the bind sequence
+# and a class a failed pass built never reaches a retry; ``registry.clear()`` empties it too.
 _form_shape_build_cache: dict[
     tuple[
         FormClass,
@@ -187,7 +186,11 @@ _form_shape_build_cache: dict[
     tuple[type[object], list[InputFieldSpec]],
 ] = {}
 clear_form_shape_build_cache: Callable[[], None] = _form_shape_build_cache.clear
-register_subsystem_clear(clear_form_shape_build_cache, owner="forms.shape_cache")
+register_subsystem_clear(
+    clear_form_shape_build_cache,
+    owner="forms.shape_cache",
+    before_bind=True,
+)
 
 
 def _is_form_class(value: object) -> TypeIs[FormClass]:
@@ -996,9 +999,9 @@ def bind_form_mutations() -> None:
 
     The ``ModelForm`` flavor rides ``bind_mutations()`` (it is a
     ``DjangoMutation`` subclass), so it is NOT bound here - this drains only the
-    model-less ledger. ``_form_shape_build_cache`` is this pass's own per-pass
-    build cache (the shared drain clears it; see there for why the cross-pass
-    materialization ledgers are NOT reset per pass).
+    model-less ledger. ``_form_shape_build_cache`` is the per-pass build cache both form
+    flavors share; the finalizer's pre-bind reset empties it before ``bind_mutations()``,
+    and the shared drain clears it again here.
     """
     bind_write_declarations(
         cache=_form_shape_build_cache,

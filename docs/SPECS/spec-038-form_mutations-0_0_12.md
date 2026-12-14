@@ -2306,10 +2306,11 @@ an owner's callback rather than duplicate it. The three rows are
 `before_bind=True` — the generated input/payload-globals ledger),
 `clear_form_mutation_registry` (owner `forms.declarations` — the plain-form
 declaration registry above), and `clear_form_shape_build_cache` (owner
-`forms.shape_cache` — the form-input build cache, the twin of the model-flavor
-shape cache, so two mutations over one form-shape dedupe to one materialized input
-instead of tripping the materialize collision; the bind clears it at start as well,
-so a stale class from a failed / re-run finalize cannot leak). `bind_form_mutations()`
+`forms.shape_cache`, registered `before_bind=True` — the form-input build cache, the
+twin of the model-flavor shape cache, so two mutations over one form-shape dedupe to one
+materialized input instead of tripping the materialize collision; the pre-bind reset
+empties it before `bind_mutations()` builds the `ModelForm` inputs, so a retry after a
+failed finalize never reuses a class the failed pass built). `bind_form_mutations()`
 is **wired into [`types/finalizer.py`][types-finalizer]'s phase-2.5 window** alongside
 `bind_mutations()` and the set-family binds — no new public finalize entry point; it
 hangs off the single [`finalize_django_types()`][glossary-finalize_django_types] call.
@@ -3046,7 +3047,10 @@ behavior reachable through `/graphql/`, package tests own internals.
     input dedupe via the `"form"` sentinel**; a stateful `get_form_fields` hook narrowing a
     choice field differently per class → the materialize collision (the narrowed values are
     part of the basis content identity); registration; phase-2.5 binding (both
-    paths); the no-registered-primary-type error for `DjangoModelFormMutation`; an update
+    paths); a `finalize_django_types()` retry after a pass that failed in `bind_mutations()`
+    rebuilds the `ModelForm` input against the repaired registry
+    (`tests/forms/test_sets.py::test_modelform_retry_after_failed_bind_rebuilds_its_input`);
+    the no-registered-primary-type error for `DjangoModelFormMutation`; an update
     leaving out a field of another kind than its column fails `finalize_django_types()`,
     and a create leaving it out binds without reading its queryset.
   - `test_resolvers.py` — create / update happy paths; `form.is_valid()` failure →

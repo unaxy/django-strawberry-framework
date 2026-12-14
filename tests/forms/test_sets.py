@@ -20,7 +20,8 @@ LOUD at the materialize ledger, and two distinct same-named form classes still c
 - the phase-2.5 bind - both paths (the ``DjangoMutation``-ride for the
   ``ModelForm`` flavor through the ``build_input`` seam into ``forms.inputs``, and
   the ``bind_form_mutations()`` path for the plain flavor with the pinned
-  ``{ ok errors }`` payload).
+  ``{ ok errors }`` payload), and a retry after a pass that failed in
+  ``bind_mutations()`` rebuilding the ``ModelForm`` input.
 
 The shared ``Meta`` rules ``DjangoModelFormMutation`` applies with the other flavors
 (operation, unknown key, ``fields`` + ``exclude``, the permission default, the
@@ -50,6 +51,7 @@ from apps.library import models as library_models
 from apps.products import models as product_models
 from django import forms
 from django.db import models
+from strawberry import relay
 from strawberry.types.base import get_object_definition
 from typing_extensions import override
 
@@ -58,6 +60,7 @@ from django_strawberry_framework import (
     DjangoFormMutation,
     DjangoModelFormMutation,
     DjangoModelPermission,
+    DjangoMutation,
     DjangoType,
     finalize_django_types,
 )
@@ -1145,6 +1148,57 @@ def test_form_bind_is_retry_idempotent_after_fixable_later_phase_failure(
     assert registry.is_finalized() is True
     assert "ContactFormInput" in form_materialized_names
     assert Submit._input_class is form_materialized_names["ContactFormInput"]
+
+
+def test_modelform_retry_after_failed_bind_rebuilds_its_input() -> None:
+    """A retry after a failed bind builds the ``ModelForm`` input against the repaired registry.
+
+    The ``ModelForm`` flavor builds inside ``bind_mutations()``. Here the pass fails
+    there on a later ``DjangoMutation`` whose model has no primary ``DjangoType``,
+    after ``CreateItem`` typed ``category_id`` by ``Category``'s raw primary key.
+    Registering a Relay primary for ``Category`` repairs the pass in place, and the
+    retry types the relation id as ``ID``, the type a single clean finalize publishes.
+    """
+
+    class ItemT(DjangoType, relay.Node):
+        class Meta:
+            model = product_models.Item
+            fields = ("id", "name")
+            primary = True
+
+    form_cls = _item_model_form()
+
+    class CreateItem(DjangoModelFormMutation):
+        class Meta:
+            form_class = form_cls
+            operation = "create"
+
+    class CreateCategory(DjangoMutation):
+        class Meta:
+            model = product_models.Category
+            operation = "create"
+            fields = ("name",)
+
+    with pytest.raises(ConfigurationError, match="Category, which has no registered DjangoType"):
+        finalize_django_types()
+    failed_pass_input = CreateItem._input_class
+    assert failed_pass_input is not None
+    assert failed_pass_input.__annotations__["category_id"] is int
+
+    class CategoryT(DjangoType, relay.Node):
+        class Meta:
+            model = product_models.Category
+            fields = ("id", "name")
+            primary = True
+
+    finalize_django_types()
+
+    assert registry.is_finalized() is True
+    retried_input = CreateItem._input_class
+    assert retried_input is not None
+    assert retried_input.__annotations__["category_id"] is strawberry.ID
+    assert CreateCategory._primary_type is CategoryT
+    assert CreateItem._primary_type is ItemT
 
 
 def test_plain_form_input_dedupes_via_form_sentinel() -> None:
