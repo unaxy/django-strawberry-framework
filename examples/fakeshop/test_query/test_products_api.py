@@ -2697,6 +2697,55 @@ def test_products_optimizer_selects_nested_forward_fk_depth_2_over_http() -> Non
     )
 
 
+_NODES_ENTRIES_BY_TYPE = """
+query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on ItemType { entriesConnection { edges { node { value property { id } } } } }
+    ... on PropertyType { entriesConnection { edges { node { value property { id name } } } } }
+  }
+}
+"""
+
+
+@pytest.mark.django_db
+def test_products_optimizer_plans_each_type_conditioned_branch_of_nodes_over_http() -> None:
+    """``nodes(ids:)`` plans an item's and a property's ``entriesConnection`` for their own selections.
+
+    Both branches reach the response path ``nodes.entriesConnection`` and differ only
+    in the object type they run on: the item branch selects ``property { id }``, the
+    property branch ``property { id name }``. Each branch's planned ``Prefetch`` of
+    ``property`` loads the columns its own selection reads, so the statements are the
+    same whichever branch resolves first, and no property row is reloaded for the
+    ``name`` the other branch's plan did not project.
+    """
+    create_users(1)
+    seed_data(1)
+    entry = models.Entry.objects.select_related("item", "property").order_by("pk").first()
+    assert entry is not None
+    item_id = global_id_for(products_schema.ItemType, entry.item.pk)
+    property_id = global_id_for(products_schema.PropertyType, entry.property.pk)
+    client = _login("staff_1")
+    statements: dict[str, list[str]] = {}
+    for order, ids in (
+        ("item_first", [item_id, property_id]),
+        ("property_first", [property_id, item_id]),
+    ):
+        with CaptureQueriesContext(connection) as captured:
+            data = _graphql_data(_NODES_ENTRIES_BY_TYPE, client=client, variables={"ids": ids})
+        statements[order] = [
+            query["sql"]
+            for query in captured.captured_queries
+            if '"products_property"' in query["sql"]
+        ]
+        property_branch = json_list(data, "nodes")[ids.index(property_id)]
+        names = {
+            json_at(edge, "node", "property", "name")
+            for edge in json_list(property_branch, "entriesConnection", "edges")
+        }
+        assert names == {entry.property.name}
+    assert len(statements["item_first"]) == len(statements["property_first"]), statements
+
+
 @pytest.mark.django_db
 def test_all_items_dangling_forward_fk_is_the_non_null_completion_error_only() -> None:
     """A dangling forward FK read live surfaces graphql-core's completion guard, nothing rawer.

@@ -43,6 +43,7 @@ from graphql.language.ast import (
     VariableNode,
 )
 from graphql.language.printer import print_ast
+from graphql.pyutils import Path
 from graphql.type.definition import (
     GraphQLInterfaceType,
     GraphQLObjectType,
@@ -68,6 +69,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_list_or_tuple,
     is_set_or_frozenset,
     is_str,
+    optional_instance,
     read_attr,
     require,
     require_instance,
@@ -1412,8 +1414,12 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
            cached, spec-033 Decision 6).
         3. The target Django model class (different root fields in the
            same operation can return different models).
-        4. The root response path, so multiple root fields returning the
-           same model do not share a plan within one operation.
+        4. The root response path with the object type each of its fields
+           ran on (``_typed_response_path``), so multiple root fields
+           returning the same model do not share a plan within one operation,
+           and two type-conditioned selections an abstract-typed field reaches
+           under one response path (``... on A { reviews { ... } }`` /
+           ``... on B { reviews { ... } }``) do not share one either.
         5. The resolver's origin Strawberry type so primary-return and
            secondary-return resolvers for the same model do not share a
            cached plan. Direct/test-only callers may pass ``None``.
@@ -1486,11 +1492,28 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
             doc_key,
             relevant_vars,
             target_model,
-            runtime_path_from_info(info),
+            _typed_response_path(info),
             origin,
             connection_cap,
             schema_token,
         )
+
+
+def _typed_response_path(info: "GraphQLResolveInfo[object]") -> tuple[tuple[str, str | None], ...]:
+    """Return ``info``'s response path as ``(response key, parent object type name)`` pairs.
+
+    The plan-cache key's path component. Response keys alone
+    (``plans.py::runtime_path_from_info``) leave out which object type each
+    field ran on, and below an abstract-typed field that type decides which
+    selection reaches the path. List indexes are dropped, as there.
+    """
+    segments: list[tuple[str, str | None]] = []
+    path = optional_instance(read_attr(info, "path", None), Path)
+    while path is not None:
+        if is_str(path.key):
+            segments.append((path.key, path.typename))
+        path = path.prev
+    return tuple(reversed(segments))
 
 
 def apply_connection_optimization(

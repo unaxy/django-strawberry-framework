@@ -196,7 +196,8 @@ stable audit are allowed to build on today's internals:
 - `optimizer/extension.py::DjangoOptimizerExtension._build_cache_key` keys
   plans by the selected operation's printed AST plus reachable fragments,
   relevant directive/nested-pagination variable values from the whole
-  operation, target model, root response path, and origin type. Safe but
+  operation, target model, root response path with its fields' object types,
+  and origin type. Safe but
   whole-operation-coarse: aliasing a root or embedding the same subtree in a
   larger document produces a different key.
 - `optimizer/walker.py::_plan_prefetch_relation` detects a target type with

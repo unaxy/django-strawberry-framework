@@ -4,13 +4,15 @@ The holder graph deliberately omits the target visibility hook that fakeshop's
 BookType carries: the cases compare a consumer's hook-free planned window with
 its per-parent pipeline under the same published field names. One optimizer
 instance installed on several schemas plans each schema's window under that
-schema's own ``relay_max_results``. Private planted window records and exception
+schema's own ``relay_max_results``, and the members of a union selecting differently
+under one response path cache one plan each. Private planted window records and exception
 identities remain in tests/test_relay_connection.py.
 """
 
 import re
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
+from typing import Annotated
 
 import pytest
 import strawberry
@@ -2878,3 +2880,129 @@ async def test_one_optimizer_on_two_schemas_reads_each_schemas_published_names_a
         assert result.data == {"books": [{"title": f"{prefix}{index}"} for index in range(3)]}
     assert len(books) == 2, books
     assert (optimizer.cache_info().hits, optimizer.cache_info().misses) == (0, 2)
+
+
+_LOANS_BY_PARENT_TYPE = """
+query($kind: String!) {
+  %s(kind: $kind) {
+    ... on BookType { loansConnection { edges { node { note patron { id } } } } }
+    ... on PatronType { loansConnection { edges { node { note patron { id name } } } } }
+  }
+}
+"""
+
+
+def _book_or_patron_schema() -> tuple[DjangoOptimizerExtension, strawberry.Schema]:
+    """Build ``parent(kind:)`` / ``parentAsync(kind:)`` roots over a ``Book | Patron`` union.
+
+    Both members reach one response path, ``parent.loansConnection``, with their own
+    selections, and no type declares ``get_queryset``, so each plan is cacheable and
+    the book's ``patron { id }`` selection is served by FK-id elision. ``parentAsync`` is
+    the same root for the asynchronous view.
+    """
+    book_type = make_django_type("BookType", Book, ("id", "title", "loans"))
+    patron_type = make_django_type("PatronType", Patron, ("id", "name", "loans"))
+    make_django_type(
+        "LoanType",
+        Loan,
+        (
+            "id",
+            "note",
+            "book",
+            "patron",
+        ),
+    )
+    finalize_django_types()
+    parent = Annotated[book_type | patron_type, strawberry.union("BookOrPatron")]
+
+    def _parent(kind: str) -> object:
+        return (Book if kind == "book" else Patron).objects.order_by("pk").first()
+
+    async def _parent_async(kind: str) -> object:
+        return await (Book if kind == "book" else Patron).objects.order_by("pk").afirst()
+
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"parent": parent, "parent_async": parent},
+                "parent": strawberry.field(resolver=_parent),
+                "parent_async": strawberry.field(resolver=_parent_async),
+            },
+        ),
+    )
+    optimizer = DjangoOptimizerExtension()
+    return optimizer, DjangoSchema(
+        error_policy={"enabled": False},
+        query=query_cls,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+
+
+def _seed_one_loan() -> None:
+    """One ``Patron`` named ``Ada`` borrowing one book."""
+    shelf = Shelf.objects.create(code="A1", branch=Branch.objects.create(name="central"))
+    book = Book.objects.create(title="t1", shelf=shelf)
+    Loan.objects.create(book=book, patron=Patron.objects.create(name="Ada"), note="n1")
+
+
+def _loan_patron_names(result: GraphQLResponse, root: str, kind: str) -> object:
+    """Return each loan's ``patron.name`` for a patron, the loan count for a book."""
+    assert result.errors is None, result.errors
+    patrons = [
+        json_at(edge, "node", "patron")
+        for edge in json_list(result.data, root, "loansConnection", "edges")
+    ]
+    return [json_at(patron, "name") for patron in patrons] if kind == "patron" else len(patrons)
+
+
+@pytest.mark.django_db
+def test_a_union_members_selections_under_one_path_never_share_a_cached_plan() -> None:
+    """A plan cached for one union member is never served to the other under the same path.
+
+    The book's plan elides ``patron { id }`` to the loan's key column; the patron
+    branch selects ``patron { id name }``. Served the book's cached plan, the patron
+    branch read a key-only stub and answered ``name: ""``. Each member caches its own
+    plan, and a repeated patron request reuses the patron's.
+    """
+    _seed_one_loan()
+    optimizer, schema = _book_or_patron_schema()
+    query = _LOANS_BY_PARENT_TYPE % "parent"
+    with _MOUNT.serving(schema):
+        names = [
+            _loan_patron_names(
+                TestClient().query(
+                    query,
+                    {"kind": kind},
+                    assert_no_errors=False,
+                    url="/graphql-relation-connections/",
+                ),
+                "parent",
+                kind,
+            )
+            for kind in ("book", "patron", "patron")
+        ]
+    assert names == [1, ["Ada"], ["Ada"]]
+    assert (optimizer.cache_info().hits, optimizer.cache_info().misses) == (1, 2)
+
+
+@pytest.mark.django_db(transaction=True)
+async def test_a_union_members_selections_under_one_path_never_share_a_cached_plan_async() -> None:
+    """The asynchronous view plans each union member's selection under one path for itself."""
+    await sync_to_async(_seed_one_loan)()
+    optimizer, schema = await sync_to_async(_book_or_patron_schema)()
+    query = _LOANS_BY_PARENT_TYPE % "parentAsync"
+    names: list[object] = []
+    with _MOUNT.serving(schema):
+        for kind in ("book", "patron", "patron"):
+            result = await AsyncTestClient().query(
+                query,
+                {"kind": kind},
+                assert_no_errors=False,
+                url="/graphql-relation-connections-async/",
+            )
+            names.append(_loan_patron_names(result, "parentAsync", kind))
+    assert names == [1, ["Ada"], ["Ada"]]
+    assert (optimizer.cache_info().hits, optimizer.cache_info().misses) == (1, 2)

@@ -69,7 +69,7 @@ if TYPE_CHECKING:
         str,
         frozenset[tuple[str, FrozenVariableValue]],
         type[models.Model],
-        tuple[str, ...],
+        tuple[tuple[str, str | None], ...],
         type[DjangoType] | None,
         int,
         object,
