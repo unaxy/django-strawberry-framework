@@ -57,7 +57,7 @@ The Decision marks the scope of the two newline suppressions because, read toget
 
 ### [Decision 5 — `CommandError` is the command's only failure surface][spec-022-d5]
 
-`CommandError` is Django's documented escape hatch for "the command cannot proceed and it is the user's fault, not a bug"; `manage.py` prints the message and exits non-zero, which is what CI tooling needs, and both reference packages use it. `ConfigurationError` is reserved for `DjangoType` / `Meta` validation at class-definition and finalize time; using it for runtime command failures would muddy the hierarchy. A custom `ExportSchemaError` would force every test to import it and buy nothing.
+`CommandError` is Django's documented escape hatch for "the command cannot proceed and it is the user's fault, not a bug"; `manage.py` prints the message and exits non-zero, which is what CI tooling needs, and both reference packages use it. `ConfigurationError` reports invalid consumer configuration, at type creation, finalization, schema construction or a runtime read of the configuration; using it for the command's own failures would muddy the hierarchy. A custom `ExportSchemaError` would force every test to import it and buy nothing.
 
 **Alternatives rejected:**
 

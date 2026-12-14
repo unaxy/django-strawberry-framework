@@ -15,7 +15,7 @@ Skim these [`docs/GLOSSARY.md`][glossary] entries first — they anchor the voca
 - [`DjangoType`][glossary-djangotype] — the consumer-facing type the exported SDL describes; not imported by the command but the reason the command exists.
 - [`finalize_django_types`][glossary-finalize-django-types] — the consumer-owned synchronization point that must have run before the consumer's `schema = strawberry.Schema(...)` is constructed. The command does NOT call it (see [Decision 3](#decision-3--symbol-resolution-through-the-shared-_imports-command-helper)).
 - [`DjangoOptimizerExtension`][glossary-djangooptimizerextension] — present on the consumer's `strawberry.Schema(...)` but not exercised at export time; SDL is the static type system, not a runtime execution.
-- [`ConfigurationError`][glossary-configurationerror] — not raised by anything in this card; `CommandError` (Django) is the exclusive error class for export-time failures per [Decision 5](#decision-5--commanderror-is-the-commands-only-failure-surface).
+- [`ConfigurationError`][glossary-configurationerror] — not raised by anything in this card; one the consumer's schema module raises (at schema construction, for example) propagates through the command unchanged. The command's own failure shapes raise `CommandError` (Django), the two argparse shapes only under `call_command`, per [Decision 5](#decision-5--commanderror-is-the-commands-only-failure-surface).
 
 Project conventions to follow:
 
@@ -161,7 +161,7 @@ class Command(BaseCommand):
 - **No `nargs`.** Neither argument declares it. See [Decision 2](#decision-2--command-class-shape).
 - **`--path` help string.** Rewritten to state the destructive-overwrite contract, and pinned by a test.
 - **Byte-exact output.** The upstream's stdout branch appends Django's default trailing newline and its file write applies platform newline translation, so the two outputs differ. Both are suppressed here. See [Decision 4](#decision-4--sdl-output-via-strawberryprinterprint_schema).
-- **A wider, attributable failure surface.** Empty / whitespace-only `--path`, write failures, and two malformed-selector shapes all surface as `CommandError` instead of a raw traceback or a silent fall-through. See [Decision 5](#decision-5--commanderror-is-the-commands-only-failure-surface).
+- **A wider, attributable failure surface.** Empty / whitespace-only `--path`, `--path` write failures, and two malformed-selector shapes all surface as `CommandError` instead of a raw traceback or a silent fall-through. See [Decision 5](#decision-5--commanderror-is-the-commands-only-failure-surface).
 - **A success message.** `self.style.SUCCESS(f"Wrote schema to {path}")` after a successful write; the upstream exits silently.
 - **Shared import translation.** The `try` / `except` wrapper lives in `_imports.py` and is shared with `inspect_django_type`. See [Decision 3](#decision-3--symbol-resolution-through-the-shared-_imports-command-helper).
 
@@ -386,7 +386,7 @@ Why `print_schema`, and three rejected alternatives (`--json`, `--indent`, `prin
 
 ### Decision 5 — `CommandError` is the command's only failure surface
 
-**Every way this command can fail reaches the operator as Django's `CommandError`** — never [`ConfigurationError`][glossary-configurationerror], never a custom exception, never a raw traceback. There are eight shapes, grouped by the layer that raises them.
+**The command raises Django's `CommandError` for each of its own failures** — never [`ConfigurationError`][glossary-configurationerror], never a custom exception. There are eight shapes, grouped by the layer that raises them; on the `manage.py` path the two argparse shapes exit 2 with a usage error instead, as below. Every other exception propagates as itself, under the narrow catches below.
 
 **Pre-`handle()`, from Django's argparse layer (two).** The relevant class is `django.core.management.base.CommandParser`, a subclass of `argparse.ArgumentParser` whose `error()` is overridden:
 
@@ -568,7 +568,7 @@ Why one negative-shape test is not authored: [the rationale companion][rationale
 
 - [`docs/GLOSSARY.md`][glossary] (rendered from the glossary DB)
   - [`Schema export management command`][glossary-schema-export-management-command] reads `shipped (0.0.7)` in the entry and in the Index table.
-  - The entry body describes the shipped contract: `django_strawberry_framework/management/commands/export_schema.py` ships `Command(BaseCommand)` with positional `schema` (dotted path, default symbol name `"schema"`) and optional `--path`; SDL output via `strawberry.printer.print_schema`, with the stdout write, the `--path` file and `print_schema`'s return value the same bytes; a destructive UTF-8 write with a `Wrote schema to <file>` success message; `CommandError` for every failure shape in [Decision 5](#decision-5--commanderror-is-the-commands-only-failure-surface); no `--watch` / `--indent` / JSON mode / settings-backed defaults.
+  - The entry body describes the shipped contract: `django_strawberry_framework/management/commands/export_schema.py` ships `Command(BaseCommand)` with positional `schema` (dotted path, default symbol name `"schema"`) and optional `--path`; SDL output via `strawberry.printer.print_schema`, with the stdout write, the `--path` file and `print_schema`'s return value the same bytes; a destructive UTF-8 write with a `Wrote schema to <file>` success message; `CommandError` for every failure shape in [Decision 5](#decision-5--commanderror-is-the-commands-only-failure-surface), the two argparse shapes under `call_command` and a usage error on the CLI; no `--watch` / `--indent` / JSON mode / settings-backed defaults.
 
 - [`docs/README.md`][readme]
   - Names `manage.py export_schema <dotted.path.to.schema>` beside `manage.py inspect_django_type` as the command that prints or writes the SDL.
