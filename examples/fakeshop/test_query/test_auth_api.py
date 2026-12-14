@@ -9,7 +9,9 @@ Decision 6) makes a second, permission-gated variant of the same fixed-payload
 field unreachable in the single aggregated ``config.schema``, so ALL
 permission-gate coverage lives in ``tests/auth/`` on isolated throwaway schemas
 (the documented placement exception for genuinely-unreachable-live behavior).
-Async colour of login/register uses a ``/graphql-async/`` mount in this module.
+Async colour of login/register uses a ``/graphql-async/`` mount in this module,
+and a ``/graphql-async-request-context/`` mount whose ``get_context`` returns the
+request itself (or ``{"request": request}``).
 A test-local ``/graphql-test/`` holder arms optimizer ``strictness="raise"``
 around a groups-exposing user type so an unplanned relation under ``me`` /
 ``login { node }`` is the ``OptimizerError`` on the wire; shipped ``UserType``
@@ -38,7 +40,7 @@ from django.contrib.auth.models import Group, User
 from django.contrib.sessions.models import Session
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import QuerySet
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.test import AsyncClient, Client, override_settings
 from django.urls import clear_url_caches, path
@@ -58,7 +60,7 @@ from graphql_client import (
 from graphql_client import assert_graphql_success as _graphql_data
 from graphql_client import post_graphql as _post_graphql
 from strawberry import relay
-from typing_extensions import TypedDict, Unpack
+from typing_extensions import TypedDict, Unpack, override
 
 from django_strawberry_framework import (
     DjangoSchema,
@@ -70,7 +72,7 @@ from django_strawberry_framework.auth import current_user, login_mutation
 from django_strawberry_framework.optimizer import DjangoOptimizerExtension
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient
-from django_strawberry_framework.views import DjangoGraphQLView
+from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
 from tests._idioms import UpperCaseNames
 
 if TYPE_CHECKING:
@@ -1163,6 +1165,23 @@ _CURRENT: dict[str, object | None] = {"schema": None}
 _async_shipped_graphql_view = async_schema_view(lambda: config_schema.schema)
 
 
+class _RequestContextView(AsyncDjangoGraphQLView[object, object]):
+    """The async view with ``get_context`` handing resolvers the request itself.
+
+    ``X-Context-Shape: mapping`` wraps it as ``{"request": request}`` instead.
+    """
+
+    @override
+    async def get_context(self, request: HttpRequest, response: HttpResponse) -> object:
+        del response
+        return {"request": request} if request.headers["X-Context-Shape"] == "mapping" else request
+
+
+@wraps(_RequestContextView.as_view())
+async def _request_context_graphql_view(request: HttpRequest) -> HttpResponseBase:
+    return await _RequestContextView.as_view(schema=config_schema.schema)(request)
+
+
 @wraps(DjangoGraphQLView.as_view())
 def _holder_graphql_view(request: HttpRequest) -> HttpResponseBase:
     schema = _CURRENT["schema"]
@@ -1172,6 +1191,7 @@ def _holder_graphql_view(request: HttpRequest) -> HttpResponseBase:
 
 urlpatterns = [
     path("graphql-async/", _async_shipped_graphql_view),
+    path("graphql-async-request-context/", _request_context_graphql_view),
     path("graphql-test/", _holder_graphql_view),
 ]
 
@@ -1181,14 +1201,24 @@ async def _post_async_shipped(
     *,
     variables: Mapping[str, object] | None = None,
     client: AsyncClient | None = None,
+    context_shape: str | None = None,
 ) -> JSONObject:
-    """POST ``query`` against the shipped schema over ``/graphql-async/``."""
+    """POST ``query`` against the shipped schema over ``/graphql-async/``.
+
+    ``context_shape`` posts to the ``_RequestContextView`` mount instead, whose context
+    is the request itself (``"request"``) or ``{"request": request}`` (``"mapping"``).
+    """
+    url = "/graphql-async/" if context_shape is None else "/graphql-async-request-context/"
+    headers: dict[str, object] = (
+        {} if context_shape is None else {"X-Context-Shape": context_shape}
+    )
     with override_settings(ROOT_URLCONF=__name__):
         result = await AsyncTestClient(client=client).query(
             query,
             variables=variables,
+            headers=headers,
             assert_no_errors=False,
-            url="/graphql-async/",
+            url=url,
         )
     assert result.response.status_code == 200
     return response_json(result.response)
@@ -1356,6 +1386,35 @@ async def test_async_login_and_logout_round_trip_the_session() -> None:
     after_logout = await _post_async_shipped(_ME, client=client)
     assert "errors" not in after_logout, after_logout
     assert json_at(after_logout, "data", "me") is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("context_shape", ["request", "mapping"])
+async def test_async_request_context_logs_in_and_out_on_the_django_session(
+    context_shape: str,
+) -> None:
+    """A view whose context is the ``ASGIRequest`` itself serves the Django HTTP transport.
+
+    Django's ASGI request carries its ASGI scope as ``request.scope``, yet its session and
+    actor are the ones ``MIDDLEWARE`` attached to the request, never that scope's: login,
+    ``me`` and logout behave as over the default context, needing no Channels session.
+    """
+    await sync_to_async(create_users)(1)
+    client = AsyncClient()
+    login_payload = await _post_async_shipped(
+        _LOGIN,
+        client=client,
+        variables={"u": "staff_1", "p": TEST_USER_PASSWORD},
+        context_shape=context_shape,
+    )
+    assert "errors" not in login_payload, login_payload
+    assert json_at(login_payload, "data", "login", "node", "username") == "staff_1"
+    me_payload = await _post_async_shipped(_ME, client=client, context_shape=context_shape)
+    assert "errors" not in me_payload, me_payload
+    assert json_at(me_payload, "data", "me") == {"username": "staff_1"}
+    logout_payload = await _post_async_shipped(_LOGOUT, client=client, context_shape=context_shape)
+    assert "errors" not in logout_payload, logout_payload
+    assert json_at(logout_payload, "data", "logout") == {"ok": True, "errors": []}
 
 
 @pytest.mark.django_db(transaction=True)

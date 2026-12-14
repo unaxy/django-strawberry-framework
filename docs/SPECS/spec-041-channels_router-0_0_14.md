@@ -265,12 +265,15 @@ genuinely-unreachable-live case, not a live-first weakening
         top-level channels-absent hint ([Error shapes](#error-shapes)).
   - [ ] [`django_strawberry_framework/utils/permissions.py`][utils-permissions]
         — `request_from_info()` recognizes the Strawberry-Channels context shape
-        (a context whose `"request"` value exposes an ASGI scope — through
-        `consumer.scope` for the HTTP consumer's request object, directly through
-        `scope` for the WebSocket consumer, which supplies itself; duck-typed, no
-        `channels` import) and returns `ChannelsRequestAdapter`, a request-like adapter
-        that **wraps** the original context value rather than replacing it: it
-        exposes `.user` / `.session` / `.scope` from the resolved scope explicitly
+        (a context, mapping- or attribute-style, whose `"request"` value is not a
+        Django `HttpRequest` and exposes an ASGI scope, or such a value passed as
+        the context itself — through `consumer.scope` for the HTTP consumer's
+        request object, directly through `scope` for the WebSocket consumer, which
+        supplies itself; duck-typed, no `channels` import; a Django `ASGIRequest`,
+        bare or in the `request` slot, stays the request) and returns
+        `ChannelsRequestAdapter`, a request-like adapter that **wraps** the
+        original context value rather than replacing it: it exposes `.user` /
+        `.session` / `.scope` from the resolved scope explicitly
         (a read that blows up becoming a
         [`ConfigurationError`][glossary-configurationerror] rather than escaping
         raw) and **delegates every other attribute to the wrapped request via
@@ -1114,7 +1117,8 @@ So this card fixes the root cause for the **read** half:
 
 1. **`request_from_info()` recognizes the Channels shape and returns a
    *wrapping* adapter.** A context — mapping-style or attribute-style — whose
-   `request` value exposes an ASGI scope resolves to the [Channels request
+   `request` value is not a Django `HttpRequest` and exposes an ASGI scope, or such
+   a value passed as the context itself, resolves to the [Channels request
    adapter][glossary-channels-request-adapter]
    (`utils/permissions.py::ChannelsRequestAdapter`). **Two scope shapes are recognized,
    both duck-typed** — `utils/permissions.py` imports nothing from `channels`, so

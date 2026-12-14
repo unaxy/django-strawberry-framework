@@ -163,12 +163,14 @@ def _is_request(value: object) -> bool:
 def _request_from_context(context: object) -> object:
     """Resolve every supported Django or Channels request context shape.
 
-    A real request in the ``request`` slot wins; otherwise the context, then its
-    ``request``, is wrapped in a ``ChannelsRequestAdapter`` when it carries an ASGI
-    scope (``_channels_scope``). A mapping context resolves nothing else; an object
-    context falls back to its ``request``, then to itself when it is a request.
+    A context that is itself a request wins, then a real request in its ``request``
+    slot: a Django ``ASGIRequest`` carries its ASGI scope too, so it is never wrapped.
+    Otherwise the context, then its ``request``, is wrapped in a
+    ``ChannelsRequestAdapter`` when it carries an ASGI scope (``_channels_scope``). A
+    mapping context resolves nothing else; an object context falls back to its
+    ``request``.
     """
-    if isinstance(context, ChannelsRequestAdapter):
+    if _is_request(context):
         return context
     request = context.get("request") if is_mapping(context) else getattr(context, "request", None)
     if _is_request(request):
@@ -179,11 +181,7 @@ def _request_from_context(context: object) -> object:
         scope = _channels_scope(carrier)
         if scope is not None:
             return ChannelsRequestAdapter(carrier, scope)
-    if is_mapping(context):
-        return None
-    if request is not None:
-        return request
-    return context if _is_request(context) else None
+    return None if is_mapping(context) else request
 
 
 def request_from_info(info: object, *, family_label: str) -> object:
@@ -194,11 +192,14 @@ def request_from_info(info: object, *, family_label: str) -> object:
     Django test-client default) is also accepted so consumers work without
     bespoke wiring. A normal mapping context whose ``"request"`` value is a
     Django ``HttpRequest`` is equivalent to the attribute form; this is the
-    standard direct-``Schema.execute`` context shape. Strawberry's Channels
-    mapping context is also accepted: its ``"request"`` carries the ASGI scope
-    through ``consumer.scope`` for HTTP or directly through ``scope`` for
-    WebSockets and is wrapped in a ``ChannelsRequestAdapter`` (spec-041 Decision
-    11). Any other shape raises ``ConfigurationError`` naming ``family_label``
+    standard direct-``Schema.execute`` context shape; a Django ``ASGIRequest`` in
+    any of these shapes stays the request although it carries an ASGI scope.
+    Strawberry's Channels context is also accepted, mapping- or attribute-style,
+    or its ``"request"`` value passed as the context itself: a value that is not a
+    Django ``HttpRequest`` and carries the ASGI scope through ``consumer.scope``
+    for HTTP or directly through ``scope`` for WebSockets is wrapped in a
+    ``ChannelsRequestAdapter`` (spec-041 Decision 11). Any other shape raises
+    ``ConfigurationError`` naming ``family_label``
     (``FilterSet`` / ``OrderSet`` / ``DjangoMutation``) so the consumer sees which
     surface failed. The message is **family-neutral** (no ``.apply`` suffix): the
     helper is shared by the filter / order ``apply`` seam AND the mutation
