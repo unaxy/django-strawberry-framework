@@ -14,7 +14,8 @@ Covers the spec-036 surface (``django_strawberry_framework/mutations/sets.py``):
   module globals of ``mutations.inputs``. Matching shapes and overrides reuse
   a class. Distinct classes claiming one name raise ``ConfigurationError``, and the
   ``registry.clear()`` co-clear resets both the input/payload ledger and the
-  declaration registry;
+  declaration registry; a consumer override field declared as ``strawberry.Maybe``
+  raises ``ConfigurationError`` at the bind;
 - the ambiguous vs zero-type primary-type finalize phrasings;
 - the namespace-isolation contract (a mutation ``Meta`` key is not a ``DjangoType``
   ``Meta`` key, Decision 12).
@@ -979,6 +980,72 @@ def test_bind_rejects_strawberry_parsed_globalid_relation_override() -> None:
     assert CreateItem in iter_mutations()
 
     with pytest.raises(ConfigurationError, match=r"Declare 'category_id' as strawberry\.ID"):
+        finalize_django_types()
+
+
+@strawberry.input
+class _MaybeNameInput:
+    name: strawberry.Maybe[str]
+
+
+@strawberry.input
+class _MaybeNullableNamePartial:
+    name: strawberry.Maybe[str | None]
+
+
+@strawberry.input
+class _MaybeCategoryPartial:
+    category_id: strawberry.Maybe[strawberry.ID]
+
+
+@strawberry.input
+class _NestedMaybeNamePartial:
+    name: list[strawberry.Maybe[str]] | None = strawberry.field(default=UNSET)
+
+
+@pytest.mark.parametrize(
+    ("override_key", "override", "attr"),
+    [
+        ("input_class", _MaybeNameInput, "name"),
+        ("partial_input_class", _MaybeNullableNamePartial, "name"),
+        ("partial_input_class", _MaybeCategoryPartial, "category_id"),
+        ("partial_input_class", _NestedMaybeNamePartial, "name"),
+    ],
+    ids=[
+        "create-scalar",
+        "update-nullable-scalar",
+        "update-relay-relation",
+        "nested",
+    ],
+)
+def test_bind_rejects_a_maybe_override_field(
+    override_key: str,
+    override: type[object],
+    attr: str,
+) -> None:
+    """A consumer override field declared as ``strawberry.Maybe`` raises at bind.
+
+    Strawberry hands a provided ``Maybe`` field to the decode as ``Some(value)`` and an
+    omitted one without a default as ``None``, while the decode reads plain values
+    (``UNSET`` omitted, ``None`` an explicit null), so the bind refuses the field at any
+    container depth, on either override slot and over a scalar or a Relay relation alike.
+    """
+    declare_products_primaries()
+    meta_attrs: dict[str, object] = {
+        "model": product_models.Item,
+        "operation": "create" if override_key == "input_class" else "update",
+        override_key: override,
+    }
+
+    class WriteItem(DjangoMutation):
+        Meta = type("Meta", (), meta_attrs)
+
+    assert WriteItem in iter_mutations()
+
+    with pytest.raises(
+        ConfigurationError,
+        match=re.escape(f"Meta.{override_key} declares {[attr]!r} as strawberry.Maybe"),
+    ):
         finalize_django_types()
 
 

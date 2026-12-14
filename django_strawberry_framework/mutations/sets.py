@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeGuard, get_origin
 import strawberry
 from asgiref.sync import sync_to_async
 from strawberry.types import get_object_definition
+from strawberry.types.base import StrawberryContainer, StrawberryMaybe
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.registry import register_subsystem_clear, registry
@@ -146,6 +147,15 @@ def _is_input_type(value: object) -> TypeGuard[type[WithStrawberryObjectDefiniti
     """Return whether the value is a Strawberry input class."""
     definition = get_object_definition(value) if is_class(value) else None
     return definition is not None and definition.is_input
+
+
+def _declares_maybe(strawberry_type: object) -> bool:
+    """Return whether a Strawberry field type wraps ``strawberry.Maybe`` at any container depth."""
+    while isinstance(strawberry_type, StrawberryContainer):
+        if isinstance(strawberry_type, StrawberryMaybe):
+            return True
+        strawberry_type = strawberry_type.of_type
+    return False
 
 
 def _validate_input_class(
@@ -436,7 +446,9 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         A consumer ``input_class`` / ``partial_input_class`` is **merged** with the
         generated input, not a wholesale replacement (the spec-010 relation-override
         contract): it declares the field(s) it customizes under the generated naming
-        scheme (validated at class creation) and the generator fills the rest.
+        scheme (validated at class creation) and the generator fills the rest. A consumer
+        field declared as ``strawberry.Maybe`` raises ``ConfigurationError`` here, since the
+        input decode reads plain values.
         """
         del primary_type  # the model input resolves each RELATED model's primary itself.
         operation_kind = NON_DELETE_OPERATION_INPUT_KIND.get(meta.operation)
@@ -474,6 +486,21 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
                 field.python_name: field
                 for field in consumer_input.__strawberry_definition__.fields
             }
+            # Strawberry hands a provided ``Maybe`` field over as ``Some(value)`` and an
+            # omitted one without a default as ``None``; the decode reads plain values
+            # (``UNSET`` omitted, ``None`` an explicit null).
+            maybe_attrs = sorted(
+                name for name, field in consumer_fields.items() if _declares_maybe(field.type)
+            )
+            if maybe_attrs:
+                raise ConfigurationError(
+                    f"DjangoMutation {cls.__name__}.Meta.{override_attr} declares "
+                    f"{maybe_attrs!r} as strawberry.Maybe, which the input decode does not "
+                    "unwrap: a provided value would reach it as its Some(...) wrapper and an "
+                    "omitted field without a default as an explicit null. Declare a plain type; "
+                    "an optional field defaulting to strawberry.UNSET is left out of the write "
+                    "when omitted.",
+                )
             # Lock each relation override to a Relay target to the generated id's
             # ``strawberry.ID`` core and container shape (spec-036 Decision 10) before the
             # remainder is built. It runs here, not at class creation, because the Relay
