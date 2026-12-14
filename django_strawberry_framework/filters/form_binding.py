@@ -336,13 +336,20 @@ class _BoundFilterForm(forms.Form):
 
 def bound_filter_form_class(
     actual: type[forms.Form],
-    bindings: FilterFormBindings,
+    bindings: FilterFormBindings | None,
 ) -> type[forms.Form]:
     """Keep all consumer form overrides ahead of the actual-widget binding seam.
 
     Bare ``forms.Form`` cannot precede the mixin, which inherits it (no consistent MRO),
     so it is replaced by the mixin; every other form class keeps its place ahead of it.
+    A construction binding no value (``bindings`` ``None`` or empty) keeps ``actual``,
+    unless ``actual`` carries another construction's bindings (a generated form reused as
+    ``Meta.form``): that class is bound to no value instead.
     """
+    if bindings is None or not bindings.values:
+        if not issubclass(actual, _BoundFilterForm):
+            return actual
+        bindings = FilterFormBindings({})
     if issubclass(actual, _BoundFilterForm) and actual._filter_bindings is bindings:
         return actual
     bases = (_BoundFilterForm,) if actual is forms.Form else (actual, _BoundFilterForm)

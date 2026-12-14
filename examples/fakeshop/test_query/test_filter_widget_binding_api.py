@@ -7,6 +7,8 @@ date/time widget cannot split a datetime's text: its masked ``AttributeError``. 
 split range bound whose wall clock in the current time zone leaves years 1..9999 is the
 field's ``FILTER_INVALID`` refusal, an empty-permitted form cleaning itself in ``__init__``
 included. A consumer form cleaned again over new data is asked about that data alone.
+A form class a typed request generated, reused as ``Meta.form``, reads a later raw
+construction's data under its own widget keys alone.
 The native holder orders its branch rows by primary key.
 """
 
@@ -956,6 +958,14 @@ def test_a_form_generated_by_typed_normalization_can_be_reused_as_meta_form() ->
 
     registry.clear()
     assert _post(_schema(ReusedSet), {"pick": "Beta"}) == _expected(("Beta",))
+
+    def raw_names(query: str) -> list[str]:
+        raw = ReusedSet(QueryDict(query), queryset=models.Branch.objects.order_by("pk"))
+        assert raw.is_valid(), raw.errors
+        return list(raw.qs.values_list("name", flat=True))
+
+    assert raw_names("search-pick=Gamma") == ["Gamma"]
+    assert raw_names("pick=Gamma") == list(_NAMES)
 
 
 @pytest.mark.django_db

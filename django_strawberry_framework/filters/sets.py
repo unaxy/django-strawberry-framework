@@ -4303,10 +4303,7 @@ class FilterSet(
         # Adapted from django-filter BaseFilterSet.form (BSD-3-Clause;
         # LICENSE.django-filter). Consumer get_form_class and Meta.form run unchanged.
         if not hasattr(self, "_form"):
-            form_class = self.get_form_class()
-            bindings = self._form_bindings
-            if bindings is not None and bindings.values:
-                form_class = bound_filter_form_class(form_class, bindings)
+            form_class = bound_filter_form_class(self.get_form_class(), self._form_bindings)
             form_class = bind_asking_form_class(
                 form_class,
                 FilterFormAsks(
