@@ -62,6 +62,7 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils.execution_mode import async_execution
+from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 from django_strawberry_framework.utils.querysets import (
     apply_type_visibility_async,
     apply_type_visibility_sync,
@@ -715,14 +716,19 @@ def _make_relation_resolver(
         return reverse_one_to_one_resolver
 
     # Django's descriptor answers a loaded NULL key with ``None`` and no query; a key
-    # missing from ``__dict__`` is deferred (``Model.get_deferred_fields``).
+    # missing from ``__dict__`` is deferred (``Model.get_deferred_fields``). The
+    # ``__dict__`` read is the row's own, so a root served through a Django lazy proxy
+    # (``request.user`` under ``me``) is unwrapped first: the proxy's ``__dict__`` holds none.
     null_fk_attname = (
         field.attname if isinstance(field, models.ForeignKey) and field.null else None
     )
 
     def forward_resolver(root: object, info: Info[object, object]) -> object:
         check_deadline(info)
-        if null_fk_attname is not None and vars(root).get(null_fk_attname, ...) is None:
+        if (
+            null_fk_attname is not None
+            and vars(unwrap_lazy_object(root)).get(null_fk_attname, ...) is None
+        ):
             return None
         context = getattr(info, "context", None)
         # FK-id elision (spec-015 Decision 7) and the N+1 probe both key off the

@@ -4,7 +4,8 @@ A proxy passes ``isinstance`` for the object it wraps only by forwarding
 ``__class__``, which ``utils/_narrowing.py::is_real_instance`` deliberately ignores. The
 wrapped object is read here in exactly two kinds of place. One is where Django
 hands over a real runtime lazy object: ``request.user`` is a
-``SimpleLazyObject``, and what stands behind it reaches the Relay node paths.
+``SimpleLazyObject``, and what stands behind it reaches the Relay node paths and
+the forward-relation resolver's loaded-NULL-key read of the row's ``__dict__``.
 The other is a gate that reads a protocol ``LazyObject`` forwards (``__iter__``,
 ``__len__``, ``__contains__``), which would otherwise read a proxied ``str``
 character by character or a proxied ``set`` in hash order. Elsewhere a proxy

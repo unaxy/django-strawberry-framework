@@ -92,6 +92,7 @@ from config import schema as config_schema
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db.models import Model, Prefetch, QuerySet
+from django.utils.functional import SimpleLazyObject
 from graphql_client import (
     JSONObject,
     RecordCompiledSql,
@@ -552,18 +553,25 @@ def _completed_selects() -> Generator[list[str]]:
 
 @pytest.mark.parametrize("mode", ["warn", "raise"])
 @pytest.mark.parametrize("shape", ["loaded-null", "deferred-fk"])
+@pytest.mark.parametrize("served", ["row", "lazy-proxy"])
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.django_db
 def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
     mode: str,
     shape: str,
+    served: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A loaded NULL nullable FK answers null with no query and no report; a deferred key is reported."""
+    """A loaded NULL nullable FK answers null with no query and no report; a deferred key is reported.
+
+    The same holds for a row served through a Django lazy proxy, the shape ``request.user``
+    reaches ``me`` in: the proxy's own ``__dict__`` holds none of the row's columns.
+    """
     venue = models.Venue.objects.create(name="Empty")
     deferred = shape == "deferred-fk"
     venues = models.Venue.objects.defer("lead_ticket_id") if deferred else models.Venue.objects
-    row = venues.get(pk=venue.pk)
+    loaded = venues.get(pk=venue.pk)
+    row = SimpleLazyObject(lambda: loaded) if served == "lazy-proxy" else loaded
 
     class OrdinaryTicketType(DjangoType):
         class Meta:
@@ -581,7 +589,7 @@ def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
 
     @strawberry.type
     class Query:
-        rows: list[models.Venue] = strawberry.field(
+        rows: list[object] = strawberry.field(
             resolver=lambda: [row],
             graphql_type=list[OrdinaryVenueType],
         )
