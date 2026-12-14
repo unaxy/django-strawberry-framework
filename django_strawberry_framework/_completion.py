@@ -153,23 +153,33 @@ def owned_completion(context: object) -> "Generator[_Settling]":
         _owner.reset(token)
 
 
-async def drain_settling(settling: "_Settling") -> None:
+async def drain_settling(settling: "_Settling", *, cancelled: bool = False) -> None:
     """Await the background futures recorded during this completion window.
 
     When collection raises, graphql-core can settle pending fields or list items in the
-    background. The owner waits for that work before the transaction exits. Cancellation
-    cancels the current future and is re-raised once the recorded work finishes.
+    background. The owner waits for that work before the transaction exits. The owner's
+    own cancellation (``cancelled``), or one arriving during the drain, cancels each
+    recorded future once; one arriving during the drain is re-raised once the recorded
+    work finishes.
     """
-    cancelled = False
+    interrupted = False
     while settling:
         future = settling.pop()
+        if cancelled:
+            _ = future.cancel()
         while not future.done():
             try:
                 _ = await asyncio.wait((future,))
             except asyncio.CancelledError:  # noqa: PERF203 - cleanup must outlast repeated cancellation
-                cancelled = True
-                _ = future.cancel()
-    if cancelled:
+                interrupted = True
+                if not cancelled:
+                    cancelled = True
+                    _ = future.cancel()
+        if not future.cancelled():
+            # A cancelled gather ends holding ``CancelledError``: read it, so asyncio
+            # does not log it as never retrieved.
+            _ = future.exception()
+    if interrupted:
         raise asyncio.CancelledError
 
 

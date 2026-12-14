@@ -339,10 +339,14 @@ class DjangoMutationExecutionContext(CompletionExecutionContext):
             if cancelled:
                 raise asyncio.CancelledError
             with owned_completion(self) as settling:
+                interrupted = False
                 try:
                     return await await_maybe(execute())
+                except asyncio.CancelledError:
+                    interrupted = True
+                    raise
                 finally:
-                    await drain_settling(settling)
+                    await drain_settling(settling, cancelled=interrupted)
 
         caller = getattr(AsyncToSync.executors, "current", None)
 

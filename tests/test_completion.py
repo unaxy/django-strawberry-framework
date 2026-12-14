@@ -259,3 +259,26 @@ async def test_settling_outside_an_owned_window_stays_upstream_background_work()
     assert len(context.background_futures) == 1
     await asyncio.gather(*context.background_futures)
     assert ran == [True]
+
+
+async def test_a_cancelled_drain_reads_the_settled_gather_it_cancelled() -> None:
+    loop = asyncio.get_running_loop()
+    reported: list[dict[str, object]] = []
+    loop.set_exception_handler(lambda _loop, report: reported.append(report))
+    context = object.__new__(completion.CompletionExecutionContext)
+    context.background_futures = set()
+    try:
+        with completion.owned_completion(context) as settling:
+            context.settle_in_background([asyncio.Event().wait()])
+            draining = asyncio.create_task(completion.drain_settling(settling))
+            await asyncio.sleep(0)
+            _ = draining.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await draining
+        # The finished task's frames hold the gather; drop them so collection finalizes it.
+        del draining
+        _ = gc.collect()
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(None)
+    assert reported == []

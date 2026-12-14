@@ -233,6 +233,18 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
             assert CURRENT.state.loader is not None
             return await CURRENT.state.loader.load("k")
 
+    @strawberry.type
+    class SettlingInner:
+        """A synchronous non-null failure after an async sibling the engine settles."""
+
+        @strawberry.field
+        async def late(self) -> str | None:
+            return await late()
+
+        @strawberry.field
+        def refused(self) -> str:
+            raise GraphQLError("SYNC_FAILURE")
+
     async def branch_names() -> "QuerySet[Branch, str]":
         # The QuerySet itself, so list completion reaches the async QuerySet adapter.
         return Branch.objects.order_by("name").values_list("name", flat=True)
@@ -319,6 +331,18 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
             CURRENT.state.release.set()
             await CURRENT.state.drained.wait()
             return "nested-finished"
+
+        @strawberry.field
+        @staticmethod
+        async def settling() -> SettlingInner | None:
+            return SettlingInner()
+
+        @strawberry.field
+        @staticmethod
+        async def pending() -> str | None:
+            """Stay pending until the caller cancels the window."""
+            _ = await asyncio.Event().wait()
+            return None
 
         @strawberry.field
         @staticmethod
@@ -451,6 +475,14 @@ def make_schema(shape: str) -> tuple[strawberry.Schema, str]:
             " result { fast late } errors { field messages } } }"
         ),
     }
+    queries["mutation_settled"] = (
+        'mutation { create(data: {name: "mutation-created"}) {'
+        " result { late refused } errors { field messages } } }"
+    )
+    queries["mutation_settled_pending"] = (
+        'mutation { create(data: {name: "mutation-created"}) {'
+        " result { settling { late refused } pending } errors { field messages } } }"
+    )
     queries["mutation_list"] = (
         'mutation { create(data: {name: "mutation-created"}) {'
         " result { values } errors { field messages } } }"
@@ -804,6 +836,65 @@ async def test_live_cancellation_waits_for_payload_cleanup(
             await asyncio.sleep(0)
         assert not request.done()
         CURRENT.state.cleanup_release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, timeout=15)
+    assert CURRENT.state.drained.is_set()
+    assert CURRENT.state.orm_atomic is True
+    assert CURRENT.state.orm_pk is not None
+    assert not await Branch.objects.aexists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("mutation_shape", ["mutation_settled", "mutation_settled_pending"])
+@pytest.mark.parametrize("cancels", [1, 3])
+async def test_live_cancellation_cancels_a_settled_sibling_once(
+    private_registry: None,
+    mutation_shape: str,
+    cancels: int,
+) -> None:
+    """Caller cancellation cancels an engine-settled sibling once and waits out its cleanup.
+
+    ``refused`` fails synchronously after ``late`` was collected, so the engine settles
+    ``late`` in the background and the window drains it. The cancellation reaches the
+    drain itself (``mutation_settled``) or lands first, while ``pending`` holds the
+    payload open (``mutation_settled_pending``); either way the settled sibling is
+    cancelled, and a repeated cancellation does not interrupt its cleanup.
+    """
+    assert private_registry is None
+    CURRENT.state = CompletionState(
+        started=asyncio.Event(),
+        release=asyncio.Event(),
+        drained=asyncio.Event(),
+        cleanup_started=asyncio.Event(),
+        cleanup_release=asyncio.Event(),
+        initial="deliberate",
+        view="stock",
+        work="cleanup",
+        shape=mutation_shape,
+    )
+    schema, query = make_schema(mutation_shape)
+    CURRENT.state.schema = schema
+    with override_settings(
+        ROOT_URLCONF=__name__,
+        DEBUG=False,
+        MIDDLEWARE=middleware_without_debug_toolbar(),
+    ):
+        request = asyncio.create_task(
+            AsyncTestClient(path="/graphql-async/").query(query, assert_no_errors=False),
+        )
+        assert CURRENT.state.cleanup_started is not None
+        try:
+            await asyncio.wait_for(CURRENT.state.started.wait(), timeout=15)
+            request.cancel()
+            await asyncio.wait_for(CURRENT.state.cleanup_started.wait(), timeout=15)
+            for _ in range(cancels - 1):
+                request.cancel()
+                await asyncio.sleep(0)
+            assert not request.done()
+        finally:
+            # An uncancelled sibling would otherwise hold the window open for good.
+            CURRENT.state.cleanup_release.set()
+            CURRENT.state.release.set()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(request, timeout=15)
     assert CURRENT.state.drained.is_set()
