@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
-from apps.library.models import Book, Genre, LendingDesk, Shelf
+from apps.library.models import Book, Genre, KioskFault, LendingDesk, SelfServeDesk, Shelf
 from apps.scalars.models import ScalarSpecimen
 from django.core.exceptions import FieldDoesNotExist, FieldError
 from django.db import connections, models
@@ -407,13 +407,12 @@ def test_order_columns_downgrade_an_order_over_an_empty_subquery() -> None:
 
 
 def test_order_columns_reject_an_empty_order() -> None:
-    """An empty order downgrades: the lateral branch cannot render ``OVER (ORDER BY )``.
+    """An empty order downgrades to the windowed body.
 
     Not a planner product (``deterministic_order`` always ends in the pk), but
     the strategy seam accepts hand-built requests - and unlike unresolvable
-    names the windowed fallback DOES render a valid orderless window for this
-    shape, so the downgrade keeps the request planned instead of crashing the
-    lateral SQL at fetch time.
+    names the windowed fallback renders a valid orderless window for this
+    shape, so the downgrade keeps the request planned.
     """
     assert _order_columns((), Book.objects.all()) is None
     plan = OptimizationPlan()
@@ -683,7 +682,8 @@ def test_sql_non_scalar_parent_keys_keep_typed_values_rows() -> None:
     queryset = _prefetch_filtered(_shelf_books_request(), "shelf", [Shelf(pk=1)])
     spec = _lateral_spec(queryset)
     _ids, branch = _recognized(queryset, spec)
-    key = models.JSONField()
+    key = ScalarSpecimen._meta.get_field("payload")
+    assert isinstance(key, models.JSONField)
     spec = dataclasses.replace(
         spec,
         parent_link_field=SimpleNamespace(
@@ -1270,6 +1270,34 @@ def test_lateral_execution_deduplicates_parent_ids(monkeypatch: pytest.MonkeyPat
     assert _fetch_lateral_rows(queryset) == []
     _sql, params = facade.scripted_cursor.executed_call()
     assert params == [[1, 2], 1]
+
+
+def test_lateral_execution_binds_a_relation_typed_parent_key_as_one_array(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key stored two multi-table links down binds its ids as one typed array.
+
+    ``KioskFault.kiosk`` targets ``SelfServeDesk.lendingdesk_ptr``, a relation whose
+    column stores ``Venue.id``: the SQL text stays one ``unnest`` parameter whatever the
+    parent count.
+    """
+    queryset = _prefetch_filtered(
+        _request(
+            SelfServeDesk,
+            "faults",
+            child_queryset=KioskFault.objects.only("id", "kiosk_id"),
+            order_by=("id",),
+        ),
+        "kiosk",
+        [SelfServeDesk(pk=4), SelfServeDesk(pk=7), SelfServeDesk(pk=9)],
+    )
+    facade = _PostgresFacade(rows=[])
+    monkeypatch.setattr(lateral_fetch, "connections", {"default": facade})
+    assert _fetch_lateral_rows(queryset) == []
+    sql, params = facade.scripted_cursor.executed_call()
+    assert 'FROM unnest(%s::bigint[]) AS "__dst_parents"("kiosk_id")' in sql
+    assert "VALUES" not in sql
+    assert params == [[4, 7, 9], 1]
 
 
 def test_parent_id_deduplication_handles_hashable_and_unhashable_values() -> None:

@@ -63,11 +63,13 @@ every identifier the outer query adds passes through
 ``connection.ops.quote_name`` and every VALUE (parent ids, row-number bounds)
 is a query parameter; nothing user-controlled is interpolated.
 
-Scalar parent keys use one typed Postgres array parameter, keeping SQL text and
-parameter count constant as the parent page grows. JSON, array, range, and
-other non-scalar/custom key types use individually prepared typed ``VALUES``
-rows instead: wrapping those values in a second array changes psycopg's
-adaptation semantics and was the source of incorrect parent-key fidelity.
+A parent key whose stored field has one of the scalar internal types the
+module lists (a relation-typed key read through to the field it stores) binds
+as one typed Postgres array parameter, keeping SQL text and parameter count
+constant as the parent page grows. Every other key type (JSON, array, range,
+any internal type the list does not name) uses individually prepared typed
+``VALUES`` rows instead: wrapping those values in a second array changes
+psycopg's adaptation semantics.
 """
 
 from __future__ import annotations
@@ -145,9 +147,10 @@ LATERAL_SQL_STEM = "__dst"
 LATERAL_PARENT_ALIAS = f"{LATERAL_SQL_STEM}_parents"
 LATERAL_WINDOW_ALIAS = f"{LATERAL_SQL_STEM}_window"
 
-# Django scalar field identities that psycopg can safely adapt as one Postgres
-# array parameter after per-element ``get_db_prep_value``. Unknown/custom and
-# structured field types deliberately take the typed ``VALUES`` fallback.
+# Internal types of the Django scalar fields psycopg can safely adapt as one
+# Postgres array parameter after per-element ``get_db_prep_value``, read off the
+# field a key column stores (``ForeignKey.get_col`` resolves a relation-typed
+# target to it). Every other internal type takes the typed ``VALUES`` fallback.
 _ARRAY_BINDABLE_PARENT_FIELD_TYPES = frozenset(
     {
         "AutoField",
@@ -242,8 +245,9 @@ def build_lateral_sql(
     matches no row. Every value the outer query adds - the parent ids and every
     row-number bound - is a parameter. ``parent_cast`` (the parent link
     column's ``db_type``, e.g. ``"bigint"``) types the parent relation.
-    Scalar target fields bind all ids as one typed array parameter through
-    ``unnest``; structured or unknown target fields use one typed ``VALUES``
+    A key whose stored field has a listed scalar internal type (a relation-typed
+    target read through to the field it stores) binds all ids as one typed array
+    parameter through ``unnest``; any other key uses one typed ``VALUES``
     parameter per id so field-specific adapters retain their value semantics.
     ``None`` leaves parent values to the driver's parameter typing and thus
     uses ``VALUES``. Each id goes through the parent-link field's own
@@ -273,10 +277,12 @@ def build_lateral_sql(
     prepared_parent_ids = [
         object_result(adapt, value, connection, prepared=False) for value in parent_ids
     ]
+    # Django resolves a relation-typed target (a multi-table child's parent link,
+    # a one-to-one primary key) to the field its column stores.
+    stored_field = spec.parent_link_field.target_field.get_col(spec.parent_link_table).output_field
     use_parent_array = (
         parent_cast is not None
-        and spec.parent_link_field.target_field.get_internal_type()
-        in _ARRAY_BINDABLE_PARENT_FIELD_TYPES
+        and stored_field.get_internal_type() in _ARRAY_BINDABLE_PARENT_FIELD_TYPES
     )
     params: list[object] = [prepared_parent_ids] if use_parent_array else list(prepared_parent_ids)
     range_plan = window_range_plan(
@@ -719,16 +725,11 @@ def _order_columns(
     ``SQLCompiler.get_order_by`` runs on a clone of ``queryset``'s query ordered
     by ``order_by`` alone, so a name, an ``F``, an ``asc()`` / ``desc()``
     expression and a trimmed relation key (``shelf__pk`` is ``shelf_id``) each
-    resolve to the ``Col`` Django orders by. The lateral builder renders plain
-    ``"column ASC/DESC"`` entries (what Django emits on Postgres for those
-    terms, so window row numbers cannot drift from the windowed body's); a term
-    that resolves to anything else downgrades to windowed: an expression that
-    is not a bare column, explicit ``nulls_first`` / ``nulls_last``, or a column
-    on a joined alias (a relation traversal, a multi-table inheritance parent
-    column). An EMPTY order downgrades too: the lateral branch cannot render
-    ``OVER (ORDER BY )`` (or an ``ORDER BY  LIMIT`` page), while the windowed
-    body it mirrors renders a valid orderless window for the same request. A
-    relation name arrives as the planner expanded it
+    resolve to the ``Col`` Django orders by. A term that resolves to anything
+    else downgrades to windowed: an expression that is not a bare column,
+    explicit ``nulls_first`` / ``nulls_last``, or a column on a joined alias (a
+    relation traversal, a multi-table inheritance parent column). An EMPTY order
+    downgrades too. A relation name arrives as the planner expanded it
     (``utils/querysets.py::expand_relation_order``); an order the compiler
     refuses raises Django's own error here, and one holding a term that can match
     nothing (``EmptyResultSet``) downgrades. A random order never arrives: the
