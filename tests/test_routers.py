@@ -1260,8 +1260,8 @@ def _instrument_consumer_close(monkeypatch: pytest.MonkeyPatch) -> _CloseProbe:
     ``_ConnectionRevocation`` -> the adapter's ``close`` -> ``consumer.close``, so
     this is the real production chain with only its final ASGI hop replaced. The
     rows that use it are about what the package does when that hop misbehaves,
-    which is unobservable from any other vantage point - a second close is a
-    silent no-op under a real server and a second output message under
+    which is unobservable from any other vantage point - what a second close does
+    depends on the server, it is a second output message under
     ``channels.testing``, and neither tells the caller anything.
     """
     probe = _CloseProbe()
@@ -5943,7 +5943,7 @@ async def test_a_teardown_that_raises_still_settles_the_close_and_propagates(
 #
 # Every row above measures the frames the client can read up to the close. These
 # measure the ordered TRANSPORT log instead, which is the only vantage point from
-# which "the 4403 was the last thing written" is a statement at all - and the one
+# which "nothing followed the 4403" is a statement at all - and the one
 # the delegated frame path can be judged from, since a delegated frame never
 # reaches the outbound checkpoint and so leaves no trace in ``_OutboundGateProbe``.
 # ---------------------------------------------------------------------------
@@ -5951,11 +5951,11 @@ async def test_a_teardown_that_raises_still_settles_the_close_and_propagates(
 
 @pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])
 @pytest.mark.django_db(transaction=True)
-async def test_nothing_is_written_to_the_socket_after_the_revocation_close(
+async def test_a_revoked_operation_writes_nothing_after_the_revocation_close(
     subprotocol: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The connection contract: the ``4403`` is the LAST thing the package writes.
+    """A revoked operation's ending puts nothing on the transport after the ``4403``.
 
     A revoked operation's result loop ends NORMALLY - the stop-aware result source
     returns rather than cancelling - so upstream carries straight on to its own
@@ -5978,6 +5978,11 @@ async def test_nothing_is_written_to_the_socket_after_the_revocation_close(
     operation, and on the legacy protocol a cancelled operation answers with a
     ``complete`` of its own. So "nothing after the close" has to survive the
     teardown, not merely the revocation.
+
+    The row sends no client frame after the revocation. Closes are not gated by
+    revocation, so a close the connection's message handling issues afterwards
+    would still reach the transport; what this row pins is that the revoked
+    operation and the teardown add nothing.
 
     Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
     sibling: ``examples/fakeshop/test_query/test_transport_api.py``.

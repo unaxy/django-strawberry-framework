@@ -52,11 +52,14 @@ so a control frame cannot overtake a concurrent revocation decision.
 
 Delegation is not unconditional, though, and the condition is the connection's
 own state rather than the frame's type: **once the revocation is DECIDED the
-adapter writes nothing further to the socket at all**, delegated frames included.
+adapter's ``send_json`` writes no further frame**, delegated frames included.
 Ending a revoked operation's result loop normally means upstream proceeds to its
 own ``complete``, which would otherwise be delegated straight through and land
 AFTER this module's ``4403`` - a control frame on a socket the package says it
-terminated. The adapter's ``send_json`` carries the whole ruling, including why
+terminated. Closes are not gated by revocation: a close the connection's message
+handling issues afterwards still passes the adapter's ``close``, and what the
+client observes then depends on the server. The adapter's ``send_json`` carries
+the whole ruling, including why
 the cut-off is the decision rather than the committed close. The information-bearing
 path performs the actor validation; the delegated control path only uses the same
 lease to serialize its state check with the asynchronous write.
@@ -1466,16 +1469,16 @@ def build_revalidating_consumer_class(
         # the way the handler hooks above annotate theirs.
         @override
         async def send_json(self, message: Mapping[str, object]) -> None:
-            """Revalidate an information-bearing frame; write nothing once revoked.
+            """Revalidate an information-bearing frame; send no frame once revoked.
 
             Two arms, and only the first is an authorization decision. An
             information-bearing frame goes to the outbound checkpoint, which
             validates the connection's actor under its lease. Every other frame is
             upstream's own to write - until this connection's revocation has been
-            DECIDED, after which this adapter writes nothing at all.
+            DECIDED, after which this method writes nothing at all.
 
             **The invariant the second arm enforces: once the revocation is
-            decided, the package puts no further frame on this socket.** A revoked
+            decided, no JSON frame reaches this socket.** A revoked
             operation's result loop ends NORMALLY (the stop-aware result source
             returns rather than cancelling), so upstream proceeds to its own
             end-of-operation frame - ``run_operation``'s ``complete`` on
@@ -1501,6 +1504,9 @@ def build_revalidating_consumer_class(
 
             The close itself is unaffected: ``_ConnectionRevocation`` reaches the
             transport through the adapter's ``close``, never through ``send_json``.
+            Closes are not gated by revocation: a close the connection's message
+            handling issues afterwards still passes ``close``, which this method
+            never sees.
 
             **Delegated control frames use the same lease as protected sends.** The
             revoked read and the actual ``send_json`` must be one critical section:
@@ -1511,7 +1517,7 @@ def build_revalidating_consumer_class(
             lease makes the decision and the send mutually exclusive; a ping or
             keep-alive can therefore wait behind one session read or protected
             send, which is the deliberate head-of-line cost of the stronger
-            "nothing after revocation" invariant.
+            "no JSON frame after revocation" invariant.
             """
             if message.get("type") not in _INFORMATION_BEARING_FRAME_TYPES:
                 async with actor_lease(self.ws_consumer.scope):

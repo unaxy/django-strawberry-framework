@@ -555,7 +555,7 @@ attempt task. A third-party cancellation would propagate a `CancelledError` in p
 caller's exception; it is unreachable through any supported seam, because `attempt.cancel()`
 occurs once in the package, inside `settle`.
 
-**Why nothing is written once revocation is decided.** A revoked operation's result loop ends
+**Why no JSON frame is written once revocation is decided.** A revoked operation's result loop ends
 *normally*, so upstream proceeds to its own end-of-operation `complete` — a frame the revocation
 itself produces. Delegating it would commit a control frame **after** the `4403`, and an ASGI
 send past the protocol's open state raises inside upstream's own operation task, which logs it
@@ -575,8 +575,8 @@ and re-raises, so every revoked subscription would report a worker-task error.
   frame can pass the read, suspend in upstream's asynchronous send, and commit after another
   task has published the revocation decision. The delegated arm therefore reads the state and
   sends under the connection's actor lease, accepting that a ping or keep-alive can wait behind
-  one session read or protected send — the head-of-line cost of the "nothing after revocation"
-  invariant. (The stop-aware result source's read is lease-free: a stale `False` there costs one
+  one session read or protected send — the head-of-line cost of the "no JSON frame after
+  revocation" invariant. (The stop-aware result source's read is lease-free: a stale `False` there costs one
   more value, which the outbound checkpoint then refuses under the lease.)
 - **Routing the close itself through the same gate.** Rejected as a category error: the close
   reaches the transport through the adapter's `close`, not through `send_json`, so it is

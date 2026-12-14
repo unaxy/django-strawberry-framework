@@ -221,7 +221,7 @@ Each top-level item maps to one commit / PR.
         ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
         "The close is a state machine").
   - [ ] The derived adapter's delegated arm is conditional: once the revocation is
-        **decided** it writes nothing further to the socket, delegated connection-control frames
+        **decided** its `send_json` writes no further frame, delegated connection-control frames
         included, so the end-of-operation `complete` upstream emits when a revoked operation's
         result loop ends is dropped rather than committed after the `4403`. The delegated arm
         reads the latch and writes under the connection's actor lease, so a control frame cannot
@@ -636,9 +636,10 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   operation `error` frame an already-running subscription tries to send. Detection is
   event-boundary-driven: a socket sitting idle is not interrupted at the instant an external
   logout happens, and it has no authorization capability while idle. From the decision onward
-  the package writes nothing more to that socket — not the suppressed payload, and not the
-  `complete` the ended operation would otherwise produce — so the `4403` close is the last frame
-  a client observes
+  no JSON frame reaches that socket — not the suppressed payload, and not the `complete` the
+  ended operation would otherwise produce. Closes are not gated by revocation: a close the
+  connection's message handling issues afterwards still passes the adapter's `close`, and what
+  the client observes then depends on the server
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)).
 - **A WebSocket handshake is validated on `Host` *and* `Origin`, as two separate checks.**
   A hostile `Host` is denied against Django's own `ALLOWED_HOSTS` boundary before
@@ -717,10 +718,11 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   past that bound the connection is abandoned with the outbound gate still refusing every
   information-bearing frame — the refusal never depends on the close having reached the wire
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
-  "The close is a state machine"). And once the revocation is decided the client sees
-  **nothing further from the package at all** — not the pending payload, and not the
-  end-of-operation `complete` upstream produces when the revoked operation's result loop ends —
-  so the `4403` close is the last thing on the wire.
+  "The close is a state machine"). And once the revocation is decided **no further JSON frame
+  is written** — not the pending payload, and not the end-of-operation `complete` upstream
+  produces when the revoked operation's result loop ends. Closes are not gated by revocation: a
+  close the connection's message handling issues afterwards still passes the adapter's `close`,
+  and what the client observes then depends on the server.
 - **Cross-origin or missing-`Origin` WebSocket handshake** — denied by
   `AllowedHostsOriginValidator` before the GraphQL protocol starts.
 - **Hostile-`Host` WebSocket handshake** — denied by the package's
@@ -1644,8 +1646,8 @@ semantics and take no actor validation — they carry no operation payload, and 
 would price keep-alives as authorization events.
 
 **Delegation is not unconditional, and the condition is the connection's state rather than the
-frame's type: once revocation is DECIDED the adapter writes nothing further to this socket at
-all**, delegated frames included. That arm is not tidiness. Ending a revoked operation's result
+frame's type: once revocation is DECIDED the adapter's `send_json` writes no further frame to
+this socket**, delegated frames included. That arm is not tidiness. Ending a revoked operation's result
 loop *normally* — which is what the stop-aware result source below does — means upstream
 proceeds to its own end-of-operation frame (`run_operation`'s `complete` on
 `graphql-transport-ws`, `handle_async_results`' on legacy `graphql-ws`), which is not
@@ -1660,7 +1662,9 @@ that window is a frame written to a connection the package has already refused �
 is not guaranteed to commit at all, since an attempt may raise and a connection whose attempt
 bound is spent stays abandoned, so keying on the commit would leave exactly the connections
 that *could not* be closed still emitting. The close itself is unaffected: the state machine
-reaches the transport through the adapter's `close`, never through `send_json`.
+reaches the transport through the adapter's `close`, never through `send_json`. Closes are
+not gated by revocation: a close the connection's message handling issues afterwards still
+passes the adapter's `close`, and what the client observes then depends on the server.
 
 **The delegated arm shares the lease, not the validation.** The revoked read and the
 delegated `send_json` run as one critical section under the connection's actor lease: without
@@ -1668,7 +1672,7 @@ it a control frame could pass the read, suspend inside upstream's asynchronous s
 after another task published the decision, breaking the connection-wide cut-off. The arm
 performs no session read, so a `ping` or keep-alive costs no database work; it can wait behind
 one in-flight session read or protected send, which is the deliberate head-of-line cost of the
-"nothing after revocation" invariant.
+"no JSON frame after revocation" invariant.
 
 **The seam is `GraphQLWSConsumer.websocket_adapter_class`, and it is a class attribute, not
 a patch.** Upstream instantiates it **by name**, once per connection, at
@@ -2591,18 +2595,20 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
   and `close` goes out through the adapter's own `close`, which does not pass through
   `send_json` at all. The one control frame a revoked operation reliably produces is
   `complete`, which both protocols emit when a result loop **ends normally** — which is how a
-  revoked operation ends — and it is **not** delivered: the adapter writes
+  revoked operation ends — and it is **not** delivered: the adapter's `send_json` writes
   nothing at all once the revocation is decided, so `complete` is dropped in the same arm as
   every other delegated frame rather than landing after the `4403`
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
   "Delegation is not unconditional").
-- **Once revocation is decided the package writes nothing further to the socket.** The
+- **Once revocation is decided no further JSON frame reaches the socket.** The
   suppression covers frames the adapter otherwise delegates untouched, because an end-of-operation
   `complete` committed after the `4403` would contradict the close, and because an ASGI send past
   the protocol's open state raises inside upstream's own operation task — which logs and re-raises
   it, so every revoked subscription would report a worker-task error. The delegated arm reads
   the latch and writes under the connection's actor lease, so a control frame cannot commit
-  after a concurrently published decision; it performs no session read
+  after a concurrently published decision; it performs no session read. Closes are not gated
+  by revocation: a close the connection's message handling issues afterwards still passes the
+  adapter's `close`, and what the client observes then depends on the server
   ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
   "Delegation is not unconditional").
 - **A revoked operation ends itself, and the ending is bounded.** The outbound checkpoint
@@ -3240,8 +3246,8 @@ Every generated doc is regenerated from its source, never hand-edited.
       caller's cancellation is honoured; exactly one `4403` ever reaches the wire; and
       information-bearing frames stay refused in every state, so the refusal never depends on
       the close having been committed.
-- [ ] Once revocation is **decided** the package puts no further frame on the socket, including
-      the connection-control frames the adapter otherwise delegates — proven on the
+- [ ] Once revocation is **decided** the adapter's `send_json` puts no further frame on the
+      socket, including the connection-control frames it otherwise delegates — proven on the
       end-of-operation `complete` upstream emits when a revoked operation's result loop ends,
       which must not be committed after the `4403` and must not surface as a worker-task error —
       with the cut-off keyed on the decision rather than on the committed close, and the
