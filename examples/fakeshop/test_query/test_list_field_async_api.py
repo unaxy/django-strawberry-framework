@@ -386,6 +386,95 @@ async def test_async_completion_prefers_the_asynchronous_protocol() -> None:
     assert json_at(payload, "data", "f") == ["async"]
 
 
+class _BranchesBothProtocols:
+    """A non-queryset list source offering both protocols over branch rows it already holds.
+
+    Each read records the protocol it used and whether an event loop was running there.
+    """
+
+    def __init__(
+        self,
+        sync_rows: list[library_models.Branch],
+        async_rows: list[library_models.Branch],
+        reads: list[tuple[str, bool]],
+    ) -> None:
+        self.sync_rows = sync_rows
+        self.async_rows = async_rows
+        self.reads = reads
+
+    def __iter__(self) -> Iterator[library_models.Branch]:
+        self.reads.append(("sync", _event_loop_running()))
+        return iter(self.sync_rows)
+
+    def __aiter__(self) -> AsyncIterator[library_models.Branch]:
+        self.reads.append(("async", _event_loop_running()))
+        rows = self.async_rows
+
+        async def gen() -> AsyncIterator[library_models.Branch]:
+            for row in rows:
+                yield row
+
+        return gen()
+
+
+def _event_loop_running() -> bool:
+    """Whether the calling thread is running an event loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("resolver_colour", ["sync", "async"])
+async def test_async_list_field_windows_a_both_protocols_source_synchronously(
+    resolver_colour: str,
+) -> None:
+    """A ``DjangoListField`` source offering both protocols is read through its synchronous one.
+
+    The raw-list seam windows a ``resolver=`` value that is neither a ``QuerySet`` nor a
+    ``Manager`` before completion and asks for the asynchronous protocol only of an async-only
+    source, so under the asynchronous executor the field answers the synchronous protocol's
+    row, read on the event loop, for a plain ``def`` and an ``async def`` resolver alike, with
+    and without a window.
+    """
+    synchronous = await sync_to_async(library_models.Branch.objects.create)(
+        name="sync-row",
+        city="Boston",
+    )
+    asynchronous = await sync_to_async(library_models.Branch.objects.create)(
+        name="async-row",
+        city="Boston",
+    )
+    reads: list[tuple[str, bool]] = []
+
+    def _source(_root: object, _info: strawberry.Info[object, object]) -> _BranchesBothProtocols:
+        return _BranchesBothProtocols([synchronous], [asynchronous], reads)
+
+    async def _async_source(
+        root: object,
+        info: strawberry.Info[object, object],
+    ) -> _BranchesBothProtocols:
+        return _source(root, info)
+
+    @strawberry.type
+    class _BothProtocolsListQuery:
+        branches: list[library_schema.BranchType] = DjangoListField(
+            library_schema.BranchType,
+            resolver=_source if resolver_colour == "sync" else _async_source,
+        )
+
+    schema = DjangoSchema(query=_BothProtocolsListQuery, config=strawberry_config())
+    for document in ("{ branches { name } }", "{ branches(limit: 5) { name } }"):
+        reads.clear()
+        payload = await _post_async(schema, document)
+        assert "errors" not in payload, payload
+        names = [json_at(row, "name") for row in json_list(payload, "data", "branches")]
+        assert names == ["sync-row"], document
+        assert reads == [("sync", True)], document
+
+
 @pytest.mark.django_db(transaction=True)
 async def test_async_get_queryset_is_awaited(monkeypatch: pytest.MonkeyPatch) -> None:
     """An ``async def get_queryset`` runs under the async view, not the sync skip."""

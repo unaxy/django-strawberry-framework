@@ -1376,8 +1376,13 @@ with one answering `False` for its synchronous executor only
 choice follows the executor the operation runs on, never the ambient loop. Under the
 asynchronous executor a `QuerySet` any resolver returns to a list field - a plain `def` root's,
 a nested resolver's - is therefore fetched through Django's `QuerySet.__aiter__` off the event
-loop, as is any other value offering both protocols; the synchronous executor iterates it
-through `__iter__`.
+loop, as is any other value offering both protocols that reaches completion; the synchronous
+executor iterates it through `__iter__`. A value a `DjangoListField` `resolver=` returns that
+is neither a `QuerySet` nor a `Manager` but offers the synchronous protocol does not reach
+completion as returned: the raw-list seam windows it through that protocol first (Decision 8),
+on either executor and whatever the resolver's colour, so a value offering both protocols is
+read through its synchronous one. Under the asynchronous executor that read runs on the event
+loop, where a source whose iteration reads the database raises `SynchronousOnlyOperation`.
 `QuerySet.__aiter__` fetches through `_fetch_all` and never calls `__iter__`, so a project
 `QuerySet` subclass's `__iter__` override is not used on the asynchronous executor, the list
 field's own queryset included. Completion moves the row fetch only: a resolver body still
@@ -2221,6 +2226,10 @@ off the loop.
 pins the boundary Decision 5 states, and graphql-core completes a value offering both protocols
 asynchronously:
 `examples/fakeshop/test_query/test_list_field_async_api.py::test_async_completion_prefers_the_asynchronous_protocol`.
+A `DjangoListField` source offering both protocols is windowed through its synchronous one,
+on the event loop, under the asynchronous executor for a plain `def` and an `async def`
+`resolver=` alike (Decision 12):
+`examples/fakeshop/test_query/test_list_field_async_api.py::test_async_list_field_windows_a_both_protocols_source_synchronously`.
 The package tier pins what no request isolates: a plain root's plan hop happening only when a
 plan is built
 (`tests/optimizer/test_extension.py::test_resolve_hops_a_sync_root_under_the_async_executor_only_to_build_a_plan`).

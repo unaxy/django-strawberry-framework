@@ -297,8 +297,8 @@ executor bug.
 graphql-core's, and its asynchronous executor completes a value exposing `__aiter__` through
 it. Strawberry turns that off for its synchronous executor only, so a synchronous operation
 nested inside an asynchronous one keeps synchronous completion. Any value offering both
-protocols completes the same way, a Django `QuerySet` included, so the package adds no
-completion rule of its own for a resolver's return value.
+protocols that reaches completion completes the same way, a Django `QuerySet` included, so the
+package adds no completion rule of its own for it.
 
 *Rejected - the optimizer as the completion owner:* wrapping the planned root queryset in
 `DjangoOptimizerExtension` would serve only roots the optimizer sees, so a schema without the
