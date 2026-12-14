@@ -11,7 +11,8 @@ answers ``True`` for a fragment spread merely named ``edges``.
 
 :func:`apply` rebinds the ``strawberry.relay.types`` global that branch reads to
 ``connection.py::_page_requested``, which answers by the two fields matched by the
-Python names they were declared under. ``strawberry.relay.utils`` keeps its own
+Python names they were declared under, searched at any depth below the resolved
+field as upstream's check searches. ``strawberry.relay.utils`` keeps its own
 binding. The ``DjangoConnection`` offset page reaches the check through
 ``connection.py::_consume_fallback``; the keyset page in
 ``connection.py::_resolve_keyset_connection`` asks ``_page_requested`` itself.

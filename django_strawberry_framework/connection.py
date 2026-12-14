@@ -110,6 +110,7 @@ from .optimizer.selections import (
     connection_has_next_page_selected,
     connection_page_selected,
     connection_total_count_selected,
+    included_field_selections,
 )
 from .registry import register_subsystem_clear, registry
 from .resource_policy import check_deadline
@@ -1148,11 +1149,14 @@ def _connection_field_requested(info: Info[object, object], selected: _Selection
 def _page_requested(info: Info[object, object]) -> bool:
     """Return whether the query selects the connection's ``edges`` or ``pageInfo``.
 
-    Matched by Python name through the shared per-selection primitive
-    ``optimizer/selections.py::connection_page_selected``, so the answer holds
-    under any wire names the schema publishes. Strawberry's
-    ``strawberry/relay/utils.py::should_resolve_list_connection_edges`` matches
-    the wire names ``edges`` / ``pageInfo`` and answers ``False`` when a
+    Searched at any depth below the field ``info`` resolves, as Strawberry's
+    ``strawberry/relay/utils.py::should_resolve_list_connection_edges`` searches,
+    so a ``ListConnection.resolve_connection`` a parent field's resolver calls
+    with its own ``info`` still finds the page selected a level or more down.
+    Each level is matched by Python name through the shared per-selection
+    primitive ``optimizer/selections.py::connection_page_selected``, so the
+    answer holds under any wire names the schema publishes. Strawberry's check
+    matches the wire names ``edges`` / ``pageInfo`` and answers ``False`` when a
     ``NameConverter`` respells both (``page_info`` under
     ``auto_camel_case=False``), which serves an empty page with
     ``hasNextPage: false``; it also matches a fragment spread named ``edges``. The
@@ -1160,7 +1164,17 @@ def _page_requested(info: Info[object, object]) -> bool:
     the offset check ``_strawberry_patches.py::apply`` rebinds to this function
     therefore ask this alone.
     """
-    return _connection_field_requested(info, connection_page_selected)
+    raw_info = _raw_resolve_info(info)
+    pending: list[ConvertedSelection] = [
+        *ast_to_converted_selections(raw_info, raw_info.field_nodes),
+    ]
+    while pending:
+        selection = pending.pop()
+        if connection_page_selected(selection):
+            return True
+        children: Sequence[ConvertedSelection] = getattr(selection, "selections", None) or []
+        pending.extend(included_field_selections(children))
+    return False
 
 
 #: ``ListConnection``'s own definition, whose name and description ``DjangoConnection``

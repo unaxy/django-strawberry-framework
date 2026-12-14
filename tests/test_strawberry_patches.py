@@ -9,18 +9,25 @@ respells still reads its rows - is earned over real HTTP in
 ``examples/fakeshop/test_query/test_library_api.py``
 (``test_snake_case_page_info_only_page_reports_has_next_page``) and
 ``examples/fakeshop/test_query/test_connection_names_api.py``. The rows here pin
-its install lifecycle, the upstream call shape it refuses to run without, and the
-``APPLY_UPSTREAM_PATCHES`` opt-out.
+its install lifecycle, the upstream call shape it refuses to run without, the
+``APPLY_UPSTREAM_PATCHES`` opt-out, and the depth the rebound check searches on a
+plain Strawberry ``ListConnection`` a parent field's resolver builds.
 """
+
+from collections.abc import Iterator
 
 import pytest
 import pytest_django
+import strawberry
+from strawberry import relay
 from strawberry.relay import types as relay_types
 from strawberry.relay import utils as relay_utils
+from strawberry.schema.config import StrawberryConfig
 
 from django_strawberry_framework import _strawberry_patches as patches
 from django_strawberry_framework.connection import _page_requested
 from django_strawberry_framework.utils._narrowing import read_attr
+from tests._idioms import json_at, json_list, json_object
 
 
 def _installed_check() -> object:
@@ -92,3 +99,90 @@ def test_apply_respects_the_upstream_patch_opt_out(
     patches.apply()
 
     assert _installed_check() is relay_utils.should_resolve_list_connection_edges
+
+
+@strawberry.type
+class _Fruit(relay.Node):
+    code: relay.NodeID[int]
+    name: str
+
+
+@strawberry.type
+class _Basket:
+    fruits: relay.ListConnection[_Fruit]
+
+
+#: Every row ``_fruits`` hands out, appended as the connection pulls it.
+_PULLED: list[int] = []
+
+
+def _fruits() -> Iterator[_Fruit]:
+    for code in range(3):
+        _PULLED.append(code)
+        yield _Fruit(code=code, name=f"fruit-{code}")
+
+
+@strawberry.type
+class _BasketQuery:
+    @strawberry.field
+    def basket(self, info: strawberry.Info) -> _Basket:
+        page = relay.ListConnection[_Fruit].resolve_connection(_fruits(), info=info, first=2)
+        # A sync-iterable source resolves synchronously, never to an awaitable.
+        assert isinstance(page, relay.ListConnection)
+        return _Basket(fruits=page)
+
+
+@pytest.mark.parametrize(
+    ("auto_camel_case", "document", "page_key"),
+    [
+        (True, "{ basket { fruits { edges { node { name } } } } }", "edges"),
+        (True, "{ basket { fruits { pageInfo { hasNextPage } } } }", "pageInfo"),
+        (False, "{ basket { fruits { page_info { has_next_page } } } }", "page_info"),
+    ],
+    ids=["edges", "page-info", "snake-page-info"],
+)
+def test_a_page_selected_below_the_resolved_field_is_served(
+    *,
+    auto_camel_case: bool,
+    document: str,
+    page_key: str,
+) -> None:
+    """A connection a parent's resolver builds reads the page selected a level down.
+
+    The rebound check searches below the field the resolver's ``info`` names, as
+    upstream's does, and matches the page fields by Python name at that depth.
+    """
+    _PULLED.clear()
+    config = StrawberryConfig(auto_camel_case=auto_camel_case)
+    schema = strawberry.Schema(query=_BasketQuery, config=config)
+
+    result = schema.execute_sync(document)
+
+    assert result.errors is None, result.errors
+    assert _PULLED == [0, 1, 2]
+    page = json_at(result.data, "basket", "fruits", page_key)
+    if page_key == "edges":
+        names = [json_at(edge, "node", "name") for edge in json_list(page)]
+        assert names == ["fruit-0", "fruit-1"]
+    else:
+        assert list(json_object(page).values()) == [True]
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "{ basket { fruits { __typename } } }",
+        "{ basket { fruits { ...edges } } } fragment edges on FruitConnection { __typename }",
+    ],
+    ids=["typename", "spread-named-edges"],
+)
+def test_a_page_unselected_below_the_resolved_field_pulls_no_row(document: str) -> None:
+    """Nothing under ``edges`` / ``pageInfo`` at any depth: the source is never pulled."""
+    _PULLED.clear()
+    schema = strawberry.Schema(query=_BasketQuery)
+
+    result = schema.execute_sync(document)
+
+    assert result.errors is None, result.errors
+    assert result.data == {"basket": {"fruits": {"__typename": "FruitConnection"}}}
+    assert _PULLED == []
