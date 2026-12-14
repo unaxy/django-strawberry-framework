@@ -187,6 +187,7 @@ from django_strawberry_framework.utils.typing import (
 from django_strawberry_framework.utils.write_transaction import (
     authorization_phase,
     base_locked_queryset,
+    base_visible_queryset,
     check_instance_write_alias,
     conflict_error,
     located_row_vanished,
@@ -893,14 +894,16 @@ def locate_instance(
     the caller maps it to a not-found ``FieldError`` on ``id``, indistinguishable
     from a hidden row (no existence leak). An ``async def get_queryset`` met here
     raises ``SyncMisuseError`` (``apply_type_visibility_sync`` closes the
-    coroutine first).
+    coroutine first). The row is read through the model's base manager constrained by
+    the visibility queryset reduced to a pk subquery (``base_visible_queryset``), so a
+    visible row is located once however many times the hook's joins yield it.
 
     **Row lock (``Meta.select_for_update``, default True).**
-    The lock is a base-manager ``SELECT ... FOR UPDATE`` constrained by the visibility queryset reduced to a
-    pk subquery (``base_locked_queryset``) - never ``select_for_update()`` attached to the
-    consumer's own queryset, whose joins / unions / annotations a ``FOR UPDATE`` cannot legally
-    carry. Visibility is still enforced (a hidden row is absent from the subquery: not locked,
-    not found), and the lock is acquired inside the pipeline's transaction. A row the lock
+    The lock is ``SELECT ... FOR UPDATE`` on that base-manager read (``base_locked_queryset``) -
+    never ``select_for_update()`` attached to the consumer's own queryset, whose joins /
+    unions / annotations a ``FOR UPDATE`` cannot legally carry. Visibility is still enforced
+    (a hidden row is absent from the subquery: not locked, not found), and the lock is
+    acquired inside the pipeline's transaction. A row the lock
     waited on is confirmed by a fresh visibility read (``rows_visible_after_lock``), so a row a
     concurrent commit hid during the wait is not found either. On a backend without
     ``SELECT ... FOR UPDATE`` support (e.g. sqlite) Django silently skips the clause, so this is
@@ -916,7 +919,11 @@ def locate_instance(
         ),
         alias,
     )
-    queryset = base_locked_queryset(model, alias, visible) if select_for_update else visible
+    queryset = (base_locked_queryset if select_for_update else base_visible_queryset)(
+        model,
+        alias,
+        visible,
+    )
     try:
         instance = queryset.get(pk=node_id)
     except model.DoesNotExist:

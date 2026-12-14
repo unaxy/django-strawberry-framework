@@ -2111,8 +2111,8 @@ def test_locate_instance_loads_the_row_under_the_hook_fetch_mode(
 
     The locked locate reads the row through the base manager filtered by the visible
     primary keys, a queryset the hook never touched; it carries the visible queryset's
-    mode, so the row loads its relations as a read of it does. The unlocked locate reads
-    through the sealed visible queryset itself.
+    mode, so the row loads its relations as a read of it does. The unlocked locate reads the
+    same base-manager query without the lock.
     """
     seed_data(1)
     catalog_categories = categories_from_seed(("__fixture_category_0__", False))
@@ -2464,18 +2464,23 @@ def _write_located(
 
 
 def test_locate_instance_opt_out_skips_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``select_for_update=False`` locates through the (pinned) visibility queryset, unlocked."""
+    """``select_for_update=False`` reads the pinned visible pks through the base manager, unlocked."""
     sentinel = product_models.Category(pk=7)
     get = MagicMock(return_value=sentinel)
-    select_for_update = MagicMock()
-    pinned_qs = MagicMock(name="pinned_qs", get=get, select_for_update=select_for_update)
+    located_qs = MagicMock(name="located_qs", get=get)
+    base_visible = MagicMock(return_value=located_qs)
+    base_locked = MagicMock()
+    pinned_qs = MagicMock(name="pinned_qs")
     using = MagicMock(return_value=pinned_qs)
     visible_qs = MagicMock(name="visible_qs", using=using)
     visible_qs._db = None
+    model = MagicMock(name="model")
 
-    monkeypatch.setattr(mutation_resolvers, "model_for", _fresh_mock)
+    monkeypatch.setattr(mutation_resolvers, "model_for", _returning(model))
     monkeypatch.setattr(mutation_resolvers, "initial_queryset", _noop)
     monkeypatch.setattr(mutation_resolvers, "apply_type_visibility_sync", _returning(visible_qs))
+    monkeypatch.setattr(mutation_resolvers, "base_visible_queryset", base_visible)
+    monkeypatch.setattr(mutation_resolvers, "base_locked_queryset", base_locked)
 
     result = mutation_resolvers.locate_instance(
         DjangoType,
@@ -2486,7 +2491,8 @@ def test_locate_instance_opt_out_skips_the_lock(monkeypatch: pytest.MonkeyPatch)
     )
     assert result is sentinel
     using.assert_called_once_with("default")
-    select_for_update.assert_not_called()
+    base_visible.assert_called_once_with(model, "default", pinned_qs)
+    base_locked.assert_not_called()
     get.assert_called_once_with(pk=7)
 
 

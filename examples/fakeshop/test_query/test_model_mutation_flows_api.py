@@ -1137,6 +1137,99 @@ def test_update_locks_its_located_row_only_when_select_for_update_is_on(
     ), locked_reads
 
 
+def _sibling_joined_item_schema(
+    *,
+    select_for_update: bool,
+) -> tuple[DjangoSchema, type[DjangoType]]:
+    """Holder ``updateItem`` / ``deleteItem`` over a hook that joins each item's siblings."""
+
+    class CategoryNode(DjangoType):
+        class Meta:
+            model = product_models.Category
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+
+    class ItemNode(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[product_models.Item],
+            info: strawberry.Info[object, object],
+        ) -> QuerySet[product_models.Item]:
+            # A to-many hop: an item is yielded once per item of its category.
+            return queryset.filter(category__items__isnull=False)
+
+        class Meta:
+            model = product_models.Item
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+
+    lock = select_for_update
+
+    class UpdateItem(DjangoMutation):
+        class Meta:
+            model = product_models.Item
+            operation = "update"
+            permission_classes = []
+            select_for_update = lock
+
+    class DeleteItem(DjangoMutation):
+        class Meta:
+            model = product_models.Item
+            operation = "delete"
+            permission_classes = []
+            select_for_update = lock
+
+    @strawberry.type
+    class Mutation:
+        update_item = DjangoMutationField(UpdateItem)
+        delete_item = DjangoMutationField(DeleteItem)
+
+    del CategoryNode
+    finalize_django_types()
+    return _schema(Mutation), ItemNode
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("operation", ["update", "delete"])
+@pytest.mark.parametrize("select_for_update", [True, False], ids=["locked", "unlocked"])
+def test_a_row_the_hook_yields_twice_is_located_once(
+    *,
+    operation: str,
+    select_for_update: bool,
+) -> None:
+    """An update or delete locates a visible row however many times the hook's join yields it.
+
+    ``ItemNode.get_queryset`` filters across the category's items, so an item sharing its
+    category with a second item is yielded twice. The locate reads it as one row with the
+    row lock on or off: the rename commits, and the delete removes the row and returns it.
+    """
+    seed_data(2)
+    item = product_models.Item.objects.earliest("pk")
+    assert product_models.Item.objects.filter(category_id=item.category_id).count() == 2
+    schema, item_type = _sibling_joined_item_schema(select_for_update=select_for_update)
+    item_id = global_id_for(item_type, item.pk)
+
+    if operation == "update":
+        payload = _post(
+            schema,
+            'mutation($id: ID!){ updateItem(id: $id, data: {name: "Renamed"}){ '
+            "node{ name } errors{ field } } }",
+            {"id": item_id},
+        )
+        assert payload == {"data": {"updateItem": {"node": {"name": "Renamed"}, "errors": []}}}
+        assert product_models.Item.objects.get(pk=item.pk).name == "Renamed"
+    else:
+        payload = _post(
+            schema,
+            "mutation($id: ID!){ deleteItem(id: $id){ node{ name } errors{ field } } }",
+            {"id": item_id},
+        )
+        assert payload == {"data": {"deleteItem": {"node": {"name": item.name}, "errors": []}}}
+        assert not product_models.Item.objects.filter(pk=item.pk).exists()
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("transport", ["sync", "async"])
 def test_permission_and_write_hooks_share_the_request_mutation_instance(transport: str) -> None:
