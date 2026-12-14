@@ -2060,6 +2060,16 @@ def _refuse_widget_reading_other_keys(
     )
 
 
+def _requires_value(filter_instance: Filter) -> bool:
+    """Whether ``filter_instance`` is flagged ``required`` (django-filter's ``extra``).
+
+    Its lookup is published non-null (``convert_filter_to_input_annotation``) and with no
+    default (``_build_input_fields``): GraphQL admits no ``null`` default on a non-null input
+    field, so a request naming the lookup's head supplies its value.
+    """
+    return bool(dict_of(filter_instance.extra).get("required", False))
+
+
 def convert_filter_to_input_annotation(
     filter_instance: Filter,
     model_field: ModelField | None,
@@ -2116,7 +2126,7 @@ def convert_filter_to_input_annotation(
             "that pair. List the lookups in Meta.fields dict form (one input field per "
             "lookup), or keep the filter on a FilterSet the schema does not serve.",
         )
-    required = bool(dict_of(filter_instance.extra).get("required", False))
+    required = _requires_value(filter_instance)
 
     def _pk_multi(matched: Filter) -> object:
         element = _relation_identity_annotation(matched, model_field, filterset_cls)
@@ -2993,9 +3003,9 @@ def _build_input_fields(
         python_attr: str,
         lookup_bag: Mapping[str, FormKeyedFilter],
     ) -> tuple[object, str]:
-        # Leaf path: build a per-field operator-bag input class. Every
-        # operator-bag leaf is optional (``optional_field_kwargs``); an
-        # omitted ``default`` would build a REQUIRED field.
+        # Leaf path: build a per-field operator-bag input class. Every lookup
+        # defaults to ``None`` (``optional_field_kwargs``) but a required filter's,
+        # which is non-null and takes no default (``_requires_value``).
         bag_name = filterset_cls.type_name_for(python_attr)
         bag_specs: list[tuple[str, object, dict[str, object]]] = []
         for lookup, (_form_key, leaf_filter) in lookup_bag.items():
@@ -3013,9 +3023,10 @@ def _build_input_fields(
                 owner_definition,
                 filterset_cls,
             )
-            bag_specs.append(
-                (lookup_python_attr, annotation, optional_field_kwargs(lookup_wire_name)),
-            )
+            field_kwargs = optional_field_kwargs(lookup_wire_name)
+            if _requires_value(published):
+                del field_kwargs["default"]
+            bag_specs.append((lookup_python_attr, annotation, field_kwargs))
         bag_class = build_input_class(
             bag_name,
             bag_specs,

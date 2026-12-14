@@ -1323,10 +1323,10 @@ def build_strawberry_input_class(
     Strawberry field description.
 
     The annotation controls GraphQL nullability. The field kwargs control the
-    omission default. A non-null field with no default requires a value;
-    a default can allow omission without making the annotation nullable.
+    omission default. A non-null field with no default requires a value, and
+    GraphQL admits no ``None`` default on a non-null field.
     Write builders use ``strawberry.UNSET`` to represent omission after widening
-    an annotation. Filter and order builders supply ``None``. Strawberry's
+    an annotation. Filter and order builders supply ``None`` to a nullable field. Strawberry's
     input dataclass fields are keyword-only, so a required field can follow a
     defaulted field.
 

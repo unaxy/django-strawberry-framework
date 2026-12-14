@@ -8,7 +8,9 @@ binds the set all the same, so an omitted ``filter:`` answers what ``filter: {}`
 answers. A set with no required own filter keeps its unbound reading and its query
 counts (a child's required leaf copied flat included), an iterable ``resolver=``
 return passes through, and an enabled flat copy that takes the own required key stays
-the copy.
+the copy. A required filter's lookup is published non-null with no default, so
+introspection answers it and a request naming the filter without its value fails
+validation.
 """
 
 import asyncio
@@ -23,6 +25,7 @@ from django.db import connection
 from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
 from django_filters import BooleanFilter, CharFilter
+from graphql import get_introspection_query
 from graphql_client import (
     JSONObject,
     SchemaMount,
@@ -305,6 +308,53 @@ def test_a_required_own_filter_given_its_key_answers_rows_over_http(transport: s
         transport=transport,
     )
     assert _names(payload) == ["Closed Review"]
+
+
+_REQUIRED_BAG = "OmissionPeriodicalFilterNameReqFilterInputType"
+_EMPTY_REQUIRED_BAG = "query { periodicals(filter: {nameReq: {}}) { edges { node { name } } } }"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("required", [True, False], ids=["required", "optional"])
+def test_a_required_own_filter_publishes_its_lookup_non_null_with_no_default_over_http(
+    *,
+    required: bool,
+) -> None:
+    """Introspection answers every field, the required lookup ``String!`` with no default.
+
+    GraphQL admits no ``null`` default on a non-null input field, so the required lookup
+    takes none and a request naming the filter without its value is refused when the
+    document is validated; an optional lookup stays ``String`` defaulting to ``null``.
+    """
+    _seed()
+    schema = _schema(_periodical_set(required=required))
+    payload = _post(schema, get_introspection_query())
+    assert "errors" not in payload, payload
+    (bag,) = (
+        json_object(entry)
+        for entry in json_list(payload, "data", "__schema", "types")
+        if json_object(entry).get("name") == _REQUIRED_BAG
+    )
+    (lookup,) = (json_object(field) for field in json_list(bag, "inputFields"))
+    expected_type = (
+        {
+            "kind": "NON_NULL",
+            "name": None,
+            "ofType": {"kind": "SCALAR", "name": "String", "ofType": None},
+        }
+        if required
+        else {"kind": "SCALAR", "name": "String", "ofType": None}
+    )
+    assert json_object(lookup, "type") == expected_type, lookup
+    assert lookup.get("defaultValue") == (None if required else "null"), lookup
+    empty_bag = _post(schema, _EMPTY_REQUIRED_BAG)
+    if required:
+        (message,) = (json_str(error, "message") for error in json_list(empty_bag, "errors"))
+        assert _REQUIRED_BAG in message, empty_bag
+        assert "required field 'exact'" in message, empty_bag
+        assert empty_bag.get("data") is None, empty_bag
+    else:
+        assert _names(empty_bag) == _ALL
 
 
 @pytest.mark.django_db
