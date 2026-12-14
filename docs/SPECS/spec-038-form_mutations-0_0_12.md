@@ -327,7 +327,8 @@ package-internal; Slice 4 is the live consumer surface.
     through the related primary `DjangoType.get_queryset` (both branches) and
     converted by `to_field_name`
     (`obj.serializable_value(field.to_field_name)`, or `obj.pk` when the field sets
-    none) before landing under the form field name, a hidden target, a visible one
+    none; a field that is no model-choice field takes the key the relation stores) before
+    landing under the form field name, a hidden target, a visible one
     whose stored `to_field` key is `NULL`, or one an id matches only through the key
     column's collation, → field-keyed `FieldError`;
     **construct** the form once via the overridable
@@ -619,7 +620,7 @@ metaclass-options surface the package replaces with a nested `class Meta`.
 | graphene-django `DjangoModelFormMutation` **full** update (a bound form over the raw input) | **partial** update: each omitted field disabled on the form bound to the located instance, so it cleans its stored value ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | deliberate divergence — matches the package's own `036` `PartialInput` contract |
 | graphene-django form file fields (multipart `request.FILES` → form `files=`) | `Upload` input typing + the `data=` / `files=` decode split + `form_class(data=, files=, instance=)` ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | shipped — runtime correctness owned here (raw multipart live test) |
 | graphene-django [`get_form` / `get_form_kwargs`][upstream-forms-mutation] (constructor-kwarg seam) | `get_form_kwargs(info, *, data, files, instance=None)` / `get_form(...)` hooks (default the package kwargs) + schema-time discovery via `form_class.base_fields` / `get_form_fields()` ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth) / [Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)) | shipped — parity seam for migrated forms needing `user` / request / tenant |
-| graphene-django relation visibility (none — form's own queryset only) | every relation id (Relay + raw pk) visibility-checked through the related primary `get_queryset` before the form, then `to_field_name`-converted ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)) | package security invariant beyond graphene parity (the `036` contract, raw-pk gap closed) |
+| graphene-django relation visibility (none — form's own queryset only) | every relation id (Relay + raw pk) visibility-checked through the related primary `get_queryset` before the form, then projected to its form key (a model-choice field's `to_field_name`, else the key the relation stores) ([Decision 7](#decision-7--form-field--strawberry-input-mapping-the-form-is-the-input-source-of-truth)) | package security invariant beyond graphene parity (the `036` contract, raw-pk gap closed) |
 | graphene `MutationOptions` / `ClientIDMutation` / `__init_subclass_with_meta__` | rejected for a nested `class Meta` base ([Decision 3](#decision-3--class-meta-surface-not-graphenes-mutationoptions)) | deliberately not borrowed |
 
 ### From `graphene-django` — borrow the user-facing shape
@@ -1258,7 +1259,7 @@ from the related primary [`DjangoType`][glossary-djangotype]'s
 a pk not in that visible set is the same no-existence-leak field-keyed `FieldError`,
 whether it arrived as a `GlobalID` or a raw pk — and (iv) projects the visible object
 to the flavor's bound value. The form's colouring is the `empty_values` skip and the
-`to_field_name` projection below; `decode_field_handlers` /
+form-key projection below; `decode_field_handlers` /
 `decode_provided_fields` own the `UNSET` strip and the `kind` dispatch around it. The
 form's own `queryset` is then a *secondary* guard, not the only one.
 
@@ -1270,7 +1271,9 @@ GraphQL id fail form validation. So after the visibility query yields the visibl
 **object**, the decoder converts it with the form field's own key:
 `obj.serializable_value(field.to_field_name)` when `to_field_name` is set, else
 `obj.pk`, and places that under the form field name (per element for
-`ModelMultipleChoiceField`). The input build admits only a `to_field_name` that names
+`ModelMultipleChoiceField`). A field that is no model-choice field (a scalar field over a
+relation column, Decision 7) is handed the key the relation stores instead
+(`django_strawberry_framework/forms/resolvers.py::_form_key_of`). The input build admits only a `to_field_name` that names
 one row the decoded row carries: unset, `""`, `"pk"`, or a concrete field of the target,
 by name or attname, that is unique on its own (`unique=True`, a one-field
 `unique_together` entry, or a `UniqueConstraint` over it alone with no condition:
@@ -1541,7 +1544,8 @@ whose own docstring pins it and which every write flavor rides.
    branches** (a hidden / unseeable target is the same field-keyed `FieldError`, no
    existence leak; so is a visible target whose stored `to_field` key is `NULL`, and one
    the id matches only through the key column's collation, `names_row`), and
-   lands the object's `to_field_name` value (default `obj.pk`) under the form field name (`{form_field_name: value}` / `{form_field_name: [value,
+   lands the object's `to_field_name` value (default `obj.pk`; for a field that is no
+   model-choice field, the key the relation stores) under the form field name (`{form_field_name: value}` / `{form_field_name: [value,
    …]}`); a `file` field lands its uploaded value in **`provided_files`**, not
    `provided_data` (the file-routing fix below); a `scalar` choice-enum member is
    unwrapped to its raw value. The split by `kind` is the single point that keeps
@@ -1739,7 +1743,9 @@ whose own docstring pins it and which every write flavor rides.
        its initial as the Python value, never the text `prepare_value` presents: Django's
        own fields take it (`forms.JSONField` and `MultiValueField` return it as is,
        `ModelMultipleChoiceField.clean` reads a list of related rows through its own
-       `prepare_value`, by the `to_field_name` key). A consumer field whose `clean()`
+       `prepare_value`, by the `to_field_name` key). A field over a forward M2M that is no
+       model-choice field reads keys, so the rows `model_to_dict` reads for it are
+       presented as the key each stores, the value a sent list decodes to. A consumer field whose `clean()`
        cannot take its Python initial raises: a `ValidationError` is the omitted field's own
        `FieldError` through `_form_errors_to_field_errors`, nothing written, and any other
        exception propagates as a top-level error. A field whose
@@ -3003,7 +3009,11 @@ behavior reachable through `/graphql/`, package tests own internals.
     scalar, file or other-cardinality relation column, a file field over a scalar or
     relation column and a scalar field over a file column are refused on both inputs, a
     narrowed-out field on an update but not on a create, while a scalar field over a
-    relation column takes the relation's id input, a custom field with a `FileInput`
+    relation column takes the relation's id input and is handed each row's stored key,
+    sent or, over an M2M, omitted on an update, never the row
+    (`tests/forms/test_resolvers.py::test_a_scalar_field_over_a_relation_column_is_handed_the_sent_rows_key`,
+    `tests/forms/test_resolvers.py::test_an_omitted_multiple_choice_field_over_an_m2m_cleans_the_stored_rows_keys`),
+    a custom field with a `FileInput`
     widget builds over a file column, or as an `Upload` with no column, and a text widget
     asking for a multipart form stays a `String`
     (`tests/forms/test_inputs.py::test_field_of_another_kind_than_its_column_is_refused`,
@@ -3534,7 +3544,8 @@ The completion contract.
    related primary `DjangoType.get_queryset` (both branches), and converted by
    `to_field_name`
    (`obj.serializable_value(field.to_field_name)`, or `obj.pk` when the field sets
-   none) before landing under the form field name; a hidden target, a visible one
+   none; a field that is no model-choice field takes the key the relation stores) before
+   landing under the form field name; a hidden target, a visible one
    whose stored `to_field` key is `NULL`, or one an id matches only through the key
    column's collation (pinned live by
    `examples/fakeshop/test_query/test_write_id_exact_value_api.py::test_a_collation_only_id_names_no_row_at_a_write_site`),

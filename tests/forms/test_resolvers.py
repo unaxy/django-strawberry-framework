@@ -26,7 +26,8 @@ by field name or ``attname`` (its ``null`` error); a consumer ``ValidationError`
 raised before the row saves (mapped as raised); a refused save of a sibling row
 or a failure after the row saved (the ``"__all__"`` envelope); a retried save
 (the attempt that raised is read); a ``ModelForm.save()`` override over a
-client-assigned key; fields whose widget reads several form-data keys
+client-assigned key; a field that is no model-choice field over a relation column, handed the
+row's key sent or omitted; fields whose widget reads several form-data keys
 (PostgreSQL's ``SplitArrayField``, a consumer ``MultiValueField``); and an update
 omitting a column through consumer code fakeshop's forms do not declare (a lossy
 ``DateField`` subclass, a ``disabled`` field, a hook's bound value or fresh copy of the
@@ -112,6 +113,7 @@ from django_strawberry_framework.utils._narrowing import (
     dict_of,
     enum_value,
     list_of,
+    mapping_get,
     pk_of,
     read_attr,
     require_instance,
@@ -1802,6 +1804,153 @@ def test_partial_update_reports_an_omitted_fks_unresolvable_stored_key(
         assert errors == []
         assert written == ("Suite 9", None if stored == "null" else genre.name)
     assert _table_reads(captured, "library_genre") == reads
+
+
+def _scalar_over_relation_case(case: str) -> tuple[type[DjangoModelFormMutation], models.Model]:
+    """Build an update whose form reads a relation column through a field that is no model-choice field.
+
+    Each form's ``clean_<field>`` records the value it is handed (``_handed``) and resolves the
+    row itself, as a form posted from HTML does.
+    """
+    branch = library_models.Branch.objects.create(name=_uniq("Br"))
+    shelf = library_models.Shelf.objects.create(code=_uniq("Sh"), branch=branch)
+    located: models.Model
+    case_form: type[forms.BaseForm]
+    if case == "integer-over-fk":
+
+        class ShelfIdForm(forms.ModelForm[library_models.Book]):
+            shelf = forms.IntegerField()
+
+            class Meta:
+                model = library_models.Book
+                fields = ("title", "shelf")
+
+            def clean_shelf(self) -> library_models.Shelf:
+                _HANDED_KEYS.append(_handed(self, "shelf"))
+                return library_models.Shelf.objects.get(pk=self.cleaned_data["shelf"])
+
+        case_form = ShelfIdForm
+        located = library_models.Book.objects.create(title="Orig", shelf=shelf)
+    elif case == "text-over-to-field-fk":
+
+        class GenreNameForm(forms.ModelForm[library_models.PatronProfile]):
+            favorite_genre = forms.CharField()
+
+            class Meta:
+                model = library_models.PatronProfile
+                fields = ("address_2", "favorite_genre")
+
+            def clean_favorite_genre(self) -> library_models.Genre:
+                _HANDED_KEYS.append(_handed(self, "favorite_genre"))
+                return library_models.Genre.objects.get(name=self.cleaned_data["favorite_genre"])
+
+        case_form = GenreNameForm
+        patron = library_models.Patron.objects.create(name=_uniq("Patron"))
+        located = library_models.PatronProfile.objects.create(patron=patron)
+    else:
+
+        class GenreChoicesForm(forms.ModelForm[library_models.Book]):
+            genres = forms.MultipleChoiceField(
+                choices=lambda: [(g.pk, g.name) for g in library_models.Genre.objects.all()],
+            )
+
+            class Meta:
+                model = library_models.Book
+                fields = ("title", "genres")
+
+            def clean_genres(self) -> models.QuerySet[library_models.Genre]:
+                _HANDED_KEYS.append(_handed(self, "genres"))
+                return library_models.Genre.objects.filter(pk__in=self.cleaned_data["genres"])
+
+        case_form = GenreChoicesForm
+        located = library_models.Book.objects.create(title="Orig", shelf=shelf)
+
+    for model in (library_models.Shelf, library_models.Genre):
+        type(
+            f"{model.__name__}KeyedT",
+            (DjangoType,),
+            {"Meta": type("Meta", (), {"model": model, "fields": ("id",), "primary": True})},
+        )
+
+    class UpdateRow(DjangoModelFormMutation):
+        class Meta:
+            form_class = case_form
+            operation = "update"
+            permission_classes = []
+
+    return UpdateRow, located
+
+
+_HANDED_KEYS: list[tuple[object, object]] = []
+
+
+def _handed(form: forms.BaseForm, name: str) -> tuple[object, object]:
+    """Return the value bound for ``name`` (``None`` when omitted) and the value it cleaned to."""
+    data: Mapping[str, object] = form.data
+    return mapping_get(data, form.add_prefix(name)), form.cleaned_data[name]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "case",
+    ["integer-over-fk", "text-over-to-field-fk", "multiple-choice-over-m2m"],
+)
+def test_a_scalar_field_over_a_relation_column_is_handed_the_sent_rows_key(case: str) -> None:
+    """A sent relation id reaches a field that is no model-choice field as its row's key.
+
+    The field resolves the key itself (``forms/inputs.py::require_column_kind_agreement``
+    admits it), so the decode hands it what an HTML form posts for the row: the key the
+    relation stores, the pk for ``Book.shelf`` and ``Book.genres``, the genre name for the
+    ``to_field="name"`` ``PatronProfile.favorite_genre``, never the row object.
+    """
+    _HANDED_KEYS.clear()
+    target = library_models.Shelf.objects.create(
+        code=_uniq("Sh"),
+        branch=library_models.Branch.objects.create(name=_uniq("Br")),
+    )
+    genres = [library_models.Genre.objects.create(name=_uniq("Genre")) for _ in range(2)]
+    mutation, located = _scalar_over_relation_case(case)
+    cases: dict[str, tuple[dict[str, object], object]] = {
+        "integer-over-fk": ({"shelfId": saved_pk(target)}, saved_pk(target)),
+        "text-over-to-field-fk": ({"favoriteGenreId": saved_pk(genres[0])}, genres[0].name),
+        "multiple-choice-over-m2m": (
+            {"genres": [saved_pk(genre) for genre in genres]},
+            [saved_pk(genre) for genre in genres],
+        ),
+    }
+    data, handed = cases[case]
+    published = ("address_2",) if case == "text-over-to-field-fk" else ("id",)
+    assert _update_through_schema(mutation, located, data, fields=published) == []
+    assert [bound for bound, _cleaned in _HANDED_KEYS] == [handed]
+    located.refresh_from_db()
+    if case == "integer-over-fk":
+        assert read_attr(located, "shelf_id") == saved_pk(target)
+    elif case == "text-over-to-field-fk":
+        assert read_attr(located, "favorite_genre_id") == genres[0].name
+    else:
+        book = require_instance(located, library_models.Book)
+        assert sorted(book.genres.values_list("pk", flat=True)) == sorted(
+            saved_pk(genre) for genre in genres
+        )
+
+
+@pytest.mark.django_db
+def test_an_omitted_multiple_choice_field_over_an_m2m_cleans_the_stored_rows_keys() -> None:
+    """An update omitting a ``MultipleChoiceField`` over ``Book.genres`` keeps the stored genres.
+
+    ``model_to_dict`` reads the M2M as its related rows; the field reads keys, so the omitted
+    field's initial is each stored row's key, as a sent value decodes to, and it cleans.
+    """
+    _HANDED_KEYS.clear()
+    mutation, located = _scalar_over_relation_case("multiple-choice-over-m2m")
+    genre = library_models.Genre.objects.create(name=_uniq("Genre"))
+    book = require_instance(located, library_models.Book)
+    book.genres.set([genre])
+    assert _update_through_schema(mutation, located, {"title": "New"}) == []
+    assert [(None, [str(saved_pk(genre))])] == _HANDED_KEYS
+    book.refresh_from_db()
+    assert book.title == "New"
+    assert list(book.genres.values_list("pk", flat=True)) == [saved_pk(genre)]
 
 
 @pytest.mark.django_db

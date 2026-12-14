@@ -330,8 +330,9 @@ def decode_visible_relation(
     via ``visible_related_object`` - a hidden / missing row is the SAME
     field-keyed ``FieldError`` (hidden and missing indistinguishable, no
     existence leak); (iv) ``project(obj)`` reduces the visible object to the
-    flavor's bound-data value (the form's ``to_field_name`` key, the serializer's
-    ``obj.pk``). ``index`` is the id's position when a caller maps this over a
+    flavor's bound-data value (the form's form key, ``forms/resolvers.py::_form_key_of``:
+    a model-choice field's ``prepare_value``, any other field the key the relation stores;
+    the serializer's ``obj.pk``). ``index`` is the id's position when a caller maps this over a
     relation-id list; it keys the type-check's text error to that element.
 
     ``key_attname`` is the column the relation stores when it is not the related pk
@@ -341,9 +342,9 @@ def decode_visible_relation(
     the flavor binds.
 
     Returns ``(projected, None)`` on success or ``(None, FieldError)``. The
-    form MULTI decoder maps this per element (it needs the object for
-    ``to_field_name``). The model and serializer MULTI decoders share
-    ``decode_visible_relation_ids`` (one ``pk__in`` visibility query) instead.
+    form MULTI decoder maps this per element (it projects each object to its form
+    key). The model and serializer MULTI decoders share ``decode_visible_relation_ids``
+    (one ``pk__in`` visibility query) instead.
     """
     if skip(value):
         return value, None
@@ -526,8 +527,8 @@ def relation_into(
     Picks ``multi`` vs ``single`` from ``spec.kind``, calls with the shared
     kwargs (``graphql_name``, ``related_model``, ``key_attname``, ``info``) plus flavor extras
     (the form's ``form_field``), then stores the value. Flavor null / skip /
-    projection policy stays on the decoder (form ``empty_values`` +
-    ``to_field_name``; serializer ``None`` + ``obj.pk`` / batched ids).
+    projection policy stays on the decoder (form ``empty_values`` + the
+    ``_form_key_of`` projection; serializer ``None`` + ``obj.pk`` / batched ids).
     """
 
     def decode(spec: InputFieldSpec, value: object) -> tuple[object, FieldError | None]:
@@ -561,8 +562,8 @@ def decode_field_handlers(
     ``file_dest`` is the form ``provided_files`` split (Django ``files=``);
     omitted, FILE lands in ``dest`` (DRF ``data``). ``extra_handlers`` is the
     serializer nested map (spreads last, so it can override a default kind).
-    Flavor relation decoders stay arguments so form per-element
-    ``to_field_name`` and serializer batched ids cannot drift into a mode flag.
+    Flavor relation decoders stay arguments so the form's per-element form-key
+    projection and serializer batched ids cannot drift into a mode flag.
     The model rider composes its handler map directly from ``decoded_into`` and
     ``relation_into`` instead (its FILE and M2M dest policies replace every default
     but ``RELATION_SINGLE``).

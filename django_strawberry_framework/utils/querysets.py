@@ -2732,9 +2732,9 @@ def visible_related_object(
     ``apply_type_visibility_sync(initial_queryset(...))``), so a writer cannot
     attach a row they could not *see*. Returns the visible object or ``None``
     (hidden / missing - the caller maps ``None`` to the field-keyed ``FieldError``,
-    indistinguishable). The decoder needs the OBJECT (the form converts it to its
-    ``to_field_name`` key; the serializer reduces it to the pk), which the ``036``
-    ``utils/errors.py::relation_field_error`` does not return, so it cannot call
+    indistinguishable). The decoder needs the OBJECT (the form projects it to its form
+    key, ``forms/resolvers.py::_form_key_of``; the serializer reduces it to the pk),
+    which the ``036`` ``utils/errors.py::relation_field_error`` does not return, so it cannot call
     that helper -
     but it reuses the same primitives so the query shape is identical. An ``async
     def get_queryset`` met here raises ``SyncMisuseError``.

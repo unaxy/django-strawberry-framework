@@ -37,7 +37,7 @@ and the form-specific invariants this module owns:
   (``apply_type_visibility_sync(initial_queryset(...))``). The model flavor's
   batched set decoder shares ``decode_visible_relation_ids`` (visibility on
   every branch, including raw pk); the form still maps per element because it
-  needs the related object for ``to_field_name``. A hidden / wrong-model /
+  projects each related object to its form key (``_form_key_of``). A hidden / wrong-model /
   uncoercible id is a field-keyed ``FieldError`` (hidden and missing
   indistinguishable, no existence leak), and so is a visible row whose stored key
   (the column a ``to_field`` relation stores) is ``NULL``, whatever column the form
@@ -45,7 +45,9 @@ and the form-specific invariants this module owns:
   ``to_field_name`` (``obj.serializable_value(field.to_field_name)``, or ``obj.pk``
   when the field sets none; the input build admits only ``pk`` or a concrete field of
   the target unique on its own, ``forms/inputs.py::require_readable_choice_keys``) so
-  the bound form validates by the same key it was built on. The bound form's own field,
+  the bound form validates by the same key it was built on; a field that is no
+  model-choice field (a scalar field over a relation column) gets the key the relation
+  stores (``_form_key_of``). The bound form's own field,
   which an ``__init__`` or ``get_form`` override may rebuild, must query the target model
   (or a subclass) by the same key column, or the request is a ``ConfigurationError``
   before ``is_valid()`` (``_assert_bound_choice_agreement``); a class-level field over
@@ -198,6 +200,7 @@ from __future__ import annotations
 import copy
 from contextlib import contextmanager, nullcontext
 from functools import partial
+from operator import attrgetter
 from typing import TYPE_CHECKING, Literal
 
 from django import forms
@@ -227,6 +230,7 @@ from django_strawberry_framework.utils._narrowing import (
     is_list_or_tuple,
     is_real_instance,
     list_of,
+    pk_of,
     read_attr,
     require,
     require_instance,
@@ -243,8 +247,10 @@ from django_strawberry_framework.utils.query_bind import date_checks_guarded
 from django_strawberry_framework.utils.querysets import sync_pipeline_recourse
 from django_strawberry_framework.utils.relations import (
     choice_key_field,
+    is_forward_many_to_many,
     is_model_class,
     is_single_column_foreign_key,
+    non_pk_relation_key_attname,
 )
 from django_strawberry_framework.utils.typing import _FieldAny, call_forwarded, object_result
 from django_strawberry_framework.utils.widgets import (
@@ -353,6 +359,24 @@ def _stored_key_is_form_key(link: ForeignKeyField, form_field: _ModelChoiceField
     return key == target.name or (key == "pk" and target.primary_key)
 
 
+def _form_key_of(
+    form_field: forms.Field,
+    key_attname: str | None,
+) -> Callable[[models.Model], object]:
+    """Return how ``form_field`` is handed a related row: as the key it reads, never the row.
+
+    A model-choice field's own ``prepare_value``, the key it looks its choice up by
+    (``to_field_name``, else the pk). Any other field over a relation column (a scalar field
+    resolving the key itself, ``forms/inputs.py::require_column_kind_agreement``) reads the
+    key an HTML form posts for the row: the value the relation stores (``key_attname``, the
+    column a ``to_field`` relation stores, else the pk), the value ``model_to_dict`` reads
+    for a stored foreign key.
+    """
+    if is_instance(form_field, _MODEL_CHOICE_FIELD):
+        return form_field.prepare_value
+    return pk_of if key_attname is None else attrgetter(key_attname)
+
+
 def _unrepresentable_choice(
     form_field: forms.Field,
     form_key: object,
@@ -398,18 +422,19 @@ def _decode_form_relation_single(
     ``utils/write_values.py::decode_visible_relation`` spine:
     type-check + pk coercion -> visible object (a hidden / missing / wrong-model
     / uncoercible id is the uniform field-keyed ``FieldError``, closing the
-    raw-pk visibility gap) -> the form-key projection via ``to_field_name``
-    (``ModelChoiceField.prepare_value``). The ``related_model`` is the target the
-    build recorded on the reverse-map spec (``InputFieldSpec.related_model``),
-    from the SAME basis the generated id type used (the backing column's
+    raw-pk visibility gap) -> the form-key projection (``_form_key_of``: a model-choice
+    field's ``prepare_value``, any other field the key the relation stores). The
+    ``related_model`` is the target the build recorded on the reverse-map spec
+    (``InputFieldSpec.related_model``), from the SAME basis the generated id type used (the backing column's
     ``related_model`` for a ``ModelForm`` column, else the form field's
     ``queryset.model``). It is NOT re-derived from ``form_field.queryset.model``
     here: the decode reads the CLASS-level ``base_fields`` field, whose
     ``queryset`` is ``None`` under the request-scoped-choices idiom (a FK declared
     ``ModelChoiceField(queryset=None)`` that assigns the queryset in ``__init__``),
     which would crash with a bare ``AttributeError`` on ``None.model``. The
-    ``form_field`` is still consulted for ``empty_values`` (the skip) and
-    ``to_field_name`` (the projection), both class-level and queryset-independent.
+    ``form_field`` is still consulted for ``empty_values`` (the skip) and for the
+    projection, which its class picks (``_form_key_of``), both class-level and
+    queryset-independent.
 
     An explicit ``null`` (or any of the form field's ``empty_values``) as the WHOLE
     single-relation value is NOT an id to decode: it is a clear / no-value, skipped
@@ -443,7 +468,7 @@ def _decode_form_relation_single(
         info=info,
         async_recourse=_FORM_ASYNC_RECOURSE,
         skip=skip,
-        project=form_field.prepare_value,
+        project=_form_key_of(form_field, key_attname),
         key_attname=key_attname,
     )
     if error is not None or skip(value):
@@ -466,8 +491,8 @@ def _decode_form_relation_multi(
     """Decode an M2M ``list[<id>]`` to a list of form-key values, visibility-checked.
 
     Runs the shared ``decode_visible_relation`` spine over each element (so every member
-    is type-checked, visibility-checked on its own branch, and ``to_field_name``
-    converted) and returns the list under the form field name. Each member is passed
+    is type-checked, visibility-checked on its own branch, and projected to its form key
+    by ``_form_key_of``) and returns the list under the form field name. Each member is passed
     its index, so a text error keys to the element (``boundWith.1``). The first member
     error short-circuits. An empty list is a valid clear.
 
@@ -507,7 +532,7 @@ def _decode_form_relation_multi(
             async_recourse=_FORM_ASYNC_RECOURSE,
             # A relation-id list element is always an id to decode.
             skip=lambda _candidate: False,
-            project=form_field.prepare_value,
+            project=_form_key_of(form_field, key_attname),
             key_attname=key_attname,
             index=index,
         )
@@ -536,7 +561,7 @@ def _decode_form_data(
       scalar leaf ``decode_scalar_leaf`` (text storability preflight +
       choice-enum unwrap).
     - ``RELATION_SINGLE`` / ``RELATION_MULTI`` -> the visibility-checked,
-      ``to_field_name``-converted relation value(s) under ``target_name``.
+      form-key relation value(s) (``_form_key_of``) under ``target_name``.
     - ``FILE`` -> ``provided_files[target_name]`` (NEVER ``data=`` - a bound
       Django form reads uploads from ``files=``).
 
@@ -545,7 +570,7 @@ def _decode_form_data(
     ``utils/write_values.py::decode_provided_fields``; the SCALAR / RELATION /
     FILE store-into-dest handlers are the shared ``decode_field_handlers``
     factories. Flavor coloring stays in the relation decoders (``empty_values``
-    skip + ``to_field_name``) and in ``file_dest=provided_files`` (Django
+    skip + the ``_form_key_of`` projection) and in ``file_dest=provided_files`` (Django
     ``files=``, never ``data=``).
     """
     form_fields = dict(mutation_cls.get_form_fields())
@@ -1204,7 +1229,9 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     longer than a ``SplitArrayWidget``'s ``size``) is that error instead, as a sent one is.
     A field over an editable column ``Meta.fields`` / ``Meta.exclude`` keeps out of the
     ``model_to_dict`` initial, with no initial of its own or the consumer's, gets the
-    column's stored value as ``model_to_dict`` reads it. One field object the form holds
+    column's stored value as ``model_to_dict`` reads it; over a forward M2M, a field that is
+    no model-choice field gets each related row's stored key, never the row
+    (``_form_key_of``). One field object the form holds
     under another name too is a ``ConfigurationError``: disabling it would disable that
     field as well and drop a value sent for it.
     """
@@ -1227,6 +1254,17 @@ def _disable_omitted(form: forms.BaseForm, name: str) -> dict[str, list[Validati
     no_initial = name not in form.initial and read_attr(form_field, "initial") is None
     if column is not None and column.editable and no_initial:
         _put_initial(form, name, object_result(column.value_from_object, instance))
+    # ``model_to_dict`` reads an M2M as its related rows; a field that is no model-choice
+    # field reads keys, so it gets each row's key, as a sent value decodes to (``_form_key_of``).
+    stored = form.initial.get(name)
+    if (
+        is_forward_many_to_many(column)
+        and is_list_or_tuple(stored)
+        and not is_instance(form_field, _MODEL_CHOICE_FIELD)
+    ):
+        key_of = _form_key_of(form_field, non_pk_relation_key_attname(column))
+        keys = [key_of(row) if is_instance(row, models.Model) else row for row in stored]
+        _put_initial(form, name, keys)
     # Django validates a disabled field with this same cached BoundField.initial.
     bound = form[name]
     initial = read_attr(bound, "initial")
