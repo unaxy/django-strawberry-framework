@@ -257,7 +257,9 @@ class NestedSerializerConfig:
     - ``fields`` / ``exclude`` - narrow the NESTED input's field set, validated against the
       nested serializer's writable fields by the SAME ``resolve_effective_serializer_fields``
       machinery the top level uses (mutually exclusive; an unknown / non-writable name fails
-      loud). ``None`` uses the nested serializer's full writable set.
+      loud). ``None`` uses the nested serializer's full writable set. Under a create, a
+      narrowing that drops a required writable field raises
+      (``guard_create_required_serializer_fields``).
     - ``optional_fields`` - force named nested CREATE fields optional (the nested analog of the
       mutation's ``Meta.optional_fields``).
     - ``nested_fields`` - the DEEPER opt-in: a ``{field_name: NestedSerializerConfig}`` map for a
@@ -974,6 +976,7 @@ def guard_create_required_serializer_fields(
     *,
     injected_fields: Iterable[str] | None = None,
     field_map: dict[str, DRFField],
+    nested_field: str | None = None,
 ) -> None:
     """Raise if a create narrowing drops a still-declared required writable serializer field.
 
@@ -984,6 +987,10 @@ def guard_create_required_serializer_fields(
     raises ``ConfigurationError`` naming the dropped required field(s), covering
     both ``Meta.fields`` and ``Meta.exclude``. ``read_only`` / ``HiddenField``
     fields are exempt (already dropped, never required input).
+
+    ``nested_field`` names the opted-in nested serializer field whose create input
+    ``NestedSerializerConfig.fields`` / ``exclude`` narrowed (``_resolve_nested_field``):
+    a nested level has no injection seam, so every required field it drops raises.
 
     **The explicit injection contract.** ``injected_fields``
     names the fields a ``get_serializer_injected_data`` override supplies
@@ -1004,6 +1011,13 @@ def guard_create_required_serializer_fields(
         name for name, field in writable_serializer_fields(field_map).items() if field.required
     }
     dropped = sorted(required - set(effective_field_names) - set(injected_fields or ()))
+    if dropped and nested_field is not None:
+        raise ConfigurationError(
+            f"SerializerMutation create input for nested serializer field {nested_field!r} "
+            f"({serializer_class.__name__}) drops required serializer field(s) {dropped!r} via "
+            "NestedSerializerConfig.fields / exclude; the serializer can never validate a nested "
+            "item without them. Keep them in the nested input.",
+        )
     if dropped:
         raise ConfigurationError(
             f"SerializerMutation create input for {serializer_class.__name__} drops required "
@@ -1239,7 +1253,9 @@ def _resolve_nested_field(
     ``InputFieldSpec`` records ``nested_specs`` (the nested input's own reverse map) so the
     decode recurses with the same per-field machinery. The annotation is the nested
     input class (single) or ``list[<nested input>]`` (many); the caller applies the
-    required / ``allow_null`` widening. The cycle / depth guard runs BEFORE the recursion.
+    required / ``allow_null`` widening. The cycle / depth guard runs BEFORE the recursion; on
+    create, the create-required guard (``guard_create_required_serializer_fields``) runs on the
+    nested input before its dedupe.
 
     **The ``source`` axis.** A nested field with a DRF ``source=`` records
     the same normalized one-segment source scalar / relation fields do (``renamed =
@@ -1270,6 +1286,14 @@ def _resolve_nested_field(
         nested_configs=nested_config.nested_fields,
         _nested_path=nested_path,
     )
+    if operation_kind == CREATE:
+        # Per declaration, before the nested dedupe, as the root guard runs.
+        guard_create_required_serializer_fields(
+            nested_class,
+            [spec.target_name for spec in nested_shape.field_specs],
+            field_map=nested_field_map,
+            nested_field=field_name,
+        )
     # Identical nested shapes (within one build or across mutations) must resolve to ONE class
     # or Strawberry rejects two types under one name; materializing a cache hit is idempotent
     # and keeps the cache from assuming the independently reset ledger is still warm.

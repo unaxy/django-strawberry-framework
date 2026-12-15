@@ -23,7 +23,8 @@ Covers ``django_strawberry_framework/rest_framework/sets.py``:
   is the only subtraction; and - the load-bearing per-declaration property - an
   injecting declaration that materializes a narrowed shape FIRST does NOT poison
   the per-shape build cache for a later non-injecting declaration over the same
-  shape);
+  shape; a nested create input whose ``NestedSerializerConfig`` narrowing drops a
+  required child field is refused the same way, with no subtraction);
 - choice fields over a choice column at finalize: a declared flat ``ChoiceField`` over a
   grouped column binds whether the column is read as ``str`` or not at all, an auto-generated
   one is refused (it would take the read enum), and a declared value the column does not list
@@ -59,6 +60,7 @@ import strawberry
 import strawberry as _sb
 from apps.library import models as library_models
 from apps.library.models import Book
+from apps.library.serializers import BranchWithShelvesSerializer
 from apps.products import models as product_models
 from django.db import models
 from django.utils.functional import SimpleLazyObject
@@ -2479,6 +2481,102 @@ def test_narrowing_dropping_required_without_injected_still_raises() -> None:
     assert BadMut in iter_mutations()
 
     with pytest.raises(ConfigurationError, match="drops required"):
+        finalize_django_types()
+
+
+class _UpdatableBranchWithShelves(BranchWithShelvesSerializer):
+    """``BranchWithShelvesSerializer`` with the ``update()`` a nested update opt-in requires."""
+
+    @override
+    def update(
+        self,
+        instance: library_models.Branch,
+        validated_data: dict[str, object],
+    ) -> NoReturn:
+        raise AssertionError("the bind must not execute the consumer write")
+
+
+@pytest.mark.parametrize(
+    ("operation", "config", "refused"),
+    [
+        pytest.param(
+            "create",
+            NestedSerializerConfig(exclude=("code",)),
+            True,
+            id="create-exclude",
+        ),
+        pytest.param(
+            "create",
+            NestedSerializerConfig(fields=("topic",)),
+            True,
+            id="create-fields",
+        ),
+        pytest.param(
+            "create",
+            NestedSerializerConfig(exclude=("topic",)),
+            False,
+            id="create-keep",
+        ),
+        pytest.param(
+            "update",
+            NestedSerializerConfig(exclude=("code",)),
+            False,
+            id="update-exclude",
+        ),
+    ],
+)
+def test_nested_create_narrowing_dropping_a_required_child_field_fails_the_bind(
+    *,
+    operation: str,
+    config: NestedSerializerConfig,
+    refused: bool,
+) -> None:
+    """A nested create input that drops a required child field is refused at the bind.
+
+    ``code`` is required on the nested shelf serializer and a nested level has no injection
+    seam, so no create item could validate without it; keeping it in the nested input (the
+    remedy) binds, and an update (``partial=True``) input needs no guard.
+    """
+
+    class BranchT(DjangoType):
+        class Meta:
+            model = library_models.Branch
+            fields = ("id", "name")
+            primary = True
+
+    class ShelfT(DjangoType):
+        class Meta:
+            model = library_models.Shelf
+            fields = ("id", "code")
+            primary = True
+
+    assert registry.get(library_models.Branch) is BranchT
+    assert registry.get(library_models.Shelf) is ShelfT
+    mutation_meta = type(
+        "Meta",
+        (),
+        {
+            "serializer_class": _UpdatableBranchWithShelves,
+            "operation": operation,
+            "permission_classes": [],
+            "nested_fields": {"shelves": config},
+        },
+    )
+    mutation = type("NestedNarrowMut", (SerializerMutation,), {"Meta": mutation_meta})
+
+    if not refused:
+        finalize_django_types()
+        assert mutation._input_class is not None
+        return
+    with pytest.raises(
+        ConfigurationError,
+        match=re.escape(
+            "SerializerMutation create input for nested serializer field 'shelves' "
+            "(NestedShelfSerializer) drops required serializer field(s) ['code'] via "
+            "NestedSerializerConfig.fields / exclude; the serializer can never validate a nested "
+            "item without them. Keep them in the nested input.",
+        ),
+    ):
         finalize_django_types()
 
 

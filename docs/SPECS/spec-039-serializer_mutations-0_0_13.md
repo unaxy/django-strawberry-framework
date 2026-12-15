@@ -332,7 +332,9 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     narrowing guard (`guard_create_required_serializer_fields`) PER declaration, BEFORE
     the descriptor cache lookup** — raise if `Meta.fields` / `Meta.exclude` drops a
     writable (`read_only` / `HiddenField` exempt) `field.required`-with-no-default
-    serializer field. `Meta.injected_fields` is the only field-level subtraction:
+    serializer field, and run it on a create's opted-in nested inputs, where a
+    `NestedSerializerConfig.fields` / `exclude` narrowing has no subtraction.
+    `Meta.injected_fields` is the only field-level subtraction:
     each name must be writable on the same schema-time basis as input generation,
     narrowed out of the client input, and supplied by `get_serializer_injected_data`.
     Reuse [`utils/inputs.py`][utils-inputs]'s `build_strawberry_input_class`
@@ -380,7 +382,8 @@ live-first mandate, so the resolver's reachable lines are covered by a real
     [`ConfigurationError`][glossary-configurationerror], while `read_only` /
     `HiddenField` fields are outside the writable basis. The guard runs **per
     declaration**; one declaration's `Meta.injected_fields` never suppresses a later
-    declaration's guard on the same cached shape.
+    declaration's guard on the same cached shape. A create's nested narrowing that drops a
+    required child field raises too.
   - [ ] **DRY / reuse** ([Cross-flavor reuse and DRY obligations](#cross-flavor-reuse-and-dry-obligations)):
     `convert_serializer_field` rides the shared fail-loud dispatch **skeleton** in
     `utils/converters.py`. Each flavor supplies ordered prechecks, a scalar registry
@@ -1763,7 +1766,9 @@ count as dropped-required. The guard runs **per mutation declaration, before the
 shape-cache lookup**. `Meta.injected_fields` is the only subtraction and is declaration
 state rather than shape identity, so an injecting mutation that materializes a narrowed
 shape first cannot suppress the guard for a later non-injecting mutation reusing the
-cached shape. Update inputs need no such guard — DRF
+cached shape. A create's opted-in nested input runs the same guard over its
+`NestedSerializerConfig.fields` / `exclude` narrowing, with no subtraction (a nested level has
+no injection seam). Update inputs need no such guard — DRF
 `partial=True` makes every field optional, so a dropped field is simply un-validated.
 
 Rationale companion — this Decision's justification and its three rejected alternatives:
@@ -3004,8 +3009,9 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   is a bind-time [`ConfigurationError`][glossary-configurationerror]
   (`guard_create_required_serializer_fields`, run per declaration) — the schema would
   otherwise finalize but never validate. `read_only` / `HiddenField` are outside the
-  writable basis; `Meta.injected_fields` is the only field-level subtraction. Update
-  (`partial=True`) inputs are unaffected.
+  writable basis; `Meta.injected_fields` is the only field-level subtraction. A create's
+  `NestedSerializerConfig.fields` / `exclude` that omits one from an opted-in nested input
+  raises the same way, with no subtraction. Update (`partial=True`) inputs are unaffected.
 - **A value the database cannot store.** A valid serializer can hold a datetime or time the
   adapter or the server refuses, a duration past 64 bits of microseconds on SQLite or
   MySQL, and on PostgreSQL a decimal past `numeric`'s format a
@@ -3258,7 +3264,9 @@ same transport, different app.
     [`ConfigurationError`][glossary-configurationerror], `read_only` / `HiddenField`
     exclusions do not, and the guard
     fires **per declaration** (injecting-first does not suppress a later non-injecting
-    mutation on the same shape); the distinct-shapes-collide
+    mutation on the same shape), and on a create's opted-in nested input (a
+    `NestedSerializerConfig` narrowing that drops a required child field raises; keeping it,
+    or an update, binds); the distinct-shapes-collide
     [`ConfigurationError`][glossary-configurationerror]; an empty effective field set →
     `ConfigurationError`; **nullability and defaults** — `allow_null=True` yields a
     **nullable** annotation while `required=True, allow_null=True` still leaves the key
@@ -3490,7 +3498,8 @@ The completion contract.
    silent reuse), with canonical / descriptor-derived names, dedupe, and a finalize-time
    collision [`ConfigurationError`][glossary-configurationerror]; the **create-required
    narrowing guard** (`guard_create_required_serializer_fields`) runs per declaration
-   before the descriptor cache lookup; `Meta.injected_fields` is its only subtraction;
+   before the descriptor cache lookup, and on a create's opted-in nested inputs;
+   `Meta.injected_fields` is its only subtraction;
    `Meta.fields` / `Meta.exclude` / `Meta.optional_fields` are normalized + fail-loud (a
    bare string including `"__all__"` rejected); all materialized as module globals
    ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth)).
@@ -3950,7 +3959,8 @@ contract:
   be misrouted as a relation-id input). `rest_framework/inputs.py::NestedSerializerConfig` (a
   frozen dataclass, exported from the root by name under the DRF guard like
   `SerializerMutation`) carries `fields` / `exclude` / `optional_fields` (narrow the nested
-  input via the SAME machinery the top level uses) and a recursive `nested_fields` map (the
+  input via the SAME machinery the top level uses; under a create, dropping a required field
+  raises) and a recursive `nested_fields` map (the
   deeper opt-in — each level names its own children). A nested field with a DRF `source=`
   records the same normalized one-segment source axis scalar / relation fields do; a dotted source /
   `source="*"` fails loud in `_resolve_nested_field` (via `require_one_segment_source`, the
