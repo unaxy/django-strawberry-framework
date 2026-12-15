@@ -20,6 +20,8 @@ Covers:
   contract per spec-027 Decision 9).
 - Unresolved ``RelatedFilter``, at any depth a wired set reaches, propagates as
   ``ConfigurationError`` naming that wired set.
+- An import path naming a factory is refused again on a finalize retry with
+  nothing repaired, and finalizes once the declaration is repaired.
 - A filter a deep copy refuses fails the build naming its set and the key its
   table publishes it under (every published table a served set reaches by the
   subpass-2.5 copy audit, with the ``RelatedFilter`` path for a reached set, a
@@ -1557,6 +1559,65 @@ def test_an_unresolved_target_two_sets_down_rewraps_naming_the_wired_set_at_fina
         f"unresolved related-filter target. {detail}"
     )
     assert type(exc_info.value.__cause__) is cause
+
+
+def test_an_import_path_naming_a_factory_is_refused_again_on_a_finalize_retry_until_repaired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused target is never stored over the declaration, so a retry resolves it again.
+
+    The import path names a factory, which no ``FilterSet`` subclass is. The rerun with
+    nothing repaired raises the same refusal; a target substituted through the
+    ``filterset`` setter then finalizes.
+    """
+
+    class ShelfFilter(FilterSet):
+        class Meta:
+            model = Shelf
+            fields = {"code": ["exact"]}
+
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "retry_shelf_filter",
+        lambda: ShelfFilter,
+        raising=False,
+    )
+    declaration = RelatedFilter(f"{__name__}.retry_shelf_filter", field_name="shelf")
+
+    class BookFilter(FilterSet):
+        shelf = declaration
+
+        class Meta:
+            model = Book
+            fields = {"title": ["exact"]}
+
+    class ShelfType(DjangoType):
+        class Meta:
+            model = Shelf
+            fields = ("id", "code")
+            filterset_class = ShelfFilter
+
+    class BookType(DjangoType):
+        class Meta:
+            model = Book
+            fields = ("id", "title")
+            filterset_class = BookFilter
+
+    assert registry.get(Shelf) is ShelfType
+    assert registry.get(Book) is BookType
+    for _attempt in range(2):
+        with pytest.raises(ConfigurationError) as exc_info:
+            finalize_django_types()
+        assert str(exc_info.value) == (
+            f"{BookFilter.__qualname__} declares RelatedFilter 'shelf' targeting function, "
+            "which is not a FilterSet subclass. RelatedFilter targets must resolve to a "
+            "FilterSet subclass (a class, an import-path string, or a zero-arg factory "
+            "returning one); an OrderSet or unrelated class cannot filter a relation branch. "
+            "Declare the branch with a FilterSet or remove it."
+        )
+    declaration.filterset = ShelfFilter
+    finalize_django_types()
+    assert declaration.filterset is ShelfFilter
 
 
 def test_phase_2_5_unregistered_related_filter_target_raises_at_finalize() -> None:

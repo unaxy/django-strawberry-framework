@@ -4393,9 +4393,9 @@ class RelatedFilter(RelatedSetTargetMixin["FilterSet"], ModelChoiceFilter):
     def filterset(self) -> type[FilterSet] | None:
         """Resolve `self._filterset` lazily on first access.
 
-        Re-stores the resolved class so the next access is a plain
-        attribute read; setter remains usable when a caller wants to
-        substitute the target. String / callable resolution is delegated
+        Re-stores an accepted class (or the ``None`` placeholder) so the
+        next access is a plain attribute read; setter remains usable when a
+        caller wants to substitute the target. String / callable resolution is delegated
         to ``LazyRelatedClassMixin.resolve_lazy_class`` via the shared
         ``RelatedSetTargetMixin._resolved_target``, which also fires the
         family's target-TYPE gate (``_validate_target``): a resolved value

@@ -207,8 +207,9 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
     def _resolved_target(self) -> type[_SetT_co] | None:
         """Resolve and validate the target, reusing the previous successful class by identity.
 
-        A substituted target goes through the family gate after resolution. A
-        failed read leaves the slot resolved and raises again on every retry.
+        A substituted target goes through the family gate after resolution. Only
+        an accepted class or ``None`` is stored back: a failed read stores nothing,
+        so each retry resolves the declaration again.
         """
         current = read_attr(self, self._target_attr)
         memo = self._validated_target_memo
@@ -217,13 +218,14 @@ class RelatedSetTargetMixin(LazyRelatedClassMixin, Generic[_SetT_co]):
         # ``_bind_owner`` is the one writer of the owner slot, and it stores a set class.
         owner: type[object] | None = getattr(self, self._owner_attr, None)
         resolved = self.resolve_lazy_class(current, owner)
-        setattr(self, self._target_attr, resolved)
         if resolved is None:
             # ``None`` is the shared skip-silently placeholder (the branch is
             # skipped at input emission and BFS enqueue) -- it never reaches
             # the family gate.
+            setattr(self, self._target_attr, None)
             return None
         validated = self._validate_target(resolved)
+        setattr(self, self._target_attr, validated)
         self._validated_target_memo = validated
         return validated
 

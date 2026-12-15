@@ -17,6 +17,8 @@ Covers:
   ``ConfigurationError`` naming that wired set, with the underlying
   ``ImportError`` preserved on ``__cause__``; a non-import
   expansion failure propagates unchanged.
+- An import path naming a factory is refused again on a finalize retry with
+  nothing repaired, and finalizes once the declaration is repaired.
 - A ``RelatedOrder`` ``field_name`` spelled as a ``(str, Enum)`` member names the
   relation its value spells, at finalize and at apply.
 - Materialization writes input classes to ``orders.inputs.__dict__``;
@@ -1599,6 +1601,36 @@ def test_an_unresolved_target_two_sets_down_rewraps_naming_the_wired_set_at_fina
         f"related-order target. {detail}"
     )
     assert type(exc_info.value.__cause__) is cause
+
+
+def test_an_import_path_naming_a_factory_is_refused_again_on_a_finalize_retry_until_repaired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused target is never stored over the declaration, so a retry resolves it again.
+
+    The import path names a factory, which no ``OrderSet`` subclass is. The rerun with
+    nothing repaired raises the same refusal; a target substituted through the
+    ``orderset`` setter then finalizes.
+    """
+    target = _order_set("ShelfOrder", Shelf, ["code"])
+    monkeypatch.setattr(sys.modules[__name__], "retry_shelf_order", lambda: target, raising=False)
+    declaration = RelatedOrder(f"{__name__}.retry_shelf_order", field_name="shelf")
+    owner = _order_set("OwnerOrder", Book, ["title"], shelf=declaration)
+    _ = _serving_type(Book, "OwnerType", owner)
+    _ = _serving_type(Shelf, "ShelfType", target)
+    for _attempt in range(2):
+        with pytest.raises(ConfigurationError) as exc_info:
+            finalize_django_types()
+        assert str(exc_info.value) == (
+            "OwnerOrder declares RelatedOrder 'shelf' targeting function, which is not an "
+            "OrderSet subclass. RelatedOrder targets must resolve to an OrderSet subclass (a "
+            "class, an import-path string, or a zero-arg factory returning one); a FilterSet "
+            "or unrelated class cannot order a relation branch. Declare the branch with an "
+            "OrderSet or remove it."
+        )
+    declaration.orderset = target
+    finalize_django_types()
+    assert declaration.orderset is target
 
 
 def test_apply_refuses_a_target_reassigned_after_finalize_to_an_unscopable_set() -> None:
