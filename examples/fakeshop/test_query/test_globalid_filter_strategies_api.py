@@ -30,7 +30,9 @@ as that secondary. A GlobalID filter whose path starts at a ``FilteredRelation``
 (bare, ``__id``, ``__pk``) decodes, validates and refuses as the same filter over the
 relation the alias joins does, over the rows Django's join of the alias reads (its
 condition applied), on every placement and driver; the build cannot see the alias, so an
-encode-only target through one is refused per request.
+encode-only target through one is refused per request. An id-only forward relation into a
+type whose type-name slot a ``callable`` strategy or a ``resolve_typename`` override computes
+keeps its join and answers the id the joined row answers.
 """
 
 import asyncio
@@ -4630,3 +4632,88 @@ def test_a_consumer_decoder_over_a_filtered_relation_alias_reads_its_own_value(
     ]
 
     _assert_alias_answers_as_its_twin(world, values, record_compiled_sql("library_"))
+
+
+def _branch_slot_from_name(_type_cls: object, _model: object, root: models.Branch) -> str:
+    """A ``callable`` encoder whose type-name slot reads a non-key column of the row."""
+    return f"branch_{root.name}"
+
+
+def _named_branch_typename(_cls: type[DjangoType], root: models.Branch, _info: object) -> str:
+    """A consumer ``resolve_typename`` (strategy ``custom``) reading a non-key column."""
+    return f"branch_{root.name}"
+
+
+def _shelf_branch_schema(shape: str, *, optimized: bool) -> DjangoSchema:
+    """Shelves whose ``branch`` targets a Relay type the ``shape`` strategy names."""
+    registry.clear()
+    meta: dict[str, object] = {}
+    namespace: dict[str, object] = {}
+    if shape == "custom":
+        namespace["resolve_typename"] = classmethod(_named_branch_typename)
+    else:
+        meta["globalid_strategy"] = _branch_slot_from_name if shape == "callable" else shape
+    _ = make_django_type(
+        "SlotBranchNode",
+        models.Branch,
+        ("id", "name"),
+        meta_extra=meta,
+        namespace_extra=namespace,
+    )
+    shelf_type = make_django_type("SlotShelf", models.Shelf, ("id", "branch"), node=False)
+
+    @strawberry.type
+    class Query:
+        def _shelves(self) -> QuerySet[models.Shelf]:
+            return models.Shelf.objects.order_by("pk")
+
+        shelves: QuerySet[models.Shelf] = strawberry.field(
+            resolver=_shelves,
+            graphql_type=StrawberryList(shelf_type),
+        )
+
+    finalize_django_types()
+    optimizer = DjangoOptimizerExtension()
+    return DjangoSchema(
+        query=Query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer] if optimized else [],
+    )
+
+
+def _branch_ids(schema: DjangoSchema, selection: str) -> tuple[list[str], list[str]]:
+    """The ``shelves { branch { id } }`` ids and the SQL the request ran."""
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, f"{{ shelves {{ branch {{ {selection} }} }} }}")
+    assert "errors" not in payload, payload
+    shelves = json_list(json_object(payload, "data"), "shelves")
+    ids = [json_str(row, "branch", "id") for row in shelves]
+    return ids, [query["sql"] for query in captured.captured_queries]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", ["callable", "custom", "model"])
+def test_an_id_only_relation_answers_the_id_the_joined_row_answers(shape: str) -> None:
+    """A type-name slot consumer code computes keeps the join an id-only selection would elide.
+
+    A ``callable`` ``Meta.globalid_strategy`` and a ``resolve_typename`` override read the
+    branch ``name``, which the key-only row FK-id elision builds does not carry, so
+    ``branch { id }`` joins ``library_branch`` and answers the id ``branch { id name }`` and
+    the unoptimized schema answer; the ``model`` strategy reads no column and still elides,
+    in one statement.
+    """
+    _branches()
+    for branch in models.Branch.objects.order_by("pk"):
+        models.Shelf.objects.create(code=f"{branch.name}-1", branch=branch)
+    optimized = _shelf_branch_schema(shape, optimized=True)
+    id_only, statements = _branch_ids(optimized, "id")
+    joined, _ = _branch_ids(optimized, "id name")
+    unoptimized, _ = _branch_ids(_shelf_branch_schema(shape, optimized=False), "id")
+
+    assert id_only == joined == unoptimized
+    slots = [relay.GlobalID.from_id(value).type_name for value in id_only]
+    expected = ["library.branch"] * 2 if shape == "model" else ["branch_Target", "branch_Sibling"]
+    assert slots == expected
+    assert ("library_branch" in statements[0]) is (shape != "model"), statements
+    if shape == "model":
+        assert len(statements) == 1, statements

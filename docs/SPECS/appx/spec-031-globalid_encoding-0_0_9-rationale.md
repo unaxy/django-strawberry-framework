@@ -51,7 +51,7 @@ Spec: [Decision 4 — Four strategies (`model`, `type`, `type+model`, callable) 
 ### Justification
 
 - The four strategies are the card's stated scope. `model` as default is the card's headline; `type` is the parity-preserving opt-out; `type+model` is the explicit transitional mode the card names; callable is the escape hatch for custom schemes.
-- Decoupling the type-name slot from the `node_id` slot keeps `GlobalID` filtering, FK-`id` elision, and the relation `id` round-trip untouched ([Current state][spec-031-current-state]).
+- Decoupling the type-name slot from the `node_id` slot keeps `GlobalID` filtering, FK-`id` elision, and the relation `id` round-trip untouched under the framework strategies (`model`, `type`, `type+model`) ([Current state][spec-031-current-state]); a `callable` or `custom` slot is consumer code handed the row, so FK-`id` elision keeps the join for it.
 
 ### Alternatives considered (and rejected)
 

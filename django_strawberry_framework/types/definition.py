@@ -16,7 +16,7 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import class_namespace, read_attr
 
-from .relay import _STRAWBERRY_RESOLVE_ID
+from .relay import _STRAWBERRY_RESOLVE_ID, MODEL_LABEL_STRATEGIES, TYPE_NAME_STRATEGIES
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -144,8 +144,9 @@ class DjangoTypeDefinition:
           ``"callable"`` classification string are different things - spec-031
           Decision 10). It is set exactly once by the
           Phase-2.5 ``install_globalid_typename_resolver`` step
-          (``types/relay.py``), read by ``decode_global_id`` and the
-          strategy-aware ``GlobalID`` filter, and doubles as that step's
+          (``types/relay.py``), read by, among others, ``decode_global_id``,
+          the strategy-aware ``GlobalID`` filter and ``has_custom_id_resolver_for``,
+          and doubles as that step's
           re-entrancy guard (a non-``None`` value means "already processed in a
           prior partial finalize - skip"). ``None`` means "not a
           framework-decodable Relay-Node type" (the install step runs for Relay
@@ -163,10 +164,12 @@ class DjangoTypeDefinition:
           ``related_target_for`` for registered relation target metadata.
         - ``has_custom_id_resolver_for(pk_name, pk_is_relation=...)``
           memoizes the custom id resolver check used by the optimizer's
-          FK-id elision guard. It reports both an ``origin`` MRO-level id
+          FK-id elision guard. It reports an ``origin`` MRO-level id
           resolver override (ignoring the framework-installed Relay
-          default) and a ``relay.NodeID`` annotation pointing off the pk
-          column; both inputs are stable for a definition's lifetime.
+          default), a ``relay.NodeID`` annotation pointing off the pk
+          column, and a ``callable`` / ``custom`` effective GlobalID
+          strategy, whose type-name slot is consumer code handed the row;
+          every input is stable once the definition is finalized.
     """
 
     origin: type[DjangoType]
@@ -283,19 +286,23 @@ class DjangoTypeDefinition:
     def has_custom_id_resolver_for(self, pk_name: str, *, pk_is_relation: bool = False) -> bool:
         """Return whether ``origin`` resolves its id from something other than ``pk_name``.
 
-        Reports the two shapes that make pk-only FK-id elision unsafe:
+        Reports the shapes that make pk-only FK-id elision unsafe:
 
         - a consumer id resolver override (the framework-installed Relay
           default is *not* counted): ``resolve_{pk_name}`` or an attribute
           named ``pk_name`` for a scalar key; ``resolve_id`` for a key that
           is a relation (``pk_is_relation``), since the attribute named after
-          such a key is the relation field's own resolver, never the id's; or
+          such a key is the relation field's own resolver, never the id's;
         - a ``relay.NodeID`` annotation pointing at a non-pk column, so the
-          GlobalID is built from a column the FK-id stub does not carry.
+          GlobalID is built from a column the FK-id stub does not carry; or
+        - a GlobalID type-name slot that is consumer code handed the row: a
+          ``callable`` ``effective_globalid_strategy`` (``Meta.globalid_strategy``
+          or ``RELAY_GLOBALID_STRATEGY``) or a ``custom`` one (a
+          ``resolve_typename`` override), each handed the stub as the row.
 
-        Memoized per ``(pk_name, pk_is_relation)``; both inputs (MRO class
-        attributes and the ``NodeID`` annotation) are stable for the
-        definition's lifetime.
+        Memoized per ``(pk_name, pk_is_relation)``; every input (MRO class
+        attributes, the ``NodeID`` annotation and the effective strategy the
+        finalizer records) is stable for a finalized definition.
         """
         cache_key = (pk_name, pk_is_relation)
         if cache_key in self._custom_id_resolver_cache:
@@ -303,7 +310,13 @@ class DjangoTypeDefinition:
 
         names = ("resolve_id",) if pk_is_relation else (pk_name, f"resolve_{pk_name}")
         found = (_class_has_custom_id_resolver(c, n) for c in self.origin.__mro__ for n in names)
-        result = any(found) or _resolves_id_off_pk(self.origin, pk_name)
+        # A ``callable`` strategy or a ``custom`` ``resolve_typename`` override (the
+        # encode-only strategies, in neither payload-shape set) computes the type-name slot.
+        strategy = self.effective_globalid_strategy
+        slot_reads_row = strategy is not None and strategy not in (
+            MODEL_LABEL_STRATEGIES | TYPE_NAME_STRATEGIES
+        )
+        result = any(found) or _resolves_id_off_pk(self.origin, pk_name) or slot_reads_row
         self._custom_id_resolver_cache[cache_key] = result
         return result
 
