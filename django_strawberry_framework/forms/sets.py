@@ -77,7 +77,7 @@ from django_strawberry_framework.write_mixins import (
     normalize_meta_field_selection,
     own_backing_class,
     require_backing_class,
-    require_non_delete_operation,
+    require_operation,
     require_subclass,
     resolve_backed_model_or_raise,
     resolve_meta_model,
@@ -591,7 +591,7 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
           leak to bind).
         - **bad ``operation``** - missing or not in ``{"create", "update"}``
           (``"delete"`` is rejected - the form flavor has no delete pipeline,
-          Decision 10) via ``require_non_delete_operation``.
+          Decision 10) via ``require_operation``.
         - **``fields`` + ``exclude`` both supplied / bare-string / duplicate /
           unknown-name** - via ``resolve_effective_form_fields``.
 
@@ -631,7 +631,7 @@ class DjangoModelFormMutation(DjangoMutation, _ModelFormConstructionHooks):
             noun="ModelForm",
         )
 
-        operation = require_non_delete_operation("DjangoModelFormMutation", name, meta)
+        operation = require_operation("DjangoModelFormMutation", name, meta, deletes=False)
 
         # Validate the narrowing fail-loud via the shared machinery (mutual
         # exclusion, bare-string / duplicate / unknown-name, empty-set guard, and
@@ -833,7 +833,7 @@ class DjangoFormMutation(_FormConstructionHooks, metaclass=DjangoMutationMetacla
         if introspection.mro_attr(meta, "operation", _ABSENT) is not _ABSENT:
             raise ConfigurationError(
                 f"DjangoFormMutation {name}.Meta.operation is not supported; a model-less form "
-                "mutation has no model operation (Decision 10). Remove Meta.operation.",
+                "mutation has no model operation (spec-038 Decision 10). Remove Meta.operation.",
             )
 
         meta = reject_unknown_meta_keys(
