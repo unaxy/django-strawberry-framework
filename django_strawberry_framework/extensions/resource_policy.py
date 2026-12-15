@@ -411,8 +411,10 @@ class _ValueBudget:
         is coerced at this position, and every reference is charged as
         ``None``.
 
-        Each stack entry carries the value's nesting depth, bounded by
-        ``max_value_depth``, and the total number of entries the walk ever pops is
+        Each stack entry carries the value's nesting depth, the number of lists
+        and input objects above it, and every list or input object is charged
+        against ``max_value_depth`` as one more level than that, so an empty one
+        ends a chain as a full level; the total number of entries the walk ever pops is
         bounded by ``max_input_nodes``: a value that reaches the same container
         through many references pays a node per reference and runs out of node
         budget rather than running long.
@@ -442,11 +444,6 @@ class _ValueBudget:
                 "max_input_nodes",
                 self.nodes,
                 "the request's argument values carry more input nodes than the policy allows",
-            )
-            self.policy.check(
-                "max_value_depth",
-                depth,
-                "an argument value nests lists or input objects deeper than the policy allows",
             )
             node_type = unwrap_non_null(node_type)
             # A variable reference resolves through ``variables`` by graphql-core's own
@@ -526,7 +523,16 @@ class _ValueBudget:
         repeating a field name charges every occurrence, each queued as a child
         of its own, because each is a subtree validation and coercion walk
         whatever a name-keyed conversion keeps of it.
+
+        A container sitting under ``depth`` others is the ``depth + 1``-th link of
+        its chain whether or not it holds anything, so that is what
+        ``max_value_depth`` is charged here, before any member is queued.
         """
+        self.policy.check(
+            "max_value_depth",
+            depth + 1,
+            "an argument value nests lists or input objects deeper than the policy allows",
+        )
         if isinstance(value, ObjectValueNode) or is_mapping(value):
             entries: Iterable[tuple[object, object]]
             if isinstance(value, ObjectValueNode):

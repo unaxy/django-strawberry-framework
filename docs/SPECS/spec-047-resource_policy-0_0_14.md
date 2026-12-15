@@ -599,7 +599,8 @@ cache is rejected is in the [rationale][rationale].*
 value arriving through a variable has none: the document `query($p: JSON!) { blob(payload:
 $p) }` is three brackets deep however deep `$p` is.
 [`max_value_depth`][glossary-max_value_depth] (default `20`) is
-charged from the nesting depth each stack entry carries, so a 10,000-deep
+charged from the nesting depth each stack entry carries, every list or input object counting
+as a level whether or not it holds anything, so a 10,000-deep
 list-of-list-of-… payload is bounded even though every level is one node wide and the node
 total stays small.
 
@@ -1254,7 +1255,9 @@ rejected on the bound it is about.
   individually-legal mutation fields exceeding the aggregate bound; **one variable spliced
   into two mutation fields charged twice** (the shared-container bypass, and the shape a
   request can actually build over the wire); a deeply nested variable value over and under
-  the value-depth bound (the bound the pre-parse text scan structurally cannot supply); a
+  the value-depth bound (the bound the pre-parse text scan structurally cannot supply), and a
+  value ending in an empty input object one level past the bound refused beside one ending in
+  an empty list at the bound; a
   scalar over the byte bound; several arguments together exhausting the input-node budget;
   and an operation variable DEFAULT charged when the variables map omits it, with its twin
   proving a supplied variable is what its use site charges, the default charged once at its

@@ -1263,7 +1263,7 @@ The package's own masker satisfies the rule from the other side: [`DjangoErrorPo
 
 The [execution resource policy](#execution-resource-policy) bound on how deeply one ARGUMENT VALUE may nest, default `20`. It exists because the other depth bound cannot see it: `max_depth` counts brackets in the document TEXT, and a value arriving through a variable has none - `query($p: JSON!) { blob(payload: $p) }` is three brackets deep however deep `$p` is. A 10,000-deep list-of-list-of-... payload is therefore bounded even though every level is one node wide and the node total stays small.
 
-The [value-budget walker](#value-budget-walker) charges it from the nesting depth each queued value carries, so the bound costs nothing extra. Its default matches `max_depth` because the two bound the same idea on the two sides of the text/variable divide, and a value nested deeper than a document may be is not a shape any legitimate client sends.
+The [value-budget walker](#value-budget-walker) charges it from the nesting depth each queued value carries, every list or input object counting as a level whether or not it holds anything, so the bound costs nothing extra. Its default matches `max_depth` because the two bound the same idea on the two sides of the text/variable divide, and a value nested deeper than a document may be is not a shape any legitimate client sends.
 
 **See also:** [`ResourcePolicy`](#resourcepolicy) · [Value-budget walker](#value-budget-walker) · [Execution resource policy](#execution-resource-policy).
 

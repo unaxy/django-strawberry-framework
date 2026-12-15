@@ -2165,6 +2165,22 @@ def test_a_deeply_nested_variable_value_is_bounded_by_value_depth() -> None:
 
 
 @pytest.mark.django_db
+def test_an_empty_container_ending_the_chain_is_a_level_of_value_depth() -> None:
+    """A list or input object is a level of the chain whether or not it holds anything.
+
+    The first payload ends in an empty input object at the fifth level, one past
+    the bound; the second ends in an empty list at the fourth, inside it.
+    """
+    over: dict[str, object] = {"and": [{"and": [{}]}]}
+    extensions = _rejection(_post("/rp-value-depth/", _GENRE_FILTER, {"f": over}))
+    assert extensions["bound"] == "max_value_depth"
+    assert extensions["charged"] == MAX_VALUE_DEPTH + 1
+    at_bound: dict[str, object] = {"and": [{"and": []}]}
+    within = _post("/rp-value-depth/", _GENRE_FILTER, {"f": at_bound})
+    assert "errors" not in within, within
+
+
+@pytest.mark.django_db
 def test_a_shallow_variable_value_is_not_rejected_on_value_depth() -> None:
     payload = _post("/rp-value-depth/", _GENRE_FILTER, {"f": {"name": {"exact": "x"}}})
     assert "errors" not in payload, payload
