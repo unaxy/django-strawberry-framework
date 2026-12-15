@@ -18,7 +18,7 @@ import pytest
 from strawberry.relay import types as relay_types
 from strawberry.relay import utils as relay_utils
 
-from django_strawberry_framework import _strawberry_patches
+from django_strawberry_framework import _strawberry_patches, conf
 from django_strawberry_framework.apps import DjangoStrawberryFrameworkConfig
 from django_strawberry_framework.connection import _page_requested
 from django_strawberry_framework.utils._narrowing import read_attr
@@ -70,13 +70,15 @@ def test_ready_dispatches_the_patch_applier_and_refires_safely(
     """The registered config installs the page check and preserves it on a second call.
 
     The test restores Strawberry's check before the first call so an existing
-    binding cannot satisfy the assertion.
+    binding cannot satisfy the assertion. The dependency set is spelled, so a
+    name ``ready`` does not dispatch fails here.
     """
     monkeypatch.setattr(
         relay_types,
         _strawberry_patches._EDGES_CHECK,
         relay_utils.should_resolve_list_connection_edges,
     )
+    assert {"strawberry"} == conf.UPSTREAM_PATCH_DEPENDENCIES
     patched = _page_requested
 
     config = django.apps.apps.get_app_config("django_strawberry_framework")
