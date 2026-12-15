@@ -77,8 +77,8 @@ if TYPE_CHECKING:
         def assertIsNone(self, obj: object, msg: object = None) -> None:  # noqa: N802 - unittest assertion vocabulary
             """Fail the test unless ``obj is None``."""
 
-        def assertTrue(self, expr: object, msg: object = None) -> None:  # noqa: N802 - unittest assertion vocabulary
-            """Fail the test unless ``expr`` is truthy."""
+        def assertTrue(self, _expr: object, msg: object = None, /) -> None:  # noqa: N802 - unittest assertion vocabulary
+            """Fail the test unless ``_expr`` is truthy."""
 
 
 __all__ = [

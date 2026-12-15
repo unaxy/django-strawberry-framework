@@ -149,6 +149,8 @@ dev = [
     "types-django-filter>=26.1.0.20260906",
     # Spell checker over the whole tracked tree; config in [tool.typos].
     "typos>=1.53.0",
+    # Dead-code finder over the package; config in [tool.vulture].
+    "vulture>=2.16",
     # GitHub Actions, Dependabot and pre-commit config auditor (the lint job and the
     # hook). Its wheels need 3.11+, and no 3.10 cell lints, so the floor skips it.
     "zizmor>=1.33.1; python_version >= '3.11'",
@@ -700,6 +702,13 @@ exclude_lines = [
     "if __name__ == .__main__.:",
     "raise NotImplementedError",
 ]
+
+[tool.vulture]
+# Dead-code finder: ``uv run vulture | grep '^django_strawberry_framework/'``. The tests
+# and the example project are scanned so their uses count; ``exclude`` would drop them
+# as usage sources too, so the report is narrowed to the package by the grep.
+paths = ["django_strawberry_framework", "tests", "examples"]
+min_confidence = 60
 
 [tool.typos.files]
 # Walk hidden files too (`.github/workflows/*`, `.pre-commit-config.yaml`, `.claude/agents/*`):
