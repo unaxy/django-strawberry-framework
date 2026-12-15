@@ -358,11 +358,7 @@ class TypeRegistry:
 
         A second production name-to-definition path, a decode key other than
         ``graphql_type_name``, or a wider population than Relay-Node types
-        re-opens whether this scan stays the single inverse. The miss text is
-        restated by ``types/relay.py::node_definition_for_published_name`` for a
-        name a schema publishes as no Relay-Node type, a literal
-        ``tests/types/test_relay_interfaces.py`` pins on both paths; a computed
-        part in it, or a third spelling, moves it to one builder.
+        re-opens whether this scan stays the single inverse.
 
         Raises:
             ConfigurationError: no Relay-Node definition matches ``name`` (the
