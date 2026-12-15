@@ -1284,9 +1284,10 @@ else — a class that is not a `GraphQLWSConsumer` subclass, or a non-callable �
 [`ConfigurationError`][glossary-configurationerror] at construction.
 
 **A factory is validated on both halves of its contract, before anything is mounted.** The
-*calling convention* is pre-bound with `inspect.signature(factory).bind(schema=schema)`
-before the factory is invoked at all, with the binding `TypeError` preserved as
-`__cause__`; a factory whose signature cannot be read is judged by the call instead. The
+*calling convention* is pre-bound with `.bind(schema=schema)` against both the factory's own
+signature and the one `inspect.signature` reports through `__wrapped__`, before the factory is
+invoked at all, with the binding `TypeError` preserved as `__cause__`; a signature that cannot
+be read is skipped, and a factory with none readable is judged by the call instead. The
 *returned object* must then be callable, and a coroutine object — what an `async def`
 factory returns — is `close()`d on the way out, because dropping it makes CPython emit an
 unraisable "never awaited" `RuntimeWarning` from the collector at an unrelated moment, in
@@ -2839,7 +2840,8 @@ Maintainer-invoked gates only, per [`AGENTS.md`][agents].
     `OverflowError` chained as `__cause__` and the message rendering rather than raising on
     the value it is rejecting; accepted numbers arrive at the consumer coerced to `float`.
 32. The injected-factory contract, at construction: a factory that cannot accept `schema=`
-    (with the binding `TypeError` as `__cause__`), one returning a non-callable (`None`, a
+    (with the binding `TypeError` as `__cause__`), an `as_asgi()` application passed where the
+    factory goes (whose `__wrapped__` signature accepts `schema=`), one returning a non-callable (`None`, a
     scalar, a mapping, a value whose `repr` or `__class__` cannot be read), and an `async def`
     factory (whose refused coroutine is closed, so no "never awaited" warning escapes into the
     consumer's process) are each a [`ConfigurationError`][glossary-configurationerror]; a

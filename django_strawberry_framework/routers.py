@@ -274,21 +274,23 @@ def _factory_application(
 ) -> Callable[..., object]:
     """Invoke a consumer factory and validate its result at construction.
 
-    Bind the schema keyword against the signature reported by
-    ``inspect.signature``. A bind error becomes a ``ConfigurationError`` with
-    the original ``TypeError`` as its cause. If inspecting the signature raises
-    ``TypeError`` or ``ValueError``, proceed directly to the call. The separate
-    call lets exceptions raised by the factory itself propagate.
+    Bind the schema keyword against the factory's own signature and against the
+    one ``inspect.signature`` reports through ``__wrapped__``, which can differ
+    from what the call accepts (an ``as_asgi()`` application reports its
+    consumer class). A bind error from either becomes a ``ConfigurationError``
+    with the original ``TypeError`` as its cause. A signature whose inspection
+    raises ``TypeError`` or ``ValueError`` is skipped. The separate call lets
+    exceptions raised by the factory itself propagate.
 
     Construction requires a callable result. The mounted application handles the ASGI exchange.
     """
-    try:
-        signature = inspect.signature(factory)
-    except (TypeError, ValueError):
-        # An un-introspectable callable is allowed through: neither error is evidence that the
-        # CALL would fail.
-        pass
-    else:
+    for follow_wrapped in (False, True):
+        try:
+            signature = inspect.signature(factory, follow_wrapped=follow_wrapped)
+        except (TypeError, ValueError):
+            # An un-introspectable callable is allowed through: neither error is evidence that
+            # the CALL would fail.
+            continue
         try:
             _ = signature.bind(schema=schema)
         except TypeError as exc:

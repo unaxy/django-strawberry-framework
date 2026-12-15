@@ -2261,6 +2261,39 @@ def test_a_factory_that_cannot_accept_the_schema_keyword_fails_at_construction()
     assert isinstance(exc_info.value.__cause__, TypeError)
 
 
+def test_an_asgi_application_passed_where_a_factory_goes_fails_at_construction() -> None:
+    """A mounted application is not a factory, whatever signature it reports.
+
+    An ``as_asgi()`` application's own call takes ``(scope, receive, send)``, while
+    ``inspect.signature`` reports its consumer class's ``schema`` parameter through
+    ``__wrapped__``. Passing that application as ``websocket_consumer_class`` is the
+    calling-convention mistake, refused at construction with the binding ``TypeError``
+    as ``__cause__``; the factory spelling the refusal names, one returning
+    ``as_asgi(schema=schema, ...)``, mounts that application with its initkwargs.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_transport_api.py``.
+    """
+    consumer_class = _graphql_ws_consumer()
+    application = consumer_class.as_asgi(schema=SCHEMA, keep_alive=True)
+    assert "schema" in inspect.signature(application).parameters
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        _router(websocket_consumer_class=application)
+
+    message = str(exc_info.value)
+    assert _FACTORY_CONTRACT_SUBSTRING in message
+    assert _FACTORY_CONVENTION_SUBSTRING in message
+    assert isinstance(exc_info.value.__cause__, TypeError)
+
+    def factory(*, schema: object) -> object:
+        return consumer_class.as_asgi(schema=schema, keep_alive=True)
+
+    mounted = _mounted_ws_callback(_router(websocket_consumer_class=factory))
+    assert mounted.consumer_class is consumer_class
+    assert mounted.consumer_initkwargs == {"schema": SCHEMA, "keep_alive": True}
+
+
 def test_a_factory_that_raises_from_its_body_is_not_normalized() -> None:
     """Only the CONVENTION is normalized, never the body.
 
