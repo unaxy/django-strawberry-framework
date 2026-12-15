@@ -4,7 +4,9 @@ Ordinary resolver arguments select a public Ordering value and call OrderSet.app
 The model-less and conflicting-Meta sets remain unbound to the native output type, as in
 their programmatic use; no generated input factory or private owner assignment changes
 their metadata before the request. A model-less related-only set wired as a type's
-``Meta.orderset_class`` serves ``orderBy`` on a ``DjangoListField`` the same way.
+``Meta.orderset_class`` serves ``orderBy`` on a ``DjangoListField`` the same way, and so
+does a ``RelatedOrder`` whose attribute name is its multi-hop relation path: its flattened
+input field orders by its target set's terms and fires that set's gates.
 """
 
 import pytest
@@ -13,7 +15,8 @@ from apps.library import models
 from django.db import connection
 from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
-from graphql_client import JSONObject, SchemaMount, graphql_payload
+from graphql import GraphQLError
+from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list, json_str
 
 from django_strawberry_framework import (
     DjangoListField,
@@ -196,3 +199,92 @@ def test_a_wired_related_only_order_without_meta_model_serves_order_by(
         )
     assert payload == {"data": {"branches": [{"name": name} for name in names]}}
     assert len(captured.captured_queries) == 1, captured.captured_queries
+
+
+def _path_named_schema(fired: list[str]) -> DjangoSchema:
+    class PathBranchOrder(OrderSet):
+        class Meta:
+            model = models.Branch
+            fields = ["name", "city"]
+
+        @classmethod
+        def check_city_permission(cls, _request: object) -> None:
+            raise GraphQLError("city ordering denied")
+
+    class PathBookOrder(OrderSet):
+        shelf__branch = RelatedOrder(PathBranchOrder)
+
+        class Meta:
+            model = models.Book
+            fields = ["title"]
+
+        @classmethod
+        def check_shelf_branch_permission(cls, _request: object) -> None:
+            fired.append("shelf__branch")
+
+    class PathBookOutput(DjangoType):
+        class Meta:
+            model = models.Book
+            fields = ("title",)
+            orderset_class = PathBookOrder
+
+    @strawberry.type
+    class Query:
+        books: list[PathBookOutput] = DjangoListField(PathBookOutput)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("direction", "titles"),
+    [("ASC", ["on-alpha", "on-zed"]), ("DESC", ["on-zed", "on-alpha"])],
+    ids=["asc", "desc"],
+)
+def test_a_related_order_named_by_its_relation_path_orders_through_its_target_set(
+    direction: str,
+    titles: list[str],
+) -> None:
+    """``shelf__branch = RelatedOrder(...)`` publishes ``shelfBranch`` and orders by its terms.
+
+    The declaration name is the relation path when ``field_name`` is omitted, and the
+    input field is the name flattened, so a supplied ``shelfBranch`` is the declared branch:
+    each book orders by its shelf's branch name and the branch gate fires once.
+    """
+    zed = models.Branch.objects.create(name="Zed")
+    alpha = models.Branch.objects.create(name="Alpha")
+    models.Book.objects.create(
+        title="on-zed",
+        shelf=models.Shelf.objects.create(code="z", branch=zed),
+    )
+    models.Book.objects.create(
+        title="on-alpha",
+        shelf=models.Shelf.objects.create(code="a", branch=alpha),
+    )
+    fired: list[str] = []
+    with _MOUNT.serving(_path_named_schema(fired)):
+        payload = graphql_payload(
+            f"{{ books(orderBy: [{{shelfBranch: {{name: {direction}}}}}]) {{ title }} }}",
+            url="/graphql-order-arguments/",
+        )
+    assert payload == {"data": {"books": [{"title": title} for title in titles]}}
+    assert fired == ["shelf__branch"]
+
+
+@pytest.mark.django_db
+def test_a_related_order_named_by_its_relation_path_fires_its_target_set_gates() -> None:
+    """A term under a path-named branch fires the target set's gate before any row is read."""
+    models.Book.objects.create(
+        title="on-alpha",
+        shelf=models.Shelf.objects.create(code="a", branch=models.Branch.objects.create(name="A")),
+    )
+    with _MOUNT.serving(_path_named_schema([])):
+        payload = graphql_payload(
+            "{ books(orderBy: [{shelfBranch: {city: ASC}}]) { title } }",
+            url="/graphql-order-arguments/",
+        )
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
+        "city ordering denied",
+    ]

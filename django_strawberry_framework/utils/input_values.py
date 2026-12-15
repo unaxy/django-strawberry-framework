@@ -213,7 +213,10 @@ def iter_active_fields(
       (``handle_top_level_list``), recursing per element so each element's
       fields stream out in order;
     * the per-field ``GeneratedInputFieldSpec`` lookup;
-    * the leaf / related / logic classification.
+    * the leaf / related / logic classification; a field is a related branch when
+      the declaration its spec's ``member`` names (the attr itself when it has no
+      spec) is in ``related_attr``, so ``shelf__branch = RelatedOrder(...)``,
+      published as ``shelf_branch``, is the branch it declares.
 
     It does NOT recurse into child set inputs -- a ``RELATED`` field carries its
     raw child value on the record and the consumer recurses with the
@@ -245,9 +248,11 @@ def iter_active_fields(
         if is_inactive_value(raw_value):
             continue
         spec = config.field_specs.get((set_cls, python_attr))
+        # A declaration named with ``__`` publishes its flattened attr; its spec names it.
+        member = python_attr if spec is None else spec.member
         if python_attr in config.logic_keys:
             yield ActiveField(python_attr, raw_value, spec, LOGIC)
-        elif python_attr in related:
-            yield ActiveField(python_attr, raw_value, spec, RELATED, related[python_attr])
+        elif member in related:
+            yield ActiveField(python_attr, raw_value, spec, RELATED, related[member])
         else:
             yield ActiveField(python_attr, raw_value, spec, LEAF)
