@@ -32,9 +32,10 @@ import-order primary-resolution traps that introspection of the shipped schema
 cannot phrase, and the choice-enum rules: registry caching keyed on
 ``(model, field_name)``, grouped-choices rejection on the read enum beside the
 same column's values listed flattened, the ``BLANK`` member a blank-admitting
-column carries, and a ``None``-valued choice (``Choices.__empty__`` or
-hand-declared) getting no member on the column enum, an ``ArrayField`` element
-and a ``null=True`` column's read and write.
+column carries, a stdlib enum member choice value named by its value, and a
+``None``-valued choice (``Choices.__empty__`` or hand-declared) getting no member
+on the column enum, an ``ArrayField`` element and a ``null=True`` column's read
+and write.
 """
 
 import datetime
@@ -1024,6 +1025,57 @@ def test_choice_member_name_sanitization() -> None:
     assert _sanitize_member_name(42) == "MEMBER_42"
     # The empty string (the value a blank-admitting field stores) is named ``BLANK``.
     assert _sanitize_member_name("") == "BLANK"
+
+
+class _EnumSize(str, enum.Enum):
+    NONE = ""
+    SMALL = "s"
+
+
+class _EnumRank(int, enum.Enum):
+    LOW = 1
+    HIGH = 2
+
+
+class _EnumPriority(enum.IntEnum):
+    LOW = 1
+    HIGH = 2
+
+
+def test_text_enum_member_choice_values_are_named_by_their_stored_value() -> None:
+    """A ``(str, Enum)`` member declared as a choice value is named by its value, not its ``str()``.
+
+    ``str()`` of a ``(str, Enum)`` member spells its class and member name, while the column
+    stores the member's value. A declared member whose value is ``""`` is the one ``BLANK``
+    member, as a declared plain ``""`` is.
+    """
+    model = _blank_choice_model(choices=[(m, m.name.title()) for m in _EnumSize], blank=True)
+    enum_cls = convert_choices_to_enum(_concrete_field(model, "status"), "SizeFixtureType")
+    assert _member_map(enum_cls) == {"BLANK": "", "s": "s"}
+
+
+@pytest.mark.parametrize("enum_cls", [_EnumRank, _EnumPriority], ids=["int-enum-mixin", "intenum"])
+def test_integer_enum_member_choice_values_are_named_by_their_stored_value(
+    enum_cls: type[enum.Enum],
+) -> None:
+    """An ``(int, Enum)`` or ``IntEnum`` member choice value is named by its value.
+
+    ``str()`` of an ``(int, Enum)`` member spells its class and member name on every
+    interpreter, and of an ``IntEnum`` member on Python 3.10, while the column stores the
+    integer; the member names match an ``IntegerChoices`` column over the same values.
+    """
+
+    class EnumIntegerChoiceFixture(models.Model):
+        rank: "models.IntegerField[float | int | str | Combinable, int]" = models.IntegerField(
+            choices=[(m, m.name.title()) for m in enum_cls],
+        )
+
+        class Meta:
+            app_label = _unique_app_label("test_enum_member_choice_enums")
+
+    field = _concrete_field(EnumIntegerChoiceFixture, "rank")
+    choice_enum = convert_choices_to_enum(field, "EnumIntegerFixtureType")
+    assert _member_map(choice_enum) == {"MEMBER_1": 1, "MEMBER_2": 2}
 
 
 def test_sanitize_member_name_neutralizes_python_enum_reserved_shapes() -> None:

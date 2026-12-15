@@ -96,6 +96,7 @@ from django_strawberry_framework.scalars import BigInt
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._array_field import array_element_field
 from django_strawberry_framework.utils._narrowing import (
+    enum_value,
     get_item,
     is_class,
     is_iterable,
@@ -822,18 +823,21 @@ def _sanitize_member_name(value: object, *, enum_name: str | None = None) -> str
     """Produce a Strawberry / GraphQL-safe enum member from a Django choice value.
 
     Convert the stored value to text and replace runs of characters outside
-    ASCII identifier syntax with underscores. Use ``BLANK`` for the empty
-    string and prefix a leading digit with ``MEMBER_``. Prefix Python
-    keywords with an underscore. Prefix the resulting name with ``MEMBER_``
-    if graphql-core refuses it, it starts with ``__``, or Python's enum
-    namespace reserves it. The optional enum name identifies the
+    ASCII identifier syntax with underscores. An ``Enum`` member is converted
+    as its ``value``: ``str()`` of a ``(str, Enum)`` member spells its class
+    and member name, as does an ``IntEnum`` member's on Python 3.10. Use
+    ``BLANK`` for the empty string and prefix a leading digit with ``MEMBER_``.
+    Prefix Python keywords with an underscore. Prefix the resulting name with
+    ``MEMBER_`` if graphql-core refuses it, it starts with ``__``, or Python's
+    enum namespace reserves it. The optional enum name identifies the
     class-specific private namespace.
 
     The stored value determines the member name, so display-label edits
     preserve the schema. The choice builder checks for collisions on the
     final member name.
     """
-    sanitized = _NON_IDENT.sub("_", str(value))
+    stored = enum_value(value) if isinstance(value, Enum) else value
+    sanitized = _NON_IDENT.sub("_", str(stored))
     if not sanitized:
         # ``""`` is the value a blank-admitting field stores, declared or admitted
         # (``build_enum_from_choices``'s ``include_blank``), so both spell one member.
