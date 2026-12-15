@@ -37,7 +37,7 @@ from typing_extensions import override
 
 from .exceptions import ConfigurationError
 from .mutations.inputs import build_payload_type, materialize_mutation_input_class
-from .mutations.operations import _VALID_OPERATIONS, NON_DELETE_WRITE_OPERATIONS
+from .mutations.operations import NON_DELETE_WRITE_OPERATIONS
 from .mutations.permissions import DjangoModelPermission, is_permission_class
 from .registry import registry
 from .utils import introspection
@@ -95,14 +95,17 @@ def require_operation(
     name: str,
     meta: type[object],
     *,
-    deletes: bool,
+    allowed: frozenset[str],
+    note: str = "",
 ) -> str:
-    """Return ``Meta.operation`` (read up the MRO as its exact ``str`` text) if the flavor runs it.
+    """Return ``Meta.operation`` (read up the MRO, as its exact ``str`` text) if in ``allowed``.
 
-    A flavor that ``deletes`` runs create, update and delete. The others run create and update,
-    and their refusal points a delete at ``DjangoMutation``.
+    Every model-backed flavor's gate; flavors vary only ``allowed`` and ``note`` (an
+    optional second sentence). The plain ``DjangoFormMutation`` refusal stays at that
+    flavor: it refuses any declared ``Meta.operation`` (``None`` included) and accepts
+    absence, which this gate refuses; it joins here once a model-less flavor gains an
+    operation set.
     """
-    allowed = _VALID_OPERATIONS if deletes else NON_DELETE_WRITE_OPERATIONS
     raw_operation = introspection.mro_attr(meta, "operation")
     if (
         not is_str(raw_operation)
@@ -112,13 +115,27 @@ def require_operation(
             f"{base_label} {name}.Meta.operation must be one of {sorted(allowed)}; "
             f"got {raw_operation!r}."
         )
-        if not deletes:
-            message = (
-                f"{message} (This flavor has no delete pipeline - declare a DjangoMutation "
-                "with operation='delete' instead.)"
-            )
+        if note:
+            message = f"{message} {note}"
         raise ConfigurationError(message)
     return operation
+
+
+def require_non_delete_operation(base_label: str, name: str, meta: type[object]) -> str:
+    """``require_operation`` for the ``ModelForm`` and serializer flavors: no delete pipeline.
+
+    Both flavors call it; the redirect of a delete to ``DjangoMutation`` lives here once.
+    """
+    return require_operation(
+        base_label,
+        name,
+        meta,
+        allowed=NON_DELETE_WRITE_OPERATIONS,
+        note=(
+            "(This flavor has no delete pipeline - declare a 036 DjangoMutation with "
+            "operation='delete' instead.)"
+        ),
+    )
 
 
 def normalize_meta_field_selection(

@@ -1278,9 +1278,8 @@ so the two fields cannot drift. It returns:
   [`DjangoType`][glossary-djangotype], when the request carries an authenticated
   actor;
 - `null` otherwise, never an error: every shape that definition reads as anonymous
-  ([`auth/mutations.py::_authenticated_actor_or_none`][auth-mutations] over
-  [`utils/sessions.py::is_authenticated_actor`][utils-sessions], whose docstrings are the
-  classification table), a request with **no `user` attribute at all**
+  ([`auth/mutations.py::_authenticated_actor_or_none`][auth-mutations], whose docstring
+  is the classification table), a request with **no `user` attribute at all**
   included. It is a classification, not a guard: a `DatabaseError` from forcing the
   lazy user propagates, so a real store outage is never disguised as an anonymous read.
 
@@ -2233,8 +2232,7 @@ schemas (below).
   argument forces the lazy object inside the boundary, asserting no
   `SynchronousOnlyOperation` leaks**;
 - the shared anonymity definition's classification table
-  ([`auth/mutations.py::_authenticated_actor_or_none`][auth-mutations] over
-  [`utils/sessions.py::is_authenticated_actor`][utils-sessions]), pinned for `me`
+  ([`auth/mutations.py::_authenticated_actor_or_none`][auth-mutations]), pinned for `me`
   in `tests/auth/test_queries.py` and for `logout`'s `ok` in
   `tests/auth/test_mutations.py`, where a raising `is_authenticated` propagates before
   any session teardown;

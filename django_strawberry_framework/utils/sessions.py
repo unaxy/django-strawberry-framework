@@ -69,7 +69,10 @@ the missing lock:
   READ-FREE.
 
 The classification that latch records - who counts as an authenticated actor -
-is this subject's too (``is_authenticated_actor``), so both layers read one answer.
+is this subject's too (``is_authenticated_actor``): the revalidation applies it
+to the scope actor and the reloaded actor, the auth layer to the request actor
+behind ``logout``'s ``ok`` and ``current_user``, so the two layers cannot
+disagree about it.
 
 **Lock order: the scope session lock is OUTER, the actor lease is INNER.** Exactly
 one site holds both - ``auth/mutations.py::_channels_logout``, which enters
@@ -252,12 +255,29 @@ def connection_actor_state(scope: MutableChannelsScope) -> ConnectionActorState:
 
 
 def is_authenticated_actor(actor: object) -> bool:
-    """Whether ``actor`` is authenticated: its ``is_authenticated`` is truthy.
+    """Whether ``actor`` counts as an authenticated user, for every package reader.
 
-    Django's ``login_required`` test, read through ``getattr``'s default so ``None``
-    (no auth middleware) and an actor without the attribute (an ``AttributeError``
-    from the read included) read anonymous. Anything else the read or the
-    truthiness test raises propagates.
+    The ONE classification the transport and auth layers share: the WebSocket
+    revalidation applies it to the scope actor and to the reloaded actor
+    (``consumers.py::_actor_is_current``), the session-auth surfaces to the request
+    actor (``auth/mutations.py::_authenticated_actor_or_none``). Each caller keeps
+    what it does with the answer: the provenance latch and the never-downgrade rule
+    stay in the transport, the returned actor in the auth layer.
+
+    Authenticated iff ``is_authenticated`` - Django's ``AbstractBaseUser`` /
+    ``AnonymousUser`` property - is truthy, the test Django's own ``login_required``
+    applies. Anonymous: ``None`` (no auth middleware), an actor with no such
+    attribute, and a falsy flag; ``getattr``'s default reads an ``AttributeError``
+    from the read as the attribute being absent. Anything else the read or the
+    truthiness test raises propagates and never classifies the actor.
+
+    Not callers: ``views.py::_evaluate_request_user`` reads the flag only to force the
+    lazy proxy, and ``mutations/permissions.py::DjangoModelPermission`` leaves an
+    anonymous user to ``has_perm``; a reader that must branch on anonymity calls this.
+
+    Hosted here, not in ``utils/permissions.py`` beside the Channels request adapter:
+    that module imports the type-definition stack, which the channels-free transport
+    import would then carry, while this one imports neither layer.
     """
     return bool(read_attr(actor, "is_authenticated", False))
 

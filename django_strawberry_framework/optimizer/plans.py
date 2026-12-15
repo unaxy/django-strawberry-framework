@@ -58,8 +58,9 @@ from django_strawberry_framework.exceptions import OptimizerError
 from django_strawberry_framework.keyset import (
     CursorColumn,
     CursorState,
-    admitted_cursor_column,
+    _is_supported_cursor_field,
     keyset_contract_error,
+    order_fingerprint,
 )
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
@@ -77,8 +78,10 @@ from django_strawberry_framework.utils.connections import (
 )
 from django_strawberry_framework.utils.querysets import resolve_order_name, selected_order
 from django_strawberry_framework.utils.relations import (
+    generated_column,
     instance_accessor,
     is_model_class,
+    is_stored_column,
     respell_relation_path,
 )
 
@@ -101,7 +104,7 @@ if TYPE_CHECKING:
         ConnectionWindowBounds,
         WindowRangePlan,
     )
-    from django_strawberry_framework.utils.typing import ModelField
+    from django_strawberry_framework.utils.typing import ConcreteField
 
     #: One connection order entry both ``QuerySet.order_by`` and a ``Window``'s
     #: ``order_by`` accept: a string ref, an ``F``, or an expression (``OrderBy``,
@@ -1218,14 +1221,14 @@ def _draws_at_random(node: object) -> bool:
     return any(_draws_at_random(source) for source in list_of(sources))
 
 
-def _resolve_order_path_field(model: type[models.Model], path: str) -> ModelField | None:
-    """Resolve a (possibly ``__``-traversing) order path to its terminal field.
+def _resolve_order_path_field(model: type[models.Model], path: str) -> ConcreteField | None:
+    """Resolve a (possibly ``__``-traversing) order path to its terminal column.
 
     Django's own order-name walk resolves it (``utils/querysets.py::resolve_order_name``).
-    Returns the terminal field only when it is reached through forward, single-valued,
-    non-null hops, else ``None``: a non-null terminal behind an optional join still
-    yields NULL cursor values, and a reverse or many-to-many hop duplicates source
-    rows.
+    Returns the terminal field only when it is a concrete non-relation column reached
+    through forward, single-valued, non-null hops, else ``None``: a non-null terminal
+    behind an optional join still yields NULL cursor values, and a reverse or
+    many-to-many hop duplicates source rows.
     """
     try:
         resolved = resolve_order_name(sql.Query(model), path, model._meta)
@@ -1235,7 +1238,10 @@ def _resolve_order_path_field(model: type[models.Model], path: str) -> ModelFiel
         step.m2m or not step.direct or step.join_field.null for step in resolved.path
     ):
         return None
-    return resolved.final_field
+    field = resolved.final_field
+    if not is_stored_column(field) or field.is_relation:
+        return None
+    return field
 
 
 def effective_cursor_state(
@@ -1258,13 +1264,13 @@ def effective_cursor_state(
     ``Meta.cursor_field``) is ``state`` itself. Any other effective order - a
     root ``orderBy:``, a target ``get_queryset`` or manager ``order_by``
     (``effective_connection_order``) - derives per-entry columns: each entry
-    must map to a column ``keyset.py::admitted_cursor_column`` admits (local or
-    ``__``-related; a related value is read through the returned annotation so
-    end cursors can be minted without per-row traversal), and the fingerprint
-    pins THIS order. Entries a value cursor cannot anchor (aggregate aliases,
-    expressions, explicit NULLS positioning, relation or nullable columns,
-    backend-specific JSON ordering) raise a ``GraphQLError`` naming the keyset
-    boundary rather than paginating wrongly. A related value an ``OrderSet`` reads through a
+    must map to a non-nullable concrete column (local or ``__``-related; a
+    related value is read through the returned annotation so end cursors can
+    be minted without per-row traversal), and the fingerprint pins THIS
+    order. Entries a value cursor cannot anchor (aggregate aliases,
+    expressions, explicit NULLS positioning, nullable columns, backend-specific
+    JSON ordering) raise a ``GraphQLError`` naming the keyset boundary rather
+    than paginating wrongly. A related value an ``OrderSet`` reads through a
     relation whose type hides rows (``optimizer/predicates.py::visible_value``)
     is ``NULL`` for a hidden related row, so it is refused as nullable.
 
@@ -1297,10 +1303,8 @@ def effective_cursor_state(
             if order_entry_has_explicit_nulls(entry)
             else order_entry_name_and_direction(entry)
         )
-        field = admitted_cursor_column(
-            None if parsed is None else _resolve_order_path_field(model, parsed[0]),
-        )
-        if parsed is None or field == "not-a-column":
+        field = None if parsed is None else _resolve_order_path_field(model, parsed[0])
+        if parsed is None or field is None:
             raise keyset_contract_error(
                 "require every ordering entry to be a database column; the "
                 "requested order cannot anchor stable cursors. Remove the "
@@ -1308,13 +1312,15 @@ def effective_cursor_state(
             )
         name, descending = parsed
         ref = f"-{name}" if descending else name
-        if field == "nullable":
+        # A ``GeneratedField`` is nullable, JSON and coded as the column it computes.
+        field = generated_column(field) or field
+        if getattr(field, "null", False):
             raise keyset_contract_error(
                 f"require non-nullable ordering columns; '{name}' is nullable. "
                 "Order by a non-nullable column or paginate under the default "
                 "order.",
             )
-        if field == "unportable":
+        if not _is_supported_cursor_field(field):
             raise keyset_contract_error(
                 f"require portable ordering semantics; '{name}' is a JSONField, "
                 "whose ordering differs between database backends. Order by a "
@@ -1338,6 +1344,7 @@ def effective_cursor_state(
         definition=state.definition,
         cursor_field=tuple(refs),
         columns=tuple(columns),
+        fingerprint=order_fingerprint(tuple(refs)),
     )
     return resolved, annotations
 
@@ -1347,8 +1354,6 @@ def local_cursor_attnames(state: CursorState) -> tuple[str, ...]:
 
     A related-path column reads its annotation instead, so it is excluded; the
     callers extend the page queryset's ``.only()`` projection with the result.
-    Both constructors (``keyset.py::cursor_columns_for``, ``effective_cursor_state``)
-    set ``value_source`` to the attname exactly when the mint reads the value off the row.
     """
     return tuple(
         column.field.attname

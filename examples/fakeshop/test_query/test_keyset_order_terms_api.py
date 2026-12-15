@@ -11,9 +11,9 @@ supplies two non-null scalar carriers instead, with the same real Django query,
 connection pipeline and HTTP view. Its fixture table lifecycle remains explicit.
 
 A consumer ``get_queryset`` order is the page's effective order too: a JSON
-column is refused by name, and a relation itself, a related path through an
-optional or multivalued relation or an annotation alias as no anchorable column,
-beside controls ordering the same holders by a scalar column, annotated or not.
+column is refused by name, and a related path through an optional or
+multivalued relation or an annotation alias as no anchorable column, beside
+controls ordering the same holders by a scalar column, annotated or not.
 """
 
 import datetime
@@ -374,22 +374,6 @@ def test_keyset_hook_order_through_an_optional_or_multivalued_relation_is_refuse
     payload = _post(
         _hook_ordered_keyset_schema(Patron, ("id", "name"), hook_order),
         "{ rows(first: 1) { edges { node { name } } } }",
-    )
-    assert payload["data"] is None, payload
-    assert [
-        (json_at(error, "message"), json_at(error, "path"))
-        for error in json_list(payload, "errors")
-    ] == [(_UNANCHORED_ORDER_REFUSAL, ["rows"])]
-
-
-@pytest.mark.django_db
-def test_keyset_hook_order_by_a_relation_itself_is_refused() -> None:
-    """A relation itself names no column a cursor can carry, even a required forward FK."""
-    periodical = Periodical.objects.create(name="public")
-    Issue.objects.create(periodical=periodical, number=1, title="Only issue")
-    payload = _post(
-        _hook_ordered_keyset_schema(Issue, ("id", "title"), ("periodical", "id")),
-        "{ rows(first: 1) { edges { node { title } } } }",
     )
     assert payload["data"] is None, payload
     assert [

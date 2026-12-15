@@ -105,6 +105,7 @@ from strawberry.file_uploads import Upload
 from typing_extensions import TypedDict, Unpack, override
 
 from django_strawberry_framework import DjangoSchema, strawberry_config
+from django_strawberry_framework._boundary_ordering import _BOUNDARY_MARKER
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.middleware.request_body import _package_view_instance
 from django_strawberry_framework.utils._narrowing import call_method, require_instance
@@ -3295,6 +3296,10 @@ def test_the_shipped_chain_supplies_the_ordering_for_fakeshops_real_mount() -> N
     )
 
     callback = resolve("/graphql/").func
+    assert getattr(callback, _BOUNDARY_MARKER, False), (
+        "the real mount's callback lost the boundary marker, so the chain would "
+        "decline it and fall back to the view-local arrangement"
+    )
     assert _package_view_instance(callback) is not None, (
         "the middleware no longer recognizes the real mount"
     )

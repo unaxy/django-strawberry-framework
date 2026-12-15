@@ -237,6 +237,7 @@ def test_effective_cursor_order_reads_a_generated_column_as_the_column_it_comput
         definition=make_definition(Shelf, cursor_field=("id",)),
         cursor_field=("id",),
         columns=cursor_columns_for(Shelf, ("id",)),
+        fingerprint=order_fingerprint(("id",)),
     )
 
     with pytest.raises(GraphQLError, match="'topic_length' is nullable"):

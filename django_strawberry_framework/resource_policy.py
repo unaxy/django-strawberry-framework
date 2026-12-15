@@ -24,7 +24,7 @@ construction (``schema.py::DjangoSchema``), so an invalid deployment fails at
 startup and no resolver re-reads or re-validates a setting per request.
 
 **Immutable and armed for the whole operation.** The resolved policy is armed as
-the operation's authoritative budget by ``resource_budget`` and read back
+the operation's authoritative budget by ``begin_resource_budget`` and read back
 by ``policy_from_info`` and ``check_deadline``. The authority is a ``ContextVar``
 rather than a request-context key, so a resolver cannot widen the budget by
 REPLACING it, and the policy is a frozen dataclass. The same call publishes the
@@ -64,13 +64,13 @@ from .conf import resource_policy_setting
 from .exceptions import ConfigurationError, DjangoStrawberryFrameworkError, _PickledByArguments
 from .utils import introspection
 from .utils._narrowing import is_queryset, iter_of, read_attr, require_instance
-from .utils.context import get_context_value, restored_context_keys, stash_on_context
+from .utils.context import get_context_value, stash_on_context
 from .utils.errors import coded_error_extensions
 from .utils.policies import resolve_policy
 from .utils.querysets import is_async_only_iterable
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterable, Generator, Iterable, Mapping
+    from collections.abc import AsyncIterable, Iterable, Mapping
 
 __all__ = (
     "DEFAULT_RESOURCE_POLICY",
@@ -80,13 +80,14 @@ __all__ = (
     "RESOURCE_LIMIT_ERROR_CODE",
     "ResourceLimitExceeded",
     "ResourcePolicy",
+    "begin_resource_budget",
     "bounded_rows",
     "bounded_rows_async",
     "check_deadline",
     "effective_bound",
+    "end_resource_budget",
     "policy_from_info",
     "resolve_resource_policy",
-    "resource_budget",
     "validate_collection_bound",
     "validate_trusted_flag",
 )
@@ -106,6 +107,15 @@ RESOURCE_LIMIT_ERROR_CODE = "RESOURCE_LIMIT_EXCEEDED"
 #: Request-context keys, mirroring the optimizer's ``DST_OPTIMIZER_*`` seam.
 DST_RESOURCE_POLICY = "dst_resource_policy"
 DST_RESOURCE_DEADLINE = "dst_resource_deadline"
+
+#: Every key ``begin_resource_budget`` publishes, in the order it stashes them. It
+#: publishes through this tuple and the operation restores the same tuple
+#: (``extensions/resource_policy.py::DjangoResourcePolicyExtension.on_operation``), so a
+#: key published is a key put back. Not merged with
+#: ``optimizer/_context.py::DST_OPTIMIZER_KEYS``: that mirror is CLEARED at execution
+#: entry and this one is snapshot and restored around the operation, so the two lists
+#: change for different reasons until both mirrors share one lifecycle.
+_DST_RESOURCE_KEYS: tuple[str, ...] = (DST_RESOURCE_POLICY, DST_RESOURCE_DEADLINE)
 
 
 # basedpyright: ``GraphQLError.__init__`` calls ``super().__init__(message)``, which reaches
@@ -564,43 +574,28 @@ class _BudgetScope:
     adopted: bool = False
 
 
-@contextlib.contextmanager
-def resource_budget(
-    context: object,
-    policy: ResourcePolicy,
-) -> Generator[_BudgetScope, None, None]:
-    """Arm and publish ``policy`` for the body, then put back what was there before.
+def begin_resource_budget(context: object, policy: ResourcePolicy) -> _BudgetScope:
+    """Arm ``policy`` as this operation's budget and publish it; returns its scope.
 
-    One derived absolute deadline reaches both the armed budget and the published
-    mirror, so the authority and the mirror cannot disagree about when the
-    operation's budget ends. On the way out, on an exception too, the budget an
-    enclosing operation had armed is armed again, and then the mirror keys get back
-    what they held on entry (absent stays absent).
+    One derived absolute deadline reaches both the armed budget and the
+    published mirror, so the authority and the mirror cannot disagree about when
+    the operation's budget ends. :func:`end_resource_budget` closes the scope,
+    restoring whatever budget an enclosing operation had armed.
 
-    A cancelled subscription closes the generator driving it from a context that is
-    not the one the operation armed in, and a token is resettable only where it was
-    created; the copy that context holds is discarded with it, so there is nothing
-    to restore, and raising would replace the cancellation with a ``ValueError``
-    from teardown. A reused token is ``RuntimeError`` and is not caught. An adopted
-    scope has nothing left to reset: the resume that took the binding over ended it
-    when it handed its frame back (:func:`adopt_budget_binding`).
+    The mirror is published under ``_DST_RESOURCE_KEYS`` and put back by the
+    operation bracketing this call, not by :func:`end_resource_budget`: the token
+    is one task's binding, which an adopted scope no longer holds, while the
+    mirror sits on the request context and is restored either way.
     """
-    with restored_context_keys(context, DST_RESOURCE_POLICY, DST_RESOURCE_DEADLINE):
-        # ``execution_deadline_seconds`` is an exact built-in by construction
-        # (:func:`_is_valid_deadline`), so this addition is plain ``float``
-        # arithmetic and cannot be redirected through a consumer's ``__radd__``.
-        seconds = policy.execution_deadline_seconds
-        deadline = None if seconds is None else time.monotonic() + seconds
-        stash_on_context(context, DST_RESOURCE_POLICY, policy)
-        stash_on_context(context, DST_RESOURCE_DEADLINE, deadline)
-        budget = _RequestBudget(policy, deadline)
-        scope = _BudgetScope(budget, _active_budget.set(budget))
-        try:
-            yield scope
-        finally:
-            if not scope.adopted:
-                with contextlib.suppress(ValueError):
-                    _active_budget.reset(scope.token)
+    # ``execution_deadline_seconds`` is an exact built-in by construction
+    # (:func:`_is_valid_deadline`), so this addition is plain ``float``
+    # arithmetic and cannot be redirected through a consumer's ``__radd__``.
+    seconds = policy.execution_deadline_seconds
+    deadline = None if seconds is None else time.monotonic() + seconds
+    for key, value in zip(_DST_RESOURCE_KEYS, (policy, deadline), strict=True):
+        stash_on_context(context, key, value)
+    budget = _RequestBudget(policy, deadline)
+    return _BudgetScope(budget, _active_budget.set(budget))
 
 
 def budget_resume_binding(
@@ -635,7 +630,7 @@ def adopt_budget_binding(scope: _BudgetScope) -> None:
 
     Called only when a registrar actually accepted it, so an ordinary operation
     - and a plain ``strawberry.Schema``, which has no runner at all - still ends
-    its own binding in :func:`resource_budget`.
+    its own binding in :func:`end_resource_budget`.
     """
     scope.adopted = True
 
@@ -675,6 +670,26 @@ def admission_rejection() -> ResourceLimitExceeded | None:
     """
     budget = _active_budget.get()
     return None if budget is None else budget.rejection
+
+
+def end_resource_budget(scope: _BudgetScope) -> None:
+    """Disarm the budget armed by :func:`begin_resource_budget`.
+
+    A cancelled subscription closes the generator
+    driving it from a context that is not the one the operation armed in, and a
+    token is resettable only where it was created; the copy that context holds
+    is discarded with it, so there is nothing to restore - and raising here
+    would replace the cancellation with a ``ValueError`` from teardown. A
+    reused token is ``RuntimeError`` and is not caught.
+
+    An adopted scope has nothing left to reset: the resume that took the
+    binding over ended it when it handed its frame back
+    (:func:`adopt_budget_binding`).
+    """
+    if scope.adopted:
+        return
+    with contextlib.suppress(ValueError):
+        _active_budget.reset(scope.token)
 
 
 def policy_from_info(info: object) -> ResourcePolicy:

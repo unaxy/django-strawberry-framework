@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
+from django.contrib.auth.models import AnonymousUser
 from django.contrib.sessions.backends.db import SessionStore as DBSessionStore
 from django.contrib.sessions.backends.signed_cookies import (
     SessionStore as SignedCookieSessionStore,
@@ -32,6 +33,7 @@ from django_strawberry_framework.utils.sessions import (
     actor_transition,
     connection_actor_state,
     connection_was_authenticated,
+    is_authenticated_actor,
     note_authenticated_actor,
     session_store_class,
 )
@@ -260,6 +262,55 @@ def test_connection_actor_state_isolated_across_scopes() -> None:
     state2 = connection_actor_state(scope2)
     assert state1 is not state2
     assert state1.lock is not state2.lock
+
+
+# ---------------------------------------------------------------------------
+# is_authenticated_actor
+# ---------------------------------------------------------------------------
+
+
+class _AttributeErrorFlag:
+    """An actor whose ``is_authenticated`` read raises ``AttributeError``."""
+
+    @property
+    def is_authenticated(self) -> bool:
+        raise AttributeError("is_authenticated")
+
+
+class _ValueErrorFlag:
+    """An actor whose ``is_authenticated`` read raises an ordinary non-attribute error."""
+
+    @property
+    def is_authenticated(self) -> bool:
+        raise ValueError("user store unavailable")
+
+
+@pytest.mark.parametrize(
+    ("actor", "expected"),
+    [
+        pytest.param(None, False, id="none_is_anonymous"),
+        pytest.param(object(), False, id="missing_flag_is_anonymous"),
+        pytest.param(AnonymousUser(), False, id="django_anonymous_user"),
+        pytest.param(types.SimpleNamespace(is_authenticated=False), False, id="false_flag"),
+        pytest.param(types.SimpleNamespace(is_authenticated=0), False, id="falsy_flag"),
+        pytest.param(types.SimpleNamespace(is_authenticated=True), True, id="true_flag"),
+        pytest.param(types.SimpleNamespace(is_authenticated=1), True, id="truthy_flag"),
+        pytest.param(_AttributeErrorFlag(), False, id="attribute_error_reads_as_absent"),
+    ],
+)
+def test_is_authenticated_actor_classifies_each_actor_shape(
+    actor: object,
+    *,
+    expected: bool,
+) -> None:
+    """The flag's truthiness decides; ``None`` and an absent flag read anonymous."""
+    assert is_authenticated_actor(actor) is expected
+
+
+def test_is_authenticated_actor_propagates_a_non_attribute_error() -> None:
+    """A store failure inside the flag read propagates instead of reading anonymous."""
+    with pytest.raises(ValueError, match="user store unavailable"):
+        is_authenticated_actor(_ValueErrorFlag())
 
 
 # ---------------------------------------------------------------------------

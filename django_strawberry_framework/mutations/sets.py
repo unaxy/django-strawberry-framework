@@ -81,7 +81,11 @@ from .inputs import (
     mutation_input_shape,
     relation_input_annotation,
 )
-from .operations import _OPERATION_INPUT_OVERRIDE_ATTR, NON_DELETE_OPERATION_INPUT_KIND
+from .operations import (
+    _OPERATION_INPUT_OVERRIDE_ATTR,
+    _VALID_OPERATIONS,
+    NON_DELETE_OPERATION_INPUT_KIND,
+)
 from .permissions import run_permission_classes
 
 if TYPE_CHECKING:
@@ -338,7 +342,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
         # ``require_model_class`` so those overrides cannot skip the gate.
         model = require_model_class(name, model, base_label="DjangoMutation")
 
-        operation = require_operation("DjangoMutation", name, meta, deletes=True)
+        operation = require_operation("DjangoMutation", name, meta, allowed=_VALID_OPERATIONS)
 
         # The model-flavor field-sequence pair routes through the shared
         # ``normalize_meta_field_selection`` (spec-039 - no per-flavor

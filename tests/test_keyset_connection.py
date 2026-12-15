@@ -51,7 +51,7 @@ from types import SimpleNamespace
 
 import pytest
 import strawberry
-from apps.library.models import Issue, LendingDesk, Patron, Periodical, TaggedItem
+from apps.library.models import Issue, LendingDesk, Patron, Periodical
 from django.contrib.auth.models import AnonymousUser
 from django.db.models import Model
 from django.http import HttpRequest
@@ -78,6 +78,7 @@ from django_strawberry_framework.keyset import (
     cursor_columns_for,
     declared_cursor_state_for_definition,
     encode_keyset_cursor,
+    order_fingerprint,
 )
 from django_strawberry_framework.optimizer.nested_planner import (
     _keyset_window_slice_from_arguments,
@@ -164,6 +165,7 @@ def test_keyset_connection_context_resolves_and_caches() -> None:
     state = connection_type._dst_keyset_state
     assert state is not None
     assert state.cursor_field == ISSUE_ORDER
+    assert state.fingerprint == order_fingerprint(ISSUE_ORDER)
     # Second read serves the class-cached state object.
     assert connection_type._dst_keyset_state is state
 
@@ -221,6 +223,7 @@ def test_declared_cursor_state_for_definition_resolves_the_declared_vocabulary()
     assert state.definition is definition
     assert state.cursor_field == ISSUE_ORDER
     assert state.columns == cursor_columns_for(Issue, ISSUE_ORDER)
+    assert state.fingerprint == order_fingerprint(ISSUE_ORDER)
 
 
 def test_declared_cursor_state_for_definition_none_without_cursor_field() -> None:
@@ -411,17 +414,73 @@ def _resolved_name(model: type[Model], path: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("model", "path", "expected_name"),
+    (
+        "model",
+        "path",
+        "expected_name",
+        "shape",
+    ),
     [
-        (Issue, "number", "number"),
-        (Issue, "pk", "id"),
-        (Issue, "periodical__name", "name"),
-        (Issue, "nope", None),
-        (Issue, "periodical", "periodical"),
-        (Issue, "title__x", None),
-        (Patron, "card__barcode", None),
-        (Patron, "loans__note", None),
-        (TaggedItem, "content_object__x", None),
+        (
+            Issue,
+            "number",
+            "number",
+            "real",
+        ),
+        (
+            Issue,
+            "pk",
+            "id",
+            "real",
+        ),
+        (
+            Issue,
+            "periodical__name",
+            "name",
+            "real",
+        ),
+        (
+            Issue,
+            "nope",
+            None,
+            "real",
+        ),
+        (
+            Issue,
+            "periodical",
+            None,
+            "real",
+        ),
+        (
+            Issue,
+            "title__x",
+            None,
+            "real",
+        ),
+        (
+            Patron,
+            "card__barcode",
+            None,
+            "real",
+        ),
+        (
+            Patron,
+            "loans__note",
+            None,
+            "real",
+        ),
+        (
+            Issue,
+            "relation__value",
+            None,
+            "detached",
+        ),
+        (
+            Issue,
+            "virtual",
+            None,
+            "virtual",
+        ),
     ],
     ids=[
         "local-column",
@@ -432,14 +491,32 @@ def _resolved_name(model: type[Model], path: str) -> str:
         "through-scalar",
         "optional-reverse-one",
         "reverse-many",
-        "generic-foreign-key",
+        "detached-relation",
+        "virtual-column",
     ],
 )
 def test_resolve_order_path_field_arms(
+    monkeypatch: pytest.MonkeyPatch,
     model: type[Model],
     path: str,
     expected_name: str | None,
+    shape: str,
 ) -> None:
+    if shape != "real":
+        field = SimpleNamespace(
+            is_relation=shape == "detached",
+            auto_created=False,
+            many_to_many=False,
+            one_to_many=False,
+            null=False,
+            concrete=shape != "virtual",
+            related_model=None,
+        )
+
+        def _field(_name: str) -> object:
+            return field
+
+        monkeypatch.setattr(model._meta, "get_field", _field)
     resolved = _resolve_order_path_field(model, path)
     if expected_name is None:
         assert resolved is None

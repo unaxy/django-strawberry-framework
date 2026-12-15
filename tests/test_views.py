@@ -105,13 +105,12 @@ from typing_extensions import override
 import django_strawberry_framework
 from django_strawberry_framework import views as views_module
 from django_strawberry_framework._boundary_ordering import (
+    _BOUNDARY_ENFORCED,
     _BOUNDARY_MARKER,
     _BOUNDARY_METHOD,
     _BOUNDARY_MOUNT,
     _BOUNDARY_PREPARED_VIEW,
     _CSRF_ORDERING_EXEMPTION,
-    boundary_enforced,
-    stamp_boundary_enforced,
 )
 from django_strawberry_framework._request_body import _UNREADABLE_STREAM_LOG_MESSAGE
 from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
@@ -2243,7 +2242,7 @@ def _marked_callback_with_a_callable_view_class(_request: HttpRequest) -> HttpRe
 
 
 #: Every boundary run the minimal view class below received, so a row can assert
-#: the middleware invoked the boundary under the name the protocol holds.
+#: the middleware ran the boundary it probed the class for.
 _MINIMAL_BOUNDARY_RUNS: list[HttpRequest] = []
 
 
@@ -2265,7 +2264,7 @@ setattr(_MinimalBoundaryViewClass, _BOUNDARY_METHOD, _record_the_boundary_run)
 
 
 def _marked_callback_with_a_minimal_boundary_view_class(_request: HttpRequest) -> HttpResponse:
-    """A callback whose ``view_class`` carries the named boundary and nothing else.
+    """A callback whose ``view_class`` carries the probed boundary and nothing else.
 
     Unmounted on purpose: its subject is which name ``process_view`` invokes, which is
     asked of the hook directly rather than through a route.
@@ -2376,7 +2375,7 @@ async def test_the_view_does_not_measure_a_body_the_chain_already_measured() -> 
 
         @override
         def run(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-            seen.append((boundary_enforced(request), request.body))
+            seen.append((getattr(request, _BOUNDARY_ENFORCED, False), request.body))
             return call_forwarded(super().run, (request, *args), kwargs)
 
     with _chain(_ORDERED_CHAIN):
@@ -2424,7 +2423,7 @@ def test_middleware_ignores_a_callback_without_a_mount_handoff() -> None:
         middleware = GraphQLRequestBodyBoundaryMiddleware(lambda _request: HttpResponse())
         assert middleware.process_view(request, Callback(), (), {}) is None
 
-    assert boundary_enforced(request) is True
+    assert getattr(request, _BOUNDARY_ENFORCED) is True
     assert not hasattr(request, _BOUNDARY_PREPARED_VIEW)
 
 
@@ -2455,7 +2454,7 @@ def test_the_middleware_preserves_djangos_non_callable_setup_failure() -> None:
         with pytest.raises(TypeError, match="not callable"):
             middleware.process_view(prepared_request, _NON_CALLABLE_SETUP_CALLBACK, (), {})
 
-    assert boundary_enforced(prepared_request) is False
+    assert getattr(prepared_request, _BOUNDARY_ENFORCED, False) is False
 
 
 def test_a_chain_that_lists_the_boundary_after_csrf_is_refused_at_startup() -> None:
@@ -2571,14 +2570,14 @@ async def test_the_async_chain_resets_the_ordering_mark_around_the_downstream_ca
     ``CsrfViewMiddleware.process_view`` consults, and the three of them inside the
     downstream call are what pin BOTH clauses of its predicate: a request the
     middleware is handling whose boundary it has not run answers true - the view
-    still owns the ordering - and only the enforced stamp
+    still owns the ordering - and only the ``_BOUNDARY_ENFORCED`` stamp
     ``process_view`` writes turns it false. Then true again afterwards, including
     when the chain raised, which is the reset.
     """
 
     async def downstream(request: HttpRequest) -> NoReturn:
         assert bool(_CSRF_ORDERING_EXEMPTION) is True
-        stamp_boundary_enforced(request)
+        setattr(request, _BOUNDARY_ENFORCED, True)
         assert bool(_CSRF_ORDERING_EXEMPTION) is False
         raise RuntimeError("the downstream chain failed")
 
@@ -2631,15 +2630,15 @@ def test_a_callable_view_class_that_is_not_a_class_is_never_called() -> None:
     assert len(_VIEW_CLASS_FACTORY_CALLS) == calls_before
 
 
-def test_the_named_boundary_method_is_the_one_the_package_views_define() -> None:
-    """The named method and the method ``process_view`` calls are one fact.
+def test_the_probed_boundary_method_is_the_one_the_package_views_define() -> None:
+    """The probed name and the method ``process_view`` calls are one fact.
 
     ``_BOUNDARY_METHOD`` is a string naming a method defined in another module, so a
-    rename on either side of it would make ``process_view`` raise ``AttributeError``
-    for every genuine mount. Both directions fail here by name: the identity
-    assertion catches a rename of one side, and the ``callable`` assertions state the
-    property that identity buys - a genuine mount carries the boundary
-    ``process_view`` invokes, at both transports.
+    rename on either side of it would make the probe refuse every genuine mount and
+    leave the boundary silently unrun. Both directions fail here by name: the
+    identity assertion catches a rename of one side, and the predicate assertion
+    states the property that identity buys - a genuine mount passes recognition by
+    construction, at both transports.
     """
     mixin = views_module._RequestBodyBoundaryMixin
 
@@ -2648,12 +2647,17 @@ def test_the_named_boundary_method_is_the_one_the_package_views_define() -> None
     assert callable(getattr(AsyncDjangoGraphQLView, _BOUNDARY_METHOD, None))
 
 
-def test_the_middleware_runs_the_boundary_method_the_protocol_names() -> None:
-    """The name the protocol holds is the name ``process_view`` invokes.
+def test_the_middleware_runs_the_boundary_it_probed_the_class_for() -> None:
+    """The probed name and the invoked name are one fact, held in one place.
 
-    ``process_view`` reaches the boundary through ``_BOUNDARY_METHOD`` rather than a
-    literal attribute access, so the name is stated once. The row above pins the
-    constant against ``views.py``; this one pins it against the call site.
+    ``_BOUNDARY_METHOD`` is what makes :func:`_package_view_instance` accept a class,
+    and the whole reason to accept one is that ``process_view`` then runs that
+    boundary. Reaching it by a literal attribute access would state the name a second
+    time, and the drift two statements permit is the failure the probe exists to
+    remove: a hook that accepted a class for one name and called another would answer
+    an unhandled ``AttributeError`` for exactly the input it had just vouched for.
+    The row above pins the constant against ``views.py``; this one pins it against the
+    call site, so the three sites cannot come apart in either direction.
 
     The class is a package view in one respect only - it carries a callable installed
     under ``_BOUNDARY_METHOD`` and defines nothing else - and the row never spells the
@@ -2681,7 +2685,7 @@ def test_the_middleware_runs_the_boundary_method_the_protocol_names() -> None:
 
     assert answer is None
     assert [request] == _MINIMAL_BOUNDARY_RUNS
-    assert boundary_enforced(request) is True
+    assert getattr(request, _BOUNDARY_ENFORCED, False) is True
 
 
 def test_duplicate_boundary_entries_do_not_run_the_request_boundary_twice() -> None:

@@ -29,6 +29,7 @@ from django_strawberry_framework.exceptions import OptimizerError
 from django_strawberry_framework.keyset import (
     CursorState,
     declared_cursor_state_for_definition,
+    order_fingerprint,
 )
 from django_strawberry_framework.optimizer.plans import (
     WINDOW_ROW_NUMBER,
@@ -1381,7 +1382,7 @@ class TestEffectiveCursorState:
         derived, annotations = effective_cursor_state(state, ("periodical__name", "-id"))
         assert derived.definition is state.definition
         assert derived.cursor_field == ("periodical__name", "-id")
-        assert derived.fingerprint == "periodical__name,-id"
+        assert derived.fingerprint == order_fingerprint(("periodical__name", "-id"))
         assert [(c.name, c.descending, c.value_source) for c in derived.columns] == [
             ("periodical__name", False, "_dst_cursor_value_0"),
             ("id", True, "id"),

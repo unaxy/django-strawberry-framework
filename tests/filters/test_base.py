@@ -113,6 +113,7 @@ from django_strawberry_framework.filters.factories import FilterArgumentsFactory
 from django_strawberry_framework.filters.inputs import convert_filter_to_input_annotation
 from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.testing.relay import global_id_for
+from django_strawberry_framework.types.relay import decode_global_id
 from django_strawberry_framework.utils._narrowing import (
     call_method,
     list_of,
@@ -2881,12 +2882,15 @@ def test_filter_model_strategy_reads_the_model_name_case_insensitively() -> None
 
 
 def test_schemaless_filter_accepts_a_type_name_its_two_owners_share() -> None:
-    """With no schema, an own-key GlobalID filter accepts the name its two Relay owners share.
+    """With no schema, a name two owners of one filterset share filters, though decode refuses it.
 
-    Relay owners share a filterset only under one ``graphql_type_name``
-    (``types/finalizer.py::_check_set_owner_axes``), a name schema-less decode refuses as
-    ambiguous; a filterset applied outside the request pipeline compares the slot with
-    its target's spelling instead.
+    Two Relay-Node owners may share a filterset only when they share a
+    ``graphql_type_name`` (``types/finalizer.py::_check_set_owner_axes``), so an id
+    either one emits names the bound target; schema-less ``decode_global_id`` must pick
+    one definition from that name and refuses it as ambiguous. A filterset applied
+    outside the request pipeline (``FilterSet(data=...)``, a ``DjangoFilterBackend``)
+    has no schema; the filter compares the slot with its target's spelling. A name only
+    one Relay-Node type carries filters too.
     """
 
     class SharedBranchFilter(FilterSet):
@@ -2915,23 +2919,47 @@ def test_schemaless_filter_accepts_a_type_name_its_two_owners_share() -> None:
             name = "SharedBranch"
             filterset_class = SharedBranchFilter
 
-    _ = PublicBranchNode
-    _ = AdminBranchNode
+    class GenreSoleNode(DjangoType):
+        class Meta:
+            model = models.Genre
+            fields = ("id",)
+            interfaces = (relay.Node,)
+            globalid_strategy = "type"
+
     finalize_django_types()
+    shared = relay.to_base64("SharedBranch", "7")
+    with pytest.raises(ConfigurationError, match="ambiguous"):
+        decode_global_id(shared)
+    owner = SharedBranchFilter._owner_definition
+    assert owner is not None
+    assert owner.origin in {PublicBranchNode, AdminBranchNode}
     shared_filter = require_instance(
         SharedBranchFilter(queryset=models.Branch.objects.all()).filters["chosen"],
         GlobalIDFilter,
     )
-    target = _globalid_target(shared_filter)
-    assert target is not None
+    assert _filter_schema(shared_filter) is None
     assert (
         _decode_and_validate_global_id(
-            relay.to_base64("SharedBranch", "7"),
+            shared,
             shared_filter,
             alias=DEFAULT_DB_ALIAS,
-            target=target,
+            target=_globalid_target(shared_filter),
         )
         == 7
+    )
+    sole = _bound(
+        GlobalIDFilter(field_name="id"),
+        GenreSoleNode.__django_strawberry_definition__,
+        model=models.Genre,
+    )
+    assert (
+        _decode_and_validate_global_id(
+            relay.to_base64("GenreSoleNode", "3"),
+            sole,
+            alias=DEFAULT_DB_ALIAS,
+            target=_globalid_target(sole),
+        )
+        == 3
     )
 
 
