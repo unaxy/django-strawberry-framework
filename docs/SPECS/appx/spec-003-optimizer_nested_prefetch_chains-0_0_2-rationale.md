@@ -43,9 +43,11 @@ Spec: [Prefetch-boundary recursion for many-side and downgraded paths][spec-003-
 - **The parent-side link-column append.** A forward relation reaching this branch (downgraded by
   O6, or forced by `force_prefetch`) is matched by Django reading its carrier columns off each parent
   (`<field>_id`, a one-column `ForeignObject`'s `from_fields` column); a reverse, M2M or generic
-  relation whose link targets non-pk source columns (a `to_field`, a `ForeignObject`'s `to_fields`, a
-  through FK's `to_field`) is attached by Django reading those columns off each parent. Leaving either
-  out of the parent projection costs a deferred load per parent row. A link onto the source pk
+  relation can be attached by Django reading source columns beyond the source row's own key off each
+  parent (a `to_field`, a `ForeignObject`'s `to_fields`, a through FK's `to_field`, the key of a
+  parent a multi-table child reaches through a parent link that is not its own key), so those
+  columns are appended. Leaving out a column Django reads off each parent costs a deferred load per
+  parent row. A link onto the source pk
   appends nothing, since every projection loads the pk. The append is
   `django_strawberry_framework/optimizer/walker.py::_record_relation_carriers`, shared with the
   same-query branch.

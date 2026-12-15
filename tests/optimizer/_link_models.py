@@ -7,7 +7,10 @@ through a relation and its target type applies visibility, so it exercises a
 different accepted-order boundary. These models enter native HTTP holder
 schemas as well as private projection and registry tests. One parent is keyed
 three ways, the two-column child link is both required and nullable, and the
-M2M through table joins both sides on non-pk unique columns.
+M2M through table joins both sides on non-pk unique columns. A multi-table child
+of two parents reaches its second parent's key only through a parent link that
+is not its own key, and a reverse FK and a reverse M2M onto that parent read it;
+``second_parent_tables`` creates and seeds those tables.
 ``app_label = "products"`` names an installed app so Django wires the reverse
 relations into ``_meta.get_fields()``;
 ``managed = False`` keeps ``migrate`` from touching their tables, which
@@ -35,6 +38,7 @@ if TYPE_CHECKING:
     # Each field's descriptor types as django-stubs declares them (set type, get type), spelled
     # out because the checker runs without the django-stubs mypy plugin that would infer them;
     # ``null=True`` adds ``None`` to both.
+    _Auto: TypeAlias = models.AutoField[Combinable | int | str, int]
     _FK: TypeAlias = models.ForeignKey[_M | Combinable, _M]
     _Int: TypeAlias = models.IntegerField[float | int | str | Combinable, int]
     _NullInt: TypeAlias = models.IntegerField[float | int | str | Combinable | None, int | None]
@@ -200,6 +204,62 @@ class LnkSlugObjectChild(models.Model):
         ordering = ["id"]
 
 
+class _LnkUnmanaged(models.Model):
+    """The ``Meta`` the second-parent models inherit: an unmanaged ``products`` table each.
+
+    Inherited rather than declared per class: a multi-table child that declared its own
+    ``Meta`` would override its parents' ``Meta`` in a way the type checker refuses.
+    """
+
+    class Meta:
+        abstract = True
+        app_label = "products"
+        managed = False
+        ordering = ["pk"]
+
+
+class LnkLeft(_LnkUnmanaged):
+    """The first parent of ``LnkBoth``, whose key is the child's own key."""
+
+    name: _Text = models.TextField()
+
+
+class LnkRight(_LnkUnmanaged):
+    """The second parent of ``LnkBoth``, keyed by ``right_key``.
+
+    The child reaches this table through a parent link that is not its own key, so a child
+    row does not load ``right_key`` as its key. The explicit name keeps the two parents'
+    keys from clashing on the child.
+    """
+
+    right_key: _Auto = models.AutoField(primary_key=True)
+
+
+class LnkBoth(LnkLeft, LnkRight):
+    """A multi-table child of two parents; ``lnkleft_ptr`` is its key."""
+
+
+class LnkRightNote(_LnkUnmanaged):
+    """A reverse ``ForeignKey`` onto the second parent (``LnkRight.notes``)."""
+
+    right: _FK[LnkRight] = models.ForeignKey(
+        LnkRight,
+        on_delete=models.CASCADE,
+        related_name="notes",
+    )
+    name: _Text = models.TextField()
+
+
+class LnkRightTag(_LnkUnmanaged):
+    """A reverse many-to-many onto the second parent (``LnkRight.tags``)."""
+
+    rights: models.ManyToManyField[LnkRight, models.Model] = models.ManyToManyField(
+        LnkRight,
+        related_name="tags",
+    )
+    name: _Text = models.TextField()
+
+
 _MODELS = (
     LnkParent,
     LnkTag,
@@ -253,6 +313,41 @@ def link_fixture_tables(connection: BaseDatabaseWrapper) -> Generator[None, None
         for name, tenant, code in (("o1", 1, "A"), ("o2", None, None), ("o3", 1, None)):
             LnkOptionalPairChild.objects.create(p_tenant=tenant, p_code=code, name=name)
         LnkOptionalPairChild.objects.create(p_tenant=9, p_code="Z", name="o4")
+        yield
+    finally:
+        with connection.schema_editor() as editor:
+            for model in reversed(created):
+                editor.delete_model(model)
+
+
+@contextlib.contextmanager
+def second_parent_tables(connection: BaseDatabaseWrapper) -> Generator[None, None, None]:
+    """Create the second-parent tables and seed three children; drop the tables on exit.
+
+    Children ``a`` / ``b`` / ``c`` carry notes ``("n1", "n2")`` / ``("n3",)`` / ``()`` and
+    tags ``("t1", "t2")`` / ``("t1",)`` / ``()``. Callers run under
+    ``@pytest.mark.django_db(transaction=True)``, as ``link_fixture_tables`` callers do.
+    """
+    created: list[type[models.Model]] = []
+    try:
+        with connection.schema_editor() as editor:
+            for model in (
+                LnkLeft,
+                LnkRight,
+                LnkBoth,
+                LnkRightNote,
+                LnkRightTag,
+            ):
+                editor.create_model(model)
+                created.append(model)
+        tags = {name: LnkRightTag.objects.create(name=name) for name in ("t1", "t2")}
+        for name, notes, tag_names in (("a", ("n1", "n2"), ("t1", "t2")), ("b", ("n3",), ("t1",))):
+            child = LnkBoth.objects.create(name=name)
+            for note in notes:
+                LnkRightNote.objects.create(right=child, name=note)
+            for tag_name in tag_names:
+                tags[tag_name].rights.add(child)
+        LnkBoth.objects.create(name="c")
         yield
     finally:
         with connection.schema_editor() as editor:

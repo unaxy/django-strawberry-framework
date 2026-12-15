@@ -999,12 +999,12 @@ def plan_connection_relation(
     django_field = field_map.get(relation_field_name)
     if django_field is None:
         return plan
-    # Parent-row link columns (a reverse ``to_field`` / ``ForeignObject``
-    # link's non-pk targets). The window's attach reads them off each parent
-    # row, and so does the per-parent resolution every refusal arm below - and
-    # a SKIP hint - leaves the relation to, so they load before the first of
-    # those arms, as in ``walker.py::_record_relation_carriers``. Only a field
-    # the map does not carry leaves them unloaded.
+    # Parent-row link columns (``FieldMeta.source_link_attnames``). The window's
+    # attach reads them off each parent row, and so does the per-parent
+    # resolution every refusal arm below - and a SKIP hint - leaves the relation
+    # to, so they load before the first of those arms, as in
+    # ``walker.py::_record_relation_carriers``. Only a field the map does not
+    # carry leaves them unloaded.
     append_unique_many(
         plan.only_fields,
         [f"{prefix.query}{attname}" for attname in django_field.source_link_attnames],

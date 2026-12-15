@@ -1,4 +1,4 @@
-"""Live HTTP execution over relations whose link is not a plain pk ``ForeignKey``.
+"""Live HTTP execution over relation links beyond a plain pk ``ForeignKey`` onto the row's own model.
 
 A child joins its parent through a ``ForeignObject`` (one or two carrier
 columns), a ``ForeignKey`` bound on a non-pk ``to_field``, or an M2M whose
@@ -6,10 +6,13 @@ through model's foreign keys bind on non-pk ``to_field`` columns. The optimizer
 derives every column of such a link from
 ``django_strawberry_framework/utils/relations.py::relation_link``: the child's
 carrier columns load under the prefetch ``.only()`` and partition the window
-when there is exactly one, and the parent's non-pk target columns load under the
-parent ``.only()``, so no row refetches a deferred link column. A two-column link
-has no single partition expression and resolves per parent. A forward hop loads
-its own carriers and, on the Prefetch path, every target column of the link.
+when there is exactly one, and the parent's target columns beyond its own key load
+under the parent ``.only()``, so no row refetches a deferred link column. A multi-table
+child's relation onto its second parent targets that parent's key, which the child
+row reaches only through a non-key parent link, so the child ``.only()`` loads it
+too. A two-column link has no single partition expression and resolves per parent.
+A forward hop loads its own carriers and, on the Prefetch path, every target column
+of the link.
 
 Fakeshop does not publish every link direction and cardinality exercised here, so
 the test-local models of
@@ -48,13 +51,17 @@ from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils._narrowing import is_dict, is_list, is_str, require
 from tests._idioms import is_object_dict, is_object_list
 from tests.optimizer._link_models import (
+    LnkBoth,
     LnkColumnChild,
     LnkOptionalPairChild,
     LnkPairChild,
     LnkParent,
+    LnkRightNote,
+    LnkRightTag,
     LnkSlugChild,
     LnkTag,
     link_fixture_tables,
+    second_parent_tables,
 )
 
 pytestmark = pytest.mark.usefixtures("private_registry")
@@ -777,3 +784,84 @@ def test_unregistered_two_column_relation_filters_test_null_carriers_without_joi
     assert len(statements) == 2, statements
     assert all(" JOIN " not in statement.upper() for statement in statements), statements
     assert all('"products_lnkparent"' not in statement for statement in statements), statements
+
+
+def _second_parent_prefetch(
+    _cls: type[DjangoType],
+    queryset: QuerySet[LnkBoth],
+    _info: object,
+    **_kwargs: object,
+) -> QuerySet[LnkBoth]:
+    """A hook prefetching the second parent's notes itself, with none of them selected."""
+    return queryset.prefetch_related("notes")
+
+
+def _second_parent_schema(*, optimizer: bool, hook: bool) -> DjangoSchema:
+    registry.clear()
+    make_django_type("LnkRightNoteType", LnkRightNote, ("id", "name"))
+    make_django_type("LnkRightTagType", LnkRightTag, ("id", "name"))
+    both_type = make_django_type(
+        "LnkBothType",
+        LnkBoth,
+        ("name", "notes", "tags"),
+        meta_extra={"relation_shapes": {"notes": "both", "tags": "both"}},
+        namespace_extra=({"get_queryset": classmethod(_second_parent_prefetch)} if hook else None),
+    )
+    finalize_django_types()
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {"__annotations__": {"rows": list[both_type]}, "rows": DjangoListField(both_type)},
+        ),
+    )
+    extensions = []
+    if optimizer:
+        extension = DjangoOptimizerExtension()
+        extensions = [lambda: extension]
+    return DjangoSchema(query=query_cls, config=strawberry_config(), extensions=extensions)
+
+
+def _second_parent_rows(data: object) -> list[list[str]]:
+    """Each child's related leaves; ``[]`` for a child whose selection reads only its name."""
+    rows: list[list[str]] = []
+    for child in _list_at(data, "rows"):
+        assert is_object_dict(child)
+        related = [value for key, value in child.items() if key != "name"]
+        rows.append([_leaf(node) for node in _related_nodes(related[0])] if related else [])
+    return rows
+
+
+_SECOND_PARENT_ROWS: dict[str, tuple[str, list[list[str]]]] = {
+    "reverse_fk_list": ("{ rows { name notes { name } } }", [["n1", "n2"], ["n3"], []]),
+    "reverse_fk_connection": (
+        "{ rows { name notesConnection(first: 1) { edges { node { name } } } } }",
+        [["n1"], ["n3"], []],
+    ),
+    "reverse_m2m_list": ("{ rows { name tags { name } } }", [["t1", "t2"], ["t1"], []]),
+    "hook_prefetch": ("{ rows { name } }", [[], [], []]),
+}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("row", list(_SECOND_PARENT_ROWS), ids=list(_SECOND_PARENT_ROWS))
+def test_second_parent_link_loads_its_key_with_the_child_row(row: str) -> None:
+    """A relation onto a multi-table child's second parent reads that parent's key per row.
+
+    Django reads the key off each child row as ``right_key``, which the child reaches only
+    through its non-key ``lnkright_ptr`` link; the child ``.only()`` carries it, so a list, a
+    window or a hook's own prefetch is one root query plus one batched query, with the
+    optimizer-off wire's rows.
+    """
+    query, expected_rows = _SECOND_PARENT_ROWS[row]
+    hook = row == "hook_prefetch"
+    with second_parent_tables(connection):
+        expected = _post(_second_parent_schema(optimizer=False, hook=hook), query)
+        schema = _second_parent_schema(optimizer=True, hook=hook)
+        with CaptureQueriesContext(connection) as captured:
+            data = _post(schema, query)
+    assert data == expected
+    assert [_at(child, "name") for child in _list_at(data, "rows")] == ["a", "b", "c"]
+    assert _second_parent_rows(data) == expected_rows
+    statements = _link_statements(captured)
+    assert len(statements) == 2, statements

@@ -810,7 +810,7 @@ def _prefetch_carrier_attnames(queryset: QuerySet[_M, _RowT]) -> list[str]:
             else:
                 append_unique_many(
                     attnames,
-                    FieldMeta.from_django_field(field_obj).source_link_attnames,
+                    FieldMeta.from_django_field(field_obj, model).source_link_attnames,
                 )
     return attnames
 

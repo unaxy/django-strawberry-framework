@@ -212,7 +212,7 @@ def __init_subclass__(cls, **kwargs):
     fields = _select_fields(meta.model, validated.fields_spec, validated.exclude_spec)
     optimizer_hints = _validate_optimizer_hints(validated.optimizer_hints, fields, model=meta.model)
     # 5. Pre-compute the field map, keyed by the raw Django field.name.
-    field_map = {f.name: FieldMeta.from_django_field(f) for f in fields}
+    field_map = {f.name: FieldMeta.from_django_field(f, meta.model) for f in fields}
     # 6. Snapshot consumer-authored fields BEFORE synthesizing anything:
     #    annotated (a name in cls.__annotations__, `auto` excluded) or
     #    assigned (a StrawberryField in cls.__dict__), split relation /

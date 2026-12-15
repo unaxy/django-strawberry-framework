@@ -36,9 +36,11 @@ from tests._idioms import pickle_roundtrip
 from tests._relation_fixtures import RpCompositeParent
 
 from ._link_models import (
+    LnkBoth,
     LnkColumnChild,
     LnkPairChild,
     LnkParent,
+    LnkRight,
     LnkSlugChild,
     LnkTag,
 )
@@ -541,6 +543,23 @@ def test_registered_field_map_reuses_the_canonical_metadata() -> None:
     assert {name: registered[name] for name in selected} == {
         name: fallback[name] for name in selected
     }
+
+
+def test_unregistered_field_map_reads_a_second_parent_key_off_the_child_row() -> None:
+    """The unregistered fallback map stamps the key a multi-table child reaches through a non-key link.
+
+    ``LnkBoth`` reaches ``LnkRight`` through ``lnkright_ptr``, which is not its own key, so the
+    reverse FK and reverse M2M onto ``LnkRight`` read ``right_key`` off each child row; on
+    ``LnkRight`` itself that key is the row's own and nothing is stamped.
+    """
+    type_cls, definition, child_map = _resolve_field_map(LnkBoth)
+    assert type_cls is None
+    assert definition is None
+    assert child_map["notes"].source_link_attnames == ("right_key",)
+    assert child_map["tags"].source_link_attnames == ("right_key",)
+    _, _, parent_map = _resolve_field_map(LnkRight)
+    assert parent_map["notes"].source_link_attnames == ()
+    assert parent_map["tags"].source_link_attnames == ()
 
 
 # ---------------------------------------------------------------------------

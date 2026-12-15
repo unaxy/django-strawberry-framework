@@ -179,7 +179,9 @@ def _resolve_field_map(
     if definition is not None:
         field_map = definition.field_map
     else:
-        field_map = {f.name: FieldMeta.from_django_field(f) for f in model._meta.get_fields()}
+        field_map = {
+            f.name: FieldMeta.from_django_field(f, model) for f in model._meta.get_fields()
+        }
     return type_cls, definition, field_map
 
 

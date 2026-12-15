@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from django.db import models
 
     from django_strawberry_framework.utils.relations import RelationKind
-    from django_strawberry_framework.utils.typing import ModelField
+    from django_strawberry_framework.utils.typing import ConcreteField, ModelField
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,11 +74,13 @@ class FieldMeta:
             ``("p_id",)`` even though the raw descriptor's ``attname`` is the
             relation name. Other shapes store ``()`` here.
         source_target_attnames: When a link targets the source row, the
-            Django attribute names of the non-primary-key columns it targets.
-            This covers reverse FK, reverse one-to-one, M2M through its
-            source-side FK in either direction, and forward ``GenericRelation``.
-            Primary-key columns are already loaded. Source-carried links
-            and links targeting only the source key store ``()`` here.
+            Django attribute names of the columns it targets that the row does
+            not load as its own key. This covers reverse FK, reverse one-to-one,
+            M2M through its source-side FK in either direction, and forward
+            ``GenericRelation``. The key of a parent the row reaches through a
+            parent link that is not its own key (a multi-table child's second
+            parent) is listed. Source-carried links and links targeting only the
+            source key store ``()`` here.
         auto_created: Django's auto-created flag. ``True`` for reverse
             descriptors and concrete MTI parent links.
         accessor_name: The attribute name relation rows are reached
@@ -144,7 +146,7 @@ class FieldMeta:
 
         Joins, prefetch attachment and per-row traversal can read these links.
         Source-carried relations use their carrier columns. Other relations
-        use the non-primary-key columns the link targets on the source row.
+        use ``source_target_attnames``.
         An empty tuple means the relation needs no extra source columns.
         """
         if is_source_carried_relation_kind(self.relation_kind):
@@ -152,14 +154,20 @@ class FieldMeta:
         return self.source_target_attnames
 
     @classmethod
-    def from_django_field(cls, field: ModelField) -> FieldMeta:
+    def from_django_field(
+        cls,
+        field: ModelField,
+        model: type[models.Model] | None = None,
+    ) -> FieldMeta:
         """Build a ``FieldMeta`` from a Django field descriptor.
 
         Read the guaranteed ``field.is_relation`` and ``field.name`` attributes
         before deriving relation metadata. Relation-shape reads use defaults
         where attributes vary across Django field descriptors. Nullability follows
         relation cardinality, and the same field supplies link columns, the instance
-        accessor, and FK-id elision metadata.
+        accessor, and FK-id elision metadata. ``model`` is the model whose rows the
+        relation is read from, which for an inherited relation is the child; omitted,
+        the rows are those of the model holding the link's target columns.
         """
         is_relation = bool(field.is_relation)
         field_name = field.name
@@ -211,7 +219,7 @@ class FieldMeta:
         # reverse ``GenericRel``'s ``object_id``) sit on the source row; every other
         # link (reverse FK / one-to-one, M2M through its through table's source
         # FK, ``GenericRelation``) targets the source row instead. Every ``.only()``
-        # projection loads the primary key, so only the other target columns need
+        # projection loads the row's own key, so only the other target columns need
         # projecting.
         link_carrier_attnames: tuple[str, ...] = ()
         source_target_attnames: tuple[str, ...] = ()
@@ -219,7 +227,7 @@ class FieldMeta:
             link_carrier_attnames = link.carrier_attnames
         else:
             source_target_attnames = tuple(
-                target.attname for target in link.targets if not is_row_key_column(target)
+                target.attname for target in link.targets if not _loads_as_key(target, model)
             )
 
         accessor_name = instance_accessor(field)
@@ -252,3 +260,17 @@ class FieldMeta:
             content_type_field_name=content_type_field_name,
             object_id_field_name=object_id_field_name,
         )
+
+
+def _loads_as_key(column: ConcreteField, model: type[models.Model] | None) -> bool:
+    """Return whether link target ``column`` counts as a key a row of ``model`` already loads.
+
+    A key column counts as loaded unless the row reaches the column's model through a parent
+    link that is not the row's own primary key (a multi-table child's second parent).
+    """
+    if not is_row_key_column(column):
+        return False
+    if model is None or not column.primary_key:
+        return True
+    parent_link = model._meta.get_ancestor_link(column.model)
+    return parent_link is None or parent_link.primary_key

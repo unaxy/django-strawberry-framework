@@ -844,7 +844,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_relation_identity_columns_api.py  # Raw relation identities use the target's stored key column through native HTTP filters.
 ├── test_relation_key_overrides_api.py  # A class-level ``filter`` override on a walked relation key runs as declared, over visible rows.
 ├── test_relation_leaf_sql_api.py # Walked relation predicates preserve null extension, orphan-safe negation and independent SQL.
-├── test_relation_link_api.py     # Live HTTP execution over relations whose link is not a plain pk ``ForeignKey``.
+├── test_relation_link_api.py     # Live HTTP execution over relation links beyond a plain pk ``ForeignKey`` onto the row's own model.
 ├── test_relation_reentry_api.py  # Live HTTP relation filters and orders read their bound or registered target type.
 ├── test_relation_spelling_api.py # Live HTTP optimizer execution over a reverse one-to-one whose query name and accessor differ.
 ├── test_relations_async_api.py   # Live GraphQL proof that generated relations lazy-load and read prefetches in async.

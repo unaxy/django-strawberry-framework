@@ -611,7 +611,7 @@ class DjangoType:
             type_name=type_name,
         )
 
-        field_map = {f.name: FieldMeta.from_django_field(f) for f in fields}
+        field_map = {f.name: FieldMeta.from_django_field(f, model) for f in fields}
         consumer_annotations = dict(cls.__annotations__)
         # ``field: auto`` is the "declare-but-infer" marker (the fifth corner of the
         # override surface): the field is written as a class annotation for
