@@ -17,6 +17,8 @@ Covers:
   ``ConfigurationError`` naming that wired set, with the underlying
   ``ImportError`` preserved on ``__cause__``; a non-import
   expansion failure propagates unchanged.
+- A ``RelatedOrder`` ``field_name`` spelled as a ``(str, Enum)`` member names the
+  relation its value spells, at finalize and at apply.
 - Materialization writes input classes to ``orders.inputs.__dict__``;
   idempotent ``finalize_django_types()``.
 - Partial-failure recovery (the partially-materialized state stays consistent
@@ -29,6 +31,7 @@ Finalize-time bind / orphan / collision have no request. Shipped
 
 from __future__ import annotations
 
+import enum
 import sys
 from collections import OrderedDict
 from types import SimpleNamespace
@@ -1449,6 +1452,32 @@ def test_related_order_whose_field_name_is_not_a_path_of_relations_is_refused_at
     with pytest.raises(ConfigurationError) as exc_info:
         _finalize_wired_declaration(Book, field_name, Shelf, None)
     assert str(exc_info.value) == _path_refusal("OwnerOrder", "rel", field_name, segment, "Book")
+
+
+class _ShelfRelation(str, enum.Enum):
+    """A relation name as a ``(str, Enum)`` member, the str enum spelling Python 3.10 has."""
+
+    SHELF = "shelf"
+
+
+def test_related_order_field_name_spelled_as_a_str_enum_member_names_its_value() -> None:
+    """A ``(str, Enum)`` ``field_name`` names the relation its value spells, at finalize and apply."""
+    target = _order_set("ShelfOrder", Shelf, ["code"])
+    owner = _order_set(
+        "OwnerOrder",
+        Book,
+        ["title"],
+        rel=RelatedOrder(target, field_name=_ShelfRelation.SHELF),
+    )
+    _ = _serving_type(Book, "OwnerType", owner)
+    _ = _serving_type(Shelf, "ShelfType")
+    finalize_django_types()
+    request = HttpRequest()
+    request.user = AnonymousUser()
+    info = SimpleNamespace(context=SimpleNamespace(request=request))
+
+    ordered = owner.apply_sync([{"rel": {"code": Ordering.ASC}}], Book.objects.all(), info)
+    assert ordered.query.order_by == (Ordering.ASC.resolve("shelf__code"),)
 
 
 @pytest.mark.parametrize(

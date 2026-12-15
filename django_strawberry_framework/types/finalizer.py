@@ -1295,7 +1295,9 @@ def _audit_related_order_targets(wired: Sequence[type[OrderSet]]) -> None:
     while pending:
         orderset_cls, model = pending.pop()
         for name, related in orderset_cls.related_orders.items():
-            relation = name if related.field_name is None else str(related.field_name)
+            relation = (
+                name if related.field_name is None else introspection.text(related.field_name)
+            )
             reached = require_relation_path(
                 ("OrderSet", "RelatedOrder"),
                 orderset_cls,

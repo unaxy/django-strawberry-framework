@@ -186,7 +186,9 @@ def _build_input_fields(
         orderset_cls,
         list(orderset_cls.get_fields().items()),
         related_of=lambda top_name, entry: (
-            None if entry is None else (entry.orderset, entry.field_name or top_name)
+            None
+            if entry is None
+            else (entry.orderset, introspection.text(entry.field_name or top_name))
         ),
         leaf_of=lambda top_name, _python_attr, _entry: (Ordering | None, top_name),
         module_path=INPUTS_MODULE_PATH,
