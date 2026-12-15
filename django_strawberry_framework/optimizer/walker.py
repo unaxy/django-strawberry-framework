@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -972,7 +973,11 @@ def _prefetch_hint_for_path(
     """Keep a rooted hint or rebase its relative lookup onto the accessor path.
 
     Accept a relative prefix by accessor or query name. Preserve any descendant
-    segments, the queryset and the attachment attribute.
+    segments and the rest of the supplied object: the rebased hint is a copy of it,
+    as Django rebases a nested ``Prefetch`` (``prefetch_one_level`` copies it before
+    prefixing its paths), so a ``Prefetch`` subclass keeps its class and state, a
+    ``GenericPrefetch``'s per-model querysets included. ``Prefetch`` itself derives the
+    two rebased paths from the lookup and the attachment attribute.
     """
     lookup: str | None = getattr(prefetch, "prefetch_through", None)
     if lookup is None:
@@ -991,11 +996,10 @@ def _prefetch_hint_for_path(
             f"OptimizerHint.prefetch(obj) lookup on {type_name}.{django_name} "
             f"must target the hinted relation {django_name!r}; got {lookup!r}.",
         )
-    return Prefetch(
-        adjusted_lookup,
-        queryset=prefetch.queryset,
-        to_attr=getattr(prefetch, "to_attr", None),
-    )
+    paths = Prefetch(adjusted_lookup, to_attr=prefetch.to_attr)
+    rebased = copy.copy(prefetch)
+    rebased.prefetch_through, rebased.prefetch_to = paths.prefetch_through, paths.prefetch_to
+    return rebased
 
 
 def _selected_scalar_names(

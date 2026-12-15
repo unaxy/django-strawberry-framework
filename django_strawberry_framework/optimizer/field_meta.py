@@ -14,13 +14,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from django_strawberry_framework.utils._narrowing import (
+    is_concrete_field,
     optional_instance,
     read_attr,
+    require,
 )
 from django_strawberry_framework.utils.relations import (
     RelationLink,
     instance_accessor,
     is_many_side_relation_kind,
+    is_model_class,
     is_row_key_column,
     is_source_carried_relation_kind,
     relation_bool,
@@ -72,7 +75,8 @@ class FieldMeta:
             the source row holds, for a forward single relation or reverse
             ``GenericRel``. A one-column ``ForeignObject`` can carry
             ``("p_id",)`` even though the raw descriptor's ``attname`` is the
-            relation name. Other shapes store ``()`` here.
+            relation name, and a ``GenericForeignKey`` carries its content-type
+            key and object-id columns. Other shapes store ``()`` here.
         source_target_attnames: When a link targets the source row, the
             Django attribute names of the columns it targets that the row does
             not load as its own key. This covers reverse FK, reverse one-to-one,
@@ -216,7 +220,8 @@ class FieldMeta:
             nullable = relation_bool(field, "null")
 
         # A source-carried relation's carriers (a forward single relation's, a
-        # reverse ``GenericRel``'s ``object_id``) sit on the source row; every other
+        # ``GenericForeignKey``'s content-type and object-id columns, a reverse
+        # ``GenericRel``'s ``object_id``) sit on the source row; every other
         # link (reverse FK / one-to-one, M2M through its through table's source
         # FK, ``GenericRelation``) targets the source row instead. Every ``.only()``
         # projection loads the row's own key, so only the other target columns need
@@ -224,7 +229,7 @@ class FieldMeta:
         link_carrier_attnames: tuple[str, ...] = ()
         source_target_attnames: tuple[str, ...] = ()
         if is_source_carried_relation_kind(kind):
-            link_carrier_attnames = link.carrier_attnames
+            link_carrier_attnames = link.carrier_attnames or _generic_key_attnames(field, model)
         else:
             source_target_attnames = tuple(
                 target.attname for target in link.targets if not _loads_as_key(target, model)
@@ -260,6 +265,25 @@ class FieldMeta:
             content_type_field_name=content_type_field_name,
             object_id_field_name=object_id_field_name,
         )
+
+
+def _generic_key_attnames(field: object, model: type[models.Model] | None) -> tuple[str, ...]:
+    """Return the source-row columns a ``GenericForeignKey`` is read through, else ``()``.
+
+    A ``GenericForeignKey`` (duck-typed by its ``ct_field`` / ``fk_field`` names, as
+    everywhere in the package) carries no column pairs (``utils/relations.py::relation_link``),
+    yet Django reads two columns off each source row to fetch or prefetch it: its content-type
+    key, by that key field's attname, and its object-id column, which ``fk_field`` names.
+    """
+    ct_field = read_attr(field, "ct_field", None)
+    fk_field = read_attr(field, "fk_field", None)
+    if not (isinstance(ct_field, str) and isinstance(fk_field, str)):
+        return ()
+    owner = require(
+        model if model is not None else read_attr(field, "model", None),
+        is_model_class,
+    )
+    return (require(owner._meta.get_field(ct_field), is_concrete_field).attname, fk_field)
 
 
 def _loads_as_key(column: ConcreteField, model: type[models.Model] | None) -> bool:

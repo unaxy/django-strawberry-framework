@@ -64,7 +64,6 @@ from django_strawberry_framework.keyset import (
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
     instance_state,
-    is_concrete_field,
     is_dict,
     list_of,
     optional_instance,
@@ -784,9 +783,8 @@ def _prefetch_carrier_attnames(queryset: QuerySet[_M, _RowT]) -> list[str]:
     (``utils/relations.py::instance_accessor``: a forward field by name, a
     reverse relation by its accessor, ``book_set`` for one without
     ``related_name``). Its link columns are the ones Django's attach reads on
-    each source row: a relation's ``FieldMeta.source_link_attnames``, and a
-    ``GenericForeignKey``'s content-type and object-id columns. Deeper segments
-    attach on related rows the consumer's own lookup loads whole. An
+    each source row: a relation's ``FieldMeta.source_link_attnames``. Deeper
+    segments attach on related rows the consumer's own lookup loads whole. An
     unresolvable segment contributes nothing.
     """
     model = queryset.model
@@ -798,20 +796,10 @@ def _prefetch_carrier_attnames(queryset: QuerySet[_M, _RowT]) -> list[str]:
         for field_obj in model._meta.get_fields():
             if instance_accessor(field_obj) != first:
                 continue
-            # A ``GenericForeignKey`` (duck-typed, as everywhere in the package)
-            # links through its content-type key, read by that key field's own
-            # attname as Django's prefetch reads it, and its object-id column,
-            # which ``fk_field`` names.
-            ct_field: object = getattr(field_obj, "ct_field", None)
-            fk_field: object = getattr(field_obj, "fk_field", None)
-            if isinstance(ct_field, str) and isinstance(fk_field, str):
-                ct_key = require(model._meta.get_field(ct_field), is_concrete_field)
-                append_unique_many(attnames, [ct_key.attname, fk_field])
-            else:
-                append_unique_many(
-                    attnames,
-                    FieldMeta.from_django_field(field_obj, model).source_link_attnames,
-                )
+            append_unique_many(
+                attnames,
+                FieldMeta.from_django_field(field_obj, model).source_link_attnames,
+            )
     return attnames
 
 

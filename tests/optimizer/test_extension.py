@@ -37,11 +37,21 @@ from typing import TYPE_CHECKING, NoReturn, TypeGuard
 import pytest
 import pytest_django
 import strawberry
-from apps.library.models import Issue, MembershipCard, Patron
+from apps.library.models import (
+    Branch,
+    CirculationDesk,
+    DeskShift,
+    Issue,
+    MembershipCard,
+    Patron,
+    Shelf,
+)
 from apps.products import services
 from apps.products.models import Category, Entry, Item, Property
 from asgiref.sync import sync_to_async
-from django.db.models import Manager, Model, Prefetch, QuerySet
+from django.contrib.contenttypes.models import ContentType
+from django.contrib.contenttypes.prefetch import GenericPrefetch
+from django.db.models import Manager, Model, Prefetch, QuerySet, Value
 from django.http import HttpRequest, QueryDict
 from django.utils.functional import SimpleLazyObject
 from graphql import (
@@ -5437,3 +5447,103 @@ def test_get_queryset_receives_strawberry_info_on_every_optimizer_path(
     assert info.context is context
     assert info.field_name == root_field
     assert info.python_name == root_field
+
+
+def _held_desks(count: int) -> None:
+    """Create ``count`` desks, each holding its own branch through ``content_object``, with a shift."""
+    for n in range(count):
+        branch = Branch.objects.create(name=f"Branch {n}")
+        shelf = Shelf.objects.create(branch=branch, code=f"S{n}")
+        desk = CirculationDesk.objects.create(
+            branch=branch,
+            shelf=shelf,
+            name=f"Desk {n}",
+            content_object=branch,
+        )
+        DeskShift.objects.create(desk=desk, name=f"Shift {n}")
+    # The generic key reads its content type through Django's process-wide cache.
+    _ = ContentType.objects.get_for_model(Branch)
+
+
+def _held(root: strawberry.Parent[CirculationDesk]) -> str:
+    """Name the held branch and the ``marker`` its queryset annotated, if any."""
+    held = root.content_object
+    return f"{getattr(held, 'name', None)}:{getattr(held, 'marker', '-')}"
+
+
+def _generic_key_schema(hint: OptimizerHint) -> strawberry.Schema:
+    """Desks publishing their ``GenericForeignKey`` through a resolver, and shifts joining them."""
+
+    class DeskType(DjangoType):
+        content_object = strawberry.field(resolver=_held)
+
+        class Meta:
+            model = CirculationDesk
+            fields = ("id", "name", "content_object")
+            optimizer_hints = {"content_object": hint}
+
+    class ShiftType(DjangoType):
+        class Meta:
+            model = DeskShift
+            fields = ("id", "name", "desk")
+
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        desks: list[DeskType] = DjangoListField(DeskType)
+        shifts: list[ShiftType] = DjangoListField(ShiftType)
+
+    return strawberry.Schema(query=Query, extensions=[DjangoOptimizerExtension])
+
+
+@pytest.mark.django_db
+def test_a_skipped_generic_foreign_key_loads_its_link_columns_with_the_row(
+    django_assert_num_queries: pytest_django.DjangoAssertNumQueries,
+) -> None:
+    """A ``SKIP``-hinted ``GenericForeignKey`` costs each projected row one query, for the relation.
+
+    The row loads the content-type key and object-id column the generic key is read through,
+    so neither is fetched again per row.
+    """
+    _held_desks(2)
+    schema = _generic_key_schema(OptimizerHint.SKIP)
+
+    with django_assert_num_queries(3):
+        result = schema.execute_sync("{ desks { name contentObject } }")
+
+    assert result.errors is None
+    assert result.data == {
+        "desks": [
+            {"name": "Desk 0", "contentObject": "Branch 0:-"},
+            {"name": "Desk 1", "contentObject": "Branch 1:-"},
+        ],
+    }
+
+
+@pytest.mark.django_db
+def test_a_hinted_generic_prefetch_beneath_a_join_keeps_its_querysets(
+    django_assert_num_queries: pytest_django.DjangoAssertNumQueries,
+) -> None:
+    """A ``GenericPrefetch`` hint read beneath a planned JOIN serves the rows of its own querysets.
+
+    The hint is rebased onto the JOIN's path as the ``GenericPrefetch`` it is, so the held
+    branches carry the annotation its queryset adds, in one prefetch after the joined query.
+    """
+    _held_desks(2)
+    schema = _generic_key_schema(
+        OptimizerHint.prefetch(
+            GenericPrefetch("content_object", [Branch.objects.annotate(marker=Value("M"))]),
+        ),
+    )
+
+    with django_assert_num_queries(2):
+        result = schema.execute_sync("{ shifts { name desk { name contentObject } } }")
+
+    assert result.errors is None
+    assert result.data == {
+        "shifts": [
+            {"name": "Shift 0", "desk": {"name": "Desk 0", "contentObject": "Branch 0:M"}},
+            {"name": "Shift 1", "desk": {"name": "Desk 1", "contentObject": "Branch 1:M"}},
+        ],
+    }

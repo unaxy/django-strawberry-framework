@@ -33,6 +33,7 @@ from apps.library.models import (
 from apps.products.models import Category, Entry, Item
 from apps.products.services import seed_data
 from django.contrib.contenttypes.models import ContentType
+from django.contrib.contenttypes.prefetch import GenericPrefetch
 from django.db.models import (
     F,
     Field,
@@ -112,6 +113,7 @@ from django_strawberry_framework.types.definition import DjangoTypeDefinition
 from django_strawberry_framework.types.finalizer import _record_relation_connection
 from django_strawberry_framework.utils._narrowing import (
     is_list,
+    is_queryset,
     list_of,
     read_attr,
     require,
@@ -383,6 +385,11 @@ def test_plan_dispatches_mixed_relations() -> None:
     assert plan.only_fields == ("category_id",)
 
 
+def _query_text(queryset: object) -> str:
+    """Return the SQL of a ``Prefetch`` queryset, which a rebased hint carries as a copy."""
+    return str(require(queryset, is_queryset).query)
+
+
 def test_plan_spells_each_ledger_of_a_split_name_join_in_its_own_vocabulary() -> None:
     """A JOIN over ``SpParent.card`` (queried as ``cards``) is spelled per ledger.
 
@@ -424,7 +431,7 @@ def test_plan_rebases_a_hinted_prefetch_beneath_a_split_name_join_onto_accessors
     assert plan.select_related == ("cards",)
     rebased = _prefetch_entry(plan)
     assert rebased.prefetch_to == "card__genres"
-    assert rebased.queryset is explicit.queryset
+    assert _query_text(rebased.queryset) == _query_text(explicit.queryset)
     assert set(plan.prefetch_path_resolver_keys) == {"card__genres"}
 
 
@@ -495,7 +502,7 @@ def test_plan_rebases_a_hinted_prefetch_named_in_either_spelling_onto_accessors(
 
     rebased = _prefetch_entry(plan)
     assert rebased.prefetch_through == expected
-    assert rebased.queryset is explicit.queryset
+    assert _query_text(rebased.queryset) == _query_text(explicit.queryset)
 
 
 def test_plan_skips_unknown_selections() -> None:
@@ -2447,7 +2454,7 @@ def test_prefetch_hint_for_path_adapts_nested_lookup_under_parent() -> None:
     When the hint is declared as ``Prefetch("items__entries", ...)`` on
     ``CategoryType.items`` and the walker reaches that relation through
     ``Item.category``, the planned lookup is ``"category__items__entries"``.
-    The original queryset and ``to_attr`` survive the rebuild.
+    The queryset and ``to_attr`` survive the rebase.
     """
     qs = Entry.objects.only("value")
     explicit = Prefetch("items__entries", queryset=qs, to_attr="bucket")
@@ -2462,8 +2469,37 @@ def test_prefetch_hint_for_path_adapts_nested_lookup_under_parent() -> None:
 
     assert rebased is not explicit
     assert rebased.prefetch_through == "category__items__entries"
-    assert rebased.queryset is qs
+    assert _query_text(rebased.queryset) == str(qs.query)
     assert rebased.to_attr == "bucket"
+    assert rebased.prefetch_to == "category__items__bucket"
+
+
+def test_prefetch_hint_for_path_rebases_a_prefetch_subclass_as_a_copy_of_itself() -> None:
+    """A ``GenericPrefetch`` hint rebased onto ``full_path`` stays a ``GenericPrefetch``.
+
+    Its per-model querysets and ``to_attr`` travel with the rebased lookup, and the declared
+    hint keeps its own relative paths.
+    """
+    held = Branch.objects.filter(city="")
+    explicit = GenericPrefetch("content_object", [held], to_attr="held")
+
+    rebased = _prefetch_hint_for_path(
+        explicit,
+        django_name="content_object",
+        accessor="content_object",
+        full_path="desk__content_object",
+        type_name="DeskType",
+    )
+
+    # django-stubs declares no ``querysets`` on ``GenericPrefetch``.
+    rebased_querysets = list_of(read_attr(rebased, "querysets"))
+    assert type(rebased) is GenericPrefetch
+    assert (rebased.prefetch_through, rebased.prefetch_to) == (
+        "desk__content_object",
+        "desk__held",
+    )
+    assert [_query_text(qs) for qs in rebased_querysets] == [str(held.query)]
+    assert (explicit.prefetch_through, explicit.prefetch_to) == ("content_object", "held")
 
 
 def test_prefetch_hint_for_path_rejects_mismatched_lookup() -> None:
