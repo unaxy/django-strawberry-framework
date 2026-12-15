@@ -152,10 +152,10 @@ _NO_KEYS: frozenset[object] = frozenset()
 #:   ``scoped_relations``, and updated in place for the same reason.
 #: - ``plans`` memoizes plans this execution BUILT, which is the job the
 #:   cross-request plan cache deliberately refuses: an uncacheable plan (one
-#:   baking a request-scoped ``get_queryset`` queryset or a consumer
-#:   ``Prefetch`` hint) is rebuilt per parent row without it, every row sharing
-#:   one cache key. Safe because one execution has a single fixed
-#:   ``info.context``, so such a plan filters identically for every parent.
+#:   whose content may depend on the request) is rebuilt per parent row without
+#:   it, every row sharing one cache key. Safe because one execution has a
+#:   single fixed ``info.context``, so such a plan comes out the same for every
+#:   parent.
 #: - ``key_parts`` memoizes the operation-constant cache-key parts - the
 #:   rendered document key and the resolved variable frozenset - keyed by
 #:   ``id(operation)``. Reusing one frozenset also means its hash is computed

@@ -130,7 +130,7 @@ The two sides of this protocol are asymmetric in their inputs and identical in t
 
 ## Interactions with shipped beyond slices
 ### B1 plan cache
-Nested `Prefetch` objects that embed request-dependent `get_queryset(queryset, info)` results are not cacheable. Any recursive branch that calls a custom `get_queryset` must set the root plan's `cacheable` to `False`. A child plan's own `cacheable` propagates upward with the rest of its resolver metadata when the parent absorbs it, and that propagation belongs to the single absorb step rather than to each call site, so a later third absorb site cannot forget it.
+Nested `Prefetch` objects that embed request-dependent `get_queryset(queryset, info)` results are not cacheable. Any recursive list-prefetch branch that calls a custom `get_queryset` must set its parent plan's `cacheable` to `False`. A child plan's own `cacheable` propagates upward with the rest of its resolver metadata when the parent absorbs it, and that propagation belongs to the single absorb step rather than to each call site, so a later third absorb site cannot forget it. A branch dropped with the child plan of a nested connection the planner leaves to the per-parent pipeline leaves nothing to carry upward; that pipeline plans the branch again.
 
 ### B3 strictness
 Strictness must treat nested optimized relations as planned. Querying `items { entries { value } }` does not warn or raise for `entries`, because the resolver key for that `entries` branch is covered by the root plan. The extension stashes the walker-produced resolver-key set for B3, and separately stashes the flattened lookup paths for introspection/debugging.

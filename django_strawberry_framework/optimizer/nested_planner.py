@@ -1154,6 +1154,11 @@ def plan_connection_relation(
     # classify it unconditionally, and feed the same value into child-plan
     # application on the success path.
     base_queryset = build_child_queryset(django_field, info, target_definition=target_definition)
+    # A target ``get_queryset`` built that base for THIS request, and everything decided
+    # below - window or refusal - follows from it, so the plan is request-scoped
+    # whether or not it windows.
+    if has_custom_get_queryset:
+        plan.cacheable = False
     if unwindowable_child_queryset_reason(base_queryset) is not None:
         if keyset_context is not None:
             _ = settle(argument_pass)
@@ -1161,12 +1166,10 @@ def plan_connection_relation(
 
     # Build the child plan/queryset exactly like the list prefetch path, but
     # against a THROWAWAY sub-plan so a strategy refusal below (spec-033 Decision 6,
-    # the every-response-key strategy refusal) can fall back without leaking the
-    # child's resolver keys / fk-id elisions / cacheable flip into the parent. The
+    # the every-response-key strategy refusal) can fall back without leaking the child
+    # plan's resolver keys / fk-id elisions / cacheable flip into the parent. The
     # parent plan absorbs the child metadata only on the success path.
     sub_plan = OptimizationPlan(introduce_projection=introduce_projection)
-    if has_custom_get_queryset:
-        sub_plan.cacheable = False
     child_queryset = build_prefetch_child_queryset_from_base(
         node_sel,
         raw_relation_field,

@@ -499,10 +499,11 @@ class NestedConnectionStrategy(Protocol):
     returns ``True``; returning ``False`` leaves the selection UNPLANNED
     (the walker then records no resolver identities, so the per-parent
     access stays visible to strictness). A strategy that refuses every
-    response key is a whole-relation refusal that leaks no resolver key,
-    fk-id elision or ``cacheable`` flip into the parent plan (spec-033
-    Decision 6). Implementations must satisfy the ``to_attr`` row contract
-    described in the module docstring.
+    response key is a whole-relation refusal that leaks none of the child
+    plan's or its own candidate's resolver keys, fk-id elisions or
+    ``cacheable`` flip into the parent plan (spec-033 Decision 6).
+    Implementations must satisfy the ``to_attr`` row contract described in
+    the module docstring.
     """
 
     name: str

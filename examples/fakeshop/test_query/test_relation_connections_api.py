@@ -5,23 +5,27 @@ BookType carries: the cases compare a consumer's hook-free planned window with
 its per-parent pipeline under the same published field names. One optimizer
 instance installed on several schemas plans each schema's window under that
 schema's own ``relay_max_results``, and the members of a union selecting differently
-under one response path cache one plan each. Private planted window records and exception
-identities remain in tests/test_relay_connection.py.
+under one response path cache one plan each; a target hook that leaves the connection
+unwindowed for one caller never answers the next caller from the plan cache. Private
+planted window records and exception identities remain in tests/test_relay_connection.py.
 """
 
 import re
-from collections.abc import Generator, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Iterator
+from contextlib import ExitStack, contextmanager
 from typing import Annotated
 
 import pytest
 import strawberry
 from apps.library.models import Book, Branch, Genre, Loan, Patron, RepairTicket, Shelf, Venue
+from apps.products.services import create_users
 from asgiref.sync import sync_to_async
+from django.contrib.auth import get_user_model
 from django.db import connection as db_connection
 from django.db import models as djmodels
 from django.db.models import ForeignObjectRel
 from django.db.models.expressions import Combinable
+from django.db.models.functions import Lower
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLInputObjectType, GraphQLObjectType, GraphQLSchema, get_named_type
@@ -39,6 +43,7 @@ from django_strawberry_framework import (
     DjangoListField,
     DjangoOptimizerExtension,
     DjangoSchema,
+    DjangoType,
     OptimizerHint,
     ResourcePolicy,
     finalize_django_types,
@@ -51,6 +56,7 @@ from django_strawberry_framework.orders import OrderSet
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
+from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
     graphql_input_fields,
@@ -409,6 +415,100 @@ def test_distinct_target_fallback_reports_correct_total_count() -> None:
     }
     # True distinct count (3), NOT the inflated 5 a pre-DISTINCT Count(1) OVER reports.
     assert by_name == {"fiction": 3, "scifi": 2}
+
+
+#: An anonymous caller's ``Book`` target scope that leaves ``booksConnection`` unwindowed.
+_ANONYMOUS_UNWINDOWED_SCOPES: dict[
+    str,
+    Callable[[djmodels.QuerySet[Book]], djmodels.QuerySet[Book]],
+] = {
+    "distinct": lambda queryset: queryset.distinct(),
+    "random": lambda queryset: queryset.order_by("?"),
+    "unanchorable_keyset": lambda queryset: queryset.order_by(Lower("title")),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("anonymous_scope", sorted(_ANONYMOUS_UNWINDOWED_SCOPES))
+def test_a_refusal_the_target_hook_decides_is_not_replayed_for_another_caller(
+    anonymous_scope: str,
+) -> None:
+    """A nested connection one caller's hook leaves unwindowed is planned afresh for the next.
+
+    The ``Book`` target's ``get_queryset`` returns the queryset unchanged for staff and, for an
+    anonymous caller, ``.distinct()``s it, orders it randomly, or orders a keyset
+    target by an expression no cursor can anchor, so the anonymous request resolves
+    ``booksConnection`` per parent. That verdict reads the queryset the hook built for
+    that request, so through ONE optimizer under ``strictness="raise"`` a staff request
+    after the anonymous one windows the page in one books statement with no error,
+    exactly as the staff request before it did.
+    """
+    create_users(1)
+    staff = get_user_model().objects.get(username="staff_1")
+    shelf = Shelf.objects.create(code="A1", branch=Branch.objects.create(name="central"))
+    for name in ("fiction", "scifi"):
+        genre = Genre.objects.create(name=name)
+        for title in ("a", "b"):
+            Book.objects.create(title=f"{name}-{title}", shelf=shelf).genres.add(genre)
+
+    def scope_by_caller(
+        _cls: type[DjangoType],
+        queryset: djmodels.QuerySet[Book],
+        info: object,
+    ) -> djmodels.QuerySet[Book]:
+        request = read_attr(read_attr(info, "context", None), "request", None)
+        if read_attr(read_attr(request, "user", None), "is_staff", False):
+            return queryset
+        return _ANONYMOUS_UNWINDOWED_SCOPES[anonymous_scope](queryset)
+
+    _make_type(
+        "CallerScopedBookType",
+        Book,
+        ("id", "title"),
+        meta_extra={"cursor_field": ("id",)} if anonymous_scope == "unanchorable_keyset" else {},
+        namespace_extra={"get_queryset": classmethod(scope_by_caller)},
+    )
+    genre_type = _make_type("GenreType", Genre, ("id", "name", "books"))
+    finalize_django_types()
+    query_cls = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {"objs": list[genre_type]},
+                "objs": DjangoListField(genre_type, resolver=_ordered_genres),
+            },
+        ),
+    )
+    optimizer = DjangoOptimizerExtension(strictness="raise")
+    schema = DjangoSchema(
+        error_policy={"enabled": False},
+        query=query_cls,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer],
+    )
+    query = "{ objs { name booksConnection(first: 5) { edges { node { title } } } } }"
+
+    def post(*, as_staff: bool) -> GraphQLResponse:
+        client = TestClient()
+        with _MOUNT.serving(schema), ExitStack() as stack:
+            if as_staff:
+                stack.enter_context(client.login(staff))
+            return client.query(
+                query,
+                assert_no_errors=False,
+                url="/graphql-relation-connections/",
+            )
+
+    with _capture_relations():
+        cold = post(as_staff=True)
+    assert cold.errors is None, cold.errors
+    anonymous = post(as_staff=False)
+    assert anonymous.errors is not None
+    with _capture_relations():
+        warm = post(as_staff=True)
+    assert warm.errors is None, warm.errors
+    assert warm.data == cold.data
 
 
 @pytest.mark.django_db
