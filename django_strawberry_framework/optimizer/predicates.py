@@ -57,10 +57,11 @@ from typing import TYPE_CHECKING, TypeVar
 from django.core.exceptions import FieldDoesNotExist
 from django.db.models import Case, Exists, F, FilteredRelation, ForeignKey, OuterRef, Q, When
 from django.db.models.constants import LOOKUP_SEP
-from django.db.models.expressions import BaseExpression, Col
+from django.db.models.expressions import BaseExpression, Col, ResolvedOuterRef
 from django.db.models.fields.reverse_related import ForeignObjectRel
 from django.db.models.query_utils import PathInfo, refs_expression
 from django.db.models.sql.datastructures import Join
+from django.db.models.sql.query import Query
 
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.utils._narrowing import (
@@ -92,7 +93,6 @@ if TYPE_CHECKING:
 
     from django.db import models
     from django.db.models import QuerySet
-    from django.db.models.sql.query import Query
 
     from django_strawberry_framework.utils.typing import ConcreteField, ForeignKeyField, ModelField
 
@@ -170,9 +170,11 @@ def refuse_rebound_annotations(
     annotation an alias's condition reads that names a table alias the copy's filter
     joined itself (``Query.alias_map``) would read the copy's row there, not the outer
     row's, so the alias is refused with ``ConfigurationError``, unless that join is the
-    outer's own row there (``_same_forward_chain``). Each base table is its query's own
-    row: the outer row itself, correlated by its pk, and, over rows no pk correlates
-    (``_LeafChain.terminal_value``'s build, never executed), rows nothing reads.
+    outer's own row there (``_same_forward_chain``). A subquery's references to the query it
+    is nested in count as reads of the condition or annotation holding it. Each base table
+    is its query's own row: the outer row itself, correlated by its pk, and, over rows no
+    pk correlates (``_LeafChain.terminal_value``'s build, never executed), rows nothing
+    reads.
     """
     filtered = require(read_attr(source.query, "_filtered_relations", None), is_dict)
     annotations = require(source.query.annotations, is_dict)
@@ -246,6 +248,10 @@ def _condition_names(condition: Q, query: Query) -> set[str]:
             # Lookup keys instead use refs_expression's prefixes.
             name = require(read_attr(node, "name"), is_str)
             names.add(name if name in query.annotations else name.split(LOOKUP_SEP)[0])
+        elif isinstance(node, Query):
+            # Q.flatten stops at a ``Subquery``'s ``Query`` (Django refuses a queryset
+            # value here); its outer references read this condition's query.
+            pending.extend(_outer_references(node))
         elif isinstance(node, Q):
             # Q.flatten visits nested Q nodes and expressions but drops tuple keys.
             for child in list_of(read_attr(node, "children")):
@@ -257,13 +263,40 @@ def _condition_names(condition: Q, query: Query) -> set[str]:
     return names
 
 
+def _outer_references(query: Query) -> list[ResolvedOuterRef]:
+    """Return each ``ResolvedOuterRef`` ``query`` holds, those of queries nested in it included.
+
+    Read from the roots Django's ``Query.get_external_cols`` reads (annotations and
+    ``where``) through ``get_source_expressions``. Django resolves an ``OuterRef`` one
+    nesting level at a time, so each one left unresolved reads the query ``query`` is
+    nested in.
+    """
+    found: list[ResolvedOuterRef] = []
+    pending: list[object] = [query]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ResolvedOuterRef):
+            found.append(node)
+        elif isinstance(node, Query):
+            pending.extend(require(node.annotations, is_dict).values())
+            pending.extend(list_of(read_attr(node.where, "children")))
+        elif callable(sources := read_attr(node, "get_source_expressions", None)):
+            pending.extend(list_of(object_result(sources)))
+    return found
+
+
 def _read_tables(expression: object) -> set[str]:
-    """Return the table alias of each column ``expression`` reads."""
-    return {
-        require_instance(read_attr(node, "alias"), str)
-        for node in list_of(call_method(expression, "flatten"))
-        if isinstance(node, Col)
-    }
+    """Return the table alias of each column ``expression`` reads, a subquery's outer columns included.
+
+    ``flatten`` stops at a subquery; Django's own ``get_external_cols`` names the columns
+    of the enclosing query a subquery reads.
+    """
+    nodes = list_of(call_method(expression, "flatten"))
+    columns: list[object] = [node for node in nodes if isinstance(node, Col)]
+    for node in nodes:
+        if callable(external := read_attr(node, "get_external_cols", None)):
+            columns.extend(list_of(object_result(external)))
+    return {require_instance(read_attr(column, "alias"), str) for column in columns}
 
 
 @dataclass(frozen=True)

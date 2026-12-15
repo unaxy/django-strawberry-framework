@@ -7619,6 +7619,17 @@ def _book_branch_reading_its_shelf(rows: QuerySet[Model]) -> QuerySet[Model]:
     )
 
 
+def _book_branch_reading_its_shelf_through_a_subquery(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Alias each book's shelf's branch under a condition reading a subquery over its shelf."""
+    topic = models.Shelf.objects.filter(code=django_models.OuterRef("shelf__code"))
+    return rows.annotate(want=django_models.Subquery(topic.values("topic")[:1])).alias(
+        vb=django_models.FilteredRelation(
+            "shelf__branch",
+            condition=~django_models.Q(shelf__branch__city=django_models.F("want")),
+        ),
+    )
+
+
 def _loan_branch_reading_its_shelf(rows: QuerySet[Model]) -> QuerySet[Model]:
     """Alias each loan's book's shelf's branch under a condition reading the shelf's topic."""
     return rows.annotate(want=django_models.F("book__shelf__topic")).alias(
@@ -7851,6 +7862,14 @@ _ALIAS_CASES: dict[str, _AliasCase] = {
     "forward-chain-reading-a-joined-annotation": _AliasCase(
         models.Book,
         _book_branch_reading_its_shelf,
+        partial(CharFilter, field_name="vb__name"),
+        "b-open",
+        ["bk1"],
+        ["bk1", "bk2"],
+    ),
+    "forward-chain-reading-a-subquery-annotation": _AliasCase(
+        models.Book,
+        _book_branch_reading_its_shelf_through_a_subquery,
         partial(CharFilter, field_name="vb__name"),
         "b-open",
         ["bk1"],
@@ -8203,6 +8222,30 @@ def _genre_shelf_reading_its_book(rows: QuerySet[Model]) -> QuerySet[Model]:
     )
 
 
+def _genre_shelf_reading_a_subquery_annotation(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Alias each genre's books' shelf under a condition reading a subquery over the book."""
+    shelf = models.Shelf.objects.filter(pk=django_models.OuterRef("books__shelf_id"))
+    return rows.annotate(want=django_models.Subquery(shelf.values("pk")[:1])).alias(
+        vb=django_models.FilteredRelation(
+            "books__shelf",
+            condition=django_models.Q(books__shelf__pk=django_models.F("want")),
+        ),
+    )
+
+
+def _genre_shelf_reading_an_annotation_in_a_subquery(rows: QuerySet[Model]) -> QuerySet[Model]:
+    """Alias each genre's books' shelf under a condition whose subquery reads a book annotation."""
+    shelf = models.Shelf.objects.filter(pk=django_models.OuterRef("want"))
+    return rows.annotate(want=django_models.F("books__shelf_id")).alias(
+        vb=django_models.FilteredRelation(
+            "books__shelf",
+            condition=django_models.Q(
+                books__shelf__pk=django_models.Subquery(shelf.values("pk")[:1]),
+            ),
+        ),
+    )
+
+
 def _genre_shelf_reading_a_lookup_annotation(rows: QuerySet[Model]) -> QuerySet[Model]:
     """Alias the shelf with a nested lookup reading the book's annotation."""
     return rows.annotate(want__title=django_models.F("books__title")).alias(
@@ -8274,6 +8317,28 @@ _REBOUND_CASES: dict[str, _ReboundCase] = {
     "a-table-the-relations-cross": _ReboundCase(
         models.Genre,
         _genre_shelf_reading_its_book,
+        "vb__code",
+        "name",
+        (
+            "FilteredRelation alias 'vb' reads annotation 'want', which reads 'library_book'; a "
+            "filter over the alias joins 'library_book' again to reach 'books__shelf', which "
+            "would rebind the annotation to that join, so no filter can scope the alias."
+        ),
+    ),
+    "a-subquery-annotation": _ReboundCase(
+        models.Genre,
+        _genre_shelf_reading_a_subquery_annotation,
+        "vb__code",
+        "name",
+        (
+            "FilteredRelation alias 'vb' reads annotation 'want', which reads 'library_book'; a "
+            "filter over the alias joins 'library_book' again to reach 'books__shelf', which "
+            "would rebind the annotation to that join, so no filter can scope the alias."
+        ),
+    ),
+    "an-annotation-a-condition-subquery-reads": _ReboundCase(
+        models.Genre,
+        _genre_shelf_reading_an_annotation_in_a_subquery,
         "vb__code",
         "name",
         (
