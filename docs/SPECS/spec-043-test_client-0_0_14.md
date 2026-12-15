@@ -900,8 +900,9 @@ Alternatives rejected: [rationale][rationale-d8].
 ### Decision 9 — Multipart uploads: `files=` maps variable paths to file parts; the package owns the body/multipart builder; upstream's no-op `format` kwarg is dropped
 
 When `files=` is provided, the owned `_build_body` produces the GraphQL
-multipart request spec envelope — `operations` (the JSON-encoded
-`{query, operationName?, variables}` body), `map` (the file-part →
+multipart request spec envelope — `operations` (the
+`{query, operationName?, variables}` body, JSON-encoded with the wrapped
+client's `json_encoder` as Django's client encodes a JSON post), `map` (the file-part →
 variable-path mapping), plus the file parts — and `request()` posts it
 **without** a `content_type` argument, so `django.test.Client.post` falls back
 to its default `MULTIPART_CONTENT` encoding, which is what turns the dict into
@@ -1195,7 +1196,11 @@ run under the live tier's autouse schema reload and seed with `seed_data` /
    operation_name="Create")` → success payload, both files persisted —
    `examples/fakeshop/test_query/test_uploads_api.py::test_multipart_create_uploads_real_files_over_http`,
    the shape the base's map builder cannot produce, with `operationName` riding
-   inside `operations`. The top-level and list-index shapes are package-tier,
+   inside `operations`. `operations` takes the wrapped client's `json_encoder`
+   (a lazy translation string under Django's default, a value a configured
+   encoder renders) —
+   `examples/fakeshop/test_query/test_client_api.py::test_multipart_variables_encode_with_the_wrapped_clients_json_encoder`.
+   The top-level and list-index shapes are package-tier,
    `tests/testing/test_client.py::test_build_body_map_rule_is_uniform_across_path_shapes`;
    `files={}` as a plain JSON post is
    `tests/testing/test_client.py::test_empty_files_dict_is_a_plain_json_post`.

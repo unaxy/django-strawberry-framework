@@ -255,7 +255,8 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
         The path is also the multipart part name unless it is an envelope key:
         ``operations`` and ``map`` get a separate part name. ``operationName`` is injected before
         the ``operations`` JSON-encoding so a named upload operation lands in
-        the right field.
+        the right field. ``operations`` is encoded with the wrapped client's
+        ``json_encoder``, the encoder Django's client applies to a JSON post's body.
         """
         body: dict[str, object] = {"query": query}
 
@@ -279,7 +280,8 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
             part = f"upload:{path}" if path in {"operations", "map"} else path
             parts[part] = upload
             file_map[part] = [f"variables.{path}"]
-        return {"operations": json.dumps(body), "map": json.dumps(file_map), **parts}
+        operations = json.dumps(body, cls=self.client.json_encoder)
+        return {"operations": operations, "map": json.dumps(file_map), **parts}
 
 
 class TestClient(_GraphQLTestClientBase[Client]):

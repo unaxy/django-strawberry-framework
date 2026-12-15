@@ -886,7 +886,7 @@ def test_items():
 
 `TestClient` / `AsyncTestClient` and the `GraphQLTestMixin` / `GraphQLTestCase` unittest family all drive Django's in-process test client and return a typed `Response` carrying `errors`, `data`, `extensions`, and the raw Django response. Endpoint selection runs per-call `query(..., url=...)`, constructor `path=`, `GraphQLTestMixin.GRAPHQL_URL`, `DJANGO_STRAWBERRY_FRAMEWORK["TESTING_ENDPOINT"]`, `"/graphql/"`.
 
-The flavors differ on error assertions on purpose: `TestClient.query()` and `AsyncTestClient.query()` default to `assert_no_errors=True` and raise, while `GraphQLTestMixin.query()` defaults to `False` so a test can call `assertResponseNoErrors()` / `assertResponseHasErrors()`. An endpoint typo is a transport misconfiguration, not a GraphQL error, and the client does not wrap it: `response.json()` raises `ValueError` naming the non-JSON `Content-Type`. See [`TestClient`][glossary-testclient] and [`GraphQLTestCase`][glossary-graphqltestcase] for multipart uploads, authentication brackets, and async usage.
+The flavors differ on error assertions on purpose: `TestClient.query()` and `AsyncTestClient.query()` default to `assert_no_errors=True` and raise, while `GraphQLTestMixin.query()` defaults to `False` so a test can call `assertResponseNoErrors()` / `assertResponseHasErrors()`. An endpoint typo is a transport misconfiguration, not a GraphQL error, and the client does not wrap it: decoding its non-JSON body raises `ValueError` (on a JSON post Django's `response.json()`, which names a non-JSON `Content-Type`). See [`TestClient`][glossary-testclient] and [`GraphQLTestCase`][glossary-graphqltestcase] for multipart uploads, authentication brackets, and async usage.
 
 ## Running the example project
 

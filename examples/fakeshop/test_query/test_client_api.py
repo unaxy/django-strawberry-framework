@@ -9,7 +9,9 @@ payloads, authentication changes and the errors raised for invalid requests.
 Covered live here: the ``assert_no_errors=True`` raising direction on a real
 invalid selection; ``Response.extensions`` decoded from a holder mount's
 consumer extension and ``None`` from the shipped endpoint; a non-``dict``
-``variables`` mapping (``MappingProxyType``, ``UserDict``) sent as JSON; the
+``variables`` mapping (``MappingProxyType``, ``UserDict``) sent as JSON; a
+``files=`` call's ``variables`` encoded with the wrapped client's ``json_encoder``
+(Django's default and a configured one); the
 source-level non-JSON ``ValueError`` from a real 404 on both transport colors;
 the ``AsyncTestClient`` happy path (awaited transport, shared decode), its
 ``login()`` bracket including logout when the block raises, and its nested
@@ -41,13 +43,16 @@ import pytest
 from apps.products import schema as products_schema
 from apps.products.models import Category, Item
 from apps.products.services import create_users, seed_data
+from apps.scalars.models import MediaSpecimen
 from config import schema as config_schema
 from django.contrib.auth.models import Permission, User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.serializers.json import DjangoJSONEncoder
 from django.http import HttpRequest
 from django.http.response import HttpResponseBase
-from django.test import override_settings
+from django.test import Client, override_settings
 from django.urls import include, path, resolve
+from django.utils.translation import gettext_lazy
 from graphql_client import json_at, json_list, json_object, read_attr, schema_view
 from PIL import Image
 from strawberry.extensions import SchemaExtension
@@ -251,6 +256,69 @@ def test_query_sends_a_non_dict_variables_mapping(
     ]
     assert edges == [{"node": {"name": name}} for name in expected]
     assert expected
+
+
+class _Label:
+    """A project value object a consumer's client encoder renders as its text."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+class _LabelEncoder(DjangoJSONEncoder):
+    """A consumer ``json_encoder`` for a pre-configured Django test client."""
+
+    @override
+    def default(self, o: object) -> object:
+        return o.text if isinstance(o, _Label) else super().default(o)
+
+
+# The form-flavor upload mutation (``permission_classes = []``): a ``label`` beside one file.
+_CREATE_MEDIA_VIA_FORM = """
+mutation Create($data: MediaSpecimenImageFormInput!) {
+  createMediaSpecimenImageViaForm(data: $data) {
+    result { label }
+    errors { field messages }
+  }
+}
+"""
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("client", "label"),
+    [
+        (Client, gettext_lazy("lazy-uploaded")),
+        (lambda: Client(json_encoder=_LabelEncoder), _Label("encoded-uploaded")),
+    ],
+    ids=["django-encoder", "configured-encoder"],
+)
+def test_multipart_variables_encode_with_the_wrapped_clients_json_encoder(
+    client: Callable[[], Client],
+    label: object,
+    tmp_path: Path,
+) -> None:
+    """A ``files=`` call encodes ``variables`` as the wrapped client encodes a JSON post.
+
+    Django's test client encodes a JSON post's body with its ``json_encoder``
+    (``DjangoJSONEncoder`` unless the client is constructed with another), so a
+    lazy translation string or a value the configured encoder renders is a valid
+    variable without ``files=``; the multipart ``operations`` field carries the
+    same values through the same encoder, and the stored row holds the rendered text.
+    """
+    expected = label.text if isinstance(label, _Label) else str(label)
+    with override_settings(MEDIA_ROOT=str(tmp_path)):
+        res = TestClient(client=client()).query(
+            _CREATE_MEDIA_VIA_FORM,
+            variables={"data": {"label": label, "image": None}},
+            files={
+                "data.image": SimpleUploadedFile("up.png", _png_bytes(), content_type="image/png"),
+            },
+        )
+    assert res.data == {
+        "createMediaSpecimenImageViaForm": {"result": {"label": expected}, "errors": []},
+    }
+    assert MediaSpecimen.objects.filter(label=expected).exists()
 
 
 # ---------------------------------------------------------------------------
