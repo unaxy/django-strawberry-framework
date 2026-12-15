@@ -37,16 +37,10 @@ view whose boundary ran the view whose ``dispatch`` continues: request-derived
 boundary state and lifecycle side effects cannot diverge across two instances.
 
 :data:`_BOUNDARY_METHOD` is not a mark and not per-request: it is the *name* of
-the boundary method ``views.py::_RequestBodyBoundaryMixin`` defines, read by the
-boundary middleware off a marked callback's ``view_class`` before that class is
-constructed, and used again to invoke that boundary on the instance it then
-builds. It says: *this class is one whose boundary a chain entry can run.*
-It lives here for the same reason the marks do - the middleware has to recognize
-the boundary without importing the module that defines it, and a name held in the
-consumer of the protocol rather than in the protocol itself is a fact stated
-twice. Both of the middleware's uses read it from here, which is what makes the
-name the recognition accepts a class for the same name the hook runs; spelling it
-at the call site would be that second statement, and the two could then drift.
+the boundary method ``views.py::_RequestBodyBoundaryMixin`` defines, which the
+boundary middleware invokes on the view instance it builds. It lives here because
+the middleware has to reach the boundary without importing the module that
+defines it.
 
 The invariant :class:`_CsrfOrderingExemption` rests on is that the stamp has one
 writer: it is written only by a chain participant that has already run the
@@ -69,30 +63,22 @@ if TYPE_CHECKING:
 
 
 #: Stamped ``True`` on the callback ``_boundary_view`` returns. Necessary, not
-#: sufficient: a callback that does not carry it is not one whose boundary the
-#: middleware can run, whatever else it carries, and a callback that does still has
-#: to yield a view ``middleware/request_body.py::_package_view_instance`` builds. The
-#: value stays spelled at its one writer and its one reader, with no named pair as
-#: the enforced stamp has: a drifted value is declined, which leaves the view-local
-#: arrangement in force rather than skipping a boundary. A second reader, or a value
-#: richer than ``True``, earns it a writer / reader pair here.
+#: sufficient: the callback must also yield a view
+#: ``middleware/request_body.py::_package_view_instance`` builds. Spelled at its one
+#: writer and one reader; a second reader, or a value richer than ``True``, earns it
+#: a writer / reader pair here.
 _BOUNDARY_MARKER = "graphql_request_body_boundary"
 
-#: Stamped on a request whose boundary a chain participant has already run, so
-#: the view does not measure the same body twice - and so the CSRF exemption is
-#: withdrawn for exactly the requests whose ordering the chain supplied. Written
-#: and read only through :func:`stamp_boundary_enforced` / :func:`boundary_enforced`.
+#: Stamped on a request whose boundary a chain participant has already run, so the
+#: view does not measure the body twice and the CSRF exemption is withdrawn for
+#: exactly that request. Written and read only through the two functions below.
 _BOUNDARY_ENFORCED = "graphql_request_body_boundary_enforced"
 
-#: Stamped on one package callback with an opaque per-mount token, then copied by
-#: ordinary Django decorators along with the callback's other attributes. A second
-#: mark beside :data:`_BOUNDARY_MARKER` rather than the marker itself: the marker
-#: decides recognition and the token only keys the prepared-view handoff, so a
-#: callback carrying the marker alone is still recognized and merely dispatches a
-#: fresh instance. Folding recognition onto the token would decline that callback
-#: instead; reconsider once that shape is ruled outside the protocol. "No handoff"
-#: (absent or ``None``) stays spelled at the minting site and the middleware's one
-#: gate until a second reader exists.
+#: Stamped on one package callback with an opaque per-mount token, copied by Django
+#: decorators with the callback's other attributes. It keys only the prepared-view
+#: handoff; recognition stays on :data:`_BOUNDARY_MARKER`, so a marked callback
+#: without a token is still recognized and dispatches a fresh instance (the two fold
+#: once that shape leaves the protocol).
 _BOUNDARY_MOUNT = "graphql_request_body_boundary_mount"
 
 #: Stamped on a request with ``(mount token, prepared view instance)`` after the
@@ -100,33 +86,22 @@ _BOUNDARY_MOUNT = "graphql_request_body_boundary_mount"
 #: matching package callback consumes it before dispatch.
 _BOUNDARY_PREPARED_VIEW = "graphql_request_body_boundary_prepared_view"
 
-#: The name of the boundary method a package view carries, probed on a marked
-#: callback's ``view_class`` by the boundary middleware before it builds anything -
-#: and then the name it invokes on the instance it builds, so the boundary that runs
-#: is the one the probe accepted the class for.
-#: Defined by ``views.py::_RequestBodyBoundaryMixin._enforce_request_boundary`` and
-#: named here because the middleware has to recognize it without importing that
-#: module. A class carrying no callable of this name is not one whose boundary that
-#: middleware can run, whatever else it carries.
+#: The name of the boundary method a package view carries
+#: (``views.py::_RequestBodyBoundaryMixin._enforce_request_boundary``), invoked by the
+#: boundary middleware on the instance it builds; named here so the middleware needs
+#: no import of ``views.py``.
 _BOUNDARY_METHOD = "_enforce_request_boundary"
 
 
 def stamp_boundary_enforced(request: HttpRequest) -> None:
-    """Record on the request that a chain participant has run its boundary.
-
-    The write half of the enforced stamp; :func:`boundary_enforced` is the read
-    half. Called by the boundary middleware only after the boundary passed, which
-    is the one-writer invariant :class:`_CsrfOrderingExemption` rests on.
-    """
+    """Record that a chain participant has run the boundary for ``request``."""
     setattr(request, _BOUNDARY_ENFORCED, True)
 
 
 def boundary_enforced(request: HttpRequest) -> bool:
-    """Whether a chain participant has already run the boundary for this request.
+    """Whether a chain participant has already run the boundary for ``request``.
 
-    The one reading of the enforced stamp, so its three readers cannot disagree:
-    a yes makes a later boundary middleware entry run nothing, makes the view skip
-    its own measurement, and withdraws the CSRF exemption. Any truthy stamp counts.
+    Any truthy stamp counts.
     """
     return bool(read_attr(request, _BOUNDARY_ENFORCED, False))
 
@@ -207,11 +182,8 @@ class _CsrfOrderingExemption:
     def __bool__(self) -> bool:
         """Whether the view still has to supply the ordering itself.
 
-        Two clauses rather than one stamp read on a possibly-``None`` receiver:
-        "no boundary middleware is handling this request" and "one is, and it has
-        not run the boundary for this request" are different facts that happen to
-        want the same answer here, and folding an absence into an attribute-read
-        default is how the answer stops being readable once a third case exists.
+        True when no boundary middleware is handling this request, or one is and has
+        not run the boundary for it.
         """
         request = _boundary_middleware_request.get()
         return request is None or not boundary_enforced(request)
