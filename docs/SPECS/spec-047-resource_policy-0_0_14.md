@@ -360,7 +360,7 @@ mutable dataclass with `freeze()`, Pydantic).*
 ### Decision 2 — Armed for the operation, published on the request context
 
 The resolved policy — and the monotonic deadline derived from it — is armed for the operation
-by `resource_policy.py::begin_resource_budget` and read back by
+by `resource_policy.py::resource_budget` and read back by
 `resource_policy.py::policy_from_info` and `resource_policy.py::check_deadline`. The same call
 publishes both under `DST_RESOURCE_POLICY` and `DST_RESOURCE_DEADLINE`; those keys and their
 dispatch mirror `optimizer/_context.py`'s `DST_OPTIMIZER_*` seam.
@@ -1078,7 +1078,7 @@ check runs rather than about how long anything takes.
 
 | Slice | Files | Delta |
 |---|---|---|
-| 1 | `resource_policy.py` (new) | `ResourcePolicy`, `DEFAULT_RESOURCE_POLICY`, `ResourceLimitExceeded`, `RESOURCE_LIMIT_ERROR_CODE`, `DST_RESOURCE_POLICY` / `DST_RESOURCE_DEADLINE`, `resolve_resource_policy`, `begin_resource_budget` / `end_resource_budget` / `policy_from_info`, `effective_bound`, `validate_collection_bound`, `validate_trusted_flag`, `bounded_rows` / `bounded_rows_async`, `check_deadline`, `MAX_RESOURCE_BOUND`. |
+| 1 | `resource_policy.py` (new) | `ResourcePolicy`, `DEFAULT_RESOURCE_POLICY`, `ResourceLimitExceeded`, `RESOURCE_LIMIT_ERROR_CODE`, `DST_RESOURCE_POLICY` / `DST_RESOURCE_DEADLINE`, `resolve_resource_policy`, `resource_budget` / `policy_from_info`, `effective_bound`, `validate_collection_bound`, `validate_trusted_flag`, `bounded_rows` / `bounded_rows_async`, `check_deadline`, `MAX_RESOURCE_BOUND`. |
 | 1 | `utils/context.py` (new), `optimizer/_context.py` | The shape-agnostic dispatch lifted out and shared; the optimizer module keeps its keys and its reset and re-exports the helpers. |
 | 1 | `conf.py` | `RESOURCE_POLICY_KEY` and `resource_policy_setting()`, a thin reader that validates nothing. |
 | 2 | `extensions/resource_policy.py` (new) | `scan_document_text`, `charge_document`, `_DocumentWalk` (document-shape charges), `_ValueBudget` (per-reference charging), introspection meta-fields resolved through graphql-core's `get_field_def`, `_is_connection_type` (full edge shape), [`DjangoResourcePolicyExtension`][glossary-djangoresourcepolicyextension]. |

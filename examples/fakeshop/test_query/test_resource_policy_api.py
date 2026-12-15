@@ -932,11 +932,7 @@ def _nested_report(
     context_before: dict[str, object],
     errors: object,
 ) -> str:
-    """The outer policy around an inner execution, a later collection's rows, an untouched context.
-
-    The last field says whether the request context holds exactly what it held
-    before the inner run.
-    """
+    """The outer policy around an inner execution, a later collection's rows, an untouched context."""
     after = policy_from_info(info)
     rows = bounded_rows(list(range(10)), info)
     assert isinstance(rows, list)
@@ -4341,11 +4337,10 @@ def test_a_nested_schema_restores_the_outer_policy_and_deadline(mount: str, fiel
     The inner ``DjangoSchema`` arms the package defaults while it runs; once it
     returns, the policy the outer resolver reads, its deadline and the budget a
     later collection is bounded by are the outer operation's again. Two
-    restores in series answer it: the inner teardown resets the armed binding
-    (``resource_policy.py::end_resource_budget``) and puts the context mirror
-    back (``extensions/resource_policy.py::DjangoResourcePolicyExtension.on_operation``),
-    so either alone keeps those values right. The last field is the mirror
-    restore alone: every attribute of the request context, the published
+    restores in series answer it: the inner teardown
+    (``resource_policy.py::resource_budget``) resets the armed binding and puts
+    the context mirror back, so either alone keeps those values right. The last
+    field is the mirror restore alone: every attribute of the request context, the published
     ``dst_resource_policy`` / ``dst_resource_deadline`` included, holds after the
     inner run exactly what it held before, so a key the inner operation published
     and did not put back fails it.

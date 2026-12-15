@@ -126,17 +126,15 @@ from typing_extensions import override
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.mutations.fields import MUTATION_CLASS_MARKER
 from django_strawberry_framework.resource_policy import (
-    _DST_RESOURCE_KEYS,
     DEFAULT_RESOURCE_POLICY,
     ResourceLimitExceeded,
     ResourcePolicy,
     admission_rejection,
     adopt_budget_binding,
     armed_resource_policy,
-    begin_resource_budget,
     budget_resume_binding,
-    end_resource_budget,
     record_admission_rejection,
+    resource_budget,
 )
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import (
@@ -147,7 +145,6 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require_instance,
 )
-from django_strawberry_framework.utils.context import restored_context_keys
 from django_strawberry_framework.utils.inputs import RELATION_MULTI
 from django_strawberry_framework.utils.typing import (
     graphql_fields,
@@ -1435,12 +1432,10 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
         scan, the document walk, the value walk and the per-field collection
         seams cannot be enforcing different budgets within one request.
 
-        Two scopes, closed in the order they were opened: the published context
-        mirror is restored by ``restored_context_keys`` over the key tuple
-        ``begin_resource_budget`` publishes through, and the armed budget -
-        the value the enforcement seams actually read - is disarmed by its own
-        scope, so a nested execution restores the outer operation's budget
-        rather than leaving the inner one armed.
+        ``resource_budget`` owns the bracket: it publishes the context mirror and
+        arms the budget the enforcement seams read, and on the way out re-arms the
+        enclosing operation's budget and puts the mirror back, so a nested
+        execution hands the outer operation both of its own.
 
         The budget is armed for the whole operation, which for a streamed one
         means frames produced in tasks this hook never ran in. Registering it on
@@ -1453,23 +1448,14 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
         """
         policy = self._resolved_policy()
         context = read_attr(self._hook_context(), "context")
-        # The absent-vs-``None`` distinction and the put-it-back-on-exception
-        # rule are ``utils/context.py``'s (``restored_context_keys``), which is
-        # where the ``MISSING`` sentinel that decides "clear" from "restore"
-        # lives. A sentinel minted here with a hand-rolled round trip would be
-        # one ``is`` comparison away from restoring a key that was never set.
-        with restored_context_keys(context, *_DST_RESOURCE_KEYS):
-            scope = begin_resource_budget(context, policy)
+        with resource_budget(context, policy) as scope:
             state = self._operation_state()
             if state is not None and state.rebind_on_resume(*budget_resume_binding(scope)):
                 adopt_budget_binding(scope)
-            try:
-                # The ARMED snapshot, not the object it was resolved from: the
-                # scan and the seams that run under it must charge one policy.
-                scan_document_text(scope.budget.policy, self._hook_context().query)
-                yield
-            finally:
-                end_resource_budget(scope)
+            # The ARMED snapshot, not the object it was resolved from: the
+            # scan and the seams that run under it must charge one policy.
+            scan_document_text(scope.budget.policy, self._hook_context().query)
+            yield
 
     @override
     def on_parse(self) -> Iterator[None]:

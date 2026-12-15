@@ -48,7 +48,7 @@ where they matter. What is left here is the surface a request cannot express:
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import contextvars
 import copy
 import math
 import time
@@ -112,15 +112,14 @@ from django_strawberry_framework.resource_policy import (
     _windowed_rows,
     _windowed_rows_async,
     admission_rejection,
-    begin_resource_budget,
     bounded_rows,
     bounded_rows_async,
     check_deadline,
     effective_bound,
-    end_resource_budget,
     policy_from_info,
     record_admission_rejection,
     resolve_resource_policy,
+    resource_budget,
     validate_collection_bound,
     validate_trusted_flag,
 )
@@ -532,15 +531,15 @@ def test_the_policy_round_trips_or_fails_closed_on_every_context_shape(
 ) -> None:
     """A frozen context cannot hold the published mirror, and still gets a BOUNDED policy.
 
-    The policy is read after its operation ended, so the mirror is all that
+    The policy is read where no budget is armed, so the mirror is all that
     answers. That is the whole point of the fail-closed miss path: an
     unwritable context degrades to the package defaults, never to "no policy".
     """
     context = context_factory()
     policy = ResourcePolicy(max_depth=3)
-    with _armed(context, policy):
-        pass
-    read = policy_from_info(SimpleNamespace(context=context))
+    with resource_budget(context, policy):
+        # A fresh ``contextvars.Context`` has nothing armed, so the mirror answers alone.
+        read = contextvars.Context().run(policy_from_info, SimpleNamespace(context=context))
     assert read == (policy if writable else DEFAULT_RESOURCE_POLICY)
 
 
@@ -648,7 +647,7 @@ def test_a_float_subclass_cannot_reach_the_derived_deadline_arithmetic(
 ) -> None:
     """A reflected ``__radd__`` wins over ``float``'s, so it must never be stored.
 
-    ``begin_resource_budget`` derives the absolute deadline as
+    ``resource_budget`` derives the absolute deadline as
     ``time.monotonic() + seconds``. Python gives a SUBCLASS's reflected operand
     priority, so a subclass that survived construction could hand that addition
     back a ``nan`` - and a ``nan`` deadline compares false against every clock
@@ -691,16 +690,6 @@ def test_a_non_finite_deadline_with_no_budget_armed_fails_closed(written: float)
 # ---------------------------------------------------------------------------
 
 
-@contextlib.contextmanager
-def _armed(context: object, policy: ResourcePolicy) -> Generator[None, None, None]:
-    """Run the body with ``policy`` armed as the operation budget, as the extension does."""
-    token = begin_resource_budget(context, policy)
-    try:
-        yield
-    finally:
-        end_resource_budget(token)
-
-
 def test_an_armed_budget_outranks_a_policy_a_resolver_writes_over_it() -> None:
     """The published key is a mirror; replacing it does not move any bound.
 
@@ -712,7 +701,7 @@ def test_an_armed_budget_outranks_a_policy_a_resolver_writes_over_it() -> None:
     """
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
-    with _armed(context, ResourcePolicy(max_list_rows=5)):
+    with resource_budget(context, ResourcePolicy(max_list_rows=5)):
         context[DST_RESOURCE_POLICY] = ResourcePolicy(max_list_rows=999)
         assert policy_from_info(info).max_list_rows == 5
         rows = bounded_rows(list(range(1000)), info)
@@ -743,7 +732,7 @@ def test_an_armed_deadline_cannot_be_widened_or_cleared_from_the_context(
     """A resolver cannot buy itself more wall clock by writing the deadline key."""
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
-    with _armed(context, ResourcePolicy(execution_deadline_seconds=0.001)):
+    with resource_budget(context, ResourcePolicy(execution_deadline_seconds=0.001)):
         time.sleep(0.01)
         context[DST_RESOURCE_DEADLINE] = written
         with pytest.raises(ResourceLimitExceeded) as caught:
@@ -756,7 +745,7 @@ def test_deleting_the_deadline_key_outright_does_not_disarm_the_budget() -> None
     """Absent is not "no deadline" while a budget is armed; it is no narrowing."""
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
-    with _armed(context, ResourcePolicy(execution_deadline_seconds=0.001)):
+    with resource_budget(context, ResourcePolicy(execution_deadline_seconds=0.001)):
         time.sleep(0.01)
         del context[DST_RESOURCE_DEADLINE]
         with pytest.raises(ResourceLimitExceeded):
@@ -772,7 +761,7 @@ def test_a_resolver_may_shorten_its_own_request() -> None:
     """
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
-    with _armed(context, ResourcePolicy(execution_deadline_seconds=30)):
+    with resource_budget(context, ResourcePolicy(execution_deadline_seconds=30)):
         check_deadline(info)
         context[DST_RESOURCE_DEADLINE] = time.monotonic() - 1
         with pytest.raises(ResourceLimitExceeded) as caught:
@@ -784,7 +773,7 @@ def test_a_narrowing_deadline_arrives_where_the_operation_configured_none() -> N
     """A budget armed with no deadline still honours a consumer that sets one."""
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
-    with _armed(context, ResourcePolicy()):
+    with resource_budget(context, ResourcePolicy()):
         check_deadline(info)
         context[DST_RESOURCE_DEADLINE] = time.monotonic() - 1
         with pytest.raises(ResourceLimitExceeded) as caught:
@@ -833,7 +822,7 @@ def test_a_numeric_subclass_written_deadline_leaves_the_armed_ceiling_standing(
     """A value outside the deadline domain cannot be shown to narrow the budget."""
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
-    with _armed(context, ResourcePolicy(execution_deadline_seconds=30)):
+    with resource_budget(context, ResourcePolicy(execution_deadline_seconds=30)):
         context[DST_RESOURCE_DEADLINE] = hostile(time.monotonic() - 1)
         check_deadline(info)
 
@@ -857,7 +846,7 @@ def test_a_numeric_subclass_written_deadline_cannot_outlive_an_expired_budget(
     """
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
-    with _armed(context, ResourcePolicy(execution_deadline_seconds=0.001)):
+    with resource_budget(context, ResourcePolicy(execution_deadline_seconds=0.001)):
         time.sleep(0.01)
         context[DST_RESOURCE_DEADLINE] = hostile(time.monotonic() - 1)
         with pytest.raises(ResourceLimitExceeded) as caught:
@@ -866,19 +855,16 @@ def test_a_numeric_subclass_written_deadline_cannot_outlive_an_expired_budget(
 
 
 def test_ending_a_budget_restores_the_one_it_was_opened_inside() -> None:
-    """A nested execution must hand the outer operation its own budget back."""
+    """A nested execution must hand the outer operation its own budget and mirror back."""
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
-    with _armed(context, ResourcePolicy(max_list_rows=3)):
-        with _armed(context, ResourcePolicy(max_list_rows=2)):
+    outer = ResourcePolicy(max_list_rows=3)
+    with resource_budget(context, outer):
+        with resource_budget(context, ResourcePolicy(max_list_rows=2)):
             assert policy_from_info(info).max_list_rows == 2
-        assert policy_from_info(info).max_list_rows == 3
-    # Outside every armed scope the seams fall back to the published mirror,
-    # whose cleanup belongs to the extension's ``restored_context_keys`` rather
-    # than to the budget token.
-    assert policy_from_info(info).max_list_rows == 2
-    context.clear()
-    assert policy_from_info(info) == DEFAULT_RESOURCE_POLICY
+        assert policy_from_info(info) is outer
+        assert context[DST_RESOURCE_POLICY] is outer
+    assert context == {}
 
 
 async def test_the_armed_budget_reaches_a_sync_to_async_worker_thread() -> None:
@@ -891,7 +877,7 @@ async def test_the_armed_budget_reaches_a_sync_to_async_worker_thread() -> None:
     """
     context: dict[str, object] = {}
     info = SimpleNamespace(context=context)
-    with _armed(context, ResourcePolicy(max_list_rows=7)):
+    with resource_budget(context, ResourcePolicy(max_list_rows=7)):
         context[DST_RESOURCE_POLICY] = ResourcePolicy(max_list_rows=999)
         rows = await sync_to_async(lambda: bounded_rows(list(range(100)), info))()
     assert isinstance(rows, list)
@@ -2557,7 +2543,7 @@ def test_a_verdict_recorded_outside_an_operation_is_not_kept() -> None:
         ResourceLimitExceeded("max_container_width", 1, 2, "a list argument is too wide"),
     )
     assert admission_rejection() is None
-    with _armed({}, DEFAULT_RESOURCE_POLICY):
+    with resource_budget({}, DEFAULT_RESOURCE_POLICY):
         assert admission_rejection() is None
 
 
@@ -2576,7 +2562,7 @@ def test_an_operation_the_budget_rejected_does_not_begin_executing() -> None:
     extension = DjangoResourcePolicyExtension()
     rejection = ResourceLimitExceeded("max_container_width", 1, 2, "a list argument is too wide")
 
-    with _armed({}, DEFAULT_RESOURCE_POLICY):
+    with resource_budget({}, DEFAULT_RESOURCE_POLICY):
         record_admission_rejection(rejection)
         with pytest.raises(ResourceLimitExceeded) as caught:
             next(extension.on_execute())
@@ -2588,7 +2574,7 @@ def test_an_operation_the_budget_admitted_executes() -> None:
     """The other verdict: an admitted operation passes the same hook untouched."""
     extension = DjangoResourcePolicyExtension()
 
-    with _armed({}, DEFAULT_RESOURCE_POLICY):
+    with resource_budget({}, DEFAULT_RESOURCE_POLICY):
         hook = extension.on_execute()
         next(hook)
         with pytest.raises(StopIteration):
@@ -2767,7 +2753,7 @@ def test_a_rejection_an_extension_erased_is_restated_before_execution_is_decided
     rejection = ResourceLimitExceeded("max_aliases", 1, 2, "too many aliases")
     extension.execution_context = make_execution_context(pre_execution_errors=[])
 
-    with _armed({}, DEFAULT_RESOURCE_POLICY):
+    with resource_budget({}, DEFAULT_RESOURCE_POLICY):
         record_admission_rejection(rejection)
         hook = extension.on_validate()
         next(hook)
@@ -2783,7 +2769,7 @@ def test_an_admitted_operation_keeps_whatever_validation_published() -> None:
     validation_error = GraphQLError("Cannot query field 'nope'.")
     extension.execution_context = make_execution_context(pre_execution_errors=[validation_error])
 
-    with _armed({}, DEFAULT_RESOURCE_POLICY):
+    with resource_budget({}, DEFAULT_RESOURCE_POLICY):
         hook = extension.on_validate()
         next(hook)
         with pytest.raises(StopIteration):
