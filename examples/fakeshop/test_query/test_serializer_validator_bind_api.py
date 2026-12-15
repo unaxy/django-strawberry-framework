@@ -1132,40 +1132,115 @@ class _ParentLastYearQuerySet(models.QuerySet[_Parent]):
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.usefixtures("_tables")
+@pytest.mark.parametrize("level", ["field", "serializer"])
 @pytest.mark.parametrize(
     "queryset",
     [
         pytest.param(_OtherBeforeYearOneQuerySet(model=_Other), id="prepared-constant"),
         pytest.param(_ParentLastYearQuerySet(model=_Parent), id="compiled-constant"),
+        pytest.param(
+            _Other.objects.filter(span__lt=datetime.timedelta.max),
+            id="bound-constant",
+        ),
     ],
 )
 def test_a_validator_querysets_own_overflowing_constant_is_no_field_error(
     queryset: models.QuerySet[models.Model],
+    level: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An ``OverflowError`` a validator queryset's own constant raises is not the client's.
 
-    The consumer's ``filter`` adds a constant no serializer field supplies: an aware date
-    ``DateField`` preparation cannot make naive in New York, or a year whose last instant
-    SQLite cannot project onto UTC. The guard names no field for it, so the error is the
-    query's own: the mutation fails as an unexpected error (the ``OverflowError`` logged),
-    nothing written, never as ``label``'s ``invalid`` error. PostgreSQL binds the compiled
-    year bound, so that row is SQLite's.
+    The consumer's queryset holds a constant in a lookup on a column the validator does
+    not check: an aware date ``DateField`` preparation cannot make naive in New York, a
+    year whose last instant SQLite cannot project onto UTC, or a duration past 64 bits of
+    microseconds, which SQLite's driver cannot bind. The guard names no field for that
+    lookup, so the error is the query's own:
+    the mutation fails as an unexpected error (the ``OverflowError`` logged), nothing
+    written, never as a field's ``invalid`` error, for a field ``UniqueValidator`` and a
+    serializer-level ``UniqueTogetherValidator`` alike. PostgreSQL binds the compiled year
+    bound and the duration, so those rows are SQLite's.
     """
-    if queryset.model is _Parent and connection.vendor != "sqlite":
-        pytest.skip("only SQLite projects a datetime year bound onto UTC")
+    if connection.vendor != "sqlite" and not isinstance(queryset, _OtherBeforeYearOneQuerySet):
+        pytest.skip("the year-bound projection and the 64-bit duration bind refusal are SQLite's")
 
     class UniqueLabel(_BaseSerializer):
         class Meta:
             model = _Parent
-            fields = ("label",)
+            fields = ("label", "amount")
             extra_kwargs = {"label": {"validators": [UniqueValidator(queryset=queryset)]}}
 
+    class UniqueLabelAmount(_BaseSerializer):
+        class Meta:
+            model = _Parent
+            fields = ("label", "amount")
+            validators = [UniqueTogetherValidator(queryset=queryset, fields=("label", "amount"))]
+
+    serializer_class = UniqueLabel if level == "field" else UniqueLabelAmount
     with override_settings(TIME_ZONE="America/New_York"):
-        payload = _post(_schema(UniqueLabel), 'label: "constant"')
+        payload = _post(_schema(serializer_class), 'label: "constant", amount: 3')
     assert json_at(payload, "data") is None, payload
     assert json_at(payload, "errors", 0, "message") == "An unexpected error occurred.", payload
     assert {record.exc_info[0] for record in caplog.records if record.exc_info} == {OverflowError}
+    assert not _Parent.objects.exists()
+
+
+class _OtherSpanBoundQuerySet(models.QuerySet[_Other]):
+    """A consumer queryset whose ``filter`` adds its own ``span`` bound to every filter."""
+
+    @override
+    def filter(self, *args: object, **kwargs: object) -> models.QuerySet[_Other]:
+        return super().filter(*args, span__lt=datetime.timedelta.max, **kwargs)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("_tables")
+@pytest.mark.parametrize(
+    ("queryset", "answer"),
+    [
+        pytest.param(
+            _Other.objects.filter(span__lt=datetime.timedelta.max),
+            "query",
+            id="held-before-validation",
+        ),
+        pytest.param(_OtherSpanBoundQuerySet(model=_Other), "field", id="built-while-validating"),
+    ],
+)
+def test_a_constant_on_the_checked_column_names_the_field_only_when_built_while_validating(
+    queryset: models.QuerySet[models.Model],
+    answer: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A constant SQLite cannot bind on the checked ``span`` column, held or built at the call.
+
+    The guard names a lookup only when the validator's query builds it while it validates:
+    a ``filter`` override's ``span`` bound is ``span``'s ``invalid`` error, whatever
+    supplied the value, while the same bound the queryset already held names no field and
+    is the query's own ``OverflowError``, logged. Nothing is written either way. The
+    64-bit duration bind refusal is SQLite's.
+    """
+    if connection.vendor != "sqlite":
+        pytest.skip("the 64-bit duration bind refusal is SQLite's")
+
+    class UniqueSpan(_BaseSerializer):
+        span = serializers.DurationField(
+            write_only=True,
+            validators=[UniqueValidator(queryset=queryset)],
+        )
+
+        class Meta:
+            model = _Parent
+            fields = ("label", "span")
+
+    payload = _post(_schema(UniqueSpan), f'label: "constant", span: "{_FIT}"')
+    logged = {record.exc_info[0] for record in caplog.records if record.exc_info}
+    if answer == "field":
+        _assert_invalid(payload, "span")
+        assert not logged
+    else:
+        assert json_at(payload, "data") is None, payload
+        assert json_at(payload, "errors", 0, "message") == "An unexpected error occurred."
+        assert logged == {OverflowError}
     assert not _Parent.objects.exists()
 
 

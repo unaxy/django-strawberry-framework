@@ -2059,15 +2059,19 @@ The pipeline steps:
      Django's own `build_filter` owns source resolution and eager lookup preparation;
      the real compiler owns transforms, annotations, iterable RHS preparation and
      final SQL parameters. An `OverflowError` during eager preparation or compilation
-     of a lookup built from a serializer field (a date-family validator's `date_field`
-     year bound included) is that field's `invalid` error; one a validator queryset's
-     own constant raises names no field and propagates as the query's own error. A
-     compiled bind is refused only when its parameter survives into the executable
-     outer SQL and the pinned backend or driver
-     would refuse it in a way DRF cannot recover. SQLite's signed driver width, a
-     PostgreSQL typed server parameter and an actual integer-array cast are distinct
-     from a positive column's storage check; MySQL and PostgreSQL client numeric
-     literals can compare beyond a column's stored range. A psycopg list dump that
+     of a lookup the validator's query builds while it validates, whose path names a
+     field the validator checks (that field's source as the validator queries it, alone
+     or followed by `__`; a date-family validator's `date_field` year bound included),
+     is that field's `invalid` error, whatever supplied the value; one in any other
+     lookup, a lookup the validator's queryset already held included, names no field
+     and propagates as the query's own error. A compiled bind is refused only when its
+     parameter survives into the executable outer SQL and the pinned backend or driver
+     would refuse it in a way DRF cannot recover, answered the same way: that field's
+     `invalid` error in a lookup the field names, the query's own `OverflowError` in any
+     other. SQLite's signed driver width, a PostgreSQL typed server parameter and an
+     actual integer-array cast are distinct from a positive column's storage check;
+     MySQL and PostgreSQL client numeric literals can compare beyond a column's stored
+     range. A psycopg list dump that
      raises `DataError` before sending the statement stays with DRF's ordinary no-match
      handling. `EmptyResultSet` and a discarded predicate bind nothing. The
      source is the actual lookup expression, so an annotation alias and an `in` or
@@ -3216,7 +3220,9 @@ same transport, different app.
     PostgreSQL scalar/array binding and recoverable list dumping, single/deep nested
     validator paths, a late empty predicate, prior validator mutation, instance fallback,
     eager date preparation, a date-family validator's datetime year bound, a validator
-    queryset's own overflowing constant, DRF validator decisions, and Django Q.check
+    queryset's own overflowing or unbindable constant at field and serializer level, one
+    on the checked column held before validation versus one a `filter` override builds,
+    DRF validator decisions, and Django Q.check
     variants through live HTTP. Its sharded sibling
     `examples/fakeshop/test_query/test_serializer_validator_bind_sharded_api.py`
     proves conditional create, update and nested validation use the pinned alias.

@@ -43,7 +43,7 @@ def guard_uniqueness_validator(
     validator: _ValidatorT,
     *,
     alias: str,
-    field_name: str | None,
+    keyed: bool,
     sources: Mapping[str, str],
 ) -> _ValidatorT:
     """Guard one copied, alias-pinned validator without replacing its ``__call__``.
@@ -51,13 +51,17 @@ def guard_uniqueness_validator(
     The validator's original method owns defaults, required, changed and null
     decisions. The copied queryset's query keeps a local compiler guard through
     ``Query.clone``. DRF's original validator-list position and context are intact.
+    A refusal in a lookup the validator builds while it validates, whose path a
+    ``sources`` field names, is that field's ``invalid`` error, keyed to the field's name
+    when ``keyed`` (a serializer-level validator); a refused bind in any other lookup, one
+    the queryset already held included, is the query's own ``OverflowError``.
     """
 
-    def _refusal(name: str | None) -> DRFValidationError:
-        if field_name is None:
+    def _refusal(name: str) -> DRFValidationError:
+        if not keyed:
             return DRFValidationError(UNBINDABLE_TEMPORAL_MESSAGE, code=FIELD_ERROR_CODE_INVALID)
         return DRFValidationError(
-            {name or field_name: [UNBINDABLE_TEMPORAL_MESSAGE]},
+            {name: [UNBINDABLE_TEMPORAL_MESSAGE]},
             code=FIELD_ERROR_CODE_INVALID,
         )
 

@@ -83,13 +83,13 @@ The serializer-specific invariants this module owns:
   ``validate_<field>`` or ``validate()`` hook sets
   (``_unstorable_value_errors``). Each DRF uniqueness validator's original call at any
   level, a nested serializer's included, runs on a copied pinned queryset whose actual
-  ORM lookup construction and one compilation are guarded. An unbindable value is the
-  field's ``invalid`` error at its nested path, never a raw error or an aborted
-  transaction (``utils/query_bind.py::guard_query``); a nested value no such
-  validator binds is the consumer ``create()`` / ``update()``'s to write. DRF's own ``overflow``
-  answer comes first, and a datetime DRF cannot place in a time zone, which it raises as
-  a raw ``OverflowError``, fails its ``DateTimeField`` with that same ``overflow`` error
-  (``_translate_datetime_overflow``).
+  ORM lookup construction and one compilation are guarded. An unbindable value a
+  serializer field supplies is the field's ``invalid`` error at its nested path, never a
+  raw error or an aborted transaction (``utils/query_bind.py::guard_query``); a nested
+  value no such validator binds is the consumer ``create()`` / ``update()``'s to write.
+  DRF's own ``overflow`` answer comes first, and a datetime DRF cannot place in a time
+  zone, which it raises as a raw ``OverflowError``, fails its ``DateTimeField`` with that
+  same ``overflow`` error (``_translate_datetime_overflow``).
 
 - **Write via ``serializer.save()`` inside a nested-``atomic`` savepoint and the
   pinned-alias write phase, in a value-preserving closure** (the closure captures
@@ -884,7 +884,7 @@ def _hold_serializer_values(
                 guard_uniqueness_validator(
                     validator,
                     alias=pinned_write_alias(),
-                    field_name=None,
+                    keyed=False,
                     # DRF UniqueValidator queries the bound source's final
                     # attribute, even when the field writes a nested attrs path.
                     sources={name: field.source_attrs[-1]} if field.source_attrs else {},
@@ -897,21 +897,18 @@ def _hold_serializer_values(
 
     def _guard_serializer_validator(validator: _ValidatorT) -> _ValidatorT:
         if isinstance(validator, UniqueTogetherValidator):
-            checked_names = list(validator.fields)
             names = [
-                *checked_names,
+                *validator.fields,
                 *(
                     name
                     for name in list_of(read_attr(validator, "condition_fields", ()))
                     if is_str(name)
                 ),
             ]
-            field_name = checked_names[0] if checked_names else ""
             sources = {name: fields[name].source or name for name in names if name in fields}
         elif isinstance(validator, BaseUniqueForValidator):
             # The date field's year bound is client data the query compiles too.
             names = [validator.field, validator.date_field]
-            field_name = validator.field
             # BaseUniqueForValidator.__call__ uses source_attrs[-1], whereas
             # UniqueTogetherValidator.filter_queryset uses the complete source.
             sources = {
@@ -924,7 +921,7 @@ def _hold_serializer_values(
         return guard_uniqueness_validator(
             validator,
             alias=pinned_write_alias(),
-            field_name=field_name,
+            keyed=True,
             sources=sources,
         )
 

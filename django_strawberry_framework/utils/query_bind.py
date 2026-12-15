@@ -67,7 +67,7 @@ def guard_query(
     *,
     alias: str,
     sources: Mapping[str, str],
-    refusal: Callable[[str | None], Exception],
+    refusal: Callable[[str], Exception],
     provenance: list[tuple[object, object, str | None, str]],
 ) -> Query:
     """Install a per-query guard that follows Django ``Query.clone`` and compilation.
@@ -78,8 +78,10 @@ def guard_query(
     original evaluation. A native ``EmptyResultSet`` or ``FullResultSet`` drops
     the compiled subtree's provenance with its parameters. Only parameter objects
     retained in the outer ``as_sql`` result are checked, never merely equal values.
-    ``refusal`` builds the error raised for a refused source name. An
-    ``OverflowError`` of a lookup no source names is the query's own and propagates.
+    ``refusal`` builds the error raised for a refusal in a lookup the guarded query builds
+    whose path a source names. In any other lookup, one the query held before the guard
+    included, Django's own ``OverflowError`` propagates and a refused bind raises the
+    query's own ``OverflowError``.
     The guard never changes a global model field, lookup, compiler class, or connection.
     """
     query_type = type(query)
@@ -187,6 +189,8 @@ def guard_query(
                     (param,),
                     lookup_sql=lookup_sql,
                 ):
+                    if name is None:
+                        raise OverflowError("the database cannot bind a parameter of the query")
                     raise refusal(name)
             return result
 
@@ -390,16 +394,16 @@ def date_checks_guarded(
     check's date field as its one source. Django bounds a ``__year`` lookup's year in the
     current time zone (``timezone.activate`` decides, not ``TIME_ZONE``) and projects each
     bound onto the connection's time zone, where year 9999 west of UTC, or year 1 east of
-    it, overflows: that refusal, and only one compiling a lookup on the date field, is the
-    check's ``invalid``
-    ``UNBOUNDED_YEAR_IN_ZONE_MESSAGE`` error, keyed to the date field when ``provided``
-    names it, else to the field the check validates. ``answer`` takes that key and error
+    it, overflows: that refusal, and only one compiling a lookup the check's query builds
+    on the date field, is the check's ``invalid`` ``UNBOUNDED_YEAR_IN_ZONE_MESSAGE``
+    error, keyed to the date field when ``provided`` names it, else to the field the check
+    validates. ``answer`` takes that key and error
     and returns the errors the check reports (the model flavor reports it, the
     ``ModelForm`` flavor adds it to the form itself); a key refused once is answered once.
     Any other error, a ``unique_for_month`` check's included, is Django's own, and the
     other checks still run; a parameter the guard refuses on another lookup (the validated
-    value, the row's own ``pk`` exclude, a manager's filter) is an ``OverflowError``, the
-    query's own error. The shadow is removed after the block.
+    value, the row's own ``pk`` exclude, a filter the manager's queryset already held) is
+    an ``OverflowError``, the query's own error. The shadow is removed after the block.
     """
     if _date_checks_digest(read_attr(type(instance), _DATE_CHECKS)) not in _AUDITED_DATE_CHECKS:
         yield
@@ -487,17 +491,10 @@ class _GuardedDateCheck:
             queryset.query,
             alias=self.alias,
             sources=self.sources,
-            refusal=_date_check_refusal,
+            refusal=_YearUnboundedError,
             provenance=[],
         )
         return queryset.filter(*args, **kwargs)
-
-
-def _date_check_refusal(name: str | None) -> Exception:
-    """Refuse a date check's parameter: a year bound on its date field, else the query's own."""
-    if name is None:
-        return OverflowError("the database cannot bind a parameter of a date check's query")
-    return _YearUnboundedError()
 
 
 @functools.cache

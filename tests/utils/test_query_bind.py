@@ -12,8 +12,7 @@ its column types are PostgreSQL's for the positive integer fields.
   own compilation of a validator-shaped query: refused under its source name, a fitting
   value, a raw ``int`` a custom lookup binds and a client-bound literal kept;
 - the model and form flavors' date-check guard: the installed ``Model._perform_date_checks``
-  body is an audited one, an unaudited or sourceless body is never shadowed, and a refused
-  parameter on a lookup the guard does not source stays the query's ``OverflowError``;
+  body is an audited one, and an unaudited or sourceless body is never shadowed;
 - an ``ArrayField`` (the ``FakeArrayField`` double) of integers: an explicit
   ``::type[]`` cast held to the signed type of the element's cast (a positive element's
   ``-1`` kept, a custom element type holding nothing), and a list parameter held to the
@@ -128,7 +127,7 @@ def _postgresql(
 class _RefusedError(Exception):
     """The refusal a guarded query raises, carrying the source name it was built for."""
 
-    def __init__(self, name: str | None) -> None:
+    def __init__(self, name: str) -> None:
         super().__init__(name)
         self.name = name
 
@@ -510,15 +509,3 @@ def test_date_checks_body_is_hashed_once_per_function(monkeypatch: pytest.Monkey
     query_bind._date_checks_digest.cache_clear()
 
     assert len(calls) == 1
-
-
-def test_refusal_off_the_date_field_is_the_query_s_overflow() -> None:
-    """The guard's refusal of a parameter no source names is the query's ``OverflowError``.
-
-    The date-check guard sources only the date field, so a refusal it names is the year
-    bound's signal, while one it names nothing (another lookup's value, a manager's own
-    filter) is never the date field's time-zone message. SQLite answers an integer past the
-    column's range without a query, so no SQLite date check reaches this refusal.
-    """
-    assert isinstance(query_bind._date_check_refusal(None), OverflowError)
-    assert isinstance(query_bind._date_check_refusal("pub"), query_bind._YearUnboundedError)
