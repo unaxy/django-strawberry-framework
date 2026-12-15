@@ -17,7 +17,8 @@ Construction-time and throwaway-strategy residue of
 What stays here has no fakeshop wire: the schema-less spelling beside the
 ``schema=`` one under a renaming converter, ``callable`` / ``custom`` /
 unfinalized / non-Node / stale-registry / non-class refusals, the
-stamped-but-unfinalized gate, the ``decode_global_id`` identity re-export,
+stamped-but-unfinalized gate, the schema-less decode of a GraphQL name two
+Relay types share, the ``decode_global_id`` identity re-export,
 and int/str/UUID round-trips through the helper (kanban UUID types are
 non-Relay).
 """
@@ -270,6 +271,18 @@ def test_public_decode_round_trip_primary_and_type_name() -> None:
     assert decode_global_id(global_id_for(type_type, 7)) == (type_type, "7")
     # The public name IS the internal dispatch (re-export, not a wrapper).
     assert testing_relay.decode_global_id is types_relay.decode_global_id
+
+
+def test_schema_less_type_name_decode_of_a_shared_name_is_ambiguous() -> None:
+    """Two Relay types sharing one GraphQL name: only the publishing schema decodes the id back."""
+    item_node = _make_node_type("SharedNode", model=Item, strategy="type")
+    _make_node_type("SharedNode", strategy="type")
+    schema = _schema_with_row(item_node, Item)
+    gid = global_id_for(item_node, 4)
+    assert gid == global_id_for(item_node, 4, schema=schema)
+    assert decode_global_id(gid, schema=schema) == (item_node, "4")
+    with pytest.raises(ConfigurationError, match="ambiguous across multiple Relay-Node"):
+        decode_global_id(gid)
 
 
 @pytest.mark.parametrize(

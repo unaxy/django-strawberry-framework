@@ -895,8 +895,7 @@ def decode_global_id(
       the public helper used outside a request - resolves via
       ``registry.definition_for_graphql_name`` (keyed on ``graphql_type_name``,
       the spelling the default ``NameConverter`` publishes, Relay-Node
-      definitions only), which is the same answer whenever no consumer
-      converter renames the type.
+      definitions only).
     - **Enforce the recorded strategy permits the payload shape.** Reads
       the candidate's stamped ``effective_globalid_strategy``: a model-label
       payload is permitted iff the strategy is in ``MODEL_LABEL_STRATEGIES``

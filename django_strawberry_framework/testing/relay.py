@@ -18,7 +18,8 @@ payload (a consumer with a custom encoder owns its own test helper).
 
 ``decode_global_id`` returns ``(target_type, node_id)`` and raises
 ``ConfigurationError`` when it cannot decode the ID. Given the same
-``schema`` (or none), a type-name payload decodes to the emitting type; a
+``schema``, a type-name payload decodes to the emitting type; given none,
+only while no other registered Relay-Node type shares its GraphQL name. A
 model-label payload decodes to the model's lone or primary type, even when a
 secondary type emitted it, as a live ``node(id:)`` does.
 
