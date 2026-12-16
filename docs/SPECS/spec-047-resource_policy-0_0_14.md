@@ -1301,6 +1301,10 @@ rejected on the bound it is about.
   (`examples/fakeshop/test_query/test_library_api.py`) and keyset
   (`examples/fakeshop/test_query/test_keyset_api.py`).
 - **Parity**: the sync and async mounts returning byte-identical rejection extensions.
+- **A read-only request context**: a view whose `get_context` returns a context that refuses
+  an undeclared attribute with `ValueError` (as a `pydantic` model does), and a frozen one
+  refusing every delete the same way, serves a query under the optimizer, and its armed budget
+  still rejects a document over the token bound.
 
 The package tier (`tests/test_resource_policy.py`) covers what a
 request cannot express: per-bound validation including the `bool` trap and the deadline's

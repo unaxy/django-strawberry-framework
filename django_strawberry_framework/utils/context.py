@@ -119,7 +119,10 @@ def stash_on_context(context: object, key: str, value: object) -> None:
     back to ``__setitem__`` for mapping-like objects (Strawberry's
     default context is an object; some consumers pass a plain dict).
     Frozen contexts raise on assignment; those stashes are silently
-    skipped - a read-only context must not abort the resolver chain. The
+    skipped - a read-only context must not abort the resolver chain. An
+    attribute write refused with ``AttributeError``, ``TypeError`` or
+    ``ValueError`` (a ``pydantic`` model refuses an undeclared name with
+    ``ValueError``) chains into the item write. The
     two frozen-shape error modes the dict path must absorb are
     ``TypeError`` (``MappingProxyType``, frozen dataclasses, ``pydantic``
     models with ``frozen=True``) and ``AttributeError`` (Django's
@@ -149,7 +152,7 @@ def stash_on_context(context: object, key: str, value: object) -> None:
     if not is_dict(context):
         try:
             setattr(context, key, value)
-        except (AttributeError, TypeError):
+        except (AttributeError, TypeError, ValueError):
             # Chain into the dict-write path; covers the ``__slots__`` /
             # bridged-context case where ``setattr`` fails but
             # ``__setitem__`` succeeds (e.g., ``StrawberryDjangoContext``
@@ -196,14 +199,15 @@ def clear_context_key(context: object, key: str) -> None:
     ``.pop()``-based fast-path would raise uncaught; routing every mapping
     through the guarded ``del context[key]`` tail keeps the same
     defensive-coerce posture as the write helper. Missing keys and read-only
-    contexts are silently skipped.
+    contexts are silently skipped, including an attribute delete refused with
+    ``ValueError`` (a frozen ``pydantic`` model can refuse one that way).
     """
     if context is None:
         return
     if not is_dict(context):
         try:
             delattr(context, key)
-        except (AttributeError, TypeError):
+        except (AttributeError, TypeError, ValueError):
             # Chain into the mapping-delete path for ``__slots__`` / bridged
             # contexts where the stash landed via ``__setitem__`` (counterpart
             # to ``stash_on_context``'s setattr-fail -> dict-write chain).

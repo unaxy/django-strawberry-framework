@@ -65,7 +65,10 @@ Row groups, in the order a request meets them:
   in an unselected operation or a shadowed variable default too - the
   largest configurable bound executing as a real ``LIMIT``, and an inner schema
   run on the request's context restoring the outer
-  policy, deadline and budget (``/rp-nested/``, sync and async); and
+  policy, deadline and budget (``/rp-nested/``, sync and async);
+- a request context refusing the write of every published key with ``ValueError``
+  (as a ``pydantic`` model refuses an undeclared field), plain and frozen, served
+  under its armed budget (``/rp-declared-context/`` and its frozen twin); and
 - the cross-cutting proofs: zero ORM work after a rejection, and one typed error
   code shared by the sync and async transports.
 
@@ -84,7 +87,7 @@ import pathlib
 import threading
 import warnings
 from collections.abc import Callable, Coroutine, Iterator, Mapping
-from functools import _lru_cache_wrapper, cache, partial
+from functools import _lru_cache_wrapper, cache, partial, wraps
 from typing import TYPE_CHECKING, ClassVar, NewType, TypeAlias
 
 import pytest
@@ -102,7 +105,7 @@ from django.contrib.auth.models import Permission, User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.db.models import Manager, QuerySet, TextChoices
-from django.http import HttpResponseBase
+from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.test import AsyncClient, Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import include, path
@@ -151,6 +154,7 @@ from django_strawberry_framework.testing import AsyncTestClient, Response, TestC
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import read_attr
 from django_strawberry_framework.utils.typing import graphql_fields, graphql_type_of, object_result
+from django_strawberry_framework.views import DjangoGraphQLView
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedASGIResponse
@@ -987,11 +991,63 @@ _nested_view = schema_view(_nested_schema)
 _nested_async_view = async_schema_view(_nested_schema)
 
 
+class _DeclaredFieldsContext:
+    """A request context refusing attribute writes with ``ValueError``, as a ``pydantic`` model does.
+
+    Every write after construction raises ``ValueError`` (the class a ``pydantic``
+    model refuses an undeclared field with); a frozen one refuses every delete with
+    ``ValueError`` too. It has no item access at all.
+    """
+
+    def __init__(
+        self,
+        request: HttpRequest,
+        response: HttpResponse,
+        *,
+        frozen: bool,
+    ) -> None:
+        object.__setattr__(self, "request", request)
+        object.__setattr__(self, "response", response)
+        object.__setattr__(self, "frozen", frozen)
+
+    @override
+    def __setattr__(self, name: str, value: object) -> None:
+        raise ValueError(f'"{type(self).__name__}" object has no field "{name}"')
+
+    @override
+    def __delattr__(self, name: str) -> None:
+        if read_attr(self, "frozen") is True:
+            raise ValueError(f'"{type(self).__name__}" is frozen')
+        object.__delattr__(self, name)
+
+
+def _declared_fields_view(*, frozen: bool) -> Callable[..., HttpResponseBase]:
+    """Mount the optimizer-mounted token probe behind a ``_DeclaredFieldsContext`` context."""
+
+    class _View(DjangoGraphQLView[_DeclaredFieldsContext, None]):
+        @override
+        def get_context(
+            self,
+            request: HttpRequest,
+            response: HttpResponse,
+        ) -> _DeclaredFieldsContext:
+            return _DeclaredFieldsContext(request, response, frozen=frozen)
+
+    @wraps(_View.as_view())
+    def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
+        schema = _optimized_probe_schema((("max_document_tokens", MAX_TOKENS),))
+        return _View.as_view(schema=schema)(request, *args, **kwargs)
+
+    return view
+
+
 urlpatterns = [
     path("", include("config.urls")),
     path("rp-nested/", _nested_view),
     path("rp-nested-async/", _nested_async_view),
     path("rp-authority/", _authority_view),
+    path("rp-declared-context/", _declared_fields_view(frozen=False)),
+    path("rp-declared-context-frozen/", _declared_fields_view(frozen=True)),
     # Mounted from ``ENTRY_MOUNTS`` rather than spelled out, so the mounts and the
     # parametrized rows cannot disagree about which spellings exist.
     *(
@@ -3424,6 +3480,37 @@ def test_a_passed_deadline_stops_a_forward_relation_the_optimizer_elided() -> No
     assert _error_paths(payload) == [["allLibraryMembershipCards", 0, "patron"]]
     assert payload["data"] is None
     assert len(captured.captured_queries) == 1
+
+
+# ---------------------------------------------------------------------------
+# A request context that refuses the published mirror
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "mount",
+    ["/rp-declared-context/", "/rp-declared-context-frozen/"],
+    ids=["declared-fields", "frozen"],
+)
+@pytest.mark.django_db
+def test_a_context_refusing_undeclared_attributes_still_serves_under_its_armed_budget(
+    mount: str,
+) -> None:
+    """A context that refuses the stash with ``ValueError`` is a read-only context.
+
+    The mirror and the optimizer stashes are skipped, the request is served, and
+    the budget armed for it still rejects a document over its token bound.
+    """
+    _seed_relation_deadline_rows()
+    payload = _post(mount, _BOOK_SHELVES)
+    assert "errors" not in payload, payload
+    assert json_list(payload, "data", "allLibraryBooks") == [
+        {"title": "deadline-book-0", "shelf": {"code": "deadline-shelf-0"}},
+        {"title": "deadline-book-1", "shelf": {"code": "deadline-shelf-1"}},
+    ]
+    fields = " ".join(f"a{index}: __typename" for index in range(MAX_TOKENS))
+    extensions = _rejection(_post(mount, "{ %s }" % fields))
+    assert extensions["bound"] == "max_document_tokens"
 
 
 @pytest.mark.parametrize(
