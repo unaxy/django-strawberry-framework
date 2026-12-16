@@ -167,9 +167,9 @@ def text(value: object, fallback: str = "") -> str:
     A ``str`` subclass is copied through the base ``str`` slot, so a ``(str, Enum)`` member
     or a ``TextChoices`` member spells its value and no consumer ``__str__`` runs. The class
     is the value's real one, so a lazy proxy is no ``str`` and renders through ``str()``, as
-    anything else does.
+    anything else does; a ``str`` subclass that rendering returns is copied the same way.
     """
-    rendered = str.__str__(value) if is_str(value) else str(value)
+    rendered = str.__str__(value if is_str(value) else str(value))
     return rendered or fallback
 
 

@@ -16,7 +16,8 @@ import functools
 
 import pytest
 from django.db import models
-from django.utils.functional import SimpleLazyObject
+from django.utils.functional import SimpleLazyObject, lazy
+from django.utils.safestring import SafeString
 from typing_extensions import override
 
 from django_strawberry_framework.utils.introspection import (
@@ -332,6 +333,26 @@ def test_plain_str_copies_a_str_subclass_and_passes_anything_else_through() -> N
         "red",
         sentinel,
     )
+
+
+class _RendersMember:
+    @override
+    def __str__(self) -> str:
+        return _Mixin.R
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(_RendersMember(), "r"), (lazy(lambda: SafeString("safe"), str)(), "safe")],
+)
+def test_text_copies_a_str_subclass_the_value_renders(value: object, expected: str) -> None:
+    """What ``str()`` renders is copied through the base slot too: an exact ``str`` of its text.
+
+    A ``__str__`` returning a ``(str, Enum)`` member spells the member's value, and the
+    ``SafeString`` a lazy proxy renders comes back as a plain ``str``.
+    """
+    rendered = text(value)
+    assert (type(rendered), rendered) == (str, expected)
 
 
 def test_text_uses_fallback_only_for_empty_text() -> None:
