@@ -144,7 +144,7 @@ class TestPrefetchFactory:
         ids=["factory", "direct"],
     )
     def test_prefetch_lazy_proxy_rejected(self, route: Callable[[object], OptimizerHint]) -> None:
-        """A Django lazy proxy of a ``Prefetch`` is not a ``Prefetch``: refused like ``strategy``'s."""
+        """A Django lazy proxy of a ``Prefetch`` is not a ``Prefetch``, so it is refused."""
         with pytest.raises(ConfigurationError, match="got SimpleLazyObject"):
             _ = route(SimpleLazyObject(lambda: Prefetch("items")))
 

@@ -65,7 +65,7 @@ def _require_prefetch(obj: object) -> _PrefetchAny:
     The check reads the value's real class (``is_real_instance``), so a
     ``Prefetch`` subclass passes and a value whose ``__class__`` read raises (or
     claims ``Prefetch``) is the typed ``ConfigurationError``, as is a Django lazy
-    proxy of a ``Prefetch`` (``SimpleLazyObject``), refused like ``strategy``'s.
+    proxy of a ``Prefetch`` (``SimpleLazyObject``).
     """
     if not is_real_instance(obj, _PREFETCH):
         raise ConfigurationError(

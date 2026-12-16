@@ -2,18 +2,17 @@
 
 A proxy passes ``isinstance`` for the object it wraps only by forwarding
 ``__class__``, which ``utils/_narrowing.py::is_real_instance`` deliberately ignores. The
-wrapped object is read here in exactly two kinds of place. One is where Django
-hands over a real runtime lazy object: ``request.user`` is a
-``SimpleLazyObject``, and what stands behind it reaches the Relay node paths and
-the forward-relation resolver's loaded-NULL-key read of the row's ``__dict__``.
-The other is a gate that reads a protocol ``LazyObject`` forwards (``__iter__``,
+package reads the wrapped object here, for example where a caller is handed a runtime
+value (``request.user`` is a ``SimpleLazyObject``, and a resolver may return it as a
+row), or in a gate that reads a protocol ``LazyObject`` forwards (``__iter__``,
 ``__len__``, ``__contains__``), which would otherwise read a proxied ``str``
 character by character or a proxied ``set`` in hash order. Elsewhere a proxy
-is taken as the value it is: a gate that reads the real class refuses it with
-its existing typed error, as ``Meta.model``, ``Meta.name``,
-``OptimizerHint.strategy``, ``strictness=`` and ``SESSION_ENGINE`` do, while a
-gate that only iterates, compares or asks ``isinstance`` reads through what the
-proxy forwards, as ``Meta.interfaces`` and ``Meta.globalid_strategy`` do. Only
+is taken as the value it is: ``Meta.model``, ``Meta.name``,
+``OptimizerHint.strategy`` given as a string, ``strictness=`` and ``SESSION_ENGINE`` read
+its real class and refuse it with their existing typed errors, while ``Meta.interfaces``
+given as a tuple or list and ``Meta.globalid_strategy`` given as a strategy name
+only ask ``isinstance``, iterate or compare, and read through what the proxy
+forwards. Only
 a ``LazyObject`` (any subclass) is unwrapped, recognised by its real class; any
 other object that forwards ``__class__`` (a ``Mock(spec=...)``, a hand-written
 stand-in) wraps no real object and is never unwrapped, so an ``isinstance``

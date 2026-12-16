@@ -1142,10 +1142,12 @@ def _validate_meta(cls: type[DjangoType], meta: object) -> _ValidatedMeta:
 
     A Django lazy proxy (``SimpleLazyObject``) forwards ``__class__`` but is not the class it
     stands for: a key whose gate reads the real type (``Meta.model``, ``Meta.fields``,
-    ``Meta.name``, ``Meta.description``, an interface entry) refuses it with the same
-    ``ConfigurationError`` as any other malformed value, and a key whose gate only iterates
-    or compares (``Meta.interfaces`` as a whole, ``Meta.globalid_strategy``) reads through
-    it (``utils/lazy.py`` states the rule).
+    ``Meta.name``, ``Meta.description`` given as a ``str``, an interface entry) refuses it
+    with the same
+    ``ConfigurationError`` as any other malformed value, and a key whose gate only asks
+    ``isinstance``, iterates or compares reads through it (``Meta.interfaces`` given as a
+    tuple or list, ``Meta.globalid_strategy`` given as a strategy name;
+    ``utils/lazy.py`` states the rule).
 
     Validation order:
 

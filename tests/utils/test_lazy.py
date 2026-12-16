@@ -2,10 +2,10 @@
 
 The helper's own contract: a ``LazyObject`` is read as the object it wraps,
 its factory running once and propagating what it raises, and every other value,
-including one that merely forwards ``__class__``, comes back unchanged. The
-consumers' verdicts are pinned where they classify: ``tests/auth/test_sessions.py``
-(request transport), ``tests/utils/test_policies.py`` (policy overrides) and
-``tests/types/test_relay_interfaces.py`` (``is_type_of``).
+including one that merely forwards ``__class__``, comes back unchanged. A
+caller's verdict on a proxy belongs in that caller's own tests, for example
+``tests/auth/test_sessions.py`` (the request transport refuses it) and
+``tests/types/test_relay_interfaces.py`` (``is_type_of`` unwraps it).
 """
 
 from typing import NoReturn
