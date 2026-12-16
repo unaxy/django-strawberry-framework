@@ -185,7 +185,8 @@ def form_field_scalar(field: object) -> object | None:
 
 
 # ``FORM_FIELD_SCALARS`` as ``convert_form_field``'s scalar registry: each class -> a
-# ``SCALAR`` ``make_kind_converter`` callable, ``NullBooleanField``'s requiredness-matched.
+# ``SCALAR`` ``make_kind_converter`` callable, except ``NullBooleanField``, whose
+# ``_null_boolean_converter`` matches its annotation to ``form_field_required``.
 _SCALAR_FORM_FIELDS: dict[type[forms.Field], FormFieldConverter] = {
     cls: _null_boolean_converter
     if cls is forms.NullBooleanField

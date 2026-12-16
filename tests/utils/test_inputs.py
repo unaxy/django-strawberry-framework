@@ -428,13 +428,54 @@ def test_base_container_values_reads_builtin_dict_items() -> None:
     assert base_container_values({"name": 1}) == (("name", 1),)
 
 
-def test_normalize_field_name_sequence_rejects_a_non_iterable_value() -> None:
-    """A value ``tuple()`` cannot iterate takes the readable-sequence rejection."""
+class _RefusingIterable:
+    """A value whose own ``__iter__`` raises the ``TypeError`` of a value it cannot iterate."""
+
+    def __iter__(self) -> NoReturn:
+        raise TypeError("not iterable")
+
+
+@pytest.mark.parametrize(
+    ("value", "kind"),
+    [
+        pytest.param(5, "int", id="int"),
+        pytest.param(_RefusingIterable(), "_RefusingIterable", id="own-iter"),
+    ],
+)
+def test_normalize_field_name_sequence_rejects_a_non_iterable_value(
+    value: object,
+    kind: str,
+) -> None:
+    """A value ``iter()`` cannot iterate, its own ``__iter__`` refusing included, is refused."""
     with pytest.raises(ConfigurationError) as excinfo:
-        normalize_field_name_sequence(5, flavor="Probe", ordered=True)
+        normalize_field_name_sequence(value, flavor="Probe", ordered=True)
     assert str(excinfo.value) == (
-        "Probe Meta.fields must be a readable sequence of field name strings; got int."
+        f"Probe Meta.fields must be a readable sequence of field name strings; got {kind}."
     )
+
+
+def _names_then_raise(error: type[Exception]) -> Iterator[str]:
+    """Yield one name, then raise ``error`` from the generator body, as a consumer bug would."""
+    yield "name"
+    raise error("consumer iterator")
+
+
+@pytest.mark.parametrize("error", [RuntimeError, TypeError])
+@pytest.mark.parametrize(("label", "ordered"), [("fields", True), ("exclude", False)])
+def test_normalize_field_name_sequence_propagates_what_the_consumer_iterator_raises(
+    error: type[Exception],
+    label: str,
+    *,
+    ordered: bool,
+) -> None:
+    """The iterator ``iter()`` returns is the consumer's: whatever it raises propagates."""
+    with pytest.raises(error, match=r"^consumer iterator$"):
+        normalize_field_name_sequence(
+            _names_then_raise(error),
+            label=label,
+            flavor="Probe",
+            ordered=ordered,
+        )
 
 
 def test_normalize_field_name_sequence_rejects_unordered_sets_for_an_ordered_key() -> None:

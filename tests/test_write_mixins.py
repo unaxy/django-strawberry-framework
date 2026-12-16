@@ -20,7 +20,7 @@ live in ``examples/fakeshop/test_query/``.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -696,6 +696,22 @@ def test_every_flavor_applies_the_shared_meta_rules(
     """
     with pytest.raises(ConfigurationError, match=match):
         _ = _declare_item_mutation(flavor, **meta)
+
+
+@pytest.mark.parametrize("flavor", list(_FLAVORS))
+def test_every_flavor_propagates_what_a_consumer_fields_iterator_raises(flavor: str) -> None:
+    """A ``Meta.fields`` generator's own ``TypeError`` reaches the declaring code unconverted.
+
+    The generator is readable; the exception is the consumer's code, so it propagates rather
+    than reading as a value the flavor could not iterate.
+    """
+
+    def selected() -> Iterator[str]:
+        yield "name"
+        raise TypeError("consumer iterator")
+
+    with pytest.raises(TypeError, match=r"^consumer iterator$"):
+        _ = _declare_item_mutation(flavor, operation="create", fields=selected())
 
 
 _NO_DELETE_NOTE = (

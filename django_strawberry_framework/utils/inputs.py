@@ -58,7 +58,7 @@ from ._narrowing import (
     is_set_or_frozenset,
     is_str,
     is_text_atom,
-    list_of,
+    iter_of,
     optional_annotation,
     read_attr,
     require,
@@ -394,15 +394,15 @@ class FieldConversionBase:
 
     The form flavor's conversion (``forms/converter.py::FormFieldConversion`` names it) and
     the base of ``rest_framework/serializer_converter.py::SerializerFieldConversion``:
-    ``required`` is the flavor field's own ``field.required``; ``annotation`` is
+    ``required`` is the requiredness the flavor's converter decides for the field
+    (the form flavor's ``forms/converter.py::form_field_required``); ``annotation`` is
     the resolved Strawberry annotation for a ``SCALAR`` field, while a relation
     / file (/ nested) field carries ``annotation=None`` here - the annotation is
     finalized at the flavor's build site, so only the ``kind`` is authoritative.
     ``kind`` defaults to ``SCALAR`` so a consumer-registered converter
     can return a conversion without importing the kind
     constant; the internal relation / file constructions pass ``kind``
-    explicitly. Flavor tables do not construct this shape by hand: they store
-    ``utils/converters.py::make_kind_converter`` callables so the VALUE shape stays one site.
+    explicitly.
     """
 
     __slots__: tuple[str, ...] = ("annotation", "kind", "required")
@@ -1135,16 +1135,19 @@ def normalize_field_name_sequence(
     the same under every ``PYTHONHASHSEED``.
 
     Text atoms, unordered containers and string entries are recognised by their
-    real class; a value ``list()`` cannot iterate (its ``TypeError``) takes the
-    readable-sequence rejection. A text atom (``utils/_narrowing.py::is_text_atom``:
-    text, a bytes-like value, or a lazy translation ``Promise`` such as
-    ``gettext_lazy("name")``) takes the bare-string refusal naming the ``label``
-    slot, never one name per character (or one byte integer per entry). A
-    ``SimpleLazyObject`` whole value is judged as the object it stands for
-    (``utils/lazy.py::unwrap_lazy_object``), so one over a list is that list and
-    one over text the bare-string refusal. Every ``Promise`` is a text atom,
-    whatever result class it wraps, so a ``lazy(..., list)`` value is refused as
-    a bare string, the same rule the set declarations follow.
+    real class; a value ``iter()`` cannot iterate (its ``TypeError``, one the value's
+    own ``__iter__`` raises included) takes the readable-sequence rejection. The
+    iterator ``iter()`` returns is the consumer's and runs untouched: whatever it
+    raises, a ``TypeError`` included, propagates. A text atom
+    (``utils/_narrowing.py::is_text_atom``: text, a bytes-like value, or a lazy
+    translation ``Promise`` such as ``gettext_lazy("name")``) takes the
+    bare-string refusal naming the ``label`` slot, never one name per character
+    (or one byte integer per entry). A ``SimpleLazyObject`` whole value is judged
+    as the object it stands for (``utils/lazy.py::unwrap_lazy_object``), so one
+    over a list is that list and one over text the bare-string refusal. Every
+    ``Promise`` is a text atom, whatever result class it wraps, so a
+    ``lazy(..., list)`` value is refused as a bare string, the same rule the set
+    declarations follow.
     """
     value = unwrap_lazy_object(value)
     if value is None:
@@ -1163,13 +1166,18 @@ def normalize_field_name_sequence(
             "input's field order, and a set's iteration order varies between "
             "processes.",
         )
-    try:
-        entries = _sorted_meta_values(value) if unordered else list_of(value)
-    except TypeError as exc:
-        raise ConfigurationError(
-            f"{flavor} Meta.{label} must be a readable sequence of field name strings; "
-            f"got {introspection.kind(value)}.",
-        ) from exc
+    if unordered:
+        entries = _sorted_meta_values(value)
+    else:
+        try:
+            iterator = iter_of(value)
+        except TypeError as exc:
+            raise ConfigurationError(
+                f"{flavor} Meta.{label} must be a readable sequence of field name strings; "
+                f"got {introspection.kind(value)}.",
+            ) from exc
+        # The consumer's iterator runs outside the arm, so what it raises propagates.
+        entries = list(iterator)
     names: list[str] = []
     non_strings: list[object] = []
     for name in entries:
