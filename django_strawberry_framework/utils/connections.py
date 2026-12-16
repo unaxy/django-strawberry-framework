@@ -220,12 +220,20 @@ def relation_connection_to_attr(relation_field_name: str, response_key: str | No
     (a divergent-alias window) it returns ``_dst_<field>$<key>_connection``,
     escaping the key's underscores to ``$``. ``$`` is the delimiter because
     Django splits ``prefetch_to`` on ``LOOKUP_SEP``, so a ``__`` in a ``to_attr``
-    would read as a lookup path.
+    would read as a lookup path. In both forms ``<field>`` is the relation name
+    with a leading underscore escaped to ``$``: Django's checks refuse a field or
+    reverse query name that contains ``__`` or ends in ``_``, so the ``_dst_``
+    prefix meeting a leading ``_`` is the one ``__`` the join could spell.
     """
+    field = (
+        f"${relation_field_name[1:]}"
+        if relation_field_name.startswith("_")
+        else relation_field_name
+    )
     if response_key is None:
-        return f"_dst_{relation_field_name}_connection"
+        return f"_dst_{field}_connection"
     escaped_key = response_key.replace("_", "$")
-    return f"_dst_{relation_field_name}${escaped_key}_connection"
+    return f"_dst_{field}${escaped_key}_connection"
 
 
 class FetchMode(Enum):

@@ -1043,6 +1043,136 @@ def test_fast_path_fires_for_reverse_fk_without_related_name() -> None:
     }
 
 
+@pytest.mark.django_db(transaction=True)
+def test_fast_path_fires_for_a_relation_named_with_a_leading_underscore() -> None:
+    """A relation whose name starts with ``_`` windows under a ``to_attr`` free of ``__``.
+
+    Django accepts a leading underscore in a reverse query name, and the shared
+    ``_dst_<field>_connection`` grammar escapes it to ``$``: ``_dst_`` meeting the
+    underscore would spell ``__``, which Django's prefetch splits as a lookup path
+    and fails on for the whole parent list. The shared window and the per-alias
+    windows of divergent aliases each run one ``ROW_NUMBER`` query and serve the
+    exact pages. ``UConnTag`` / ``UConnPost`` stay test-local: no fakeshop relation
+    name starts with an underscore.
+    """
+
+    class UConnTag(djmodels.Model):
+        name: "djmodels.TextField[str | Combinable, str]" = djmodels.TextField()
+
+        class Meta:
+            app_label = "products"
+            managed = False
+
+        @override
+        def __str__(self) -> str:
+            return self.name
+
+    class UConnPost(djmodels.Model):
+        title: "djmodels.TextField[str | Combinable, str]" = djmodels.TextField()
+        tag: "djmodels.ForeignKey[UConnTag | Combinable, UConnTag]" = djmodels.ForeignKey(
+            UConnTag,
+            related_name="_posts",
+            on_delete=djmodels.CASCADE,
+        )
+
+        class Meta:
+            app_label = "products"
+            managed = False
+            ordering = ["id"]
+
+        @override
+        def __str__(self) -> str:
+            return self.title
+
+    with db_connection.schema_editor() as schema_editor:
+        schema_editor.create_model(UConnTag)
+        schema_editor.create_model(UConnPost)
+    try:
+        for tag_index in range(3):
+            tag = UConnTag.objects.create(name=f"t{tag_index}")
+            for post_index in range(3):
+                UConnPost.objects.create(title=f"t{tag_index}-p{post_index}", tag=tag)
+        declare_django_type(
+            "UConnPostType",
+            {
+                "Meta": type(
+                    "Meta",
+                    (),
+                    {"model": UConnPost, "fields": ("id", "title"), "interfaces": (relay.Node,)},
+                ),
+            },
+        )
+        tag_type = _make_type("UConnTagType", UConnTag, ("id", "name", "_posts"))
+        finalize_django_types()
+
+        def ordered_tags(
+            _root: object,
+            _info: strawberry.Info[object, object],
+        ) -> djmodels.QuerySet[UConnTag]:
+            return UConnTag.objects.order_by("pk")
+
+        query_cls = strawberry.type(
+            type(
+                "Query",
+                (),
+                {
+                    "__annotations__": {"objs": list[tag_type]},
+                    "objs": DjangoListField(tag_type, resolver=ordered_tags),
+                },
+            ),
+        )
+        optimizer = DjangoOptimizerExtension()
+        schema = DjangoSchema(
+            error_policy={"enabled": False},
+            query=query_cls,
+            config=strawberry_config(),
+            extensions=[lambda: optimizer],
+        )
+        parent_table = UConnTag._meta.db_table
+        child_table = UConnPost._meta.db_table
+
+        with _capture_relations(parent_table=parent_table, child_table=child_table):
+            shared = _exec(
+                schema,
+                "{ objs { name PostsConnection(first: 2) { edges { node { title } } } } }",
+            )
+        assert shared.data == {
+            "objs": [
+                {
+                    "name": f"t{i}",
+                    "PostsConnection": {
+                        "edges": [{"node": {"title": f"t{i}-p{j}"}} for j in range(2)],
+                    },
+                }
+                for i in range(3)
+            ],
+        }
+
+        with _capture_relations(
+            parent_table=parent_table,
+            child_table=child_table,
+            windows=2,
+        ):
+            aliased = _exec(
+                schema,
+                "{ objs { a: PostsConnection(first: 1) { edges { node { title } } } "
+                "b: PostsConnection(first: 3) { edges { node { title } } } } }",
+            )
+        assert aliased.data == {
+            "objs": [
+                {
+                    "a": {"edges": [{"node": {"title": f"t{i}-p0"}}]},
+                    "b": {"edges": [{"node": {"title": f"t{i}-p{j}"}} for j in range(3)]},
+                }
+                for i in range(3)
+            ],
+        }
+    finally:
+        with db_connection.schema_editor() as schema_editor:
+            schema_editor.delete_model(UConnPost)
+            schema_editor.delete_model(UConnTag)
+
+
 @pytest.mark.django_db
 def test_fast_path_total_count_from_annotation_no_query() -> None:
     """A fast-path ``totalCount`` reads ``_dst_total_count`` - zero extra COUNT queries."""
