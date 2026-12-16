@@ -100,6 +100,7 @@ from .types.relay import (
     published_node_type_name,
     require_published_node,
     require_returned_node,
+    route_refetched_row,
     uses_default_resolve_nodes,
 )
 from .utils import introspection
@@ -604,8 +605,9 @@ def _check_and_stamp_nodes(
     resolved_type: type[_RelayDjangoType],
     result: Iterable[object],
     node_ids: Sequence[str],
+    path: object,
 ) -> list[object]:
-    """Validate a ``resolve_nodes`` return is 1:1 with ``node_ids``, then stamp the group.
+    """Validate a ``resolve_nodes`` return is 1:1 with ``node_ids``, then stamp the group at ``path``.
 
     ``_interleave`` indexes each result by its within-group position, so a
     consumer ``resolve_nodes`` override that returns an unordered, shrunk, or
@@ -629,26 +631,26 @@ def _check_and_stamp_nodes(
             "input-ordered and 1:1 with node_ids (None for missing) - the "
             "_resolve_nodes_default / _order_nodes shape.",
         )
-    return _stamp_nodes(resolved_type, result)
+    return _stamp_nodes(resolved_type, result, path)
 
 
-def _stamp_node_type(resolved_type: type[_RelayDjangoType], node: object) -> object:
-    """``strawberry.cast`` a fetched node instance to the decode-resolved ``DjangoType``.
+def _stamp_node_type(resolved_type: type[_RelayDjangoType], node: object, path: object) -> object:
+    """Route a fetched node instance to the decode-resolved ``DjangoType`` at the field's ``path``.
 
-    Strawberry's abstract-type resolver honors the cast before falling back to
-    candidate checks. Without a cast, the installed ``is_type_of`` predicate can
-    accept several Relay types that share one model. The cast selects the type
-    named by the GlobalID and replaces any consumer cast on the copy.
+    Without a route, the installed ``is_type_of`` predicate can accept several
+    Relay types that share one model. The route selects the type named by the
+    GlobalID where the refetch field at ``path`` completes the row, and replaces
+    any consumer cast on the copy (``types/relay.py::route_refetched_row``).
 
     ``None`` (hidden/missing/uncoercible -> ``null``) passes through. Model
     instances are shallow-copied before stamping so a consumer that reuses
-    the same ORM object in another field or request cannot retain a routing
-    cast for the earlier refetch. The copy keeps the row's fetch mode but not
+    the same ORM object in another field or request cannot retain the route
+    of the earlier refetch. The copy keeps the row's fetch mode but not
     its ``FETCH_PEERS`` peers (``ModelState.__getstate__`` drops the weak
     references), so the ``nodes`` field stamps a whole ``resolve_nodes`` group
     through ``_stamp_nodes``, which links the copies to each other. A consumer
     ``resolve_node(s)`` override may return a non-model object that rejects
-    attribute writes (``__slots__``); the cast is best-effort there - such
+    attribute writes (``__slots__``); the route is best-effort there - such
     objects fall back to the ``isinstance`` behavior. A Django lazy proxy (a ``resolve_node``
     override returning ``request.user``) is unwrapped first, so the row it
     stands for is the one copied and stamped, never the shared proxied object.
@@ -659,12 +661,16 @@ def _stamp_node_type(resolved_type: type[_RelayDjangoType], node: object) -> obj
     if isinstance(node, model_for(resolved_type)):
         node = copy.copy(node)
     with contextlib.suppress(AttributeError):
-        node = strawberry.cast(resolved_type, node)
+        route_refetched_row(node, resolved_type, path)
     return node
 
 
-def _stamp_nodes(resolved_type: type[_RelayDjangoType], rows: Iterable[object]) -> list[object]:
-    """Stamp one ``resolve_nodes`` group's rows, keeping ``FETCH_PEERS`` batching across the copies.
+def _stamp_nodes(
+    resolved_type: type[_RelayDjangoType],
+    rows: Iterable[object],
+    path: object,
+) -> list[object]:
+    """Stamp one ``resolve_nodes`` group's rows at ``path``, keeping ``FETCH_PEERS`` batching.
 
     An iteration under a fetch mode that tracks peers gives every row it yields
     one shared list of weak references to those rows, so a deferred-field or
@@ -680,7 +686,7 @@ def _stamp_nodes(resolved_type: type[_RelayDjangoType], rows: Iterable[object]) 
     peer_groups: dict[int, tuple[object, list[models.Model]]] = {}
     for row in rows:
         original = unwrap_lazy_object(row)
-        node = _stamp_node_type(resolved_type, original)
+        node = _stamp_node_type(resolved_type, original, path)
         stamped.append(node)
         # Only a copy is re-linked; it and its original are rows of the type's model.
         if (
@@ -711,6 +717,7 @@ def _sync_checked_nodes(
     resolved_type: type[_RelayDjangoType],
     result: AwaitableOrValue[Iterable[object]],
     node_ids: Sequence[str],
+    path: object,
 ) -> list[object]:
     """Refuse an awaitable ``resolve_nodes`` return under a sync executor, then check it."""
     # The guard reads ``owner`` only to refuse an awaitable, so the name is built for
@@ -722,7 +729,7 @@ def _sync_checked_nodes(
         context="Relay refetch",
         recourse=_SYNC_RESOLVER_RECOURSE,
     )
-    return _check_and_stamp_nodes(resolved_type, rows, node_ids)
+    return _check_and_stamp_nodes(resolved_type, rows, node_ids, path)
 
 
 @overload
@@ -815,10 +822,10 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
             result = resolved.resolve_nodes(info=info, node_ids=[node_id], required=False)
             if is_async and inspect.isawaitable(result):
                 return _await_then(
-                    lambda rows: _check_and_stamp_nodes(resolved, rows, [node_id])[0],
+                    lambda rows: _check_and_stamp_nodes(resolved, rows, [node_id], info.path)[0],
                     result,
                 )
-            return _sync_checked_nodes(resolved, result, [node_id])[0]
+            return _sync_checked_nodes(resolved, result, [node_id], info.path)[0]
         # A consumer ``resolve_node`` override is called as written. In async context it
         # may return a coroutine Strawberry's executor awaits as a plain-field return
         # (Edge cases "Async end-to-end") - the stamp then rides inside
@@ -835,8 +842,8 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
                 recourse=_SYNC_RESOLVER_RECOURSE,
             )
         if inspect.isawaitable(result):
-            return _await_then(partial(_stamp_node_type, resolved), result)
-        return _stamp_node_type(resolved, result)
+            return _await_then(partial(_stamp_node_type, resolved, path=info.path), result)
+        return _stamp_node_type(resolved, result, info.path)
 
     if pinned is not None:
         setattr(_resolve, NODE_TARGET_MARKER, _NodeTarget("DjangoNodeField", pinned))
@@ -963,6 +970,7 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
                             ),
                         ),
                         node_ids,
+                        info.path,
                     )
                     for resolved_type, node_ids in groups.items()
                 }
@@ -974,6 +982,7 @@ def DjangoNodesField(  # noqa: N802 - PascalCase for graphene-django parity
                 resolved_type,
                 resolved_type.resolve_nodes(info=info, node_ids=node_ids, required=False),
                 node_ids,
+                info.path,
             )
             for resolved_type, node_ids in groups.items()
         }

@@ -2,10 +2,12 @@
 
 The shipped library schema owns ordinary model-label refetch, mixed model batches,
 hidden/missing holes, and default hook fetch modes. These holders add type-name
-routing over two types for one model, shared-row consumer overrides, custom NodeID
-columns, canonical key spellings, iterable override returns and deferred-column peer
-loads. Every valid ordinary id is emitted over HTTP or minted with global_id_for;
-alternate spellings and uncoercible literals are deliberate input probes.
+routing over two types for one model (a refetched row reached again through a relation,
+whatever type the relation returns, answers as the same walk from a root field does,
+and the id routes a type declaring its own ``is_type_of`` too), shared-row consumer overrides,
+custom NodeID columns, canonical key spellings, iterable override returns and
+deferred-column peer loads. Every valid ordinary id is emitted over HTTP or minted with
+global_id_for; alternate spellings and uncoercible literals are deliberate input probes.
 
 The unconstrained decimal and datetime primary keys have no shipped equivalent.
 Their function-local models use real temporary tables and native HTTP requests.
@@ -42,7 +44,7 @@ import zoneinfo
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from decimal import Decimal
 from types import UnionType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 import django
 import pytest
@@ -69,6 +71,7 @@ from graphql_client import (
 from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.types.base import StrawberryObjectDefinition
+from strawberry.types.cast import get_strawberry_type_cast
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -276,6 +279,273 @@ def test_type_name_ids_refetch_as_the_concrete_type_that_emitted_them(root: str)
     assert payload == {
         "data": {"node": {"id": expected_id, "__typename": expected_type, "name": row.name}},
     }
+
+
+def _category_of(root: Item) -> Category:
+    """A consumer resolver handing back an item's category without a cast."""
+    return root.category
+
+
+def _declared_isinstance(cls: type, obj: object, _info: object) -> bool:
+    """A consumer ``is_type_of`` accepting every ``Category`` row."""
+    return isinstance(obj, (cls, Category))
+
+
+def _declared_cast_aware(cls: type, obj: object, _info: object) -> bool:
+    """A consumer ``is_type_of`` in strawberry-django's form: a cast mark first, then isinstance."""
+    type_cast = get_strawberry_type_cast(obj)
+    if type_cast is not None:
+        return type_cast is cls
+    return isinstance(obj, (cls, Category))
+
+
+_DECLARED_IS_TYPE_OF: dict[str, Callable[[type, object, object], bool]] = {
+    "isinstance": _declared_isinstance,
+    "cast-aware": _declared_cast_aware,
+}
+
+
+def _walk_back_schema(
+    row: Category,
+    category: str,
+    *,
+    declared: tuple[str, str] | None = None,
+) -> DjangoSchema:
+    """``Category`` under a primary and a ``type``-strategy secondary that lists its items.
+
+    ``ItemRow.category`` leads back to the secondary's own row. ``category`` spells
+    that field: ``"primary"`` publishes the relation as the model's primary,
+    ``"union"`` and ``"node"`` annotate it as a union of both types or as
+    ``relay.Node``, and ``"resolver"`` replaces it with a consumer resolver typed
+    as that union. ``declared`` names the type (``"primary"`` or ``"secondary"``)
+    declaring its own ``is_type_of`` classmethod and that method's spelling; that
+    type is then the first candidate the interface and the union ask.
+    """
+    own: dict[str, dict[str, object]] = {"primary": {}, "secondary": {}}
+    if declared is not None:
+        own[declared[0]] = {"is_type_of": classmethod(_DECLARED_IS_TYPE_OF[declared[1]])}
+    primary_type = make_django_type(
+        "PrimaryNode",
+        Category,
+        ("id", "name"),
+        meta_extra={"primary": True, "globalid_strategy": "type"},
+        namespace_extra=own["primary"],
+    )
+    secondary_type = make_django_type(
+        "SecondaryNode",
+        Category,
+        ("id", "name", "items"),
+        meta_extra={"globalid_strategy": "type"},
+        namespace_extra=own["secondary"],
+    )
+    candidates = (primary_type, secondary_type)
+    if declared is not None and declared[0] == "secondary":
+        candidates = (secondary_type, primary_type)
+    both = Annotated[candidates[0] | candidates[1], strawberry.union("CategoryNodes")]
+    spellings: dict[str, dict[str, object]] = {
+        "primary": {},
+        "union": {"__annotations__": {"category": both}},
+        "node": {"__annotations__": {"category": relay.Node}},
+        "resolver": {"category": strawberry.field(resolver=_category_of, graphql_type=both)},
+    }
+    item_type = make_django_type(
+        "ItemRow",
+        Item,
+        ("id", "name", "category"),
+        node=False,
+        namespace_extra=spellings[category],
+    )
+    query = strawberry.type(
+        type(
+            "Query",
+            (),
+            {
+                "__annotations__": {
+                    "node": relay.Node | None,
+                    "nodes": list[relay.Node | None],
+                    "typed": secondary_type | None,
+                    "either": both,
+                    "primary": Category,
+                    "secondary": Category,
+                },
+                "node": DjangoNodeField(),
+                "nodes": DjangoNodesField(),
+                "typed": DjangoNodeField(secondary_type),
+                "either": DjangoNodeField(),
+                "primary": strawberry.field(graphql_type=primary_type, resolver=lambda: row),
+                "secondary": strawberry.field(graphql_type=secondary_type, resolver=lambda: row),
+            },
+        ),
+    )
+    finalize_django_types()
+    return DjangoSchema(
+        query=query,
+        config=strawberry_config(),
+        types=[*candidates, item_type],
+    )
+
+
+_WALK_BACK = "id name items { name category { __typename ... on Node { id } } }"
+_CATEGORY_SPELLINGS = [
+    "primary",
+    "union",
+    "node",
+    "resolver",
+]
+
+
+def _walk_back_query(field: str) -> tuple[str, Callable[[str], dict[str, object]]]:
+    """The refetch document for ``field`` and the ``variables`` builder for its id."""
+    if field == "nodes":
+        return (
+            "query ($ids: [ID!]!) { nodes(ids: $ids) { ... on SecondaryNode { "
+            + _WALK_BACK
+            + " } } }",
+            lambda gid: {"ids": [gid]},
+        )
+    selection = _WALK_BACK if field == "typed" else "... on SecondaryNode { " + _WALK_BACK + " }"
+    return (
+        "query ($id: ID!) { " + field + "(id: $id) { " + selection + " } }",
+        lambda gid: {"id": gid},
+    )
+
+
+def _walk_back_oracle(payload: JSONObject) -> JSONObject:
+    """The ``secondary`` root walk, each item's ``category`` answering the primary."""
+    oracle = json_object(payload, "data", "secondary")
+    assert json_list(oracle, "items"), oracle
+    assert {json_str(item, "category", "__typename") for item in json_list(oracle, "items")} == {
+        "PrimaryNode",
+    }
+    return oracle
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("category", _CATEGORY_SPELLINGS)
+@pytest.mark.parametrize("field", ["node", "nodes", "typed"])
+def test_a_relation_leading_back_to_a_refetched_row_answers_as_a_root_walk_does(
+    field: str,
+    category: str,
+) -> None:
+    """A secondary's refetched row reached again through ``items { category }`` is not rerouted.
+
+    The refetch fields route the row to the type its id named at their own position.
+    Each listed item's ``category`` leads back to that row through a field returning
+    the model's primary, a union of both types, ``relay.Node`` or a consumer resolver
+    typed as the union, and answers what the same walk from a root field answers.
+    """
+    services.seed_data(1)
+    row = Category.objects.order_by("pk").first()
+    assert row is not None
+    schema = _walk_back_schema(row, category)
+    oracle = _walk_back_oracle(_post(schema, "{ secondary { " + _WALK_BACK + " } }"))
+    query, variables = _walk_back_query(field)
+    payload = _post(schema, query, variables=variables(json_str(oracle, "id")))
+    expected: object = [oracle] if field == "nodes" else oracle
+    assert payload == {"data": {field: expected}}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("category", _CATEGORY_SPELLINGS)
+async def test_a_relation_leading_back_to_a_refetched_row_answers_as_a_root_walk_does_async(
+    category: str,
+) -> None:
+    """Under the async view the secondary's refetched row is not rerouted either."""
+    await sync_to_async(services.seed_data)(1)
+    row = await Category.objects.order_by("pk").afirst()
+    assert row is not None
+    schema = _walk_back_schema(row, category)
+    oracle = _walk_back_oracle(
+        await _post_async(schema, "{ secondary { " + _WALK_BACK + " } }"),
+    )
+    query, variables = _walk_back_query("node")
+    payload = await _post_async(schema, query, variables=variables(json_str(oracle, "id")))
+    assert payload == {"data": {"node": oracle}}
+
+
+_DECLARING_TYPES = ["primary", "secondary"]
+_DECLARED_SPELLINGS = ["isinstance", "cast-aware"]
+_ROUTED_ROOTS = (
+    "query ($s: ID!, $p: ID!) {"
+    " a: node(id: $s) { __typename ... on SecondaryNode { " + _WALK_BACK + " } }"
+    " b: node(id: $p) { __typename }"
+    " c: nodes(ids: [$s, $p, $s]) { __typename }"
+    " d: either(id: $s) { __typename ... on SecondaryNode { " + _WALK_BACK + " } }"
+    " e: either(id: $p) { __typename }"
+    " t: typed(id: $s) { __typename " + _WALK_BACK + " } }"
+)
+
+
+def _routed_roots_expected(oracle: JSONObject) -> JSONObject:
+    """Every root field answering the type its id named, each walk back as ``oracle``."""
+    secondary = {"__typename": "SecondaryNode", **oracle}
+    return {
+        "data": {
+            "a": secondary,
+            "b": {"__typename": "PrimaryNode"},
+            "c": [
+                {"__typename": "SecondaryNode"},
+                {"__typename": "PrimaryNode"},
+                {"__typename": "SecondaryNode"},
+            ],
+            "d": secondary,
+            "e": {"__typename": "PrimaryNode"},
+            "t": secondary,
+        },
+    }
+
+
+_ROUTED_ROOTS_ORACLE = "{ secondary { " + _WALK_BACK + " } primary { id } }"
+
+
+def _routed_roots_oracle(payload: JSONObject) -> tuple[JSONObject, dict[str, object]]:
+    """The ``secondary`` root walk, and the variables naming the secondary's and primary's ids."""
+    oracle = json_object(payload, "data", "secondary")
+    assert json_list(oracle, "items"), oracle
+    return oracle, {"s": json_str(oracle, "id"), "p": json_str(payload, "data", "primary", "id")}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("spelling", _DECLARED_SPELLINGS)
+@pytest.mark.parametrize("declaring", _DECLARING_TYPES)
+@pytest.mark.parametrize("category", ["primary", "union"])
+def test_root_fields_route_by_the_id_when_a_type_declares_its_own_is_type_of(
+    category: str,
+    declaring: str,
+    spelling: str,
+) -> None:
+    """A consumer-declared ``is_type_of`` on either type leaves the id picking ``__typename``.
+
+    ``node``, ``nodes``, the typed form and a root field annotated with a union of both
+    types answer the type each id named, whichever type declares its own ``is_type_of``
+    (an isinstance check accepting every ``Category`` row, or strawberry-django's
+    cast-aware form), and the secondary's row walked back through
+    ``items { category }`` answers what the same walk from a root field answers.
+    """
+    services.seed_data(1)
+    row = Category.objects.order_by("pk").first()
+    assert row is not None
+    schema = _walk_back_schema(row, category, declared=(declaring, spelling))
+    oracle, variables = _routed_roots_oracle(_post(schema, _ROUTED_ROOTS_ORACLE))
+    payload = _post(schema, _ROUTED_ROOTS, variables=variables)
+    assert payload == _routed_roots_expected(oracle)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("spelling", _DECLARED_SPELLINGS)
+@pytest.mark.parametrize("declaring", _DECLARING_TYPES)
+async def test_root_fields_route_by_the_id_when_a_type_declares_its_own_is_type_of_async(
+    declaring: str,
+    spelling: str,
+) -> None:
+    """Under the async view a consumer-declared ``is_type_of`` leaves the id routing too."""
+    await sync_to_async(services.seed_data)(1)
+    row = await Category.objects.order_by("pk").afirst()
+    assert row is not None
+    schema = _walk_back_schema(row, "primary", declared=(declaring, spelling))
+    oracle, variables = _routed_roots_oracle(await _post_async(schema, _ROUTED_ROOTS_ORACLE))
+    payload = await _post_async(schema, _ROUTED_ROOTS, variables=variables)
+    assert payload == _routed_roots_expected(oracle)
 
 
 @pytest.mark.django_db

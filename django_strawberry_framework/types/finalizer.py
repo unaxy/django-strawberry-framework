@@ -28,7 +28,8 @@ decoration touches a consumer-facing class:
   for orphan helper references, and publishes generated input classes before
   the field-surface audit and Strawberry decoration.
 - Phase 3: ``strawberry.type(cls, name=..., description=...)`` decorates
-  each type and sets ``definition.finalized = True``.
+  each type, puts the root refetch route ahead of its ``is_type_of``
+  (``route_is_type_of``) and sets ``definition.finalized = True``.
 
 A successful call marks the registry finalized, and a subsequent call is a no-op.
 After repairing a Phase 2, 2.5, or 3 failure in place, call
@@ -86,6 +87,7 @@ from .relay import (
     implements_relay_node,
     install_globalid_typename_resolver,
     install_relay_node_resolvers,
+    route_is_type_of,
 )
 from .resolvers import _attach_generated_resolvers
 
@@ -903,6 +905,7 @@ def finalize_django_types() -> None:
         # GraphQL schema descriptions are plain strings.
         description = None if definition.description is None else str(definition.description)
         _ = strawberry.type(type_cls, name=definition.name, description=description)
+        route_is_type_of(type_cls, get_object_definition(type_cls, strict=True))
         definition.finalized = True
 
     registry.mark_finalized()

@@ -28,7 +28,8 @@ package is not imported at runtime.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypeGuard, TypeVar, cast
+import contextlib
+from typing import TYPE_CHECKING, NamedTuple, TypeGuard, TypeVar, cast
 from weakref import WeakKeyDictionary
 
 from django.apps import apps
@@ -37,7 +38,7 @@ from graphql import GraphQLObjectType, get_named_type, is_type_sub_type_of
 from strawberry import relay
 from strawberry.relay.exceptions import NodeIDAnnotationError
 from strawberry.types.base import StrawberryObjectDefinition
-from strawberry.types.cast import get_strawberry_type_cast
+from strawberry.types.cast import TYPE_CAST_ATTRIBUTE, get_strawberry_type_cast
 
 from django_strawberry_framework.conf import relay_globalid_strategy_setting
 from django_strawberry_framework.exceptions import ConfigurationError
@@ -118,10 +119,9 @@ def install_is_type_of(type_cls: type[DjangoType]) -> None:
     row resolves to, so a model with two registered types resolves
     ``__typename`` to the cast type instead of whichever candidate graphql-core
     happens to test first. The mark comes from a consumer resolver's own
-    ``strawberry.cast`` or from the root refetch fields, which cast each fetched
-    row to the type the GlobalID named (``relay.py::_stamp_node_type``).
-    Unmarked instances (relation resolvers, uncast consumer resolvers) keep the
-    isinstance behavior.
+    ``strawberry.cast``; the root refetch fields route their rows ahead of
+    this check instead (``route_is_type_of``). Unmarked instances (relation
+    resolvers, uncast consumer resolvers) keep the isinstance behavior.
 
     Preserves a consumer-declared ``is_type_of`` via the ``cls.__dict__``
     membership check (the same discriminator strawberry-django uses); a
@@ -140,6 +140,61 @@ def install_is_type_of(type_cls: type[DjangoType]) -> None:
         return isinstance(obj, (type_cls, model))
 
     type_cls.is_type_of = is_type_of
+
+
+class _RefetchRoute(NamedTuple):
+    """The type a root refetch field routes a row to, and that field's response path."""
+
+    type_cls: type
+    path: object
+
+
+_REFETCH_ROUTE = "__dsf_refetch_route__"
+
+
+def route_refetched_row(row: object, type_cls: type, path: object) -> None:
+    """Route ``row`` to ``type_cls`` where the field at response ``path`` completes it.
+
+    ``route_is_type_of`` answers from the route at that position alone. The
+    route is no ``strawberry.cast``: a cast names no position, so the checks
+    reading it (``install_is_type_of``'s cast branch, and the interface and
+    union resolvers of the Strawberry releases that read casts) honor it at
+    every position completing the row, a relation leading back to it
+    included. A ``strawberry.cast`` already on ``row`` is removed, so the
+    route decides at ``path``. Raises ``AttributeError`` for an object that
+    rejects attribute writes.
+    """
+    with contextlib.suppress(AttributeError):
+        delattr(row, TYPE_CAST_ATTRIBUTE)
+    setattr(row, _REFETCH_ROUTE, _RefetchRoute(type_cls, path))
+
+
+def route_is_type_of(type_cls: type[DjangoType], definition: StrawberryObjectDefinition) -> None:
+    """Answer a root refetch field's route ahead of ``type_cls``'s ``is_type_of``.
+
+    Strawberry builds the GraphQL type's ``is_type_of`` from ``definition``, so
+    the class keeps its own predicate, the package default or a
+    consumer-declared one. graphql-core asks each candidate's ``is_type_of``
+    with the completing field's resolve info, list items included (Strawberry's
+    interface and union resolvers fall back to it for a model row, and an
+    object position asks its own type's), so while ``info.path`` is the path
+    ``route_refetched_row`` stored, every type but the routed one answers
+    ``False``. The routed type, and every type at any other position, answers
+    its own predicate.
+    """
+    predicate = type_cls.is_type_of
+
+    def is_type_of(obj: object, info: object) -> bool:
+        route = read_attr(obj, _REFETCH_ROUTE, None)
+        if (
+            isinstance(route, _RefetchRoute)
+            and route.path is read_attr(info, "path")
+            and route.type_cls is not type_cls
+        ):
+            return False
+        return predicate(obj, info)
+
+    definition.is_type_of = is_type_of
 
 
 def apply_interfaces(type_cls: type[DjangoType], definition: DjangoTypeDefinition) -> None:

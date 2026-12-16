@@ -9,8 +9,9 @@ alternate primary-key spellings and override return contracts).
 This module owns construction/finalize refusal (``DjangoSchema``'s check of a
 typed field's annotation against its target included), class cache and private
 decoder status, stamp identity, original_error exception classes, helper return
-shapes and public-export identity. The private stamping tests inspect the
-original ORM row's cast attribute directly; the required-node test inspects the
+shapes and public-export identity. The private stamping tests ask the type's
+Strawberry ``is_type_of`` about the stamped copy and the original ORM row at the stamp's
+response path and at another one; the required-node test inspects the
 original model exception hidden by the GraphQL error envelope. Refetch over key
 shapes no fakeshop model carries (an unhashable comma-list key, a decimal key
 SQLite stores as a float, naive datetime keys in the default time zone) runs
@@ -25,7 +26,7 @@ primary's) is pinned here on function-local types.
 
 import re
 from collections.abc import Awaitable, Callable, Iterable
-from types import UnionType
+from types import SimpleNamespace, UnionType
 
 import pytest
 import strawberry
@@ -40,6 +41,7 @@ from strategy_schemas import make_django_type
 from strawberry import relay
 from strawberry.schema_directive import Location as DirectiveLocation
 from strawberry.schema_directive import schema_directive
+from strawberry.types.base import get_object_definition
 from strawberry.types.cast import TYPE_CAST_ATTRIBUTE
 from typing_extensions import override
 
@@ -66,7 +68,7 @@ from django_strawberry_framework.relay import (
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.types.relay import implements_relay_node
 from django_strawberry_framework.utils import introspection as real_introspection
-from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils._narrowing import call_method, read_attr
 from django_strawberry_framework.utils.querysets import SyncMisuseError
 from tests._idioms import (
     saved_pk,
@@ -170,38 +172,70 @@ def _make_multi_type_category_nodes() -> tuple[type, type]:
             interfaces = (relay.Node,)
             globalid_strategy = "type"
 
+    finalize_django_types()
     return CategoryNode, CategoryAdminNode
+
+
+def _answers(type_cls: type, obj: object, path: object) -> bool:
+    """What ``type_cls``'s Strawberry ``is_type_of`` answers for ``obj`` completing at ``path``."""
+    definition = get_object_definition(type_cls, strict=True)
+    answer = call_method(definition, "is_type_of", obj, SimpleNamespace(path=path))
+    assert isinstance(answer, bool)
+    return answer
+
+
+_STAMP_PATH = object()
 
 
 @pytest.mark.django_db
 def test_node_type_hint_does_not_poison_reused_model_instance() -> None:
-    """Stamp a distinct copy while leaving the original ORM row's private cast absent."""
+    """Stamp a distinct copy routed at the stamp's path alone, leaving the original row unrouted.
+
+    The copy answers only its routed type at the path it was stamped for, and both
+    types (the isinstance behavior) at any other path; a consumer cast on the original
+    row is removed from the copy and stays on the row.
+    """
     services.seed_data(1)
     row = Category.objects.order_by("pk").first()
     assert row is not None
-    _primary, secondary = _make_multi_type_category_nodes()
+    primary, secondary = _make_multi_type_category_nodes()
+    row = strawberry.cast(primary, row)
 
-    stamped = _stamp_node_type(secondary, row)
+    stamped = _stamp_node_type(secondary, row, _STAMP_PATH)
 
     assert stamped is not row
-    assert read_attr(stamped, TYPE_CAST_ATTRIBUTE) is secondary
-    assert not hasattr(row, TYPE_CAST_ATTRIBUTE)
+    assert (
+        _answers(primary, stamped, _STAMP_PATH),
+        _answers(secondary, stamped, _STAMP_PATH),
+    ) == (False, True)
+    assert (_answers(primary, stamped, object()), _answers(secondary, stamped, object())) == (
+        True,
+        True,
+    )
+    assert TYPE_CAST_ATTRIBUTE not in vars(stamped)
+    assert (_answers(primary, row, _STAMP_PATH), _answers(secondary, row, _STAMP_PATH)) == (
+        True,
+        False,
+    )
 
 
 @pytest.mark.django_db
 def test_node_type_hint_from_a_lazy_resolve_node_return_does_not_poison_the_row() -> None:
-    """Unwrap a lazy proxy before copying, leaving its original row's private cast absent."""
+    """Unwrap a lazy proxy before copying, leaving its original row unrouted."""
     services.seed_data(1)
     row = Category.objects.order_by("pk").first()
     assert row is not None
-    _primary, secondary = _make_multi_type_category_nodes()
+    primary, secondary = _make_multi_type_category_nodes()
     proxy = SimpleLazyObject(lambda: row)
 
-    stamped = _stamp_node_type(secondary, proxy)
+    stamped = _stamp_node_type(secondary, proxy, _STAMP_PATH)
 
     assert stamped is not row
-    assert read_attr(stamped, TYPE_CAST_ATTRIBUTE) is secondary
-    assert TYPE_CAST_ATTRIBUTE not in vars(row)
+    assert _answers(secondary, stamped, _STAMP_PATH)
+    assert (_answers(primary, stamped, _STAMP_PATH), _answers(primary, row, _STAMP_PATH)) == (
+        False,
+        True,
+    )
 
 
 def test_stamp_node_type_passes_through_none_and_unstampable_objects() -> None:
@@ -221,10 +255,10 @@ def test_stamp_node_type_passes_through_none_and_unstampable_objects() -> None:
 
     finalize_django_types()
     assert implements_relay_node(CategoryNode)
-    assert _stamp_node_type(CategoryNode, None) is None
+    assert _stamp_node_type(CategoryNode, None, _STAMP_PATH) is None
     unstampable = object()
-    assert _stamp_node_type(CategoryNode, unstampable) is unstampable
-    assert not hasattr(unstampable, TYPE_CAST_ATTRIBUTE)
+    assert _stamp_node_type(CategoryNode, unstampable, _STAMP_PATH) is unstampable
+    assert not _answers(CategoryNode, unstampable, _STAMP_PATH)
 
 
 # ---------------------------------------------------------------------------
