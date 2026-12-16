@@ -957,8 +957,8 @@ def test_connection_field_directives_bytes_rejected() -> None:
 def test_connection_field_directives_iteration_error_propagates() -> None:
     """A ``directives=`` iterable whose ``__iter__`` raises lets that error through.
 
-    Only ``list()``'s documented ``TypeError`` refusal of a non-iterable becomes the
-    typed ``ConfigurationError``; an iterable's own iteration error is its behaviour.
+    Only a ``TypeError`` from ``iter()`` becomes the typed ``ConfigurationError``; any
+    other error the iterable's ``__iter__`` raises is its behaviour.
     """
 
     class HostileIter(tuple[object, ...]):

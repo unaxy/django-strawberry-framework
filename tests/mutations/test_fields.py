@@ -581,12 +581,11 @@ def test_mutation_field_metadata_passthrough() -> None:
 def test_bare_string_or_bytes_directives_raise_at_construction(bare: str | bytes) -> None:
     """A bare str / bytes `directives` is rejected at the construction line.
 
-    Strawberry consumes field directives lazily at class decoration / SDL render,
-    so an unvalidated value fails THERE, far from the assignment line: a bare
-    `str` is iterated character-wise and raises a raw
+    Unvalidated, the value fails far from the assignment line: a bare `str` is
+    iterated character-wise and a `bytes` into ints, the schema builds, and printing
+    its SDL raises a raw
     `AttributeError: 'str' object has no attribute '__strawberry_directive__'`
-    at schema build, while a `bytes` (iterating into ints) builds silently and
-    crashes SDL render the same way. The factory must fail loud as
+    (`'int'` for the bytes). The factory must fail loud as
     `ConfigurationError` naming `DjangoMutationField` at the assignment line -
     the same fail-loud posture the auth fixed-field factories carry (the
     containment is single-sited in

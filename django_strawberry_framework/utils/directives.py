@@ -1,28 +1,27 @@
 """Construction-time validation for the consumer-supplied ``directives=`` forward.
 
-Every field factory in the package hands a consumer ``directives`` value
-straight to ``strawberry.field()``. Strawberry consumes
-that iterable LAZILY -- at class decoration or SDL render -- so an unvalidated
-value fails THERE with an unrelated error, or not at all, far from the
-assignment line that supplied it:
+Every field factory in the package hands a consumer ``directives`` value on to
+the Strawberry field it builds, and Strawberry does not check the elements when
+it builds the field. An unvalidated value fails with an unrelated error, fails away
+from the assignment line that supplied it, or silently reads as no directives:
 
 - a bare ``str`` / ``bytes`` / ``bytearray`` / ``memoryview`` satisfies
   ``Iterable`` but iterates CHARACTER-wise (into ``str`` chars, or into ``int``
   bytes), so Strawberry builds a field whose "directives" are chars or ints
-  without ``__strawberry_directive__``: a raw ``AttributeError`` at schema build
-  for ``str``, and a silent build that crashes SDL render for the byte flavors;
-  a lazy translation ``Promise`` (``gettext_lazy(...)``) walks its text the same
-  way;
-- an iterator that raises midway escapes as whatever it raised;
-- a non-iterable detonates as a raw ``TypeError`` inside ``strawberry.field``;
+  without ``__strawberry_directive__``: the schema builds, and printing its SDL
+  raises a raw ``AttributeError``. A lazy translation ``Promise``
+  (``gettext_lazy(...)``) walks its text the same way;
+- a non-iterable gets no refusal of its own: a truthy one raises a raw ``TypeError``
+  inside the Strawberry field, and a falsy one (``None``, ``0``) reads as no directives;
 - a value whose ``__class__`` read raises escapes an ``isinstance`` text-or-bytes
   check itself, before any iteration starts.
 
 This module owns the ONE validation behind all of them: a text atom
 (``utils/_narrowing.py::is_text_atom``) is refused by its real class (never a
-``__class__`` read), and a non-iterable is
-refused by the ``TypeError`` ``list()`` documents for it. An iterable's own ``__iter__`` / ``__next__`` is
-the consumer's behaviour and runs untouched; whatever it raises propagates.
+``__class__`` read), and a value ``iter()`` cannot iterate is refused by the
+``TypeError`` ``iter()`` raises for it (one the value's own ``__iter__`` raises
+included). The iterator ``iter()`` returns is the consumer's behaviour and runs
+untouched: whatever it raises, a ``TypeError`` included, propagates.
 
 Exception policy, package-wide. ``SystemExit``, ``KeyboardInterrupt``,
 ``GeneratorExit`` and ``asyncio.CancelledError`` always propagate: no handler
@@ -37,7 +36,7 @@ error. ``scripts/check_truthful_reads.py`` enforces the ``BaseException`` half.
 from django_strawberry_framework.exceptions import ConfigurationError
 
 from . import introspection
-from ._narrowing import is_text_atom, list_of
+from ._narrowing import is_text_atom, iter_of
 from .lazy import unwrap_lazy_object
 
 __all__ = ("validated_field_directives",)
@@ -67,10 +66,12 @@ def validated_field_directives(label: str, directives: object) -> tuple[object, 
             f"got {introspection.kind(directives)}.",
         )
     try:
-        return tuple(list_of(directives))
+        iterator = iter_of(directives)
     except TypeError as exc:
-        # ``list()``'s documented refusal of a non-iterable. The message names
-        # the exception's type, never its text.
+        # ``iter()``'s documented refusal of a value it cannot iterate. The message
+        # names the exception's type, never its text.
         raise ConfigurationError(
             f"{label} directives could not be read ({introspection.kind(exc)}).",
         ) from exc
+    # The consumer's iterator runs outside the arm, so what it raises propagates.
+    return tuple(iterator)

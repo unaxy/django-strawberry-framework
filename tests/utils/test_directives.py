@@ -33,9 +33,8 @@ def test_char_wise_sequences_are_rejected_typed(value: object, type_name: str) -
     A bare `str` iterates into characters and a `bytes` / `bytearray` /
     `memoryview` into ints; a lazy translation string walks its text character by
     character, and every lazy ``Promise`` is text whatever result class it wraps,
-    so a lazy list is refused with it. Strawberry consumes the iterable lazily, so
-    an unvalidated value builds a field out of chars or ints and detonates at
-    schema build or SDL render instead of here.
+    so a lazy list is refused with it. Unvalidated, the value builds a field out of
+    chars or ints that fails only when its SDL is printed, instead of here.
     """
     with pytest.raises(ConfigurationError) as exc:
         validated_field_directives("DjangoListField", value)
@@ -67,8 +66,8 @@ def test_ordinary_sequences_pass_through_as_tuples(supplied: tuple[str, ...] | l
 def test_generator_directives_are_materialized_once() -> None:
     """A single-pass iterable is consumed exactly once and handed back materialized.
 
-    Returning the generator itself would let Strawberry's lazy read find it
-    already exhausted, silently dropping every directive from the SDL.
+    Returning the generator itself would hand Strawberry an exhausted iterator,
+    silently dropping every directive from the SDL.
     """
     seen: list[str] = []
 
@@ -94,15 +93,20 @@ def test_non_iterable_raises_configuration_error_chaining_the_typeerror() -> Non
     assert isinstance(exc.value.__cause__, TypeError)
 
 
-def test_iterator_error_propagates() -> None:
-    """An iterable's own iteration runs untouched; what it raises propagates."""
+@pytest.mark.parametrize("raised", [RuntimeError, TypeError])
+def test_iterator_error_propagates(raised: type[Exception]) -> None:
+    """An iterable's own iteration runs untouched; what it raises propagates.
+
+    A ``TypeError`` too: only ``iter()``'s refusal of the value is the typed reject,
+    so a generator expression whose directive construction raises surfaces that error.
+    """
 
     class RaisingDirectives:
         def __iter__(self) -> Iterator[str]:
             yield "a"
-            raise RuntimeError("iterator detonated")
+            raise raised("iterator detonated")
 
-    with pytest.raises(RuntimeError, match="iterator detonated"):
+    with pytest.raises(raised, match="iterator detonated"):
         validated_field_directives("DjangoMutationField", RaisingDirectives())
 
 
@@ -121,7 +125,7 @@ def test_value_whose_class_read_raises_is_judged_by_its_real_class(
     """The text-or-bytes check never reads ``__class__``, so a raising one never fires.
 
     The value's real class is neither text nor iterable: the typed unreadable reject,
-    chaining ``list()``'s ``TypeError``. An ``isinstance`` check would let the value's own
+    chaining ``iter()``'s ``TypeError``. An ``isinstance`` check would let the value's own
     exception (an interrupt included) escape before any iteration starts.
     """
     with pytest.raises(ConfigurationError) as exc:
@@ -141,8 +145,8 @@ def test_value_whose_class_read_raises_is_judged_by_its_real_class(
 def test_lazy_proxy_over_text_is_rejected_as_text(wrapped: Callable[[], object]) -> None:
     """A ``SimpleLazyObject`` is checked as the object it wraps: wrapped text is text.
 
-    Checking the proxy's own real class would let ``list()`` iterate the proxy's
-    characters and the raw ``AttributeError`` at schema build would return; a lazy
+    Checking the proxy's own real class would let the proxy's characters through,
+    and the raw ``AttributeError`` at SDL print would return; a lazy
     translation string or bytes under the proxy are text atoms the same way.
     """
     with pytest.raises(ConfigurationError) as exc:

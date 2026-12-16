@@ -786,8 +786,8 @@ def DjangoNodeField(  # noqa: N802 - PascalCase for graphene-django parity
     # Validate the directives BEFORE the declaration ledger is appended: a
     # rejected construction must not leave a phantom entry behind the finalize-time
     # no-Node-types check. See ``utils/directives.py::validated_field_directives`` -
-    # Strawberry consumes the iterable lazily, so a bare string would build a field
-    # out of characters; the gate materializes it here, at the declaring line.
+    # Strawberry would build a field out of a bare string's characters; the gate
+    # refuses it here, at the declaring line.
     directives = validated_field_directives("DjangoNodeField", directives)
     _node_fields_declared.append("DjangoNodeField")
 
