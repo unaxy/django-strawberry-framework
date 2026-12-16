@@ -139,6 +139,7 @@ no fetch modes, it is empty, so a row that reads it carries ``requires_fetch_mod
 """
 
 import enum
+import importlib
 import inspect
 import itertools
 import json
@@ -151,6 +152,7 @@ from pathlib import Path
 from types import FunctionType, ModuleType
 from typing import (
     TYPE_CHECKING,
+    Annotated,
     ClassVar,
     Literal,
     NoReturn,
@@ -219,6 +221,7 @@ if TYPE_CHECKING:
 
     from django_strawberry_framework.rest_framework.serializer_converter import DRFField
     from django_strawberry_framework.utils.typing import ConcreteField
+    from tests.types.fixtures.lazy_relation_target_module import LazyItemType
 
 FETCH_MODES: "dict[str, FetchMode]" = {}
 with suppress(ImportError):
@@ -1003,6 +1006,40 @@ def register_products_types() -> None:
             fields = ("id", "name", "category")
 
     assert registry.get(product_models.Item) is ItemType
+
+
+#: The module holding the ``strawberry.lazy`` relation-override target, bound for the
+#: ``sys.modules`` eviction and the assertions. ``declare_lazy_category_type`` keeps the
+#: literal in its ``strawberry.lazy("...")`` call: a consumer writes one, and it is
+#: what is under test.
+LAZY_TARGET_MODULE = "tests.types.fixtures.lazy_relation_target_module"
+
+
+def declare_lazy_category_type() -> tuple[ModuleType, type[DjangoType]]:
+    """Import the lazy target module fresh, then declare ``Category`` with ``items`` lazy.
+
+    The target module is executed again under the current registry, so its
+    ``LazyItemType`` registers before finalization (a module object left from an
+    earlier test registered into a registry since cleared). ``items`` names
+    ``LazyItemType`` as a string beside ``strawberry.lazy``: this module imports the
+    target for checkers only, so the reference resolves through the module path.
+    """
+    sys.modules.pop(LAZY_TARGET_MODULE, None)
+    target = importlib.import_module(LAZY_TARGET_MODULE)
+
+    class LazyCategoryType(DjangoType):
+        items: list[
+            Annotated[
+                "LazyItemType",
+                strawberry.lazy("tests.types.fixtures.lazy_relation_target_module"),
+            ]
+        ]
+
+        class Meta:
+            model = product_models.Category
+            fields = ("id", "name", "items")
+
+    return target, LazyCategoryType
 
 
 def declare_products_primaries() -> tuple[type[DjangoType], type[DjangoType]]:

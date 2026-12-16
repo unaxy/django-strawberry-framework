@@ -19,13 +19,12 @@ Relay-shaped types; the only Django models this module declares are the
 unmanaged hosts of the ``tests/_postgres_fields.py`` container doubles.
 """
 
-import importlib
 import sys
 import types
 from enum import Enum
 from functools import partial
 from io import StringIO
-from typing import TYPE_CHECKING, Annotated, ClassVar, NewType
+from typing import ClassVar, NewType
 
 import pytest
 import strawberry
@@ -52,12 +51,9 @@ from django_strawberry_framework.management.commands.inspect_django_type import 
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types import converters
 from django_strawberry_framework.types.base import _is_suppressed_relay_pk
-from tests._idioms import stub_module
+from tests._idioms import declare_lazy_category_type, stub_module
 from tests._postgres_fields import FakeArrayField, FakeHStoreField, patch_array_field
 from tests.optimizer import _link_models
-
-if TYPE_CHECKING:
-    from tests.types.fixtures.lazy_relation_target_module import LazyItemType
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
 
@@ -412,24 +408,18 @@ def test_inspect_uses_sdl_name_for_cross_module_lazy_relation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Match the field table to the published type of a cross-module lazy relation."""
-    target_module = "tests.types.fixtures.lazy_relation_target_module"
-    monkeypatch.delitem(sys.modules, target_module, raising=False)
-    _ = importlib.import_module(target_module)
-
-    class LazyCategoryType(DjangoType):
-        items: list[Annotated["LazyItemType", strawberry.lazy(target_module)]]
-
-        class Meta:
-            model = Category
-            fields = ("id", "items")
-
+    _, category_type = declare_lazy_category_type()
     finalize_django_types()
 
     @strawberry.type
     class Query:
-        @strawberry.field
-        def categories(self) -> list[LazyCategoryType]:
+        def _categories(self) -> list[Category]:
             return []
+
+        categories: list[Category] = strawberry.field(
+            resolver=_categories,
+            graphql_type=list[category_type],
+        )
 
     schema = strawberry.Schema(query=Query, config=strawberry_config())
     _make_test_module(monkeypatch, schema=schema)

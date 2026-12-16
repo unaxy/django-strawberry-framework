@@ -1,7 +1,7 @@
 """Cross-module fixture holding the target of a ``strawberry.lazy`` relation override.
 
-Imported by name from ``tests/types/test_definition_order.py``, which declares a
-relation override annotated ``Annotated[..., strawberry.lazy("<this module>")]``.
+Imported fresh by name from ``tests/_idioms.py::declare_lazy_category_type``, which
+declares a relation override annotated ``Annotated[..., strawberry.lazy("<this module>")]``.
 The module exists because that escape hatch resolves through a real importable
 module path rather than the referring module's namespace
 (spec-010-foundation-0_0_4.md #"it requires a real importable module path").

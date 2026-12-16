@@ -19,11 +19,10 @@ consumer-annotation bypass of those converter raises in
 """
 
 import enum
-import importlib
 import sys
 import types
 import uuid
-from typing import TYPE_CHECKING, Annotated, get_args
+from typing import TYPE_CHECKING, get_args
 
 import pytest
 import strawberry
@@ -61,18 +60,17 @@ from django_strawberry_framework.utils._narrowing import (
     read_attr,
     require,
 )
-from tests._idioms import definition_raises, is_object_dict, is_object_list, resolver_function
+from tests._idioms import (
+    LAZY_TARGET_MODULE,
+    declare_lazy_category_type,
+    definition_raises,
+    is_object_dict,
+    is_object_list,
+    resolver_function,
+)
 
 if TYPE_CHECKING:
     from strawberry.types.execution import ExecutionResult
-
-    from tests.types.fixtures.lazy_relation_target_module import LazyItemType
-
-# Dotted path of the module holding the ``strawberry.lazy`` relation-override
-# target. Bound once for the ``sys.modules`` eviction and the assertions; the
-# ``strawberry.lazy("...")`` calls in the tests keep the literal, because a
-# consumer writes a literal there and that literal is what is under test.
-_LAZY_TARGET_MODULE = "tests.types.fixtures.lazy_relation_target_module"
 
 
 def _lazy_reference(type_cls: type, name: str) -> object:
@@ -424,52 +422,32 @@ def test_cross_module_lazy_relation_override_types_the_field_as_the_referenced_c
     names - resolved through the module path, never through this module's
     namespace.
     """
-    # Drop any already-imported fixture module object so the import below
-    # re-executes (and re-registers) under the cleared registry, as
-    # ``test_filterset_class_resolves_across_module_boundary`` explains.
-    # ``importlib.import_module`` rather than ``from ... import ...``: the
-    # latter is satisfied by the still-set parent-package attribute and would
-    # hand back the stale module without repopulating ``sys.modules``, leaving
-    # the fresh execution to happen inside the schema build below - after
-    # finalization, where registration is refused.
-    sys.modules.pop(_LAZY_TARGET_MODULE, None)
-    lazy_relation_target_module = importlib.import_module(_LAZY_TARGET_MODULE)
+    lazy_relation_target_module, category_type = declare_lazy_category_type()
 
-    class CategoryType(DjangoType):
-        # ``LazyItemType`` is imported for checkers only, never at run time: the
-        # reference resolves through the lazy module path, which is the whole
-        # point of the escape hatch.
-        items: list[
-            Annotated[
-                "LazyItemType",
-                strawberry.lazy("tests.types.fixtures.lazy_relation_target_module"),
-            ]
-        ]
-
-        class Meta:
-            model = Category
-            fields = ("id", "name", "items")
-
-    definition = CategoryType.__django_strawberry_definition__
+    definition = category_type.__django_strawberry_definition__
     assert definition.consumer_annotated_relation_fields == frozenset({"items"})
     assert definition.consumer_assigned_relation_fields == frozenset()
 
     # The consumer's annotation object survives collection: a rewrite would
     # leave ``PendingRelationAnnotation`` or a concrete class here instead.
-    lazy_reference = _lazy_reference(CategoryType, "items")
+    lazy_reference = _lazy_reference(category_type, "items")
     assert isinstance(lazy_reference, StrawberryLazyReference)
-    assert lazy_reference.module == _LAZY_TARGET_MODULE
+    assert lazy_reference.module == LAZY_TARGET_MODULE
 
     finalize_django_types()
 
-    items_field = _strawberry_field(CategoryType, "items")
+    items_field = _strawberry_field(category_type, "items")
     assert resolver_function(items_field).__name__ == "many_resolver"
 
     @strawberry.type
     class Query:
-        @strawberry.field
-        def categories(self) -> list[CategoryType]:
+        def _categories(self) -> list[Category]:
             return []
+
+        categories: list[Category] = strawberry.field(
+            resolver=_categories,
+            graphql_type=list[category_type],
+        )
 
     schema = strawberry.Schema(query=Query)
     lazy_item_type = schema.get_type_by_name("LazyItemType")
@@ -487,8 +465,6 @@ def test_cross_module_lazy_relation_override_wins_over_the_registered_primary_ty
     synthesis and the consumer's annotation name different classes, so a
     regression that dropped the override would type the field as the primary.
     """
-    sys.modules.pop(_LAZY_TARGET_MODULE, None)
-    lazy_relation_target_module = importlib.import_module(_LAZY_TARGET_MODULE)
 
     class PrimaryItemType(DjangoType):
         class Meta:
@@ -498,39 +474,30 @@ def test_cross_module_lazy_relation_override_wins_over_the_registered_primary_ty
 
     assert registry.get(Item) is PrimaryItemType
 
-    class CategoryType(DjangoType):
-        # ``LazyItemType`` is imported for checkers only, never at run time: the
-        # reference resolves through the lazy module path, which is the whole
-        # point of the escape hatch.
-        items: list[
-            Annotated[
-                "LazyItemType",
-                strawberry.lazy("tests.types.fixtures.lazy_relation_target_module"),
-            ]
-        ]
+    lazy_relation_target_module, category_type = declare_lazy_category_type()
 
-        class Meta:
-            model = Category
-            fields = ("id", "name", "items")
-
-    definition = CategoryType.__django_strawberry_definition__
+    definition = category_type.__django_strawberry_definition__
     assert definition.consumer_annotated_relation_fields == frozenset({"items"})
     assert definition.consumer_assigned_relation_fields == frozenset()
 
-    lazy_reference = _lazy_reference(CategoryType, "items")
+    lazy_reference = _lazy_reference(category_type, "items")
     assert isinstance(lazy_reference, StrawberryLazyReference)
-    assert lazy_reference.module == _LAZY_TARGET_MODULE
+    assert lazy_reference.module == LAZY_TARGET_MODULE
 
     finalize_django_types()
 
-    items_field = _strawberry_field(CategoryType, "items")
+    items_field = _strawberry_field(category_type, "items")
     assert resolver_function(items_field).__name__ == "many_resolver"
 
     @strawberry.type
     class Query:
-        @strawberry.field
-        def categories(self) -> list[CategoryType]:
+        def _categories(self) -> list[Category]:
             return []
+
+        categories: list[Category] = strawberry.field(
+            resolver=_categories,
+            graphql_type=list[category_type],
+        )
 
     schema = strawberry.Schema(query=Query)
     lazy_item_type = schema.get_type_by_name("LazyItemType")
