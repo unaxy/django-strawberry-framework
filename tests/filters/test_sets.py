@@ -6470,9 +6470,9 @@ def test_normalize_input_walks_strawberry_dataclass() -> None:
 def test_normalize_input_inner_bag_loop_skips_unset_lookups() -> None:
     """Partial operator bags don't leak ``UNSET`` into form data.
 
-    Strawberry input dataclasses default every operator-bag lookup
-    (``exact``, ``i_contains``, ``in_``, ...) to ``UNSET`` rather than
-    ``None``. The inner loop in ``_normalize_input`` must skip UNSET
+    An operator bag whose lookups (``exact``, ``i_contains``, ``in_``, ...)
+    declare ``strawberry.UNSET`` as their default carries ``UNSET`` for each
+    omitted lookup. The bag loop in ``_leaf_form_entries`` must skip UNSET
     the same way the outer loop does; otherwise the UNSET sentinel
     reaches ``normalize_input_value`` and either raises
     ``TypeError: argument of type 'UNSET' is not iterable`` (list-like
@@ -6513,8 +6513,8 @@ def test_normalize_input_inner_bag_loop_skips_unset_lookups() -> None:
 def test_normalize_input_skips_strawberry_unset_attrs() -> None:
     """``strawberry.UNSET`` attrs are skipped the same as ``None``.
 
-    Strawberry input dataclasses default unsupplied fields to ``UNSET``
-    rather than ``None``. Leaving them in ``data`` would route them
+    An input field declaring ``strawberry.UNSET`` as its default carries
+    ``UNSET`` when omitted. Leaving it in ``data`` would route it
     through the parent form and surface as a spurious "missing /
     invalid" form error for fields the consumer never sent.
     """
@@ -6552,8 +6552,8 @@ def test_run_permission_checks_fires_only_for_active_input_fields() -> None:
 def test_run_permission_checks_skips_unset_related_branch() -> None:
     """``strawberry.UNSET`` on a related branch is treated as "not supplied".
 
-    Strawberry input dataclasses default unsupplied fields to ``UNSET``
-    rather than ``None``. The active-branch detection in
+    An input field declaring ``strawberry.UNSET`` as its default carries
+    ``UNSET`` when omitted. The active-branch detection in
     ``_iter_active_related_branches`` must collapse UNSET so the parent
     per-branch permission gate does not fire for fields the consumer
     never sent.

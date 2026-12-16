@@ -6248,9 +6248,9 @@ class FilterSet(
             return [(entry[0], entry[1], raw_value)]
         entries: list[tuple[str, Filter, object]] = []
         for lookup_attr, lookup_value in bag_items:
-            # A Strawberry input dataclass defaults every unsupplied lookup to
-            # ``UNSET`` rather than ``None``, so a partially supplied bag
-            # (``title: { exact: UNSET, icontains: "foo" }``) skips the rest.
+            # A partially supplied bag skips its omitted lookups: a generated bag
+            # defaults each to ``None``, an input declaring ``strawberry.UNSET`` as
+            # the default to ``UNSET``.
             if is_inactive_value(lookup_value):
                 continue
             entry = lookups.get(lookup_attr)

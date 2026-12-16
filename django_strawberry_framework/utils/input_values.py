@@ -102,10 +102,10 @@ def is_inactive_value(value: object) -> bool:
     """Return ``True`` when ``value`` should be treated as "not supplied".
 
     The single active-input rule shared by every traversal surface: a value is
-    inactive when it is ``None`` or ``strawberry.UNSET``. ``UNSET`` is
-    load-bearing on the filter side, whose operator-bag dataclasses default
-    unsupplied lookups to it; the order side's generated inputs default
-    unsupplied fields to ``None``. Defined once so the ``UNSET`` / ``None``
+    inactive when it is ``None`` or ``strawberry.UNSET``. A generated filter or
+    order input defaults every optional field, operator-bag lookups included, to
+    ``None``; ``UNSET`` is the default of an input field or argument that
+    declares it. Defined once so the ``UNSET`` / ``None``
     decision cannot drift between the normalizers, the permission walkers, and
     ``extract_branch_value``.
     """
