@@ -1525,6 +1525,23 @@ def write_evidence_tombstone(repo: Path, grave: EvidenceTombstone) -> bool:
     )
 
 
+# These evidence stems hold downloaded Django sources alongside original review records.
+# Match only the dependency paths, so a floor.log, a wheel report or another project's
+# locally built distribution remains evidence.
+_LOCAL_EVIDENCE = re.compile(
+    r"/(?:[^/]+-)?uv-cache/"
+    r"|^deps-(?:e2-resource-policy|u1-small-utils)/floor/"
+    r"|^(?:verify-fix200/upstream-native-seams|fix-i991-sliced-pf/(?:dj52|wheels))/"
+    r"[Dd]jango-[0-9.]+-py3-none-any\.whl$"
+    r"|^fix-i991-sliced-pf/(?:wheels/x-[0-9.]+/django/|sdist/django-6\.1\.3(?:/|\.tar\.gz$))",
+)
+
+
+def local_evidence(stem: str, rel: str) -> bool:
+    """Whether this evidence path stays on its machine. Directories end in a slash."""
+    return _LOCAL_EVIDENCE.search(f"{stem}/{rel}") is not None
+
+
 def evidence_files(folder: Path) -> dict[str, tuple[int, int]]:
     """Return ``{relative path: [size, mtime seconds]}`` for every synced file under ``folder``.
 
@@ -1544,7 +1561,13 @@ def evidence_listing(folder: Path) -> tuple[dict[str, tuple[int, int]], dict[str
     files: dict[str, tuple[int, int]] = {}
     links: dict[str, str] = {}
     for directory, dirnames, filenames in os.walk(folder):
-        dirnames[:] = [name for name in dirnames if name not in UNSYNCED]
+        prefix = Path(directory).relative_to(folder)
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if name not in UNSYNCED
+            and not local_evidence(folder.name, (prefix / name).as_posix() + "/")
+        ]
         linked = [name for name in dirnames if (Path(directory) / name).is_symlink()]
         dirnames[:] = [name for name in dirnames if name not in linked]
         for name in [*filenames, *linked]:
@@ -1552,6 +1575,8 @@ def evidence_listing(folder: Path) -> tuple[dict[str, tuple[int, int]], dict[str
                 continue
             path = Path(directory) / name
             rel = path.relative_to(folder).as_posix()
+            if local_evidence(folder.name, rel):
+                continue
             with contextlib.suppress(OSError):
                 info = path.lstat()
                 if stat.S_ISLNK(info.st_mode):

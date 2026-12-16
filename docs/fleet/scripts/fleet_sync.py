@@ -133,7 +133,8 @@ two other machines hold is reported, for their own runs)
     --drop-saves``, is never carried, so a dropped save never comes back.
 
     Evidence: ``.work/evidence/<stem>/`` file by file, both ways, union; only an
-    evidence tombstone (below) deletes. A file on one side only is copied over; one
+    evidence tombstone (below) deletes. Both inventories omit local caches and downloaded
+    dependencies (:func:`work.local_evidence`). A file on one side only is copied over; one
     that differs moves from the side that changed since the last sync with that peer
     to the side that did not, when it is also the newer; otherwise it is reported. A
     file holding a state an evidence tombstone records moves neither way. The last
@@ -3133,6 +3134,9 @@ class Inventory:
         for stem, files in _object(answer.get("evidence")).items():
             entries: dict[str, tuple[int, int]] = {}
             for rel, state in _object(files).items():
+                # Older peers may still advertise dependencies the local walk skips.
+                if work.local_evidence(stem, rel):
+                    continue
                 if fleet.is_json_array(state) and len(state) == 2:
                     size, mtime = state
                     if isinstance(size, int) and isinstance(mtime, int):

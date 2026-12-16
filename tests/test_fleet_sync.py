@@ -1749,6 +1749,41 @@ def test_evidence_is_a_union_the_changed_side_wins_and_both_changed_is_reported(
     assert ("conflict", f"{NAME}/both.txt") in [(r, s) for r, s, _d in _results(document)]
 
 
+def test_review_dependencies_stay_local_but_neighboring_evidence_syncs(fleet: Fleet) -> None:
+    """Keep the proof on both machines even when only one holds the dependency."""
+    local = (
+        "deps-e2-resource-policy/floor/bin/python",
+        "deps-u1-small-utils/floor/lib/module.py",
+        "verify-fix200/upstream-native-seams/django-6.1-py3-none-any.whl",
+        "fix-i991-sliced-pf/dj52/django-5.2.16-py3-none-any.whl",
+        "fix-i991-sliced-pf/wheels/Django-5.2-py3-none-any.whl",
+        "fix-i991-sliced-pf/wheels/x-5.2/django/db/models/query.py",
+        "fix-i991-sliced-pf/sdist/django-6.1.3.tar.gz",
+        "fix-i991-sliced-pf/sdist/django-6.1.3/tests/example.py",
+        f"{NAME}/uv-cache/archive-v0/file",
+        f"{NAME}/run-uv-cache/interpreter-v4/file",
+        f"{NAME}/nested/uv-cache/wheels-v7/file",
+    )
+    proofs = (
+        "deps-e2-resource-policy/floor.log",
+        "fix-i991-sliced-pf/wheels/report.json",
+        f"{NAME}/floor/result.log",
+        f"{NAME}/nested/uv-cache.log",
+        f"{NAME}/dist/project.whl",
+    )
+    a, b = (_evidence(repo).parent for repo in (fleet.repo_a, fleet.repo_b))
+    for rel in local:
+        _ = _write(b / rel, "local")
+    for rel in proofs:
+        _ = _write(a / rel, "proof")
+    _ = _write(b / NAME / "run.json", "result")
+    code, document = fleet.run("sync")
+    assert code == 0, document
+    assert all((b / rel).is_file() and not (a / rel).exists() for rel in local)
+    assert all((b / rel).read_text() == "proof" for rel in proofs)
+    assert (a / NAME / "run.json").read_text() == "result"
+
+
 def test_evidence_and_replicas_carry_symlinks_as_links_dangling_ones_included(
     fleet: Fleet,
 ) -> None:
