@@ -185,7 +185,11 @@ from tests._idioms import (
     requires_fetch_modes,
     saved_pk,
 )
-from tests._postgresql_stand_in import BINDING_MODES, postgresql_stand_in
+from tests._postgresql_stand_in import (
+    BINDING_MODES,
+    PostgreSQLVersionStandIn,
+    postgresql_stand_in,
+)
 
 if TYPE_CHECKING:
     from typing import TypeAlias
@@ -777,7 +781,8 @@ _WITHIN_UNCONSTRAINED_NUMERIC = tuple(
         ("1.50", "1.50", "written-trailing-zero"),
         ("1." + "0" * 16383, "1." + "0" * 16383, "16383-trailing-zeros"),
         ("1.5" + "0" * 20000, "1.5", "trailing-zeros"),
-        ("0E+1000000", "0E+1000000", "zero-huge-exponent"),
+        ("0E+1000000", "0", "zero-huge-exponent"),
+        ("0.00", "0", "zero-written-scale"),
         ("0E+1073741824", "0", "zero-past-exponent-limit"),
         ("0E-16384", "0", "zero-tiny-exponent"),
         (
@@ -838,14 +843,58 @@ def test_coerce_field_value_or_none_keeps_a_decimal_within_postgresql_numeric(
 ) -> None:
     """A decimal within PostgreSQL's unconstrained ``numeric`` is the value it equals.
 
-    A spelling that fits binds as written (``1.50`` stays ``1.50``, a 40-digit fraction
-    stays exact); one past the limits loses its trailing fractional zeros without
-    rounding, so ``1.5`` with 20000 zeros binds as ``1.5`` and such a zero as ``0``. The
-    value is unchanged, so it names the same row.
+    A zero drops its scale and exponent whatever they are (``0.00``, ``0E+1000000`` and
+    ``0E-16384`` bind as ``0``). Any other spelling that fits binds as written (``1.50``
+    stays ``1.50``, a 40-digit fraction stays exact); one past the limits loses its
+    trailing fractional zeros without rounding, so ``1.5`` with 20000 zeros binds as
+    ``1.5``. The value is unchanged, so it names the same row.
     """
     with _unopened_alias(_postgresql_wrapper) as alias:
         coerced = coerce_field_value_or_none(_unbounded_decimal_column(), raw, alias=alias)
     assert coerced == Decimal(raw)
+    assert str(coerced) == held
+
+
+class _VersionReadingPostgreSQL(PostgreSQLVersionStandIn):
+    """Reads as PostgreSQL and reads its server version over a connection it opens.
+
+    Django's PostgreSQL wrapper reads ``pg_version`` through ``temporary_connection()``,
+    whose ``cursor()`` Django refuses on a running event loop; the server's answer itself
+    is the shared stand-in's.
+    """
+
+    vendor = "postgresql"
+
+    @override
+    def get_database_version(self) -> tuple[int, int]:
+        with self.temporary_connection():
+            return super().get_database_version()
+
+
+@pytest.mark.parametrize(
+    ("raw", "held"),
+    [
+        pytest.param("0E+1073741823", "0", id="zero-at-exponent-endpoint"),
+        pytest.param("-0E+1073741823", "-0", id="negative-zero-at-exponent-endpoint"),
+    ],
+)
+async def test_coerce_field_value_or_none_decodes_a_postgresql_zero_on_the_event_loop(
+    raw: str,
+    held: str,
+) -> None:
+    """A zero decoded on the event loop drops its exponent without asking the server.
+
+    Async execution decodes a node id on the event loop, where Django refuses the
+    connection a server-version read opens (``SynchronousOnlyOperation``). A zero names
+    the row ``0`` names, which ``numeric`` parses on every server version, so even the
+    spelling at ``numeric``'s exponent endpoint, the one only the version decides,
+    reads nothing from the server: it binds as ``0`` (``-0`` for a negative zero).
+    """
+    settings_dict = {**connections.databases[DEFAULT_DB_ALIAS], "NAME": ":memory:"}
+    with _unopened_alias(
+        functools.partial(_VersionReadingPostgreSQL, settings_dict),
+    ) as alias:
+        coerced = coerce_field_value_or_none(_unbounded_decimal_column(), raw, alias=alias)
     assert str(coerced) == held
 
 

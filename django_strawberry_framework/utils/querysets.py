@@ -1036,13 +1036,14 @@ def coerce_field_value_or_none(field: ModelField | None, value: object, *, alias
     ``decimal_places`` within ``max_digits``: a value no stored decimal equals
     (too many integer digits, a finer fraction) names no row, and an in-range
     value spelled with any number of trailing zeros is the column's value, so its
-    spelling never reaches a backend that would refuse to bind it. A decimal on a
-    ``DecimalField`` without ``max_digits`` binds as written when its spelling fits
-    PostgreSQL's unconstrained ``numeric`` (131072 digits before the point, 16383
-    after: PostgreSQL's documented limits, past which ``numeric_in`` refuses the
-    bind); a spelling past them loses its trailing fractional zeros without
-    rounding, and is ``None`` if it still does not fit. Every other backend binds it
-    as given.
+    spelling never reaches a backend that would refuse to bind it. On PostgreSQL a
+    decimal on a ``DecimalField`` without ``max_digits`` is held to the unconstrained
+    ``numeric`` (131072 digits before the point, 16383 after: PostgreSQL's documented
+    limits, past which ``numeric_in`` refuses the bind): a zero drops its scale and
+    exponent (``0.00`` binds as ``0``), any other value binds as written when its
+    spelling fits, and a spelling past the limits loses its trailing fractional zeros
+    without rounding, and is ``None`` if it still does not fit. Every other backend
+    binds it as given.
 
     A value coerced to text holding an embedded NUL (U+0000) identifies no row
     either, on every backend: no write stores one (Django's all-backend
@@ -1114,11 +1115,12 @@ def _stored_decimal_or_none(
     Django accepts ``None``) is held to the domain of the backend's unconstrained decimal
     on ``connection``, the database the lookup binds on. On PostgreSQL that is ``numeric``
     with no precision, whose format ``utils/errors.py::refuses_numeric_format`` holds a
-    spelling to. It stores the written scale, so ``number`` binds as written when its
-    spelling fits. A spelling past the limits loses its trailing fractional zeros,
-    exactly and without rounding (the same value, so it names the same row; a zero
-    becomes plain ``0``), and the digits left past either limit equal no stored value.
-    Every other backend binds ``number`` as given.
+    spelling to. It stores the written scale, so a non-zero ``number`` binds as written
+    when its spelling fits. A spelling past the limits loses its trailing fractional
+    zeros, exactly and without rounding (the same value, so it names the same row), and
+    the digits left past either limit equal no stored value. A zero drops its scale and
+    exponent, the value every spelling of it names. Every other backend binds ``number``
+    as given.
     """
     digits = read_attr(column, "max_digits")
     if not isinstance(digits, int):
@@ -1140,21 +1142,26 @@ def _unconstrained_decimal_or_none(
 ) -> Decimal | None:
     """Return ``number`` as an unconstrained ``numeric`` on ``connection`` binds it, else ``None``.
 
-    The spelling binds as written when ``refuses_numeric_format`` does not refuse it (on
-    every backend but PostgreSQL, always); otherwise the trailing fractional zeros go
-    from the coefficient itself, never through ``Decimal.normalize``, whose context
+    A zero on PostgreSQL drops its scale and exponent (``0``, sign kept), which ``numeric``
+    parses on every server version, so ``refuses_numeric_format`` is never asked about
+    one: whether the server parses a zero at its exponent endpoint depends on its
+    version, and reading that may open a connection, which Django refuses on the event
+    loop an async node id decode runs on.
+    Any other spelling binds as written when ``refuses_numeric_format`` does not refuse
+    it (on every backend but PostgreSQL, always); otherwise the trailing fractional zeros
+    go from the coefficient itself, never through ``Decimal.normalize``, whose context
     precision would round a long coefficient.
     """
+    sign, coefficient, _ = number.as_tuple()
+    if number.is_zero() and connection.vendor == "postgresql":
+        return Decimal((sign, (0,), 0))
     if not refuses_numeric_format(connection, (number,)):
         return number
-    sign, coefficient, _ = number.as_tuple()
     exponent = number.adjusted() - len(coefficient) + 1
     kept = len(coefficient)
     while exponent < 0 and kept > 1 and coefficient[kept - 1] == 0:
         kept -= 1
         exponent += 1
-    if not any(coefficient[:kept]):
-        return Decimal((sign, (0,), 0))
     stripped = Decimal((sign, coefficient[:kept], exponent))
     return None if refuses_numeric_format(connection, (stripped,)) else stripped
 

@@ -13,8 +13,9 @@ The unconstrained decimal and datetime primary keys have no shipped equivalent.
 Their function-local models use real temporary tables and native HTTP requests.
 Both equal-value alternate spellings and different existing-type keys cross the
 same public refetch fields, as do a comma-list key whose Python value is an
-unhashable list, a decimal key SQLite stores as a float, and naive datetime keys
-read in the default time zone (including a DST fold or gap wall clock). A text key
+unhashable list, a decimal key SQLite stores as a float, a zero decimal key spelled at
+PostgreSQL ``numeric``'s exponent endpoint (sync and async views), and naive datetime
+keys read in the default time zone (including a DST fold or gap wall clock). A text key
 under SQLite's ``NOCASE`` collation answers only its stored value, never a spelling
 the collation alone matches.
 
@@ -879,7 +880,11 @@ def _key_table(model: type[Model], key: object) -> Generator[None, None, None]:
         yield
 
 
-def _spelled_answer(model: type[Model], spelled: str, root: str) -> JSONObject:
+def _spelled_request(
+    model: type[Model],
+    spelled: str,
+    root: str,
+) -> tuple[DjangoSchema, str, dict[str, object]]:
     node_type = make_django_type("SpelledNode", model, ("name",))
 
     @strawberry.type
@@ -890,11 +895,16 @@ def _spelled_answer(model: type[Model], spelled: str, root: str) -> JSONObject:
     finalize_django_types()
     schema = DjangoSchema(query=Query, config=strawberry_config(), types=[node_type])
     selection = "node(id: $id)" if root == "node" else "nodes(ids: [$id])"
-    return _post(
+    return (
         schema,
         f"query ($id: ID!) {{ {selection} {{ ... on SpelledNode {{ name }} }} }}",
-        variables={"id": global_id_for(node_type, spelled)},
+        {"id": global_id_for(node_type, spelled)},
     )
+
+
+def _spelled_answer(model: type[Model], spelled: str, root: str) -> JSONObject:
+    schema, query, variables = _spelled_request(model, spelled, root)
+    return _post(schema, query, variables=variables)
 
 
 @pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite NOCASE collation")
@@ -942,6 +952,35 @@ def test_refetch_matches_a_decimal_row_stored_at_another_scale(*, required: bool
             variables={"id": global_id_for(node_type, "1.5", schema=schema)},
         )
     assert payload == {"data": {"nodes": [{"name": "stored"}]}}, payload
+
+
+@pytest.mark.pg
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+async def test_refetch_finds_a_zero_decimal_key_spelled_at_the_numeric_exponent_endpoint(
+    executor: str,
+) -> None:
+    """A zero key spelled at ``numeric``'s exponent endpoint answers sync and async alike.
+
+    Whether the server parses ``0E+1073741823`` depends on its version, which Django reads
+    over a connection of its own when the wrapper has none. The async view decodes the id
+    on the event loop, whose connection wrapper is its own and never connected, so a
+    version read there opens ``temporary_connection()``, which Django refuses on the loop
+    (``SynchronousOnlyOperation``). The decode reads no version for a zero: it binds ``0``.
+    """
+    model = _spelled_model("decimal")
+    table = _key_table(model, Decimal(0))
+    await sync_to_async(table.__enter__)()
+    try:
+        schema, query, variables = _spelled_request(model, "0E+1073741823", "node")
+        payload = (
+            await sync_to_async(_post)(schema, query, variables=variables)
+            if executor == "sync"
+            else await _post_async(schema, query, variables=variables)
+        )
+    finally:
+        await sync_to_async(table.__exit__)(None, None, None)
+    assert payload == {"data": {"node": {"name": "stored"}}}, payload
 
 
 @pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite stores the value it is bound")
