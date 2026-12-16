@@ -451,6 +451,7 @@ LINT_COMMANDS = (
     "ruff format --check .",
     "typos",
     "zizmor --persona=pedantic .",
+    "python scripts/check_dead_code.py",
     "basedpyright",
     "basedpyright -p pyrightconfig.floor.json",
     'python scripts/check_type_suppressions.py --since "$SINCE" --until "$UNTIL"',

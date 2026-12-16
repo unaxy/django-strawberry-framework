@@ -72,6 +72,17 @@ repos:
         files: ^(\.github/(workflows/[^/]+|dependabot)\.ya?ml|\.pre-commit-(config|hooks)\.yaml|(.*/)?action\.ya?ml)$
         require_serial: true
 
+      - id: vulture
+        name: vulture (unused arguments, unreachable code, unused imports)
+        entry: uv run python scripts/check_dead_code.py
+        language: system
+        # The script runs vulture with quoted type expressions read as code.
+        # `pass_filenames: false`: `[tool.vulture]` owns the paths, and a use in any
+        # scanned file counts, so a file list would report names other files read.
+        files: ^(.*\.py|pyproject\.toml)$
+        pass_filenames: false
+        require_serial: true
+
       - id: basedpyright
         name: basedpyright (every Python file)
         entry: uv run basedpyright

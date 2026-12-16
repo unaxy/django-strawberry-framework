@@ -18,10 +18,8 @@ import strawberry
 from apps.library import models as library_models
 from apps.library import schema as library_schema
 from django.db import models
-from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models.expressions import Func, OrderBy
 from django.db.models.functions import Random
-from django.db.models.sql.compiler import SQLCompiler
 from django.http import HttpRequest, HttpResponse
 from graphql_client import (
     middleware_without_debug_toolbar,
@@ -78,15 +76,7 @@ class ProjectFunc(Func):
     function = "RANDOM"
 
     @override
-    def as_sql(
-        self,
-        compiler: SQLCompiler,
-        connection: BaseDatabaseWrapper,
-        function: str | None = None,
-        template: str | None = None,
-        arg_joiner: str | None = None,
-        **extra_context: object,
-    ) -> _AsSqlType:
+    def as_sql(self, *_args: object, **_kwargs: object) -> _AsSqlType:
         return "RANDOM()", ()
 
 

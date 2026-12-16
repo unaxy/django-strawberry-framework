@@ -40,10 +40,8 @@ from apps.products import schema as products_schema
 from apps.products.services import create_users, seed_cascade_split, seed_data
 from django.contrib.auth.models import User
 from django.db import connection, models
-from django.db.backends.base.base import BaseDatabaseWrapper
 from django.db.models.expressions import Combinable, OrderBy
 from django.db.models.functions import Coalesce, Lower, Random
-from django.db.models.sql.compiler import SQLCompiler
 from django.test import Client, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import clear_url_caches, path
@@ -1087,15 +1085,7 @@ class _ProjectLower(Lower):
     """A subclass of an approved function whose ``as_sql`` emits something else entirely."""
 
     @override
-    def as_sql(
-        self,
-        compiler: SQLCompiler,
-        connection: BaseDatabaseWrapper,
-        function: str | None = None,
-        template: str | None = None,
-        arg_joiner: str | None = None,
-        **extra_context: object,
-    ) -> _AsSqlType:
+    def as_sql(self, *_args: object, **_kwargs: object) -> _AsSqlType:
         return "RANDOM()", ()
 
 

@@ -1,5 +1,7 @@
 """Django ``AppConfig`` - registers the package and applies its Strawberry patches at app load."""
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 from django.apps import AppConfig
@@ -15,7 +17,7 @@ class DjangoStrawberryFrameworkConfig(AppConfig):
     name: str = "django_strawberry_framework"
     # Declared at the base type: ``AppConfig.verbose_name`` is a mutable attribute that
     # accepts a lazy translation, so a plain ``str`` here would narrow it covariantly.
-    verbose_name: "StrOrPromise" = "Django Strawberry Framework"
+    verbose_name: StrOrPromise = "Django Strawberry Framework"
 
     @override
     def ready(self) -> None:

@@ -2139,8 +2139,8 @@ def _override_lamp_order(desk_order: type[OrderSet], key: str) -> type[OrderSet]
         @override
         def get_flat_orders(
             cls,
-            order_data: list[tuple[str, Ordering | None]],
-            prefix: str = "",
+            *_args: object,
+            **_kwargs: object,
         ) -> list[tuple[str, Ordering | None]]:
             return [(key, Ordering.ASC_NULLS_LAST), ("title", Ordering.ASC)]
 
@@ -2363,8 +2363,8 @@ def _tier_lamp_orders(authority_model: type[Model]) -> dict[str, type[OrderSet]]
         @override
         def get_flat_orders(
             cls,
-            order_data: list[tuple[str, Ordering | None]],
-            prefix: str = "",
+            *_args: object,
+            **_kwargs: object,
         ) -> list[tuple[str, Ordering | None]]:
             return [("leaf", Ordering.ASC_NULLS_LAST), ("title", Ordering.ASC)]
 
@@ -2536,8 +2536,8 @@ def _override_order(lamp_model: type[Model], path: str) -> type[OrderSet]:
         @override
         def get_flat_orders(
             cls,
-            order_data: list[tuple[str, Ordering | None]],
-            prefix: str = "",
+            *_args: object,
+            **_kwargs: object,
         ) -> list[tuple[str, Ordering | None]]:
             return [(path, Ordering.ASC_NULLS_LAST), ("title", Ordering.ASC)]
 

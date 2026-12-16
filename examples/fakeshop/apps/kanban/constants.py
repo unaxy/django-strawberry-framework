@@ -386,6 +386,7 @@ TRACKED_FILE_PATHS: tuple[str, ...] = (
     "tests/test_check_all_spec_glossaries.py",
     "tests/test_check_annotation_subscripts.py",
     "tests/test_check_citations.py",
+    "tests/test_check_dead_code.py",
     "tests/test_check_noqa_suppressions.py",
     "tests/test_check_package_line_count.py",
     "tests/test_check_public_types.py",

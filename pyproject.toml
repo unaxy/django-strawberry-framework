@@ -149,7 +149,7 @@ dev = [
     "types-django-filter>=26.1.0.20260906",
     # Spell checker over the whole tracked tree; config in [tool.typos].
     "typos>=1.53.0",
-    # Dead-code finder over the package; config in [tool.vulture].
+    # Dead-code finder, run through scripts/check_dead_code.py; config in [tool.vulture].
     "vulture>=2.16",
     # GitHub Actions, Dependabot and pre-commit config auditor (the lint job and the
     # hook). Its wheels need 3.11+, and no 3.10 cell lints, so the floor skips it.
@@ -704,11 +704,16 @@ exclude_lines = [
 ]
 
 [tool.vulture]
-# Dead-code finder: ``uv run vulture | grep '^django_strawberry_framework/'``. The tests
-# and the example project are scanned so their uses count; ``exclude`` would drop them
-# as usage sources too, so the report is narrowed to the package by the grep.
-paths = ["django_strawberry_framework", "tests", "examples"]
-min_confidence = 60
+# Dead-code finder. Pre-commit, CI lint and the copy gate run it through
+# ``scripts/check_dead_code.py``, which scans these paths together (a use anywhere
+# counts) plus every type expression Python keeps as a string, read as code: vulture
+# reads no string (jendrikseipp/vulture#216), so a bare ``uv run vulture`` reports each
+# import named only in a quoted annotation, ``cast`` target or ``TypeVar`` bound.
+# The gate holds 90% confidence: unused arguments, unreachable code and unused imports.
+# The 60% level reports names read through ``getattr`` and framework hooks, so that
+# audit is read by hand: ``uv run python scripts/check_dead_code.py --min-confidence 60``.
+paths = ["django_strawberry_framework", "tests", "examples", "scripts"]
+min_confidence = 90
 
 [tool.typos.files]
 # Walk hidden files too (`.github/workflows/*`, `.pre-commit-config.yaml`, `.claude/agents/*`):

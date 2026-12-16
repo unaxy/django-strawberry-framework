@@ -28,6 +28,8 @@ by this module's ``urlpatterns`` (its own ``ROOT_URLCONF``, no middleware) to a
 local view that answers with the canned JSON payload the transport attached.
 """
 
+from __future__ import annotations
+
 import json
 import unittest
 from collections import UserDict
@@ -107,7 +109,7 @@ class _RecordingDjangoClient(Client):
     @override
     def post(
         self,
-        path: "StrOrPromise",
+        path: StrOrPromise,
         data: object = None,
         content_type: str = MULTIPART_CONTENT,
         follow: bool = False,
@@ -116,7 +118,7 @@ class _RecordingDjangoClient(Client):
         headers: Mapping[str, str] | None = None,
         query_params: Mapping[object, object] | None = None,
         **extra: object,
-    ) -> "_MonkeyPatchedWSGIResponse":
+    ) -> _MonkeyPatchedWSGIResponse:
         self.posts.append(
             (str(path), {"data": data, "content_type": content_type, "headers": headers}),
         )
@@ -145,7 +147,7 @@ class _RecordingAsyncTransport(AsyncClient):
     @override
     async def post(
         self,
-        path: "StrOrPromise",
+        path: StrOrPromise,
         data: object = None,
         content_type: str = MULTIPART_CONTENT,
         follow: bool = False,
@@ -154,7 +156,7 @@ class _RecordingAsyncTransport(AsyncClient):
         headers: Mapping[str, str] | None = None,
         query_params: Mapping[object, object] | None = None,
         **extra: object,
-    ) -> "_MonkeyPatchedASGIResponse":
+    ) -> _MonkeyPatchedASGIResponse:
         self.posts.append(
             (str(path), {"data": data, "content_type": content_type, "headers": headers}),
         )
@@ -411,7 +413,7 @@ def test_clients_carry_the_pytest_collection_guard() -> None:
 
 @pytest.mark.parametrize("client_class", [TestClient, AsyncTestClient])
 def test_clients_preserve_an_explicit_falsy_transport(
-    client_class: type[TestClient] | type[AsyncTestClient],
+    client_class: type[TestClient | AsyncTestClient],
 ) -> None:
     """An explicitly supplied client is selected by presence, not truthiness."""
     if client_class is TestClient:

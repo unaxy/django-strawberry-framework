@@ -376,7 +376,8 @@ def placeholder_defects(cards: Sequence[CardRow], board_docs: Sequence[BoardDocR
 # basedpyright: a decoded GraphQL row read by a runtime key; each sort key below
 # indexes a different row shape, so no single TypedDict is true
 _JSONRow: TypeAlias = dict[str, Any]  # pyright: ignore[reportExplicitAny]
-SortKey: TypeAlias = "Callable[[_JSONRow], SupportsRichComparison]"
+if TYPE_CHECKING:
+    SortKey: TypeAlias = Callable[[_JSONRow], SupportsRichComparison]
 
 
 def _path_link_sort_key(row: Mapping[str, Mapping[str, str]]) -> str:

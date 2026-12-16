@@ -5773,6 +5773,10 @@ GATE_HINTS = (
         "zizmor",
         "fix the workflow finding it names (`uv run zizmor --fix=safe .` applies safe fixes)",
     ),
+    (
+        "check_dead_code.py",
+        "delete the dead code it names; underscore a parameter an override must accept",
+    ),
     ("check_type_suppressions.py", "fix the diagnostic; a lowered count: that script's --write"),
     ("check_noqa_suppressions.py", "fix the diagnostic; a lowered count: that script's --write"),
     ("basedpyright", "fix the diagnostics it names"),

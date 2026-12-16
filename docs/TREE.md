@@ -514,6 +514,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_check_all_spec_glossaries.py  # Script tests for the every-spec glossary gate in ``scripts/check_all_spec_glossaries.py``.
 ├── test_check_annotation_subscripts.py  # Script tests for the ``annotation-subscripts`` gate in ``scripts/check_annotation_subscripts.py``.
 ├── test_check_citations.py       # Script tests for the ``path::Symbol`` citation gate.
+├── test_check_dead_code.py       # Script tests for the dead-code gate in ``scripts/check_dead_code.py``.
 ├── test_check_noqa_suppressions.py  # Script tests for the ``check-noqa-suppressions`` gate in ``scripts/check_noqa_suppressions.py``.
 ├── test_check_package_line_count.py  # Script tests for the package line limit in ``scripts/check_package_line_count.py``.
 ├── test_check_public_types.py    # Script tests for the public-API type-completeness gate in ``scripts/check_public_types.py``.
@@ -914,6 +915,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 ├── test_check_all_spec_glossaries.py  # Script tests for the every-spec glossary gate in ``scripts/check_all_spec_glossaries.py``.
 ├── test_check_annotation_subscripts.py  # Script tests for the ``annotation-subscripts`` gate in ``scripts/check_annotation_subscripts.py``.
 ├── test_check_citations.py       # Script tests for the ``path::Symbol`` citation gate.
+├── test_check_dead_code.py       # Script tests for the dead-code gate in ``scripts/check_dead_code.py``.
 ├── test_check_noqa_suppressions.py  # Script tests for the ``check-noqa-suppressions`` gate in ``scripts/check_noqa_suppressions.py``.
 ├── test_check_package_line_count.py  # Script tests for the package line limit in ``scripts/check_package_line_count.py``.
 ├── test_check_public_types.py    # Script tests for the public-API type-completeness gate in ``scripts/check_public_types.py``.

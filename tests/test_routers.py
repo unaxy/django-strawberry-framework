@@ -104,6 +104,8 @@ The socket stays package-tier on the router either way - the probe serves no
 GraphQL and exists only to run Django's session lifecycle.
 """
 
+from __future__ import annotations
+
 import ast
 import asyncio
 import contextlib
@@ -1154,7 +1156,7 @@ def _connection_actor(consumer: AsyncConsumer) -> AbstractBaseUser | AnonymousUs
     return actor
 
 
-def _message_loop_task(consumer: "GraphQLWSConsumer") -> asyncio.Task[object] | None:
+def _message_loop_task(consumer: GraphQLWSConsumer) -> asyncio.Task[object] | None:
     """The consumer's message-loop task, which ``websocket_connect`` creates and never clears."""
     task = read_attr(consumer, "run_task")
     if task is None:
@@ -1450,7 +1452,7 @@ def _record_outbound_gate(monkeypatch: pytest.MonkeyPatch) -> _OutboundGateProbe
     original = consumers_module.send_revalidated_operation_frame
 
     async def recording_send(
-        websocket: "_GatedSocket",
+        websocket: _GatedSocket,
         message: dict[str, object],
         send: Callable[[dict[str, object]], Awaitable[None]],
     ) -> None:
@@ -1898,7 +1900,7 @@ def test_concurrent_first_class_access_returns_one_cached_class(
 # ---------------------------------------------------------------------------
 
 
-def _graphql_ws_consumer() -> "type[GraphQLWSConsumer[None, None]]":
+def _graphql_ws_consumer() -> type[GraphQLWSConsumer[None, None]]:
     """Resolve upstream's consumer class at CALL time, not at collection time.
 
     The eviction-simulated-absence tests replace and restore
@@ -1912,7 +1914,7 @@ def _graphql_ws_consumer() -> "type[GraphQLWSConsumer[None, None]]":
 class _MountedConsumerApp(Protocol):
     """The ASGI app ``AsyncConsumer.as_asgi`` returns; channels sets both attributes on it."""
 
-    consumer_class: "type[GraphQLWSConsumer]"
+    consumer_class: type[GraphQLWSConsumer]
     consumer_initkwargs: dict[str, object]
 
 
@@ -3695,7 +3697,7 @@ async def test_a_hostile_host_is_denied_before_the_auth_stack_and_the_consumer(
 
     async def recording_call(
         self: CookieMiddleware,
-        scope: "_ChannelScope",
+        scope: _ChannelScope,
         receive: ASGIReceiveCallable,
         send: ASGISendCallable,
     ) -> None:
@@ -4633,7 +4635,7 @@ _LEAKY_SUBSCRIPTION = "subscription { leaky { label boom } }"
 _CORRELATION_ID_PATTERN = re.compile(r"\A[0-9a-f]{32}\Z")
 
 
-def _masking_schema(**schema_kwargs: object) -> "DjangoSchema":
+def _masking_schema(**schema_kwargs: object) -> DjangoSchema:
     """Build a ``DjangoSchema`` over this module's ORM-free operations.
 
     ``DjangoSchema`` rather than the module's plain ``SCHEMA`` because the policy
@@ -5743,8 +5745,8 @@ async def test_close_refuses_a_closing_state_that_holds_no_attempt() -> None:
 
 
 def _is_revalidating_consumer_class(
-    consumer_class: "type[GraphQLWSConsumer]",
-) -> TypeGuard["type[RevalidatingGraphQLWSConsumer]"]:
+    consumer_class: type[GraphQLWSConsumer],
+) -> TypeGuard[type[RevalidatingGraphQLWSConsumer]]:
     """Whether ``consumer_class`` takes the ``revalidation_window`` initkwarg the factory adds."""
     return "revalidation_window" in inspect.signature(consumer_class).parameters
 
@@ -5752,7 +5754,7 @@ def _is_revalidating_consumer_class(
 def _consumer_with_a_controlled_teardown(
     monkeypatch: pytest.MonkeyPatch,
     teardown: Callable[[object, int], Awaitable[None]],
-) -> "RevalidatingGraphQLWSConsumer":
+) -> RevalidatingGraphQLWSConsumer:
     """Instantiate the generated consumer with ``teardown`` as upstream's ``disconnect``.
 
     Patched on upstream's own consumer class, which is where the generated
@@ -6264,7 +6266,7 @@ def test_the_stop_aware_schema_covers_every_upstream_schema_read() -> None:
 _LOGOUT_MUTATION = "mutation{ logout{ ok } }"
 
 
-def _build_logout_schema() -> "DjangoSchema":
+def _build_logout_schema() -> DjangoSchema:
     """Build a schema carrying the package's own ``logout`` beside the controlled operations.
 
     The logout-only auth surface: no ``DjangoType`` is declared, which the
@@ -6283,7 +6285,7 @@ def _build_logout_schema() -> "DjangoSchema":
 
 
 @pytest.fixture
-def logout_schema() -> "Iterator[DjangoSchema]":
+def logout_schema() -> Iterator[DjangoSchema]:
     """Yield the logout-carrying schema, clearing the package registry either side."""
     registry.clear()
     try:
@@ -6292,7 +6294,7 @@ def logout_schema() -> "Iterator[DjangoSchema]":
         registry.clear()
 
 
-async def _logout_on_this_socket(schema: "DjangoSchema", consumer: object) -> None:
+async def _logout_on_this_socket(schema: DjangoSchema, consumer: object) -> None:
     """Run the package's ``logout`` mutation against ONE open socket's own scope.
 
     The real resolver over the real connection: ``request_from_info`` resolves a
@@ -6317,7 +6319,7 @@ async def _logout_on_this_socket(schema: "DjangoSchema", consumer: object) -> No
 async def test_a_same_socket_logout_stops_a_running_subscription_on_both_protocols(
     subprotocol: str,
     monkeypatch: pytest.MonkeyPatch,
-    logout_schema: "DjangoSchema",
+    logout_schema: DjangoSchema,
 ) -> None:
     """The package's own logout revokes the connection it was sent over.
 
@@ -6373,7 +6375,7 @@ async def test_a_same_socket_logout_stops_a_running_subscription_on_both_protoco
 @pytest.mark.django_db(transaction=True)
 async def test_the_logout_mutations_own_reply_is_suppressed_by_the_connection_close(
     monkeypatch: pytest.MonkeyPatch,
-    logout_schema: "DjangoSchema",
+    logout_schema: DjangoSchema,
 ) -> None:
     """The pinned transition contract: the socket ends, so the reply does not arrive.
 
@@ -6418,7 +6420,7 @@ async def test_the_logout_mutations_own_reply_is_suppressed_by_the_connection_cl
 @pytest.mark.django_db(transaction=True)
 async def test_an_anonymous_socket_that_logs_out_keeps_the_read_free_carve_out(
     monkeypatch: pytest.MonkeyPatch,
-    logout_schema: "DjangoSchema",
+    logout_schema: DjangoSchema,
 ) -> None:
     """Provenance, not the current actor: a socket that was never authenticated is untouched.
 
@@ -6453,7 +6455,7 @@ async def test_an_anonymous_socket_that_logs_out_keeps_the_read_free_carve_out(
 @pytest.mark.django_db(transaction=True)
 async def test_a_same_socket_logout_cannot_complete_across_a_parked_protected_send(
     monkeypatch: pytest.MonkeyPatch,
-    logout_schema: "DjangoSchema",
+    logout_schema: DjangoSchema,
 ) -> None:
     """The send ordering: an authorized frame and a logout are serialized, not raced.
 
@@ -6542,7 +6544,7 @@ async def test_a_same_socket_logout_cannot_complete_across_a_parked_protected_se
 @pytest.mark.django_db(transaction=True)
 async def test_a_transition_in_flight_denies_both_checkpoints_inside_a_positive_window(
     monkeypatch: pytest.MonkeyPatch,
-    logout_schema: "DjangoSchema",
+    logout_schema: DjangoSchema,
 ) -> None:
     """The other ordering: a positive window's cache hit is not a bypass.
 
@@ -6581,7 +6583,7 @@ async def test_a_transition_in_flight_denies_both_checkpoints_inside_a_positive_
     inside_transition = asyncio.Event()
     release_transition = asyncio.Event()
 
-    async def parked_logout(scope: "_ChannelScope") -> None:
+    async def parked_logout(scope: _ChannelScope) -> None:
         """Park inside ``actor_transition``, before the scope actor is replaced."""
         inside_transition.set()
         await release_transition.wait()

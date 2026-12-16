@@ -70,6 +70,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: uv run zizmor --persona=pedantic .
+      - name: Dead code (vulture)
+        # `[tool.vulture]` in pyproject.toml owns the paths and the confidence floor;
+        # the script runs vulture with quoted type expressions read as code.
+        run: uv run python scripts/check_dead_code.py
       - name: Type check (basedpyright)
         # `[tool.basedpyright]` in pyproject.toml owns the scope, the Python it
         # checks against (the lowest its stubs support; the floor cells prove the
