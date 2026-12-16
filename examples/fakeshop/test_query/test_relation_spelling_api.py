@@ -14,15 +14,19 @@ schemas are served through a holder HTTP mount because fakeshop carries no such 
 """
 
 from collections.abc import Callable, Iterator, Mapping
-from typing import TYPE_CHECKING
 
 import pytest
 import strawberry
 from asgiref.sync import sync_to_async
 from django.db import connection
-from django.db.backends.utils import CursorWrapper
 from django.db.models import Prefetch, QuerySet
-from graphql_client import SchemaMount, assert_graphql_success, json_object, response_json
+from graphql_client import (
+    RecordCompiledSql,
+    SchemaMount,
+    assert_graphql_success,
+    json_object,
+    response_json,
+)
 from strategy_schemas import make_django_type
 
 from django_strawberry_framework import (
@@ -43,9 +47,6 @@ from tests.optimizer._spelling_models import (
     spelling_fixture_tables,
 )
 
-if TYPE_CHECKING:
-    from django.db.backends.utils import _ExecuteParameters, _ExecuteQuery
-
 pytestmark = [
     pytest.mark.usefixtures("private_registry", "spelling_tables"),
     pytest.mark.django_db(transaction=True),
@@ -53,6 +54,8 @@ pytestmark = [
 
 
 _MOUNT = SchemaMount(__name__, "graphql-spelling/", async_route="graphql-spelling-async/")
+#: The prefix every spelling model's table shares: the statements a request counts.
+_SPELLING_TABLES = "products_sp"
 urlpatterns = _MOUNT.urlpatterns
 
 #: A ``get_queryset`` hook body, bound as a classmethod on the type it narrows.
@@ -116,48 +119,24 @@ def _schema(
     return DjangoSchema(query=query_cls, config=strawberry_config(), extensions=extensions)
 
 
-def _recorded_statements(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Record every statement the request runs, on whichever thread runs it.
-
-    The async executor runs the ORM on a worker thread whose connection the test
-    thread's ``CaptureQueriesContext`` never sees; recording at the cursor class
-    counts both colors the same way.
-    """
-    recorded: list[str] = []
-    execute = CursorWrapper.execute
-
-    def _recording_execute(
-        cursor: CursorWrapper,
-        sql: "_ExecuteQuery",
-        params: "_ExecuteParameters" = None,
-    ) -> None:
-        # The ORM reads rows from the cursor, never this call's return value.
-        if '"products_sp' in str(sql) or "`products_sp" in str(sql):
-            recorded.append(str(sql))
-        execute(cursor, sql, params)
-
-    monkeypatch.setattr(CursorWrapper, "execute", _recording_execute)
-    return recorded
-
-
 def _run_sync(
     query: str,
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
     *,
     optimizer: bool,
     parent_hook: _Hook | None = None,
     card_hook: _Hook | None = None,
 ) -> tuple[object, int]:
     schema = _schema(optimizer=optimizer, parent_hook=parent_hook, card_hook=card_hook)
-    with _MOUNT.serving(schema), monkeypatch.context() as patch:
-        recorded = _recorded_statements(patch)
+    with _MOUNT.serving(schema):
+        recorded = record_compiled_sql(_SPELLING_TABLES)
         data = assert_graphql_success(query, url="/graphql-spelling/")
     return data, len(recorded)
 
 
 async def _run_async(
     query: str,
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
     *,
     optimizer: bool,
     parent_hook: _Hook | None = None,
@@ -168,8 +147,8 @@ async def _run_async(
         parent_hook=parent_hook,
         card_hook=card_hook,
     )
-    with _MOUNT.serving(schema), monkeypatch.context() as patch:
-        recorded = _recorded_statements(patch)
+    with _MOUNT.serving(schema):
+        recorded = record_compiled_sql(_SPELLING_TABLES)
         result = await AsyncTestClient(path="/graphql-spelling-async/").query(query)
     assert result.response.status_code == 200
     return json_object(response_json(result.response), "data"), len(recorded)
@@ -230,7 +209,7 @@ _CARDS_WITHOUT_B = {
 
 
 def test_consumer_prefetch_by_accessor_owns_the_query_name_join(
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A consumer ``Prefetch("card", queryset=...)`` owns the rows the plan would JOIN as ``cards``.
 
@@ -241,14 +220,14 @@ def test_consumer_prefetch_by_accessor_owns_the_query_name_join(
     """
     expected = _run_sync(
         _CARDS_QUERY,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=False,
         parent_hook=_prefetch_card_without_b,
     )
     assert expected == (_CARDS_WITHOUT_B, 2)
     optimized = _run_sync(
         _CARDS_QUERY,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=True,
         parent_hook=_prefetch_card_without_b,
     )
@@ -256,19 +235,19 @@ def test_consumer_prefetch_by_accessor_owns_the_query_name_join(
 
 
 async def test_consumer_prefetch_by_accessor_owns_the_query_name_join_async(
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """The async color of the accessor-spelled ownership row: same rows, same two queries."""
     expected = await _run_async(
         _CARDS_QUERY,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=False,
         parent_hook=_prefetch_card_without_b,
     )
     assert expected == (_CARDS_WITHOUT_B, 2)
     optimized = await _run_async(
         _CARDS_QUERY,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=True,
         parent_hook=_prefetch_card_without_b,
     )
@@ -276,13 +255,13 @@ async def test_consumer_prefetch_by_accessor_owns_the_query_name_join_async(
 
 
 def test_consumer_prefetch_owns_the_join_when_both_names_coincide(
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """The control: ``Prefetch("badge", queryset=...)`` owns the planned ``badge`` JOIN."""
     query = "{ parents { code badge { name } } }"
     expected = _run_sync(
         query,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=False,
         parent_hook=_prefetch_badge_without_b,
     )
@@ -298,7 +277,7 @@ def test_consumer_prefetch_owns_the_join_when_both_names_coincide(
     )
     optimized = _run_sync(
         query,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=True,
         parent_hook=_prefetch_badge_without_b,
     )
@@ -306,7 +285,7 @@ def test_consumer_prefetch_owns_the_join_when_both_names_coincide(
 
 
 def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch(
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A consumer ``select_related("cards")`` is released for the planned ``Prefetch("card")``.
 
@@ -318,7 +297,7 @@ def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch(
     """
     expected = _run_sync(
         _CARDS_QUERY,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=False,
         parent_hook=_join_cards,
         card_hook=_cards_without_b,
@@ -326,7 +305,7 @@ def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch(
     assert expected[0] == _CARDS_WITHOUT_B
     optimized = _run_sync(
         _CARDS_QUERY,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=True,
         parent_hook=_join_cards,
         card_hook=_cards_without_b,
@@ -336,12 +315,12 @@ def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch(
 
 
 async def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch_async(
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """The async color of the released consumer JOIN: same rows, one prefetch."""
     expected = await _run_async(
         _CARDS_QUERY,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=False,
         parent_hook=_join_cards,
         card_hook=_cards_without_b,
@@ -349,7 +328,7 @@ async def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch_async(
     assert expected[0] == _CARDS_WITHOUT_B
     optimized = await _run_async(
         _CARDS_QUERY,
-        monkeypatch,
+        record_compiled_sql,
         optimizer=True,
         parent_hook=_join_cards,
         card_hook=_cards_without_b,
@@ -359,7 +338,7 @@ async def test_consumer_join_by_query_name_yields_to_the_hooked_prefetch_async(
 
 
 def test_prefetch_beneath_the_query_name_join_is_looked_up_through_the_accessor(
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """``genres`` beneath the ``cards`` JOIN is prefetched as ``card__genres``.
 
@@ -367,7 +346,7 @@ def test_prefetch_beneath_the_query_name_join_is_looked_up_through_the_accessor(
     the lookup Django refuses (``cards__genres``) is never planned.
     """
     query = "{ parents { code cards { name genres { name } } } }"
-    expected = _run_sync(query, monkeypatch, optimizer=False)
+    expected = _run_sync(query, record_compiled_sql, optimizer=False)
     assert expected[0] == {
         "parents": [
             {
@@ -378,12 +357,12 @@ def test_prefetch_beneath_the_query_name_join_is_looked_up_through_the_accessor(
             {"code": "P-C", "cards": None},
         ],
     }
-    optimized = _run_sync(query, monkeypatch, optimizer=True)
+    optimized = _run_sync(query, record_compiled_sql, optimizer=True)
     assert optimized == (expected[0], 2)
 
 
 def test_window_beneath_the_query_name_join_is_looked_up_through_the_accessor(
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """A ``genresConnection`` window beneath the ``cards`` JOIN attaches through ``card__genres``.
 
@@ -391,7 +370,7 @@ def test_window_beneath_the_query_name_join_is_looked_up_through_the_accessor(
     the unoptimized schema pages each card's genres on its own.
     """
     query = "{ parents { code cards { genresConnection(first: 1) { edges { node { name } } } } } }"
-    expected = _run_sync(query, monkeypatch, optimizer=False)
+    expected = _run_sync(query, record_compiled_sql, optimizer=False)
     first_genre = {"genresConnection": {"edges": [{"node": {"name": "g1"}}]}}
     assert expected[0] == {
         "parents": [
@@ -400,6 +379,6 @@ def test_window_beneath_the_query_name_join_is_looked_up_through_the_accessor(
             {"code": "P-C", "cards": None},
         ],
     }
-    optimized = _run_sync(query, monkeypatch, optimizer=True)
+    optimized = _run_sync(query, record_compiled_sql, optimizer=True)
     assert optimized == (expected[0], 2)
     assert expected[1] > optimized[1]

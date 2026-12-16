@@ -39,7 +39,6 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import SynchronousOnlyOperation
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import connection, transaction
-from django.db.backends.utils import CursorWrapper
 from django.db.models import F, Model, Prefetch, QuerySet, TextChoices, TextField, Value, Window
 from django.db.models.functions import RowNumber, Upper
 from django.db.models.signals import post_init, pre_save
@@ -136,7 +135,6 @@ from django_strawberry_framework.utils._queryset_private import (
 from tests._idioms import STR_ENUM, RenameRelayId, UpperCaseNames
 
 if TYPE_CHECKING:
-    from django.db.backends.utils import _ExecuteParameters, _ExecuteQuery
     from django.test.client import _MonkeyPatchedWSGIResponse
 
     from django_strawberry_framework.rest_framework.serializer_converter import DRFField
@@ -24410,41 +24408,30 @@ def test_library_carried_prefetch_lookup_serves_its_target_on_the_parent_alias(
 async def _post_owned_async(
     document: str,
     build: Callable[[], strawberry.Schema],
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
 ) -> tuple[JSONObject, list[str]]:
     """POST ``document`` over ``/graphql-async-test/``; return the payload and its SQL.
 
     The async view runs its sync work on a worker thread whose connection may
     already be open, so neither ``CaptureQueriesContext`` on the test thread nor
-    a wrapper on a new connection sees it; recording at the cursor class counts
-    the request's statements on whichever thread runs them.
+    a wrapper on a new connection sees it; ``record_compiled_sql`` records at the
+    compiler class, so it counts the request's reads on whichever thread runs them.
     """
-    recorded: list[str] = []
-    execute = CursorWrapper.execute
-
-    def _recording_execute(
-        cursor: CursorWrapper,
-        sql: "_ExecuteQuery",
-        params: "_ExecuteParameters" = None,
-    ) -> None:
-        # The ORM reads rows from the cursor, never this call's return value.
-        recorded.append(str(sql))
-        execute(cursor, sql, params)
-
-    monkeypatch.setattr(CursorWrapper, "execute", _recording_execute)
     registry.clear()
     try:
         schema = build()
         with _MOUNT.serving(schema):
+            recorded = record_compiled_sql()
             result = await AsyncTestClient().query(
                 document,
                 assert_no_errors=False,
                 url="/graphql-async-test/",
             )
+            # A copy: the recorder keeps appending until the test ends.
+            statements = list(recorded)
     finally:
         registry.clear()
-        monkeypatch.undo()
-    return _comparable(response_json(result.response)), recorded
+    return _comparable(response_json(result.response)), statements
 
 
 @pytest.mark.django_db(transaction=True)
@@ -24453,7 +24440,7 @@ async def _post_owned_async(
 async def test_library_consumer_prefetch_onto_a_hooked_target_is_sealed_on_async(
     shape: str,
     parents: int,
-    monkeypatch: pytest.MonkeyPatch,
+    record_compiled_sql: RecordCompiledSql,
 ) -> None:
     """The async color: the sealed consumer ``Prefetch`` is one batch on the async view too.
 
@@ -24468,7 +24455,7 @@ async def test_library_consumer_prefetch_onto_a_hooked_target_is_sealed_on_async
     payload, sql = await _post_owned_async(
         document,
         lambda: _sealed_relation_schema(shape, strictness="raise"),
-        monkeypatch,
+        record_compiled_sql,
     )
     reference, _reference_sql = await sync_to_async(_post_owned)(
         document,
