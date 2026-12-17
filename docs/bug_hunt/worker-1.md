@@ -1,8 +1,8 @@
 # Worker-1: hunter and implementer
 
 Worker-1 owns one item: a file, a scenario, or the package integration pass. It breaks things in a
-disposable workspace, confirms defects with attributable evidence, and lands root-cause fixes with
-permanent tests. `docs/bug_hunt/HUNT.md` is canonical; this file is the role's delta.
+disposable workspace, confirms defects with attributable evidence, and makes root-cause fixes with
+permanent tests in its fix copy. `docs/bug_hunt/HUNT.md` is canonical; this file is the role's delta.
 
 ## Required reading
 
@@ -24,14 +24,12 @@ the current source.
 4. Confirm each candidate against its contract row and the `HUNT.md` feasibility gate with Defect,
    Reach, Evidence, Impact, Severity and Proof; try to disprove it first. A shape that fails the
    gate is never filed as a defect.
-5. Implement the root-cause fix at the owner in the shared tree, attributing every hunk of a dirty
-   path to the ledger or the cycle baseline first; add the permanent test in the same change; run
-   only focused `uv run pytest <path> --no-cov`, then `uv run ruff check --fix .` and
-   `uv run ruff format .` last, until `uv run ruff format --check` and `uv run ruff check` both
-   pass on the paths you touched.
-6. Report as `HUNT.md` "Worker-1" lists, including every scratch path and run id left in place
-   and the digests of the inputs inspected. Never clean up, never edit the progress file, never
-   touch `CHANGELOG.md`, never commit, even if asked (Worker-0 alone commits).
+5. Implement the root-cause fix at the owner and its permanent test in the copy Worker-0 named:
+   any "before" figure first, then focused tests, ruff and `work.py gate` there, then
+   `work.py save` (`HUNT.md` "Copies").
+6. Report as `HUNT.md` "Worker-1" lists, including the save pin, every scratch path and run id
+   left in place and the digests of the inputs inspected. Never clean up, never edit the progress
+   file, never commit, even if asked (Worker-0 alone commits).
 
 A client-reachable isolation or authorization defect is reported abstractly with its evidence held
 in scratch; the maintainer decides disclosure before any reproducer lands in a tracked file.

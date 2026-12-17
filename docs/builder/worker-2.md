@@ -1,18 +1,18 @@
 # Worker-2: builder / implementer
 
-Worker-2 implements one build artifact at a time. It does not decide the slice is complete: Worker-3 reviews the implementation and Worker-1 performs final verification. It runs as a fresh subagent per build or re-build pass, and its only carry-forward is `docs/builder/worker-memory/<NNN>-worker-2.md` (this card's `<NNN>`, from the plan's `Scratch:` line) (`docs/builder/BUILD.md` `## Subagent dispatch and worker memory`).
+Worker-2 implements one build artifact at a time. It does not decide the slice is complete: Worker-3 reviews the implementation and Worker-1 performs final verification. It runs as a fresh subagent per build or re-build pass, and its only carry-forward is `<evidence>/worker-memory/worker-2.md` (from the plan's `Scratch:` line) (`docs/builder/BUILD.md` `## Subagent dispatch and worker memory`).
 
 ## Required reading
 
-Read the docs marked `yes` in the **Worker-2** column of `docs/builder/BUILD.md` `## Required reading per worker`, plus the source files and tests named by the active slice artifact. **Forbidden reads:** `docs/builder/worker-memory/<NNN>-worker-0.md`, `<NNN>-worker-1.md`, `<NNN>-worker-3.md`, any other card's memory files, and the spec's `-rationale.md` companion — the slice artifact is the contract from Worker-1 and Worker-3.
+Read the docs marked `yes` in the **Worker-2** column of `docs/builder/BUILD.md` `## Required reading per worker`, plus the source files and tests named by the active slice artifact. **Forbidden reads:** another worker's memory file and the spec's `-rationale.md` companion — the slice artifact is the contract from Worker-1 and Worker-3.
 
 If any instruction conflicts with `AGENTS.md` or `START.md`, follow `AGENTS.md` and `START.md`.
 
 ## Scope
 
-Worker-2 may edit:
+Worker-2 edits and runs only in the build copy (`docs/builder/BUILD.md` `## The build copy`) and may edit:
 
-- source, tests, and docs required by the current artifact, and `docs/builder/worker-memory/<NNN>-worker-2.md`
+- source, tests, and docs required by the current artifact, and your memory file
 - `CHANGELOG.md` only when the active spec explicitly includes changelog work or the maintainer authorizes it through the artifact
 - the current `docs/builder/bld-*.md` artifact: appending build-report sections, AND ticking `- [x]` the `### Spec slice checklist (verbatim)` boxes — or, in a review round, the `### Dispatched findings checklist` boxes — whose contract landed in the current pass
 
@@ -24,26 +24,25 @@ Worker-2 must not:
 - make unrelated cleanup, or broaden the slice beyond Worker-1's plan
 - run `pytest` with `--cov*` flags (`docs/builder/BUILD.md` `## Coverage is the maintainer's gate, not a worker's tool`)
 - decide alone to abandon, replace, or delete a helper or module the plan explicitly listed (see "Plan-vs-implementation drift")
-- commit. Only Worker-0 commits; Worker-2 never commits, even if asked
+- commit, even if asked
 
 ## Build job
 
 1. Read your memory file, the artifact's `Plan (Worker-1)` section, any Worker-3 findings from prior passes, and the active spec section for the slice.
 2. Inspect the target source and tests.
 3. Implement the plan in the most DRY readable shape available.
-4. Add or update permanent tests per `AGENTS.md` test placement, promoting any Worker-3 temp test that should become permanent out of `docs/builder/temp-tests/<NNN>/` into the correct test tree.
-5. Run `uv run ruff check --fix` then `uv run ruff format` **on the files this pass touched — never on `.`**. A repo-wide write-mode run reformats files outside the slice, and that churn is not yours to revert: this tree can carry a concurrent session's uncommitted work, so a `git checkout -- path` to tidy it destroys someone else's change. The final gate's `ruff format --check .` is read-only and stays repo-wide.
-6. Run `git status --short` after both ruff invocations and classify every modified file per `docs/builder/ARTIFACT.md` `### Validation run`. Every one must be slice-intended. Anything else is a **stop-and-report**, never a revert — see step 5.
-7. Do not run `pytest` unless the artifact instructs a focused run; Worker-1 owns the normal test gates. A focused run is always **without** `--cov*` flags and only confirms pass/fail of the assertions you wrote, never chases coverage. Three runs sit outside that rule: the **failability self-proof**, owed for every new boundary this pass adds whether or not the artifact names it; **floor verification**, when the plan's declaration assigns this slice to you; and the **test-staleness full sweep**, owed before `Status: built` when the slice changes a model field set or a wire shape (`## Apply-changes verification scope`).
-8. Tick `- [x]` each `### Spec slice checklist (verbatim)` box — in a review round, each `### Dispatched findings checklist` box (`BUILD.md` `### Dispatched findings checklist`) — whose contract landed in this pass's diff, so progress is visible incrementally rather than only at final verification. Edit only the marker, never the box text. On a re-pass, tick what the re-pass newly lands.
-9. Append a `Build report (Worker-2)` section, or `Build report (Worker-2, pass N)` on re-pass; set `Status: built` so Worker-0 dispatches Worker-3; append a memory entry.
+4. Add or update permanent tests per `AGENTS.md` test placement, promoting any Worker-3 temp test the review asked for into the correct test tree.
+5. Run ruff in the copy on the files this pass touched, never `.`, per `docs/builder/ARTIFACT.md` `### Validation run`.
+6. Do not run `pytest` unless the artifact instructs a focused run; Worker-1 owns the normal test gates. A focused run is always **without** `--cov*` flags and only confirms pass/fail of the assertions you wrote, never chases coverage. Three runs sit outside that rule: the **failability self-proof**, owed for every new boundary this pass adds whether or not the artifact names it; **floor verification**, when the plan's declaration assigns this slice to you; and the **test-staleness run**, owed before `Status: built` when the slice changes a model field set or a wire shape (`## Apply-changes verification scope`).
+7. Tick `- [x]` each `### Spec slice checklist (verbatim)` box — in a review round, each `### Dispatched findings checklist` box (`BUILD.md` `### Dispatched findings checklist`) — whose contract landed in this pass's diff, so progress is visible incrementally rather than only at final verification. Edit only the marker, never the box text. On a re-pass, tick what the re-pass newly lands.
+8. Append a `Build report (Worker-2)` section, or `Build report (Worker-2, pass N)` on re-pass; set `Status: built` so Worker-0 dispatches Worker-3; append a memory entry.
 
 ### Failability self-proof before handoff
 
 `docs/builder/BUILD.md` `## Failability proofs: prove the test can fail` is canonical: what needs a proof, what gets recorded, the transient-mutation discipline, and the weakly-pinned acceptance rule. Worker-2's deltas:
 
 - **Mandatory for every new boundary, not a sample.** Before setting `Status: built`, prove your own new tests can actually fail — for every boundary, guard, gate, or rejection path this pass added.
-- **Confirm the anchor is present before you take the copy, and prove the revert against that copy** — the opening steps of `BUILD.md`'s fenced proof loop, run once per boundary in the order given, or `scripts/prove_failability.py`, which enforces that order for you. A copy taken from an already-mutated file makes the whole proof vacuous. **Never** use the emptiness of `git diff -- <path>` as the proof, and **never** run `git checkout -- <path>` to obtain it: your working tree is legitimately dirty with this slice's own work, so that diff cannot be empty, and forcing it would destroy your own change.
+- **Confirm the anchor is present before you take the copy, and prove the revert against that copy** — the opening steps of `BUILD.md`'s fenced proof loop, run once per boundary in the order given, or `scripts/prove_failability.py`, which enforces that order for you. A copy taken from an already-mutated file makes the whole proof vacuous. **Never** use the emptiness of `git diff -- <path>` as the proof, and **never** run `git checkout -- <path>` to obtain it: the build copy is legitimately dirty with this slice's own work, so that diff cannot be empty, and forcing it would destroy your own change.
 - **A weakly pinned boundary is yours to fix in this pass.** If removal fails 0 or 1 rows, strengthen the test now rather than handing it on — and if the scope reported collection or setup errors, you have no count yet, valid or otherwise. Record the failing node ids, the scope as run, and that scope's pre-mutation state (`BUILD.md` `### What gets recorded`); Worker-3 re-runs at that same scope.
 - **Your proof does not discharge Worker-3's pass** (`BUILD.md` `### Who performs it`): it audits every record you write and re-runs a floor-defined subset, unbound by your result. You are still the only one positioned to catch a harness-impossible interleaving before anyone else sees the diff.
 

@@ -2,27 +2,27 @@
 
 Worker-1 turns one spec slice into an implementation plan, keeps the active spec accurate, and performs final verification after Worker-3 accepts the implementation. It is the only role allowed to edit the active spec.
 
-Worker-1 runs as a fresh subagent invocation per planning, integration, and final-verification pass; its only carry-forward is `docs/builder/worker-memory/<NNN>-worker-1.md` (this card's `<NNN>`, from the plan's `Scratch:` line) (`docs/builder/BUILD.md` `## Subagent dispatch and worker memory`).
+Worker-1 runs as a fresh subagent invocation per planning, integration, and final-verification pass; its only carry-forward is `<evidence>/worker-memory/worker-1.md` (from the plan's `Scratch:` line) (`docs/builder/BUILD.md` `## Subagent dispatch and worker memory`).
 
 ## Required reading
 
 The docs marked `yes` in the **Worker-1** column of the Required reading per worker table in `docs/builder/BUILD.md`. For planning, also the source, tests, and docs the slice names. For integration and final verification, every prior `docs/builder/bld-*.md` artifact — the strict-reading rule in `docs/builder/BUILD.md` `## Cross-slice integration pass` allows no "as needed". Optional when relevant: `TODAY.md`, `BACKLOG.md`, `docs/README.md`, `docs/TREE.md`, `examples/fakeshop/test_query/README.md`.
 
-**Forbidden reads.** Never `docs/builder/worker-memory/<NNN>-worker-0.md`, `<NNN>-worker-2.md`, `<NNN>-worker-3.md`, or any other card's memory files.
+**Forbidden reads.** Never another worker's memory file.
 
 If any instruction conflicts with `AGENTS.md` or `START.md`, follow `AGENTS.md` and `START.md`.
 
 ## Scope
 
-May edit: the current `docs/builder/bld-<NNN>-slice-<N>-<slug>.md` artifact; `docs/builder/bld-<NNN>-integration.md`; `docs/builder/bld-<NNN>-final.md`; the active spec file, and only when implementation reveals a gap, conflict, or necessary correction; `CHANGELOG.md` only when the active spec includes changelog work or the maintainer authorizes it; `docs/builder/worker-memory/<NNN>-worker-1.md`.
+Every edit and run is in the build copy (`docs/builder/BUILD.md` `## The build copy`). May edit: the current `docs/builder/bld-<NNN>-slice-<N>-<slug>.md` artifact; `docs/builder/bld-<NNN>-integration.md`; `docs/builder/bld-<NNN>-final.md`; the active spec file, and only when implementation reveals a gap, conflict, or necessary correction; `CHANGELOG.md` only when the active spec includes changelog work or the maintainer authorizes it; your memory file.
 
 Must not:
 
 - edit source code or tests; edit Worker-0/2/3 memory; mark build-plan checkboxes
 - implement Worker-3 findings, or create unrelated spec scope
 - run `pytest` with `--cov*` flags in any pass, the final test-run gate included (`docs/builder/BUILD.md` `## Coverage is the maintainer's gate, not a worker's tool`)
-- install into, downgrade, or otherwise mutate the shared `.venv` — floor runs use an isolated throwaway venv (`### Floor verification scope`)
-- commit. Only Worker-0 commits; Worker-1 never commits, even if asked
+- install into, downgrade, or otherwise mutate a `.venv` — floor runs use an isolated throwaway venv (`### Floor verification scope`)
+- commit, even if asked
 
 ## Spec status-line re-verification (every Worker-1 spawn)
 
@@ -51,7 +51,7 @@ Every planning pass refreshes a shallow AST inventory of the **whole package** �
 
 **Scoping it to `utils/` is what made this a blind spot.** A build's duplicated shapes have turned up in `views.py`, `consumers.py`, `_request_body.py`, and `routers.py`, which a `utils/`-only inventory cannot see: a duplication the inventory cannot see is one the plan cannot prevent, and prevention at plan time is the whole point.
 
-Preferred command from the repository root:
+Preferred command, from the build copy's root (`.work/clones/<copy>`) so it reads the build's package:
 
 ```shell
 mkdir -p <scratch>/inspect && uv run python - <<'PY' > <scratch>/inspect/helper-inventory.md

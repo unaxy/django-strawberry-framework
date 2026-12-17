@@ -1,6 +1,6 @@
 # Build artifact contract
 
-This file is the **artifact contract** referenced by [BUILD.md][build-md]: `BUILD.md` defines the build process, this file defines the file that process writes. Every build-cycle artifact — the `docs/builder/bld-<NNN>-*.md` files named by `BUILD.md` `## Build artifact naming`, the only place their names are defined — starts as a copy of the fenced template below and accumulates the full back-and-forth for that slice or cohort. The artifact is the contract that flows between workers: everything inter-worker happens through this file plus the working-tree diff, and the `Status:` line defined here is what Worker-0 reads to drive dispatch. It is a standing doc, tracked alongside `BUILD.md` and the four `worker-*.md` role files; the per-cycle artifacts it governs are not.
+This file is the **artifact contract** referenced by [BUILD.md][build-md]: `BUILD.md` defines the build process, this file defines the file that process writes. Every build-cycle artifact — the `docs/builder/bld-<NNN>-*.md` files named by `BUILD.md` `## Build artifact naming`, the only place their names are defined — starts as a copy of the fenced template below and accumulates the full back-and-forth for that slice or cohort. The artifact is the contract that flows between workers: everything inter-worker happens through this file plus the build copy's diff, and the `Status:` line defined here is what Worker-0 reads to drive dispatch. It is a standing doc, tracked alongside `BUILD.md` and the four `worker-*.md` role files; the per-cycle artifacts it governs are not.
 
 ## Status field ownership
 
@@ -70,9 +70,7 @@ The spec's nested sub-bullets for this slice from `## Slice checklist`, copied v
 
 ### Validation run
 
-- `uv run ruff check --fix <files this pass touched>` — pass/fail (scoped to your own files, never `.`)
-- `uv run ruff format <the same files>` — pass/fail
-- `git status --short` after both ruff invocations — every modified file must be slice-intended and appear in `### Files touched`. Anything else is a **stop-and-report**, never a revert: this tree can carry a concurrent session's uncommitted work, so `git checkout -- path` to tidy unexpected churn destroys someone else's change. Scoping the write-mode runs above is what stops the churn existing; if it appears anyway, say so in the build report rather than cleaning it up.
+- `ruff check --fix <paths>` then `ruff format <paths>`, each through `work.py run <copy>`, on the files this pass touched, never `.`: a parallel cohort's files share the copy — pass/fail
 - Focused test commands run, if any (no `--cov*` flags — see "Coverage is the maintainer's gate, not a worker's tool")
 
 ### Failability proofs
@@ -91,9 +89,9 @@ Required when the plan declares this slice hot-path (see "Hot-path budget"). Wri
 
 ### Floor verification
 
-Required when the plan's floor-verification scope assigns this slice's floor run to this pass (see "Floor verification" — the declaration names the owner; the final test-run gate is the backstop, not a second owner). Write `Not applicable; plan declares floor-verification scope none.` or `Owned by the final gate per the plan's declaration.` otherwise. Never install into the shared `.venv`.
+Required when the plan's floor-verification scope assigns this slice's floor run to this pass (see "Floor verification" — the declaration names the owner; the final test-run gate is the backstop, not a second owner). Write `Not applicable; plan declares floor-verification scope none.` or `Owned by the final gate per the plan's declaration.` otherwise.
 
-- scratch venv path (scratchpad or `.work/evidence/<stem>/`, never the tracked tree), resolved versions as read by `uv pip list --python <venv>/bin/python`, the focused scope run, pass/fail.
+- floor venv path, resolved versions as read by `uv pip list --python <venv>/bin/python`, the focused scope run, pass/fail.
 
 ### Implementation notes
 
@@ -192,7 +190,7 @@ Each Worker-2 re-pass appends `## Build report (Worker-2, pass <N>)` at the same
 
 - Spec slice checklist: every `- [ ]` in the Plan's `### Spec slice checklist (verbatim)` is `- [x]` (the contract landed), or has a one-line deferral reason under `### Spec changes made (Worker-1 only)`. Silently un-ticked boxes block `final-accepted`.
 - DRY check across this slice and prior accepted slices: any new duplication?
-- Existing tests still pass: `uv run pytest <focused scope>`.
+- Existing tests still pass: `pytest <focused scope> --no-cov` through `work.py run <copy>`.
 - Spec reconciliation: does the spec need a Worker-1 edit to reflect what landed?
 - Final status: `final-accepted` or `revision-needed`.
 

@@ -223,9 +223,9 @@ changes to OUR rule.
 
 First try to DISPROVE shared responsibility: inputs, outputs, errors, state transitions, timing,
 framework hooks, extension points, reasons to change. Read test bodies + public docs; names +
-structure ≠ proof. Uncertain behavior → small executable experiment under
-`docs/dry/temp-tests/<scope>/` (untracked), read-only against the live package. Anything that
-mutates source runs only through `workspace.py` ("Tests"). Record command + what it proved.
+structure ≠ proof. Uncertain behavior → small executable experiment under the item scratch root
+("Tests"), read-only against the live package. Anything that mutates source runs only in a copy
+("Tests"). Record command + what it proved.
 
 Confirmed family → ownership decision (principle 7), then the shape: reuse/extend an existing
 owner; move policy from callers into the owning object/lifecycle; parallel representations → one
@@ -242,7 +242,7 @@ Every finding, consolidated or rejected:
 - **Owner + lifetime** — chosen owner w/ responsibility reasoning; principle 4 lifetime fields for
   any stored derivation.
 - **Migration** — what each former definition becomes (call, declaration, deletion).
-- `Shrinkage` - net package lines over the item baseline; what was deleted; machinery
+- `Shrinkage` - net package lines in the item diff; what was deleted; machinery
   attestation (no new helper / wrapper / constant, or the new edge's responsibility in one
   clause).
 - **Distinct behavior** — what stays separate/compatible; where recorded.
@@ -282,12 +282,23 @@ every former behavior still runs. Intentional test repetition stays when it keep
 independently legible. Every behavioral proof a finding relies on must be shown able to fail
 for the divergence it guards (`scripts/prove_failability.py`).
 
-That runner mutates and restores the checkout it lives in: root from its own path, targets
-resolved against it, pytest run inside it, scratch root refused inside it. Copying a target under
-`temp-tests/` redirects nothing; running the live script on a package target edits the shared tree
-and its restore can erase a concurrent edit ([HUNT.md][hunt] "A scratch directory is not a
-sandbox"). Every source-mutating run goes through [workspace.py][workspace], which builds, syncs,
-checks and cleans the copy; a worker names only its address:
+That runner mutates and restores the checkout it lives in, so copying a target into scratch
+redirects nothing ([HUNT.md][hunt] "A scratch directory is not a sandbox"). [START.md][start]
+"Copies in the agentflows" is the copy procedure; DRY's names and steps:
+
+- **Records copy** `build-<release id>-dry` (Worker-0, "Plan"); item scratch root `<root>` =
+  `<shared root>/.work/evidence/<records copy stem>/<item key>/` (the artifact name w/o `dry-` and
+  `.md`), worker memory in `worker-memory/` beside it.
+- **Fix copy** `fix-<slug>` (slug naming the family or target, short enough that
+  `fix-<slug>-verify` passes `work.py check-name`), named by Worker-0 at dispatch: Worker-1 takes
+  every "before" figure there before its first edit, then edits, runs focused tests, ruff and
+  proofs through `work.py run`, `work.py gate` until it passes, `work.py save`, and reports the
+  pin. A re-pass edits the same copy and saves again. Worker-0 writes the item diff to `<root>`.
+- **Verify copy** `fix-<slug>-verify` (pass 1) or `fix-<slug>-r<n>` (pass `<n>`), made by
+  Worker-2 from the pin: it replays, attacks and reverts hunks there, and saves it last.
+
+A probe of the tree as it stands goes through [workspace.py][workspace]; a worker names only its
+address:
 
 ```shell
 uv run python scripts/workspace.py run dry/<item>/<role> [--cell sharded|pg] [--fresh] -- <cmd>
@@ -295,19 +306,15 @@ uv run python scripts/workspace.py prove dry/<item>/<role> <manifest.json>
 uv run python scripts/workspace.py path dry/<item>/<role>
 ```
 
-`<role>` is `consolidate` (Worker-1) or `verify-<n>` (Worker-2 on pass `<n>`: a new address, so
-its first run syncs a copy taken after Worker-1's edits). The copy mirrors the live tree, cycle
-edits included; `<cmd>` is what follows `uv run`. `prove` runs that copy's runner w/
-`--workspace` and its scratch outside both trees. Every run prints a provenance header (run id,
-copy, package `__file__` and digest, cell and database `NAME`s, copy fresh or modified, shared
-tree moved since the sync) and refuses to run (exit 125) when the package, the interpreter or a
-database resolves outside the copy; a record cites the run id. Never branch. The entry command
-authorizes any `workspace.py run` or `prove`, a focused permanent test w/ `--no-cov` in the
-shared tree, and the final gate `workspace.py gate dry`; nothing else converts into a test run,
-and a proof needing one it can't get = `execution-deferred`. `--cell sharded` and `--cell pg`
-need the maintainer's separate word; without it they stay `unverified` and the gate lists them, unless
-`inapplicable by construction`: the target's code path reaches no database, alias or dialect
-decision, Worker-1 states the reason, Worker-2 judges it.
+`<role>` is `consolidate` (Worker-1) or `verify-<n>` (Worker-2 on pass `<n>`); a record cites each
+run id its provenance header prints.
+
+The entry command authorizes any `workspace.py run` or `prove`, focused permanent tests through
+`work.py run` in the item's copies, and the final gate `workspace.py gate dry`; nothing else
+converts into a test run, and a proof needing one it can't get = `execution-deferred`. Sharded and
+pg cells need the maintainer's separate word; without it they stay `unverified` and the gate lists
+them, unless `inapplicable by construction`: the target's code path reaches no database, alias or
+dialect decision, Worker-1 states the reason, Worker-2 judges it.
 
 ### Defects found while tracing
 
@@ -332,11 +339,12 @@ admission ticket.
 
 ### Plan
 
-One plan per release via the planner (inventories current source; release from the package
-`__version__`; refuses to overwrite):
+One plan per release, in Worker-0's records copy (`work.py new` at cycle entry, landed at
+closeout), written by the planner run from the shared checkout (inventories current source;
+release from `__version__`; refuses to overwrite):
 
 ```shell
-uv run python docs/dry/export_dry_review.py plan
+uv run python docs/dry/export_dry_review.py plan --output <records copy>/docs/dry/dry-<release>.md
 ```
 
 `docs/dry/dry-<release>.md` (`0.0.15` → `dry-0_0_15.md`): `Status:`, `Mode:`, `Run:` (run id
@@ -346,7 +354,8 @@ folder integration item per package folder, project integration, final test gate
 `## Responsibility index` (family, owner, files covered, holding item, status); `## Families`
 (one `dry-rule-<family>.md` item per discovered family, added as found); `## Owned changes`
 (ledger, "Baseline and ownership"); `## Outcomes` (closeout). Artifacts: `dry-file-<path>.md`
-(`/`→`__`, `.py` dropped), `dry-folder-<path>.md`, `dry-rule-<family>.md`, `dry-project.md`.
+(`/`→`__`, `.py` dropped), `dry-folder-<path>.md`, `dry-rule-<family>.md`, `dry-project.md`, all
+in the records copy's `docs/dry/`.
 `--mode pause-after-each-item` when the entry command names it; `--target-release` only when the
 version literal is mid-change. Worker-0 alone edits the plan; nobody erases prior lines. A run
 the maintainer scopes below the whole plan sets `Status: partial (<scope>)` and closes w/ an `## Outcomes`
@@ -374,25 +383,13 @@ appends one `Drift: <date> HEAD <old>..<new>; dirty + <paths>` line under the cu
 heading (the header `Run:` line on the first run, `## Run <release> <date>-<n>` afterwards),
 continuation lines indented two spaces. A drifted path is concurrent work like the rest.
 
-Per item: `uv run python scripts/workspace.py baseline dry/<item>` prints `ITEM_BASELINE` (a
-commit of the item's `before` copy as synced, on `HEAD`, untracked files included) and takes that
-copy; Worker-0 records it + the same listings, for the item-scoped comparison only. Item-scoped
-diff = `workspace.py diff <item baseline> -- <paths touched>`, every file the item added included
-(what the workspace copies leave out, such as `*-ws/` folders, `output/` and `temp-tests/`, keeps
-its baseline content): a new owner and its tests never drop out of review for being unstaged.
+Each verified item's landing is committed before the next lands; its paths go to the plan's
+`## Owned changes`: path, item, symbols changed, landing commit; a `Held:` line goes on the plan
+item.
 
-Dirty ≠ untouchable. Each item landing tracked edits or new files appends to the plan's
-`## Owned changes`: path, item, symbols changed. A later item may build on a path listed there.
-Attribute by content, never by dirty status: before editing a dirty path, diff vs
-`git show HEAD:<path>` and match every hunk to the ledger or the cycle baseline; a hunk in neither
-= external edit → stop, report to Worker-0, who reconciles w/ the maintainer. Scope = the paths the item
-touches; dirt elsewhere is concurrent work to leave alone, not a stop. Same stop when the
-item-scoped diff shows hunks the worker didn't make. A file clean at cycle entry, dirty w/o a
-ledger row = external.
-
-A test failing before the item's first edit is pre-existing: reproduce it in the item's `before`
-copy, record it under `## Defects` w/ owner + the failing command, route to the maintainer through Worker-0.
-It blocks the gate row, never the item.
+A test failing in the fix copy before its first edit is pre-existing: record it under `## Defects`
+w/ owner + the failing command, route to the maintainer through Worker-0. It blocks the gate row,
+never the item.
 
 Drift reopens nothing: ticks and verified artifacts stand as recorded. A fresh trace in a new
 item that proves a ticked row factually wrong records it as a finding for the homing pass; the
@@ -400,8 +397,8 @@ row stays shut.
 
 ### Workers
 
-Fresh workers per item; author never approves own change. No worker reads another's
-`docs/dry/worker-memory/`; artifact + item-scoped diff carry everything. Role files
+Fresh workers per item; author never approves own change. No worker reads another's worker
+memory ("Tests"); artifact + item diff carry everything. Role files
 [worker-0.md][worker-0], [worker-1.md][worker-1], [worker-2.md][worker-2] = role delta only; this
 doc is canonical.
 
@@ -413,49 +410,46 @@ an investigation that stopped at the target's own module has not been done. Only
 scoped: the owner, its tests, the ledger rows the item lands.
 
 1. **Worker-0** dispatches in plan order: file items; a family item as soon as an artifact names
-   it, before the folder item holding its members; folder items; project; gate. Per item: run
-   `workspace.py baseline dry/<item>`, spawn a fresh Worker-1 w/ the item, artifact path, run id,
-   baseline, ledger, its address `dry/<item>/consolidate`, required reading. Artifact `Status:`
-   drives the next step: `ready-for-verification/<n>` → Worker-2 (fresh on pass 1); `designed` →
-   Worker-1 w/ edit rights, or the maintainer; `revision-needed` → Worker-1 again, and its resubmission
-   returns to the SAME Worker-2 whose trace is already on disk (fresh only when that context is
-   gone; two failed re-passes → `blocked`, the maintainer decides; a standing Worker-1 / Worker-2 disagreement
-   → `blocked` at once w/ both positions recorded, never a third pass to break it); `verified` →
-   ledger rows, tick, advance (`autonomous`) or report + wait for the maintainer's go
-   (`pause-after-each-item`). Adds `## Families` items, index rows, ledger rows; reconciles
-   unattributed hunks w/ the maintainer before further dispatch; removes item scratch by explicit path and
-   runs `workspace.py release dry/<item>` after `verified` only, and `release dry/<item> --role
-   verify-<n>` when a pass returns `revision-needed`. Never reviews, implements, approves,
-   overrides Worker-2.
+   it, before the folder item holding its members; folder items; project; gate. Per item: assign
+   the copy name ("Tests"), spawn a fresh Worker-1 w/ the item, artifact path, run id, baseline,
+   ledger, copy name, its address `dry/<item>/consolidate`, `<root>`, required reading. Artifact
+   `Status:` drives the next step: `ready-for-verification/<n>` → Worker-2 (fresh on pass 1);
+   `designed` → Worker-1 w/ edit rights, or the maintainer; `revision-needed` → Worker-1 again, and
+   its resubmission returns to the SAME Worker-2 whose trace is already on disk (fresh only when
+   that context is gone; two failed re-passes → `blocked`, the maintainer decides; a standing
+   Worker-1 / Worker-2 disagreement → `blocked` at once w/ both positions recorded, never a third
+   pass to break it); `verified` → lands the fix copy and removes the item's copies (START.md
+   "Copies in the agentflows"), ledger rows w/ the commit, tick, advance (`autonomous`) or report +
+   wait for the maintainer's go (`pause-after-each-item`). Adds `## Families` items, index rows,
+   ledger rows; runs `workspace.py release dry/<item>` after `verified` only, `release dry/<item>
+   --role verify-<n>` when a pass returns `revision-needed`; `<root>` stays until the records copy
+   goes. Never reviews, implements, approves, overrides Worker-2.
 2. **Worker-1** traces the family/target system-wide, tries to disprove each candidate, writes the
    artifact; confirmed consolidation → implements at the owner w/ permanent tests in the same
-   change. `Status: ready-for-verification/<n>` (n = submission pass) for edited AND proved
-   zero-edit results. No edit rights (design pass) → `Status: designed`: findings complete +
-   unapplied, proofs ≤ `static-reviewed`.
-3. **Worker-2** works expectation-first: receives the plan item, target, item-scoped diff and its
-   address `dry/<item>/verify-<n>`, records its own trace (sites, roles, definition counts, owner)
-   in `## Independent verification (Worker-2)` BEFORE reading `## Findings`; then checks `###
-   Enumeration` member by member, never by sample; challenges equivalence + ownership; confirms
-   matrix discharged against the target's REAL surface (claimed inapplicability judged on its
-   reason); confirms each negative control refuses; checks the item-scoped diff against
-   prose rules (no process provenance per [START.md][start] "Style the maintainer cares about";
-   `path::Symbol` citations and test tier per [AGENTS.md][agents]) and
-   runs `uv run ruff format --check` + `uv run ruff check` on the paths it touched (a failure is
-   `revision-needed`); records defects it finds under `## Defects` marked `(Worker-2)`. Zero-edit
-   family / folder / project item → searches for a real consolidation before accepting; zero-edit
-   FILE item → validates coverage + assignment and routes any candidate to its holding family (a
-   file item never owes a production edit). `verified` (a `proof:` entry remains → plan item marked
+   change, in its fix copy ("Tests"). `Status: ready-for-verification/<n>` (n = submission pass)
+   for edited AND proved zero-edit results. No edit rights (design pass) → `Status: designed`:
+   findings complete + unapplied, proofs ≤ `static-reviewed`.
+3. **Worker-2** works expectation-first: receives the plan item, target, item diff, the save pin,
+   its address `dry/<item>/verify-<n>`; records its own trace (sites, roles, definition counts,
+   owner) in `## Independent verification (Worker-2)` BEFORE reading `## Findings`; then checks
+   `### Enumeration` member by member, never by sample; challenges equivalence + ownership;
+   confirms matrix discharged against the target's REAL surface (claimed inapplicability judged on
+   its reason); confirms each negative control refuses; checks the item diff against prose rules
+   (no process provenance per [START.md][start] "Style the maintainer cares about"; `path::Symbol`
+   citations and test tier per [AGENTS.md][agents]) and runs `ruff format --check` + `ruff check`
+   on the touched paths through `work.py run` in its verify copy (a failure is `revision-needed`);
+   records defects it finds under `## Defects` marked `(Worker-2)`. Zero-edit family / folder /
+   project item → searches for a real consolidation before accepting; zero-edit FILE item →
+   validates coverage + assignment and routes any candidate to its holding family (a file item
+   never owes a production edit). `verified` (a `proof:` entry remains → plan item marked
    `verified, pending execution`; `gate:` entries alone leave it `verified`) or `revision-needed`
    w/ concrete named candidates. Worker-2 alone completes a plan item; verification goes stale
    (item reopens) when any freshness fingerprint changes.
 
 Cross-file changes expected when a family reveals a package-owned rule. Unrelated cleanup out of
-scope. After an edit: `uv run ruff check --fix .`, then `uv run ruff format .` last, until
-`uv run ruff format --check <paths touched>` and `uv run ruff check <paths touched>` both pass.
-Test runs only as
-"Tests" authorizes; worker prose never converts dispatch into more. Changelog edits need explicit
-authorization. Worker-0 alone commits, at "Final gate and closeout"; Worker-1 and Worker-2 never
-commit, even if asked. Only the maintainer pushes and branches.
+scope. Test runs only as "Tests" authorizes; worker prose never converts dispatch into more.
+Worker-0 alone commits (each landing, then the records copy at "Final gate and closeout");
+Worker-1 and Worker-2 never commit, even if asked.
 
 ### Artifact
 
@@ -511,14 +505,13 @@ is uncapped.
 
 ### Final gate and closeout
 
-Every item but the gate verified + inventory re-reconciled → Worker-0 dispatches the gate Worker-1
-(the entry command authorized `workspace.py gate dry --suites lint`: CI's lint job in a gate copy
-carrying its own git index). The full suite, package coverage 100%, the floor cell and the
-`FAKESHOP_SHARDED=1` / `pg` tiers never run locally; they run in GitHub Actions (`django.yml` on
-push, `gh workflow run django.yml` for the full matrix, `postgres.yml`). Gate = lint + every
+Every item but the gate verified, every `Held:` landing retried + inventory re-reconciled →
+Worker-0 dispatches the gate Worker-1 (`workspace.py gate dry --suites lint`: CI's lint job in a
+gate copy carrying its own git index; every other suite runs in GitHub Actions, [START.md][start]
+"Machine budget"). Gate = lint + every
 `## Pending execution` command from every artifact, run as listed (a green unmutated suite
 discharges no failability proof). Record failures, skips, xfails, collected/selected counts and the
-Actions run that carried the full suite. The gate's result file binds it: a snapshot commit of the
+Actions runs that carried the rest. The gate's result file binds it: a snapshot commit of the
 gate copy at gate time + blob ids of `pyproject.toml` and `uv.lock` + each suite's cell + the floor
 pins. Change to package source, tests, fixtures, pytest/coverage config, dependencies or mode
 invalidates it; prose doesn't. Worker-2 completes the gate row by confirming the bound inputs still
@@ -527,20 +520,17 @@ command → that item back to Worker-1; a failing `gate:` command reopens no ite
 against `git show HEAD:` of its test + target → pre-existing, `## Defects`, gate row `blocked` on
 it for the maintainer; environment failure → recorded precisely, `blocked`.
 
-Worker-0 fills `## Outcomes` BEFORE deleting anything. Artifacts are untracked; Outcomes is the
-only record a later run can invalidate a verdict from. Per finding: rule, owner before/after, each
-challenge w/ count, freshness fingerprints, proof commands + status, negative control, verifier
-judgment. Per run: machinery deleted; rejections w/ triggers; families left open; defects homed
-(each on a NAMED owning card); coupling introduced; net source change vs cycle baseline; gate
+Worker-0 fills `## Outcomes` BEFORE deleting anything. Artifacts are never committed; Outcomes is
+the only record a later run can invalidate a verdict from. Per finding: rule, owner before/after,
+each challenge w/ count, freshness fingerprints, proof commands + status, negative control,
+verifier judgment. Per run: machinery deleted; rejections w/ triggers; families left open; defects
+homed (each on a NAMED owning card); coupling introduced; net source change vs cycle baseline; gate
 record; cells unverified; blocked items w/ the decision owed; concurrent work untouched. Then
-`Status: complete` (`partial (<scope>)` for a scoped run; `blocked` w/ the decision the maintainer owes);
-remove only this run's `docs/dry/temp-tests/<scope>/` dirs + `docs/dry/worker-memory/` contents, by
-explicit path, then `uv run python scripts/workspace.py gc dry` (copies, evidence, databases).
-Never recursively clear `docs/dry/`; never delete another run's scratch. Never remove `DRY.md`, the
-role files, the planner, or the plan. Unless the plan is `blocked`, commit, as one commit, the
-`## Owned changes` paths and the plan, every hunk attributed by content (a mixed path carved,
-concurrent hunks left dirty; [START.md][start] "Concurrent sessions": explicit paths from a
-private `GIT_INDEX_FILE`, gates shown, guarded `update-ref`, no attribution footer). No push.
+`Status: complete` (`partial (<scope>)` for a scoped run; `blocked` w/ the decision the maintainer
+owes); remove this run's artifacts from the records copy by explicit path, land and remove the
+records copy, the plan alone (START.md "Copies in the agentflows"; a `blocked` plan's copy is
+saved and kept), then `uv run python scripts/workspace.py gc dry`. Never remove `DRY.md`, the role
+files, the planner, or the plan.
 
 <!-- LINK DEFINITIONS -->
 
@@ -573,6 +563,7 @@ private `GIT_INDEX_FILE`, gates shown, guarded `update-ref`, no attribution foot
 <!-- examples/ -->
 
 <!-- scripts/ -->
+[work]: ../../scripts/work.py
 [workspace]: ../../scripts/workspace.py
 
 <!-- .venv/ -->

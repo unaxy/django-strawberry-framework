@@ -4,8 +4,9 @@ An agent that needs a tree of its own (a fix, a spike, a pristine-HEAD
 attribution run, a carved commit to gate) works in a private copy under the
 git-ignored ``.work/`` folder at the repository root, never in the shared
 checkout and never in a copy it built by hand. This script owns that folder.
-The REVIEW, HUNT and DRY flows keep ``scripts/workspace.py``, one manager per
-flow; a name of kind ``review``, ``hunt`` or ``dry`` is refused here.
+The REVIEW, HUNT and DRY flows probe in ``scripts/workspace.py``'s pool and
+fix in copies made here; a name of kind ``review``, ``hunt`` or ``dry`` (a
+pool flow) is refused here.
 
 Layout (all under ``.work/``, which ``.gitignore`` lists)
     ``clones/<name>/``

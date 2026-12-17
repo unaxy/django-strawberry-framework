@@ -17,9 +17,15 @@ Required reading per role is `## Required reading per worker` below; nothing els
 !!IMPORTANT — DRY FIRST!!
 Every plan, every implementation, every review pass answers one question first: **is this the maximally DRY shape that stays readable?** Duplicated logic, parallel data flows, near-copies between modules, and repeated string/key/tuple literals are all build-time defects. Worker-1 plans for DRY before code is written, Worker-3 enforces it before code is accepted, Worker-1 re-checks it across slices at the integration pass — and Worker-3's **existence challenge**, whether the abstraction should exist at all, is in scope, since the largest DRY win in this repo's history was a deletion, not a consolidation.
 
-Standing workflow files under `docs/builder/` are tracked: `BUILD.md`, `ARTIFACT.md`, `worker-*.md`. Per-build plans (`build-<NNN>-*.md`) and artifacts (`bld-<NNN>-*.md`) are tracked; a closed cycle's plan moves to `docs/builder/DONE/` and its artifacts are deleted, both at the next cycle's pre-flight and both by explicit path (`## Build artifact naming`). Untracked scratch paths, every one namespaced by the card's `<NNN>` so concurrent cycles never share a file: `docs/builder/worker-memory/<NNN>-worker-<N>.md`, `docs/builder/temp-tests/<NNN>/`, and `<scratch>` — the session scratchpad directory the harness names, outside the repo, never bare `/tmp` (`START.md`). Worker-0 records the `<scratch>` path in the plan preamble and every spawn prompt carries it; helper output, proof copies, and the floor venv live under it.
+Standing workflow files under `docs/builder/` are tracked: `BUILD.md`, `ARTIFACT.md`, `worker-*.md`. Per-build plans (`build-<NNN>-*.md`) and artifacts (`bld-<NNN>-*.md`) are tracked; a closed cycle's plan moves to `docs/builder/DONE/` and its artifacts are deleted, both at the next cycle's pre-flight and both by explicit path (`## Build artifact naming`). Every edit and run of a cycle happens in its build copy (`## The build copy`). Untracked scratch: `<evidence>` = `<shared root>/.work/evidence/<build copy>/` (absolute), holding `worker-memory/worker-<N>.md`, `<NNN>/<slice>/` (proof manifests) and `proofs/` (proof scratch roots), and `<scratch>`, the session scratchpad (helper output). Worker-0 records both paths in the plan preamble and every spawn prompt carries them.
 
-`AGENTS.md` and `START.md` still apply during build runs. Worker-0 commits the build and the post-closeout updates (`## Slice handoff (no maintainer pause between slices)`, `## Closeout`); Worker-1, Worker-2 and Worker-3 never commit, even if asked. Only the maintainer pushes, branches, and edits `CHANGELOG.md`.
+Worker-0 lands and commits the build and the post-closeout updates (`## The build copy`); Worker-1, Worker-2 and Worker-3 never commit, even if asked.
+
+## The build copy
+
+`START.md` "Copies in the agentflows" is the procedure; the Builder's names and steps: a cycle's code, tests, spec, plan and `bld-*.md` artifacts are edited in one [work.py][work] copy, `build-s<NNN>-<slug>` (a review round over the card takes `-r<R>`), which Worker-0 makes from `HEAD` at pre-flight. Every run goes through `uv run python scripts/work.py run <copy> -- <cmd>`, written `<run> <cmd>` below. A unit's passes run one at a time and concurrent cohorts write disjoint files (`### Parallel cohorts under a declared ownership partition`), so Worker-3 and Worker-1 review and probe the same copy; Worker-3's re-run proofs mutate it only by `## Failability proofs: prove the test can fail`, restored and byte-checked.
+
+**Landing.** After the final checkbox Worker-0 saves the copy and lands it as START gives; a refused `commit` or a patch main moved past re-loops the slice owning the failure. Closeout's doc edits are made in the same copy and land the same way, then Worker-0 removes the copy.
 
 Standing worker instructions live beside this overview:
 
@@ -49,7 +55,7 @@ Every worker reads the standing project docs and its own role file before acting
 | active `docs/spec-<NNN>-<topic>-<0_0_X>-rationale.md` | — | yes (owns) | **never** | yes |
 | active `docs/builder/build-<NNN>-<topic>-<0_0_X>.md` | yes (owns) | yes | yes | yes |
 | current `docs/builder/bld-*.md` artifact | yes (read-only) | yes (owns plan + final sections) | yes (writes build reports) | yes (writes review section) |
-| own `docs/builder/worker-memory/<NNN>-worker-N.md` | yes | yes | yes | yes |
+| own `<evidence>/worker-memory/worker-<N>.md` | yes | yes | yes | yes |
 | relevant source / tests | — | yes (read-only) | yes (writes) | yes (read-only) |
 | Worker-2's diff | — | — | — | yes |
 
@@ -75,14 +81,12 @@ The corpus is `docs/builder/BUILD.md`, `docs/builder/ARTIFACT.md`, and the four 
 
 Pre-flight **gates plan creation**: Worker-0 runs it before creating `docs/builder/build-<NNN>-<topic>-<0_0_X>.md` and records the outcome in the plan's preamble. Its seven steps are Worker-0-only procedure and live in `worker-0.md` `## Pre-flight procedure`. No slice is dispatched until step 7, Worker-1's spec-rationale extraction, is done and verified, because every spawn after it reads the smaller spec (`## Spec rationale extraction`).
 
-### Tracked binary / generated files: churn and concurrent-writer handling
+### Tracked binary / generated files: churn
 
-This repo tracks binary and generated files a concurrent maintainer process (or a build's own test/regenerate runs) can rewrite mid-build — `examples/fakeshop/db.sqlite3`, `KANBAN.md` / `KANBAN.html`, `docs/GLOSSARY.md`, any rendered-from-DB doc. `git status` reporting one dirty does **not** by itself mean a worker caused it, and a same-size binary diff (`Bin N -> N bytes, 0 insertions, 0 deletions`) is **not** proof of a no-op — git does not line-diff binaries.
+A build's own test and regenerate runs rewrite tracked binary and generated files in the copy — `examples/fakeshop/db.sqlite3`, `KANBAN.md` / `KANBAN.html`, `docs/GLOSSARY.md`, any rendered-from-DB doc — and a same-size binary diff (`Bin N -> N bytes, 0 insertions, 0 deletions`) is **not** proof of a no-op.
 
-- **At pre-flight,** note in the build plan which tracked binary/generated files are concurrent-writable, so later passes do not mistake their churn for build output.
-- **Diff the SEMANTIC content before treating churn as revertible tool-drift.** For a SQLite DB compare the `iterdump()` (schema + rows), not the file bytes; for a generated doc compare against a fresh regenerate. A genuine no-op (page churn from a read-only open) is safe to leave; a semantic change is either the slice's intended output or a concurrent writer's work.
-- **Never blind-`git checkout` a tracked binary/generated file as "tool drift."** If the semantic diff shows a concurrent writer's in-progress work, treat it as out-of-scope per `AGENTS.md`'s concurrent-work rule (files dirty at task start or changing mid-task without your edits) — record it in the baseline-dirty list and **do not revert it** (reverting clobbers their work, and they may re-apply it, churning the build repeatedly). Revert only when the semantic diff confirms it is the build's own throwaway churn on a slice with no intended change to that file.
-- **DB-backed slices that legitimately diverge the DB from HEAD** (a kanban card move, a glossary regenerate) cannot verify via "`git diff <generated doc>` is clean". Verify instead by **two-consecutive-regenerate byte-stability** plus spot-checks of the rendered result. With a concurrent writer active on the same DB, apply the slice's writes **on top** without reverting the concurrent state, and hand the mixed diff to the maintainer to reconcile before Worker-0's build commit (another session's rows never ride it).
+- **Diff the SEMANTIC content before keeping or discarding churn.** For a SQLite DB compare the `iterdump()` (schema + rows), not the file bytes; for a generated doc compare against a fresh regenerate. A genuine no-op is restored from the copy's `HEAD`; a semantic change is the slice's intended output or a finding.
+- **DB-backed slices that legitimately diverge the DB from HEAD** (a kanban card move, a glossary regenerate) cannot verify via "`git diff <generated doc>` is clean". Verify instead by **two-consecutive-regenerate byte-stability** plus spot-checks of the rendered result. `work.py land` merges the database row by row (`START.md` "Private working copies"), so another session's rows never ride the build; a schema change to it refuses `land`, the open limit `START.md` "Copies in the agentflows" names.
 
 ## Spec rationale extraction
 
@@ -105,7 +109,7 @@ Worker-1 is the only role that performs the move, so what moves, what stays, and
 
 ## Versioned build plan
 
-Worker-0 is **handed** the active spec at the start of the cycle and derives the plan from it; it never writes the spec. Read the spec, take its topic slug and target release version (dots to underscores — version-bump correctness is the maintainer's responsibility), and create `docs/builder/build-<NNN>-<topic>-<0_0_X>.md`. That file is the canonical checklist for the whole build and is committed alongside the implementation changes.
+Worker-0 is **handed** the active spec at the start of the cycle and derives the plan from it; it never writes the spec. Read the spec, take its topic slug and target release version (dots to underscores — version-bump correctness is the maintainer's responsibility), and create `docs/builder/build-<NNN>-<topic>-<0_0_X>.md` in the build copy. That file is the canonical checklist for the whole build and lands with the implementation changes.
 
 If the spec is missing, malformed, or its slice checklist cannot be parsed, stop and record the mismatch in the plan before any slice work starts.
 
@@ -137,7 +141,7 @@ When a slice's spec contract is to ship nothing in this card ("carried by siblin
 
 ### Generated docs are DB-backed: edit the DB, then regenerate
 
-`KANBAN.md`, `KANBAN.html`, and `docs/GLOSSARY.md` are **generated** from the kanban/glossary tables in `examples/fakeshop/db.sqlite3` (by `scripts/build_kanban_md.py`, `scripts/build_kanban_html.py`, `scripts/build_glossary_md.py`), not hand-authored source. When a spec slice says "edit `KANBAN.md`" or "flip `docs/GLOSSARY.md`", it means **edit the DB via the Django ORM, then regenerate** — never hand-edit the rendered markdown (the next regenerate silently reverts a hand-edit, and a raw SQL insert skips the `post_save` side-row the render needs). Plan and build such a slice accordingly. The full DB-backed procedure (DONE-card invariants, `import_spec_terms`, the terms-CSV anchor rule, byte-clean-regenerate verification) lives in [worker-0.md][worker-0] "Closing out a kanban card". `docs/TREE.md` is generated too (`scripts/build_tree_md.py`), from module docstrings plus the board's predicted-path rows, so its fix is the docstring of the module it renders, then regenerate. CI's generator `--check` goes red on a hand edit to any of the four.
+`KANBAN.md`, `KANBAN.html`, and `docs/GLOSSARY.md` are **generated** from the kanban/glossary tables in `examples/fakeshop/db.sqlite3` (by `scripts/build_kanban_md.py`, `scripts/build_kanban_html.py`, `scripts/build_glossary_md.py`), not hand-authored source. When a spec slice says "edit `KANBAN.md`" or "flip `docs/GLOSSARY.md`", it means **edit the DB via the Django ORM, then regenerate** — never hand-edit the rendered markdown (the next regenerate silently reverts a hand-edit, and a raw SQL insert skips the `post_save` side-row the render needs). Plan and build such a slice accordingly. The full DB-backed procedure (DONE-card invariants, `import_spec_terms`, the terms-CSV anchor rule, byte-clean-regenerate verification) lives in [worker-0.md][worker-0] "Closing out a kanban card". `docs/TREE.md` is generated too (`scripts/build_tree_md.py`), from module docstrings plus the board's predicted-path rows, so its fix is the docstring of the module it renders, then `<run> git add -A` (the render reads the copy's index) and regenerate. CI's generator `--check` goes red on a hand edit to any of the four.
 
 ## Review rounds
 
@@ -205,13 +209,13 @@ A test that asserts only that an optimization is *observable* — an annotation 
 
 ### Example-project schema changes must sync every schema-module list
 
-A slice that adds a new example-project app — or any new schema module — must register that module in **every** schema-module enumeration across the test trees, not only the shared reload helper. Some harnesses carry their own private hardcoded lists (cold-path `sys.modules` eviction tuples, bare-name reload loops), and one file may hold more than one such seam. An omitted module leaves its types stranded-registered across a `registry.clear()` / reload, producing an **order-dependent** `DuplicatedTypeName` / `LazyType KeyError` at the aggregate schema build. This class is **invisible below the full parallel test run** — it passes in isolation, single-worker, and any one fixed file order. So when a slice adds an app or schema module: grep the whole test tree for private schema-module lists, sync the new module into each (dependency-safe order), and re-verify with the full parallel `uv run pytest --no-cov` — never a focused run. The final gate's full sweep is the backstop; per-slice focused tests are not.
+A slice that adds a new example-project app — or any new schema module — must register that module in **every** schema-module enumeration across the test trees, not only the shared reload helper. Some harnesses carry their own private hardcoded lists (cold-path `sys.modules` eviction tuples, bare-name reload loops), and one file may hold more than one such seam. An omitted module leaves its types stranded-registered across a `registry.clear()` / reload, producing an **order-dependent** `DuplicatedTypeName` / `LazyType KeyError` at the aggregate schema build. This class is **invisible below the full parallel test run** — it passes in isolation, single-worker, and any one fixed file order. So when a slice adds an app or schema module: grep the whole test tree for private schema-module lists, sync the new module into each (dependency-safe order), and re-verify with the full parallel suite in GitHub Actions (`START.md` "Machine budget") — never a focused run.
 
 ### Test staleness a focused run cannot see
 
 Two further change shapes strand test files the slice never names, and both hide for one reason: the un-re-pinned file is not in the diff, so neither per-pass diff review nor any focused run executes it before the full sweep in GitHub Actions; run the stranded files as targeted tests.
 
-- **An example-model field/column added, removed, or renamed** breaks every test hard-coding that model's field set — package `tests/` may use real example models as fixtures — through *different* mechanisms: a stale `fields=` / `exclude=` list, an editable-column expectation, a `"__all__"` shorthand that now raises on an unfilterable column type, a dedup/identity assertion. The sweep is the full `uv run pytest tests/ --no-cov`, never a focused run, and every staleness it exposes is fixed in the same pass. The faithful fix restores the test's original intent against the model's **current** field set: never weaken an assertion to force a pass, never change production code to make a stale test green.
+- **An example-model field/column added, removed, or renamed** breaks every test hard-coding that model's field set — package `tests/` may use real example models as fixtures — through *different* mechanisms: a stale `fields=` / `exclude=` list, an editable-column expectation, a `"__all__"` shorthand that now raises on an unfilterable column type, a dedup/identity assertion. Every test file hard-coding that field set runs in the copy, and every staleness it exposes is fixed in the same pass. The faithful fix restores the test's original intent against the model's **current** field set: never weaken an assertion to force a pass, never change production code to make a stale test green.
 - **A wire-shape conversion** — a root or relation field becoming a connection, or any change to the `edges` / `node` / argument envelope a consumer query must use — must be re-pinned in **every** test tree exercising that field, not only the tree the slice text names (`AGENTS.md` defines four: package `tests/`, per-app `examples/fakeshop/apps/<app>/tests/`, live `examples/fakeshop/test_query/`, project-level `examples/fakeshop/tests/`). The check is `grep -rn <converted field name>` across all four.
 
 A regression either shape introduces is the build's to fix **in-loop**: never a separate-session follow-up, never off-loaded to a task-spawning tool. Background hand-off is only for genuinely out-of-build, pre-existing-at-HEAD issues (`## Claims are proven mechanically, never accepted on prose`). A tree left stale is at minimum a Medium finding.
@@ -223,24 +227,24 @@ A passing suite is evidence only if it could have failed. Twice here it could no
 A **failability proof** is the remedy: transiently mutate the production code so the boundary is gone, observe **which** test rows fail, revert, and **prove the revert by byte-comparison**. "I reverted it" in prose is not the proof; the comparison is. The procedure is one loop, run once per boundary:
 
 ```shell
-grep -c '<anchor line inside the boundary>' <file>  # must print exactly 1, BEFORE the copy
-uv run pytest <focused scope> --no-cov             # pre-mutation: green, or record what fails
-cp <file> <scratch>/dsf-proof-<slug>.orig          # session scratchpad, OUTSIDE the tree under proof
+grep -c '<anchor line inside the boundary>' <file>  # <file> in the copy; exactly 1, BEFORE the copy
+<run> pytest <focused scope> --no-cov              # pre-mutation: green, or record what fails
+cp <file> <evidence>/dsf-proof-<slug>.orig         # OUTSIDE the tree under proof
 # apply the mutation, then:
-uv run pytest <focused scope> --no-cov             # record failing node ids, errors, this scope
-cp <scratch>/dsf-proof-<slug>.orig <file>          # restore
-cmp <file> <scratch>/dsf-proof-<slug>.orig         # the proof: exit 0
+<run> pytest <focused scope> --no-cov              # record failing node ids, errors, this scope
+cp <evidence>/dsf-proof-<slug>.orig <file>         # restore
+cmp <file> <evidence>/dsf-proof-<slug>.orig        # the proof: exit 0
 ```
 
 **The anchor check is first because nothing else in the loop can tell that its own reference is already mutated.** If a prior proof, or an agent that died mid-proof, left a mutation live, then `cp` copies the *mutated* file, `cmp` passes, the record reads clean, and the boundary stays gone — precisely the `### Mutations are transient` failure, and invisible from inside the loop. A live prior mutation means the anchor is absent, so the entry aborts having written nothing.
 
-**The scratch path must be outside the tree under proof** — the session scratchpad, or the shared checkout's `.work/evidence/<stem>/` when the proof runs inside a `scripts/work.py` copy (outside that copy, which is the tree under proof; `prove_failability.py` refuses a scratch root inside the tree it mutates; `START.md` "Private working copies"); never bare `/tmp`. A pristine copy under `docs/builder/temp-tests/<NNN>/` satisfies every other word here while putting a copy of the file under proof inside the tree under proof.
+**The scratch path must be outside the tree under proof**, the build copy: `<evidence>` or `<scratch>` (`prove_failability.py` refuses a scratch root inside the tree it mutates).
 
-The pre-mutation copy is the reference because **the tree is legitimately dirty** with this build's own work: an empty `git diff -- <file>` is therefore NOT the proof (it cannot be empty, and a boundary this build introduces has no HEAD version anyway), and `git checkout -- <file>` is never the restore — it would discard the slice. For a boundary already present at HEAD, the read-only HEAD reference in `## Claims are proven mechanically, never accepted on prose` is equally valid.
+The pre-mutation copy is the reference because **the build copy is legitimately dirty** with this build's own work: an empty `git diff -- <file>` is therefore NOT the proof (it cannot be empty, and a boundary this build introduces has no HEAD version anyway), and `git checkout -- <file>` is never the restore — it would discard the slice. For a boundary already present at HEAD, the read-only HEAD reference in `## Claims are proven mechanically, never accepted on prose` is equally valid.
 
 ### Mechanized: `scripts/prove_failability.py`
 
-`uv run python scripts/prove_failability.py <manifest.json> --scratch-root <scratch>/proofs` mechanizes the loop above and is the **supported way to perform a proof** (the tool's own default is the per-user `failability-<uid>/tree-<digest>` under the system temporary directory; the live-mutation marker sits in the tree's state directory, see `--help`): it runs every step in order per entry and refuses the shortcuts — a target outside the repo, a scratch root inside it, a row-hiding scope (`--cov`, `-x`, `--maxfail`), a label whose leading path is not the target, an anchor matching other than exactly once; `--help` carries the complete list, which this sentence deliberately does not chase — never invokes `git`, names a live mutation in `ACTIVE-MUTATION.json`, and emits a `### Failability proofs` block with every measured field filled in — the pre-mutation baseline included, since it runs one by default — leaving by hand only the **why 0** judgement on a zero-row entry, emitted as a `why 0: <fill in — …>` placeholder. **`--help` and its module docstring own the manifest schema and every flag**; this document does not restate them. Manifest home: `docs/builder/temp-tests/<NNN>/<slice>/proofs.json`, deleted by explicit path at the cycle's closeout (`scripts/clean_up.py` clears every cycle's scratch at once and is never run while another cycle is live — `START.md`).
+`<run> python scripts/prove_failability.py <manifest.json> --scratch-root <evidence>/proofs` (`START.md` "Proofs and floor runs") mechanizes the loop above and is the **supported way to perform a proof** (the tool's own default is the per-user `failability-<uid>/tree-<digest>` under the system temporary directory; the live-mutation marker sits in the tree's state directory, see `--help`): it runs every step in order per entry and refuses the shortcuts — a target outside the repo, a scratch root inside it, a row-hiding scope (`--cov`, `-x`, `--maxfail`), a label whose leading path is not the target, an anchor matching other than exactly once; `--help` carries the complete list, which this sentence deliberately does not chase — never invokes `git`, names a live mutation in `ACTIVE-MUTATION.json`, and emits a `### Failability proofs` block with every measured field filled in — the pre-mutation baseline included, since it runs one by default — leaving by hand only the **why 0** judgement on a zero-row entry, emitted as a `why 0: <fill in — …>` placeholder. **`--help` and its module docstring own the manifest schema and every flag**; this document does not restate them. Manifest home: `<evidence>/<NNN>/<slice>/proofs.json`, removed with the copy's evidence at closeout.
 
 Exit codes: **`0`** every entry proved, none weakly pinned, every declared failing set met; **`1`** weakly pinned, a declared failing set not met, an entry error (an anchor matching zero or many times included), a collection/setup error (so the count is not a valid count at all), an unusable manifest, or `--output` asked for without a baseline; **`3`** a restore could not be proved — the tree may still hold a mutation, so read the markers the run left in the tree's state directory (the run names them) before anything else; the partial report is still written to `--output`; **`128 + N`** the stop signal `N` (`SIGINT` 130, `SIGTERM` 143, `SIGHUP` 129, `SIGQUIT` 131) ended the run once every mutation it made was restored and proved, and no record was written; when the interpreter runs the script directly, the process then ends by that signal, so a shell reports `128 + N` and a `subprocess` parent sees `-N`, while under `uv run` uv exits `128 + N`. `scripts/` sits outside the coverage gate, so using it adds no coverage obligation.
 
@@ -258,11 +262,11 @@ Required for every **new boundary, guard, gate, or rejection path** a slice intr
 - **Worker-3 audits every recorded proof and independently re-runs a subset — not all of them.** `worker-3.md` "Reading is necessary, not sufficient" sets the **mandatory floor** on that subset; above it, Worker-3 re-runs whatever it distrusts. The re-run is not redundant either: it is performed by an agent with **no memory of why the test was written that way**, the only vantage point from which a self-convincing proof looks thin. Subset-not-all is the cost control — proving every boundary twice is what would make this unaffordable.
 - **Worker-3's narrow source carve-out stands** (`worker-3.md` "Scope"): record the mutation in the artifact before making it, revert it inside the same pass, prove the revert by byte-comparison. It exists so the independent re-run is possible, and licenses no other source edit.
 - A missing, unconvincing, or unreverted proof is `revision-needed`, set by Worker-3.
-- Worker-3 may still write a temp test under `docs/builder/temp-tests/<NNN>/<slice>/` to demonstrate that an existing assertion is non-distinguishing.
+- Worker-3 may still write a temp test in the copy's `tests/` tree, where its conftest applies, to demonstrate that an existing assertion is non-distinguishing, and deletes it before setting `Status:` (`worker-3.md` "Temp test rules").
 
 ### Mutations are transient
 
-A mutation is deliberately broken production code sitting in the working tree. An agent that dies mid-proof leaves it there, and the next worker inherits a repo whose boundary is missing on purpose.
+A mutation is deliberately broken production code sitting in the build copy. An agent that dies mid-proof leaves it there, and the next worker inherits a repo whose boundary is missing on purpose.
 
 - Keep each proof **narrow** — one boundary, one mutation.
 - **Revert before moving to the next proof**, not at the end of the pass.
@@ -351,7 +355,7 @@ A different obligation from `### Query-shape tests must pin the load-bearing pro
 
 ## Required plan structure
 
-`docs/builder/build-<NNN>-<topic>-<0_0_X>.md` must begin with: spec source path; target release version; date created; pre-flight outcome and working-tree baseline summary; the session scratchpad path (`<scratch>`); baseline-dirty out-of-scope files (workers neither edit nor revert them); build-wide context flags (e.g. joint-cut path: safe-default vs contingency; version-bump-owner card); a short copy of the one-slice-at-a-time and DRY-first rules; a list of every build artifact that will be created; and these three declarations, each either concrete or explicitly `none`:
+`docs/builder/build-<NNN>-<topic>-<0_0_X>.md` must begin with: spec source path; target release version; date created; pre-flight outcome; the build copy's name and start commit; the `<evidence>` and `<scratch>` paths; build-wide context flags (e.g. joint-cut path: safe-default vs contingency; version-bump-owner card); a short copy of the one-slice-at-a-time and DRY-first rules; a list of every build artifact that will be created; and these three declarations, each either concrete or explicitly `none`:
 
 - the **ownership partition** — the cohort-to-files mapping that licenses concurrent dispatch, or `none; sequential slices` (`### Parallel cohorts under a declared ownership partition`)
 - the **hot-path declaration** — which slices touch a hot path and therefore owe a before/after number (`## Hot-path budget`)
@@ -397,9 +401,9 @@ Every `bld-*.md` artifact is copied from the template in **[ARTIFACT.md][artifac
 
 Three claim shapes move work or risk out of a build, each cheapest to wave through where it most deserves distrust. All three carry one obligation: the claimant cites its verification, the reader re-derives instead of accepting, and **an unverified claim of any of these shapes is a Medium finding.**
 
-They share a read-only HEAD reference: `git show HEAD:<path>` into a scratch path **outside** the tracked tree, then `diff`; quote the commands and output in the artifact. **`git stash`, `git checkout` and `git restore` on the shared tree, and a worktree made by hand, are never part of verifying a claim** — the maintainer runs concurrent sessions against this same tree, so a stash round-trip races their writes and a `git checkout HEAD` can destroy uncommitted work, theirs or the build's. No verification need waives that ban. A pristine HEAD tree is a `head-<slug>` copy made by `scripts/work.py` (`START.md` "Private working copies").
+They share a read-only HEAD reference: `git show HEAD:<path>` in the build copy (its start commit) into a scratch path **outside** the copy, then `diff`; quote the commands and output in the artifact.
 
-- **Pre-existing at HEAD.** A file's content is verifiable read-only as above. A failing test or runtime behavior is **not verifiable in this tree** — reproducing it needs the whole tree at HEAD, and this tree is legitimately dirty with the build's work and possibly a concurrent session's. Reproduce it in a `head-<slug>` copy (`work.py new head-<slug>`, then `work.py run head-<slug> -- pytest -n0 --no-cov -p no:randomly <node ids>`, then `work.py rm head-<slug>`) and quote that run; when no copy can be made, record the claim plus the evidence you have (failing node ids, traceback, HEAD content obtained read-only, whether the failing test or its code is even in the build's diff), then **escalate to the maintainer**. Recording plus escalating discharges the obligation; the Medium finding is for a claim asserted with neither.
+- **Pre-existing at HEAD.** A file's content is verifiable read-only as above. A failing test or runtime behavior is **not verifiable in the build copy**, which holds the build's work. Reproduce it in a `head-<slug>` copy (`work.py new head-<slug>`, then `work.py run head-<slug> -- pytest -n0 --no-cov -p no:randomly <node ids>`, then `work.py rm head-<slug>`) and quote that run; when no copy can be made, record the claim plus the evidence you have (failing node ids, traceback, HEAD content obtained read-only, whether the failing test or its code is even in the build's diff), then **escalate to the maintainer**. Recording plus escalating discharges the obligation; the Medium finding is for a claim asserted with neither.
 - **Relocated, promoted, or carried over unchanged** — a body moved into a seam, a private helper renamed public "rename-only", logic called byte-identical. It is what a "no-regression" gate rests on, and "I only moved it" is the cheapest claim in the build. Prove it with an executable-token or character diff against pristine HEAD, comments and whitespace stripped and any renamed receiver normalized, then token-identity confirmed. Applies equally to a helper promotion and a cross-flavor lift, where BOTH call sites must reproduce their originals' messages and behavior byte-for-byte.
 - **A stated count** — "5 rows fail", "43 boxes", "the delta is exactly the sum". A number reads as measured and every later pass treats it as measured, so a guess propagates silently, invisible to re-reading. Two failure modes recur: a **long grep phrase samples a claim's vocabulary rather than establishing its population** (the same thing spelled another way, or wrapped across a line, does not match) — so search the shortest distinctive token and count *occurrences*, not matching lines; and a count asserted in the same breath as the lesson it illustrates is routinely wrong — **measure as you write the number.** Prefer any form whose count the reader can re-derive, for the reason `### What gets recorded` gives for listing node ids rather than counting them.
 
@@ -423,11 +427,11 @@ Worker-2 **may re-run** it when refreshed output would help implementation, noti
 
 ### How to run
 
-From the repository root, one file or (with `--all`) every package `.py` recursively:
+In the build copy, one file or (with `--all`) every package `.py` recursively:
 
 ```shell
-uv run python scripts/review_inspect.py django_strawberry_framework/optimizer/walker.py --output-dir <scratch>/inspect
-uv run python scripts/review_inspect.py --all --output-dir <scratch>/inspect
+<run> python scripts/review_inspect.py django_strawberry_framework/optimizer/walker.py --output-dir <scratch>/inspect
+<run> python scripts/review_inspect.py --all --output-dir <scratch>/inspect
 ```
 
 **Every build-cycle invocation passes `--output-dir <scratch>/inspect`.** The helper's default is `docs/shadow/`, whose subfolders belong to two other scripts (`AGENTS.md`), and its `--help` prints flags without their defaults. For every other flag, run `--help`; this document does not restate them.
@@ -453,7 +457,7 @@ Worker-1, Worker-2 and Worker-3 each run as **separate subagent invocations per 
 
 ### Worker memory
 
-Each worker keeps a private gitignored notebook at `docs/builder/worker-memory/<NNN>-worker-<N>.md` that **persists across slices within a single build** and is invisible to every other worker. The `<NNN>` prefix is the card's: two cycles on one checkout (`START.md` "Concurrent sessions") each own four files and neither can clear the other's. Worker-0 creates the directory if missing and seeds this cycle's four files empty at plan time; they are deleted by explicit path at this cycle's closeout, after the retrospective has read them, never by another cycle's pre-flight.
+Each worker keeps a private notebook at `<evidence>/worker-memory/worker-<N>.md` that **persists across slices within a single build** and is invisible to every other worker. Worker-0 seeds the four files empty at plan time; they go with the copy's evidence at closeout, after the retrospective has read them.
 
 **What a worker writes.** At the end of each cycle it appends a short entry (3-5 lines) capturing what to carry into the next. Entries are append-only; past ~50 lines the worker consolidates similar entries into one pattern observation **before** adding more. Acknowledging the cap and continuing to append is not consolidation — do the merge first.
 
@@ -465,10 +469,10 @@ Worker-0 spawns the workers in this order per slice. Each appends to its own mem
 
 1. **Worker-1 (planning pass)** — writes the artifact's plan section, sets `Status: planned`.
 2. **Worker-2 (build pass)** — implements the slice, appends a build report, sets `Status: built`.
-3. **Worker-3 (review pass)** — reviews, appends the review section, may create temp tests under `docs/builder/temp-tests/<NNN>/<slice>/`, sets `Status: review-accepted` or `revision-needed`.
+3. **Worker-3 (review pass)** — reviews, appends the review section, may write temp tests (`### Who performs it`), sets `Status: review-accepted` or `revision-needed`.
 4. **If `revision-needed`:** Worker-0 re-spawns Worker-2 (apply-changes pass, new build report), then Worker-3 (re-review). Repeat until Worker-3 has no unresolved findings, or every remaining finding is intentionally rejected with a recorded reason.
 5. **Worker-1 (final-verification pass)** — runs the slice-local checks, reconciles the spec if needed, appends the final-verification section, sets `Status: final-accepted` or `revision-needed`.
-6. **Worker-0** marks the slice's checkbox `- [x]` only if Worker-1 set `final-accepted`, then appends progress to its own memory file, `docs/builder/worker-memory/<NNN>-worker-0.md`.
+6. **Worker-0** marks the slice's checkbox `- [x]` only if Worker-1 set `final-accepted`, then appends progress to its own memory file, `<evidence>/worker-memory/worker-0.md`.
 
 What every spawn prompt must carry is a mechanical checklist, and it is Worker-0's alone: `worker-0.md` `### Spawn-prompt contents`.
 
@@ -480,7 +484,7 @@ Worker-2 and Worker-3 always run as separate subagent invocations — even for t
 
 ### Recovery from interrupted subagent runs
 
-If a subagent fails mid-run (transient API error, network failure, time-out), the on-disk diff and the artifact's appended sections are the record of how far it got. Worker-0 dispatches a **fresh subagent of the same role** with explicit "pick up where the prior pass left off" context: the partial artifact, the working-tree diff as authoritative, the worker's own memory file, and the original task contract. The new subagent finishes the **same** pass — no "pass N+1" suffix — and sets the appropriate `Status:`. If the diff is unsalvageable, escalate to the maintainer rather than guessing at rollback.
+If a subagent fails mid-run (transient API error, network failure, time-out), the on-disk diff and the artifact's appended sections are the record of how far it got. Worker-0 dispatches a **fresh subagent of the same role** with explicit "pick up where the prior pass left off" context: the partial artifact, the build copy's diff as authoritative, the worker's own memory file, and the original task contract. The new subagent finishes the **same** pass — no "pass N+1" suffix — and sets the appropriate `Status:`. If the diff is unsalvageable, escalate to the maintainer rather than guessing at rollback.
 
 ## Cross-slice integration pass
 
@@ -491,7 +495,7 @@ After every slice in the spec is checked complete, Worker-1 runs the integration
 3. Compare the **Repeated string literals** sections across every shadow overview. A literal in two or more files is a cross-slice DRY candidate; record it in the integration artifact.
 4. Compare the **Imports** sections across every shadow overview to confirm one-way dependency direction and spot any sibling importing from outside the documented boundary.
 5. Walk every accepted slice artifact's `What looks solid` and `DRY findings` sections for deferred follow-up that should land in this pass.
-6. **Sweep the whole tree for staged anchors naming this build's spec OR card:** `git grep -En --untracked 'TODO\(spec-<NNN>|(TODO|WIP)-(ALPHA|BETA|STABLE)-<NNN>'` (the card-id form, e.g. `TODO-ALPHA-037-0.0.11`, also stages work; `--untracked` is required because workers never stage, so a new module this build created is untracked until Worker-0's build commit and plain `git grep` would report it clean; `.gitignore` still keeps `.venv` and scratch out). Every such anchor left in shipped source/tests/comments must be discharged by the build's end: the work it names has landed **and** the anchor was removed in the slice that shipped it (replace with non-TODO provenance such as `spec-<NNN>` / `DONE-<NNN>` where historical context helps, otherwise delete). `AGENTS.md`'s design-docs rule (shipped behavior folds into the glossary, tree, and board; a staged `TODO(spec-NNN slice N)` anchor is removed in the change that ships the slice) is standing authority even when the anchor's file was omitted from the spec's `## Slice checklist` or `## Doc updates` — a checklist that forgets a staged-anchor file does not waive the obligation. (Exclude `KANBAN.md` / `KANBAN.html` / `BACKLOG.md`, where `TODO-<MILESTONE>-<NNN>` legitimately names unshipped board cards, and the build's own spec, plan, and artifacts, which name their card by design.) Record any still-present anchor as a finding and route it to the owning slice (re-loop) before the build closes.
+6. **Sweep the whole tree for staged anchors naming this build's spec OR card:** `git grep -En --untracked 'TODO\(spec-<NNN>|(TODO|WIP)-(ALPHA|BETA|STABLE)-<NNN>'` run in the copy (the card-id form, e.g. `TODO-ALPHA-037-0.0.11`, also stages work; `--untracked` is required because workers never stage, so a new module this build created is untracked and plain `git grep` would report it clean). Every such anchor left in shipped source/tests/comments must be discharged by the build's end: the work it names has landed **and** the anchor was removed in the slice that shipped it (replace with non-TODO provenance such as `spec-<NNN>` / `DONE-<NNN>` where historical context helps, otherwise delete). `AGENTS.md`'s design-docs rule (shipped behavior folds into the glossary, tree, and board; a staged `TODO(spec-NNN slice N)` anchor is removed in the change that ships the slice) is standing authority even when the anchor's file was omitted from the spec's `## Slice checklist` or `## Doc updates` — a checklist that forgets a staged-anchor file does not waive the obligation. (Exclude `KANBAN.md` / `KANBAN.html` / `BACKLOG.md`, where `TODO-<MILESTONE>-<NNN>` legitimately names unshipped board cards, and the build's own spec, plan, and artifacts, which name their card by design.) Record any still-present anchor as a finding and route it to the owning slice (re-loop) before the build closes.
 
 The pass itself checks for: duplicated helpers across slices; inconsistent naming or error handling between slices; repeated ORM/queryset patterns that should be centralized; misplaced responsibilities between modules touched by different slices; missing or too-broad exports; repeated string literals / dictionary keys / tuple shapes across slices; and whether comments now tell one coherent story across the new code.
 
@@ -504,9 +508,9 @@ After the integration pass is clean, Worker-1 runs the final test-run gate and p
 The gate is intentionally narrow:
 
 - The full sweep across all four test trees never runs locally (`AGENTS.md`): it runs in GitHub Actions (`django.yml` on the landing push, or a `gh workflow run django.yml` dispatch), and `bld-<NNN>-final.md` records that run. The only `pytest`-side requirement is that the suite passes; do NOT inspect or assert line coverage (`## Coverage is the maintainer's gate, not a worker's tool`).
-- Django's own consistency checks against the example project — `uv run python examples/fakeshop/manage.py check` and `… makemigrations --check --dry-run` — which catch model/admin/url-config drift `pytest` does not.
-- The lint/format/diff gate, all read-only (never `--fix`): `uv run ruff format --check .`, `uv run ruff check .`, and `git diff --check` (whitespace errors and conflict markers anywhere in the tree). Failures block `final-accepted` unless a pre-flight baseline exception was recorded in the plan's preamble.
-- **Floor verification** for every slice in the plan's floor-verification scope: that slice's focused tests, re-run in an isolated floor venv. The shared `.venv` is NOT the floor. See `## Floor verification` for the procedure and what gets recorded — the gate is the backstop confirming it happened, not the owner.
+- Django's own consistency checks against the example project — `<run> python examples/fakeshop/manage.py check` and `… makemigrations --check --dry-run` — which catch model/admin/url-config drift `pytest` does not.
+- The lint gate, read-only: `work.py gate <copy>` (CI's lint job) and `<run> git diff --check` (whitespace errors and conflict markers). Failures block `final-accepted` unless a pre-flight baseline exception was recorded in the plan's preamble.
+- **Floor verification** for every slice in the plan's floor-verification scope: that slice's focused tests, re-run in an isolated floor venv. See `## Floor verification` for the procedure and what gets recorded — the gate is the backstop confirming it happened, not the owner.
 
 Record each command's pass/fail in `bld-<NNN>-final.md`. On failure, re-loop through whichever slice owns the failing behavior (Worker-1 plans, Worker-0 dispatches Worker-2 and Worker-3, Worker-1 re-runs the gate).
 
@@ -518,9 +522,9 @@ A record that names its in-scope commits by content and calls the one containing
 
 ## Floor verification
 
-Every command in the gate above runs in the shared `.venv`. **The shared `.venv` is not the supported floor** — it tracks the newest supported versions, so a green sweep in it proves only that the build works on a version many consumers are not running. The supported floor is Django **5.2.16** on Python **3.10** with strawberry-graphql **0.328.0**, and the soft dependencies at channels[daphne] **4.3.2**, cryptography **44.0.0**, django-debug-toolbar **7.0.0** and djangorestframework **3.17.0** (each the `>=` bound of its `[dependency-groups].dev` row).
+Every command in the gate above runs in the copy's `.venv`. **That `.venv` is not the supported floor** — it tracks the newest supported versions, so a green sweep in it proves only that the build works on a version many consumers are not running. The supported floor is Django **5.2.16** on Python **3.10** with strawberry-graphql **0.328.0**, and the soft dependencies at channels[daphne] **4.3.2**, cryptography **44.0.0**, django-debug-toolbar **7.0.0** and djangorestframework **3.17.0** (each the `>=` bound of its `[dependency-groups].dev` row).
 
-**Never state `.venv`'s own versions from memory or from a number written down in a document.** They move on every dependency bump; a floor number does not. When a pass needs to know what the shared environment carries, read it — `uv pip list` — and cite the reading.
+**Never state `.venv`'s own versions from memory or from a number written down in a document.** They move on every dependency bump; a floor number does not. When a pass needs to know what the copy's environment carries, read it — `<run> uv pip list` — and cite the reading.
 
 **This section is the single canonical statement of the floor versions.** `pyproject.toml` is the **ultimate source for the dependency floor**; the exact version a floor run installs is a **policy choice recorded here**, because a lower bound is a range and a floor run needs one point in it. When the floor moves, `pyproject.toml` and this section change together and nothing else has to — the role files name this section rather than restate the numbers, per `### Where a mechanism belongs: this document, pointed at from the role files`.
 
@@ -536,20 +540,19 @@ Slices touching none of those seams (docs, KANBAN / glossary regeneration, pure-
 
 ### How to build the floor venv
 
-Build it under a scratch path outside the tracked tree (the session scratchpad, or the shared checkout's `.work/evidence/<stem>/`), and install with an explicit `--python`:
+Build it under `<evidence>/dsf-floor`, from the copy (so `-e .` installs the copy), with an explicit `--python`:
 
 ```shell
-uv venv <scratch>/dsf-floor --python 3.10
-uv pip install --python <scratch>/dsf-floor/bin/python -e . --group dev
-uv pip install --python <scratch>/dsf-floor/bin/python 'django==5.2.16' 'strawberry-graphql==0.328.0'
-uv pip install --python <scratch>/dsf-floor/bin/python 'channels[daphne]==4.3.2' 'cryptography==44.0.0' 'django-debug-toolbar==7.0.0' 'djangorestframework==3.17.0'
-<scratch>/dsf-floor/bin/python -m pytest <focused scope> --no-cov
+<run> uv venv <evidence>/dsf-floor --python 3.10
+<run> uv pip install --python <evidence>/dsf-floor/bin/python -e . --group dev
+<run> uv pip install --python <evidence>/dsf-floor/bin/python 'django==5.2.16' 'strawberry-graphql==0.328.0'
+<run> uv pip install --python <evidence>/dsf-floor/bin/python 'channels[daphne]==4.3.2' 'cryptography==44.0.0' 'django-debug-toolbar==7.0.0' 'djangorestframework==3.17.0'
+<run> <evidence>/dsf-floor/bin/python -m pytest <focused scope> --no-cov
 ```
 
-- **Never mutate the shared `.venv`.** `uv pip install` ignores `UV_PROJECT_ENVIRONMENT` and installs into `.venv` if you let it; the explicit `--python <path>` is what keeps it out. A mutated `.venv` silently changes the floor for every later pass and every concurrent session in this repo.
-- **Prove the venv before trusting the run.** Never pipe `uv venv` / `uv pip install` through `tail` or `head`: the pipeline reports the last command's status, so a failed build reads as success. Assert `<scratch>/dsf-floor/bin/python --version` reports the floor interpreter before the focused tests.
-- The floor venv lives in the scratchpad or under the git-ignored `.work/`, so it needs no `.gitignore` entry. Never create it in the tracked tree (`.venv-floor/` at the root is not ignored).
-- **Record the resolved versions** (`uv pip list --python <scratch>/dsf-floor/bin/python`) and each focused command's pass/fail in `bld-<NNN>-final.md`. An unrecorded floor run is not verifiable later.
+- **Never let `uv pip install` reach a `.venv`.** It ignores `UV_PROJECT_ENVIRONMENT`; the explicit `--python <path>` is what keeps it out, and a mutated `.venv` silently changes the floor for every later pass.
+- **Prove the venv before trusting the run.** Never pipe `uv venv` / `uv pip install` through `tail` or `head`: the pipeline reports the last command's status, so a failed build reads as success. Assert `<evidence>/dsf-floor/bin/python --version` reports the floor interpreter before the focused tests.
+- **Record the resolved versions** (`uv pip list --python <evidence>/dsf-floor/bin/python`) and each focused command's pass/fail in `bld-<NNN>-final.md`. An unrecorded floor run is not verifiable later.
 - A floor failure blocks `final-accepted` and routes back through the owning slice loop. The fix is production code that works at the floor — never a raised floor, and never a `pragma: no cover` on the divergent branch (`AGENTS.md` allows `pragma: no cover` only for branches unreachable under the test runner, and a floor-divergent branch is reachable at the floor).
 
 ## Spec reconciliation
@@ -578,7 +581,7 @@ Specs stay at `docs/spec-<NNN>-<topic>-<0_0_X>.md` after the build closes; closi
 
 The build runs end-to-end without pausing for maintainer review between slices. After Worker-0 marks a slice `- [x]` (Worker-1's final-verification set the artifact to `final-accepted`), Worker-0 IMMEDIATELY dispatches the next slice's planning pass — or, if every spec slice is complete, the cross-slice integration pass. Worker-1's final-verification IS the per-slice safety net; nothing else runs between slices.
 
-The maintainer's first touch point is after the final gate sets `bld-<NNN>-final.md` to `final-accepted` and Worker-0 marks the final checkbox. Worker-0 then commits the source changes + every `bld-*.md` artifact + spec edits + the completed plan, its own work only (`START.md` "Concurrent sessions": explicit paths from a private `GIT_INDEX_FILE`, gates shown, guarded `update-ref`, no attribution footer), stops driving and hands off; the maintainer reviews the whole build and pushes, at their discretion. The closeout retrospective runs after that commit, not before.
+The maintainer's first touch point is after the final gate sets `bld-<NNN>-final.md` to `final-accepted` and Worker-0 marks the final checkbox. Worker-0 then lands and commits the build copy (`## The build copy`), stops driving and hands off; the maintainer reviews the whole build and pushes, at their discretion. The closeout retrospective runs after that commit, not before.
 
 If anything goes wrong mid-cycle (an unresolvable spec ambiguity, an unsalvageable diff, a stop-condition in `worker-0.md`), Worker-0 escalates immediately rather than waiting for the end of the build. The non-pause rule applies to the happy path, not to genuine blockers.
 
@@ -586,7 +589,7 @@ Workers also never amend, force-push, or otherwise rewrite git history.
 
 ## Closeout
 
-Closeout is Worker-0-only, and its steps live in `worker-0.md` `## Closeout job`. Two facts belong to the process rather than the role: it runs **after** Worker-0 has committed the build, over the build-cycle commit range ending at that commit (the diff scan needs the commits to exist, so closeout never runs against an uncommitted tree), and every workflow-doc edit it produces is bound by `## The corpus ratchet: every edit names the bytes it retires` exactly as any other edit is.
+Closeout is Worker-0-only, and its steps live in `worker-0.md` `## Closeout job`. Two facts belong to the process rather than the role: it runs **after** Worker-0 has committed the build's landing, over the build-cycle commit range ending at that commit (the diff scan needs the commits to exist, so closeout never runs against an uncommitted tree), and every workflow-doc edit it produces is bound by `## The corpus ratchet: every edit names the bytes it retires` exactly as any other edit is.
 
 <!-- LINK DEFINITIONS -->
 
@@ -610,6 +613,7 @@ Closeout is Worker-0-only, and its steps live in `worker-0.md` `## Closeout job`
 <!-- examples/ -->
 
 <!-- scripts/ -->
+[work]: ../../scripts/work.py
 
 <!-- .venv/ -->
 

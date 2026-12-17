@@ -247,9 +247,8 @@ Helper scripts kept in the scratchpad (`summ.py`, `tail.py`): payload_type censu
   recorded; a worker Worker-0 dispatched in the same write is frozen seconds old and continues on
   SIGCONT. Nothing is killed. Run it with the Bash tool's `run_in_background` so its exit notifies
   the supervisor (a detached `&` launch does not).
-- `kill -TERM <pid>` ends the run; the ledger keeps whatever Worker-0 last wrote; workspace copies
-  and `docs/dry/temp-tests/` stay for the next launch (`workspace.py gc <flow>` clears the
-  copies).
+- `kill -TERM <pid>` ends the run; the ledger keeps whatever Worker-0 last wrote; workspace copies,
+  `work.py` copies and the run's `.work/evidence/` stay for the next launch.
 - The check-in loop: `ScheduleWakeup stop` when pausing, re-arm on resume.
 
 ### 4.2 Messages and typed steering (not available for `muse exec`)
@@ -330,28 +329,25 @@ Context you must absorb before your first action:
 4. Location: the worktree path + branch; the main checkout outside that worktree is OFF LIMITS
    (never read, write, run, or cd there; a worktree under `<main>/.work/` is the workspace, not the
    main checkout). HEAD short sha; "confirm with git rev-parse and say so"; whether a Drift line
-   is owed; whether the last ITEM_BASELINE may be reused (tree hash + target digests match).
+   is owed; the run's live `work.py` copies and save pins (`work.py list`).
 5. Dead dispatches to redo FRESH, one bullet each, W1-vs-W2-only spelled out, dead workspace
    names, "partial expectation files are never to be opened"; on-disk things to KEEP.
 6. Counts at last write (items/checked/unchecked; verified/stale/pending/hunting) and the full
    stale list, so the agent's first census has an oracle.
-7. Disk: current free GB, "copies only through `scripts/workspace.py`, never by hand", delete
-   per-item scratch at item close, keep expectation files, stop dispatching when `workspace.py`
-   refuses a copy for disk and write a decision request, "delete nothing outside <your scratch>".
-8. Concurrent work in the same tree that is NOT yours and NOT to be reverted: the other flow's
-   directories and files, the MIXED files with which hunks belong to whom, "attribute every
-   hunk by DIFF CONTENT against `git show HEAD:<path>`, never by filename", "record blocked-on-
-   <other> with the exact hunk, do not edit around it, do not wait, move on", "coordinate
-   through the ledger only".
+7. Disk: current free GB, "copies only through `scripts/workspace.py` (probes) and
+   `scripts/work.py` (fixes), never by hand", "scratch stays until the records copy's
+   `rm --evidence`", keep expectation files, stop dispatching when a copy is refused for disk and
+   write a decision request.
+8. Concurrent work that is NOT yours and NOT to be reverted: the other flow's files and open
+   copies; "a `land` refused for a path another session holds dirty is a `Held:` line, do not
+   edit around it, do not wait, move on", "coordinate through the ledger only".
 9. Test hygiene: banned provenance words in tests (plan, audit, sweep, restored, hardening,
    previously, worker, grader, feedback); docstring-only production edits remove no duplication.
 10. Open maintainer decisions carried unchanged: list them; "do not resolve them yourself; the
     final gate stays blocked on X".
-11. Standing rules: no commit, no branch create/switch, no `git stash`/`git checkout --`/ `git
-    restore`, `git add <path>` only if the flow calls for staging; after every edit `uv run ruff
-    check --fix --exclude hunt-ws .` then `uv run ruff format --exclude hunt-ws .`; no `pragma: no
-    cover`; scratch under `docs/<flow>/temp-tests/` or the OS temp dir, copies through
-    `workspace.py`, never the repo root; run to `Status: complete` or a genuine maintainer
+11. Standing rules: AGENTS.md's copy rule (repeat its line verbatim); commits only as the flow
+    doc's Worker-0 steps make them; no branch create/switch; no `pragma: no cover`; scratch under
+    `<shared root>/.work/evidence/<run stem>/`; run to `Status: complete` or a genuine maintainer
     decision; when blocked, write the decision request into the ledger and stop.
 ```
 
@@ -380,32 +376,25 @@ Things that hurt:
 
 ### 5.1 Per-flow specifics
 
-**HUNT** ([HUNT.md][hunt], roles in `docs/bug_hunt/worker-{0,1,2}.md`): ledger
-`docs/bug_hunt/bug_hunt-<release>.md` (+ `-historical.md`), regenerable, `dicta.md` is
-maintainer-edited. W1 = attack (workspace `hunt-ws/<item>-r<N>`), W2 = verify expectation-first
-(`hunt-ws/<item>-verify`, retained `hunt-ws/w2-<item>-expectation.txt`). Shared testbed
-`hunt-ws/floor-310/` is kept. Statuses verified/stale/pending/hunting; a `Stale` note reopens an
-item for a narrow re-pass with a scope sentence. Worker-0 runs the mechanical checks (item diff,
-digests, collection count, no nested hunt-ws, ruff + trailing-commas + banned-word + pragma scans)
-and never overrides a W2 rejection. Fixes land uncommitted with paired tests; the final gate is
-full suite + package coverage 100 %.
+**HUNT** ([HUNT.md][hunt], roles in `docs/bug_hunt/worker-{0,1,2}.md`): progress file
+`bug_hunt-<release>.md` in the records copy `build-<release id>-hunt`; `dicta.md` is
+maintainer-edited. W1 probes at `hunt/<item>/hunt` and fixes in `fix-hNN-<slug>`; W2 verifies
+expectation-first at `hunt/<item>/verify-<n>` and in `fix-hNN-<slug>-verify`. Statuses
+verified/stale/pending/hunting; a `Stale` note reopens an item for a narrow re-pass with a scope
+sentence. Worker-0 runs the mechanical checks, never overrides a W2 rejection, and lands each
+verified fix (START.md "Copies in the agentflows").
 
-**DRY** ([DRY.md][dry]): plan `docs/dry/dry-<release>.md` with `## Cycle baseline` (frozen),
-`## Run …` sections (one per Worker-0 lifetime), ledger rows `- [ ] File|Family|Folder
-integration`, per-item artifacts `dry-file-*.md` / `dry-rule-*.md`. W1 = trace, W2 = verify;
-`ITEM_BASELINE` is a commit of the `before` copy (untracked files included); blob fingerprints via
-`git hash-object` vs `git rev-parse <HEAD>:<path>`. `--mode pause-after-each-item` exists in the
+**DRY** ([DRY.md][dry]): plan `dry-<release>.md` in the records copy `build-<release id>-dry`, with
+`## Cycle baseline` (frozen), `## Run …` sections (one per Worker-0 lifetime), ledger rows
+`- [ ] File|Family|Folder integration`, per-item artifacts `dry-file-*.md` / `dry-rule-*.md`. W1 =
+trace + consolidate in `fix-<slug>`, W2 = verify. `--mode pause-after-each-item` exists in the
 flow: name it in the entry command when the maintainer wants a go/no-go per item; otherwise the run
-is autonomous. Family rows are consolidations and may be `UNAPPLIED` when the target is hunt-dirty:
-record, do not apply without a maintainer word.
+is autonomous.
 
-**REVIEW** ([REVIEW.md][review]): Worker-0 creates `docs/review/review-<release>.md` from the
-version list, coordinates but never reviews/implements/approves, captures the cycle baseline that
-worker diffs use, and at the end removes only generated scratch under `docs/shadow/`. `docs/review/`
-is committed source of truth: never bulk-delete or overwrite `rev-*.md`, `REVIEW.md`,
-`review-*.md`, `worker-*.md` (AGENTS.md `docs/review/` rule). Not yet run under Muse; when it
-is, the prompt must add its ownership (production files it may edit) to the hunt and DRY
-prompts and vice versa.
+**REVIEW** ([REVIEW.md][review]): Worker-0 keeps `review-<release>.md` and the `rev-*.md` records
+in the records copy `build-<release id>-review`, coordinates but never reviews/implements/approves.
+Not yet run under Muse; when it is, the prompt must add its ownership (production files it may
+edit) to the hunt and DRY prompts and vice versa.
 
 ## 6. Concurrency contract between the flows
 
@@ -414,10 +403,8 @@ prompts and vice versa.
   `~/projects/django-strawberry-framework` on that machine is theirs to never touch. Claude's own
   edits for the maintainer happen in whichever tree the maintainer names (guard deletions on
   2026-09-22 were in the worktree, uncommitted).
-- Nobody reverts. Dirty files at task start are concurrent work (AGENTS.md concurrent-work
-  rule). A finding about another flow's hunk is recorded `blocked-on-<flow>` with the exact hunk.
-- MIXED files exist (e.g. `tests/utils/test_errors.py`: DRY census + hunt hostile-class tests);
-  attribution is by hunk content vs `git show HEAD:<path>`.
+- Each flow's fixes live in its own `work.py` copies and land one at a time; a `land` refused for a
+  path another flow holds dirty is a `Held:` line on the item.
 - Only the maintainer pushes (AGENTS.md commit rule). A Worker-0 commits only its own finished work and never branches
   (AGENTS.md no-branches rule).
 - The 08:45-style "freshness reconciliation" (HEAD moved under a running agent) is Worker-0's

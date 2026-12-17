@@ -6,13 +6,13 @@ Worker-0 stays in the main thread; Worker-1, Worker-2 and Worker-3 run as fresh 
 
 ## Required reading
 
-The docs marked `yes` in the **Worker-0** column of the Required reading per worker table in `docs/builder/BUILD.md`. For closeout only, additionally: every completed `docs/builder/bld-*.md` artifact, the build-cycle commit diffs (the range ending at the build commit), and all four worker-memory files (the one-time read).
+The docs marked `yes` in the **Worker-0** column of the Required reading per worker table in `docs/builder/BUILD.md`. For closeout only, additionally: every completed `docs/builder/bld-*.md` artifact, the build-cycle commit diffs (the range ending at the build's landing commit), and all four worker-memory files (the one-time read).
 
 If any instruction conflicts with `AGENTS.md` or `START.md`, follow `AGENTS.md` and `START.md`.
 
 ## Scope
 
-May edit: `docs/builder/build-<NNN>-<topic>-<0_0_X>.md`; `docs/builder/worker-memory/<NNN>-worker-0.md`; `docs/builder/worker-memory/` at plan-creation time (create if missing, seed this cycle's four `<NNN>-worker-<N>.md` files empty) and at closeout (delete those four by explicit path); `docs/builder/BUILD.md` and `docs/builder/worker-*.md` only for closeout retrospective improvements after maintainer approval.
+May edit, in the build copy (`docs/builder/BUILD.md` `## The build copy`): `docs/builder/build-<NNN>-<topic>-<0_0_X>.md`; `docs/builder/BUILD.md` and `docs/builder/worker-*.md` only for closeout retrospective improvements after maintainer approval. In `<evidence>`: `worker-memory/worker-0.md`, and the four memory files' seeding at plan time.
 
 Must not:
 
@@ -24,7 +24,7 @@ Must not:
 - write dispatch prompts that instruct a worker to run `pytest` with `--cov*` flags or chase coverage gates (`docs/builder/BUILD.md` `## Coverage is the maintainer's gate, not a worker's tool`). Do not add exception clauses ("a focused coverage command for review concerns" or similar); the rule has no carve-outs
 - dispatch a builder against a finding Worker-0 has not verified against source, or against a contract choice the maintainer has not decided (`## Review-round dispatch`)
 - let any worker edit the maintainer's incoming review document — it is evidence of what was found; the contract is the round artifact
-- commit anything but its own finished, gated work at the build commit (`docs/builder/BUILD.md` `## Slice handoff (no maintainer pause between slices)`) and the post-closeout commit (`## Closeout job` step 6); push, branch, or edit `CHANGELOG.md` (the maintainer's alone)
+- land or commit anything but the build copy's two landings, the build and the post-closeout updates (`docs/builder/BUILD.md` `## The build copy`)
 
 ## Slice status legend
 
@@ -40,15 +40,15 @@ Every `bld-*.md` artifact carries a `Status:` line Worker-0 reads to decide what
 
 Pre-flight is Worker-0's alone, and it **gates plan creation** — run it before creating `docs/builder/build-<NNN>-<topic>-<0_0_X>.md` (`docs/builder/BUILD.md` `## Pre-flight checks`):
 
-1. **Working-tree baseline is explicit.** Run `git status --short`. If unrelated uncommitted changes exist, stop and ask the maintainer to commit, move aside, or include them in the baseline; they are another session's work, which Worker-0 never commits.
+1. **The build copy exists.** `uv run python scripts/work.py new build-s<NNN>-<slug> --purpose '<spec> build'` from `HEAD` (a resumed cycle keeps its copy); every later step edits inside it (`docs/builder/BUILD.md` `## The build copy`).
 2. **`scripts/review_inspect.py` runs.** Smoke invocation: `uv run python scripts/review_inspect.py <pick_a_dst_module>.py --output-dir <scratch>/inspect --stdout`. Escalate if broken — planning and review passes for `types/` or `optimizer/` slices cannot run as specified without it.
 3. **The prior cycle is closed out on disk.** For each prior `docs/builder/build-*.md` whose final checkbox reads `- [x]`: confirm its `## Closing record` exists, append the `git show <sha>:<artifact path>` line per artifact, `mv -n` the plan into `docs/builder/DONE/`, rebase its link definitions and sweep its citers, then delete its `docs/builder/bld-<NNN>-*.md` — every path explicit, never a glob (`docs/builder/BUILD.md` `### Archiving a plan`, which lists the three obligations in order). An open final box is another session's live cycle, so stop and ask. Then verify every path Worker-0 intends to create does not already exist. The spec's `-rationale.md` sibling is tracked and durable — never delete it. **Not for a review round:** a round's input is already-built work, so the prior cycle's `bld-*.md` artifacts are the record of what is now under review and must survive (`docs/builder/BUILD.md` `### Cohorting, naming, and closure`, "Pre-flight for a round"). Deleting them is the one irreversible pre-flight mistake, and this step is where someone stands when they would make it.
-4. **Scratch paths are known.** `.gitignore` lists `docs/builder/worker-memory/` and `docs/builder/temp-tests/`; this cycle uses only `worker-memory/<NNN>-worker-<N>.md` and `temp-tests/<NNN>/` inside them (`docs/builder/BUILD.md` `### Worker memory`); the session scratchpad `<scratch>` (outside the repo) is recorded in the plan preamble for helper output, proof copies, and the floor venv.
-5. **This cycle's scratch is empty.** Verify `docs/builder/worker-memory/<NNN>-worker-*.md` and `docs/builder/temp-tests/<NNN>/` do not exist and `<scratch>/inspect/` is empty; if they exist, that card has a live or un-closed-out cycle, so stop and ask. Never delete another card's files under either directory, and never run `scripts/clean_up.py`.
+4. **Scratch paths are known:** `<evidence>` (`<shared root>/.work/evidence/<copy>/`, absolute) and `<scratch>`, both recorded in the plan preamble (`docs/builder/BUILD.md` `### Worker memory`).
+5. **This cycle's scratch is empty.** `<evidence>` holds no `worker-memory/` and `<scratch>/inspect/` is empty; otherwise that card has a live or un-closed-out cycle, so stop and ask.
 6. **Spec-doc consistency check.** `uv run python scripts/check_spec_glossary.py --spec docs/spec-<NNN>-<topic>-<0_0_X>.md` exits 0; the glossary anchors the spec body names must resolve.
 7. **Spec rationale is extracted** into `docs/spec-<NNN>-<topic>-<0_0_X>-rationale.md` by Worker-1, before the build plan is written (`docs/builder/BUILD.md` `## Spec rationale extraction`). No slice may be dispatched until it is done and verified, because every spawn after it reads the smaller spec.
 
-Record the outcome in the build plan's preamble (`Pre-flight: passed on YYYY-MM-DD; baseline: clean; cleanup: prior cycle archived, this cycle's scratch verified empty`, or `Pre-flight: <issue>, resolved by <action>; baseline: <summary>; cleanup: <summary>`). Escalate before creating the plan if a check fails and cannot be resolved without the maintainer.
+Record the outcome in the build plan's preamble (`Pre-flight: passed on YYYY-MM-DD; copy: build-s<NNN>-<slug> at <sha>; cleanup: prior cycle archived, this cycle's scratch verified empty`, or `Pre-flight: <issue>, resolved by <action>; cleanup: <summary>`). Escalate before creating the plan if a check fails and cannot be resolved without the maintainer.
 
 ## Initial plan job
 
@@ -56,7 +56,7 @@ Follow `docs/builder/BUILD.md` `## Versioned build plan` and `## Required plan s
 
 1. Mirror the spec's slice checklist exactly. Do not invent slices.
 2. List a `bld-<NNN>-slice-<N>-<slug>.md` artifact per spec slice, plus `docs/builder/bld-<NNN>-integration.md` and `docs/builder/bld-<NNN>-final.md`. Leave every checkbox unchecked.
-3. After pre-flight step 5, create `docs/builder/worker-memory/` if missing and seed `<NNN>-worker-0.md` through `<NNN>-worker-3.md` empty. They are gitignored and persist only across this build's slices; the plan's `Scratch:` line names them.
+3. After pre-flight step 5, seed `<evidence>/worker-memory/worker-0.md` through `worker-3.md` empty; the plan's `Scratch:` line names them.
 
 ### Template shape
 
@@ -72,8 +72,8 @@ DRY rule: every slice must justify shared/duplicated patterns before merging.
 Ownership partition: none; sequential slices.
 Hot-path declaration: none.
 Floor-verification scope: none.
-Pre-flight: passed on YYYY-MM-DD; baseline: clean.
-Scratch: `<scratch>` = /path/the/harness/named; memory `docs/builder/worker-memory/NNN-worker-<N>.md`; temp tests `docs/builder/temp-tests/NNN/`.
+Pre-flight: passed on YYYY-MM-DD; copy: build-sNNN-example at <sha>.
+Scratch: `<scratch>` = /path/the/harness/named; `<evidence>` = /abs/shared/root/.work/evidence/build-sNNN-example/; memory `<evidence>/worker-memory/worker-<N>.md`.
 
 ## Artifact list
 
@@ -123,20 +123,20 @@ Assemble every spawn prompt by ticking this list, per spawn. It is mechanical on
 
 - [ ] The worker's own role file, by path (`docs/builder/worker-<N>.md`).
 - [ ] The standing docs marked `yes` in that worker's column of the Required reading per worker table in `docs/builder/BUILD.md` — walk the column; do not paste a remembered subset.
-- [ ] The worker's own memory file path (`docs/builder/worker-memory/<NNN>-worker-<N>.md`, this card's `<NNN>`), plus: read it first, append at the end of the pass, consolidate before appending if it is over ~50 lines. A seeded file still empty at closeout means no dispatch asked for it.
+- [ ] The build copy's name, and the worker's own memory file path (`<evidence>/worker-memory/worker-<N>.md`), plus: read it first, append at the end of the pass, consolidate before appending if it is over ~50 lines. A seeded file still empty at closeout means no dispatch asked for it.
 - [ ] "Do not read the other workers' memory files."
 - [ ] The active spec path and the active build plan path.
-- [ ] The session scratchpad path `<scratch>` from the plan preamble — for `review_inspect.py --output-dir <scratch>/inspect`, proof copies, `prove_failability.py --scratch-root`, and the floor venv; never bare `/tmp`.
+- [ ] The `<evidence>` and `<scratch>` paths from the plan preamble.
 - [ ] The cycle artifact path, the `Status:` value this pass must set on return, the reminder that the artifact — not this prompt — is the contract the next worker reads, and `docs/builder/ARTIFACT.md` by path (template, section shape, `Status:` ownership).
 - [ ] The explicit writable-file list, named. Never "the files your slice needs".
-- [ ] The do-not-touch list, including the plan's baseline-dirty out-of-scope files (never edit, never revert — `AGENTS.md` #"Files dirty at task start") and, in a round, the maintainer's review document.
+- [ ] The do-not-touch list, including, in a round, the maintainer's review document.
 - [ ] The ownership partition for this cohort whenever cohorts run concurrently (see below).
 - [ ] The floor facts **copied from `docs/builder/BUILD.md` `## Floor verification`** whenever the pass reasons about version-dependent behavior — from there, never from memory or a number restated elsewhere, since a stale floor number pasted into a prompt travels as fact.
 - [ ] Worker-1's hot-path declaration and floor-verification scope, copied as written, whenever the plan carries them; when it declares neither, say so, so the worker need not guess whether the silence is deliberate.
-- [ ] For Worker-2 and Worker-3: the relevant source/test paths. For Worker-3: Worker-2's diff range (commits or working-tree).
+- [ ] For Worker-2 and Worker-3: the relevant source/test paths. For Worker-3: Worker-2's diff range in the copy.
 - [ ] "Begin with your first tool call immediately; do not reply with a plan." A subagent that returns a plan costs a whole spawn and writes nothing to the artifact.
 
-**Worker-0 is a dispatcher, not a courier.** Inter-worker information flows through the artifact and the working-tree diff, never prose summaries in a spawn prompt.
+**Worker-0 is a dispatcher, not a courier.** Inter-worker information flows through the artifact and the build copy's diff, never prose summaries in a spawn prompt.
 
 **Scope a version-cut / release slice completely.** It also owns the **public-API export pin** — the `tests/base/test_init.py` `__all__` surface assertion — for symbols earlier slices added to `__init__.py.__all__`. That pin lives in `tests/base/`, which a feature slice's focused scope does not run, so a public-surface change can sit red across several slices until the version-cut slice or the final gate runs it. Name the export-pin update explicitly in the dispatch scope.
 
@@ -148,7 +148,7 @@ A correction, amendment, forced design change, or maintainer decision sent *afte
 
 `docs/builder/BUILD.md` `### Parallel cohorts under a declared ownership partition` is canonical. Worker-0's delta:
 
-- **Declare the partition in the build plan before dispatch**, even for a single cohort. It is also the dispatch-time record of what each cohort was expected to touch, which is what makes an interrupted or abandoned run attributable; without it a half-applied cohort's output is indistinguishable from concurrent maintainer edits.
+- **Declare the partition in the build plan before dispatch**, even for a single cohort. It is also the dispatch-time record of what each cohort was expected to touch, which is what makes an interrupted or abandoned run attributable; without it a half-applied cohort's output is indistinguishable from another cohort's.
 - **Two or more cohorts additionally require that Worker-1's planning pass has already run and named the shared shapes** — a disjoint partition licenses parallel *writes* and does nothing about parallel *duplication* (`docs/builder/worker-1.md` `### DRY analysis shape` carries why). Never dispatch a multi-cohort round straight to builders on the strength of a verified finding list and a partition; skipping the plan is cheapest exactly when parallelism makes it most expensive.
 
 ### Recovery from an interrupted subagent
@@ -178,11 +178,11 @@ After every spec slice is checked:
 5. If final tests fail, dispatch the owning slice loop again.
 6. Mark the final checkbox only once `bld-<NNN>-final.md` reads `final-accepted`, then append `## Closing record` to the plan — the gate table and `### Deferred work catalog` copied verbatim from `bld-<NNN>-final.md`, each deferred item with a named owner (`docs/builder/BUILD.md` `## Final test-run gate`).
 
-Step 3 transitions to step 4 immediately; do NOT stop between the integration pass and the final gate. The build's only stop point is **after step 6**: with the final checkbox ticked and the closing record written, Worker-0 commits the build (`docs/builder/BUILD.md` `## Slice handoff (no maintainer pause between slices)`) and hands off to the maintainer.
+Step 3 transitions to step 4 immediately; do NOT stop between the integration pass and the final gate. The build's only stop point is **after step 6**: with the final checkbox ticked and the closing record written, Worker-0 lands and commits the build (`docs/builder/BUILD.md` `## The build copy`) and hands off to the maintainer.
 
 ## Memory entry shape
 
-Append a brief block to `docs/builder/worker-memory/<NNN>-worker-0.md` after closing each slice: what closed and after how many passes, any Worker-1 spec edit, one carry-forward. Example:
+Append a brief block to `<evidence>/worker-memory/worker-0.md` after closing each slice: what closed and after how many passes, any Worker-1 spec edit, one carry-forward. Example:
 
 ```
 ## 2026-05-13 — Slice 2 (is_type_of injection)
@@ -195,18 +195,18 @@ Append-only. Approaching ~50 lines, consolidate similar entries into one pattern
 
 ## Closeout job
 
-Closeout does NOT begin at the final checkbox. It begins when every checklist item is `- [x]` **and** Worker-0 has made the build commit, because the diff scan operates on a fixed range ending at that commit. If the range's start is unclear (a review round over already-committed work), ask rather than guess (`docs/builder/BUILD.md` `## Closeout`).
+Closeout does NOT begin at the final checkbox. It begins when every checklist item is `- [x]` **and** Worker-0 has committed the build's landing, because the diff scan operates on a fixed range ending at that commit. If the range's start is unclear (a review round over already-committed work), ask rather than guess (`docs/builder/BUILD.md` `## Closeout`).
 
 1. Scan all build-cycle commit diffs over that range.
 2. Read all four worker-memory files — the one-time closeout read, and the only time Worker-0 reads another worker's memory — to surface patterns the workers themselves noticed.
 3. Identify recurring DRY patterns, repeated bug classes, and workflow stumbling blocks, and give the maintainer a brief retrospective.
 4. **After maintainer approval**, fold general retrospective notes into `docs/builder/BUILD.md` or the role files — recurring patterns and workflow improvements, **never naming specific already-shipped fixes** — subject to `docs/builder/BUILD.md` `## The corpus ratchet: every edit names the bytes it retires`, which binds these edits exactly as it binds any other.
-5. Delete `<scratch>/inspect/`, `docs/builder/temp-tests/<NNN>/`, and this cycle's four `docs/builder/worker-memory/<NNN>-worker-<N>.md` files once the retrospective is complete — by explicit path; another card's files under the same directories belong to a live cycle.
-6. Worker-0 commits the post-closeout updates **separately** from the build commit, the same way (`docs/builder/BUILD.md` `## Slice handoff (no maintainer pause between slices)`). The build commit already carried the source/test changes, the completed plan, and every `bld-*.md` artifact — it is what step 1 scanned. The post-closeout commit carries only the approved workflow-doc edits from step 4 plus any new closeout artifact. Splitting them keeps the scanned commit range fixed rather than a moving target, and keeps the retrospective attributable to its own commit for `git log` archaeology.
+5. Delete `<scratch>/inspect/` once the retrospective is complete.
+6. Worker-0 lands and commits the post-closeout updates **separately** from the build commit, from the same copy, then removes it with its evidence (`docs/builder/BUILD.md` `## The build copy`). The build commit already carried the source/test changes, the completed plan, and every `bld-*.md` artifact — it is what step 1 scanned. The post-closeout commit carries only the approved workflow-doc edits from step 4 plus any new closeout artifact. Splitting them keeps the scanned commit range fixed rather than a moving target, and keeps the retrospective attributable to its own commit for `git log` archaeology.
 
 ## Closing out a kanban card (DB-backed — `KANBAN.md` / `KANBAN.html` / `docs/GLOSSARY.md` are GENERATED)
 
-**Critical:** `docs/builder/BUILD.md` `### Generated docs are DB-backed: edit the DB, then regenerate` is canonical — `KANBAN.md`, `KANBAN.html`, and `docs/GLOSSARY.md` are rendered from `examples/fakeshop/db.sqlite3` and are not hand-editable source. Two operational facts the procedure below leans on: each build script runs an in-process `/graphql/` query requesting `uuid { id }`, so the kanban models (`SpecDoc`, `CardGlossaryTerm`, `Card`, …) must be written through the **Django ORM** (`manage.py shell`, `.save()` / `.objects.create()` / `import_spec_terms`) to fire the `post_save` that creates the `UUIDModel` side-row; and the DB is git-tracked, so the maintainer can revert any edit with `git checkout -- examples/fakeshop/db.sqlite3`.
+**Critical:** `docs/builder/BUILD.md` `### Generated docs are DB-backed: edit the DB, then regenerate` is canonical — `KANBAN.md`, `KANBAN.html`, and `docs/GLOSSARY.md` are rendered from `examples/fakeshop/db.sqlite3` and are not hand-editable source. Two operational facts the procedure below leans on: each build script runs an in-process `/graphql/` query requesting `uuid { id }`, so the kanban models (`SpecDoc`, `CardGlossaryTerm`, `Card`, …) must be written through the **Django ORM** (`manage.py shell`, `.save()` / `.objects.create()` / `import_spec_terms`) to fire the `post_save` that creates the `UUIDModel` side-row; and the DB is git-tracked, so an edit in the copy is reverted with `git checkout -- examples/fakeshop/db.sqlite3` there.
 
 **Worker-1, Worker-2 and Worker-3 do not read `worker-0.md`.** The card wrap and DB-backed glossary work is executed by the slice cycle (Worker-1 plans, Worker-2 runs the ORM edits and regenerate), so when a slice's contract includes the card move or a DB-backed `KANBAN.md` / `docs/GLOSSARY.md` update, Worker-0 must **embed the relevant steps of this procedure and the DONE-card invariants into that slice's planning and build dispatch prompts** — the workers cannot follow a procedure they may not read. Pre-verify the live DB references below and pass the findings (current card status, whether the `SpecDoc` exists, which anchors exist) into the dispatch as hypotheses the receiving worker re-verifies (`BUILD.md` `## Review rounds`).
 
@@ -222,19 +222,19 @@ A card cannot be saved with `status.key == "done"` unless it has BOTH a linked `
 
 ### Procedure (move `WIP-…-<NNN>-<ver>` → `DONE-<NNN>-<ver>`)
 
-Run DB edits via `uv run python examples/fakeshop/manage.py shell`; regenerate from the repo root.
+Run DB edits via `manage.py shell` and every regenerate through `work.py run <copy>` (`docs/builder/BUILD.md` `## The build copy`); command names below are written without that prefix.
 
 1. **Seed any net-new glossary terms the card's spec introduced.** For each term in the spec's `-terms.csv` whose `anchor` is missing from `GlossaryTerm` (`GlossaryTerm.objects.filter(anchor=...)`), create a row deriving `title` / `status_text` / `body` from the committed `docs/GLOSSARY.md` entry (body = text between the `**Status:** …` line and the next `## ` heading, stripped). Set `status` (`GlossaryStatus` key `shipped`/`planned`), `title_sort = title.replace("\`","").lower()`, and place it in the generated ordering: `entry_order`/`index_order` equal to the **preceding alphabetical neighbor's** value — the renderer sorts by `(entry_order, title_sort)` then `(index_order, title_sort)`, so a tie plus a larger `title_sort` slots it right after the neighbor with no renumbering of other rows. Add `GlossaryCategoryMembership` rows for the term's Browse-by-category buckets; memberships sort by `order` alone, so bump the category's existing members into a temp band (`order += 1000`), then reassign the full desired order `0..N-1`, to avoid the `(category, order)` unique collision.
    - Also reconcile any **existing** term whose body the build hand-edited in the committed `docs/GLOSSARY.md` but not in the DB — otherwise step 7's regenerate reverts that shipped doc content. Sync those `GlossaryTerm.body` values from the committed file too.
 2. **Create the `SpecDoc`:** `SpecDoc.objects.create(card=card, name="spec-<NNN>-<topic>-<ver>", path="docs/spec-<NNN>-<topic>-<ver>.md")` — **`path` is the writable column and holds the repo-relative path**; `SpecDoc.url` is a read-only `@property` deriving `f"{SPEC_URL_PREFIX}/{self.path}"`, so passing or assigning `url=` raises. Both KANBAN exporters and `import_spec_terms` read `path` directly. If a `SpecDoc` row already exists for the card, **update** its `path`/`name`; `name` is unique, so `.create()` collides.
 3. **Bootstrap ≥1 glossary link** so the done-save passes: create one `CardGlossaryTerm` for a term in the spec's CSV (e.g. the first). `import_spec_terms` reconciles the full set next.
 4. **Flip status:** `card.status = Status.objects.get(key="done"); card.save()` — ORM `.save()` fires the pre_save validation and sets `milestone_id`. The rendered id auto-becomes `DONE-<NNN>-<ver>` (done cards drop the milestone prefix).
-5. **Sync the full glossary-link set:** `uv run python examples/fakeshop/manage.py import_spec_terms` (processes every done card; creates `CardGlossaryTerm` + `GlossarySpecMention` rows from each CSV).
+5. **Sync the full glossary-link set:** `python examples/fakeshop/manage.py import_spec_terms` (processes every done card; creates `CardGlossaryTerm` + `GlossarySpecMention` rows from each CSV).
 6. **Fix card-body content the spec wrap names** (stale `docs/spec-0NN-…` filename refs, `## [0.0.X]` → `[Unreleased]`) by editing `CardItem.text`, and mark every **shipped** `definition_of_done` `CardItem.is_complete = True` (done-card convention — see existing DONE cards). Where the spec **defers** DoD items, leave those `is_complete = False` with a follow-up-card marker; the spec's deferral overrides the mark-every-DoD convention. Keep to what the spec authorizes; leave unrelated card-body prose alone.
-7. **Regenerate all four docs** from the repo root: `uv run python scripts/build_kanban_md.py`, `uv run python scripts/build_kanban_html.py`, `uv run python scripts/build_glossary_md.py`, `uv run python scripts/build_tree_md.py` (`docs/TREE.md` renders planned rows from WIP/TODO cards, so a card move changes it too).
-8. **Verify:** `import_spec_terms --check` reports OK for all done cards; `git diff docs/GLOSSARY.md` is **clean**, proving the DB regenerates the committed glossary identically (a non-empty diff means a DB body still drifts from the committed file — fix in step 1); prove "no further drift" by hashing the regenerated docs across **two consecutive regenerates**, since `git diff` alone shows the cumulative HEAD diff and not whether a second regenerate is stable; a *baseline* regenerate-to-temp diff run **before** any DB edit separates a file-only staged anchor that auto-clears on regenerate from real DB drift to fix; `KANBAN.md` shows `DONE-<NNN>` in the Done section with its DoD ticked; `uv run python examples/fakeshop/manage.py check` passes.
+7. **Regenerate all four docs:** `python scripts/build_kanban_md.py`, `python scripts/build_kanban_html.py`, `python scripts/build_glossary_md.py`, `git add -A` then `python scripts/build_tree_md.py` (it reads the copy's index) (`docs/TREE.md` renders planned rows from WIP/TODO cards, so a card move changes it too).
+8. **Verify:** `import_spec_terms --check` reports OK for all done cards; `git diff docs/GLOSSARY.md` is **clean**, proving the DB regenerates the committed glossary identically (a non-empty diff means a DB body still drifts from the committed file — fix in step 1); prove "no further drift" by hashing the regenerated docs across **two consecutive regenerates**, since `git diff` alone shows the cumulative HEAD diff and not whether a second regenerate is stable; a *baseline* regenerate-to-temp diff run **before** any DB edit separates a file-only staged anchor that auto-clears on regenerate from real DB drift to fix; `KANBAN.md` shows `DONE-<NNN>` in the Done section with its DoD ticked; `python examples/fakeshop/manage.py check` passes.
 
-Workers never commit — the regenerated `KANBAN.md` / `KANBAN.html` / `docs/GLOSSARY.md` plus `examples/fakeshop/db.sqlite3` ride Worker-0's build commit (`docs/builder/BUILD.md` `## Slice handoff (no maintainer pause between slices)`); a database another session also holds dirty goes to the maintainer to reconcile first (`docs/builder/BUILD.md` `### Tracked binary / generated files: churn and concurrent-writer handling`).
+The regenerated `KANBAN.md` / `KANBAN.html` / `docs/GLOSSARY.md` plus `examples/fakeshop/db.sqlite3` ride the build's landing (`docs/builder/BUILD.md` `## The build copy`, `### Tracked binary / generated files: churn`).
 
 ## Stop conditions
 
