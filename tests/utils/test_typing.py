@@ -6,6 +6,7 @@ Async field colour on the wire lives in
 """
 
 import functools
+import inspect
 import typing
 from types import SimpleNamespace
 
@@ -163,6 +164,30 @@ def test_is_async_callable_sees_through_supported_wrappers(
     by name. A raw ``classmethod`` remains outside the callable contract.
     """
     assert is_async_callable(value) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "standard"),
+    [
+        (functools.partial(_async_fn), True),
+        (_AsyncCallable(), False),
+        (functools.partial(_AsyncCallable()), False),
+        (_async_static_obj, False),
+    ],
+)
+def test_is_async_callable_reads_async_shapes_the_standard_detector_misses(
+    value: object,
+    *,
+    standard: bool,
+) -> None:
+    """The standard detector reads a partial around an ``async def``; the other shapes need ours.
+
+    ``inspect.iscoroutinefunction`` answers ``False`` for an async ``__call__`` instance,
+    a partial around one and a raw ``staticmethod`` descriptor, which
+    ``is_async_callable`` classifies as async.
+    """
+    assert inspect.iscoroutinefunction(value) is standard
+    assert is_async_callable(value) is True
 
 
 def test_strawberry_schema_from_info_answers_none_without_a_schema() -> None:

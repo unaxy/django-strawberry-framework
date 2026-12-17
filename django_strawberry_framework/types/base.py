@@ -407,13 +407,11 @@ def _validate_globalid_callable(subject: str, value: Callable[..., object]) -> N
     ``inspect.signature`` must bind the three positional ``_GLOBALID_CALLABLE_PARAMS``
     and the encoder must be sync (spec-031 Decision 6).
     The sync-ness test (``utils/typing.py::is_async_callable``, shared with the
-    field factories) sees through callable instances with
-    an ``async def __call__`` and ``functools.partial`` wrappers around either an
-    ``async def`` function or such an instance -- all of which
-    ``inspect.iscoroutinefunction`` alone would miss, letting an async encoder
-    survive to request time. A callable that survives both checks is returned to
-    the caller untouched; the per-call non-``str`` return guard lives in the
-    install closure.
+    field factories) also reads a callable instance with an ``async def __call__``
+    and a ``functools.partial`` around such an instance, so an async encoder of
+    either shape fails here rather than at request time. A callable that survives
+    both checks is returned to the caller untouched; the per-call non-``str``
+    return guard lives in the install closure.
     """
     if is_async_callable(value):
         raise ConfigurationError(
