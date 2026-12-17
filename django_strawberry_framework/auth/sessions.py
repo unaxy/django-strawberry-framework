@@ -185,14 +185,14 @@ def scope_session_lock(adapter: ChannelsRequestAdapter) -> asyncio.Lock:
     event loop.
 
     An ``asyncio.Lock`` binds to the running loop the first time it is contended.
-    The router's async consumer always runs a scope on one persistent loop, but the
-    ``async_to_sync`` sync bridge runs each hop on a fresh private loop, so a scope
-    reused across bridged calls could see a cross-loop ``RuntimeError`` instead of
-    serializing. The sync-bridge arm must therefore only ever see single-operation
-    (per-request) scopes - a directly-invoked ``SyncGraphQLHTTPConsumer`` builds a
-    new scope per request, so its lock is created and awaited on that request's own
-    bridge loop and never crosses loops. Long-lived multiplexed scopes (WebSocket)
-    only ever reach the native async body, never the bridge.
+    The router's async consumer always runs a scope on one persistent loop, while
+    two ``async_to_sync`` hops need not share a loop, so a scope reused across
+    bridged calls could see a cross-loop ``RuntimeError`` instead of serializing.
+    The sync-bridge arm must therefore only ever see single-operation (per-request)
+    scopes - a directly-invoked ``SyncGraphQLHTTPConsumer`` builds a new scope per
+    request, whose bridged hops run one at a time, so its lock is never contended
+    from two loops. Long-lived multiplexed scopes (WebSocket) only ever reach the
+    native async body, never the bridge.
     """
     scope = require(adapter.scope, is_mutable_mapping)
     return scope_singleton(scope, _SCOPE_LOCK_KEY, factory=asyncio.Lock)

@@ -27,8 +27,8 @@ import and register the entire auth subsystem on the event loop just to read one
 settings string. Hosting the resolver in ``utils`` - which the transport layer and
 the auth layer both already depend on - keeps one expression for the engine while
 leaving ``auth`` opt-in, and keeps this module cycle-neutral: nothing here imports
-``auth``, ``consumers``, ``routers``, or ``channels``, and both Django imports are
-function-local, so importing this module costs nothing that is not already loaded.
+``auth``, ``consumers``, ``routers``, or ``channels``, and its one Django import
+is for type checking only.
 
 The second subject is the **connection actor lease**: the ONE synchronization
 primitive a Channels connection's actor transitions and the WebSocket
@@ -225,17 +225,16 @@ class ConnectionActorState:
     ignored attribute nobody reads. It starts unauthenticated, with a fresh lock.
 
     ``asyncio.Lock()`` is constructed here rather than lazily beside the first
-    ``await``, which is safe because it binds its loop on first use rather than at
-    construction (Python 3.10+, the package's floor) - the same property
-    ``consumers.py``'s per-connection lock already relied on. Constructing it
+    ``await``, which is safe because it binds its loop when first contended rather
+    than at construction (Python 3.10+, the package's floor). Constructing it
     eagerly is what keeps ``connection_actor_state``'s get-or-create a single
     ``await``-free step, and therefore atomic. It inherits
     ``auth/sessions.py::scope_session_lock``'s loop caveat verbatim, for the same
     reason and with the same resolution: an ``asyncio.Lock`` binds to the loop that
-    first contends it, so only a scope that lives on ONE loop may reuse it - which
-    is exactly what a WebSocket connection is, while the ``async_to_sync`` bridge
-    only ever sees a per-request scope whose lease is created and awaited on that
-    request's own loop.
+    first contends it, so a scope must never have its lease contended from two
+    loops - and none does: a WebSocket connection lives on one loop, and the
+    ``async_to_sync`` bridge only ever sees a per-request scope whose bridged hops
+    run one at a time.
     """
 
     authenticated_provenance: bool = False
