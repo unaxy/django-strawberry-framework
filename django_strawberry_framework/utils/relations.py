@@ -692,7 +692,9 @@ class RelationLink:
       targets on the related model (its pk, a ``to_field``, the ``to_fields``);
     - a reverse FK / reverse one-to-one / reverse ``ForeignObject``: the forward
       link read from the other side, so carriers on the child and targets on the
-      source row;
+      source row, except the reverse ``GenericRel`` of a ``GenericRelation``,
+      whose link is that ``GenericRelation``'s: its ``object_id`` carrier on the
+      source row, its target the pk of the model declaring the ``GenericRelation``;
     - a ``GenericRelation``: the child's ``object_id`` carrying the source pk;
     - an M2M hop in either direction: the through table's foreign key onto the
       SOURCE model (``m2m_through_link_fields``), so carriers on the through row
