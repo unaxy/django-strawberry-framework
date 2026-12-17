@@ -134,7 +134,7 @@ is the audit ledger. Load-bearing entries:
   the `DjangoTypeDefinition.search_fields` + frozen-plan slots, phase-2.5
   `build_search_path_plan` in `types/finalizer.py` (exact-owner
   definition passed in; assigned only after path classification and the
-  post-`_bind_filtersets` permission-dispatch plan and declared-prefix hop
+  post-`filterset_binder` permission-dispatch plan and declared-prefix hop
   resolution all succeed — retry-safe), promote `search_fields` from
   `DEFERRED_META_KEYS` to `ALLOWED_META_KEYS`
   ([Decision 8](#decision-8--metasearch_fields-promotes-in-this-card)).
@@ -569,7 +569,7 @@ offending path, the failing segment, and the model — the typo-guard
 message discipline every Meta-key gate in `types/base.py` follows. The
 completed immutable plan is assigned to the definition **only after every
 path succeeds AND the Decision 13 permission-dispatch plan builds** (that
-subplan requires the `_bind_filtersets` subpass to have completed —
+subplan requires the `filterset_binder` subpass to have completed —
 Decision 13 pins the ordering), keeping partial-finalization retry safe.
 `django_filters.utils.get_model_field` is deliberately NOT used — a
 second resolution oracle would disagree with the classifier on `pk`,
@@ -1011,7 +1011,7 @@ answered over the rows each hop's target type lets the request see:
      `utils/permissions.py::walk_declared_relation_path` over that
      FilterSet with `undeclared=True` — the visibility reading
      `filters/sets.py::FilterSet._flat_leaf_walk` uses; the flat-path gates
-     read the same walk without it — after `_bind_filtersets` has bound
+     read the same walk without it — after `filterset_binder` has bound
      every child filter set's owner (the ordering Decision 13 pins). Each
      declared hop is one hop exactly as the filter reads it: its relation
      is the declaration's ORM `field_name`, its target type is the one
@@ -1203,7 +1203,7 @@ Mechanism:
   lookup coercion, and would still miss search-only paths). Timing is
   pinned: `RelatedFilter` targets, expanded flat leaves, bound owners,
   and hidden-flat policy are not settled until the finalizer's
-  `_bind_filtersets` subpass completes, so the **immutable
+  `filterset_binder` subpass completes, so the **immutable
   permission-dispatch plan** builds from the fully bound and expanded
   FilterSet strictly after that subpass, and the completed search plan is
   assigned to the definition only after BOTH path classification and
@@ -1313,7 +1313,7 @@ implement the original per-action policy.
 | Slice | Files touched | Delta |
 | --- | --- | --- |
 | 1 | `django_strawberry_framework/filters/search.py` (new), `django_strawberry_framework/filters/inputs.py`, `django_strawberry_framework/filters/sets.py`, `django_strawberry_framework/utils/permissions.py`, `tests/filters/test_search_fields.py` (new) | `apply_search_sync` / `apply_search_async` / `build_direct_search_q` / `build_search_path_plan(definition, paths)` / `SEARCH_MAX_LENGTH`; `active_search` re-export (canonical definition lands in `utils/connections.py`, Decision 3); the named path-driven permission-plan helper + runner (Decision 13); the lift of the request-scoped hop visible-row derivation off the filter-set instance (`FilterSet._hop_visible_rows` / `FilterSet._scoped_rows` and their async pre-pass), still called by the filter side (Decision 12); retarget the superseded `get_filters` TODO to card 063; unit tests for plan shape (declared-prefix, undeclared-remainder and re-entry hop resolution), prefix/duplicate/padding rejection, inactive-input identity, cap error, path-validation raises, permission-plan matrix |
-| 2 | `django_strawberry_framework/types/base.py`, `django_strawberry_framework/types/definition.py`, `django_strawberry_framework/types/finalizer.py`, `tests/types/` | shape validation + `DEFERRED_META_KEYS` → `ALLOWED_META_KEYS` promotion; `search_fields` + frozen search-path-plan definition slots; phase-2.5 `build_search_path_plan` call with the exact owning definition, permission-dispatch plan and declared-prefix hop resolution (Decision 12) built after `_bind_filtersets` (assign only after all succeed, retry-safe) |
+| 2 | `django_strawberry_framework/types/base.py`, `django_strawberry_framework/types/definition.py`, `django_strawberry_framework/types/finalizer.py`, `tests/types/` | shape validation + `DEFERRED_META_KEYS` → `ALLOWED_META_KEYS` promotion; `search_fields` + frozen search-path-plan definition slots; phase-2.5 `build_search_path_plan` call with the exact owning definition, permission-dispatch plan and declared-prefix hop resolution (Decision 12) built after `filterset_binder` (assign only after all succeed, retry-safe) |
 | 3 | `django_strawberry_framework/utils/connections.py`, `django_strawberry_framework/connection.py`, `tests/filters/test_search_fields.py`, `tests/test_connection.py` | `CONNECTION_SEARCH_KWARG` + sidecar-guard extension with the `active_search` presence predicate (canonical definition lands here — Decision 3); synthesized `search:` param; sync/async pipeline steps (visibility-aware, permission-gated) running every relational arm through `related_rows_exist` over each hop's visible rows; guard coverage |
 | 4 | `examples/fakeshop/apps/products/schema.py`, the library schema module declaring `GenreType`, `examples/fakeshop/test_query/` | uncomment all four products `search_fields` tuples; add `GenreType.Meta.search_fields = ("name", "books__title")` and the acceptance-only `LoanType` reverse-FK search surface (Decision 7); live HTTP tests per the required-live-case list (products cases in `test_products_api.py` seeded via `seed_data(N)` / `create_users(N)`, library cases in `test_library_api.py` with inline creates); the non-gating PostgreSQL plan-evidence artifact |
 | 5 | `docs/TREE.md`, `docs/GLOSSARY.md` (DB + regen), `KANBAN.md`/`KANBAN.html` (DB + regen) | card-local tree regeneration; glossary intermediate status ("implemented on `main`; release pending the joint `0.1.2` cut"); card wrap; version triplet / README marketing / CHANGELOG defer to card 063 (Decision 10) |
@@ -1522,7 +1522,7 @@ Unit (`tests/filters/test_search_fields.py`):
   (a failing later path OR a failing permission plan leaves no partial
   plan).
 - Permission-plan matrix (the path-driven `utils/permissions.py` helper,
-  built post-`_bind_filtersets` — Decision 13): several filter aliases
+  built post-`filterset_binder` — Decision 13): several filter aliases
   sharing one `field_name` fire their shared gate at most once; a renamed
   `RelatedFilter` branch whose public attribute differs from its ORM
   `field_name` still matches; a prefix-only relation gate fires for every
@@ -1883,7 +1883,7 @@ compiler shape.
   root-model re-entry (secondary-type regression), the
   `sync_to_async` gate boundary on the async pipeline, the
   named path-driven permission-plan helper built after
-  `_bind_filtersets`, and the cycle-safe `utils/connections.py` home for
+  `filterset_binder`, and the cycle-safe `utils/connections.py` home for
   `active_search` (lazy-subpackage import pin extended).
 - [ ] Search scope is immutable and type-definition-wide (Decision 14);
   the reverse-FK production reproduction (shared Part 1 fixture) and

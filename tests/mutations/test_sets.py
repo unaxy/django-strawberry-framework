@@ -99,11 +99,13 @@ from tests._idioms import (
     HostileRepr,
     PingQuery,
     canonical_order,
+    declare_orphan_genre_order,
     declare_products_primaries,
     definition_raises,
     module_binding,
     pickle_roundtrip,
     scrambled,
+    serve_genre_order,
 )
 from tests.optimizer import _link_models
 
@@ -768,9 +770,7 @@ def test_bind_materializes_input_and_payload_globals() -> None:
     )
 
 
-def test_bind_is_retry_idempotent_after_fixable_later_phase_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_bind_is_retry_idempotent_after_fixable_later_phase_failure() -> None:
     """A re-call after a fixable post-bind finalization failure succeeds, not a masked collision.
 
     ``finalize_django_types()`` documents recover-in-place: fix the offending
@@ -789,11 +789,8 @@ def test_bind_is_retry_idempotent_after_fixable_later_phase_failure(
 
     # A fixable failure in a phase that runs AFTER the mutation bind (orderset bind
     # sits just past ``bind_mutations`` / ``bind_form_mutations`` in phase 2.5).
-    def _boom() -> None:
-        raise RuntimeError("injected post-bind finalization failure")
-
-    monkeypatch.setattr("django_strawberry_framework.types.finalizer._bind_ordersets", _boom)
-    with pytest.raises(RuntimeError, match="injected post-bind"):
+    orphan = declare_orphan_genre_order()
+    with pytest.raises(ConfigurationError, match="orderset_class = OrphanGenreOrder"):
         finalize_django_types()
     # The bind already materialized the input before the later phase failed.
     assert "ItemInput" in _materialized_names
@@ -801,7 +798,7 @@ def test_bind_is_retry_idempotent_after_fixable_later_phase_failure(
 
     # Fix the cause and re-finalize WITHOUT registry.clear(): the rerun must NOT
     # raise the masking distinct-class collision.
-    monkeypatch.undo()
+    _ = serve_genre_order(orphan)
     finalize_django_types()
 
     assert registry.is_finalized() is True

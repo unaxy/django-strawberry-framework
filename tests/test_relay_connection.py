@@ -234,7 +234,7 @@ def test_synthesis_skips_already_attached_on_refinalize() -> None:
     """A rerun after a post-synthesis finalize failure skips the attached sibling.
 
     The re-entrancy marker path: the first ``finalize_django_types()`` attaches
-    ``itemsConnection``, then raises in ``_bind_filtersets`` (an orphan
+    ``itemsConnection``, then raises in ``filterset_binder`` (an orphan
     ``filter_input_type`` reference, which runs AFTER the synthesis step).
     Wiring the orphan and re-finalizing must succeed - the rerun recognizes
     its own prior attachment via the marker instead of misreading it as a
@@ -270,7 +270,7 @@ def test_connection_only_relation_stays_list_suppressed_on_refinalize() -> None:
 
     The first ``finalize_django_types()`` synthesizes ``itemsConnection`` and
     removes the generated ``items`` list form, then raises in
-    ``_bind_filtersets`` (an orphan ``filter_input_type``, which runs AFTER
+    ``filterset_binder`` (an orphan ``filter_input_type``, which runs AFTER
     synthesis). On the rerun, Phase 2 must NOT reattach an unannotated ``items``
     resolver (it would otherwise survive: synthesis sees its own marker and
     skips before re-removing). The final SDL carries ``itemsConnection`` and no

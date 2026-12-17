@@ -18,7 +18,7 @@ Deliberate divergence from ``_bind_sidecar_sets`` (spec-036 Decision 5): a
 ``DjangoMutation`` is NOT a ``DjangoType`` sidecar (it has its own ``Meta.model``,
 not a ``DjangoType``-definition attr like ``orderset_class``), so the bind iterates
 the **mutation-declaration registry**, not ``registry.iter_definitions()``. It is a
-sibling of ``_bind_filtersets`` / ``_bind_ordersets`` at the *placement* level
+sibling of ``filterset_binder`` / ``orderset_binder`` at the *placement* level
 (same phase-2.5 window), not a ``_bind_sidecar_sets`` consumer.
 
 The mutation ``Meta`` is its OWN validation namespace, disjoint from the

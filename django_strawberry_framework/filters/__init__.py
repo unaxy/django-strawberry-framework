@@ -35,6 +35,7 @@ from .base import (
     TypedFilter,
     validate_range,
 )
+from .finalizer import filterset_binder
 from .inputs import INPUTS_MODULE_PATH
 from .sets import FilterSet, FilterSetMetaclass
 
@@ -45,6 +46,9 @@ from .sets import FilterSet, FilterSetMetaclass
 _helper_referenced_filtersets: set[type[FilterSet]] = set()
 
 register_subsystem_clear(_helper_referenced_filtersets.clear, owner="filters.helper_references")
+
+# ``types/finalizer.py::finalize_django_types`` reads this off the loaded package.
+_bind_sidecar_family = filterset_binder(_helper_referenced_filtersets)
 
 
 def _filter_input_annotation(filterset_class: object, *, helper_spelling: str) -> object:

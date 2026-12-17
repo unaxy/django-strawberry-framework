@@ -1,4 +1,4 @@
-"""Finalizer malformed-state boundaries.
+"""Finalizer malformed-state boundaries and the sidecar family bind order.
 
 Live schema composition is ``examples/fakeshop/test_query/test_schema_composition_api.py``.
 This file keeps finalize-time diagnostics that never become a GraphQL response.
@@ -14,7 +14,7 @@ from strawberry.exceptions import MissingReturnAnnotationError
 from django_strawberry_framework import DjangoType, finalize_django_types
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet, filter_input_type
-from django_strawberry_framework.orders import OrderSet
+from django_strawberry_framework.orders import OrderSet, order_input_type
 from django_strawberry_framework.registry import registry
 
 pytestmark = pytest.mark.usefixtures("isolate_global_registry")
@@ -177,3 +177,38 @@ def test_finalize_rerun_after_phase3_raise_keeps_finalized_sets_wired() -> None:
     assert b_def is not None
     assert b_def.finalized
     assert registry.is_finalized()
+
+
+def test_finalize_binds_the_filter_family_before_the_order_family() -> None:
+    """Filtersets bind before ordersets in one finalize (spec-028 Decision 6).
+
+    Both families hold an orphan helper reference; each family's binder refuses its
+    own orphan, so the error the finalize raises names the family that bound first.
+    """
+
+    class StandaloneFilter(FilterSet):
+        class Meta:
+            model = Book
+            fields = {"title": ["exact"]}
+
+    class StandaloneOrder(OrderSet):
+        class Meta:
+            model = Book
+            fields = ("title",)
+
+    # Helper-reference both sets without wiring either to a DjangoType.
+    filter_input_type(StandaloneFilter)
+    order_input_type(StandaloneOrder)
+
+    class GenreType(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name")
+
+    assert registry.get(Genre) is GenreType
+
+    with pytest.raises(ConfigurationError) as exc_info:
+        finalize_django_types()
+    msg = str(exc_info.value)
+    assert "filterset_class = StandaloneFilter" in msg
+    assert "StandaloneOrder" not in msg

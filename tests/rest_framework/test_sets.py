@@ -113,12 +113,14 @@ from tests._idioms import (
     PingQuery,
     bind_parentless,
     canonical_order,
+    declare_orphan_genre_order,
     declare_products_primaries,
     definition_raises,
     field_map,
     is_object_dict,
     module_binding,
     scrambled,
+    serve_genre_order,
 )
 from tests._info import unread_info
 
@@ -566,9 +568,7 @@ def test_update_binds_partial_input() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_bind_is_retry_idempotent_after_fixable_later_phase_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_bind_is_retry_idempotent_after_fixable_later_phase_failure() -> None:
     """A serializer re-finalize after a fixable post-bind failure succeeds, not a masked collision.
 
     Locks the ``register_subsystem_clear`` seam: ``bind_mutations`` materializes
@@ -586,17 +586,14 @@ def test_bind_is_retry_idempotent_after_fixable_later_phase_failure(
             serializer_class = serializer_cls
             operation = "create"
 
-    def _boom() -> None:
-        raise RuntimeError("injected post-bind finalization failure")
-
-    monkeypatch.setattr("django_strawberry_framework.types.finalizer._bind_ordersets", _boom)
-    with pytest.raises(RuntimeError, match="injected post-bind"):
+    orphan = declare_orphan_genre_order()
+    with pytest.raises(ConfigurationError, match="orderset_class = OrphanGenreOrder"):
         finalize_django_types()
     # The serializer input IS materialized; the registry is NOT finalized.
     assert "ItemSerializerInput" in serializer_materialized_names
     assert registry.is_finalized() is False
 
-    monkeypatch.undo()
+    _ = serve_genre_order(orphan)
     # The serializer ledger is cleared in the pre-bind reset (via the seam), so the
     # second finalize re-materializes cleanly with no stale-input collision.
     finalize_django_types()
@@ -3269,9 +3266,7 @@ def test_rebuild_resolves_the_current_bind_not_a_parked_input() -> None:
     assert "categoryId: Int" not in sdl
 
 
-def test_nested_input_rematerialized_after_recover_in_place(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_nested_input_rematerialized_after_recover_in_place() -> None:
     """A failed finalization cannot leave a cache that suppresses nested re-emission."""
     declare_products_primaries()  # Category + Item primaries (Category needed for the parent).
 
@@ -3284,17 +3279,14 @@ def test_nested_input_rematerialized_after_recover_in_place(
 
     assert CreateCategory in iter_mutations()
 
-    def _boom() -> None:
-        raise RuntimeError("injected post-bind finalization failure")
-
-    monkeypatch.setattr("django_strawberry_framework.types.finalizer._bind_ordersets", _boom)
-    with pytest.raises(RuntimeError, match="injected post-bind"):
+    orphan = declare_orphan_genre_order()
+    with pytest.raises(ConfigurationError, match="orderset_class = OrphanGenreOrder"):
         finalize_django_types()
     assert "ItemInlineInput" in serializer_materialized_names
     first_nested = serializer_materialized_names["ItemInlineInput"]
     assert registry.is_finalized() is False
 
-    monkeypatch.undo()
+    _ = serve_genre_order(orphan)
     finalize_django_types()
 
     assert registry.is_finalized() is True

@@ -15,6 +15,7 @@ from django_strawberry_framework.registry import register_subsystem_clear
 from django_strawberry_framework.utils.inputs import build_lazy_input_annotation
 
 from .base import RelatedOrder
+from .finalizer import orderset_binder
 from .inputs import INPUTS_MODULE_PATH, Ordering
 from .sets import OrderSet, OrderSetMetaclass
 
@@ -24,6 +25,9 @@ from .sets import OrderSet, OrderSetMetaclass
 _helper_referenced_ordersets: set[type[OrderSet]] = set()
 
 register_subsystem_clear(_helper_referenced_ordersets.clear, owner="orders.helper_references")
+
+# ``types/finalizer.py::finalize_django_types`` reads this off the loaded package.
+_bind_sidecar_family = orderset_binder(_helper_referenced_ordersets)
 
 
 def _order_input_annotation(orderset_class: object, *, helper_spelling: str) -> object:

@@ -464,7 +464,7 @@ standard `GraphQLError` per the pinned glossary entry.
 ### Decision 4 — Phase-2.5 binding via a dedicated `_bind_fieldsets`
 
 `types/finalizer.py` gains `_bind_fieldsets()`, called in the pinned
-phase-2.5 window alongside `_bind_filtersets()` / `_bind_ordersets()`
+phase-2.5 window alongside `filterset_binder` / `orderset_binder`
 (after primary-type state settles, before `strawberry.Schema(...)`). It
 reuses `types/finalizer.py::_bind_set_owner_common` for the owner-binding
 skeleton (wire `fields_class._owner_definition`, validate owner model

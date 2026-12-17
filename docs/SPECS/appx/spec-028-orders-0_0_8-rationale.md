@@ -95,7 +95,7 @@ Spec: [Decision 6 — Finalizer phase-2.5 binding seam + materialize-before-`Sch
 
 ### Justification
 
-- `_bind_ordersets` and `_bind_filtersets` both configure one driver, [`django_strawberry_framework/types/finalizer.py::_bind_sidecar_sets`][finalizer], so the subpass order is structurally identical for both families instead of two implementations claimed to agree; a subpass-order fix cannot land on one side only.
+- `orderset_binder` and `filterset_binder` both configure one driver, [`django_strawberry_framework/types/finalizer.py::_bind_sidecar_sets`][finalizer], so the subpass order is structurally identical for both families instead of two implementations claimed to agree; a subpass-order fix cannot land on one side only.
 - Every owner is bound before any expansion runs. The filter family's expansion reads the bound owner; for orders the value is that every owner-model compatibility and multi-owner check rejects a mis-wiring before any expansion or materialization happens.
 - The owner-model compatibility check is non-optional: without it a `BookOrder` wired onto `BranchType` builds a valid-looking input and applies `Book` paths to a `Branch` queryset, failing as a late Django `FieldError` at query time instead of a finalize-time `ConfigurationError` naming the mis-wiring.
 - Orphan validation runs before materialization because materializing first would leave half-populated `_materialized_names` and `OrderArgumentsFactory.input_object_types` entries whenever the orphan check raises; the next `finalize_django_types()` after the consumer fixes the orphan would then skip rebuilds or raise a spurious name collision. Validating first keeps both ledgers empty until every gate passes.

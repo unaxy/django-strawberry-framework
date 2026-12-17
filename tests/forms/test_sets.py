@@ -98,9 +98,11 @@ from django_strawberry_framework.write_mixins import _ValidatedMutationMeta
 from tests._idioms import (
     InheritingModelPermission,
     OverridingModelPermission,
+    declare_orphan_genre_order,
     declare_products_primaries,
     definition_raises,
     module_binding,
+    serve_genre_order,
 )
 from tests._info import unread_info
 
@@ -1114,9 +1116,7 @@ def test_non_field_hook_value_is_configuration_error(
     )
 
 
-def test_form_bind_is_retry_idempotent_after_fixable_later_phase_failure(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_form_bind_is_retry_idempotent_after_fixable_later_phase_failure() -> None:
     """A plain-form re-finalize after a fixable post-bind failure succeeds, not a masked collision.
 
     The plain-form sibling of the mutation retry-idempotency guard. ``bind_form_mutations``
@@ -1132,17 +1132,14 @@ def test_form_bind_is_retry_idempotent_after_fixable_later_phase_failure(
         class Meta:
             form_class = form_cls
 
-    def _boom() -> None:
-        raise RuntimeError("injected post-bind finalization failure")
-
-    monkeypatch.setattr("django_strawberry_framework.types.finalizer._bind_ordersets", _boom)
-    with pytest.raises(RuntimeError, match="injected post-bind"):
+    orphan = declare_orphan_genre_order()
+    with pytest.raises(ConfigurationError, match="orderset_class = OrphanGenreOrder"):
         finalize_django_types()
     assert "ContactFormInput" in form_materialized_names
     assert "SubmitPayload" in mutation_materialized_names
     assert registry.is_finalized() is False
 
-    monkeypatch.undo()
+    _ = serve_genre_order(orphan)
     finalize_django_types()
 
     assert registry.is_finalized() is True

@@ -83,7 +83,7 @@ def test_related_order_accepts_unqualified_name_in_same_module() -> None:
 def test_related_order_unresolved_target_raises_importerror_through_lazy_mixin() -> None:
     """Unresolvable strings surface the raw ``ImportError`` from the mixin.
 
-    Pins the contract the finalizer's ``_bind_ordersets`` subpass depends on
+    Pins the contract the finalizer's ``orderset_binder`` subpass depends on
     - the finalizer rewraps this ``ImportError`` as ``ConfigurationError``
     with a typed message; the primitive raises the underlying
     error unchanged so the finalizer's wrap is observable.

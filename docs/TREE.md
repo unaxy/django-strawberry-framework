@@ -230,6 +230,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── filters/    # Filtering subsystem - declarative ``FilterSet`` classes that become GraphQL ``filter:`` arguments.
 │   ├── base.py                   # Filter primitives + ``RelatedFilter``.
 │   ├── factories.py              # Filter input-class BFS factory.
+│   ├── finalizer.py              # Filter family's phase-2.5 binding: its expansion, its audits and its binder.
 │   ├── form_binding.py           # Bind normalized filter values through the actual consumer form and widget readers.
 │   ├── inputs.py                 # Filter input namespace, lookup-name scaffolding, and shape converters.
 │   └── sets.py                   # ``FilterSet`` + ``FilterSetMetaclass`` - declaration, validation, and the apply pipeline.
@@ -270,6 +271,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── orders/    # Ordering subsystem - declarative ``OrderSet`` classes that become GraphQL ``orderBy:`` arguments.
 │   ├── base.py                   # ``RelatedOrder`` - the nested-path ordering primitive.
 │   ├── factories.py              # Order input-class BFS factory.
+│   ├── finalizer.py              # Order family's phase-2.5 binding: its expansion, its audit and its binder.
 │   ├── inputs.py                 # Order input namespace, direction enum, and input-data adapters.
 │   └── sets.py                   # ``OrderSet`` + ``OrderSetMetaclass`` - declaration, validation, and the apply pipeline.
 ├── rest_framework/    # DRF serializer mutations: generated inputs, conversion, binding, and execution behind an import guard.
@@ -371,6 +373,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── filters/    # Filtering subsystem - declarative ``FilterSet`` classes that become GraphQL ``filter:`` arguments.
 │   ├── base.py                   # Filter primitives + ``RelatedFilter``.
 │   ├── factories.py              # Filter input-class BFS factory.
+│   ├── finalizer.py              # Filter family's phase-2.5 binding: its expansion, its audits and its binder.
 │   ├── form_binding.py           # Bind normalized filter values through the actual consumer form and widget readers.
 │   ├── inputs.py                 # Filter input namespace, lookup-name scaffolding, and shape converters.
 │   └── sets.py                   # ``FilterSet`` + ``FilterSetMetaclass`` - declaration, validation, and the apply pipeline.
@@ -412,6 +415,7 @@ django_strawberry_framework/    # Public API of django-strawberry-framework, a D
 ├── orders/    # Ordering subsystem - declarative ``OrderSet`` classes that become GraphQL ``orderBy:`` arguments.
 │   ├── base.py                   # ``RelatedOrder`` - the nested-path ordering primitive.
 │   ├── factories.py              # Order input-class BFS factory.
+│   ├── finalizer.py              # Order family's phase-2.5 binding: its expansion, its audit and its binder.
 │   ├── inputs.py                 # Order input namespace, direction enum, and input-data adapters.
 │   └── sets.py                   # ``OrderSet`` + ``OrderSetMetaclass`` - declaration, validation, and the apply pipeline.
 ├── permissions/    # planned by TODO-BETA-066-0.1.4 - Cascade-permission package migration plus opt-in node-sentinel redaction (``Meta.redaction_mode``).
@@ -663,7 +667,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_definition_order.py  # Declaration-order traps and Relay id-annotation rules no GraphQL request observes.
 │   ├── test_definition_order_schema.py  # Schema-build tests for definition-order-independent DjangoType finalization.
 │   ├── test_definition_relations.py  # DjangoTypeDefinition tests for related-target lookup, GraphQL naming, and Relay ID detection.
-│   ├── test_finalizer.py         # Finalizer malformed-state boundaries.
+│   ├── test_finalizer.py         # Finalizer malformed-state boundaries and the sidecar family bind order.
 │   ├── test_generic_foreign_key.py  # DjangoType tests for GenericForeignKey rejection and GenericRelation support.
 │   ├── test_relations.py         # PendingRelationAnnotation tests for the sentinel annotation repr.
 │   ├── test_relay_interfaces.py  # DjangoType Relay interface tests for Node wiring and resolver contracts.
@@ -1069,7 +1073,7 @@ tests/    # Package, integration, and repository-tool tests for django_strawberr
 │   ├── test_definition_order.py  # Declaration-order traps and Relay id-annotation rules no GraphQL request observes.
 │   ├── test_definition_order_schema.py  # Schema-build tests for definition-order-independent DjangoType finalization.
 │   ├── test_definition_relations.py  # DjangoTypeDefinition tests for related-target lookup, GraphQL naming, and Relay ID detection.
-│   ├── test_finalizer.py         # Finalizer malformed-state boundaries.
+│   ├── test_finalizer.py         # Finalizer malformed-state boundaries and the sidecar family bind order.
 │   ├── test_generic_foreign_key.py  # DjangoType tests for GenericForeignKey rejection and GenericRelation support.
 │   ├── test_relations.py         # PendingRelationAnnotation tests for the sentinel annotation repr.
 │   ├── test_relay_interfaces.py  # DjangoType Relay interface tests for Node wiring and resolver contracts.

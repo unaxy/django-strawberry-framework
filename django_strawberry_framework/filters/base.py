@@ -1261,7 +1261,7 @@ def copied_declared_filter(
     ``via`` names the ``RelatedFilter`` attributes the filter was reached through,
     outermost first and joined by ``, then``, when it was. Two callers copy: the
     finalizer's audit of every published table a wired set serves
-    (``types/finalizer.py::_audit_filter_copies``) and a ``RelatedFilter`` expansion,
+    (``filters/finalizer.py::_audit_filter_copies``) and a ``RelatedFilter`` expansion,
     naming the one declaration it copies through (``filters/sets.py::_expand_related_filter``).
     """
     try:
@@ -2425,7 +2425,7 @@ def _globalid_target(
     resolves nothing. Rows no definition answers for resolve from their model once the
     registry is stable (``registry.is_finalized()``, or ``stable``: the finalizer's
     build-time audit asks once every type is collected and its strategy stamped,
-    ``types/finalizer.py::_audit_globalid_filter_strategies``, so the build resolves
+    ``filters/finalizer.py::_audit_globalid_filter_strategies``, so the build resolves
     the definition a request resolves): an unbound set instance (a ``RelatedFilter``
     target no ``DjangoType`` wires, a subclass of a wired set included) from its
     model's registry primary (``registry.get``), the type its relation leaves are

@@ -188,6 +188,7 @@ from strawberry.types.base import (
 from typing_extensions import override
 
 from django_strawberry_framework import DjangoModelPermission, DjangoSchema, DjangoType
+from django_strawberry_framework.orders import OrderSet, order_input_type
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing.relay import global_id_for
 from django_strawberry_framework.utils._narrowing import (
@@ -1058,6 +1059,33 @@ def declare_products_primaries() -> tuple[type[DjangoType], type[DjangoType]]:
             primary = True
 
     return CategoryT, ItemT
+
+
+def declare_orphan_genre_order() -> type[OrderSet]:
+    """Reference an ``OrderSet`` over ``library.Genre`` that no type serves.
+
+    The order family's bind refuses the orphan, after the mutation and form binds ran.
+    """
+
+    class OrphanGenreOrder(OrderSet):
+        class Meta:
+            model = Genre
+            fields = ("name",)
+
+    _ = order_input_type(OrphanGenreOrder)
+    return OrphanGenreOrder
+
+
+def serve_genre_order(orderset: type[OrderSet]) -> type[DjangoType]:
+    """Declare the ``DjangoType`` serving ``orderset``: the consumer's fix for an orphan."""
+
+    class GenreOrderOwner(DjangoType):
+        class Meta:
+            model = Genre
+            fields = ("id", "name")
+            orderset_class = orderset
+
+    return GenreOrderOwner
 
 
 def make_relay_target() -> tuple[type[Genre], type[DjangoType]]:
