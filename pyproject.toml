@@ -709,11 +709,12 @@ exclude_lines = [
 # counts) plus every type expression Python keeps as a string, read as code: vulture
 # reads no string (jendrikseipp/vulture#216), so a bare ``uv run vulture`` reports each
 # import named only in a quoted annotation, ``cast`` target or ``TypeVar`` bound.
-# The gate holds 90% confidence: unused arguments, unreachable code and unused imports.
+# The gate holds 100% confidence for now: unused arguments and unreachable code (90 adds
+# unused imports, which ruff's F401 already checks).
 # The 60% level reports names read through ``getattr`` and framework hooks, so that
 # audit is read by hand: ``uv run python scripts/check_dead_code.py --min-confidence 60``.
 paths = ["django_strawberry_framework", "tests", "examples", "scripts"]
-min_confidence = 90
+min_confidence = 100
 
 [tool.typos.files]
 # Walk hidden files too (`.github/workflows/*`, `.pre-commit-config.yaml`, `.claude/agents/*`):

@@ -73,7 +73,7 @@ repos:
         require_serial: true
 
       - id: vulture
-        name: vulture (unused arguments, unreachable code, unused imports)
+        name: vulture (unused arguments and unreachable code)
         entry: uv run python scripts/check_dead_code.py
         language: system
         # The script runs vulture with quoted type expressions read as code.
