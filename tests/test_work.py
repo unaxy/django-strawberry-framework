@@ -4730,28 +4730,39 @@ def test_a_proc_census_skips_an_own_login_daemon_it_cannot_read(
     assert work._proc_users(proc, target, others_shut_out=True) == ["77"]
 
 
-def test_foreground_ssh_agent_requires_the_stock_user_service(
+@pytest.mark.parametrize("comm", ["ssh-agent", "systemd"])
+def test_unreadable_login_process_requires_the_matching_active_service(
+    comm: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target = tmp_path / "copy"
     target.mkdir()
     proc = _fake_proc(tmp_path, target, with_self=True)
-    _fake_process(proc, 78, tmp_path, "ssh-agent", b"/usr/bin/ssh-agent\0-D\0")
-    entry = proc / "78"
     uid = os.getuid()
+    manager = f"/user.slice/user-{uid}.slice/user@{uid}.service"
+    properties = ["ActiveState=active", "MainPID=78"]
+    if comm == "systemd":
+        command = b"/usr/lib/systemd/systemd\0--user\0--deserialize=18\0"
+        group = f"{manager}/init.scope"
+        properties += [
+            "FragmentPath=/usr/lib/systemd/system/user@.service",
+            f"ControlGroup={manager}",
+        ]
+    else:
+        command = b"/usr/bin/ssh-agent\0-D\0"
+        group = f"{manager}/app.slice/ssh-agent.service"
+        properties += [
+            "FragmentPath=/usr/lib/systemd/user/ssh-agent.service",
+            "DropInPaths=",
+            f"ControlGroup={group}",
+            f"WorkingDirectory=!{Path.home()}",
+        ]
+    _fake_process(proc, 78, tmp_path, comm, command)
+    entry = proc / "78"
     _hide_cwd(monkeypatch, entry, uid)
-    group = f"/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/ssh-agent.service"
     cgroup = entry / "cgroup"
     _ = cgroup.write_text(f"0::{group}\n")
-    properties = [
-        "ActiveState=active",
-        "FragmentPath=/usr/lib/systemd/user/ssh-agent.service",
-        "DropInPaths=",
-        "MainPID=78",
-        f"ControlGroup={group}",
-        f"WorkingDirectory=!{Path.home()}",
-    ]
 
     def show(*_args: object, **_kwargs: object) -> str:
         return "\n".join(properties)
@@ -4762,6 +4773,9 @@ def test_foreground_ssh_agent_requires_the_stock_user_service(
         properties[index] = value + "changed"
         assert isinstance(work._proc_users(proc, target, others_shut_out=True), work.CensusGap)
         properties[index] = value
+    _ = (entry / "cmdline").write_bytes(command + b"--extra\0")
+    assert isinstance(work._proc_users(proc, target, others_shut_out=True), work.CensusGap)
+    _ = (entry / "cmdline").write_bytes(command)
     _ = cgroup.write_text("0::/other.scope\n")
     assert isinstance(work._proc_users(proc, target, others_shut_out=True), work.CensusGap)
 

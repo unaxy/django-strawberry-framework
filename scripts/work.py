@@ -515,7 +515,8 @@ or holds credentials or capabilities the caller lacks, which every Linux
 login starts (``systemd --user``, ``(sd-pam)``, ``sshd-session``,
 ``ssh-agent``): an own process is skipped only when its ``comm`` and
 ``cmdline``, which stay readable, name one of ``CENSUS_SKIPPED_DAEMONS``
-or systemd confirms the stock user ssh-agent via ``_systemd_ssh_agent``,
+or ``_systemd_login_service`` confirms the foreground ssh-agent or a re-executed
+user manager against its active systemd unit,
 login and agent daemons that run no user's work and hold no file under their
 folder. Another user's process it cannot read (and ``lsof`` never lists) is
 skipped only while a folder above the copy is this user's and closed to
@@ -3290,27 +3291,41 @@ def _proc_command(entry: Path) -> tuple[str, str] | None:
     )
 
 
-def _systemd_ssh_agent(entry: Path) -> bool:
-    """Distinguish the stock user service from a foreground agent started in a copy."""
+def _systemd_login_service(entry: Path, comm: str, cmdline: str) -> bool:
+    """Verify the foreground agent or a re-executed user manager against its live unit."""
     uid = os.getuid()
-    group = f"/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/ssh-agent.service"
+    manager = f"/user.slice/user-{uid}.slice/user@{uid}.service"
+    expected = {"MainPID": entry.name, "ActiveState": "active"}
+    if comm == "ssh-agent" and cmdline == "/usr/bin/ssh-agent -D":
+        group = f"{manager}/app.slice/ssh-agent.service"
+        unit = ["--user", "show", "ssh-agent.service"]
+        expected.update(
+            FragmentPath="/usr/lib/systemd/user/ssh-agent.service",
+            DropInPaths="",
+            ControlGroup=group,
+        )
+    elif comm == "systemd" and re.fullmatch(
+        r"(?:/usr)?/lib/systemd/systemd --user --deserialize=[0-9]+",
+        cmdline,
+    ):
+        # After a re-exec the manager keeps its PID in the unit's init.scope.
+        group = f"{manager}/init.scope"
+        unit = ["show", f"user@{uid}.service"]
+        expected.update(
+            FragmentPath="/usr/lib/systemd/system/user@.service",
+            ControlGroup=manager,
+        )
+    else:
+        return False
     try:
         if (entry / "cgroup").read_text().splitlines() != [f"0::{group}"]:
             return False
-        expected = {
-            "MainPID": entry.name,
-            "ActiveState": "active",
-            "FragmentPath": "/usr/lib/systemd/user/ssh-agent.service",
-            "DropInPaths": "",
-            "ControlGroup": group,
-            "WorkingDirectory": f"!{Path.home()}",
-        }
+        if comm == "ssh-agent":
+            expected["WorkingDirectory"] = f"!{Path.home()}"
         output = subprocess.check_output(
             [
                 "systemctl",
-                "--user",
-                "show",
-                "ssh-agent.service",
+                *unit,
                 "--all",
                 "--property=" + ",".join(expected),
             ],
@@ -3332,7 +3347,7 @@ def _unreadable_gap(entry: Path, *, others_shut_out: bool) -> CensusGap | None:
 
     Another user's is skipped while ``others_shut_out`` (``.work`` is ``0700``, so no other
     non-root user can be inside), one of this user's own only when it is a daemon of
-    :data:`CENSUS_SKIPPED_DAEMONS` or the verified user service :func:`_systemd_ssh_agent`.
+    :data:`CENSUS_SKIPPED_DAEMONS` or verified by :func:`_systemd_login_service`.
     """
     try:
         own = entry.stat().st_uid == os.getuid()
@@ -3348,11 +3363,7 @@ def _unreadable_gap(entry: Path, *, others_shut_out: bool) -> CensusGap | None:
         daemon = CENSUS_SKIPPED_DAEMONS.get(comm)
         if daemon is not None and daemon.fullmatch(cmdline) is not None:
             return None
-        if (
-            comm == "ssh-agent"
-            and cmdline == "/usr/bin/ssh-agent -D"
-            and _systemd_ssh_agent(entry)
-        ):
+        if _systemd_login_service(entry, comm, cmdline):
             return None
         whose = "one of this user's own processes that is not a known login daemon"
     else:
