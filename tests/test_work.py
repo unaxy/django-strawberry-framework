@@ -4730,6 +4730,42 @@ def test_a_proc_census_skips_an_own_login_daemon_it_cannot_read(
     assert work._proc_users(proc, target, others_shut_out=True) == ["77"]
 
 
+def test_foreground_ssh_agent_requires_the_stock_user_service(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "copy"
+    target.mkdir()
+    proc = _fake_proc(tmp_path, target, with_self=True)
+    _fake_process(proc, 78, tmp_path, "ssh-agent", b"/usr/bin/ssh-agent\0-D\0")
+    entry = proc / "78"
+    uid = os.getuid()
+    _hide_cwd(monkeypatch, entry, uid)
+    group = f"/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/ssh-agent.service"
+    cgroup = entry / "cgroup"
+    _ = cgroup.write_text(f"0::{group}\n")
+    properties = [
+        "ActiveState=active",
+        "FragmentPath=/usr/lib/systemd/user/ssh-agent.service",
+        "DropInPaths=",
+        "MainPID=78",
+        f"ControlGroup={group}",
+        f"WorkingDirectory=!{Path.home()}",
+    ]
+
+    def show(*_args: object, **_kwargs: object) -> str:
+        return "\n".join(properties)
+
+    monkeypatch.setattr(subprocess, "check_output", show)
+    assert work._proc_users(proc, target, others_shut_out=True) == ["77"]
+    for index, value in enumerate(properties):
+        properties[index] = value + "changed"
+        assert isinstance(work._proc_users(proc, target, others_shut_out=True), work.CensusGap)
+        properties[index] = value
+    _ = cgroup.write_text("0::/other.scope\n")
+    assert isinstance(work._proc_users(proc, target, others_shut_out=True), work.CensusGap)
+
+
 @pytest.mark.parametrize(
     ("comm", "cmdline", "shown"),
     [

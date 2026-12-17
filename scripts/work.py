@@ -514,7 +514,8 @@ and command). The kernel hides the folder of a process that is not dumpable
 or holds credentials or capabilities the caller lacks, which every Linux
 login starts (``systemd --user``, ``(sd-pam)``, ``sshd-session``,
 ``ssh-agent``): an own process is skipped only when its ``comm`` and
-``cmdline``, which stay readable, name one of ``CENSUS_SKIPPED_DAEMONS``,
+``cmdline``, which stay readable, name one of ``CENSUS_SKIPPED_DAEMONS``
+or systemd confirms the stock user ssh-agent via ``_systemd_ssh_agent``,
 login and agent daemons that run no user's work and hold no file under their
 folder. Another user's process it cannot read (and ``lsof`` never lists) is
 skipped only while a folder above the copy is this user's and closed to
@@ -3254,8 +3255,8 @@ CENSUS_SKIPPED_DAEMONS: dict[str, re.Pattern[str]] = {
     "sshd-session": re.compile(r"sshd-session: \S+@(?:pts/\d+|notty)"),
     # The same process before OpenSSH 9.8.
     "sshd": re.compile(r"sshd: \S+@(?:pts/\d+|notty)"),
-    # OpenSSH also runs project-local agents. Only this known GCR session invocation, with
-    # its socket in the user's XDG runtime folder, is a login helper; other forms stay gaps.
+    # OpenSSH also runs project-local agents. This known GCR session invocation, with
+    # its socket in the user's XDG runtime folder, is identifiable without systemd.
     "ssh-agent": re.compile(r"/usr/bin/ssh-agent -D -a /run/user/[0-9]+/gcr/\.ssh"),
     # Key agents: setgid, not dumpable or holding a capability to guard the keys they keep in
     # memory; their sockets live in the runtime or GnuPG folder; a forking start moves to /.
@@ -3289,12 +3290,49 @@ def _proc_command(entry: Path) -> tuple[str, str] | None:
     )
 
 
+def _systemd_ssh_agent(entry: Path) -> bool:
+    """Distinguish the stock user service from a foreground agent started in a copy."""
+    uid = os.getuid()
+    group = f"/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/ssh-agent.service"
+    try:
+        if (entry / "cgroup").read_text().splitlines() != [f"0::{group}"]:
+            return False
+        expected = {
+            "MainPID": entry.name,
+            "ActiveState": "active",
+            "FragmentPath": "/usr/lib/systemd/user/ssh-agent.service",
+            "DropInPaths": "",
+            "ControlGroup": group,
+            "WorkingDirectory": f"!{Path.home()}",
+        }
+        output = subprocess.check_output(
+            [
+                "systemctl",
+                "--user",
+                "show",
+                "ssh-agent.service",
+                "--all",
+                "--property=" + ",".join(expected),
+            ],
+            text=True,
+            timeout=3,
+        )
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        UnicodeError,
+        RuntimeError,
+    ):
+        return False
+    return sorted(output.splitlines()) == sorted(f"{k}={v}" for k, v in expected.items())
+
+
 def _unreadable_gap(entry: Path, *, others_shut_out: bool) -> CensusGap | None:
     """Return the gap a process whose cwd cannot be read leaves; ``None`` when it is skipped.
 
     Another user's is skipped while ``others_shut_out`` (``.work`` is ``0700``, so no other
     non-root user can be inside), one of this user's own only when it is a daemon of
-    :data:`CENSUS_SKIPPED_DAEMONS`.
+    :data:`CENSUS_SKIPPED_DAEMONS` or the verified user service :func:`_systemd_ssh_agent`.
     """
     try:
         own = entry.stat().st_uid == os.getuid()
@@ -3309,6 +3347,12 @@ def _unreadable_gap(entry: Path, *, others_shut_out: bool) -> CensusGap | None:
     if own:
         daemon = CENSUS_SKIPPED_DAEMONS.get(comm)
         if daemon is not None and daemon.fullmatch(cmdline) is not None:
+            return None
+        if (
+            comm == "ssh-agent"
+            and cmdline == "/usr/bin/ssh-agent -D"
+            and _systemd_ssh_agent(entry)
+        ):
             return None
         whose = "one of this user's own processes that is not a known login daemon"
     else:
