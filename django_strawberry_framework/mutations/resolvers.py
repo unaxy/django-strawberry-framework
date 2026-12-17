@@ -471,10 +471,10 @@ def run_write_pipeline_sync(
             check_instance_write_alias(locate_target.model, using, instance)
 
         # The IMMUTABLE authorization snapshot - captured immediately after the
-        # locate, BEFORE the permission hook (the first consumer-controlled code)
-        # can touch the mutable located instance. Everything downstream that
-        # claims "the authorized row" compares against THIS value, never against
-        # the live ``instance.pk`` a hook could have re-pointed.
+        # locate, BEFORE the permission hook can touch the mutable located
+        # instance. Everything downstream that claims "the authorized row"
+        # compares against THIS value, never against the live ``instance.pk`` a
+        # hook could have re-pointed.
         authorized_pk = None if instance is None else pk_of(instance)
         pipeline_context.authorized_pk = authorized_pk
 
@@ -486,11 +486,15 @@ def run_write_pipeline_sync(
         # promises the pipeline never resolves the lazy user or touches an auth
         # backend, so it grants no auth-alias access at all.
         auth_aliases = resolve_auth_aliases() if meta.permission_classes else frozenset[str]()
-        # The alias guard spans EVERY consumer-reachable phase (permission,
-        # decode, validation, write, re-fetch): any SQL statement on a
-        # non-pinned connection - read or write, with or without signals -
-        # raises before it executes, so a hook cannot write (or probe) through
-        # another database and escape the pinned transaction.
+        # The alias guard spans the phases from the permission check until this
+        # function returns (permission, decode, validation, write, re-fetch,
+        # payload construction); the locate above, which runs the target type's
+        # ``get_queryset``, precedes it, and GraphQL completion of the returned
+        # payload follows it. Inside it
+        # any SQL statement on a non-pinned connection - read or write, with or
+        # without signals - raises before it executes, so a hook in those phases
+        # cannot write (or probe) through another database and escape the
+        # pinned transaction.
         with pipeline_alias_guard(mutation_cls.__name__, using):
             # The authorization phase permits read-only auth-alias queries for
             # exactly this call, then closes: decode / hooks / validation cannot
@@ -1305,7 +1309,7 @@ def _model_write_step(
         return StepFailure(clean_errors)
 
     # The pinned-alias WRITE phase opens for exactly the save + M2M assignment:
-    # everything before this point (full_clean included) is database-read-only
+    # the guarded phases before it (full_clean included) are database-read-only
     # under the pipeline's phased alias guard.
     with pipeline_write_phase():
         if instance is None:

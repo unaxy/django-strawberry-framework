@@ -111,8 +111,7 @@ _QuerySetT = TypeVar("_QuerySetT", bound="QuerySet[models.Model, object]")
 
 # The alias of the completion-spanning transaction ``DjangoSchema``'s execution
 # context opened for the mutation field currently executing. ``None`` means no
-# managed transaction is open - i.e. the schema serving this operation is NOT a
-# ``DjangoSchema`` - and the pipeline must refuse to write. A ``ContextVar`` so
+# managed transaction is open, and the pipeline must refuse to write. A ``ContextVar`` so
 # the flag follows the request across the ``sync_to_async`` boundary (asgiref
 # copies the context into its worker thread) without threading a parameter
 # through every resolver seam. This module lives in ``utils/`` (not
@@ -134,12 +133,14 @@ _WRITE_PIPELINE: ContextVar[WriteAliasContext | None] = ContextVar(
     default=None,
 )
 
-# The plain-``strawberry.Schema`` refusal (fires BEFORE any database work).
+# The refusal when no managed transaction is open (fires BEFORE any database work).
 _UNMANAGED_SCHEMA_MESSAGE = (
-    "{name} must be executed through django_strawberry_framework.DjangoSchema. A plain "
-    "strawberry.Schema commits the mutation's transaction when the resolver returns - BEFORE "
-    "GraphQL response completion - so a completion failure would leave the write committed "
-    "behind a null response. Build the schema as DjangoSchema(query=..., mutation=...)."
+    "{name} refuses to write: no generated-mutation transaction is open. "
+    "django_strawberry_framework.DjangoSchema opens one for each generated mutation field of "
+    "the schema's root Mutation type, through DjangoMutationExecutionContext (or a subclass "
+    "passed as execution_context_class=), and holds it open through GraphQL response "
+    "completion so a completion failure rolls the write back. Expose the mutation with "
+    "DjangoMutationField on the Mutation type of a DjangoSchema(query=..., mutation=...)."
 )
 
 
@@ -149,7 +150,7 @@ class WriteAliasContext:
 
     ``authorized_pk`` is the IMMUTABLE authorization snapshot the pipeline
     captures immediately after the update locate - BEFORE the permission hook
-    or any other consumer-controlled code can touch the (mutable) located
+    or any later consumer-controlled code can touch the (mutable) located
     instance. ``None`` for create (no located row). The write flavors compare
     their saved result against THIS value, never against the live
     ``instance.pk`` a hook could have re-pointed.
@@ -163,11 +164,11 @@ class WriteAliasContext:
     differently.
 
     ``write_phase`` is the pipeline-phase flag ``pipeline_alias_guard`` consults:
-    ``False`` (the default) means the operation is in a database-READ-ONLY phase
-    (permission checks, decoding, hooks, validation, save-kwargs preparation) and
-    write SQL on the PINNED alias is rejected too; the flavor write steps flip it
-    ``True`` via ``pipeline_write_phase()`` for exactly the duration of their
-    actual save / delete call.
+    ``False`` (the default) means that, while the guard is installed, the operation
+    is in a database-READ-ONLY phase (permission checks, decoding, hooks, validation,
+    save-kwargs preparation) and write SQL on the PINNED alias is rejected too; the
+    flavor write steps flip it ``True`` via ``pipeline_write_phase()`` for exactly
+    the duration of their actual save / delete call.
 
     ``auth_aliases`` scopes the ONE narrow non-pinned exception
     the guard grants: while ``authorization_phase()`` is open (only around the
@@ -261,10 +262,11 @@ def pipeline_write_phase() -> Generator[None, None, None]:
     Entered by the flavor write steps around exactly the statement-issuing write
     (``Model.save()`` + the M2M assignment, the form's save, ``serializer.save()``,
     ``instance.delete()``) and consulted by ``pipeline_alias_guard``'s pinned-alias
-    wrapper: outside this block the whole pipeline is database-READ-ONLY, so a
-    permission method, a hook, or a validator that issues write SQL - even on the
-    CORRECT alias - fails loudly instead of committing a side effect the phase
-    contract says cannot exist yet.
+    wrapper: outside this block the guarded phases (from the permission check until
+    the pipeline resolver returns) are database-READ-ONLY, so a permission method, a
+    hook, or a validator that issues write SQL there - even on the CORRECT alias -
+    fails loudly instead of committing a side effect the phase contract says cannot
+    exist yet.
     """
     context = require_write_pipeline()
     previous = context.write_phase
@@ -483,7 +485,7 @@ def is_read_only_sql(sql: object) -> bool:
 def make_cross_alias_save_guard(alias: str, *, actor: str, recourse: str) -> Callable[..., None]:
     """Build the thread-scoped ``pre_save`` receiver rejecting a cross-alias save.
 
-    The ``pre_save`` cross-alias blocker of the pipeline-wide guard
+    The ``pre_save`` cross-alias blocker of the pipeline's alias guard
     (``pipeline_alias_guard``). ``Model.save()`` on a non-pinned alias would
     escape the mutation's transaction (it could not be rolled back with it), so
     the guard connects this receiver to give the save path a clearer, earlier
@@ -514,10 +516,13 @@ def make_cross_alias_save_guard(alias: str, *, actor: str, recourse: str) -> Cal
 def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
     """Police the pipeline's SQL by alias AND phase (fail closed).
 
-    Installed by the pipeline skeletons around the consumer-reachable phases
-    (permission hook, decode, validation, write, re-fetch), so consumer code
-    anywhere in the pipeline - not just inside ``serializer.save()`` - cannot
-    write through another database alias and escape the pinned transaction:
+    Installed by the pipeline skeletons around the phases from the permission
+    hook until the pipeline resolver returns (permission hook, decode, validation,
+    write, re-fetch), so consumer code in those phases - not just inside
+    ``serializer.save()`` - cannot write through another database alias and escape
+    the pinned transaction. The update / delete locate, which runs the target
+    type's ``get_queryset``, precedes it, and GraphQL completion of the payload
+    follows it:
 
     - **Non-pinned connections reject EVERY statement** - with ONE narrow,
       phase-scoped exception. No read-vs-write classification is attempted
@@ -534,7 +539,7 @@ def pipeline_alias_guard(owner: str, alias: str) -> Generator[None, None, None]:
       not by reading the SQL. The exception closes when authorization returns, so
       decode / hooks / validation cannot reach the auth alias at all.
     - **The pinned connection is phased.** Outside the flavor write step
-      (``pipeline_write_phase()``), the pipeline is database-read-only:
+      (``pipeline_write_phase()``), the guarded phases are database-read-only:
       permission checks, decoding, hooks, validation, and save-kwargs
       preparation may read but never write, so a statement that is not
       read-only by the conservative ``is_read_only_sql`` allow-list is rejected.

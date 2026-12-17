@@ -2569,9 +2569,9 @@ def test_pipeline_alias_guard_rejects_every_statement_on_non_pinned_alias() -> N
 
     A lexical read/write keyword test is bypassable (leading SQL comments, PostgreSQL
     ``EXPLAIN ANALYZE UPDATE`` which executes the write, write-capable functions invoked
-    through ``SELECT``), so the guard installed around the pipeline's consumer-reachable
-    phases raises on EVERY statement issued on a non-pinned alias - reads included - and
-    is removed once the guarded phase exits.
+    through ``SELECT``), so the guard installed around the pipeline's phases from the
+    permission check on raises on EVERY statement issued on a non-pinned alias - reads
+    included - and is removed once the guarded phase exits.
     """
     extra = dict(connections.databases["default"])
     extra["NAME"] = ":memory:"

@@ -19,7 +19,9 @@ The success-side contract (a serializable payload still commits, and serial
 top-level mutation fields keep independent transactions) is pinned alongside, as is the
 mutation root's ``__typename`` meta-field, which carries no mutation class and resolves
 as a plain field, and the refusal of a generated mutation that a plain
-``strawberry.Schema`` serves.
+``strawberry.Schema`` serves, or that a ``DjangoSchema`` reaches with no window open
+(on a namespace type a plain root field returns, or under an execution context not
+derived from ``DjangoMutationExecutionContext``).
 Async colour uses a module-local ``/graphql-async/`` mount (``graphql_client.py``'s posts
 are sync-only).
 """
@@ -32,6 +34,7 @@ from typing import TYPE_CHECKING
 import pytest
 import strawberry
 from apps.products import models
+from apps.products import schema as products_schema
 from apps.products.services import create_users, seed_data
 from asgiref.sync import sync_to_async
 from config import schema as config_schema
@@ -50,8 +53,9 @@ from graphql_client import (
     response_json,
     schema_view,
 )
+from strawberry.schema.schema import StrawberryGraphQLCoreExecutionContext
 
-from django_strawberry_framework import strawberry_config
+from django_strawberry_framework import DjangoMutationField, DjangoSchema, strawberry_config
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.testing.relay import global_id_for
@@ -510,7 +514,104 @@ _plain_schema_graphql_view = schema_view(
 )
 
 
-urlpatterns = [*_MOUNT.urlpatterns, path("graphql-plain/", _plain_schema_graphql_view)]
+@strawberry.type(name="ItemWrites")
+class _ItemWrites:
+    """A namespace type holding fakeshop's generated ``updateItem`` off the root ``Mutation``."""
+
+    update_item = DjangoMutationField(products_schema.UpdateItem)
+
+
+@strawberry.type(name="Mutation")
+class _NamespacedMutation:
+    """A root ``Mutation`` reaching ``updateItem`` only through its ``items`` namespace."""
+
+    @strawberry.field
+    def items(self) -> _ItemWrites:
+        return _ItemWrites()
+
+
+#: A ``DjangoSchema`` serving ``updateItem`` on the namespace type. Masking is off so the
+#: refusal travels as raised, as it does from the plain schema, which installs no policy.
+_namespaced_graphql_view = schema_view(
+    lambda: DjangoSchema(
+        query=config_schema.Query,
+        mutation=_NamespacedMutation,
+        config=strawberry_config(),
+        error_policy={"enabled": False},
+    ),
+)
+
+
+#: A ``DjangoSchema`` over fakeshop's ``Mutation`` with Strawberry's own execution context,
+#: which no generated-mutation window derives from.
+_stock_context_graphql_view = schema_view(
+    lambda: DjangoSchema(
+        query=config_schema.Query,
+        mutation=config_schema.Mutation,
+        config=strawberry_config(),
+        execution_context_class=StrawberryGraphQLCoreExecutionContext,
+        error_policy={"enabled": False},
+    ),
+)
+
+
+urlpatterns = [
+    *_MOUNT.urlpatterns,
+    path("graphql-plain/", _plain_schema_graphql_view),
+    path("graphql-namespaced/", _namespaced_graphql_view),
+    path("graphql-stock-context/", _stock_context_graphql_view),
+]
+
+_NAMESPACED_UPDATE_ITEM = """
+mutation($id: ID!, $d: ItemPartialInput!) {
+  items {
+    updateItem(id: $id, data: $d) {
+      node { id name }
+      errors { field messages }
+    }
+  }
+}
+"""
+
+#: The refusal ``open_write_pipeline`` raises when no generated-mutation window is open.
+_NO_WINDOW_REFUSAL = (
+    "UpdateItem refuses to write: no generated-mutation transaction is open. "
+    "django_strawberry_framework.DjangoSchema opens one for each generated mutation field of "
+    "the schema's root Mutation type, through DjangoMutationExecutionContext (or a subclass "
+    "passed as execution_context_class=), and holds it open through GraphQL response "
+    "completion so a completion failure rolls the write back. Expose the mutation with "
+    "DjangoMutationField on the Mutation type of a DjangoSchema(query=..., mutation=...)."
+)
+
+
+def _assert_refused_before_writing(route: str, document: str, label: str) -> None:
+    """Post a permitted ``updateItem`` to ``route``: the refusal, and the row keeps its name."""
+    create_users(1)
+    seed_data(1)
+    client = _login_with_perm("view_item_1", "view_category", "change_item")
+    category_pk = _prepare_category(f"{label}-category")
+    item_pk = _prepare_item(f"{label}-item", category_pk)
+    variables = {"id": _global_id("products.item", item_pk), "d": {"name": "written"}}
+
+    with override_settings(ROOT_URLCONF=__name__):
+        res = TestClient(client=client).query(
+            document,
+            variables=variables,
+            assert_no_errors=False,
+            url=route,
+        )
+
+    payload = response_json(res.response)
+    assert payload["data"] is None, payload
+    assert [json_at(error, "message") for error in json_list(payload, "errors")] == [
+        _NO_WINDOW_REFUSAL,
+    ], payload
+    assert _stored_item_name(item_pk) == f"{label}-item"
+
+    # The remedy the refusal names: the root Mutation field of the shipped DjangoSchema writes.
+    remedied = TestClient(client=client).query(_UPDATE_ITEM, variables=variables)
+    assert json_at(response_json(remedied.response), "data", "updateItem", "errors") == []
+    assert _stored_item_name(item_pk) == "written"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -523,32 +624,31 @@ def test_plain_strawberry_schema_refuses_generated_mutations_before_writing() ->
     the permitted ``updateItem`` is a top-level error naming the fix, and the row keeps
     its name. A plain schema installs no error policy, so the message travels as raised.
     """
-    create_users(1)
-    seed_data(1)
-    client = _login_with_perm("view_item_1", "view_category", "change_item")
-    category_pk = _prepare_category("plain-schema-category")
-    item_pk = _prepare_item("plain-schema-item", category_pk)
+    _assert_refused_before_writing("/graphql-plain/", _UPDATE_ITEM, "plain-schema")
 
-    with override_settings(ROOT_URLCONF=__name__):
-        res = TestClient(client=client).query(
-            _UPDATE_ITEM,
-            variables={"id": _global_id("products.item", item_pk), "d": {"name": "written"}},
-            assert_no_errors=False,
-            url="/graphql-plain/",
-        )
 
-    payload = response_json(res.response)
-    assert payload["data"] is None, payload
-    assert [json_at(error, "message") for error in json_list(payload, "errors")] == [
-        (
-            "UpdateItem must be executed through django_strawberry_framework.DjangoSchema. A "
-            "plain strawberry.Schema commits the mutation's transaction when the resolver "
-            "returns - BEFORE GraphQL response completion - so a completion failure would leave "
-            "the write committed behind a null response. Build the schema as "
-            "DjangoSchema(query=..., mutation=...)."
-        ),
-    ], payload
-    assert _stored_item_name(item_pk) == "plain-schema-item"
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    ("route", "document"),
+    [
+        pytest.param("/graphql-namespaced/", _NAMESPACED_UPDATE_ITEM, id="namespace-type"),
+        pytest.param("/graphql-stock-context/", _UPDATE_ITEM, id="stock-execution-context"),
+    ],
+)
+def test_a_django_schema_with_no_generated_mutation_window_refuses_before_writing(
+    route: str,
+    document: str,
+) -> None:
+    """A ``DjangoSchema`` that opens no window for a generated mutation refuses it, naming why.
+
+    The window is opened by ``DjangoMutationExecutionContext`` for a generated field of the
+    root ``Mutation`` type, so ``updateItem`` on a namespace type a plain root field
+    returns, or under an execution context not derived from it, reaches the pipeline
+    with none open. The refusal names
+    that requirement, a generated field of a ``DjangoSchema``'s root ``Mutation`` type
+    under ``DjangoMutationExecutionContext`` or a subclass, and the row keeps its name.
+    """
+    _assert_refused_before_writing(route, document, route.strip("/"))
 
 
 async def _post_async(

@@ -26,7 +26,7 @@ class SerializerHookContext:
     - ``write_alias`` - the pipeline's pinned write alias; a hook that queries
       routes through it so the read joins the one transaction.
     - ``instance_pk`` - the authorized target's pk SNAPSHOT (captured immediately
-      after the locate, before any consumer code ran); ``None`` on create.
+      after the locate, before the permission check); ``None`` on create.
     """
 
     operation: str

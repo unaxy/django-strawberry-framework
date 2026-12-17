@@ -156,9 +156,10 @@ def delete_after_authorization(monkeypatch: pytest.MonkeyPatch) -> DeleteAfterAu
 
     The concurrent delete is SIMULATED on the request's own connection: the wrapped
     ``check_permission`` runs the mutation's real authorization, then ``delete()`` inside
-    ``pipeline_write_phase`` (the pipeline is database-read-only before its write, and the
-    stand-in writer borrows the write seam), so it lands after the locate and before the
-    write, outside any savepoint the write opens, and rolls back with the transaction.
+    ``pipeline_write_phase`` (the guarded phases are database-read-only before the
+    write, and the stand-in writer borrows the write seam), so it lands after the locate
+    and before the write, outside any savepoint the write opens, and rolls back with the
+    transaction.
     ``mutation_cls`` is read off its schema module at test time, the class the rebuilt
     schema serves. The armed classes are restored at teardown.
     """

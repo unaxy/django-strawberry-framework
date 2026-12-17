@@ -1234,11 +1234,11 @@ def _serializer_write_step(
     pipeline = require_write_pipeline()
     alias = pipeline.alias
     # The authorized pk is an IMMUTABLE snapshot captured by the pipeline skeleton
-    # immediately after the locate - BEFORE the permission hook, the first
-    # consumer-controlled code, could touch the mutable located instance (a live
-    # ``instance.pk`` read here would already be too late: a malicious permission
-    # method runs before this step). A direct (skeleton-less) invocation falls back
-    # to snapshotting at step entry - still before any of THIS step's hooks run.
+    # immediately after the locate - BEFORE the permission hook could touch the
+    # mutable located instance (a live ``instance.pk`` read here would already be
+    # too late: a malicious permission method runs before this step). A direct
+    # (skeleton-less) invocation falls back to snapshotting at step entry - still
+    # before any of THIS step's hooks run.
     authorized_pk = pipeline.authorized_pk
     if authorized_pk is None and instance is not None:
         authorized_pk = pk_of(instance)
@@ -1254,7 +1254,9 @@ def _serializer_write_step(
     # ``is_valid()`` with its author validators, the save-kwargs hook, and ``save()``): every
     # actual write of the backing model is recorded for the update conflict check and the
     # integrity diagnosis. Cross-alias writes (signal-less paths included) are the pipeline
-    # skeleton's ``pipeline_alias_guard``, which spans this step and every other phase.
+    # skeleton's ``pipeline_alias_guard``, which spans this step and the other phases from
+    # the permission check until the pipeline resolver returns; the update locate and its
+    # router re-check run before it.
     model = backing_model_of(mutation_cls._mutation_meta)
     with _write_witness(model) as witness:
         return _guarded_serializer_write(
@@ -1456,8 +1458,8 @@ def _guarded_serializer_write(
                 hook_context=hook_context,
             ),
         )
-        # The write phase opens for exactly ``serializer.save()``; everything
-        # before this point was database-read-only under the phased alias guard.
+        # The write phase opens for exactly ``serializer.save()``; the guarded
+        # phases before it were database-read-only under the phased alias guard.
         with pipeline_write_phase():
             saved = _saved(serializer, save_kwargs)
 

@@ -1808,10 +1808,12 @@ shared leaf-error constructors in `utils/errors.py` (`field_error`,
 `join_error_path`); the serializer flavor calls both and re-implements neither.
 
 **The transaction boundary is a guarded, phase-separated pipeline, not a bare
-`transaction.atomic()`.** Every consumer-reachable phase — the permission hook, decode,
-hooks, validation, write, and re-fetch, for all three write flavors and delete — runs
-under a pipeline-wide **alias guard**
-([`utils/write_transaction.py`][utils-write-transaction]`::pipeline_alias_guard`): an
+`transaction.atomic()`.** Every phase from the permission hook until the pipeline
+resolver returns — the permission hook, decode, hooks, validation, write, and re-fetch,
+for all three write flavors and delete — runs under an **alias guard**
+([`utils/write_transaction.py`][utils-write-transaction]`::pipeline_alias_guard`; the
+locate below, which runs the target type's `get_queryset`, precedes it, and GraphQL
+completion of the payload follows it): an
 `execute_wrapper` on every non-pinned configured connection rejects **every** SQL
 statement, with deliberately **no read/write classification** (a lexical keyword test is
 bypassable — leading SQL comments, PostgreSQL `EXPLAIN ANALYZE UPDATE`, write-capable
@@ -1875,8 +1877,8 @@ The pipeline steps:
    has no instance lookup. This is the **only** decode that precedes authorization, and
    it is a `GlobalID` decode of the mutation's *own* `id:` argument — never a relation
    visibility probe. **The pipeline skeleton snapshots the authorized pk immediately after
-   the locate** — before the permission hook, the first consumer-controlled code, can
-   touch the mutable located instance — and publishes it on the write-pipeline context
+   the locate** — before the permission hook can touch the mutable located instance —
+   and publishes it on the write-pipeline context
    ([`utils/write_transaction.py`][utils-write-transaction]`::WriteAliasContext.authorized_pk`).
    The located row's other field values are not snapshotted: a permission method, hook or
    validator that mutates the instance is trusted application code, and DRF's `update()`
