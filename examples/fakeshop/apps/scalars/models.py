@@ -69,11 +69,11 @@ field's error before any of them runs.
 ``DatedEntrySpecimen`` holds a text column under each of Django's date checks against one
 ``DateTimeField``: ``slug`` is ``unique_for_date``, ``edition`` ``unique_for_year`` and
 ``issue`` ``unique_for_month`` of ``published_at``. Django bounds the ``unique_for_date`` /
-``unique_for_year`` year in the current time zone and projects each bound onto the
-connection's, so a stored instant in year 9999 west of UTC (or year 1 east of it) is a year
-SQLite cannot bound. Its ``span`` is a ``TextDurationField``, a ``DurationField`` the scalars
-schema maps to a text scalar through a ``SCALAR_MAP`` entry, so text past ``timedelta``'s
-range reaches every write flavor's own parse.
+``unique_for_year`` year in the current time zone and SQLite, MySQL and Oracle project each
+bound onto the connection's, so a stored instant in year 9999 west of UTC (or year 1 east of
+it) is a year SQLite cannot bound. Its ``span`` is a ``TextDurationField``, a
+``DurationField`` the scalars schema maps to a text scalar through a ``SCALAR_MAP`` entry, so
+text past ``timedelta``'s range reaches every write flavor's own parse.
 """
 
 from __future__ import annotations

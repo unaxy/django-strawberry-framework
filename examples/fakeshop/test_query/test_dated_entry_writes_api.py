@@ -9,13 +9,14 @@ is written through ``createDatedEntrySpecimen`` / ``updateDatedEntrySpecimen``
 ``DatedEntrySpecimenSerializer``).
 
 Django bounds a ``unique_for_date`` / ``unique_for_year`` check's year in the current time zone
-(the zone ``timezone.activate`` set, not ``TIME_ZONE``) and SQLite projects each bound onto
+(the zone ``timezone.activate`` set, else ``TIME_ZONE``) and SQLite projects each bound onto
 UTC, so a storable ``publishedAt`` in year 9999 under a zone west of UTC, or in year 1 under
 one east of it, is a year the check cannot bound. The model and form flavors answer the
 ``publishedAt`` ``invalid`` ``FieldError`` ("Enter a date whose whole year the current time
 zone can represent."), once for both checks, with nothing written, on create, update, sync and
-async; an update omitting ``publishedAt`` over such a stored value answers it under ``slug``,
-the field the date check validates (and, on the form, which validates the whole row, under
+async, and the same with no zone activated under a ``TIME_ZONE`` west of UTC; an update
+omitting ``publishedAt`` over such a stored value answers it under ``slug``, the field the
+date check validates (and, on the form, which validates the whole row, under
 ``edition`` too). The serializer flavor's guarded DRF validators answer ``publishedAt``'s
 ``invalid`` error ("Enter a value the database can represent."). A ``unique_for_month`` check
 binds no year bound: an update writing ``issue`` alone over such a stored value is written on
@@ -204,6 +205,24 @@ def test_year_the_current_time_zone_cannot_bound_is_the_field_error(
 
     assert payload == _unbounded_year(flavor, root)
     assert _slugs() == ([] if row is None else ["stored"])
+
+
+@_SQLITE
+@pytest.mark.django_db
+@pytest.mark.parametrize("flavor", list(_FLAVORS))
+def test_year_the_default_time_zone_cannot_bound_is_the_field_error(flavor: str) -> None:
+    """With no zone activated, ``TIME_ZONE`` is the current zone that bounds the year.
+
+    A ``publishedAt`` in year 9999 under a ``TIME_ZONE`` west of UTC, nothing activated, is
+    the same ``publishedAt`` error an activated zone west of UTC answers, written nowhere.
+    """
+    timezone.deactivate()
+    with override_settings(TIME_ZONE="America/New_York"):
+        assert timezone.get_current_timezone_name() == "America/New_York"
+        root, payload = _write(flavor, "create", {"publishedAt": "9999-06-01T00:00:00+00:00"})
+
+    assert payload == _unbounded_year(flavor, root)
+    assert _slugs() == []
 
 
 @_SQLITE

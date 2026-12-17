@@ -392,12 +392,12 @@ def date_checks_guarded(
     calls the original once per check, with that one check, its model's default manager
     handing Django's own body a queryset whose query carries ``guard_query`` with the
     check's date field as its one source. Django bounds a ``__year`` lookup's year in the
-    current time zone (``timezone.activate`` decides, not ``TIME_ZONE``) and projects each
-    bound onto the connection's time zone, where year 9999 west of UTC, or year 1 east of
-    it, overflows: that refusal, and only one compiling a lookup the check's query builds
-    on the date field, is the check's ``invalid`` ``UNBOUNDED_YEAR_IN_ZONE_MESSAGE``
-    error, keyed to the date field when ``provided`` names it, else to the field the check
-    validates. ``answer`` takes that key and error
+    current time zone (the one ``timezone.activate`` set, else ``TIME_ZONE``) and SQLite,
+    MySQL and Oracle project each bound onto the connection's time zone, where year 9999
+    west of UTC, or year 1 east of it, overflows: that refusal, and only one compiling a
+    lookup the check's query builds on the date field, is the check's ``invalid``
+    ``UNBOUNDED_YEAR_IN_ZONE_MESSAGE`` error, keyed to the date field when ``provided`` names
+    it, else to the field the check validates. ``answer`` takes that key and error
     and returns the errors the check reports (the model flavor reports it, the
     ``ModelForm`` flavor adds it to the form itself); a key refused once is answered once.
     Any other error, a ``unique_for_month`` check's included, is Django's own, and the

@@ -674,8 +674,9 @@ UNREPRESENTABLE_IN_ZONE_MESSAGE = "Enter a value the current time zone can repre
 
 #: The message a ``unique_for_date`` / ``unique_for_year`` date check answers when the
 #: current time zone cannot bound the datetime's year: Django bounds the year in that zone
-#: and projects each bound onto the connection's time zone, where year 9999 west of UTC, or
-#: year 1 east of it, leaves years 1..9999 (``utils/query_bind.py::date_checks_guarded``).
+#: and SQLite, MySQL and Oracle project each bound onto the connection's time zone, where
+#: year 9999 west of UTC, or year 1 east of it, leaves years 1..9999
+#: (``utils/query_bind.py::date_checks_guarded``).
 UNBOUNDED_YEAR_IN_ZONE_MESSAGE = (
     "Enter a date whose whole year the current time zone can represent."
 )

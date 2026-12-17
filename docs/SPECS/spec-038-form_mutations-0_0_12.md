@@ -1994,7 +1994,7 @@ whose own docstring pins it and which every write flavor rides.
    `django_strawberry_framework/utils/query_bind.py::date_checks_guarded` (on an audited
    `Model._perform_date_checks` body; any other runs unguarded), the per-query
    `guard_query` the serializer flavor's validators carry: Django bounds a `__year`
-   lookup's year in the current time zone (`timezone.activate`, not `TIME_ZONE`) and SQLite,
+   lookup's year in the current time zone (`timezone.activate`, else `TIME_ZONE`) and SQLite,
    MySQL and Oracle project each bound onto the connection's time zone, so a storable
    datetime in year 9999 west of UTC or year 1 east of it is added as the date field's
    `invalid` error `"Enter a date whose whole year the current time zone can represent."`
@@ -3347,11 +3347,13 @@ behavior reachable through `/graphql/`, package tests own internals.
     past its digits included
     (`examples/fakeshop/test_query/test_scalars_mutation_api.py::test_value_a_uniqueness_check_would_bind_is_the_field_error`,
     `examples/fakeshop/test_query/test_scalars_mutation_api.py::test_form_decimal_postgresql_numeric_endpoint_under_a_conditional_constraint`);
-    a date check whose year the activated zone cannot bound answered as the date field's
+    a date check whose year the activated zone (with none activated, `TIME_ZONE`)
+    cannot bound answered as the date field's
     `invalid` error, the validated fields' on an update omitting it, and duration text
     past `timedelta`'s range as `forms.DurationField`'s `overflow` error, live, sync and
     async
     (`examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_year_the_current_time_zone_cannot_bound_is_the_field_error`,
+    `examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_year_the_default_time_zone_cannot_bound_is_the_field_error`,
     `examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_update_omitting_a_stored_unbounded_year_is_the_validated_fields_error`,
     `examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_span_text_no_timedelta_holds_is_the_field_error`,
     `examples/fakeshop/test_query/test_dated_entry_writes_api.py::test_async_write_answers_the_same_errors`);
