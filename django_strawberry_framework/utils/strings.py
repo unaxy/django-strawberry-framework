@@ -46,7 +46,8 @@ def pascal_case(name: str) -> str:
     Capitalizing segments can fold case, so ``my_HTTP`` and ``my_http``
     both yield ``MyHttp``. Collapsing interior separators can also
     produce the same stem, as ``category_name`` and ``category__name``
-    both yield ``CategoryName``.
+    both yield ``CategoryName``. Keeping a digit-leading segment's text
+    can too, as ``code_2_x`` and ``code_2X`` both yield ``Code_2X``.
 
     For generated inputs, ``utils/inputs.py::claim_generated_type_name``
     handles shared names. Matching shapes merge. Conflicting shapes

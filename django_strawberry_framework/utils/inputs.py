@@ -1360,9 +1360,9 @@ def build_strawberry_input_class(
     ``strawberry.input(name=...)`` stores ``name`` on the definition; without it the
     decorator derives the name from the class name and recases underscore-digit stems
     (``...Field_2FilterInputType`` -> ``...Field2filterinputtype``), colliding with a sibling
-    ``...Field2FilterInputType``. The stem is not injective (``pascal_case`` drops letter
-    case and collapses interior underscore runs, and a set name joined to a member stem
-    can spell another set's name), so two declarations can still derive one name;
+    ``...Field2FilterInputType``. The stem is not injective (``utils/strings.py::pascal_case``
+    gives distinct names one stem, and a set name joined to a member stem can spell
+    another set's name), so two declarations can still derive one name;
     ``claim_generated_type_name`` gives each shape its own identity, refusing two shapes
     from one set at finalize and two from separate declarations in a schema serving both.
     """
@@ -1660,9 +1660,9 @@ class _TypeNameVariant:
 
 # Every generated input class takes its GraphQL type name from a declaration name
 # (a set, model, form or serializer class) plus member stems and a suffix, so two
-# declarations can derive one name: ``utils/strings.py::pascal_case`` drops letter
-# case and collapses interior underscore runs, and a set name followed by a member
-# stem concatenates (``BookFilter`` + ``SetCode`` = ``BookFilterSet`` + ``Code``).
+# declarations can derive one name: ``utils/strings.py::pascal_case`` gives distinct
+# names one stem, and a set name followed by a member stem concatenates
+# (``BookFilter`` + ``SetCode`` = ``BookFilterSet`` + ``Code``).
 # ``build_strawberry_input_class`` gives every class it builds this module, and
 # Strawberry treats two classes of one qualname and module as one type (its
 # ``is_same_type_definition``), keeping the first and dropping the other with no
@@ -1749,10 +1749,8 @@ def _claim_cause(prior: _TypeNameClaim, claim: _TypeNameClaim) -> str:
             "A member's nested input name joins the set name and the member's PascalCase "
             "stem, so another set/member split spells the same name."
         )
-    # Two members of one set: their input attributes are distinct and carry no
-    # interior underscore run (``flatten_lookup_path``), and ``pascal_case``
-    # capitalizes every segment, so equal stems differ only in letter case.
-    return "The member names differ only in letter case, which the PascalCase stem drops."
+    # Two members of one set: one set name and one suffix, so their stems are equal.
+    return "Both member names convert to one PascalCase stem."
 
 
 def _type_name_collision_message(name: str, prior: _TypeNameClaim, claim: _TypeNameClaim) -> str:

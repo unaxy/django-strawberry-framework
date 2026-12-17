@@ -426,6 +426,21 @@ def _prefix_case_variant_members() -> type[FilterSet]:
     return PrefixCaseFilter
 
 
+def _digit_segment_members() -> type[FilterSet]:
+    """``code_2_x`` and ``CODE_2X`` mint one bag name though they differ by more than case."""
+
+    class DigitSegmentFilter(FilterSet):
+        code_2_x = CharFilter(field_name="name")
+        CODE_2X = CharFilter(field_name="name", lookup_expr="icontains")
+
+        class Meta:
+            model = library_models.Branch
+            fields = []
+
+    _node_over(library_models.Branch, DigitSegmentFilter, "name")
+    return DigitSegmentFilter
+
+
 def _declared_and_flat_members() -> type[FilterSet]:
     """A declared ``Branch_name`` and the flat ``branch__name`` path mint one bag name."""
 
@@ -494,7 +509,7 @@ def test_case_variant_members_ranging_one_axis_share_one_bag() -> None:
     assert (bags["Price"]).__qualname__ == (bags["price"]).__qualname__
 
 
-_CASE_CAUSE = "The member names differ only in letter case, which the PascalCase stem drops."
+_STEM_CAUSE = "Both member names convert to one PascalCase stem."
 
 
 @pytest.mark.parametrize(
@@ -511,7 +526,7 @@ _CASE_CAUSE = "The member names differ only in letter case, which the PascalCase
             "CaseFilterPriceFilterInputType",
             "member 'Price'",
             "member 'price'",
-            _CASE_CAUSE,
+            _STEM_CAUSE,
             id="case-variant",
         ),
         pytest.param(
@@ -519,7 +534,7 @@ _CASE_CAUSE = "The member names differ only in letter case, which the PascalCase
             "PrefixCaseFilterMyPriceFilterInputType",
             "member 'MY_price'",
             "member 'my_price'",
-            _CASE_CAUSE,
+            _STEM_CAUSE,
             id="prefix-case-variant",
         ),
         pytest.param(
@@ -527,7 +542,7 @@ _CASE_CAUSE = "The member names differ only in letter case, which the PascalCase
             "RangeCaseFilterPriceFilterInputType",
             "member 'Price'",
             "member 'price'",
-            _CASE_CAUSE,
+            _STEM_CAUSE,
             id="range-case-variant",
         ),
         pytest.param(
@@ -535,8 +550,16 @@ _CASE_CAUSE = "The member names differ only in letter case, which the PascalCase
             "FlatShelfFilterBranchNameFilterInputType",
             "member 'Branch_name'",
             "member 'branch_name'",
-            _CASE_CAUSE,
+            _STEM_CAUSE,
             id="declared-and-flat",
+        ),
+        pytest.param(
+            _digit_segment_members,
+            "DigitSegmentFilterCode_2XFilterInputType",
+            "member 'code_2_x'",
+            "member 'CODE_2X'",
+            _STEM_CAUSE,
+            id="digit-segment",
         ),
     ],
 )
