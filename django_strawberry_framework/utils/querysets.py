@@ -794,8 +794,9 @@ def normalize_query_source(source: object) -> NormalizedSource:
     The single Manager-to-QuerySet coercion shared by every resolver surface
     that accepts a consumer-supplied source (``DjangoListField`` /
     ``DjangoConnectionField`` consumer ``resolver=`` returns, the optimizer
-    middleware's root return). A ``Manager`` (the ``Model.objects`` shorthand)
-    becomes a fresh unevaluated ``QuerySet`` via ``.all()``; a ``QuerySet``
+    middleware's root return). A manager (the ``Model.objects`` shorthand; any
+    ``BaseManager``, ``is_manager``) becomes a fresh unevaluated ``QuerySet`` via
+    ``.all()``; a ``QuerySet``
     passes through; a non-queryset iterable (a Python list / generator) passes
     through unchanged with ``is_queryset=False`` so the caller can short-circuit
     (pass it through, or raise its own GraphQL-specific error before pagination).
@@ -813,7 +814,7 @@ def normalize_query_source(source: object) -> NormalizedSource:
     directly returns a list / generator. Under the asynchronous executor each caller
     hands it a ``Manager`` already coerced in a worker (``manager_queryset_async``).
     """
-    if isinstance(source, models.Manager):
+    if is_manager(source):
         return _coerced_manager_queryset(source), True
     if isinstance(source, models.QuerySet):
         return source, True
@@ -821,7 +822,7 @@ def normalize_query_source(source: object) -> NormalizedSource:
 
 
 async def manager_queryset_async(source: object) -> object:
-    """Return ``source`` with a ``Manager`` coerced to its ``QuerySet`` in a ``sync_to_async`` worker.
+    """Return ``source`` with a manager (``is_manager``) coerced to its ``QuerySet`` in a worker.
 
     The asynchronous executor's coercion of a consumer source, run before
     ``normalize_query_source`` sees it: a consumer ``resolver=``'s return on a list
@@ -832,7 +833,7 @@ async def manager_queryset_async(source: object) -> object:
     one thread-sensitive worker. A ``QuerySet`` or any other source comes back
     unchanged, with no hop.
     """
-    if isinstance(source, models.Manager):
+    if is_manager(source):
         return await sync_to_async(_coerced_manager_queryset)(source)
     return source
 
@@ -2146,7 +2147,7 @@ def _window_filter_detail(query: sql.Query) -> str:
 
 
 def _coerced_manager_queryset(
-    manager: models.Manager[models.Model],
+    manager: BaseManager[models.Model],
 ) -> models.QuerySet[models.Model]:
     """Coerce a ``Manager`` to its ``QuerySet``, or fail closed when ``all()`` is not one.
 

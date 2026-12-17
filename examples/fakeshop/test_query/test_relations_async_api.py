@@ -70,7 +70,8 @@ strictness reports it before the manager is built, a loaded NULL key included.
 
 A ``Manager`` handed to the package is coerced to its ``QuerySet`` in one worker hop under
 async: a list or connection field's consumer ``resolver=`` return (plain ``def`` or
-``async def``), an optimized root's return and a ``get_queryset`` hook's result. A deferred
+``async def``), an optimized root's return and a ``get_queryset`` hook's result, a
+``BaseManager`` subclass outside ``Manager`` (as ``BaseManager.from_queryset`` builds) included. A deferred
 branch's ``loans_lent`` manager reloads its ``isil`` key in ``all()``, whichever route left
 the key unloaded (``.defer``, ``.only``, a ``Prefetch`` queryset one level up, the parent
 type's ``get_queryset``), so each row reads under async as under sync, statement for statement.
@@ -92,6 +93,7 @@ from config import schema as config_schema
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.db.models import Model, Prefetch, QuerySet
+from django.db.models.manager import BaseManager
 from django.utils.functional import SimpleLazyObject
 from graphql_client import (
     JSONObject,
@@ -1374,6 +1376,102 @@ def test_list_field_resolver_returning_a_related_manager_reads_its_parent_throug
     tables = ("library_branch", "library_interlibraryloan", *["library_branch"] * lenders)
     assert len(sql) == len(tables)
     assert all(f'FROM "{t}"' in stmt for t, stmt in zip(tables, sql, strict=True))
+
+
+class _ReadingLoanManager(BaseManager[models.InterlibraryLoan]):
+    """A project manager subclassing ``BaseManager``, so no ``Manager`` instance.
+
+    ``BaseManager.from_queryset`` builds such a class. Its ``get_queryset`` reads the
+    database, as a project manager's may, so ``all()`` raises on the event loop.
+    """
+
+    @override
+    def get_queryset(self) -> QuerySet[models.InterlibraryLoan]:
+        _ = models.Branch.objects.exists()
+        return models.InterlibraryLoan.objects.all()
+
+
+def _reading_loan_manager() -> _ReadingLoanManager:
+    """An ``InterlibraryLoan`` manager of ``_ReadingLoanManager``'s class, unrouted."""
+    manager = _ReadingLoanManager()
+    manager.model = models.InterlibraryLoan
+    return manager
+
+
+@pytest.mark.parametrize(
+    "surface",
+    [
+        "list",
+        "connection",
+        "root",
+        "hook",
+    ],
+)
+@pytest.mark.parametrize("executor", ["sync", "async"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db(transaction=True)
+def test_a_manager_outside_manager_is_coerced_where_a_manager_is_over_http(
+    surface: str,
+    executor: str,
+) -> None:
+    """A manager subclassing ``BaseManager`` outside ``Manager`` is a manager source on every route.
+
+    A list or connection ``resolver=`` return, an optimized root's return and a
+    ``get_queryset`` result are coerced to the manager's queryset (in a worker hop under
+    async, where its ``get_queryset`` reads the database): the list and connection read
+    their loans through the type's hook, which hides ``Second volume``.
+    """
+    _ = _seed_lending_branch()
+
+    def hide_second(_cls: type[DjangoType], queryset: QuerySet[Model], _info: object) -> object:
+        if surface == "hook":
+            return _reading_loan_manager()
+        return queryset.exclude(title=_LENT_TITLES[1])
+
+    loan_type = make_django_type(
+        "ManagedLoanType",
+        models.InterlibraryLoan,
+        ("id", "title"),
+        node=surface == "connection",
+        namespace_extra={"get_queryset": classmethod(hide_second)},
+    )
+    finalize_django_types()
+
+    def lent(root: object, info: strawberry.Info[object, object]) -> object:
+        del root, info
+        return _reading_loan_manager()
+
+    field: object = (
+        DjangoConnectionField(loan_type, resolver=lent)
+        if surface == "connection"
+        else strawberry.field(resolver=lent)
+        if surface == "root"
+        else DjangoListField(loan_type, resolver=None if surface == "hook" else lent)
+    )
+    annotation = DjangoConnection[loan_type] if surface == "connection" else list[loan_type]
+    query = strawberry.type(
+        type("Query", (), {"__annotations__": {"lent": annotation}, "lent": field}),
+    )
+    optimizer = DjangoOptimizerExtension()
+    schema = DjangoSchema(
+        query=query,
+        config=strawberry_config(),
+        extensions=[lambda: optimizer] if surface == "root" else [],
+        error_policy={"enabled": False},
+    )
+    post = async_to_sync(_post_async) if executor == "async" else _MOUNT.payload
+    selection = "edges { node { title } }" if surface == "connection" else "title"
+    payload = post(schema, f"{{ lent {{ {selection} }} }}")
+
+    assert payload.get("errors") is None, payload
+    served = json_at(payload, "data", "lent")
+    rows = (
+        [json_at(edge, "node") for edge in json_list(served, "edges")]
+        if surface == "connection"
+        else json_list(payload, "data", "lent")
+    )
+    titles = _LENT_TITLES if surface in {"root", "hook"} else _LENT_TITLES[:1]
+    assert [json_str(row, "title") for row in rows] == titles
 
 
 @pytest.mark.parametrize(

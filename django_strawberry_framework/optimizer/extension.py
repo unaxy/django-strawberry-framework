@@ -83,6 +83,7 @@ from django_strawberry_framework.utils.connections import (
 )
 from django_strawberry_framework.utils.execution_mode import operation_is_async
 from django_strawberry_framework.utils.querysets import (
+    is_manager,
     manager_queryset_async,
     normalize_query_source,
 )
@@ -962,7 +963,7 @@ class DjangoOptimizerExtension(_OperationBoundExtension[_OptimizerOperationState
         result = _next(root, info, *args, **kwargs)
         if read_attr(info.path, "prev") is not None:
             return result
-        if operation_is_async() and isinstance(result, models.Manager):
+        if operation_is_async() and is_manager(result):
             # Its ``all()`` can query, so it is coerced in a worker first.
             result = manager_queryset_async(result)
         if is_awaitable(result):

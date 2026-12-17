@@ -154,6 +154,7 @@ from .utils.querysets import (
     apply_type_visibility_async,
     apply_type_visibility_sync,
     base_queryset,
+    is_manager,
     manager_queryset_async,
     prepared_resolver_source,
     reject_async_iterable_in_sync_context,
@@ -1942,7 +1943,7 @@ def _pipeline_for_executor(
     keeps the synchronous executor under a running loop refusing exactly the
     sources it cannot complete, as the list field's sync wrapper does.
     """
-    if isinstance(source, (models.QuerySet, models.Manager)) and async_execution():
+    if (isinstance(source, models.QuerySet) or is_manager(source)) and async_execution():
         return _pipeline_async(
             target_type,
             source,

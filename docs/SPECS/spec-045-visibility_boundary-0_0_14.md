@@ -137,7 +137,8 @@ alias and the candidate is unrouted). The clone keeps the candidate's own
 `QuerySet` class, so a hook calls its project's queryset methods on its input and
 a project method chains after the cascade; it is never the object the hook holds,
 so the surface never composes onto, windows or evaluates the hook's own object.
-A `Manager` return is coerced once through `.all()` (in a `sync_to_async` worker
+A `Manager` return (any `BaseManager`, a `BaseManager.from_queryset` class's included)
+is coerced once through `.all()` (in a `sync_to_async` worker
 on the async runner), and a `Manager` whose
 `all()` returns something other than a `QuerySet` fails closed rather than being
 taken for the plain-iterable bypass. The cascade
@@ -434,6 +435,10 @@ The seal / row-survival matrix (maintainer-invoked gates only, per `AGENTS.md`):
   path and its class-preserving narrowing.
 - `tests/optimizer/test_walker.py` — the walker's plain-list-relation and
   nested-connection child policies.
+- `examples/fakeshop/test_query/test_relations_async_api.py::test_a_manager_outside_manager_is_coerced_where_a_manager_is_over_http`
+  — a `BaseManager` subclass outside `Manager` returned by a list or connection
+  `resolver=`, an optimized root or a `get_queryset` hook is coerced, on the sync
+  and the async view.
 - [`examples/fakeshop/test_query/test_window_visibility_api.py`][window-visibility-tests]
   — the `windowed` refusal on every read and write surface (optimizer on and off,
   async), at every message site, a sliced windowed hook, the served controls (a

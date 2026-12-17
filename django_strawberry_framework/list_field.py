@@ -48,6 +48,7 @@ from .utils.querysets import (
     apply_type_visibility_sync,
     base_queryset,
     is_async_only_iterable,
+    is_manager,
     manager_queryset_async,
     prepared_resolver_source,
     reject_async_iterable_in_sync_context,
@@ -814,7 +815,9 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
                         async_executor=operation_is_async(),
                     )
                     return _resolve_async_iterable(source, info, args_record)
-                if isinstance(source, (models.QuerySet, models.Manager)) and async_execution():
+                if (
+                    isinstance(source, models.QuerySet) or is_manager(source)
+                ) and async_execution():
                     return _resolve_source_async(source, info, args_record)
                 prepared = prepared_resolver_source(
                     source,
