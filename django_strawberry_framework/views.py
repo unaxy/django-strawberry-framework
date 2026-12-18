@@ -42,7 +42,9 @@ middleware chain, and
 ``middleware/request_body.py::GraphQLRequestBodyBoundaryMiddleware`` is where a
 deployment puts it: installed before its own ``CsrfViewMiddleware`` entry, it runs
 this module's boundary from ``process_view`` and the project's *configured* CSRF
-class - base or subclass - then runs in full behind it.
+class - base or subclass - then runs in full behind it. If a wrapper routes
+to another mount, that mount checks its own limit at dispatch, after the
+configured CSRF check (see :func:`_boundary_view`).
 
 A deployment that has not installed it keeps the view-owned arrangement:
 both package views mark the callback ``as_view`` returns exempt from the CSRF
@@ -96,7 +98,6 @@ from django_strawberry_framework._boundary_ordering import (
     _BOUNDARY_MARKER,
     _BOUNDARY_MOUNT,
     _CSRF_ORDERING_EXEMPTION,
-    boundary_enforced,
     consume_prepared_view,
 )
 from django_strawberry_framework._json_decode import decode_json
@@ -467,12 +468,11 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
     mount's view instance, ran ``setup``, and enforced its boundary, dispatch
     continues on that instance instead of constructing and setting up a second
     one. The opaque mount token makes the handoff exact even when ordinary
-    Django decorators copy the callback's attributes. Without it, request-local
-    cap state derived in ``setup`` could differ between the checked instance and
-    the dispatched one while the request stamp made the latter skip its own
-    boundary. ``functools.wraps`` preserves the transport's coroutine marking
-    and Django's ``view_class`` / ``view_initkwargs`` bookkeeping, which the
-    middleware still uses to prepare the instance.
+    Django decorators copy the callback's attributes. If a wrapper dispatches
+    another mount, that callback builds a fresh view and applies its own limit.
+    The chain checks the copied mount first, so both limits apply.
+    ``functools.wraps`` preserves the coroutine marking and Django's
+    ``view_class`` / ``view_initkwargs`` used to prepare the instance.
 
     ``csrf_exempt`` is the withdrawable exemption rather than a plain ``True``:
     it is false for a request whose boundary a chain entry has already run
@@ -483,7 +483,10 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
     :func:`_run_after_csrf_check` for why an exemption is what buys this
     endpoint *more* CSRF ordering rather than less, and for the two shapes that
     can still lose the ordering (a wrapper that drops the attributes, and a
-    consumer middleware that reads the body inbound).
+    consumer middleware that reads the body inbound). A third is the routed
+    wrapper above: the chain withdraws the exemption on the copied mount's
+    measurement, so on a cookie-bearing multipart POST the dispatched mount's
+    refusal follows the configured CSRF class's parse.
     """
     mount = object()
 
@@ -638,7 +641,11 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
     *after* this boundary (see
     :func:`_run_after_csrf_check`; ahead of the boundary, Django's
     ``CsrfViewMiddleware.process_view`` would parse the form to look for
-    ``csrfmiddlewaretoken``). What the gate does NOT bound is a multipart body
+    ``csrfmiddlewaretoken``). The one recognized shape outside that statement is a
+    wrapper that copies one mount's attributes and dispatches another
+    (``_boundary_view``): the chain runs the copied mount's boundary, so the
+    dispatched mount's own ``413`` comes after the chain's CSRF parse. What the
+    gate does NOT bound is a multipart body
     whose declared length is absent or understated: the counted check is skipped
     for multipart, so such a request is parsed by Django under Django's own
     upload settings and only its *control documents* are the package's business.
@@ -665,6 +672,10 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
     #: handling there. An instance attribute: Django builds one view per request.
     _parsing_query_params: bool = False
 
+    #: Only this instance's successful check of this request can be reused.
+    #: Middleware may have prepared a different mount for the same request.
+    _checked_boundary_request: HttpRequest | None = None
+
     def _enforce_request_boundary(self, request: HttpRequest) -> None:
         """Run the whole pre-CSRF, pre-parse boundary, in the one order that is safe.
 
@@ -685,16 +696,15 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
         self._enforce_request_body_limit(request)
         self._enforce_multipart_form_encoding(request)
         self._enforce_body_charset_declaration(request)
+        self._checked_boundary_request = request
 
     def _enforce_request_boundary_once(self, request: HttpRequest) -> None:
-        """Run the boundary unless the middleware chain already ran it for this request.
+        """Run the boundary unless the middleware chain already ran it on this instance.
 
-        One method for both transports, so the two ``run`` overrides cannot
-        disagree about when the view's own enforcement is redundant.
-        ``middleware/request_body.py::GraphQLRequestBodyBoundaryMiddleware`` stamps
-        the request after enforcing, and re-measuring a body that has already been
-        measured would cost a second probe or a second bounded read of bytes
-        already proven to be within the limit.
+        Both transports reuse the measurement when middleware prepared this
+        view for this request. A wrapper may dispatch a different mount after
+        middleware checked the copied callback. The fresh view then applies
+        its own limit, even though the request carries the middleware stamp.
 
         The CSRF continuation below is NOT skipped in the same way, deliberately:
         Django's own ``csrf_processing_done`` already makes a second check a no-op,
@@ -702,7 +712,7 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
         on a chain that has neither the package middleware nor
         ``CsrfViewMiddleware``.
         """
-        if boundary_enforced(request):
+        if self._checked_boundary_request is request:
             return
         self._enforce_request_boundary(request)
 
@@ -714,8 +724,8 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
         ``dispatch`` ``except HTTPException`` and comes out as the ``413``
         ``text/plain`` response the spec pins - the same translation the package's
         malformed-body ``400`` already rides. Being raised from there also puts it
-        *outside* the CSRF continuation, so a ``413`` is produced before Django's
-        token check reads ``request.POST``. Resolving the cap first means a
+        *outside* the CSRF continuation, so a ``413`` is produced before the
+        continuation's token check reads ``request.POST``. Resolving the cap first means a
         misconfigured mount fails loud on every request, GET included.
         """
         limit = _resolved_max_request_body_bytes(self.max_request_body_bytes)
@@ -1190,7 +1200,8 @@ class DjangoGraphQLView(_RequestBodyBoundaryMixin, GraphQLView[Context, RootValu
 
         The order is the contract (spec-046 Decision 7): nothing here may touch
         ``request.POST``, so an over-limit multipart request is refused before
-        Django's multipart parser or any upload handler is entered, and every
+        Django's multipart parser or any upload handler is entered (unless the
+        chain parsed it ahead of a routed wrapper; see ``_boundary_view``), and every
         request that survives the boundary still passes Django's complete CSRF
         check before Strawberry parses anything.
         """

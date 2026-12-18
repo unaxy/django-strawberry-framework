@@ -2244,7 +2244,7 @@ def _marked_callback_with_a_callable_view_class(_request: HttpRequest) -> HttpRe
 
 
 #: Every boundary run the minimal view class below received, so a row can assert
-#: the middleware ran the boundary it probed the class for.
+#: the middleware ran the boundary named by ``_BOUNDARY_METHOD``.
 _MINIMAL_BOUNDARY_RUNS: list[HttpRequest] = []
 
 
@@ -2266,7 +2266,7 @@ setattr(_MinimalBoundaryViewClass, _BOUNDARY_METHOD, _record_the_boundary_run)
 
 
 def _marked_callback_with_a_minimal_boundary_view_class(_request: HttpRequest) -> HttpResponse:
-    """A callback whose ``view_class`` carries the probed boundary and nothing else.
+    """A callback whose ``view_class`` carries the named boundary and nothing else.
 
     Unmounted on purpose: its subject is which name ``process_view`` invokes, which is
     asked of the hook directly rather than through a route.
@@ -2356,13 +2356,15 @@ async def test_the_middleware_passes_a_non_package_view_through_untouched() -> N
 
 
 async def test_the_view_does_not_measure_a_body_the_chain_already_measured() -> None:
-    """One request, one measurement: the middleware stamps and the view believes it.
+    """One request, one measurement: the middleware measures the instance it dispatches.
 
-    The stamp is not an optimization detail - re-running the boundary would cost a
-    second probe of a seekable stream or a second bounded read of bytes already
-    proven to be within the limit, on every request the endpoint serves. The
-    witness is the request object the view was handed: the mark is present, and the
-    body it carries is still the client's, byte for byte, after passing through both
+    The middleware runs the boundary on the instance it prepares, and the callback
+    dispatches that instance, whose own record of the run makes ``run`` skip a
+    second measurement - which would cost a second probe of a seekable stream or a
+    second bounded read of bytes already proven to be within the limit, on every
+    request the endpoint serves. The witness is the request object the view was
+    handed: the chain's stamp is present, the limit was measured once, and the body
+    it carries is still the client's, byte for byte, after passing through both
     owners.
     """
     seen: list[tuple[object, bytes]] = []
@@ -2701,15 +2703,15 @@ def test_a_callable_view_class_that_is_not_a_class_is_never_called() -> None:
     assert len(_VIEW_CLASS_FACTORY_CALLS) == calls_before
 
 
-def test_the_probed_boundary_method_is_the_one_the_package_views_define() -> None:
-    """The probed name and the method ``process_view`` calls are one fact.
+def test_the_named_boundary_method_is_the_one_the_package_views_define() -> None:
+    """The protocol's name and the method the package views define are one fact.
 
     ``_BOUNDARY_METHOD`` is a string naming a method defined in another module, so a
-    rename on either side of it would make the probe refuse every genuine mount and
-    leave the boundary silently unrun. Both directions fail here by name: the
-    identity assertion catches a rename of one side, and the predicate assertion
-    states the property that identity buys - a genuine mount passes recognition by
-    construction, at both transports.
+    rename on either side of it would make ``process_view`` raise ``AttributeError``
+    on every genuine mount the chain recognizes. Both directions fail here by name:
+    the identity assertion catches a rename of one side, and the predicate assertion
+    states the property that identity buys - both transports carry a callable under
+    that name.
     """
     mixin = views_module._RequestBodyBoundaryMixin
 
@@ -2718,17 +2720,14 @@ def test_the_probed_boundary_method_is_the_one_the_package_views_define() -> Non
     assert callable(getattr(AsyncDjangoGraphQLView, _BOUNDARY_METHOD, None))
 
 
-def test_the_middleware_runs_the_boundary_it_probed_the_class_for() -> None:
-    """The probed name and the invoked name are one fact, held in one place.
+def test_the_middleware_runs_the_boundary_the_protocol_names() -> None:
+    """The protocol's name and the invoked name are one fact, held in one place.
 
-    ``_BOUNDARY_METHOD`` is what makes :func:`_package_view_instance` accept a class,
-    and the whole reason to accept one is that ``process_view`` then runs that
-    boundary. Reaching it by a literal attribute access would state the name a second
-    time, and the drift two statements permit is the failure the probe exists to
-    remove: a hook that accepted a class for one name and called another would answer
-    an unhandled ``AttributeError`` for exactly the input it had just vouched for.
-    The row above pins the constant against ``views.py``; this one pins it against the
-    call site, so the three sites cannot come apart in either direction.
+    ``process_view`` invokes the boundary through ``_BOUNDARY_METHOD`` rather than a
+    literal attribute access, which would state the name a second time and let the
+    call site drift from the method ``views.py`` defines. The row above pins the
+    constant against ``views.py``; this one pins it against the call site, so the
+    three sites cannot come apart in either direction.
 
     The class is a package view in one respect only - it carries a callable installed
     under ``_BOUNDARY_METHOD`` and defines nothing else - and the row never spells the

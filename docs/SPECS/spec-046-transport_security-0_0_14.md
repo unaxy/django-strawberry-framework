@@ -608,7 +608,9 @@ DJANGO_STRAWBERRY_FRAMEWORK = {
   either by the chain, where `GraphQLRequestBodyBoundaryMiddleware` is installed, or by the
   view itself, which is `csrf_exempt` on the outside and re-enters `csrf_protect` on the inside
   of the gate
-  ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)).
+  ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)). The one
+  exception is the documented limit of a wrapper that copies one mount and dispatches another:
+  the dispatched mount's multipart check can follow the chain's CSRF parse.
   That exemption is an **ordering mechanism, not a CSRF bypass**: every request past the
   size boundary still undergoes Django's complete CSRF implementation.
 - **Non-UTF-8 request JSON gets `400`** — the same controlled response malformed JSON
@@ -944,13 +946,10 @@ request-body ceiling before `parse_json` and before schema execution:
    [`Upload` scalar][glossary-upload-scalar] path this package ships. Per-file count,
    per-file size, and aggregate size are [`DONE-047-0.0.14`][kanban]'s;
    this card's contract for multipart is the declared-size gate plus an explicit
-   statement of what it does and does not bound. **That gate really does run before
-   Django's parser**, which is a property of the CSRF ordering rather than of this step
-   alone: `CsrfViewMiddleware.process_view` reads `request.POST` for every cookie-bearing
-   POST, so without one of the two arrangements of
-   [Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)
-   the declared gate would fire only *after* `MultiPartParser` and the upload handlers had
-   already run.
+   statement of what it does and does not bound. The gate precedes Django's parser for the
+   mount the middleware recognizes or the view checks locally. If a wrapper copies one
+   mount and dispatches another, the second check can follow the CSRF parse. See
+   [Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser).
 4. **The limit is configured once, overridable per mount.** `MAX_REQUEST_BODY_BYTES` in
    `DJANGO_STRAWBERRY_FRAMEWORK`, overridden by a `max_request_body_bytes=` view kwarg —
    the constructor > setting > default precedence of the
@@ -1089,10 +1088,10 @@ application *processes*, not what the server *accepts*.
   [Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)'s
   method scoping, and the carve-out must be stated with that scope so a reader cannot read
   the looser half as the whole rule) — and, alongside it, the statement that the
-  declaration *is* nonetheless enforced before that parser and its upload handlers run,
-  which is a property of the CSRF ordering — chain-supplied or view-local — rather than of
-  the cap
-  ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)).
+  recognized mount's declared limit precedes the parser and upload handlers. Document
+  the routed-wrapper exception from
+  [Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser).
+  A different mount reached at dispatch can check its limit after CSRF parses the form.
 
 **Why this is a decision and not a documentation footnote.** The most likely failure is not
 a code bug — it is a reader concluding "routing through Django bounds the body." Django's
@@ -2098,14 +2097,15 @@ across Django 5.2 through current.
 the package ships both: the ordering is supplied by the **middleware chain** where
 `GraphQLRequestBodyBoundaryMiddleware` is installed, and by the **view itself** where it is
 not. Neither reimplements token validation, and neither adds a required `MIDDLEWARE` entry.
-Both enforce the cap and both enforce CSRF; they differ only in which class performs the check.
+Both enforce the cap and CSRF. The chain checks the mount identified by the callback.
+If a wrapper routes to another mount, the second view checks its limit at dispatch.
 
 **The chain-supplied arrangement.** `GraphQLRequestBodyBoundaryMiddleware` runs the
 whole boundary from `process_view`, which Django calls after URL resolution and before any
 later middleware's `process_view` — hence before the CSRF middleware's. It holds no policy of
 its own: it reaches the limit, the refusal statuses and the wire reasons by instantiating the
-resolved view exactly as `View.as_view` does, so the limit that applies is the mount's own
-`max_request_body_bytes`. An `HTTPException` becomes the same `text/plain` response upstream's
+resolved view exactly as `View.as_view` does, so the limit it applies is the recognized
+mount's own `max_request_body_bytes`. An `HTTPException` becomes the same `text/plain` response upstream's
 `dispatch` produces, so a client cannot tell from the response which side of the CSRF check
 refused it.
 
@@ -2171,6 +2171,15 @@ When constructing the class from those kwargs or narrowing its result to a Djang
 raises `TypeError`, the middleware declines the callback. The request stays unstamped and
 retains the view-local arrangement. This includes a dynamic wrapper whose copied `as_view`
 bookkeeping lacks the schema it supplies when building the actual package view per request.
+
+**Routed wrappers.** When `functools.wraps` copies a configured mount's attributes, the
+middleware prepares that mount and checks its cap before CSRF. If the wrapper dispatches
+another mount, the new view checks its own cap too. A request must satisfy both limits
+to proceed. On a cookie-bearing multipart POST, CSRF can parse the form before the
+second check. Without the boundary middleware, only the dispatched mount's cap applies.
+A wrapper that copies a bare `as_view()` without a schema retains view-local ordering
+because the middleware cannot construct that view.
+
 Forging the marker remains outside the threat model. Errors outside that narrow guard still
 surface. Errors from `setup` propagate, and a recognized boundary that raises anything but
 `HTTPException` surfaces that mount's own failure **exactly as it would with this middleware
@@ -2337,7 +2346,7 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
 | Slice | Where | Work | Risk profile |
 |---|---|---|---|
 | 1 | `routers.py`, `views.py`, `examples/fakeshop/config/urls.py`, `tests/test_routers.py`, `tests/test_views.py`, live tier | protocol split; required `django_application`; `websocket_url_pattern`; the package view; live middleware / Host / CSRF / header / cache / routing proofs | **HIGH** — the breaking change; every later slice builds on the shape |
-| 2 | `views.py`, `_request_body.py`, `middleware/request_body.py`, `_boundary_ordering.py`, `conf.py`, live tier, `tests/test_views.py` | cumulative cap pre-parse, measured not materialized; the one private-attribute compatibility helper and its **three** probe outcomes ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)); the two CSRF-ordering arrangements so the gate precedes `MultiPartParser` ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)); `MAX_REQUEST_BODY_BYTES` + view kwarg; the regression matrix incl. the py3.10 / Django 5.2.x floor | MED-HIGH — the measurement pins private Django internals whose seekability shape differs by interpreter, the CSRF re-entry reorders a security middleware, and multipart interaction with the [`Upload`][glossary-upload-scalar] path is the sharp edge |
+| 2 | `views.py`, `_request_body.py`, `middleware/request_body.py`, `_boundary_ordering.py`, `conf.py`, live tier, `tests/test_views.py` | cumulative cap pre-parse, measured not materialized; the one private-attribute compatibility helper and its **three** probe outcomes ([Decision 7](#decision-7--the-app-level-body-cap-lives-in-the-package-django-view-counted-not-declared)); the two CSRF arrangements that check the recognized mount before `MultiPartParser`, including the ordering limit for a wrapper that dispatches a different mount ([Decision 18](#decision-18--the-body-gate-runs-before-djangos-multipart-parser)); `MAX_REQUEST_BODY_BYTES` + view kwarg; the regression matrix incl. the py3.10 / Django 5.2.x floor | MED-HIGH — the measurement pins private Django internals whose seekability shape differs by interpreter, the CSRF re-entry reorders a security middleware, and multipart interaction with the [`Upload`][glossary-upload-scalar] path is the sharp edge |
 | 3 | `views.py` (the mixin's `parse_json` and `parse_query_params`, the charset and multipart guards, `_RawBodyRequestAdapter`), `test_products_api.py`, `test_transport_api.py`, `tests/test_views.py` | strict UTF-8 decode on the view's `parse_json`, fed by the view's own `request_adapter_class`, with its `RecursionError` and envelope refusals; the declared-`charset` refusal; the multipart control-document encoding + loss guard ([Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)) and malformed-`map` refusal | LOW-MED — the JSON-body half is measured behavior with one rejection branch; the multipart half adds a second boundary on a path Django decodes first |
 | 4 | `routers.py`, `consumers.py` (WS consumer + 2 handler pre-hooks + the derived outbound-frame adapter + the private Host validator), `utils/sessions.py`, `exceptions.py`, `auth/sessions.py`, `tests/test_routers.py` | injection seam with a validated factory contract; the shared revalidation decision function; the adapter-level outbound-frame gate, its connection-scoped actor lease and its one close code ([Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)); `DjangoWebSocketHostValidator` ([Decision 19](#decision-19--a-django-backed-websocket-host-boundary-beside-channels-origin-check)); window kwarg and its typed domain; the shared value-describer; the multi-yield revoke-mid-subscription matrix on both protocols | **HIGH** — async, per-frame, communicator-driven, and the lease is held across a send |
 | 5 | `docs/`, glossary DB, kanban DB | migration note; transport guidance; GLOSSARY + TREE regen; card wrap | mechanical breadth; **no version literal, no `CHANGELOG.md`** |
@@ -3206,7 +3215,9 @@ Every generated doc is regenerated from its source, never hand-edited.
       fire — and the ordering is shown to be an ordering mechanism and not a bypass, including
       with the global `CsrfViewMiddleware` removed. Proven in **both** arrangements: with
       `GraphQLRequestBodyBoundaryMiddleware` in the chain, and with the chain supplying nothing
-      so the view-local re-entry is what holds.
+      so the view-local re-entry is what holds. For a wrapper that copies one mount and
+      dispatches another, the chain supplies this ordering only for the copied mount.
+      The dispatched view checks its own cap if reached, potentially after the CSRF parse.
 - [ ] `GraphQLRequestBodyBoundaryMiddleware` runs a package view's boundary only for a callback
       carrying the package marker over a `view_class` that is a class and a `view_initkwargs`
       mapping; a callback it declines keeps the view-local arrangement with the cap still

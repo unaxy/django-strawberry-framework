@@ -21,32 +21,21 @@ callback's ``view_class`` bookkeeping before it runs anything. An attribute rath
 than a class check, so recognizing a package callback needs no import of the view
 classes.
 
-:data:`_BOUNDARY_ENFORCED` is stamped on the request by the boundary middleware
-once it has run that boundary (:func:`stamp_boundary_enforced`), and read through
-:func:`boundary_enforced` by that middleware's own ``process_view``, by
-``views.py::_RequestBodyBoundaryMixin._enforce_request_boundary_once`` and by
-:class:`_CsrfOrderingExemption`. It says: *this request's body has already been
-measured, by a chain participant, before anything parsed it.*
+The middleware sets :data:`_BOUNDARY_ENFORCED` through :func:`stamp_boundary_enforced`
+after checking the recognized mount. A later middleware entry and
+:class:`_CsrfOrderingExemption` read it through :func:`boundary_enforced`.
+A wrapper can dispatch another mount, so each view remembers its own check.
 
 :data:`_BOUNDARY_MOUNT` identifies one callback returned by
 ``views.py::_boundary_view``. When the middleware prepares
 that mount's view instance through Django's normal ``setup`` lifecycle, it puts
 the token and instance on the request under :data:`_BOUNDARY_PREPARED_VIEW`.
-The callback consumes only an instance carrying its own token. This makes the
-view whose boundary ran the view whose ``dispatch`` continues: request-derived
-boundary state and lifecycle side effects cannot diverge across two instances.
+The callback consumes only an instance carrying its own token. A callback for
+another mount builds a fresh instance and checks its own limit.
 
-:data:`_BOUNDARY_METHOD` is not a mark and not per-request: it is the *name* of
-the boundary method ``views.py::_RequestBodyBoundaryMixin`` defines, read by the
-boundary middleware off a marked callback's ``view_class`` before that class is
-constructed, and used again to invoke that boundary on the instance it then
-builds. It says: *this class is one whose boundary a chain entry can run.*
-It lives here for the same reason the marks do - the middleware has to recognize
-the boundary without importing the module that defines it, and a name held in the
-consumer of the protocol rather than in the protocol itself is a fact stated
-twice. Both of the middleware's uses read it from here, which is what makes the
-name the recognition accepts a class for the same name the hook runs; spelling it
-at the call site would be that second statement, and the two could then drift.
+:data:`_BOUNDARY_METHOD` names the method the middleware invokes on the prepared
+instance. The marker and Django's callback metadata identify the view. Keeping
+the method name here lets the middleware call it without importing the views.
 
 The invariant :class:`_CsrfOrderingExemption` rests on is that the stamp has one
 writer: it is written only by a chain participant that has already run the
@@ -78,10 +67,9 @@ if TYPE_CHECKING:
 #: richer than ``True``, earns it a writer / reader pair here.
 _BOUNDARY_MARKER = "graphql_request_body_boundary"
 
-#: Stamped on a request whose boundary a chain participant has already run, so
-#: the view does not measure the same body twice - and so the CSRF exemption is
-#: withdrawn for exactly the requests whose ordering the chain supplied. Written
-#: and read only through :func:`stamp_boundary_enforced` / :func:`boundary_enforced`.
+#: Records successful middleware enforcement for later middleware entries and
+#: the CSRF exemption. Access through :func:`stamp_boundary_enforced` and
+#: :func:`boundary_enforced`.
 _BOUNDARY_ENFORCED = "graphql_request_body_boundary_enforced"
 
 #: Stamped on one package callback with an opaque per-mount token, then copied by
@@ -100,14 +88,8 @@ _BOUNDARY_MOUNT = "graphql_request_body_boundary_mount"
 #: matching package callback consumes it before dispatch.
 _BOUNDARY_PREPARED_VIEW = "graphql_request_body_boundary_prepared_view"
 
-#: The name of the boundary method a package view carries, probed on a marked
-#: callback's ``view_class`` by the boundary middleware before it builds anything -
-#: and then the name it invokes on the instance it builds, so the boundary that runs
-#: is the one the probe accepted the class for.
-#: Defined by ``views.py::_RequestBodyBoundaryMixin._enforce_request_boundary`` and
-#: named here because the middleware has to recognize it without importing that
-#: module. A class carrying no callable of this name is not one whose boundary that
-#: middleware can run, whatever else it carries.
+#: The middleware invokes ``views.py::_RequestBodyBoundaryMixin._enforce_request_boundary``
+#: by this name on the instance it prepares.
 _BOUNDARY_METHOD = "_enforce_request_boundary"
 
 
@@ -124,9 +106,8 @@ def stamp_boundary_enforced(request: HttpRequest) -> None:
 def boundary_enforced(request: HttpRequest) -> bool:
     """Whether a chain participant has already run the boundary for this request.
 
-    The one reading of the enforced stamp, so its three readers cannot disagree:
-    a yes makes a later boundary middleware entry run nothing, makes the view skip
-    its own measurement, and withdraws the CSRF exemption. Any truthy stamp counts.
+    A successful check suppresses duplicate middleware work and withdraws
+    the CSRF exemption. The dispatched view tracks its own check separately.
     """
     return bool(read_attr(request, _BOUNDARY_ENFORCED, False))
 
@@ -136,8 +117,7 @@ def stamp_prepared_view(request: HttpRequest, mount: object, view: object) -> No
 
     The pack half of the prepared-view handoff. The caller holds the
     ``mount is not None`` gate and calls this only past it: a callback
-    carrying no mount takes no stamp, and its request keeps the
-    view-local arrangement. The token itself is minted per mount by
+    carrying no mount receives no prepared instance. The token itself is minted per mount by
     ``views.py::_boundary_view``, never here.
     :func:`consume_prepared_view` is the matching unpack half: exact
     2-tuple, own-token match, consumed exactly once.
@@ -153,9 +133,7 @@ def consume_prepared_view(request: HttpRequest, mount: object) -> object | None:
     own token, and it is deleted as it is read so no second callback
     can inherit it. Anything else - no stamp, a malformed stamp, a
     stamp for another mount - answers ``None``, and the caller
-    dispatches a fresh instance. The handoff is an optimization, so a
-    declined stamp degrades to the view-local arrangement, never to an
-    error.
+    dispatches a fresh instance. The fresh instance checks its own limit.
     """
     prepared = read_attr(request, _BOUNDARY_PREPARED_VIEW, None)
     if not is_exact_pair(prepared) or prepared[0] is not mount:

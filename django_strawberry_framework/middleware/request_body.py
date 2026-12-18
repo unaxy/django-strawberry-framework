@@ -50,7 +50,11 @@ proven measured. For every other request, including one whose callback this
 middleware did not recognize as a package view's, the exemption stays ``True`` and
 the view's own boundary-then-CSRF re-entry runs exactly as it does without this
 middleware. Both arrangements enforce CSRF and both enforce the cap; they differ
-only in which class performs the check.
+only in which class performs the check, with one recognized exception: a
+``functools.wraps`` copy of one mount that dispatches another is measured as the
+copied mount here, so under this middleware both mounts' caps apply (the stricter
+refuses, where the view-local arrangement applies only the dispatched one) and
+the dispatched mount's multipart refusal follows the CSRF parse.
 
 Ordering is verified rather than documented: a chain that lists this middleware
 *after* a ``CsrfViewMiddleware`` would put the parse back in front of the cap
@@ -230,12 +234,14 @@ class GraphQLRequestBodyBoundaryMiddleware:
         """Run a package view's body boundary here, before any later ``process_view``.
 
         The boundary itself is the view's, reached through an instance built and
-        set up the way ``View.as_view`` builds and sets one up, so the limit that
-        applies is the mount's own
-        ``max_request_body_bytes`` and this module states no policy. Running
-        ``setup`` before the boundary is load-bearing: a consumer subclass may
-        derive request-local boundary state there, and stamping a request after
-        checking the pre-setup instance would make the real view skip that state.
+        set up the way ``View.as_view`` builds and sets one up, so the limit this
+        hook applies is the recognized mount's own ``max_request_body_bytes`` and
+        this module states no policy (a callback that dispatches another mount is
+        recognized as the mount whose attributes it copies; see the module
+        docstring). Running ``setup`` before the boundary is load-bearing: a
+        consumer subclass may derive request-local boundary state there, and when
+        that mount's callback runs, it dispatches this instance without checking
+        again.
         A refusal
         becomes the same ``text/plain`` response upstream's ``dispatch`` produces
         for the identical ``HTTPException``, so a client cannot tell from the

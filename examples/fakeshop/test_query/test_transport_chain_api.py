@@ -7,6 +7,7 @@ while the operation runs, and that the middleware clears it afterwards.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 from collections.abc import Awaitable, Callable, Coroutine, Generator
 from typing import IO
@@ -76,6 +77,32 @@ def _partial_async(
 
     vars(wrapped)["csrf_exempt"] = vars(callback)["csrf_exempt"]
     return wrapped
+
+
+def _routed_sync(
+    copied: Callable[[HttpRequest], HttpResponseBase],
+    dispatched: Callable[[HttpRequest], HttpResponseBase],
+) -> Callable[[HttpRequest], HttpResponseBase]:
+    """Carry every attribute of ``copied`` while dispatching ``dispatched``, another mount."""
+
+    @functools.wraps(copied)
+    def routed(request: HttpRequest) -> HttpResponseBase:
+        return dispatched(request)
+
+    return routed
+
+
+def _routed_async(
+    copied: Callable[[HttpRequest], Awaitable[HttpResponseBase]],
+    dispatched: Callable[[HttpRequest], Awaitable[HttpResponseBase]],
+) -> Callable[[HttpRequest], Coroutine[object, object, HttpResponseBase]]:
+    """The async twin of :func:`_routed_sync`, a real coroutine function."""
+
+    @functools.wraps(copied)
+    async def routed(request: HttpRequest) -> HttpResponseBase:
+        return await dispatched(request)
+
+    return routed
 
 
 urlpatterns: list[URLPattern] = []
@@ -196,9 +223,17 @@ def _mounted(chain: list[str]) -> Generator[None, None, None]:
         max_request_body_bytes=_CAP,
         multipart_uploads_enabled=True,
     )
+    # A mount whose cap admits what ``_CAP`` refuses: copied onto the routed wrappers,
+    # dispatched by the strict-routed ones.
+    sync_lax = DjangoGraphQLView.as_view(schema=schema, max_request_body_bytes=8 * _CAP)
+    async_lax = AsyncDjangoGraphQLView.as_view(schema=schema, max_request_body_bytes=8 * _CAP)
     urlpatterns[:] = [
         path("graphql-chain/sync-marked/", sync_callback),
         path("graphql-chain/async-marked/", async_callback),
+        path("graphql-chain/sync-routed/", _routed_sync(sync_lax, sync_callback)),
+        path("graphql-chain/async-routed/", _routed_async(async_lax, async_callback)),
+        path("graphql-chain/sync-strict-routed/", _routed_sync(sync_callback, sync_lax)),
+        path("graphql-chain/async-strict-routed/", _routed_async(async_callback, async_lax)),
         path("graphql-chain/sync-partial/", _partial_sync(sync_callback)),
         path("graphql-chain/async-partial/", _partial_async(async_callback)),
         *(
@@ -398,6 +433,45 @@ async def test_a_recognized_callback_checks_tokens_without_global_csrf_middlewar
         else:
             assert response.status_code == 403
             assert response.content == b"project token check refused the operation"
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("boundary_present", [False, True], ids=["view-local", "chain"])
+@pytest.mark.parametrize("oversized", [False, True], ids=["within-cap", "over-cap"])
+@pytest.mark.parametrize("shape", ["routed", "strict-routed"])
+async def test_a_wrapper_routing_to_another_mount_enforces_the_dispatched_mounts_cap(
+    shape: str,
+    *,
+    is_async: bool,
+    boundary_present: bool,
+    oversized: bool,
+) -> None:
+    """The dispatched mount's cap always applies; under the chain the copied one's runs first.
+
+    A routed wrapper is ``functools.wraps`` of one mount around a function dispatching
+    another, so the chain prepares and measures the copied mount. Its token is foreign
+    to the dispatched callback, which builds a fresh view that runs its own boundary.
+    ``routed`` copies an ``8 * _CAP`` mount and dispatches the ``_CAP`` one: a body
+    between the caps is refused in both arrangements. ``strict-routed`` copies the
+    ``_CAP`` mount and dispatches the ``8 * _CAP`` one: the chain refuses that body by
+    the copied cap, while the view-local arrangement serves it. A body within both
+    caps is served everywhere.
+    """
+    chain = [_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY] if boundary_present else [_STOCK_CSRF_ENTRY]
+    with _mounted(chain):
+        response = await _json_response(
+            is_async=is_async,
+            shape=shape,
+            token=True,
+            padding=2 * _CAP if oversized else 0,
+        )
+    if oversized and (shape == "routed" or boundary_present):
+        assert response.status_code == 413
+        assert (
+            response.content == b"Request body exceeded the configured GraphQL request-body limit."
+        )
+    else:
+        _assert_success(response)
 
 
 @pytest.mark.parametrize("route", list(_MARKED_ROUTES))

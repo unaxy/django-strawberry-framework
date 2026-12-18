@@ -664,8 +664,9 @@ observe that ordering; status `413` alone is never evidence of it.
   `True`, so a deployment that never edits `MIDDLEWARE` keeps the view-local arrangement);
   misordering is a startup `ConfigurationError` from the middleware's own `__init__` rather than
   a check a consumer may never run; and the middleware holds no policy — it runs a boundary only
-  for callbacks it recognizes as package views, at the resolved mount's own
-  `max_request_body_bytes`, reached by building the view as `View.as_view` does.
+  for callbacks it recognizes as package views, at the recognized mount's own
+  `max_request_body_bytes`, reached by building the view as `View.as_view` does (a wrapper that
+  copies one mount and dispatches another is the spec's documented limit).
 - **Relying on the view-local `csrf_protect` re-entry alone.** It is built from Django's
   *stock* `CsrfViewMiddleware`, so on a project whose `MIDDLEWARE` names a subclass —
   strengthened token binding, tenant checks, a different rejection policy — the continuation
