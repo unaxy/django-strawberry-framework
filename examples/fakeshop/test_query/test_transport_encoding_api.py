@@ -1,4 +1,4 @@
-"""Live HTTP tests for declared multipart codecs and middleware-assigned form encodings."""
+"""Live HTTP tests for multipart codecs, form encodings and the GET query-string decode."""
 
 from __future__ import annotations
 
@@ -183,3 +183,29 @@ async def test_the_declaration_and_the_actual_form_decoder_must_each_be_utf8(
     with _mounted(effective):
         response = await _multipart_response(is_async=is_async, declared=declared)
         _assert_response(response, accepted=accepted)
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("content_type", "escaped", "expected"),
+    [
+        pytest.param("", "%C3%A9", "\u00e9", id="undeclared-utf8"),
+        pytest.param("text/plain; charset=iso-8859-1", "%C3%A9", "\u00c3\u00a9", id="latin1"),
+        pytest.param("", "%FF", "\ufffd", id="undecodable-escape"),
+    ],
+)
+def test_get_variables_reach_the_schema_as_django_decoded_the_query_string(
+    content_type: str,
+    escaped: str,
+    expected: str,
+    *,
+    is_async: bool,
+) -> None:
+    """A WSGI GET's declared charset picks the codec and an undecodable escape becomes U+FFFD."""
+    query = "query%20Echo(%24value%3A%20String!)%20%7B%20echo(value%3A%20%24value)%20%7D"
+    variables = f"%7B%22value%22%3A%22{escaped}%22%7D"
+    url = f"/graphql-codec/{'async' if is_async else 'sync'}/?query={query}&variables={variables}"
+    with _mounted():
+        response = Client().get(url, CONTENT_TYPE=content_type)
+    assert response.status_code == 200
+    assert json.loads(response.content) == {"data": {"echo": expected}}

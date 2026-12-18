@@ -374,13 +374,16 @@ The Django, Channels and Strawberry behavior this design rests on:
    refusal that is itself bounded, since a limit enforced after an unbounded allocation is a
    detector rather than a bound — plus a documented deployment-layer cap the package states
    it depends on.
-4. **One wire encoding, on every JSON document the endpoint parses.** An
+4. **One wire encoding, on every JSON document a request body carries.** An
    `application/json` request body is UTF-8, strictly, with one documented BOM policy and
    byte-identical sync / async behavior. A multipart `operations` / `map` control document
    — which Django, not the package, decodes — must be decoded by Django in UTF-8, must not
    have declared any other encoding, and must survive that decode without a replacement marker
    ([Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard)).
-   Both halves are package policy, gated by no setting.
+   Both halves are package policy, gated by no setting. Every GET query-string parameter
+   (`operationName` as much as `query` / `variables` / `extensions`) is text Django decodes
+   from the URL, outside this goal
+   ([Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).
 5. **A WebSocket actor that cannot go stale silently.** Session revalidation on by default
    for the package's own consumer at **both** transport checkpoints — operation admission
    and every information-bearing outbound operation frame — so a revoked actor can neither
@@ -1121,8 +1124,9 @@ collapsed to `U+FFFD`, so a `str` pass-through here is the only correct behavior
 strict decode here would have nothing left to be strict about. The multipart control
 documents get their own boundary, one step earlier, in
 [Decision 17](#decision-17--multipart-control-fields-stay-django-parsed-behind-a-strict-loss-detection-guard).
-The two together are what makes Goal 4's "one wire encoding" true of *every* JSON document
-this endpoint parses; this decision alone governs the ordinary JSON body. The mixin sits first in both
+The two together are what makes Goal 4's "one wire encoding" true of every JSON document
+a request *body* carries; this decision alone governs the ordinary JSON body, and neither
+governs the GET query-string parameters (Method scope, below). The mixin sits first in both
 views' bases, so it is the MRO owner of `parse_json` for the sync and async view alike:
 one method, both transports, no duplication and no possible drift.
 
@@ -1171,14 +1175,20 @@ rather than having its bytes silently reinterpreted. The contract:
   Django consults the declaration itself on that path, and the package's business there is loss
   detection on the control documents.
 
-**Method scope, with its one consequence stated rather than discovered.** The guard is skipped
+**Method scope, with its consequences stated rather than discovered.** The guard is skipped
 for `GET` only — deliberately the same scope as
 `django_strawberry_framework/views.py::_enforce_request_body_limit`'s, so the two body
 boundaries do not disagree about which requests they govern. The consequence is that a method
 carrying an unhonourable `charset` which this endpoint does not serve is refused with `400`
 before method routing decides anything, where upstream would have answered `405`. The
 direction is stricter and the reason string is shared, which is why the scope agrees with the
-cap's rather than being widened to enumerate methods.
+cap's rather than being widened to enumerate methods. The other consequence is on `GET`
+itself: the endpoint reads no body there, yet Django still promotes a usable declared `charset`
+onto `request.encoding`, and a WSGI request decodes its whole query string with it, so a WSGI
+`GET` declaring `charset=iso-8859-1` executes `variables` decoded as Latin-1. Django's
+query-string decode also turns an undecodable percent-escape into `U+FFFD` rather than refusing
+it. Every query-string parameter, `operationName` as much as `query` / `variables` /
+`extensions`, is therefore outside the strict UTF-8 wire contract.
 
 **Nothing on this path is gated.** `APPLY_UPSTREAM_PATCHES` gates only the package's Relay
 connection-page rebind (`_strawberry_patches.py::apply`, dispatched from
@@ -2560,6 +2570,10 @@ wants a different Host policy configures `ALLOWED_HOSTS`, exactly as they would 
 - **GET requests carry no body.** The cap is a no-op on GET; the `variables` /
   `extensions` query-param size is a `DONE-047-0.0.14` concern, and
   `_RequestBodyBoundaryMixin.parse_query_params` keeps the body-envelope check off those parses.
+  Every GET query-string parameter, `query` and `operationName` included, is decoded by Django,
+  not by the strict decode: under WSGI a usable declared `charset` selects the codec, and an
+  undecodable percent-escape becomes `U+FFFD`
+  ([Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)).
 - **`ALLOWED_HOSTS = []` with `DEBUG=True`** (fakeshop's shape) makes Django substitute
   `[".localhost", "127.0.0.1", "[::1]"]` — so every `*.localhost` subdomain is accepted, by
   virtue of the leading dot, and so is the IPv6 loopback. The hostile-`Host` live test must
@@ -3036,6 +3050,13 @@ package, communicator-driven):
     their own user, and none raises `SynchronousOnlyOperation` (`test_transport_api.py`). At the package tier (`tests/test_views.py`) the lazy actor is
     evaluated exactly once, in a worker thread rather than on the event loop, and
     `request.auser` is never awaited.
+
+**The GET query string** (live, `test_transport_encoding_api.py`, [Decision 9](#decision-9--the-strict-utf-8-wire-contract-is-enforced-by-the-package-view-its-own-body-source-one-strict-decode)):
+
+53. A WSGI `GET` reaches the schema with Django's decode of its `variables`, on both package
+    views: undeclared UTF-8 percent-escapes execute as UTF-8, a declared
+    `charset=iso-8859-1` executes them decoded as Latin-1, and an undecodable escape executes
+    as `U+FFFD`, each with `200`, so the GET exclusion of the declaration refusal is pinned.
 
 **Gates.** Full suite green under `fail_under = 100`; `ruff format` / `ruff check` clean;
 `scripts/check_trailing_commas.py --check` clean on the touched paths; `manage.py check`

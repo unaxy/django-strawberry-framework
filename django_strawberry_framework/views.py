@@ -781,8 +781,12 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
         (:meth:`_enforce_multipart_form_encoding`): Django consults that
         declaration itself and decodes the control documents before the package
         sees them, so the two guards must not both claim the same request shape.
-        GET is excluded because this endpoint reads no body on GET, so a content
-        type on one describes nothing the package parses.
+        GET is excluded, the cap's own method scope. The endpoint reads no body on
+        GET, yet a declaration there is not inert: Django promotes a usable
+        ``charset`` onto ``request.encoding``, and a WSGI request decodes its whole
+        query string with it. Every GET query-string parameter, ``operationName``
+        as much as ``query``, ``variables`` and ``extensions``, is outside this
+        contract (see :meth:`parse_json`).
 
         The ``400`` carries :data:`_JSON_PARSE_REASON` for the same reason every
         other refusal on this boundary does: a caller must not be able to attribute
@@ -864,10 +868,14 @@ class _RequestBodyBoundaryMixin(_BoundaryMixinBase):
         cannot be - the bytes were consumed by Django's own parser before this
         method could see them - so their encoding is enforced separately, and
         earlier, by :meth:`_enforce_multipart_form_encoding` and
-        :meth:`_reject_lossy_multipart_control_fields`. GET query parameters get no
-        such treatment: they are ``str`` that Django decoded from the URL under
-        ``request.encoding``, not a body, and upstream's ``json.loads`` is their
-        only parser here.
+        :meth:`_reject_lossy_multipart_control_fields`. The GET ``variables`` /
+        ``extensions`` get no such treatment: they are ``str`` that Django decoded
+        from the URL, not a body, and upstream's ``json.loads`` is their only parser
+        here. The strict UTF-8 contract covers no GET query-string parameter,
+        including the ``query`` and ``operationName`` that never reach this method:
+        Django's decode turns an undecodable percent-escape into U+FFFD rather than
+        refusing it, and under WSGI a usable declared ``charset`` chooses its codec
+        (see :meth:`_enforce_body_charset_declaration`).
 
         A consumer who deliberately mounts Strawberry's own view keeps Strawberry's
         own semantics. The decode needs a second owner to be true on the sync
