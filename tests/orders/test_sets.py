@@ -1070,16 +1070,18 @@ def test_orderset_active_permission_leaf_paths_returns_empty_for_none_input() ->
     assert OrderSet._active_permission_targets(None)[0] == []
 
 
-def test_orderset_active_permission_leaf_paths_returns_empty_for_non_dataclass_non_dict_input() -> (
-    None
-):
+def test_orderset_active_permission_walk_refuses_a_non_dataclass_non_dict_input() -> None:
     """Covers utils/input_values.py::iter_active_fields #"if items is None:".
 
     A plain object (no ``__dataclass_fields__``, not a ``dict``) makes
-    ``iter_input_items`` return ``None``, so the walker yields nothing and
-    the delegate hands back an empty list.
+    ``iter_input_items`` return ``None``; the order traversal refuses it before
+    any gate fires, since it would order nothing.
     """
-    assert OrderSet._active_permission_targets(object())[0] == []
+    with pytest.raises(
+        ConfigurationError,
+        match=r"^Order input must be a dict or dataclass value, or a list of them; received object\.$",
+    ):
+        OrderSet._active_permission_targets(object())
 
 
 def test_orderset_active_permission_leaf_paths_walks_dict_items() -> None:

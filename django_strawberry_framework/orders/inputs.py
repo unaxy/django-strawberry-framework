@@ -205,7 +205,10 @@ def normalize_input_value(
     Read a Strawberry input dataclass or a dictionary of Python input names.
     Concatenate a top-level list in element order. A supplied related branch prefixes
     each emitted child path with its declared Django relation path (spec-028 Decision 8).
-    Omitted fields, ``None`` and ``strawberry.UNSET`` contribute no term.
+    Omitted fields, ``None`` and ``strawberry.UNSET`` contribute no term. A supplied key
+    that names no order input field raises ``ConfigurationError``, and so does a value,
+    at the top or under a related branch, that is not a list, a dict or a dataclass
+    instance (``iter_active_fields``).
 
     An omitted field and an explicit GraphQL ``null`` direction have
     identical no-op semantics: neither contributes an ordering term
@@ -234,7 +237,10 @@ def normalize_input_value(
     result: list[tuple[str, Ordering | None]] = []
     for field in iter_active_fields(orderset_cls, input_value, orderset_cls._permission.traversal):
         if field.spec is None:
-            continue  # A key no order field declares adds no term.
+            raise ConfigurationError(
+                f"OrderSet {orderset_cls.__qualname__}: {field.python_attr!r} is not an "
+                "order input field; it would apply nothing.",
+            )
         if field.kind == RELATED:
             # ``RelatedOrder`` branch -- recurse into the target orderset and
             # prefix every child path with this branch's django source path.

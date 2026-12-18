@@ -18,6 +18,7 @@ import dataclasses
 import sys
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from types import MappingProxyType
 
 import pytest
 import strawberry
@@ -868,34 +869,94 @@ def test_build_strawberry_input_class_threads_description_through_strawberry_fie
     assert fields["foo"].description == "the foo direction"
 
 
-def test_normalize_input_value_returns_empty_for_non_dataclass_non_list_non_none_input() -> None:
-    """A plain top-level object yields an empty result."""
+_NON_WALKABLE_ORDER_INPUTS: dict[str, tuple[Callable[[], object], str]] = {
+    "object": (object, "object"),
+    "str": (lambda: "title", "str"),
+    "int": (lambda: 7, "int"),
+    "tuple of criteria": (lambda: ({"title": Ordering.DESC},), "tuple"),
+    "mappingproxy": (lambda: MappingProxyType({"title": Ordering.DESC}), "mappingproxy"),
+    "generator": (lambda: (row for row in [{"title": Ordering.DESC}]), "generator"),
+    "branch direction": (lambda: {"shelf": Ordering.DESC}, "Ordering"),
+    "branch tuple": (lambda: {"shelf": ({"code": Ordering.DESC},)}, "tuple"),
+}
 
-    class _NormalizeNoDataclassOrder(OrderSet):
-        pass
 
-    # Plain object -- no ``__dataclass_fields__``.
-    assert normalize_input_value(_NormalizeNoDataclassOrder, object()) == []
+@pytest.mark.parametrize("shape", list(_NON_WALKABLE_ORDER_INPUTS))
+def test_normalize_input_value_refuses_an_input_that_is_no_list_dict_or_dataclass(
+    shape: str,
+) -> None:
+    """A value that is no list, dict or dataclass instance is refused, top-level or in a branch.
 
+    It would order nothing, as a non-walkable element of the top-level list would.
+    """
+    clear_order_input_namespace()
 
-def test_normalize_input_value_skips_attrs_with_no_field_spec_entry() -> None:
-    """An input field with no field spec contributes no term."""
+    class ChildOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
 
-    class _OrderWithSpecificFields(OrderSet):
+    class ParentOrder(OrderSet):
+        shelf = RelatedOrder(ChildOrder, field_name="shelf")
+
         class Meta:
             model = Book
             fields = ["title"]
 
-    @dataclasses.dataclass
-    class _StubInputWithExtraAttr:
-        title: Ordering | None = None
-        unmapped_extra_attr: Ordering | None = None
-
-    result = normalize_input_value(
-        _OrderWithSpecificFields,
-        _StubInputWithExtraAttr(unmapped_extra_attr=Ordering.ASC),
+    build, kind = _NON_WALKABLE_ORDER_INPUTS[shape]
+    with pytest.raises(ConfigurationError) as refused:
+        normalize_input_value(ParentOrder, build())
+    assert str(refused.value) == (
+        f"Order input must be a dict or dataclass value, or a list of them; received {kind}."
     )
-    assert result == []
+
+
+@dataclasses.dataclass
+class _StubInputWithExtraAttr:
+    title: Ordering | None = None
+    unmapped_extra_attr: Ordering | None = None
+
+
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [
+        (_StubInputWithExtraAttr(unmapped_extra_attr=Ordering.ASC), "unmapped_extra_attr"),
+        ({"unmapped_extra_attr": Ordering.ASC}, "unmapped_extra_attr"),
+        ({"shelfCode": Ordering.ASC}, "shelfCode"),
+        ({"shelf__code": Ordering.ASC}, "shelf__code"),
+    ],
+    ids=[
+        "dataclass-attr",
+        "dict-key",
+        "graphql-name",
+        "django-path",
+    ],
+)
+def test_normalize_input_value_refuses_a_key_no_order_field_declares(
+    value: object,
+    key: str,
+) -> None:
+    """A supplied key that names no order input field is refused, not dropped.
+
+    The input names are the generated input's Python names (``shelf_code``), so the
+    GraphQL name and the Django path of a declared member name no field either.
+    """
+    clear_order_input_namespace()
+
+    class _OrderWithSpecificFields(OrderSet):
+        class Meta:
+            model = Book
+            fields = ["title", "shelf__code"]
+
+    with pytest.raises(ConfigurationError) as refused:
+        normalize_input_value(_OrderWithSpecificFields, value)
+    assert str(refused.value) == (
+        f"OrderSet {_OrderWithSpecificFields.__qualname__}: {key!r} is not an order input field; "
+        "it would apply nothing."
+    )
+    assert normalize_input_value(_OrderWithSpecificFields, {"shelf_code": Ordering.ASC}) == [
+        ("shelf__code", Ordering.ASC),
+    ]
 
 
 def test_normalize_input_value_builds_field_specs_for_model_free_orderset() -> None:

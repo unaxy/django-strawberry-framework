@@ -407,6 +407,31 @@ def test_order_list_elements_reject_primitive_values() -> None:
         list(iter_active_fields(_Set, [123], config))
 
 
+@pytest.mark.parametrize(
+    ("value", "kind"),
+    [("title", "str"), (({"title": "x"},), "tuple"), (object(), "object")],
+    ids=["str", "tuple", "object"],
+)
+def test_order_traversal_refuses_a_non_walkable_input(value: object, kind: str) -> None:
+    """With handle_top_level_list set, a non-walkable input raises instead of yielding nothing."""
+
+    class _Set:
+        related_orders = {}
+
+    config = SetInputTraversal(
+        field_specs={},
+        related_attr="related_orders",
+        handle_top_level_list=True,
+    )
+    with pytest.raises(ConfigurationError) as refused:
+        list(iter_active_fields(_Set, value, config))
+    assert str(refused.value) == (
+        f"Order input must be a dict or dataclass value, or a list of them; received {kind}."
+    )
+    no_list = SetInputTraversal(field_specs={}, related_attr="related_orders")
+    assert list(iter_active_fields(_Set, value, no_list)) == []
+
+
 def test_default_set_input_traversal_depth() -> None:
     """DEFAULT_SET_INPUT_TRAVERSAL_DEPTH provides a neutral recursion ceiling across set families."""
     assert DEFAULT_SET_INPUT_TRAVERSAL_DEPTH == 8

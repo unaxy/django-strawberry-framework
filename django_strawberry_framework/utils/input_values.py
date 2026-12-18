@@ -130,7 +130,9 @@ class SetInputTraversal:
       ``and_`` / ``or_`` / ``not_``); empty for the order side, which has no
       logical operator bag.
     * ``handle_top_level_list`` -- the order side's top-level ``list[<T>]`` input
-      shape; when set, a list ``input_value`` is flattened element-by-element.
+      shape; when set, a list ``input_value`` is flattened element-by-element, and
+      a value that is neither a list nor walkable, or a list element that is not
+      walkable, is refused.
     """
 
     field_specs: Mapping[tuple[type[object], str], GeneratedInputFieldSpec]
@@ -146,7 +148,7 @@ class ActiveField:
     ``spec`` is the ``GeneratedInputFieldSpec`` from ``config.field_specs`` (``None`` when the
     map has no entry -- the permission walk then reads the set's fallback path
     (``sets_mixins.py::ActiveInputPermissionMixin._permission_fallback_path``), and the
-    order normalizer adds no term for it). ``related_obj`` is the declared
+    order normalizer refuses it). ``related_obj`` is the declared
     ``RelatedFilter`` / ``RelatedOrder`` instance for a ``RELATED`` field and
     ``None`` otherwise.
     """
@@ -209,8 +211,8 @@ def iter_active_fields(
     * the ``None`` / ``UNSET`` inactive-value skip (via
       ``is_inactive_value``), applied to the whole input and to each field;
     * the dict-vs-dataclass walk (via ``iter_input_items`` -- a non-walkable
-      top-level input yields nothing; a non-walkable element of the order side's
-      top-level list is refused);
+      input yields nothing, except on the order side (``handle_top_level_list``),
+      which refuses it and a non-walkable element of its top-level list);
     * the order side's top-level ``list[<T>]`` flattening
       (``handle_top_level_list``), recursing per element so each element's
       fields stream out in order;
@@ -244,6 +246,11 @@ def iter_active_fields(
         return
     items = iter_input_items(input_value)
     if items is None:
+        if handle_top_level_list:
+            raise ConfigurationError(
+                "Order input must be a dict or dataclass value, or a list of them; "
+                f"received {introspection.kind(input_value)}.",
+            )
         return
     related = require(introspection.mro_attr(set_cls, config.related_attr, {}), is_mapping)
     for python_attr, raw_value in items:

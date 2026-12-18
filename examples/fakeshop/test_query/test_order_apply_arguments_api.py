@@ -6,7 +6,9 @@ their programmatic use; no generated input factory or private owner assignment c
 their metadata before the request. A model-less related-only set wired as a type's
 ``Meta.orderset_class`` serves ``orderBy`` on a ``DjangoListField`` the same way, and so
 does a ``RelatedOrder`` whose attribute name is its multi-hop relation path: its flattened
-input field orders by its target set's terms and fires that set's gates.
+input field orders by its target set's terms and fires that set's gates. Criteria a resolver
+assembles from an ordinary JSON argument are refused before any row is read when a key names
+no order input field, or when a related branch is given a direction instead of its own input.
 """
 
 import pytest
@@ -16,7 +18,14 @@ from django.db import connection
 from django.db.models import QuerySet
 from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLError
-from graphql_client import JSONObject, SchemaMount, graphql_payload, json_list, json_str
+from graphql_client import (
+    JSONObject,
+    SchemaMount,
+    graphql_payload,
+    json_list,
+    json_object,
+    json_str,
+)
 
 from django_strawberry_framework import (
     DjangoListField,
@@ -288,3 +297,96 @@ def test_a_related_order_named_by_its_relation_path_fires_its_target_set_gates()
     assert [json_str(error, "message") for error in json_list(payload, "errors")] == [
         "city ordering denied",
     ]
+
+
+def _criteria_schema() -> DjangoSchema:
+    class CriteriaShelfOrder(OrderSet):
+        class Meta:
+            model = models.Shelf
+            fields = ["code"]
+
+    class CriteriaBranchOrder(OrderSet):
+        shelves = RelatedOrder(CriteriaShelfOrder, field_name="shelves")
+
+        class Meta:
+            model = models.Branch
+            fields = ["name"]
+
+    class CriteriaBranchOutput(DjangoType):
+        class Meta:
+            model = models.Branch
+            fields = ("name",)
+
+    @strawberry.type
+    class Query:
+        def _rows(
+            self,
+            info: strawberry.Info[object, object],
+            by: strawberry.scalars.JSON,
+        ) -> QuerySet[models.Branch]:
+            # The client names each order field and its direction; the resolver reads
+            # the direction text as an ``Ordering`` member.
+            criteria = {key: Ordering[json_str(by, key)] for key in json_object(by)}
+            return CriteriaBranchOrder.apply_sync(
+                criteria,
+                models.Branch.objects.order_by("pk"),
+                info,
+            )
+
+        rows: QuerySet[models.Branch] = strawberry.field(
+            resolver=_rows,
+            graphql_type=list[CriteriaBranchOutput],
+        )
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
+
+
+def _post_criteria(by: JSONObject) -> JSONObject:
+    return _MOUNT.payload(
+        _criteria_schema(),
+        "query($by: JSON!) { rows(by: $by) { name } }",
+        {"by": by},
+    )
+
+
+@pytest.mark.django_db
+def test_assembled_json_criteria_naming_an_order_field_order_the_rows() -> None:
+    """Criteria naming a declared order field order the rows by it."""
+    models.Branch.objects.create(name="Alpha")
+    models.Branch.objects.create(name="Beta")
+    assert _post_criteria({"name": "DESC"}) == {
+        "data": {"rows": [{"name": "Beta"}, {"name": "Alpha"}]},
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("by", "message"),
+    [
+        (
+            {"nmae": "DESC"},
+            (
+                "OrderSet _criteria_schema.<locals>.CriteriaBranchOrder: 'nmae' is not an "
+                "order input field; it would apply nothing."
+            ),
+        ),
+        (
+            {"shelves": "ASC"},
+            "Order input must be a dict or dataclass value, or a list of them; received Ordering.",
+        ),
+    ],
+    ids=["unknown-key", "direction-for-a-branch"],
+)
+def test_assembled_json_criteria_that_order_nothing_are_refused(
+    by: JSONObject,
+    message: str,
+) -> None:
+    """A key naming no order input field, or a direction given to a branch, is refused.
+
+    Either would order nothing; the request answers the refusal and no rows.
+    """
+    models.Branch.objects.create(name="Alpha")
+    payload = _post_criteria(by)
+    assert payload["data"] is None
+    assert [json_str(error, "message") for error in json_list(payload, "errors")] == [message]
