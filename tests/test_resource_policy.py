@@ -3057,6 +3057,135 @@ _INPUT_OBJECT_SCHEMA = build_schema(
     "input Pair { a: String b: String } type Query { pair(p: Pair): String }",
 )
 
+_INPUT_OBJECT_LIST_SCHEMA = build_schema(
+    "input Pair { a: String } "
+    "type Query { pairs(p: [Pair]): String nestedPairs(p: [[Pair]]): String }",
+)
+
+
+def _charge_pairs(value: object, policy: ResourcePolicy) -> None:
+    charge_document(
+        policy,
+        _INPUT_OBJECT_LIST_SCHEMA,
+        parse("query P($p: [Pair]) { pairs(p: $p) }"),
+        {"p": value},
+    )
+
+
+def test_object_list_coercion_charges_the_synthetic_list_as_an_input_node() -> None:
+    """An object coerced to one input-object row charges the synthetic list too."""
+    value = {"a": "x"}
+    _charge_pairs(value, ResourcePolicy(max_input_nodes=3))
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        _charge_pairs(value, ResourcePolicy(max_input_nodes=2))
+    assert caught.value.bound == "max_input_nodes"
+    assert caught.value.charged == 3
+
+
+@pytest.mark.parametrize(
+    ("document", "variables"),
+    [
+        ('query P($p: [Pair] = {a: "x"}) { pairs(p: $p) }', {}),
+        ('query P { pairs(p: {a: "x"}) }', {}),
+        ("query P($a: String) { pairs(p: {a: $a}) }", {"a": "x"}),
+    ],
+    ids=["variable-default", "inline-literal", "spliced-variable"],
+)
+def test_object_list_coercion_charges_every_literal_source(
+    document: str,
+    variables: dict[str, object],
+) -> None:
+    """Defaults and literals with spliced variables retain the synthetic list charge."""
+    charge_document(
+        ResourcePolicy(max_input_nodes=3),
+        _INPUT_OBJECT_LIST_SCHEMA,
+        parse(document),
+        variables,
+    )
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        charge_document(
+            ResourcePolicy(max_input_nodes=2),
+            _INPUT_OBJECT_LIST_SCHEMA,
+            parse(document),
+            variables,
+        )
+    assert caught.value.bound == "max_input_nodes"
+    assert caught.value.charged == 3
+
+
+def test_object_list_coercion_preserves_repeated_literal_fields() -> None:
+    """Wrapping the object AST does not collapse repeated fields before validation."""
+    document = 'query P { pairs(p: {a: "first" a: "second"}) }'
+    charge_document(ResourcePolicy(max_input_nodes=4), _INPUT_OBJECT_LIST_SCHEMA, parse(document))
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        charge_document(
+            ResourcePolicy(max_input_nodes=3),
+            _INPUT_OBJECT_LIST_SCHEMA,
+            parse(document),
+        )
+    assert caught.value.bound == "max_input_nodes"
+    assert caught.value.charged == 4
+
+
+def test_object_list_coercion_charges_each_reference() -> None:
+    """Two arguments referencing one supplied object charge two coerced value trees."""
+    document = "query P($p: [Pair]) { first: pairs(p: $p) second: pairs(p: $p) }"
+    variables = {"p": {"a": "x"}}
+    charge_document(
+        ResourcePolicy(max_input_nodes=6),
+        _INPUT_OBJECT_LIST_SCHEMA,
+        parse(document),
+        variables,
+    )
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        charge_document(
+            ResourcePolicy(max_input_nodes=5),
+            _INPUT_OBJECT_LIST_SCHEMA,
+            parse(document),
+            variables,
+        )
+    assert caught.value.bound == "max_input_nodes"
+    assert caught.value.charged == 6
+
+
+def test_object_list_coercion_charges_the_synthetic_list_as_a_depth_level() -> None:
+    """An object coerced to one input-object row charges the synthetic list's level."""
+    value = {"a": "x"}
+    _charge_pairs(value, ResourcePolicy(max_value_depth=2))
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        _charge_pairs(value, ResourcePolicy(max_value_depth=1))
+    assert caught.value.bound == "max_value_depth"
+
+
+def test_object_list_coercion_charges_every_declared_list_level() -> None:
+    """An object coerced through nested list types charges each synthetic list."""
+    document = "query P($p: [[Pair]]) { nestedPairs(p: $p) }"
+    variables = {"p": {"a": "x"}}
+    charge_document(
+        ResourcePolicy(max_value_depth=3),
+        _INPUT_OBJECT_LIST_SCHEMA,
+        parse(document),
+        variables,
+    )
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        charge_document(
+            ResourcePolicy(max_value_depth=2),
+            _INPUT_OBJECT_LIST_SCHEMA,
+            parse(document),
+            variables,
+        )
+    assert caught.value.bound == "max_value_depth"
+    assert caught.value.charged == 3
+
+
+def test_an_empty_object_list_item_still_charges_the_synthetic_list_depth() -> None:
+    """The synthetic list and its empty object row are two distinct levels."""
+    _charge_pairs({}, ResourcePolicy(max_value_depth=2))
+    with pytest.raises(ResourceLimitExceeded) as caught:
+        _charge_pairs({}, ResourcePolicy(max_value_depth=1))
+    assert caught.value.bound == "max_value_depth"
+    assert caught.value.charged == 2
+
 
 class _ListKeyedMapping(Mapping[object, object]):
     """A mapping whose keys are not names: one unhashable, one an ``int``."""

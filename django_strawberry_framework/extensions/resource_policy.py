@@ -463,6 +463,14 @@ class _ValueBudget:
                 node_value = _value_from_ast(node_value)
             if node_value is None:
                 continue
+            if is_graphql_list(node_type) and (
+                isinstance(node_value, ObjectValueNode) or is_mapping(node_value)
+            ):
+                # graphql-core excludes mappings from its list iterables and coerces
+                # either representation as one item. Replace this frame's value so
+                # the current node is the synthetic list; its child then carries the
+                # item's declared input-object type and this field's nested specs.
+                node_value = [node_value]
             if (
                 isinstance(node_value, (ListValueNode, ObjectValueNode))
                 or is_list_or_tuple(node_value)

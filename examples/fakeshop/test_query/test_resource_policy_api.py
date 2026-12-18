@@ -1649,6 +1649,16 @@ def test_a_nested_row_list_over_the_bound_is_rejected() -> None:
 
 
 @pytest.mark.django_db
+def test_a_single_logic_object_keeps_nested_row_accounting() -> None:
+    """An object coerced to one outer branch still charges its inner row list."""
+    branches = ", ".join('{ name: { exact: "x" } }' for _ in range(MAX_NESTED_ROWS + 1))
+    query = "{ allLibraryGenres(filter: { and: { or: [%s] } }) { name } }" % branches
+    extensions = _rejection(_post("/rp-nested-rows/", query))
+    assert extensions["bound"] == "max_nested_rows"
+    assert extensions["charged"] == MAX_NESTED_ROWS + 1
+
+
+@pytest.mark.django_db
 def test_a_nested_row_list_at_the_bound_is_not_rejected() -> None:
     branches = ", ".join('{ name: { exact: "x" } }' for _ in range(MAX_NESTED_ROWS))
     query = "{ allLibraryGenres(filter: { and: [%s] }) { name } }" % branches
@@ -1818,6 +1828,18 @@ def test_an_empty_id_list_is_not_rejected() -> None:
 def test_membership_list_over_the_bound_is_rejected() -> None:
     extensions = _rejection(_post("/rp-values/", _GENRE_IN, {"ids": ["1"] * (MAX_MEMBERSHIP + 1)}))
     assert extensions["bound"] == "max_membership_items"
+
+
+@pytest.mark.django_db
+def test_a_single_logic_object_keeps_membership_accounting() -> None:
+    """An object coerced to one logic branch still charges its membership list."""
+    genre = library_models.Genre.objects.create(name="SingleObjectMembership")
+    gid = global_id_for(library_schema.GenreType, genre.pk)
+    members = ", ".join(json.dumps(gid) for _ in range(MAX_MEMBERSHIP + 1))
+    query = "{ allLibraryGenres(filter: { and: { id: { in: [%s] } } }) { name } }" % members
+    extensions = _rejection(_post("/rp-values/", query))
+    assert extensions["bound"] == "max_membership_items"
+    assert extensions["charged"] == MAX_MEMBERSHIP + 1
 
 
 @pytest.mark.django_db
@@ -2144,6 +2166,33 @@ def test_raw_pk_relation_ids_across_fields_accumulate_in_the_aggregate() -> None
 
 
 @pytest.mark.django_db
+def test_single_nested_row_objects_accumulate_relation_ids_in_aggregate() -> None:
+    """Two single-object writes charge every nested relation id to the request total."""
+    alt1 = library_models.Branch.objects.create(name="RPAggregateAlt1", city="open")
+    alt2 = library_models.Branch.objects.create(name="RPAggregateAlt2", city="open")
+    input_type = _data_input_type("createBranchWithNestedShelves")
+    mutation = (
+        "mutation B($a: " + input_type + "!, $b: " + input_type + "!) { "
+        "first: createBranchWithNestedShelves(data: $a) { result { name } } "
+        "second: createBranchWithNestedShelves(data: $b) { result { name } } }"
+    )
+    variables = {
+        "a": {
+            "name": "RP-AggregateSingleA",
+            "shelves": {"code": "RP-AggregateShelfA", "altBranches": [alt1.pk, alt2.pk]},
+        },
+        "b": {
+            "name": "RP-AggregateSingleB",
+            "shelves": {"code": "RP-AggregateShelfB", "altBranches": [alt1.pk, alt2.pk]},
+        },
+    }
+    extensions = _rejection(_post("/rp-values/", mutation, variables))
+    assert extensions["bound"] == "max_relation_ids_total"
+    assert extensions["charged"] == MAX_RELATION_IDS_TOTAL + 1
+    assert not library_models.Branch.objects.filter(name__startswith="RP-AggregateSingle").exists()
+
+
+@pytest.mark.django_db
 def test_a_global_id_relation_and_a_raw_pk_relation_share_one_aggregate() -> None:
     """One aggregate budget, two spellings of the same write.
 
@@ -2190,6 +2239,89 @@ def test_a_nested_row_relation_list_at_the_bound_is_not_rejected() -> None:
         "createBranchWithNestedShelves": {"result": {"name": "RP-NestedOK"}, "errors": []},
     }
     shelf = library_models.Shelf.objects.get(code="RP-N2", branch__name="RP-NestedOK")
+    assert list(shelf.alt_branches.values_list("pk", flat=True)) == [alt.pk]
+
+
+@pytest.mark.django_db
+def test_a_single_nested_row_object_keeps_relation_accounting() -> None:
+    """A variable object coerced to one nested row still charges its relation list."""
+    input_type = _data_input_type("createBranchWithNestedShelves")
+    mutation = (
+        "mutation N($d: " + input_type + "!) { createBranchWithNestedShelves(data: $d) "
+        "{ result { id } errors { field messages } } }"
+    )
+    variables = {
+        "d": {
+            "name": "RP-SingleObject",
+            "shelves": {"code": "RP-SingleShelf", "altBranches": [1, 1, 1]},
+        },
+    }
+    extensions = _rejection(_post("/rp-values/", mutation, variables))
+    assert extensions["bound"] == "max_relation_ids_per_mutation"
+    assert extensions["charged"] == MAX_RELATION_IDS + 1
+
+
+@pytest.mark.django_db
+def test_a_single_nested_row_object_with_valid_relation_ids_is_bounded() -> None:
+    """Three valid relation ids in one nested object meet the per-mutation refusal."""
+    alt1 = library_models.Branch.objects.create(name="RPValidAlt1", city="open")
+    alt2 = library_models.Branch.objects.create(name="RPValidAlt2", city="open")
+    alt3 = library_models.Branch.objects.create(name="RPValidAlt3", city="open")
+    input_type = _data_input_type("createBranchWithNestedShelves")
+    mutation = (
+        "mutation N($d: " + input_type + "!) { createBranchWithNestedShelves(data: $d) "
+        "{ result { name } errors { field messages } } }"
+    )
+    variables = {
+        "d": {
+            "name": "RP-SingleValid",
+            "shelves": {"code": "RP-SingleValidShelf", "altBranches": [alt1.pk, alt2.pk, alt3.pk]},
+        },
+    }
+    extensions = _rejection(_post("/rp-values/", mutation, variables))
+    assert extensions["bound"] == "max_relation_ids_per_mutation"
+    assert extensions["charged"] == MAX_RELATION_IDS + 1
+    assert not library_models.Branch.objects.filter(name="RP-SingleValid").exists()
+    assert not library_models.Shelf.objects.filter(code="RP-SingleValidShelf").exists()
+
+
+@pytest.mark.django_db
+def test_an_inline_single_nested_row_object_keeps_relation_accounting() -> None:
+    """An inline object coerced to one nested row still charges its relation list."""
+    mutation = (
+        'mutation { createBranchWithNestedShelves(data: { name: "RP-InlineObject", '
+        'shelves: { code: "RP-InlineShelf", altBranches: [1, 1, 1] } }) '
+        "{ result { id } errors { field messages } } }"
+    )
+    extensions = _rejection(_post("/rp-values/", mutation))
+    assert extensions["bound"] == "max_relation_ids_per_mutation"
+    assert extensions["charged"] == MAX_RELATION_IDS + 1
+
+
+@pytest.mark.django_db
+def test_a_single_nested_row_object_at_the_bound_executes() -> None:
+    """A single object is valid as one nested row and writes its declared relation."""
+    alt = library_models.Branch.objects.create(name="RPSingleAlt", city="open")
+    input_type = _data_input_type("createBranchWithNestedShelves")
+    mutation = (
+        "mutation N($d: " + input_type + "!) { createBranchWithNestedShelves(data: $d) "
+        "{ result { name } errors { field messages } } }"
+    )
+    variables = {
+        "d": {
+            "name": "RP-SingleObjectOK",
+            "shelves": {"code": "RP-SingleShelfOK", "altBranches": [alt.pk]},
+        },
+    }
+    payload = _post("/rp-values/", mutation, variables)
+    assert "errors" not in payload, payload
+    assert payload["data"] == {
+        "createBranchWithNestedShelves": {"result": {"name": "RP-SingleObjectOK"}, "errors": []},
+    }
+    shelf = library_models.Shelf.objects.get(
+        code="RP-SingleShelfOK",
+        branch__name="RP-SingleObjectOK",
+    )
     assert list(shelf.alt_branches.values_list("pk", flat=True)) == [alt.pk]
 
 
