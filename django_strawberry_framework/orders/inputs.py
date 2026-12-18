@@ -37,6 +37,7 @@ from django_strawberry_framework.utils.inputs import (
     emit_set_input_field_triples,
     make_set_input_namespace,
 )
+from django_strawberry_framework.utils.permissions import declared_relation_text
 from django_strawberry_framework.utils.relations import (
     carrier_backed_link,
     is_model_class,
@@ -186,9 +187,7 @@ def _build_input_fields(
         orderset_cls,
         list(orderset_cls.get_fields().items()),
         related_of=lambda top_name, entry: (
-            None
-            if entry is None
-            else (entry.orderset, introspection.text(entry.field_name or top_name))
+            None if entry is None else (entry.orderset, declared_relation_text(top_name, entry))
         ),
         leaf_of=lambda top_name, _python_attr, _entry: (Ordering | None, top_name),
         module_path=INPUTS_MODULE_PATH,

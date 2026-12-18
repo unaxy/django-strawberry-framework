@@ -1054,6 +1054,14 @@ def decode_global_id(
     return target_type, node_id
 
 
+def _node_lookup_order(
+    source: models.QuerySet[models.Model],
+    id_attr: str,
+) -> models.QuerySet[models.Model]:
+    """Give unordered custom NodeID lookups the same tie-break on reads and writes."""
+    return source if id_attr == "pk" or source.ordered else source.order_by("pk")
+
+
 def _order_nodes(
     cls: type[_RelayDjangoType],
     results: Sequence[_ModelT],
@@ -1218,7 +1226,7 @@ def _filter_node_ids(
     filtered = queryset.using(alias).filter(
         **{f"{id_attr}__in": [value for value in values if value is not None]},
     )
-    return filtered, values, field
+    return _node_lookup_order(filtered, id_attr), values, field
 
 
 def uses_default_resolve_nodes(cls: type[_RelayDjangoType]) -> bool:

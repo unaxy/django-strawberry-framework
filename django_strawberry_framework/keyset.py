@@ -249,6 +249,8 @@ def validate_cursor_field_references(
     Declaration and finalization share these syntax and repeated-name checks.
     Finalization also rejects distinct names that resolve to the same field.
     """
+    if not order_refs:
+        raise ConfigurationError(f"{owner} must name at least one ordering column.")
     parsed: list[tuple[str, bool]] = []
     seen: set[str] = set()
     for order_ref in order_refs:

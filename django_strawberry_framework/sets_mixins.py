@@ -41,7 +41,12 @@ from .utils.input_values import (
     iter_active_fields,
 )
 from .utils.inputs import is_re_readable_field_declaration
-from .utils.permissions import invoke_permission_method, relation_path_gates, request_from_info
+from .utils.permissions import (
+    declared_relation_segments,
+    invoke_permission_method,
+    relation_path_gates,
+    request_from_info,
+)
 from .utils.relations import is_model_class
 from .utils.strings import pascal_case
 
@@ -370,7 +375,7 @@ def collect_related_declarations(
     reject_shared_relations(
         new_class.__qualname__,
         (
-            (name, declaration, _declared_relation(name, declaration))
+            (name, declaration, declared_relation_segments(name, declaration))
             for name, declaration in collected.items()
         ),
     )
@@ -407,19 +412,6 @@ def reject_shared_relations(
             )
 
 
-def _declared_relation(name: str, declaration: object) -> tuple[str, ...]:
-    """Return the relation segments a declaration names.
-
-    The relation is the declaration's ``field_name`` (the ORM accessor), or its
-    attribute name when it declares none, read as the text it renders, so a lazy
-    ``field_name`` names what its plain ``str`` spelling names, as
-    ``utils/permissions.py::walk_declared_relation_path`` matches it.
-    """
-    field_name: object = getattr(declaration, "field_name", None)
-    relation = name if field_name is None else field_name
-    return tuple(introspection.text(relation).split(LOOKUP_SEP))
-
-
 def reject_captured_branches(
     set_cls: type[object],
     related: Mapping[str, object],
@@ -446,7 +438,7 @@ def reject_captured_branches(
     is not a ``family`` class generates no input, so no path runs through it.
     """
     relations = [
-        (name, declaration, _declared_relation(name, declaration))
+        (name, declaration, declared_relation_segments(name, declaration))
         for name, declaration in related.items()
     ]
     for short_name, short, short_relation in relations:
@@ -501,7 +493,7 @@ def _target_reaches(
         return True
     related: Mapping[str, object] = getattr(target, related_attr, {})
     for name, declaration in related.items():
-        relation = _declared_relation(name, declaration)
+        relation = declared_relation_segments(name, declaration)
         if relation[: len(remainder)] != remainder[: len(relation)]:
             continue
         child = read_attr(declaration, target_attr)

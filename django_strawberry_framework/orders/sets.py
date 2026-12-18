@@ -66,6 +66,7 @@ from django_strawberry_framework.utils.inputs import (
     reject_unknown_meta_keys,
 )
 from django_strawberry_framework.utils.permissions import (
+    declared_relation_text,
     set_bound_type,
     walk_declared_relation_path,
 )
@@ -191,9 +192,7 @@ def _order_join_path(
     continue_to_target: bool,
 ) -> str:
     """Read the declaration's path, optionally reaching into its descendant target set."""
-    relation = introspection.text(
-        getattr(hop.related_obj, "field_name", None) or hop.declared_attr,
-    )
+    relation = declared_relation_text(hop.declared_attr, hop.related_obj)
     if continue_to_target:
         target = introspection.mro_attr(getattr(hop.target, "Meta", None), "model")
         if is_model_class(target):

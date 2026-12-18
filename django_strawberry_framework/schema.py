@@ -82,7 +82,14 @@ import strawberry
 from asgiref.sync import AsyncToSync, async_to_sync, sync_to_async
 from django.db import DatabaseError, connections, transaction
 from django.db.transaction import TransactionManagementError
-from graphql import GraphQLError, GraphQLInputObjectType, get_named_type, located_error
+from graphql import (
+    GraphQLError,
+    GraphQLInputObjectType,
+    GraphQLInterfaceType,
+    GraphQLObjectType,
+    get_named_type,
+    located_error,
+)
 from graphql.execution.executor import to_nodes
 from strawberry.exceptions import DuplicatedTypeName
 from strawberry.extensions.base_extension import SchemaExtension
@@ -118,6 +125,7 @@ from .utils.execution_mode import OperationMode, async_execution
 from .utils.inputs import field_name_collision_remedy, generated_type_name_collision
 from .utils.typing import (
     call_forwarded,
+    graphql_fields,
     graphql_input_fields,
     graphql_type_of,
     peel_strawberry_containers,
@@ -129,7 +137,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
     from typing import Protocol, TypeAlias
 
-    from graphql import FieldNode, GraphQLObjectType
+    from graphql import FieldNode, GraphQLArgument, GraphQLInputField
     from graphql.execution import Executor
     from graphql.execution.collect_fields import FieldDetailsList
     from graphql.execution.incremental.incremental_executor import DeliveryGroupMap
@@ -476,7 +484,8 @@ class DjangoSchema(strawberry.Schema):
     ``auto_camel_case=True`` and served as two fields under
     ``auto_camel_case=False``.
     This also checks nested generic inputs such as a filter range's
-    ``RangeInput[Decimal]``. If Strawberry serves one specialisation for another,
+    ``RangeInput[Decimal]`` and generic inputs taken directly as field
+    arguments. If Strawberry serves one specialisation for another,
     DjangoSchema names the converter and both type arguments.
 
     **A typed node field that cannot return its target is refused.**
@@ -786,16 +795,35 @@ def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:
     a generated input field takes no ``name=``, so two of them name the set,
     mutation, form or serializer and the members they are generated from.
 
-    Compare the intended and served type arguments for a nested generic input.
-    Strawberry can reuse a definition under its own equality rules. If the
-    published field serves a different specialisation, report the mismatch here.
+    Compare the intended and served type arguments for a nested generic input
+    and for a generic input taken directly as a field argument. Strawberry can
+    reuse a definition under its own equality rules. If the published field or
+    argument serves a different specialisation, report the mismatch here.
     """
     name_converter = schema.config.name_converter
     type_map = schema.schema_converter.type_map
+
+    def check_specialisation(
+        location: str,
+        embedded: StrawberryObjectDefinition,
+        published_input: GraphQLInputField | GraphQLArgument,
+    ) -> None:
+        served_name = get_named_type(graphql_type_of(published_input)).name
+        served = require_instance(type_map[served_name].definition, StrawberryObjectDefinition)
+        if served.type_var_map != embedded.type_var_map:
+            raise ConfigurationError(
+                f"{location} takes {embedded.name!r} of {dict(embedded.type_var_map)!r}, "
+                f"which this schema's name converter ({type(name_converter).__qualname__}) "
+                f"publishes as {served_name!r}, the name of its specialisation of "
+                f"{dict(served.type_var_map)!r}, so one would be served with the other's fields. "
+                "Name generic specialisations apart, as Strawberry's NameConverter.from_generic does.",
+            )
+
     for type_name, concrete in type_map.items():
         definition = concrete.definition
         if not isinstance(definition, StrawberryObjectDefinition):
             continue
+        owner = concrete.implementation
         published: dict[str, StrawberryField] = {}
         for field in schema.get_fields(definition):
             if is_private(field.type):
@@ -809,27 +837,25 @@ def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:
                     "this schema's name converter, so one would silently replace the other. "
                     f"{field_name_collision_remedy(prior, field)}",
                 )
-            embedded = get_object_definition(peel_strawberry_containers(field.type)[1])
-            implementation = concrete.implementation
-            if (
-                embedded is None
-                or embedded.concrete_of is None
-                or not isinstance(implementation, GraphQLInputObjectType)
-            ):
-                continue
-            served_name = get_named_type(
-                graphql_type_of(graphql_input_fields(implementation)[graphql_name]),
-            ).name
-            served = require_instance(type_map[served_name].definition, StrawberryObjectDefinition)
-            if served.type_var_map != embedded.type_var_map:
-                raise ConfigurationError(
-                    f"{type_name}: field {field.python_name!r} takes {embedded.name!r} of "
-                    f"{dict(embedded.type_var_map)!r}, which this schema's name converter "
-                    f"({type(name_converter).__qualname__}) publishes as {served_name!r}, the "
-                    f"name of its specialisation of {dict(served.type_var_map)!r}, so "
-                    "one would be served with the other's fields. Name generic specialisations "
-                    "apart, as Strawberry's NameConverter.from_generic does.",
-                )
+            if isinstance(owner, GraphQLInputObjectType):
+                embedded = get_object_definition(peel_strawberry_containers(field.type)[1])
+                if embedded is not None and embedded.concrete_of is not None:
+                    check_specialisation(
+                        f"{type_name}: field {field.python_name!r}",
+                        embedded,
+                        graphql_input_fields(owner)[graphql_name],
+                    )
+            elif isinstance(owner, (GraphQLInterfaceType, GraphQLObjectType)):
+                for argument in field.arguments:
+                    embedded = get_object_definition(peel_strawberry_containers(argument.type)[1])
+                    if embedded is not None and embedded.concrete_of is not None:
+                        check_specialisation(
+                            f"{type_name}: field {field.python_name!r} argument {argument.python_name!r}",
+                            embedded,
+                            graphql_fields(owner)[graphql_name].args[
+                                name_converter.from_argument(argument)
+                            ],
+                        )
 
 
 def _consumer_extension_entries(

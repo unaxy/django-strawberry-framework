@@ -355,6 +355,50 @@ def test_decode_model_global_id_passes_raw_value_for_non_field_node_id() -> None
     assert result.pk == "abc-123"
 
 
+@pytest.mark.django_db
+def test_duplicate_nodeid_key_reads_and_writes_agree() -> None:
+    """Under the same ordering, reads and writes take the last matching row."""
+    services.seed_data(1)
+    first, second, only = Item.objects.order_by("pk")[:3]
+    for row, name, description in (
+        (first, "dup", "first-row"),
+        (second, "dup", "second-row"),
+        (only, "uniq", "only-row"),
+    ):
+        row.name = name
+        row.description = description
+        row.save(update_fields=["name", "description"])
+    assert saved_pk(first) < saved_pk(second)
+
+    class ItemNode(DjangoType):
+        name: relay.NodeID[str]
+
+        class Meta:
+            model = Item
+            fields = ("id", "name", "description")
+            interfaces = (relay.Node,)
+            name = "DuplicateKeyItemNode"
+
+    schema = _schema_with(
+        "node",
+        relay.Node | None,
+        DjangoNodeField(),
+        extra_types=(ItemNode,),
+    )
+
+    for expected in (second, only):
+        gid = _gid("products.item", expected.name)
+        write_result = decode_model_global_id(gid, Item)
+        assert write_result.status is GlobalIDDecode.OK
+        assert write_result.pk == saved_pk(expected)
+        result = schema.execute_sync(
+            "query($id: ID!) { node(id: $id) { ... on DuplicateKeyItemNode { description } } }",
+            variable_values={"id": gid},
+        )
+        assert not result.errors, result.errors
+        assert result.data == {"node": {"description": expected.description}}
+
+
 def test_coerce_pk_or_none_passes_raw_string_for_non_field_node_id() -> None:
     """A NodeID over a non-model-field attr skips coercion and passes the raw string.
 

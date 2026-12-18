@@ -17,15 +17,18 @@ from __future__ import annotations
 
 import inspect
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
-from apps.library.models import Shelf
+from apps.library.models import Book, Shelf
+from django.test import RequestFactory
 
 import django_strawberry_framework.types.base as base_mod
 from django_strawberry_framework import sets_mixins
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.filters import FilterSet
 from django_strawberry_framework.orders import OrderSet, RelatedOrder
+from django_strawberry_framework.orders.inputs import Ordering
 from django_strawberry_framework.types.base import (
     ALLOWED_META_KEYS,
     DEFERRED_META_KEYS,
@@ -178,6 +181,53 @@ def test_related_order_default_field_name_is_none() -> None:
     related = RelatedOrder(AOrder)
     assert related.field_name is None
     assert related.orderset is AOrder
+
+
+def test_related_order_empty_field_name_is_refused_on_direct_apply() -> None:
+    """An explicit empty ``field_name`` refuses on an unwired ``apply_sync``.
+
+    The wired surface refuses the same declaration at finalize; a set no
+    type is wired to refuses at apply instead of ordering by the
+    declaration-name relation.
+    """
+
+    class ShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    class Owner(OrderSet):
+        shelf = RelatedOrder(ShelfOrder, field_name="")
+
+        class Meta:
+            model = Book
+            fields = ["title"]
+
+    info = SimpleNamespace(context=SimpleNamespace(request=RequestFactory().get("/")))
+    with pytest.raises(ConfigurationError, match="invalid order path"):
+        _ = Owner.apply_sync([{"shelf": {"code": Ordering.ASC}}], Book.objects.all(), info)
+
+
+def test_related_order_none_field_name_still_uses_declaration_name_on_direct_apply() -> None:
+    """An omitted ``field_name`` orders by the declaration name on direct apply."""
+
+    class ShelfOrder(OrderSet):
+        class Meta:
+            model = Shelf
+            fields = ["code"]
+
+    class Owner(OrderSet):
+        shelf = RelatedOrder(ShelfOrder)
+
+        class Meta:
+            model = Book
+            fields = ["title"]
+
+    info = SimpleNamespace(context=SimpleNamespace(request=RequestFactory().get("/")))
+    queryset = Owner.apply_sync([{"shelf": {"code": Ordering.ASC}}], Book.objects.all(), info)
+    assert [str(term) for term in queryset.query.order_by] == [
+        "OrderBy(F(shelf__code), descending=False)",
+    ]
 
 
 def test_related_order_unbound_absolute_import_path_resolves() -> None:

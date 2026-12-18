@@ -110,6 +110,7 @@ from django_strawberry_framework.utils.typing import (
     object_result,
 )
 from django_strawberry_framework.utils.write_transaction import (
+    conflict_error,
     managed_write_transaction,
     open_write_pipeline,
     pipeline_write_phase,
@@ -3109,6 +3110,48 @@ def test_delete_of_zero_target_rows_is_conflict() -> None:
         errors = resolvers._delete_or_field_errors(cat)
     assert isinstance(errors, list)
     assert [(error.field, error.codes) for error in errors] == [("id", ["conflict"])]
+
+
+@pytest.mark.django_db
+def test_delete_whose_row_vanished_before_the_snapshot_is_conflict() -> None:
+    """A delete whose snapshot re-fetch finds no row answers ``conflict`` and deletes nothing.
+
+    The row vanishes between authorize and the snapshot re-fetch while the
+    consumer ``delete()`` reports no count (a soft-delete override): the
+    payload carries the ``conflict`` envelope on ``id`` with a null slot, and
+    ``delete()`` is never called.
+    """
+    seed_data(1)
+    row = product_models.Item.objects.order_by("pk").first()
+    assert row is not None
+
+    class ItemType(DjangoType):
+        class Meta:
+            model = product_models.Item
+            fields = ("id", "name")
+            primary = True
+
+    class DeleteItem(DjangoMutation):
+        class Meta:
+            model = product_models.Item
+            operation = "delete"
+            permission_classes = []
+
+    finalize_django_types()
+    del ItemType
+
+    with (
+        patch.object(resolvers, "refetch_optimized", return_value=None),
+        patch.object(product_models.Item, "delete", return_value=None) as delete_mock,
+        transaction.atomic(),
+        managed_write_transaction("default"),
+    ):
+        result = resolvers._run_pipeline_sync(DeleteItem, make_info(), None, row.pk)
+
+    payload_cls = resolvers.payload_cls_for(DeleteItem)
+    assert result == payload_cls(errors=[conflict_error()], result=None)
+    assert delete_mock.call_count == 0
+    assert product_models.Item.objects.filter(pk=row.pk).exists()
 
 
 # ---------------------------------------------------------------------------

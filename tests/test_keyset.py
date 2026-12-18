@@ -214,6 +214,7 @@ def test_validate_cursor_field_refuses_a_relation_primary_key_by_its_name(
 @pytest.mark.parametrize(
     ("cursor_field", "expected"),
     [
+        pytest.param((), "must name at least one ordering column", id="empty-order"),
         pytest.param(("--number", "id"), "not a valid order string", id="bare-double-dash"),
         pytest.param(("periodical__name", "id"), "traverses a relation", id="relation-path"),
         pytest.param(("number", "-number", "id"), "more than once", id="duplicate-column"),

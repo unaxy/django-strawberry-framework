@@ -95,6 +95,7 @@ from .list_field import _validate_relay_djangotype_target
 from .registry import register_subsystem_clear
 from .resource_policy import check_deadline
 from .types.relay import (
+    _node_lookup_order,
     decode_global_id,
     node_type_returned_by,
     published_node_type_name,
@@ -498,8 +499,9 @@ def _resolve_real_pks_batched(
     ``_decode_and_coerce`` result. The default primary-key and no-model-field
     shapes pass through without a query. Each remaining group reads via
     ``_real_pk_source`` in one ``id_attr__in`` query. Each requested slot takes
-    the primary key of the first fetched row holding the requested field
-    value by ``identity_key``, in queryset order. An unmatched value maps to
+    the primary key of the last fetched row holding the requested field
+    value by ``identity_key``, matching ``types/relay.py::_order_nodes``. Both
+    paths order by pk when the queryset has no order. An unmatched value maps to
     ``None`` and the caller reports ``UNCOERCIBLE_PK``. Callers apply the
     visibility check downstream.
     """
@@ -515,11 +517,11 @@ def _resolve_real_pks_batched(
         source = _real_pk_source(resolved_type).filter(
             **{f"{id_attr}__in": [pending[i][1] for i in indices]},
         )
-        source = source if source.ordered else source.order_by("pk")
+        source = _node_lookup_order(source, id_attr)
         pairs: list[tuple[object, object]] = list(source.values_list(id_attr, "pk"))
         found: dict[object, object] = {}
         for attr, pk in pairs:
-            _ = found.setdefault(identity_key(field, attr), pk)
+            found[identity_key(field, attr)] = pk
         for i in indices:
             results[i] = found.get(identity_key(field, pending[i][1]))
     return results

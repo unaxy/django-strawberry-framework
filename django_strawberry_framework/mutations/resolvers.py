@@ -1553,7 +1553,7 @@ def _delete_write_step(
     mutation_cls: type[DjangoMutation],
     info: Info[object, object],
     instance: models.Model,
-) -> models.Model | StepFailure | None:
+) -> models.Model | StepFailure:
     """Snapshot the authorized row, then delete it (spec-036 snapshot-before-delete).
 
     The snapshot is the optimizer-planned re-fetch fully materialized (relations
@@ -1569,7 +1569,8 @@ def _delete_write_step(
     the visibility-located row (guaranteed present here); the snapshot is only the
     optimizer-shaped response object. ``_delete_or_field_errors`` maps the delete
     result and supported exceptions to field errors; a failure has a null payload
-    object.
+    object. A missing snapshot means the located row has vanished, so report
+    a conflict before calling even a delete override that reports no count.
     """
     primary_type = mutation_cls._primary_type
     pipeline_context = require_write_pipeline()
@@ -1591,6 +1592,8 @@ def _delete_write_step(
         info,
         alias=pipeline_context.alias,
     )
+    if snapshot is None:
+        return StepFailure([conflict_error()])
     # The DELETE statements run inside the pinned-alias write phase; the
     # snapshot re-fetch above and the permission phase stay read-only.
     with pipeline_write_phase():

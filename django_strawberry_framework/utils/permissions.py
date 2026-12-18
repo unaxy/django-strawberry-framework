@@ -402,6 +402,22 @@ class UndeclaredHop:
 #: One relation a flat source path walks through: a declared branch, or a relation none declares.
 RelationHop: TypeAlias = DeclaredHop | UndeclaredHop
 
+
+def declared_relation_text(name: str, declaration: object) -> str:
+    """Use the declaration name only when the ORM accessor is omitted.
+
+    An explicit empty path must reach validation unchanged. Render lazy
+    accessors once, just as their plain string spellings would be read.
+    """
+    field_name: object = getattr(declaration, "field_name", None)
+    return introspection.text(name if field_name is None else field_name)
+
+
+def declared_relation_segments(name: str, declaration: object) -> tuple[str, ...]:
+    """Split the declared accessor for declaration checks."""
+    return tuple(declared_relation_text(name, declaration).split(LOOKUP_SEP))
+
+
 #: No ``FilteredRelation`` alias (``walk_declared_relation_path``'s default ``aliases``).
 _NO_ALIASES: Mapping[str, str] = MappingProxyType({})
 
@@ -494,10 +510,7 @@ def walk_declared_relation_path(
         related = require(introspection.mro_attr(current_cls, related_attr, {}), is_mapping)
         for key, related_obj in related.items():
             declared_attr = require_instance(key, str)
-            declared_name: object = getattr(related_obj, "field_name", None)
-            field_name = introspection.text(
-                declared_attr if declared_name is None else declared_name,
-            )
+            field_name = declared_relation_text(declared_attr, related_obj)
             field_segments = tuple(field_name.split(LOOKUP_SEP))
             if segments[index : index + len(field_segments)] != field_segments:
                 continue

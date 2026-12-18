@@ -21,6 +21,7 @@ from django_strawberry_framework.types.finalizer import (
 )
 from django_strawberry_framework.utils import introspection
 from django_strawberry_framework.utils._narrowing import read_attr, require
+from django_strawberry_framework.utils.permissions import declared_relation_text
 from django_strawberry_framework.utils.relations import (
     descendant_relation_path,
     is_model_class,
@@ -93,9 +94,7 @@ def _audit_related_order_targets(wired: Sequence[type[OrderSet]]) -> None:
     while pending:
         orderset_cls, model, descended = pending.pop()
         for name, related in orderset_cls.related_orders.items():
-            relation = (
-                name if related.field_name is None else introspection.text(related.field_name)
-            )
+            relation = declared_relation_text(name, related)
             target = related.orderset
             # The target's ``Meta.model``, read as ``orders/sets.py::_order_join_path`` reads it.
             target_model = introspection.mro_attr(read_attr(target, "Meta", None), "model")

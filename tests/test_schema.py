@@ -13,6 +13,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING, NoReturn, TypedDict
 from unittest.mock import MagicMock, patch
@@ -58,6 +59,7 @@ from django_strawberry_framework.extensions.error_policy import DjangoErrorPolic
 from django_strawberry_framework.extensions.operation_state import operation_scope
 from django_strawberry_framework.extensions.resource_policy import DjangoResourcePolicyExtension
 from django_strawberry_framework.filters import FilterSet, RangeFilter
+from django_strawberry_framework.filters.inputs import RangeInput
 from django_strawberry_framework.management.commands.inspect_django_type import (
     _converter_type_name,
 )
@@ -1192,6 +1194,46 @@ def test_a_from_type_converter_naming_range_specialisations_alike_is_refused() -
     query = _int_and_decimal_ranges()
     with pytest.raises(DuplicatedTypeName, match=r"^Type AnyRangeInput is defined multiple times"):
         DjangoSchema(query=query, config=strawberry_config(name_converter=_AlikeTypeNames()))
+
+
+def _range_argument_query() -> type:
+    """A query root whose fields take each range specialisation directly."""
+
+    @strawberry.type
+    class RangeArgumentQuery:
+        @strawberry.field
+        def by_int(self, bounds: RangeInput[int]) -> str:
+            return f"int:{bounds.start!r}"
+
+        @strawberry.field
+        def by_decimal(self, bounds: RangeInput[Decimal]) -> str:
+            return f"decimal:{bounds.start!r}"
+
+    return RangeArgumentQuery
+
+
+@pytest.mark.usefixtures("isolate_global_registry")
+def test_a_name_converter_naming_range_argument_specialisations_alike_is_refused() -> None:
+    """A converter giving two direct range arguments one name is refused.
+
+    Strawberry would serve the first specialisation's axes under that name for
+    both arguments, so ``DjangoSchema`` refuses the schema naming the converter;
+    under the default converter each argument keeps its own specialisation.
+    """
+    query = _range_argument_query()
+    with pytest.raises(ConfigurationError) as raised:
+        DjangoSchema(query=query, config=strawberry_config(name_converter=_UnsuffixedInputNames()))
+    message = str(raised.value)
+    assert "(_UnsuffixedInputNames) publishes as 'RangeInputGql'" in message
+    assert "argument 'bounds'" in message
+    assert "<class 'int'>" in message
+    assert "<class 'decimal.Decimal'>" in message
+    assert message.endswith(
+        "Name generic specialisations apart, as Strawberry's NameConverter.from_generic does.",
+    )
+    sdl = str(DjangoSchema(query=query, config=strawberry_config()))
+    assert "IntRangeInput" in sdl
+    assert "DecimalRangeInput" in sdl
 
 
 def _same_named_enums() -> list[type]:
