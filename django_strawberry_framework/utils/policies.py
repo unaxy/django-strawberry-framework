@@ -3,14 +3,16 @@
 ``resource_policy.py::resolve_resource_policy`` and ``error_policy.py::
 resolve_error_policy`` are deliberately the same shape - a consumer who has
 learned how one schema-construction policy is configured has learned both -
-so that shape lives here once: an explicit policy instance is used, an absent
-one falls back to the configured setting and then to the fail-closed package
-default, a non-mapping override is rejected, unknown keys are rejected naming the valid vocabulary, and
-a mapping is applied over the dataclass defaults. A mapping override is read
+so that shape lives here once: the explicit argument outranks the configured
+setting, which outranks the fail-closed package default, ``None`` in either slot
+deferring to the next; a policy instance from either slot is used as it is, a
+mapping is applied over the dataclass defaults, and any other override, a
+non-string key and an unknown key are rejected, the last naming the valid
+vocabulary. A mapping override is read
 once, through its own ``items()``, into a plain ``dict`` that validation and
 construction both read, so they see the same keys even when the mapping is
 stateful or one-shot; whatever the mapping's own iteration raises propagates as
-the deployment's error. A value or key is classified by its real class, never a
+the deployment's error. An override or key is classified by its real class, never a
 ``__class__`` read, so one whose ``__class__`` raises or lies still reaches the
 typed rejection; a ``str`` subclass key is kept as the mapping holds it and
 compared, sorted and passed to the constructor as itself. Domain validation stays with the policy
@@ -60,8 +62,10 @@ def resolve_policy(
 
     ``display_name`` is the human name used in messages ("resource policy") and
     ``unit`` is what one override key is called there ("bound" / "option"); the
-    wire-visible wording of both rejections is produced from these, so the two
-    resolvers cannot drift apart in text any more than in behavior.
+    three rejections this function raises word the policy and its keys with
+    these, so the two resolvers cannot drift apart in text any more than in
+    behavior. A mapping's values are checked, and a bad one worded, by the
+    policy's own ``__post_init__``.
 
     Either override is recognised by its real class, never a ``__class__`` read,
     so a Django lazy proxy (``SimpleLazyObject``) of a policy or a mapping is the

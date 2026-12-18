@@ -224,15 +224,17 @@ def test_an_explicit_argument_outranks_the_setting(settings: pytest_django.Setti
     assert resolve_error_policy({"message": "From the argument."}).message == "From the argument."
 
 
-def test_a_non_mapping_policy_setting_is_rejected(settings: pytest_django.Settings) -> None:
+def test_a_policy_setting_neither_a_policy_nor_a_mapping_is_rejected(
+    settings: pytest_django.Settings,
+) -> None:
     settings.DJANGO_STRAWBERRY_FRAMEWORK = {"ERROR_POLICY": 12}
     with pytest.raises(ConfigurationError, match="must be an ErrorPolicy or a mapping"):
         resolve_error_policy(None)
 
 
-def test_a_non_mapping_policy_argument_is_rejected() -> None:
+def test_a_policy_argument_neither_a_policy_nor_a_mapping_is_rejected() -> None:
     with pytest.raises(ConfigurationError, match="must be an ErrorPolicy or a mapping"):
-        # basedpyright: the non-mapping policy is the hostile input under test;
+        # basedpyright: a value neither an ErrorPolicy nor a mapping is the hostile input;
         # resolve_error_policy types the parameter as ErrorPolicy | Mapping[str, object] | None
         resolve_error_policy("invalid")  # pyright: ignore[reportArgumentType]
 

@@ -310,9 +310,9 @@
 "tests/test_consumer_base_check.py::test_base_with_every_hook_builds_the_consumer" = { reportArgumentType = 1 }
 "tests/test_consumers.py::test_host_validation_absent_headers_and_server_uses_defaults" = { reportArgumentType = 1 }
 "tests/test_error_policy.py::test_a_non_bool_enabled_is_rejected_at_construction" = { reportArgumentType = 1 }
-"tests/test_error_policy.py::test_a_non_mapping_policy_argument_is_rejected" = { reportArgumentType = 1 }
 "tests/test_error_policy.py::test_a_non_string_or_empty_correlation_key_is_rejected_at_construction" = { reportArgumentType = 1 }
 "tests/test_error_policy.py::test_a_non_string_or_empty_message_is_rejected_at_construction" = { reportArgumentType = 1 }
+"tests/test_error_policy.py::test_a_policy_argument_neither_a_policy_nor_a_mapping_is_rejected" = { reportArgumentType = 1 }
 "tests/test_error_policy.py::test_the_enabled_rejection_message_names_the_value" = { reportArgumentType = 1 }
 "tests/test_error_policy.py::test_the_policy_is_frozen_so_a_plain_assignment_raises" = { reportAttributeAccessIssue = 1 }
 "tests/test_keyset.py::_encrypted_payload_cursor" = { reportArgumentType = 1 }
@@ -340,9 +340,9 @@
 "tests/test_resource_policy.py::_AmountNoBoundCanExceed.__rmul__" = { reportIncompatibleMethodOverride = 1 }
 "tests/test_resource_policy.py::_Probe.blob" = { reportArgumentType = 1 }
 "tests/test_resource_policy.py::test_a_falsy_non_bool_opt_in_also_narrows" = { reportArgumentType = 1 }
-"tests/test_resource_policy.py::test_a_non_mapping_policy_argument_is_rejected" = { reportArgumentType = 1 }
 "tests/test_resource_policy.py::test_a_non_positive_integer_bound_is_rejected_at_construction" = { reportArgumentType = 1 }
 "tests/test_resource_policy.py::test_a_non_string_query_is_declined_not_scanned" = { reportArgumentType = 1 }
+"tests/test_resource_policy.py::test_a_policy_argument_neither_a_policy_nor_a_mapping_is_rejected" = { reportArgumentType = 1 }
 "tests/test_resource_policy.py::test_a_policy_is_frozen" = { reportAttributeAccessIssue = 1 }
 "tests/test_resource_policy.py::test_an_invalid_execution_deadline_is_rejected" = { reportArgumentType = 1 }
 "tests/test_resource_policy.py::test_only_the_literal_true_widens_a_declared_bound_past_the_request_policy" = { reportArgumentType = 1 }
@@ -407,7 +407,7 @@
 "tests/utils/test_inputs.py::test_plain_set_meta_fields_reads_every_str_subclass_name_as_plain_text" = { cast = 2 }
 "tests/utils/test_policies.py::_resolve_through" = { reportArgumentType = 1 }
 "tests/utils/test_policies.py::test_a_hashable_non_string_key_is_typed_rejected_at_the_key_guard" = { reportArgumentType = 1 }
-"tests/utils/test_policies.py::test_a_non_mapping_override_is_rejected_with_the_derived_article" = { reportArgumentType = 1 }
+"tests/utils/test_policies.py::test_an_override_neither_policy_nor_mapping_is_rejected_with_the_derived_article" = { reportArgumentType = 1 }
 "tests/utils/test_querysets.py::test_coerce_field_value_or_none_returns_none_for_non_field" = { reportArgumentType = 1 }
 "tests/utils/test_querysets.py::test_extra_order_by_none_and_string_sequence_seal" = { reportAttributeAccessIssue = 1 }
 "tests/utils/test_querysets.py::test_none_hints_seals_to_fresh_dict" = { reportArgumentType = 1 }

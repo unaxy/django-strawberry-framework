@@ -5,10 +5,10 @@ The generic contract that ``resource_policy.py::resolve_resource_policy`` and
 with probe policies so the precedence ladder, the mapping-type gate, the
 unknown-key vocabulary message, and the derived article are pinned once here.
 Each flavor's own tier (``tests/test_resource_policy.py``,
-``tests/test_error_policy.py``) plus
+``tests/test_error_policy.py``) pins its resolver's rejections, and
 ``examples/fakeshop/test_query/test_error_policy_api.py`` and
-``examples/fakeshop/test_query/test_resource_policy_api.py`` pins
-wire-visible wording end to end.
+``examples/fakeshop/test_query/test_resource_policy_api.py`` pin what each
+policy enforces on the wire, end to end.
 """
 
 from __future__ import annotations
@@ -76,7 +76,7 @@ def test_an_explicit_mapping_outranks_the_setting() -> None:
     assert _resolve({"width": 9}, {"width": 4}) == _ProbePolicy(width=9)
 
 
-def test_a_non_mapping_override_is_rejected_with_the_derived_article() -> None:
+def test_an_override_neither_policy_nor_mapping_is_rejected_with_the_derived_article() -> None:
     with pytest.raises(ConfigurationError) as excinfo:
         # basedpyright: the int policy is the hostile input under test; _resolve types the
         # parameter as resolve_policy does: a policy, a mapping or None
