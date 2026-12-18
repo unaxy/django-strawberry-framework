@@ -610,11 +610,7 @@ class AutoNestedConnectionStrategy:
 
     def plan(self, request: NestedConnectionRequest, plan: OptimizationPlan) -> bool:
         """Delegate prefetch planning to the lateral strategy."""
-        # Lazy to break the intentional cycle: lateral_fetch imports this
-        # module's request and window-floor primitives.
-        from .lateral_fetch import LATERAL_STRATEGY  # noqa: PLC0415 - import cycle
-
-        return LATERAL_STRATEGY.plan(request, plan)
+        return _lateral_strategy().plan(request, plan)
 
 
 #: The shared automatic-strategy singleton. It remains stable across every DB
@@ -622,12 +618,17 @@ class AutoNestedConnectionStrategy:
 AUTO_STRATEGY = AutoNestedConnectionStrategy()
 
 
-@cache
-def _builtin_strategies() -> Mapping[str, NestedConnectionStrategy]:
-    """Build the immutable built-in registry after breaking the import cycle."""
+def _lateral_strategy() -> NestedConnectionStrategy:
+    """Delay the import because lateral_fetch imports this module's request primitives."""
     from .lateral_fetch import LATERAL_STRATEGY  # noqa: PLC0415 - import cycle
 
-    return MappingProxyType({"windowed": WINDOWED_STRATEGY, "lateral": LATERAL_STRATEGY})
+    return LATERAL_STRATEGY
+
+
+@cache
+def _builtin_strategies() -> Mapping[str, Callable[[], NestedConnectionStrategy]]:
+    """Resolve names by hash and load only the selected backend."""
+    return MappingProxyType({"windowed": lambda: WINDOWED_STRATEGY, "lateral": _lateral_strategy})
 
 
 def resolve_strategy(value: object) -> NestedConnectionStrategy:
@@ -652,15 +653,17 @@ def resolve_strategy(value: object) -> NestedConnectionStrategy:
     if value is None:
         value = getattr(settings, NESTED_CONNECTION_STRATEGY_KEY, "windowed")
     if is_str(value):
+        if value == "auto":
+            return AUTO_STRATEGY
         registry = _builtin_strategies()
-        strategy = AUTO_STRATEGY if value == "auto" else registry.get(value)
-        if strategy is None:
+        provider = registry.get(value)
+        if provider is None:
             raise ConfigurationError(
                 f"Unknown nested_connection_strategy {value!r}; expected "
                 f"one of {sorted(registry)} or 'auto' or a NestedConnectionStrategy "
                 f"instance.",
             )
-        return strategy
+        return provider()
     if not is_class(unwrap_lazy_object(value)) and callable(getattr(value, "plan", None)):
         # A non-class value with a callable ``plan`` is a consumer strategy.
         return cast("NestedConnectionStrategy", value)

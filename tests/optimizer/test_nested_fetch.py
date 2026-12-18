@@ -43,6 +43,7 @@ from django_strawberry_framework.optimizer.plans import (
     OptimizationPlan,
 )
 from tests._idioms import ClaimsClassBase, ClassReadRaisesBase
+from tests._subprocess import run_in_fresh_process
 from tests.optimizer._builders import nested_connection_request
 
 
@@ -231,9 +232,21 @@ def test_resolve_strategy_class_test_reads_the_real_type(make: Callable[[], obje
 
 
 def test_resolve_strategy_lateral_loads_the_lateral_backend() -> None:
-    """``"lateral"`` lazily registers and returns the Postgres backend singleton."""
+    """Repeated selection returns the same Postgres backend singleton."""
     assert resolve_strategy("lateral") is LATERAL_STRATEGY
-    assert resolve_strategy("lateral") is LATERAL_STRATEGY  # registry, not re-import
+    assert resolve_strategy("lateral") is LATERAL_STRATEGY
+
+
+def test_resolve_strategy_windowed_and_auto_do_not_load_lateral_backend() -> None:
+    """Only an explicit lateral selection needs the backend at configuration time."""
+    run_in_fresh_process(
+        "from django_strawberry_framework.optimizer.nested_fetch import resolve_strategy\n"
+        "resolve_strategy('windowed')\n"
+        "resolve_strategy('auto')\n"
+        "assert 'django_strawberry_framework.optimizer.lateral_fetch' not in sys.modules\n"
+        "assert resolve_strategy('lateral').name == 'lateral'\n"
+        "assert 'django_strawberry_framework.optimizer.lateral_fetch' in sys.modules\n",
+    )
 
 
 def test_resolve_strategy_none_reads_setting(settings: pytest_django.Settings) -> None:
