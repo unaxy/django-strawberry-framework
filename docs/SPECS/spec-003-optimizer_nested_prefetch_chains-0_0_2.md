@@ -144,7 +144,7 @@ Hints are honored at every recursion level:
 - `prefetch(obj)` is a leaf — do not walk the relation's child selections.
 
 ### B2 FK-id elision
-FK-id elision can fire inside nested child querysets, but only with the branch-sensitive resolver-key identity above and the same four safety guards the depth-1 elision holds: target primary key selection only, FK points at the target primary key, no custom `get_queryset`, and no custom id/PK resolver.
+FK-id elision can fire inside nested child querysets, but only with the branch-sensitive resolver-key identity above and the same safety guards the depth-1 elision holds: target primary key selection only, FK points at the target primary key and the database enforces it, no custom `get_queryset`, and no custom id/PK resolver.
 
 The prefetch-boundary case is interesting: a forward FK *inside* a prefetched child queryset can still elide because the child queryset already loaded the source row's `<field>_id`. The recursive walk on the child plan handles this naturally — it dispatches through the same B2 branch.
 

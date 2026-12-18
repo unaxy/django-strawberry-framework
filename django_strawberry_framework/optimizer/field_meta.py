@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
+from django_strawberry_framework.optimizer.predicates import _enforces_reference
 from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
     optional_instance,
@@ -69,8 +70,10 @@ class FieldMeta:
             satisfy an id-only child selection from the source row's
             local FK column without loading the related object. This is
             false for many-side relations, reverse relations, non-PK
-            ``to_field`` relations, unresolved targets, and composite
-            primary keys.
+            ``to_field`` relations, unresolved targets, composite primary
+            keys, and keys the database does not enforce
+            (``optimizer/predicates.py::_enforces_reference``), whose stored
+            value may name no row.
         link_carrier_attnames: Django attribute names of the link carriers
             the source row holds, for a forward single relation or reverse
             ``GenericRel``. A one-column ``ForeignObject`` can carry
@@ -256,6 +259,9 @@ class FieldMeta:
                 # A composite target pk is a tuple the single-column ``attname`` cannot
                 # match, so elision fails closed for it.
                 and not related_model._meta.is_composite_pk
+                # A key the database does not enforce may name no row, which the join
+                # answers as absent and a stub would answer with the stored value.
+                and _enforces_reference(field)
             ),
             link_carrier_attnames=link_carrier_attnames,
             source_target_attnames=source_target_attnames,

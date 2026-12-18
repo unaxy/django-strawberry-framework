@@ -1115,6 +1115,7 @@ Safety properties:
 - on a Relay target the GlobalID selection counts as the primary key when the GlobalID reads it, whether or not `Meta.fields` lists the key and whatever the key is named; a one-to-one primary key the type lists elides too, since the relation resolver the framework installs under the key's name builds the relation field, never the GlobalID
 - falls back when consumer code computes the target's id from the row: a custom id resolver, or a GlobalID type-name slot a callable strategy or a `resolve_typename` override computes; under a query that join's projection is planned from the selection, not from that code, so a column that code reads and the projection leaves out loads once per row (see [`only()` projection](#only-projection))
 - falls back when a target [`get_queryset`](#get_queryset-visibility-hook) hook must run
+- falls back to a join when the database does not enforce the key (`db_constraint=False`), whose stored value may name no row: the relation answers as that join answers it
 - branch-isolated: aliases and sibling root fields do not leak elision state into each other
 
 FK-id elisions are stashed on `info.context.dst_optimizer_plan.fk_id_elisions` (tuple, as part of the plan) and `info.context.dst_optimizer_fk_id_elisions` (standalone set, for resolver-time membership checks).

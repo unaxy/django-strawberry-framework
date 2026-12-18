@@ -286,7 +286,7 @@ class DjangoTypeDefinition:
     def has_custom_id_resolver_for(self, pk_name: str, *, pk_is_relation: bool = False) -> bool:
         """Return whether ``origin`` resolves its id from something other than ``pk_name``.
 
-        Reports the shapes that make pk-only FK-id elision unsafe:
+        Reports the target-type shapes that make pk-only FK-id elision unsafe:
 
         - a consumer id resolver override (the framework-installed Relay
           default is *not* counted): ``resolve_{pk_name}`` or an attribute
