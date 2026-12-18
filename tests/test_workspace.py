@@ -3206,7 +3206,7 @@ def test_the_floor_pins_are_the_points_build_md_and_the_ci_floor_cell_state() ->
         build,
     )
     recipe = re.findall(
-        r"^uv pip install --python <scratch>/dsf-floor/bin/python ('.*')$",
+        r"^<run> uv pip install --python <evidence>/dsf-floor/bin/python ('.*')$",
         build,
         re.MULTILINE,
     )

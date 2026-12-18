@@ -5494,7 +5494,8 @@ def _generic_key_schema(hint: OptimizerHint) -> strawberry.Schema:
         desks: list[DeskType] = DjangoListField(DeskType)
         shifts: list[ShiftType] = DjangoListField(ShiftType)
 
-    return strawberry.Schema(query=Query, extensions=[DjangoOptimizerExtension])
+    optimizer = DjangoOptimizerExtension()
+    return strawberry.Schema(query=Query, extensions=[lambda: optimizer])
 
 
 @pytest.mark.django_db
