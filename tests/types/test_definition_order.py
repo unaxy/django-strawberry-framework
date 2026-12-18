@@ -6,15 +6,17 @@ SDL of annotation-only scalar overrides and ``field: auto`` lives in
 module keeps declaration-order traps, collision guards, Relay id-annotation
 rules, and ``_build_annotations`` internals that no request observes.
 
-The synthetic models declared inside tests here carry shapes the package refuses
+The synthetic models declared here carry shapes the package refuses
 to expose (two columns camel-casing to one GraphQL name, a Strawberry
 ``name=`` colliding with a column, an empty ``Meta.fields``, an unsupported
-field class, grouped choices), so no fakeshop model can carry them; they alone
+field class, grouped choices, a Relay type selecting an ``id`` that is not the
+row's key), so no fakeshop model can carry them; they alone
 reach the empty-surface raise in
 ``django_strawberry_framework/types/finalizer.py::_audit_field_surface``, the
 schema-build collision raise in
-``django_strawberry_framework/schema.py::_refuse_field_name_collisions`` and the
-consumer-annotation bypass of those converter raises in
+``django_strawberry_framework/schema.py::_refuse_field_name_collisions``, the
+non-key ``id`` refusal in ``django_strawberry_framework/types/base.py::DjangoType.__init_subclass__``
+and the consumer-annotation bypass of those converter raises in
 ``django_strawberry_framework/types/base.py::_build_annotations``.
 """
 
@@ -26,7 +28,15 @@ from typing import TYPE_CHECKING, get_args
 
 import pytest
 import strawberry
-from apps.library.models import Book, Genre, MembershipCard, Patron, Shelf
+from apps.library.models import (
+    Book,
+    Genre,
+    LendingDesk,
+    MembershipCard,
+    Patron,
+    SelfServeDesk,
+    Shelf,
+)
 from apps.products.models import Category, Entry, Item, Property
 from django.db import models
 from django.db.models.expressions import Combinable
@@ -56,6 +66,7 @@ from django_strawberry_framework.types.base import _build_annotations
 from django_strawberry_framework.utils._narrowing import (
     class_namespace,
     dict_of,
+    is_str,
     is_tuple,
     read_attr,
     require,
@@ -68,9 +79,81 @@ from tests._idioms import (
     is_object_list,
     resolver_function,
 )
+from tests.optimizer._link_models import LnkBoth
 
 if TYPE_CHECKING:
     from strawberry.types.execution import ExecutionResult
+
+
+class _KeyUnmanaged(models.Model):
+    """The ``Meta`` the multi-table chain models inherit: unmanaged, outside every app's schema.
+
+    Inherited rather than declared per class: a multi-table child that declared its own
+    ``Meta`` would override its parent's ``Meta`` in a way the type checker refuses.
+    """
+
+    class Meta:
+        abstract = True
+        app_label = "test_field_surface"
+        managed = False
+
+
+class KeyRoot(_KeyUnmanaged):
+    """The root of the test-local multi-table chains, keyed by the default ``id``."""
+
+
+class OwnKeyChild(KeyRoot):
+    """A child keyed by a column of its own; its parent link to ``KeyRoot`` is not its key."""
+
+    own: "models.AutoField[Combinable | int | str, int]" = models.AutoField(primary_key=True)
+    link: "models.OneToOneField[KeyRoot | Combinable, KeyRoot]" = models.OneToOneField(
+        KeyRoot,
+        parent_link=True,
+        on_delete=models.CASCADE,
+        related_name="+",
+    )
+
+
+class UnderOwnKeyChild(OwnKeyChild):
+    """Keyed by its link to ``OwnKeyChild``, whose own link to ``KeyRoot`` is not that key."""
+
+
+class RenamedKeyRoot(_KeyUnmanaged):
+    """A root keyed by ``left_key``, the first parent of ``SecondIdChild``."""
+
+    left_key: "models.AutoField[Combinable | int | str, int]" = models.AutoField(primary_key=True)
+
+
+class SecondIdChild(RenamedKeyRoot, KeyRoot):
+    """Two parents: the first's key is the child's key; the second keeps the default ``id``."""
+
+
+class NonKeyId(_KeyUnmanaged):
+    """A scalar column named ``id`` beside a different primary key."""
+
+    code: "models.IntegerField[Combinable | int | str, int]" = models.IntegerField(
+        primary_key=True,
+    )
+    id: "models.IntegerField[Combinable | int | str, int]" = models.IntegerField()
+
+
+class CompositeId(_KeyUnmanaged):
+    """A column named ``id`` participating in a composite primary key."""
+
+    pk = models.CompositePrimaryKey("id", "code")
+    id: "models.IntegerField[Combinable | int | str, int]" = models.IntegerField()
+    code: "models.IntegerField[Combinable | int | str, int]" = models.IntegerField()
+
+
+class RelationIdKeyed(_KeyUnmanaged):
+    """Keyed by a one-to-one relation to ``KeyRoot`` named ``id``."""
+
+    id: "models.OneToOneField[KeyRoot | Combinable, KeyRoot]" = models.OneToOneField(
+        KeyRoot,
+        primary_key=True,
+        on_delete=models.CASCADE,
+        related_name="+",
+    )
 
 
 def _lazy_reference(type_cls: type, name: str) -> object:
@@ -1502,6 +1585,166 @@ def test_inherited_id_annotation_on_relay_node_subclass_is_handled_by_pk_suppres
     id_type = _introspected_field_types(result, "__type")["id"]
     assert id_type["kind"] == "NON_NULL"
     assert require(id_type["ofType"], is_object_dict)["name"] == "ID"
+
+
+@pytest.mark.parametrize("model", [LendingDesk, SelfServeDesk], ids=["child", "grandchild"])
+def test_relay_multi_table_child_drops_the_inherited_parent_key(
+    model: type[LendingDesk],
+) -> None:
+    """A multi-table child's inherited ``id`` stores its key, so Relay suppresses it.
+
+    The child's primary key is its parent link, whose value is the root parent's ``id``: a
+    selected ``id`` is the column the interface's ``id: GlobalID!`` stands for, and the type
+    builds with the interface's ``id`` alone, carrying the row's key.
+    """
+    desk_model = model
+
+    class DeskNode(DjangoType):
+        class Meta:
+            model = desk_model
+            fields = ("id", "name", "window_count")
+            interfaces = (relay.Node,)
+
+    assert "id" not in DeskNode.__annotations__
+
+    def _desk() -> object:
+        return model(pk=7, id=7, name="front")
+
+    @strawberry.type
+    class Query:
+        desk: object = strawberry.field(resolver=_desk, graphql_type=DeskNode)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query)
+    result = schema.execute_sync(
+        '{ desk { id name } t: __type(name: "DeskNode") { fields { name type { kind name '
+        "ofType { kind name } } } } }",
+    )
+    assert result.errors is None, result.errors
+    id_type = _introspected_field_types(result, "t")["id"]
+    assert require(id_type["ofType"], is_object_dict)["name"] == "ID"
+    desk = require(require(result.data, is_object_dict)["desk"], is_object_dict)
+    assert relay.GlobalID.from_id(require(desk["id"], is_str)).node_id == "7"
+
+
+def test_relay_multi_table_child_keeps_a_second_parent_key() -> None:
+    """A second concrete parent's key is not the row's key, so it stays a published column."""
+
+    class BothNode(DjangoType):
+        class Meta:
+            model = LnkBoth
+            fields = ("id", "right_key", "name")
+            interfaces = (relay.Node,)
+
+    assert "id" not in BothNode.__annotations__
+    assert BothNode.__annotations__["right_key"] is int
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        OwnKeyChild,
+        UnderOwnKeyChild,
+        SecondIdChild,
+        NonKeyId,
+        RelationIdKeyed,
+    ],
+    ids=[
+        "own_key",
+        "behind_own_key",
+        "second_parent",
+        "non_key_id",
+        "relation_key",
+    ],
+)
+def test_relay_type_refuses_an_inherited_id_that_is_not_the_row_key(
+    model: type[models.Model],
+) -> None:
+    """A selected ``id`` the Relay suppression keeps cannot publish beside Node.id.
+
+    ``OwnKeyChild`` is keyed by its own column, ``UnderOwnKeyChild`` reaches ``KeyRoot`` through
+    that child's non-key link, ``SecondIdChild`` inherits ``id`` from its second parent, and
+    ``RelationIdKeyed``'s ``id`` is a relation primary key.
+    """
+    root_model = model
+    with pytest.raises(
+        ConfigurationError,
+        match=r"\.id is a relation or holds another value than the row's primary key",
+    ):
+
+        @definition_raises
+        class InheritedIdNode(DjangoType):
+            class Meta:
+                model = root_model
+                fields = ("id",)
+                interfaces = (relay.Node,)
+
+
+def test_relay_composite_id_keeps_the_finalization_error() -> None:
+    """An ``id`` component gets the composite key remedy at finalization."""
+
+    class CompositeNode(DjangoType):
+        class Meta:
+            model = CompositeId
+            fields = ("id", "code")
+            interfaces = (relay.Node,)
+
+    assert registry.get(CompositeId) is CompositeNode
+    with pytest.raises(ConfigurationError, match="composite primary key") as error:
+        finalize_django_types()
+    assert "NodeID" in str(error.value)
+
+
+def test_relay_type_excluding_a_non_key_id_builds() -> None:
+    """The refusal's ``Meta.exclude`` remedy builds with the interface's ``id`` alone."""
+
+    class OwnKeyExcludeNode(DjangoType):
+        class Meta:
+            model = OwnKeyChild
+            # ``link`` leaves too: its target registers no type here.
+            exclude = ("id", "link")
+            interfaces = (relay.Node,)
+
+    schema = _schema_over(OwnKeyExcludeNode)
+    result = schema.execute_sync(
+        '{ t: __type(name: "OwnKeyExcludeNode") { fields { name type { name } } } }',
+    )
+    assert result.errors is None, result.errors
+    assert set(_introspected_field_types(result, "t")) == {"id"}
+
+
+def test_relay_type_publishes_a_non_key_id_through_a_resolver_backed_field() -> None:
+    """The refusal's remedy builds: leave ``id`` unselected and publish it under another name."""
+
+    class OwnKeyNode(DjangoType):
+        @strawberry.field
+        def root_id(self) -> int:
+            return 1
+
+        class Meta:
+            model = OwnKeyChild
+            fields = ("own",)
+            interfaces = (relay.Node,)
+
+    schema = _schema_over(OwnKeyNode)
+    result = schema.execute_sync(
+        '{ t: __type(name: "OwnKeyNode") { fields { name type { name } } } }',
+    )
+    assert result.errors is None, result.errors
+    assert set(_introspected_field_types(result, "t")) == {"id", "rootId"}
+
+
+def test_override_on_a_multi_table_child_inherited_key_reports_relay_reason() -> None:
+    """A nullability override naming a Relay child's inherited key raises the Relay reason."""
+    with pytest.raises(ConfigurationError, match="Relay-Node-suppressed pk 'id'"):
+
+        @definition_raises
+        class DeskNodeOverride(DjangoType):
+            class Meta:
+                model = LendingDesk
+                fields = ("id", "name")
+                interfaces = (relay.Node,)
+                nullable_overrides = ("id",)
 
 
 def test_scalar_field_class_attribute_shadowing_raises() -> None:

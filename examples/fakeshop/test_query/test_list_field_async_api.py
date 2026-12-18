@@ -2927,9 +2927,9 @@ async def test_async_manager_that_degrades_to_a_list_is_rejected() -> None:
 async def test_async_a_nested_synchronous_operation_refuses_a_list_field() -> None:
     """A nested ``execute_sync`` is driven by the synchronous executor, loop or no loop.
 
-    The one shape where the ambient event loop and the GraphQL executor
-    disagree, and it is reachable over real HTTP: an async operation runs a
-    resolver that starts a synchronous operation of its own, which the async
+    A shape where the ambient event loop and the GraphQL executor disagree,
+    reachable over real HTTP: an async operation runs a resolver that starts a
+    synchronous operation of its own on the event-loop thread, which the async
     view's loop is still running under. A list field that read the loop there
     would build the async pipeline's coroutine and hand it to the executor that
     cancels top-level awaitables, so the client would get Strawberry's generic

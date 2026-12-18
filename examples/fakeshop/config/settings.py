@@ -94,7 +94,8 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     # spec-042: our subclass of debug-toolbar's middleware, listed as early as
-    # possible (after SecurityMiddleware, before any body-encoding middleware).
+    # possible: after SecurityMiddleware and after any response-encoding middleware
+    # such as GZipMiddleware (fakeshop lists none), whose encoded bodies it leaves alone.
     # It REPLACES the stock ``debug_toolbar.middleware.DebugToolbarMiddleware`` --
     # listing both would run the toolbar twice.
     "django_strawberry_framework.middleware.debug_toolbar.DebugToolbarMiddleware",

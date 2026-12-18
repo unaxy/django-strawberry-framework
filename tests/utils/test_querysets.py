@@ -2777,8 +2777,9 @@ async def test_reject_async_iterable_in_sync_context_noop_under_async_execution(
     """Under the async executor the guard is a no-op: that executor consumes the source.
 
     The verdict is the CALLER's, so the row states it as one. A guard that read
-    the ambient loop would call a synchronous operation nested inside an
-    asynchronous one async and pass a source its executor cannot consume.
+    the ambient loop would call a synchronous operation started while an event
+    loop is running in its thread - most directly from inside an asynchronous
+    one - async and pass a source its executor cannot consume.
     """
     source = _AsyncOnlyIterable()
     reject_async_iterable_in_sync_context(

@@ -327,10 +327,12 @@ Each top-level item maps to one commit / PR.
         instance): the sync `on_operation` generator (pre-yield: the
         fail-closed gate, then acquire the module-private reference-counted
         debug-cursor bracket + snapshot per alias in `connections.all()`
-        through `contextlib.ExitStack`, so partial setup unwinds; post-yield,
-        inside `finally`: rebuild the payload and release every bracket token
-        so the final overlapping operation restores the original
-        `force_debug_cursor` value), the `on_execute` stash for the streaming
+        through the operation state's `contextlib.ExitStack` (`brackets`), so
+        partial setup unwinds; post-yield, inside `finally`: rebuild the
+        payload and release every bracket token so the final overlapping
+        operation restores the original `force_debug_cursor` value; the state's
+        `close`, which the `DjangoSchema` runner calls when the operation scope
+        ends or fails to open, releases any token left), the `on_execute` stash for the streaming
         seam, and the idempotent `get_results()` returning `{"debug": <stash>}`
         when the stash exists and `{}` otherwise
         ([Decision 7](#decision-7--hook-shape-one-sync-on_operation-generator-assembly-at-teardown-get_results-returns-the-stash)).
@@ -923,8 +925,11 @@ Consumer-visible behavior:
   an unguarded read would raise out of the `with`-unwind and the engine
   would coerce *that* into the response, discarding the real parse error.
   Independently, the restore of every connection's `force_debug_cursor`
-  rides a `finally` so no failure mode — an abandoned hook generator
-  included — can leave a connection permanently instrumented; flag
+  rides the hook's `finally`, which also runs when a suspended hook
+  generator is closed, and, under a `DjangoSchema`, the runner's
+  `OperationState.close`, which releases the tokens when an extension listed
+  after this one raises during its `on_operation` setup. On a plain
+  `strawberry.Schema` only the hook's own teardown releases them. Flag
   restoration and result preservation are separately protected.
 - **A consumer extension also publishing a `debug` extensions key** — among
   extension outputs, the runner merges `get_results()` dicts in
@@ -1234,15 +1239,19 @@ instance) and sets it as the instance's `allow_unsafe_production` attribute;
 
 - **`on_operation`** — a **sync** generator. Pre-yield it reads the
   fail-closed gate first (an inert operation acquires nothing, snapshots
-  nothing, and builds nothing), then uses `contextlib.ExitStack` to acquire a
+  nothing, and builds nothing), then uses the operation state's
+  `contextlib.ExitStack` (`brackets`) to acquire a
   reference-counted bracket token and a query-log snapshot for every
   alias ([Decision 4](#decision-4--fidelity-djangos-own-debug-cursor-via-a-force_debug_cursor-bracket-not-a-cursor-wrap-port),
   [Decision 10](#decision-10--multi-database-capture-every-alias-in-connectionsall-one-bracket-each))
   and records the snapshots on the operation state. Post-yield — inside a
-  `try` / `finally` so restore always runs — it **rebuilds** the payload from
-  the completed logs and the result, stashes it on the operation state, and
+  `try` / `finally`, so restore runs whenever the hook reaches its teardown —
+  it **rebuilds** the payload from the completed logs and the result, stashes
+  it on the operation state, and
   the stack releases every token. The last overlapping token for a
-  connection restores its saved `force_debug_cursor`.
+  connection restores its saved `force_debug_cursor`. Under a `DjangoSchema`
+  the runner calls the state's `close` when the operation scope ends or fails
+  to open, which releases any token the hook's teardown has not.
 - **`on_execute`** — a sync generator whose teardown stashes the payload the
   moment graphql-core returned. It contributes nothing for an operation that
   never bracketed (the inert path, or no operation state).
@@ -1287,13 +1296,17 @@ Grounds:
    (→ `{}` → no `debug` key). Assembling in `get_results` instead would
    sometimes observe a half-open bracket.
 3. **`ExitStack`-owned, overlap-safe restore is the non-negotiable part.**
-   Whatever the operation did — including raising through the engine or
-   abandoning the hook generator — connections must come back to their prior
-   instrumentation state, or one enabled operation would leave
+   When the operation raises through the engine, and when a suspended hook
+   generator is closed, connections come back to their prior instrumentation
+   state; otherwise one enabled operation would leave
    `force_debug_cursor` stuck `True` process-wide (and, in a test run,
    silently corrupt every later `assertNumQueries`-style snapshot).
    `ExitStack` also unwinds aliases already acquired if a later alias fails
-   during setup, before the hook reaches `yield`. The saved-value restore (not
+   during setup, before the hook reaches `yield`. The stack lives on the
+   operation state, and under a `DjangoSchema` the runner's
+   `OperationState.close` releases it when an extension listed after this one
+   raises during its `on_operation` setup; on a plain `strawberry.Schema` only
+   the hook's own teardown does. The saved-value restore (not
    `False`) also keeps the bracket nestable inside a consumer's own
    `CaptureQueriesContext`; reference counting prevents overlapping async
    operation contexts from restoring the same loop-thread connection out of
@@ -1760,9 +1773,11 @@ down (D-N2–D-N8).
   outer state intact. A lock-protected active-bracket map counts overlapping
   users of the same connection object and restores only when the count reaches
   zero, so async teardown order cannot leave a stale flag. The `finally`
-  guarantees release even when the operation or serializer raises or the hook
-  generator is abandoned, and unwinds earlier aliases if a later alias fails
-  during acquisition. Without this, one enabled operation could leave process
+  releases when the operation or serializer raises and when a suspended hook
+  generator is closed, and unwinds earlier aliases if a later alias fails
+  during acquisition. Under a `DjangoSchema` the runner's
+  `OperationState.close` also releases when an extension listed after this one
+  raises during its `on_operation` setup. Without this, one enabled operation could leave process
   connections instrumented forever
   ([Decision 7](#decision-7--hook-shape-one-sync-on_operation-generator-assembly-at-teardown-get_results-returns-the-stash)).
 - **An inert operation touches nothing.** Under the fail-closed gate

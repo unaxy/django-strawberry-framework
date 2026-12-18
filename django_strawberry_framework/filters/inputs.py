@@ -77,6 +77,7 @@ from django_strawberry_framework.utils._narrowing import (
     enum_value,
     is_class,
     is_concrete_field,
+    is_dict,
     is_list_or_tuple,
     is_queryset,
     list_of,
@@ -2865,8 +2866,8 @@ def filter_member_lever(filterset_cls: type[FilterSet], head: str) -> MemberLeve
     override and the key it returns, a declaration itself, a generated lookup under a
     declared head its ``Meta.fields`` lookup list (``Meta.exclude`` refuses a declared
     name), any other lookup its ``Meta.fields`` entry. A head several sources emit needs
-    each of their changes (``MemberLever.also``). ``HIDE_FLAT_FILTERS`` is read only for
-    a head holding a flat copy.
+    each of their changes (``MemberLever.also``), a declaration's own ``also`` included.
+    ``HIDE_FLAT_FILTERS`` is read only for a head holding a flat copy.
     """
     levers: list[MemberLever] = []
     bag = filter_lookup_table(filterset_cls).heads[head]
@@ -2882,8 +2883,9 @@ def filter_member_lever(filterset_cls: type[FilterSet], head: str) -> MemberLeve
             lever = MemberLever(LISTED_LOOKUP, repr(head), token)
         else:
             lever = MemberLever(LISTED_MEMBER)
-        if lever not in levers:
-            levers.append(lever)
+        for source in (replace(lever, also=()), *lever.also):
+            if source not in levers:
+                levers.append(source)
     return replace(levers[0], also=tuple(levers[1:]))
 
 
@@ -2958,13 +2960,26 @@ def _own_filter_lever(
     """Return filter ``form_key``'s lever where ``filterset_cls`` publishes it itself, else None.
 
     Its ``get_filters()`` override (``FilterSet._override_published``), then a declaration,
-    named ``member`` on ``on`` where the field it collides as is an operator-bag lookup.
+    named ``member`` on ``on`` where the field it collides as is an operator-bag lookup. A
+    declaration django-filter keeps in place of the ``exact`` filter a ``Meta.fields`` entry
+    generates under its name (``get_filters`` skips that generation) also names the entry,
+    since removing the declaration alone publishes the generated filter in its place.
     """
     if filterset_cls._override_published(form_key):
         return MemberLever(CONSTRUCTED_MEMBER, filterset_cls.__qualname__, form_key)
-    if form_key in filterset_cls.declared_filters:
-        return MemberLever(DECLARED_MEMBER, via=on, member=member)
-    return None
+    if form_key not in filterset_cls.declared_filters:
+        return None
+    options = filterset_cls._meta
+    listed: tuple[MemberLever, ...] = ()
+    if options.model is not None and (options.fields is not None or options.exclude is not None):
+        listed = tuple(
+            MemberLever(LISTED_LOOKUP, f"{form_key!r}{on}", lookup)
+            if is_dict(options.fields)
+            else MemberLever(LISTED_MEMBER, on, form_key)
+            for lookup in map(str, list_of(filterset_cls.get_fields().get(form_key, ())))
+            if filterset_cls.get_filter_name(form_key, lookup) == form_key
+        )[:1]
+    return MemberLever(DECLARED_MEMBER, via=on, member=member, also=listed)
 
 
 def _build_input_fields(

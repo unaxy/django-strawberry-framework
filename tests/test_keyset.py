@@ -31,7 +31,16 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
-from apps.library.models import Book, Genre, Issue, Patron, Periodical, Shelf
+from apps.library.models import (
+    Book,
+    Genre,
+    Issue,
+    LendingDesk,
+    Patron,
+    PatronProfile,
+    Periodical,
+    Shelf,
+)
 from apps.scalars.models import ScalarSpecimen
 from django.conf import settings as django_settings
 from django.core.exceptions import FieldDoesNotExist
@@ -177,6 +186,29 @@ def test_validate_cursor_field_accepts_declared_shape() -> None:
     validate_cursor_field_columns("IssueType", Issue, ("pk",))
     # A unique non-pk terminal also anchors a total order.
     validate_cursor_field_columns("PatronType", Patron, ("name",))
+    # A relation primary key anchors as ``pk`` or by its attname.
+    validate_cursor_field_columns("DeskType", LendingDesk, ("-window_count", "pk"))
+    validate_cursor_field_columns("DeskType", LendingDesk, ("venue_ptr_id",))
+    validate_cursor_field_columns("ProfileType", PatronProfile, ("pk",))
+
+
+@pytest.mark.parametrize(
+    ("model", "entry"),
+    [(LendingDesk, "venue_ptr"), (PatronProfile, "patron")],
+    ids=["parent-link-name", "one-to-one-key-name"],
+)
+def test_validate_cursor_field_refuses_a_relation_primary_key_by_its_name(
+    model: type[Model],
+    entry: str,
+) -> None:
+    """A relation primary key's own name is refused; the remedy names ``pk``.
+
+    Django orders a relation's name by the related model's ``Meta.ordering`` when that
+    model declares one, so use ``pk`` or the attname to order by the key
+    column regardless of what the related model declares.
+    """
+    with pytest.raises(ConfigurationError, match="a relation primary key anchors as 'pk'"):
+        validate_cursor_field_columns("KeyType", model, (entry,))
 
 
 @pytest.mark.parametrize(
@@ -237,7 +269,6 @@ def test_effective_cursor_order_reads_a_generated_column_as_the_column_it_comput
         definition=make_definition(Shelf, cursor_field=("id",)),
         cursor_field=("id",),
         columns=cursor_columns_for(Shelf, ("id",)),
-        fingerprint=order_fingerprint(("id",)),
     )
 
     with pytest.raises(GraphQLError, match="'topic_length' is nullable"):

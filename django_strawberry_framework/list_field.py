@@ -671,9 +671,9 @@ def DjangoListField(  # noqa: N802 - PascalCase for graphene-django parity
     # Factory-site async commitment (spec-020 Decision 3; spec-020 Decision 2
     # "Async-detection asymmetry - intentional, not a harmonization candidate"):
     # ``_default`` reads the operation's executor per call
-    # (``utils/execution_mode.py::async_execution``) so the same factory output
-    # dispatches correctly under both ``schema.execute_sync`` and
-    # ``await schema.execute``. The consumer-wrapper branch below commits
+    # (``utils/execution_mode.py::async_execution``) so on a ``DjangoSchema`` the
+    # same factory output dispatches correctly under both ``schema.execute_sync``
+    # and ``await schema.execute``. The consumer-wrapper branch below commits
     # per-construction via ``is_async_callable(user_resolver)`` (contract in
     # ``utils/typing.py::is_async_callable``) because Strawberry inspects the
     # resolver signature once at schema construction and freezes the

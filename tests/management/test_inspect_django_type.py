@@ -99,7 +99,7 @@ def test_ambiguous_bare_name_lists_copyable_dotted_paths(monkeypatch: pytest.Mon
     assert import_string(path_b) is duplicate_b
 
 
-def test_schema_help_documents_naming_and_cold_process_requirements() -> None:
+def test_schema_help_documents_naming_and_registration_requirements() -> None:
     parser = Command().create_parser("manage.py", "inspect_django_type")
     schema_action = next(
         action for action in parser._actions if "--schema" in action.option_strings
@@ -107,7 +107,7 @@ def test_schema_help_documents_naming_and_cold_process_requirements() -> None:
 
     assert schema_action.help == (
         "Import the project schema first to register and finalize types and use its "
-        "naming configuration; required for bare names in a cold process"
+        "naming configuration; required for bare names unless the process already imported it"
     )
 
 

@@ -43,6 +43,7 @@ results-read count belong in ``tests/extensions/test_debug.py``.
 """
 
 import contextlib
+import gc
 import logging
 from collections.abc import Callable, Generator, Iterator, Sequence
 from functools import wraps
@@ -84,6 +85,7 @@ from django_strawberry_framework import (
 )
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.extensions import DjangoDebugExtension
+from django_strawberry_framework.extensions import debug as debug_module
 from django_strawberry_framework.testing import AsyncTestClient, Response, TestClient
 from django_strawberry_framework.utils._narrowing import require_instance
 from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
@@ -191,6 +193,24 @@ class _RaisingTeardown(SchemaExtension):
         raise RuntimeError("teardown boom")
 
 
+def _refuse_operation() -> Iterator[None]:
+    """Refuse the operation outright: raises before producing anything."""
+    raise PermissionError("refused at operation start")
+
+
+class _RefusingSetup(SchemaExtension):
+    """A sibling whose ``on_operation`` refuses the operation before its yield."""
+
+    @override
+    def on_operation(self) -> Iterator[None]:
+        yield from _refuse_operation()
+
+
+#: Deeper than the default resource policy's ``max_depth`` of 20: refused by the
+#: pre-parse scan, which raises from the resource policy's ``on_operation`` setup.
+_TOO_DEEP_DOCUMENT = "{ " + "a { " * 24 + "b" + " }" * 24 + " }"
+
+
 class _MarkerSQLExtension(SchemaExtension):
     """A sibling whose ``on_operation`` runs marker SQL on each side of its yield."""
 
@@ -278,6 +298,13 @@ def install_probe_schema(
             # basedpyright: deliberately ill-typed: proves a non-null completion error is an
             # execution row.
             return None  # pyright: ignore[reportReturnType]
+
+        @strawberry.field
+        def nested_refusal(self, info: strawberry.Info) -> int:
+            # An inner operation the resource policy refuses before parsing,
+            # run while this outer operation holds its own debug bracket.
+            inner = info.schema.execute_sync(_TOO_DEEP_DOCUMENT)
+            return len(inner.errors or [])
 
         @strawberry.field
         def huge_boom(self) -> int:
@@ -944,6 +971,108 @@ def test_sibling_hook_sql_capture_is_list_order_dependent(
         marker for marker in ("SELECT 31", "SELECT 32") if any(marker in s for s in statements)
     ]
     assert markers == (["SELECT 31", "SELECT 32"] if debug_listed_first else [])
+
+
+# ---------------------------------------------------------------------------
+# The bracket ends with the operation even when a later extension's setup raises.
+# ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _no_cyclic_collection() -> Generator[None, None, None]:
+    """Hold off the cyclic collector, so only the operation itself can release the bracket.
+
+    A hook left suspended by a refused operation sits in a reference cycle with
+    the refusal's traceback; a collection between the request and the assertion
+    would close it and hide whether the operation released its own bracket.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+        _ = gc.collect()
+
+
+def _first_error_code(errors: Sequence[object] | None) -> object:
+    """The first error's ``extensions.code``."""
+    assert errors, errors
+    return json_at(errors[0], "extensions", "code")
+
+
+def _bracket_state() -> tuple[object, bool]:
+    """Every connection inside a debug bracket, with its depth, and the default one's flag."""
+    return dict(debug_module._coordinator._active), connection.force_debug_cursor
+
+
+def test_a_document_refused_before_parsing_releases_the_debug_bracket(
+    install_probe_schema: _InstallProbeSchema,
+) -> None:
+    """The resource policy's pre-parse refusal comes after debug's setup and still ends its bracket."""
+    install_probe_schema([_acknowledged_debug])
+    before = _bracket_state()
+
+    with _no_cyclic_collection():
+        res = TestClient().query(_TOO_DEEP_DOCUMENT, assert_no_errors=False)
+
+        assert _first_error_code(res.errors) == "RESOURCE_LIMIT_EXCEEDED"
+        assert _bracket_state() == before
+
+
+async def test_an_async_document_refused_before_parsing_releases_the_debug_bracket(
+    install_probe_schema: _InstallProbeSchema,
+) -> None:
+    """The same refusal over the async view leaves no connection inside a debug bracket."""
+    install_probe_schema([_acknowledged_debug])
+    before = dict(debug_module._coordinator._active)
+
+    with _no_cyclic_collection():
+        res = await AsyncTestClient().query(
+            _TOO_DEEP_DOCUMENT,
+            assert_no_errors=False,
+            url="/graphql-async/",
+        )
+
+        assert _first_error_code(res.errors) == "RESOURCE_LIMIT_EXCEEDED"
+        assert debug_module._coordinator._active == before
+
+
+def test_a_later_extension_refusing_at_operation_start_releases_the_debug_bracket(
+    install_probe_schema: _InstallProbeSchema,
+) -> None:
+    """A consumer extension listed after debug that raises in its setup still ends debug's bracket."""
+    install_probe_schema([_acknowledged_debug, _RefusingSetup])
+    before = _bracket_state()
+
+    with _no_cyclic_collection():
+        res = TestClient().query("{ __typename }", assert_no_errors=False)
+
+        assert res.errors
+        assert _bracket_state() == before
+
+
+@pytest.mark.django_db
+def test_a_refused_inner_operation_leaves_the_outer_bracket_to_the_outer_operation(
+    install_probe_schema: _InstallProbeSchema,
+) -> None:
+    """An inner operation refused before parsing gives back its own bracket, not the outer one's.
+
+    The outer operation keeps capturing after the inner refusal, and once it ends
+    no connection is left inside a bracket.
+    """
+    seed_data(1)
+    install_probe_schema([_acknowledged_debug])
+    before = _bracket_state()
+
+    with _no_cyclic_collection():
+        res = TestClient().query("{ nestedRefusal allCategories { edges { node { name } } } }")
+
+        assert json_at(res.data or {}, "nestedRefusal") == 1
+        statements = [json_str(row, "sql") for row in _rows(_debug(res), "sql")]
+        assert any("products_category" in statement for statement in statements), statements
+        assert _bracket_state() == before
 
 
 # ---------------------------------------------------------------------------

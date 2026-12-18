@@ -7,8 +7,10 @@ Covers ``django_strawberry_framework/rest_framework/serializer_converter.py``:
   temporal / uuid / json / list / multi-choice cases);
 - the fail-loud dispatch: a custom ``serializers.Field`` subclass with no supported
   ancestor raises ``ConfigurationError`` (the load-bearing no-catch-all assertion -
-  no silent ``String`` fallback), and a nested serializer / a relation-child
-  ``ListField`` raise;
+  no silent ``String`` fallback), and a nested serializer / a relation-child or
+  nested-serializer-child ``ListField`` raise (the nested child's message naming the field and
+  its opt-in remedy, spelled for the nested level holding the field; a refusal inside a list
+  of lists naming the outermost field and no remedy);
 - the relation / file kind flags the input builder finalizes;
 - the renamed-field reverse map (declared name -> GraphQL name; backing column via
   ``source``; declared name preserved as ``target_name``), the id-like-suffix rule,
@@ -83,6 +85,7 @@ from django_strawberry_framework.rest_framework.serializer_converter import (
     SerializerFieldConversion,
     backing_model_field,
     convert_serializer_field,
+    nested_serializer_child,
     normalize_serializer_source,
     register_serializer_field_converter,
     require_one_segment_source,
@@ -274,8 +277,132 @@ def test_list_field_nested_serializer_child_raises() -> None:
         x = serializers.CharField()
 
     field = bind_parentless(serializers.ListField(child=Inner()), "items")
-    with pytest.raises(ConfigurationError):
+    message = (
+        "Serializer field 'items' is a ListField whose child is a nested Inner; only a scalar "
+        "child is supported. Declare the field as Inner(many=True) and opt it in through the "
+        "mutation's Meta.nested_fields ({'items': NestedSerializerConfig(...)}) - the serializer "
+        "must implement create()/update() for the nested write."
+    )
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
         convert_serializer_field(field)
+
+
+class _ListChild(serializers.Serializer[object]):
+    x = serializers.CharField()
+
+
+def _many_category_ids() -> DRFField:
+    """A ``PrimaryKeyRelatedField(many=True)``: DRF builds a ``ManyRelatedField`` around it."""
+    many: _PkRelation[product_models.Category] = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=product_models.Category.objects.all(),
+    )
+    return many
+
+
+_NO_LIST_OF_LISTS_OF_OBJECTS = (
+    "only a scalar child is supported. A list of lists of nested objects has no input shape."
+)
+_NO_LIST_OF_LISTS_OF_IDS = (
+    "only a scalar child is supported. A list of lists of relation ids has no input shape."
+)
+
+
+@pytest.mark.parametrize(
+    ("make_child", "message"),
+    [
+        pytest.param(
+            lambda: serializers.ListField(child=_ListChild()),
+            "Serializer field 'items' nests a ListField whose child is a nested _ListChild; "
+            + _NO_LIST_OF_LISTS_OF_OBJECTS,
+            id="list-of-list-of-nested",
+        ),
+        pytest.param(
+            lambda: _ListChild(many=True),
+            "Serializer field 'items' is a ListField whose child is a nested "
+            "_ListChild(many=True); " + _NO_LIST_OF_LISTS_OF_OBJECTS,
+            id="list-of-many-nested",
+        ),
+        pytest.param(
+            lambda: serializers.ListField(
+                child=serializers.PrimaryKeyRelatedField(
+                    queryset=product_models.Category.objects.all(),
+                ),
+            ),
+            "Serializer field 'items' nests a ListField whose child is a PrimaryKeyRelatedField "
+            "(a relation); " + _NO_LIST_OF_LISTS_OF_IDS,
+            id="list-of-list-of-relation",
+        ),
+        pytest.param(
+            _many_category_ids,
+            "Serializer field 'items' is a ListField whose child is a ManyRelatedField "
+            "(a relation); " + _NO_LIST_OF_LISTS_OF_IDS,
+            id="list-of-many-relation",
+        ),
+        pytest.param(
+            serializers.ListField,
+            "Serializer field 'items' nests a ListField with no explicit child field; a GraphQL "
+            "list input requires a typed scalar child "
+            "(e.g. ListField(child=serializers.CharField())).",
+            id="list-of-untyped-list",
+        ),
+    ],
+)
+def test_list_field_refusal_names_the_outermost_field_and_a_list_of_lists_has_no_remedy(
+    make_child: Callable[[], DRFField],
+    message: str,
+) -> None:
+    """A refusal inside a list of lists names the serializer field, never DRF's empty child name.
+
+    DRF binds a ``ListField`` child under ``''``. A list of lists of objects or ids has no input
+    shape, so the refusal names no remedy: ``many=True`` would change the data shape, and
+    dropping the field is refused while the serializer requires it.
+    """
+    field = bind_parentless(serializers.ListField(child=make_child()), "items")
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(message)}$"):
+        convert_serializer_field(field)
+
+
+def test_a_refusal_inside_an_opted_in_nested_serializer_spells_the_opt_in_at_its_level() -> None:
+    """A field of a nested serializer is opted in through the enclosing ``NestedSerializerConfig``.
+
+    Both nested refusals (a ``ListField`` of nested objects and an un-opted nested serializer)
+    spell the mutation's ``Meta.nested_fields`` value from the top, wrapping every enclosing
+    nested field; the ``many=True`` item DRF binds under ``''`` adds no level.
+    """
+
+    class Leaf(serializers.Serializer[object]):
+        code = serializers.CharField()
+
+    class Kid(serializers.Serializer[object]):
+        extra = serializers.ListField(child=Leaf())
+        sub = Leaf()
+
+    class Top(ModelSerializerBase[product_models.Category]):
+        kids = Kid(many=True)
+
+        class Meta:
+            model = product_models.Category
+            fields = ("name", "kids")
+
+    kid, many = nested_serializer_child(bound_fields(Top())["kids"])
+    assert many
+    kid_fields = bound_fields(kid)
+    list_message = (
+        "Serializer field 'extra' is a ListField whose child is a nested Leaf; only a scalar "
+        "child is supported. Declare the field as Leaf(many=True) and opt it in through the "
+        "mutation's Meta.nested_fields ({'kids': NestedSerializerConfig(nested_fields="
+        "{'extra': NestedSerializerConfig(...)})}) - the serializer "
+        "must implement create()/update() for the nested write."
+    )
+    with pytest.raises(ConfigurationError, match=f"^{re.escape(list_message)}$"):
+        convert_serializer_field(kid_fields["extra"])
+    with pytest.raises(ConfigurationError) as nested:
+        resolve_serializer_field(kid_fields["sub"], None, "KidInput")
+    assert (
+        "Declare it in the mutation's Meta.nested_fields ({'kids': NestedSerializerConfig("
+        "nested_fields={'sub': NestedSerializerConfig(...)})})"
+    ) in str(nested.value)
 
 
 def test_list_field_file_child_raises() -> None:
@@ -381,8 +508,8 @@ def test_resolve_serializer_field_rejects_nested_over_relation_column() -> None:
         "Serializer field 'items' is a nested ListSerializer; nested serializer writes are "
         "opt-in only. Declare it in the mutation's Meta.nested_fields "
         "({'items': NestedSerializerConfig(...)}) - the serializer must implement "
-        "create()/update() for the nested write - drop it via Meta.fields / Meta.exclude, or "
-        "model the relation with a PrimaryKeyRelatedField."
+        "create()/update() for the nested write - or model the relation with a "
+        "PrimaryKeyRelatedField."
     )
 
 

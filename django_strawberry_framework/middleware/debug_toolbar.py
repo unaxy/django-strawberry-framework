@@ -30,8 +30,9 @@ integration is reached for, while ``import django_strawberry_framework`` and
 
 Wiring (the toolbar's own three standard pieces, one package-specific swap):
 list ``"debug_toolbar"`` in ``INSTALLED_APPS``, list this class's dotted path
-near the front of ``MIDDLEWARE`` REPLACING the stock
-``debug_toolbar.middleware.DebugToolbarMiddleware`` entry (it subclasses it;
+near the front of ``MIDDLEWARE``, after any response-encoding middleware such as
+``GZipMiddleware`` (an encoded response gets no package addition), REPLACING the
+stock ``debug_toolbar.middleware.DebugToolbarMiddleware`` entry (it subclasses it;
 listing both runs the toolbar twice), and add ``debug_toolbar_urls()`` to the
 URLconf - omitting the URLconf step fails every toolbar-processed request with
 ``NoReverseMatch``, not a quiet panel-click 404. Omitting ``"debug_toolbar"``
@@ -207,8 +208,8 @@ class DebugToolbarMiddleware(_DebugToolbarMiddleware):
     both upstream and the stock toolbar deliberately - a Django middleware's
     public identity is its dotted path, and the class name is the ecosystem
     convention (spec-042 Decision 3). Injection is view-scoped, not IDE-scoped:
-    while the toolbar is enabled, every JSON object response from a Strawberry
-    Django view gets the ``debugToolbar`` key (``_postprocess`` lists the exclusions), whether
+    while the toolbar is enabled, a Strawberry Django view's JSON object response
+    gets the ``debugToolbar`` key outside the exclusions ``_postprocess`` lists, whether
     the request came from GraphiQL or a programmatic client; the bridge
     template strips the key only inside the GraphiQL page.
     """
@@ -256,9 +257,10 @@ class DebugToolbarMiddleware(_DebugToolbarMiddleware):
         responses as returned by the stock method. It appends the bridge to
         tagged 200 HTML responses and adds a payload to tagged
         ``application/json`` object responses with a toolbar request ID.
-        The request envelope name ``IntrospectionQuery`` skips the addition.
-        After either package body write, an existing ``Content-Length`` is
-        refreshed.
+        The request envelope name ``IntrospectionQuery`` skips the addition, and
+        a body nested deeper than this thread can decode or re-encode keeps the
+        bytes the view wrote. After either package body write, an existing
+        ``Content-Length`` is refreshed.
         """
         response = super()._postprocess(request, response, toolbar)
 
@@ -293,11 +295,16 @@ class DebugToolbarMiddleware(_DebugToolbarMiddleware):
             # remove older results from the history (spec-042 Decision 8).
             if operation_name == "IntrospectionQuery":
                 return response
-            payload = _get_payload(request, response, toolbar)
-            if payload is None:
+            # A body nested deeper than this thread's stack decodes or re-encodes stays as the
+            # view wrote it: the view may have encoded it on a thread with a deeper stack.
+            try:
+                payload = _get_payload(request, response, toolbar)
+                if payload is None:
+                    return response
+                content = json.dumps(payload, cls=DjangoJSONEncoder)
+            except RecursionError:
                 return response
-
-            response.content = json.dumps(payload, cls=DjangoJSONEncoder)
+            response.content = content
         else:
             return response
 

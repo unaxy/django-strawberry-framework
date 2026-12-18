@@ -210,7 +210,13 @@ renamed or removed (an inherited one disabled with `name = None`), a `Meta.field
 dropped through `Meta.fields` / `Meta.exclude`, a `RelatedFilter` flat copy goes through its
 `RelatedFilter` or `HIDE_FLAT_FILTERS`, an operator-bag lookup is dropped from its
 `Meta.fields` lookup list, and a logic key (`and_`, `or_`, `not_`) is named as reserved, so
-only the other member's lever is offered. A filter a `get_filters()` override adds, replaces or
+only the other member's lever is offered. A declaration standing in place of what a
+`Meta.fields` entry generates under its name (an order set's `RelatedOrder` over its column
+leaf, a filter set's declared filter over its generated `exact` filter) names that entry's change
+too, since removing the declaration alone publishes the generated member
+(`django_strawberry_framework/orders/factories.py::OrderArgumentsFactory._member_lever`,
+`django_strawberry_framework/filters/inputs.py::_own_filter_lever`).
+A filter a `get_filters()` override adds, replaces or
 re-keys is renamed or removed in what that override returns: the published table is the
 override's result, and an entry is the override's when the object it returned under a key is
 not the expansion's under that key, compared as the set publishes, before a lazily named filter
@@ -289,6 +295,9 @@ triplet, the release-status flips and the `CHANGELOG.md` entry. This card's chan
   remove in what that override returns, never `Meta.fields` / `Meta.exclude`; an override
   returning `super().get_filters()` unchanged keeps the declaration's and `Meta.fields`
   sentences, a lazily named declaration included.
+- **A member declared and listed** (a `RelatedOrder` named like a `Meta.fields` entry or a
+  swept column; a declared filter named like the `exact` filter a `Meta.fields` entry
+  generates) names the declaration's change and the entry's drop together.
 - **A head several sources emit** (its own lookups beside flat copies, a declared head with
   generated lookups under it) names every source's change; with `HIDE_FLAT_FILTERS` on, the
   hidden copies are not named.
@@ -319,6 +328,9 @@ Live tier (`/graphql/` over HTTP):
 - `examples/fakeshop/test_query/test_input_shapes_api.py::test_digit_boundary_columns_publish_and_write_both_without_auto_camel_case_over_http`
 - `examples/fakeshop/test_query/test_input_shapes_api.py::test_a_plain_schema_refuses_a_write_through_the_field_its_converter_dropped_over_http`
 - `examples/fakeshop/test_query/test_library_api.py::test_a_declared_member_beside_a_listed_one_names_each_members_own_lever`
+- `examples/fakeshop/test_query/test_library_api.py::test_a_declaration_overriding_a_listed_member_names_both_changes`
+- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_declared_filter_standing_in_for_a_listed_one_names_both_changes`
+- `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_flat_copy_of_a_child_declaration_standing_in_for_a_listed_one_names_both_changes`
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_member_the_converter_names_like_a_logic_key_names_the_key_reserved`
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_operator_bag_lookups_the_converter_names_alike_name_the_lookup_list`
 - `examples/fakeshop/test_query/test_filter_declarations_api.py::test_a_flat_copy_the_converter_names_like_a_declared_filter_names_its_relatedfilter`

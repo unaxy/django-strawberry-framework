@@ -22,8 +22,8 @@ diverge from the read-side factories, both forced by timing, not style:
   there is NO consumer ``resolver=`` seam to inspect at construction - so only the
   runtime half applies: the single synthesized resolver dispatches per call via
   ``async_execution()`` (mirroring ``relay.py::DjangoNodesField._resolve``), so
-  one factory output works under both ``schema.execute_sync`` and ``await
-  schema.execute``.
+  on a ``DjangoSchema`` one factory output works under both
+  ``schema.execute_sync`` and ``await schema.execute``.
 
 The per-operation argument signature is ``data: <Model>Input!`` (create), ``id``
 + ``data: <Model>PartialInput!`` (update), ``id`` only (delete) - spec-036

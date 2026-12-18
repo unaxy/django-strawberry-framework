@@ -992,11 +992,11 @@ def test_a_chain_that_declares_no_mode_binds_none() -> None:
 async def test_a_nested_operation_restores_the_outer_mode_on_the_way_out() -> None:
     """Mode is a token, so the enclosing operation gets its own answer back.
 
-    A synchronous operation started from inside an asynchronous one is the shape
-    the whole binding exists for: while it runs, the loop and the executor
-    disagree, and every field factory in it must read SYNC. The moment it
-    returns, the outer operation is asynchronous again - and nothing about the
-    inner one may survive into it.
+    A synchronous operation started on the event-loop thread from inside an
+    asynchronous one is the most direct shape the binding exists for: while it
+    runs, the loop and the executor disagree, and every field factory in it must
+    read SYNC. The moment it returns, the outer operation is asynchronous again -
+    and nothing about the inner one may survive into it.
     """
     seen: dict[str, object] = {}
     inner_schema, _ = _mode_schema(seen)

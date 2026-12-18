@@ -49,7 +49,10 @@ The binding carrier is one ``ContextVar`` per extension, created in its
 state's one strong owner,** so the state lives exactly as long as the runner
 that built it. Every scope here resets its bindings on the way out, in the task
 that made them; a task created while a binding is in force gets a copy of that
-context, which no later reset rewrites.
+context, which no later reset rewrites. An extension whose state holds something
+to release overrides :meth:`OperationState.close`, which the runner calls on every
+state when the operation scope ends, and also when that scope fails to open
+because a hook's setup raised.
 
 A runner also publishes the scope it is active in, because "nested" is a fact
 about runners rather than about hook ordering: an operation started anywhere
@@ -89,7 +92,9 @@ factory, so the setter creates the state immediately and holds it on the
 instance, which makes it operation-local exactly for the entries that are fresh
 per operation - a class entry and a factory that builds one. A shared instance
 on a raw schema remains outside the isolation guarantee; the documented spelling
-for that schema is a class or a fresh factory.
+for that schema is a class or a fresh factory. Nothing there calls
+:meth:`OperationState.close` either: what a state holds is released only by its
+own extension's teardown.
 """
 
 from __future__ import annotations
@@ -191,6 +196,12 @@ class OperationState:
             return False
         _ = registrar.stack.callback(_reset_adopted_binding, variable, token)
         return True
+
+    def close(self) -> None:
+        """Release resources on operation exit, including when a later setup fails.
+
+        Subclasses must tolerate a second close after their own teardown.
+        """
 
     def resumed_bindings(self) -> tuple[Callable[[], _Binding], ...]:
         """One rebind per variable an extension asked the runner to bind again on resume.
@@ -501,8 +512,10 @@ class _BoundScope:
     exit the scope they wrap.
 
     Teardown order is fixed: the wrapped scope exits FIRST, so the LIFO unwind
-    of every extension teardown still reads its own operation state, and the
-    bindings are reset only once nothing is left to read them.
+    of every extension teardown still reads its own operation state; each bound
+    state's ``OperationState.close`` runs next; and the bindings are reset only
+    once nothing is left to read them. When entering the wrapped scope raises,
+    the states are closed and the bindings reset all the same.
     """
 
     _runner_scope: _RunnerScope
@@ -511,9 +524,16 @@ class _BoundScope:
     _exit: contextlib.ExitStack = field(init=False)
     _aexit: contextlib.AsyncExitStack = field(init=False)
 
+    def _operation_bindings(self) -> contextlib.ExitStack:
+        """Close each state before resetting the bindings in either execution mode."""
+        stack = _bind(self._runner_scope, self._states)
+        for _extension, state in self._states:
+            _ = stack.callback(state.close)
+        return stack
+
     def __enter__(self) -> None:
         with contextlib.ExitStack() as stack:
-            _ = stack.enter_context(_bind(self._runner_scope, self._states))
+            _ = stack.enter_context(self._operation_bindings())
             stack.enter_context(self._scope)
             self._exit = stack.pop_all()
 
@@ -527,7 +547,7 @@ class _BoundScope:
 
     async def __aenter__(self) -> None:
         async with contextlib.AsyncExitStack() as stack:
-            _ = stack.enter_context(_bind(self._runner_scope, self._states))
+            _ = stack.enter_context(self._operation_bindings())
             await stack.enter_async_context(self._scope)
             self._aexit = stack.pop_all()
 
@@ -626,7 +646,8 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
     lets one implementation cover a class entry, an accepted instance and a
     singleton-returning factory alike. It is also the one object that knows the
     operation's full lifetime, so the states it builds live exactly as long as
-    it does and every carrier binding is a weak reference to one of them.
+    it does, every carrier binding is a weak reference to one of them, and its
+    operation scope closes each of them on the way out (``OperationState.close``).
 
     Every scope the engine can read an extension's state through is bound here:
     the operation, which covers parsing, validation, execution, resolver

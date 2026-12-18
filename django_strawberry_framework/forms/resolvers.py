@@ -24,8 +24,9 @@ and the form-specific invariants this module owns:
   named it, ``utils/inputs.py::published_input_specs``) routes each provided input attr
   to its form field name + decode ``kind`` (``SCALAR`` / ``RELATION_SINGLE`` /
   ``RELATION_MULTI`` / ``FILE``). An update binds an explicit ``null`` file as
-  Django's clear sentinel ``False`` (``_file_clears``); a required file field cannot
-  clear, so that ``null`` is its ``required`` error (``_required_file_clears``).
+  Django's clear sentinel ``False`` (``_file_clears``), and as ``""`` for a bound field
+  other than a ``FileField``; a required ``FileField`` cannot clear, so that ``null`` is
+  its ``required`` error (``_required_file_clears``).
 
 - **The dedicated form relation decoder visibility-checks EVERY branch**
   (spec-038 Decision 7 / Decision 8, the decode). Every model-choice field the input
@@ -832,28 +833,43 @@ def _set_field_entries(
             bound.setlist(part_key, [part])
 
 
-def _bind_form_values(form: forms.BaseForm, values: Mapping[str, object]) -> None:
+def _bind_form_values(
+    form: forms.BaseForm,
+    values: Mapping[str, object],
+    *,
+    files: bool = False,
+) -> None:
     """Bind ``values`` (keyed by field name) whole under ``form.add_prefix(name)``.
 
-    Each value is the JSON text presentation of a field whose widget reads that one key
-    (``_bind_provided_presentations``), where ``_bound_form_value`` reads it. The bound
-    data is replaced, never mutated: a ``MultiValueDict`` (a ``QueryDict`` a ``get_form``
-    override binds, immutable or not) is copied and each value set as its list of values
+    Into ``form.files`` when ``files`` is set, else ``form.data``. Each value is one a
+    widget reading that one key reads there, where ``_bound_form_value`` reads it: the
+    JSON text presentation of a field reading JSON text (``_bind_provided_presentations``),
+    or an update's file clear (``_bound_form_or_field_errors``). The bound mapping is
+    replaced, never mutated: a ``MultiValueDict`` (a ``QueryDict`` a ``get_form`` override
+    binds, immutable or not) is copied and each value set as its list of values
     (``setlist``), since unpacking it into a ``dict`` would bind every other field's raw
     value list; any other mapping is merged into a ``dict``. No ``values`` leaves the bound
-    data as it is.
+    mapping as it is.
     """
     if not values:
         return
     keyed = {form.add_prefix(name): value for name, value in values.items()}
-    bound = form.data
+    bound = _merged_bindings(form.files if files else form.data, keyed)
+    setattr(form, "files" if files else "data", bound)
+
+
+def _merged_bindings(bound: Mapping[str, object], keyed: Mapping[str, object]) -> object:
+    """Return a copy of ``bound`` with each of ``keyed``'s values bound under its key.
+
+    A ``MultiValueDict`` is copied shallowly (``QueryDict.copy()`` deep-copies every value,
+    which a ``TemporaryUploadedFile`` refuses), a mutable copy of its own type.
+    """
     if isinstance(bound, MultiValueDict):
-        merged = bound.copy()
+        merged = copy.copy(bound)
         for key, value in keyed.items():
             merged.setlist(key, list(value) if is_list_or_tuple(value) else [value])
-        form.data = merged
-    else:
-        form.data = {**bound, **keyed}
+        return merged
+    return {**bound, **keyed}
 
 
 def _bind_under_form_keys(form: forms.BaseForm) -> dict[str, list[ValidationError]]:
@@ -1084,7 +1100,9 @@ def _bound_form_or_field_errors(
     form's widget cannot read (a list longer than a ``SplitArrayWidget``'s ``size``, sent
     or an omitted field's initial, ``_disable_omitted``; a datetime a
     ``SplitDateTimeWidget`` cannot split into the current time zone's wall clock) is that
-    field's error before ``is_valid()`` runs (``_bind_under_form_keys``). ``holder``
+    field's error before ``is_valid()`` runs (``_bind_under_form_keys``). An update's
+    explicit ``null`` file the form still holds as ``False`` is bound ``""`` for a field
+    other than a ``FileField`` (``_file_clears``). ``holder``
     is the ``mutation_cls`` instance whose ``get_form`` hook builds the form. On the
     ``ModelForm`` flavor the built form's ``instance`` must be a row of the mutation's
     model (or a subclass), or the request is a ``ConfigurationError`` before any bind or
@@ -1113,6 +1131,8 @@ def _bound_form_or_field_errors(
     form_data, provided_files, omitted = decoded
     # Read before ``get_form``: a hook may set a field in the mapping it is handed.
     sent_names = [*form_data, *provided_files]
+    # An update's explicit ``null`` files, bound as ``False`` (``_file_clears``).
+    cleared = [name for name, value in provided_files.items() if value is False]
     provided_json = {
         spec.target_name: _json_value_signature(value)
         for spec in specs
@@ -1131,6 +1151,18 @@ def _bound_form_or_field_errors(
     if model_form:
         _ = _require_backing_row(mutation_cls, form, saved=False)
     unbindable = _bind_under_form_keys(form)
+    # A field other than a ``FileField`` still bound ``False`` is bound ``""`` (``_file_clears``).
+    _bind_form_values(
+        form,
+        {
+            name: ""
+            for name in cleared
+            if name in form.fields
+            and not isinstance(form.fields[name], forms.FileField)
+            and _bound_form_value(form, name, files=True) is False
+        },
+        files=True,
+    )
     # The keys the input's own fields are read from: never a hook's value for an omitted one.
     sent_keys = {
         key
@@ -1864,9 +1896,14 @@ def _file_clears(provided_files: Mapping[str, object]) -> dict[str, object]:
     the stored file) and ``False`` as "clear", the value ``ClearableFileInput`` returns for
     its clear checkbox. The input has no checkbox, and an omitted file is never in
     ``provided_files``, so a ``None`` there is the client's explicit ``null``: bound as
-    ``False``, an optional form field cleans it to ``False`` and the model field's
-    ``save_form_data`` stores the empty name. A create has no stored file to clear and
-    keeps the ``None``.
+    ``False``, an optional ``FileField`` cleans it to ``False`` and the model field's
+    ``save_form_data`` stores the empty name. A ``CharField`` with a ``FileInput`` would
+    clean ``False`` to the text ``"False"``, stored as the file's name, so once ``get_form``
+    built the form, a bound field other than a ``FileField`` still holding the ``False`` is
+    bound ``""`` instead (``_bound_form_or_field_errors``) and cleans it its own way: a
+    field cleaning it to ``""`` stores the empty name, one cleaning it to ``None`` keeps the
+    stored file, and one refusing it answers its own error. A create has no stored file to
+    clear and keeps the ``None``.
     """
     return {name: False if value is None else value for name, value in provided_files.items()}
 

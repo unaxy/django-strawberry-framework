@@ -18,9 +18,10 @@ always-true ``SHOW_TOOLBAR_CALLBACK``, ``RedirectsPanel`` taken out of
 reloaded INSIDE the override so its DEBUG-gated ``djdt`` routes populate.
 Everything else is fakeshop's shipped configuration, unmodified.
 
-Holder mounts beside the real ``/graphql/`` reach the ``_get_payload`` bails a
+Holder mounts beside the real ``/graphql/`` reach the pass-through branches a
 shipped single operation never takes: a batched JSON-array response, and a
-consumer view whose encoder answers a non-JSON or undecodable declared-JSON body.
+consumer view whose encoder answers a non-JSON, undecodable, or too deeply nested
+declared-JSON body.
 
 The dependency-absent tests and the coverage-only ``_postprocess`` /
 ``_get_payload`` unit branches no live request can reach stay package-internal in
@@ -41,6 +42,7 @@ from apps.products.services import seed_data
 from config import schema as config_schema
 from debug_toolbar import middleware as dt_middleware
 from debug_toolbar.toolbar import DebugToolbar
+from django.core.serializers.json import DjangoJSONEncoder
 from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.test import Client, override_settings
@@ -265,13 +267,64 @@ _batching_graphql_view = schema_view(
 )
 
 
-#: The declared-JSON bodies ``_MalformedJsonView`` answers with: text that is not
-#: JSON, and bytes the declared ``utf-8`` charset cannot decode.
-_MALFORMED_JSON_BODIES = {"not-json": b"not json", "undecodable": b"\xff"}
+#: A nesting depth no thread's stack decodes: a million levels need far more stack than
+#: any thread the test runs on has.
+_UNDECODABLE_DEPTH = 1_000_000
+
+#: The fixed declared-JSON bodies ``_MalformedJsonView`` answers with: text that is not
+#: JSON, bytes the declared ``utf-8`` charset cannot decode, and a JSON object nested
+#: deeper than the thread can decode. The re-encode test adds a fourth entry at run time,
+#: an object the thread decodes but cannot re-encode.
+_MALFORMED_JSON_BODIES = {
+    "not-json": b"not json",
+    "undecodable": b"\xff",
+    "too-deep": b'{"data":' + b"[" * _UNDECODABLE_DEPTH + b"1" + b"]" * _UNDECODABLE_DEPTH + b"}",
+}
+
+
+def _nested_object_text(depth: int) -> str:
+    """A JSON object nested ``depth`` levels deep through one ``"k"`` member per level."""
+    return '{"k":' * depth + "1" + "}" * depth
+
+
+def _encodes(depth: int) -> bool:
+    """Whether this thread's stack re-encodes a ``depth``-deep object as the middleware does."""
+    value: object = 1
+    for _ in range(depth):
+        value = {"k": value}
+    try:
+        json.dumps(value, cls=DjangoJSONEncoder)
+    except RecursionError:
+        return False
+    return True
+
+
+def _decodes(depth: int) -> bool:
+    """Whether this thread's stack decodes a ``depth``-deep object."""
+    try:
+        json.loads(_nested_object_text(depth))
+    except RecursionError:
+        return False
+    return True
+
+
+def _encode_ceiling() -> int:
+    """The deepest object nesting this thread re-encodes: doubling, then a binary search."""
+    high = 1024
+    while _encodes(high):
+        high *= 2
+    low = high // 2
+    while low + 1 < high:
+        mid = (low + high) // 2
+        if _encodes(mid):
+            low = mid
+        else:
+            high = mid
+    return low
 
 
 class _MalformedJsonView(DjangoGraphQLView):
-    """A consumer view whose JSON encoder answers a body that does not decode as JSON."""
+    """A consumer view whose JSON encoder answers a fixed body the middleware cannot rewrite."""
 
     body = b""
 
@@ -538,17 +591,18 @@ class TestToolbarPresent:
         assert b"debugToolbar" not in response.content
         _assert_content_length_matches_body(response)
 
-    @pytest.mark.parametrize("shape", list(_MALFORMED_JSON_BODIES))
+    @pytest.mark.parametrize("shape", ["not-json", "undecodable", "too-deep"])
     def test_a_declared_json_body_that_does_not_decode_is_not_rewritten(
         self,
         toolbar_client: Client,
         shape: str,
     ) -> None:
-        """A tagged ``application/json`` body that is not JSON, or not text, passes through.
+        """A tagged ``application/json`` body that is not JSON, not text, or too deep passes through.
 
-        A consumer view's encoder can answer bytes that are not JSON or that the
-        declared charset cannot decode; the development middleware must neither
-        rewrite that body nor turn the response into a 500.
+        A consumer view's encoder can answer bytes that are not JSON, that the
+        declared charset cannot decode, or that nest deeper than the thread's stack
+        decodes; the development middleware must neither rewrite that body nor turn
+        the response into a 500.
         """
         with override_settings(ROOT_URLCONF=__name__):
             response = TestClient(
@@ -558,6 +612,32 @@ class TestToolbarPresent:
         assert response.status_code == 200
         assert _content_type(response) == "application/json"
         assert response.content == _MALFORMED_JSON_BODIES[shape]
+        _assert_content_length_matches_body(response)
+
+    def test_a_body_the_thread_decodes_but_cannot_re_encode_is_not_rewritten(
+        self,
+        toolbar_client: Client,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A declared-JSON object too deep for the thread to re-encode keeps the view's bytes.
+
+        A view can encode a body on a thread with a deeper stack than the one the
+        middleware runs on, so the payload's re-encode can overflow where the view's
+        encode did not. The depth is measured on this thread: one the decoder still
+        reads with headroom and the encoder cannot write.
+        """
+        depth = _encode_ceiling() * 3 // 2
+        if not _decodes(depth * 6 // 5):
+            pytest.skip("this interpreter's JSON decoder nests no deeper than its encoder")
+        body = ('{"data":' + _nested_object_text(depth) + "}").encode()
+        monkeypatch.setitem(_MALFORMED_JSON_BODIES, "re-encode", body)
+        with override_settings(ROOT_URLCONF=__name__):
+            response = TestClient(
+                path="/graphql-malformed/re-encode/",
+                client=toolbar_client,
+            ).request({"query": _TOOLBAR_ITEMS_QUERY, "operationName": "ToolbarItems"})
+        assert response.status_code == 200
+        assert response.content == body
         _assert_content_length_matches_body(response)
 
 

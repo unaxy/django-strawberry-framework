@@ -21,14 +21,15 @@ leaves a placeholder row. A non-relation Relay primary key uses the interface's
 ID when the generated field is suppressed or Strawberry publishes no field for
 a consumer override. A published consumer override uses its own field type.
 
-A dotted positional type is resolved through Django's object importer. A bare
+A dotted positional type imports its module and reads the last name. A bare
 name requires a unique registered match on the schema-applied SDL name or
 Python class name. The optional ``--schema module[:symbol]`` imports the specified
 module first and defaults to the ``schema`` symbol. In a cold process, point it
 at the project schema module whose import registers and finalizes the selected
-type. The schema supplies its naming configuration and scalar registry. Without
-the option, the selected type must already be finalized and the command uses
-the package's naming and scalars.
+type. The schema supplies its naming configuration and scalar registry; a symbol
+that is not a ``strawberry.Schema`` raises ``CommandError``. Without the option,
+the selected type must already be finalized and the command uses the package's
+naming and scalars.
 """
 
 from collections.abc import Callable
@@ -36,6 +37,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
+from strawberry import Schema
 from strawberry.relay import GlobalID
 from strawberry.schema.name_converter import NameConverter
 from strawberry.schema.schema_converter import GraphQLCoreConverter
@@ -70,7 +72,6 @@ from django_strawberry_framework.utils._narrowing import (
     is_concrete_field,
     is_str,
     optional_instance,
-    read_attr,
     require,
 )
 from django_strawberry_framework.utils.relations import is_single_column_foreign_key
@@ -141,7 +142,7 @@ class Command(BaseCommand):
             type=str,
             help=(
                 "Import the project schema first to register and finalize types and use its "
-                "naming configuration; required for bare names in a cold process"
+                "naming configuration; required for bare names unless the process already imported it"
             ),
         )
 
@@ -152,10 +153,15 @@ class Command(BaseCommand):
         schema = options.get("schema")
         schema_object = None
         if schema is not None:
+            selector = require(schema, is_str)
             schema_object = import_module_symbol_or_command_error(
-                require(schema, is_str),
+                selector,
                 default_symbol_name="schema",
             )
+            if not isinstance(schema_object, Schema):
+                raise CommandError(
+                    f"--schema {selector!r} is not an instance of strawberry.Schema",
+                )
 
         converter = _scalar_converter(schema_object)
         name_converter = converter.config.name_converter
@@ -548,7 +554,7 @@ def _model_name(model: object) -> str:
     return model.__name__ if is_class(model) else "?"
 
 
-def _scalar_converter(schema: object) -> GraphQLCoreConverter:
+def _scalar_converter(schema: Schema | None) -> GraphQLCoreConverter:
     """Return a private Strawberry converter carrying the schema's scalar registry and config.
 
     With ``--schema`` it copies the schema's own ``schema_converter``: its config
@@ -558,8 +564,7 @@ def _scalar_converter(schema: object) -> GraphQLCoreConverter:
     converter a ``strawberry_config()`` schema builds. A private copy, because
     the converter caches each type it converts.
     """
-    live = optional_instance(read_attr(schema, "schema_converter", None), GraphQLCoreConverter)
-    if live is None:
+    if schema is None:
         config = strawberry_config()
         return GraphQLCoreConverter(
             config,
@@ -568,6 +573,7 @@ def _scalar_converter(schema: object) -> GraphQLCoreConverter:
             # Printing a converted object type never reads its fields, so this never runs.
             get_fields=lambda definition: definition.fields,
         )
+    live = schema.schema_converter
     return GraphQLCoreConverter(
         live.config,
         scalar_overrides=live.scalar_registry,

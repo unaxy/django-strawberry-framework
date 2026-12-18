@@ -11,9 +11,13 @@ supplies two non-null scalar carriers instead, with the same real Django query,
 connection pipeline and HTTP view. Its fixture table lifecycle remains explicit.
 
 A consumer ``get_queryset`` order is the page's effective order too: a JSON
-column is refused by name, and a related path through an optional or
-multivalued relation or an annotation alias as no anchorable column, beside
-controls ordering the same holders by a scalar column, annotated or not.
+column is refused by name, and a relation itself, a related path through an
+optional or multivalued relation or an annotation alias as no anchorable column,
+beside controls ordering the same holders by a scalar column, annotated or not. On
+a multi-table child the primary key is the parent link: the pk tiebreaker the
+connection appends, and a ``pk`` term, page as that column, and a relation primary
+key declared in ``Meta.cursor_field`` as ``pk`` or by its attname (a parent link,
+a one-to-one key) anchors the declared order.
 """
 
 import datetime
@@ -22,7 +26,14 @@ from collections.abc import Mapping
 
 import pytest
 import strawberry
-from apps.library.models import Issue, MembershipCard, Patron, Periodical
+from apps.library.models import (
+    Issue,
+    LendingDesk,
+    MembershipCard,
+    Patron,
+    PatronProfile,
+    Periodical,
+)
 from apps.scalars.models import ScalarSpecimen
 from django.db import connection
 from django.db.models import Count, Model, QuerySet
@@ -31,6 +42,7 @@ from graphql_client import (
     JSONObject,
     SchemaMount,
     json_at,
+    json_int,
     json_list,
     json_object,
     json_str,
@@ -342,6 +354,193 @@ def test_keyset_hook_order_by_a_scalar_column_of_the_same_model_pages() -> None:
     assert json_at(page, "pageInfo", "hasNextPage") is False
 
 
+_DESK_PAGE = (
+    "query ($first: Int, $last: Int, $after: String, $before: String) { rows(first: $first, "
+    "last: $last, after: $after, before: $before) { edges { node { windowCount } } "
+    "pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }"
+)
+
+
+def _desk_windows(payload: JSONObject) -> list[int]:
+    assert "errors" not in payload, payload
+    return [
+        json_int(edge, "node", "windowCount")
+        for edge in json_list(payload, "data", "rows", "edges")
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("hook_order", "expected"),
+    [
+        (
+            ("name",),
+            [
+                2,
+                4,
+                1,
+                3,
+            ],
+        ),
+        (
+            ("-window_count", "pk"),
+            [
+                4,
+                3,
+                2,
+                1,
+            ],
+        ),
+    ],
+    ids=["tiebreaker-appended", "pk-alias-written"],
+)
+def test_keyset_hook_order_on_a_multi_table_child_ends_in_its_parent_link(
+    hook_order: tuple[str, ...],
+    expected: list[int],
+) -> None:
+    """A child's primary key is its parent link, which the order reads as its own column.
+
+    ``LendingDesk``'s key is the ``venue_ptr`` one-to-one link, so the pk tiebreaker the
+    connection appends to a non-unique order is ``venue_ptr_id`` and a ``pk`` term names
+    the same column: both anchor the cursor, and the pages forward from ``after:`` and
+    backward from ``before:`` serve every desk once in that order.
+    """
+    _seed_desks()
+    schema = _hook_ordered_keyset_schema(LendingDesk, ("name", "window_count"), hook_order)
+    head = _post(schema, _DESK_PAGE, variables={"first": 2})
+    tail = _post(
+        schema,
+        _DESK_PAGE,
+        variables={"first": 2, "after": json_str(head, "data", "rows", "pageInfo", "endCursor")},
+    )
+    assert [_desk_windows(head), _desk_windows(tail)] == [expected[:2], expected[2:]]
+    assert json_at(tail, "data", "rows", "pageInfo", "hasNextPage") is False
+    back = _post(
+        schema,
+        _DESK_PAGE,
+        variables={"last": 2, "before": json_str(tail, "data", "rows", "pageInfo", "startCursor")},
+    )
+    assert _desk_windows(back) == expected[:2]
+    assert json_at(back, "data", "rows", "pageInfo", "hasPreviousPage") is False
+
+
+def _seed_desks() -> None:
+    for name, windows in (
+        ("b", 1),
+        ("a", 2),
+        ("c", 3),
+        ("a", 4),
+    ):
+        LendingDesk.objects.create(name=name, window_count=windows)
+
+
+def _seed_profiles() -> None:
+    for code in (
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+    ):
+        PatronProfile.objects.create(patron=Patron.objects.create(name=code), postal_code=code)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    (
+        "model",
+        "cursor_field",
+        "label",
+        "expected",
+    ),
+    [
+        (
+            LendingDesk,
+            ("-window_count", "pk"),
+            "windowCount",
+            [
+                4,
+                3,
+                2,
+                1,
+            ],
+        ),
+        (
+            LendingDesk,
+            ("name", "venue_ptr_id"),
+            "windowCount",
+            [
+                2,
+                4,
+                1,
+                3,
+            ],
+        ),
+        (
+            PatronProfile,
+            ("pk",),
+            "postalCode",
+            [
+                "p1",
+                "p2",
+                "p3",
+                "p4",
+            ],
+        ),
+    ],
+    ids=["multi-table-child-pk", "multi-table-child-attname", "one-to-one-key-pk"],
+)
+def test_declared_keyset_order_ending_in_a_relation_primary_key_pages(
+    model: type[Model],
+    cursor_field: tuple[str, ...],
+    label: str,
+    expected: list[object],
+) -> None:
+    """A relation primary key declared as ``pk`` or by its attname is the cursor's unique column.
+
+    ``LendingDesk``'s key is its ``venue_ptr`` parent link and ``PatronProfile``'s its
+    ``patron`` one-to-one key; either spelling orders by the key column itself, so the
+    declared order pages every row once forward from ``after:`` and back from ``before:``.
+    """
+    if model is LendingDesk:
+        _seed_desks()
+    else:
+        _seed_profiles()
+    node_type = make_django_type(
+        "DeclaredKeyNode",
+        model,
+        ("name", "window_count") if model is LendingDesk else ("postal_code",),
+        meta_extra={"cursor_field": cursor_field},
+    )
+    finalize_django_types()
+
+    @strawberry.type
+    class Query:
+        rows = DjangoConnectionField(node_type)
+
+    schema = DjangoSchema(query=Query, config=strawberry_config())
+    query = _DESK_PAGE.replace("windowCount", label)
+
+    def _labels(payload: JSONObject) -> list[object]:
+        assert "errors" not in payload, payload
+        return [
+            json_at(edge, "node", label) for edge in json_list(payload, "data", "rows", "edges")
+        ]
+
+    head = _post(schema, query, variables={"first": 2})
+    tail = _post(
+        schema,
+        query,
+        variables={"first": 2, "after": json_str(head, "data", "rows", "pageInfo", "endCursor")},
+    )
+    assert [_labels(head), _labels(tail)] == [expected[:2], expected[2:]]
+    back = _post(
+        schema,
+        query,
+        variables={"last": 2, "before": json_str(tail, "data", "rows", "pageInfo", "startCursor")},
+    )
+    assert _labels(back) == expected[:2]
+
+
 _UNANCHORED_ORDER_REFUSAL = (
     "This connection uses keyset cursors (Meta.cursor_field), which require every ordering "
     "entry to be a database column; the requested order cannot anchor stable cursors. Remove "
@@ -374,6 +573,27 @@ def test_keyset_hook_order_through_an_optional_or_multivalued_relation_is_refuse
     payload = _post(
         _hook_ordered_keyset_schema(Patron, ("id", "name"), hook_order),
         "{ rows(first: 1) { edges { node { name } } } }",
+    )
+    assert payload["data"] is None, payload
+    assert [
+        (json_at(error, "message"), json_at(error, "path"))
+        for error in json_list(payload, "errors")
+    ] == [(_UNANCHORED_ORDER_REFUSAL, ["rows"])]
+
+
+@pytest.mark.django_db
+def test_keyset_hook_order_by_a_relation_itself_is_refused() -> None:
+    """A relation names no column a cursor can carry, even a required forward FK.
+
+    ``periodical`` is reached with no hop at all, so the path is sound; the
+    relation itself is refused by the same message as any other unanchorable entry,
+    while ``periodical__name`` through the same FK pages (the related-order test).
+    """
+    periodical = Periodical.objects.create(name="public")
+    Issue.objects.create(periodical=periodical, number=1, title="Only issue")
+    payload = _post(
+        _hook_ordered_keyset_schema(Issue, ("id", "title"), ("periodical", "id")),
+        "{ rows(first: 1) { edges { node { title } } } }",
     )
     assert payload["data"] is None, payload
     assert [

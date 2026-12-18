@@ -79,6 +79,13 @@ class OrderArgumentsFactory(GeneratedInputArgumentsFactory[OrderSet]):
 
     @override
     def _member_lever(self, set_cls: type[OrderSet], member: str) -> MemberLever:
-        """Tell a declared ``RelatedOrder`` branch from a ``Meta.fields`` entry."""
-        declared = member in set_cls.related_orders
-        return MemberLever(DECLARED_MEMBER if declared else LISTED_MEMBER)
+        """Name each source of ``member``: a declared ``RelatedOrder``, a ``Meta.fields`` entry.
+
+        A declaration overrides the ``Meta.fields`` entry of its name (``OrderSet.get_fields``),
+        so removing a member both emit takes both changes (``MemberLever.also``).
+        """
+        listed = MemberLever(LISTED_MEMBER)
+        if member not in set_cls.related_orders:
+            return listed
+        also = (listed,) if member in set_cls._expand_meta_fields() else ()
+        return MemberLever(DECLARED_MEMBER, also=also)

@@ -63,10 +63,14 @@ Contract highlights (each enforced in this module or at finalization):
   distinct local concrete non-nullable columns ending in a unique column.
   ``validate_cursor_field_columns`` checks those rules at finalization. A
   related effective-order column uses an annotation alias when its path meets
-  the effective-order rules. Both vocabularies refuse nullable values and
-  JSONField columns because their ordering differs across backends. An order
-  that does not meet the effective-order rules raises a keyset ``GraphQLError``.
-  If a nested window cannot serve it, the per-parent pipeline raises at the field.
+  the effective-order rules. Both vocabularies admit a column through the one
+  rule ``admitted_cursor_column`` owns (a stored non-relation column, or a
+  relation primary key the model has or inherits named by its attname, its own
+  also ``pk``; non-nullable and of portable ordering as the column it computes)
+  and word their own refusal.
+  An order that does not meet the effective-order rules raises a keyset
+  ``GraphQLError``. If a nested window cannot serve it, the per-parent pipeline
+  raises at the field.
 - **Permission-aware decode by construction.** The seek predicate is always
   applied to the ALREADY-visibility-scoped queryset (the pipeline runs
   ``get_queryset`` / cascade permissions before any seek), so a cursor
@@ -81,7 +85,7 @@ import base64
 from dataclasses import dataclass
 from functools import cache, lru_cache
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from django.conf import settings
 from django.core import signing
@@ -297,14 +301,22 @@ class CursorState:
     ``orderBy:``, a target ``get_queryset`` / manager order) derives its own
     through ``optimizer/plans.py::effective_cursor_state``. ``definition`` is
     the declaring definition; ``cursor_field`` the order refs the vocabulary
-    mints and decodes under; ``columns`` / ``fingerprint`` are that order's
-    canonical resolution through ``CursorColumn`` / ``order_fingerprint``.
+    mints and decodes under; ``columns`` is that order's canonical resolution
+    through ``CursorColumn``.
     """
 
     definition: DjangoTypeDefinition
     cursor_field: tuple[str, ...]
     columns: tuple[CursorColumn, ...]
-    fingerprint: str
+
+    @property
+    def fingerprint(self) -> str:
+        """The order every cursor of this vocabulary carries: ``order_fingerprint`` of ``cursor_field``.
+
+        Derived, never passed, so no vocabulary can mint under an order other than
+        the one it seeks by. A pure derivation, not cached.
+        """
+        return order_fingerprint(self.cursor_field)
 
 
 def declared_cursor_state_for_definition(
@@ -327,7 +339,6 @@ def declared_cursor_state_for_definition(
         definition=definition,
         cursor_field=cursor_field,
         columns=cursor_columns_for(definition.model, cursor_field),
-        fingerprint=order_fingerprint(cursor_field),
     )
 
 
@@ -339,13 +350,14 @@ def validate_cursor_field_columns(
     """Finalization-time column validation for a declared ``Meta.cursor_field``.
 
     Enforces the column contract (module docstring): every entry resolves
-    to a distinct local concrete non-nullable column, and the terminal entry
+    to a distinct local concrete non-nullable column (a relation only if it
+    is a primary key on the model or an ancestor, named by its attname or, for
+    the model's own key, ``pk``), and the terminal entry
     is a unique total-order anchor (the pk or a ``unique=True`` column) - the
     BACKLOG contract requires the tiebreak DECLARED, not silently appended,
-    so the declared order IS the connection order with no hidden tail. A
-    ``GeneratedField`` entry is nullable and JSON as the column it computes
-    (``utils/relations.py::generated_column``: nullable when either it or its
-    ``output_field`` says so).
+    so the declared order IS the connection order with no hidden tail. Whether
+    an entry's field anchors a cursor at all is ``admitted_cursor_column``'s rule;
+    this site words each refusal for the type's author.
     Raises ``ConfigurationError`` naming the offending entry.
     """
     lead = f"{type_name}.Meta.cursor_field"
@@ -358,20 +370,21 @@ def validate_cursor_field_columns(
             raise ConfigurationError(
                 f"{lead} entry {order_ref!r} does not resolve to a field on {introspection.name(model)}.",
             ) from None
-        if not is_stored_column(field) or field.is_relation:
+        column = admitted_cursor_column(field, name)
+        if column == "not-a-column":
             raise ConfigurationError(
                 f"{lead} entry {order_ref!r} must be a local concrete column; "
-                "relation and reverse fields cannot anchor a keyset cursor.",
+                "relation and reverse fields cannot anchor a keyset cursor (a relation "
+                "primary key anchors as 'pk').",
             )
-        column = generated_column(field) or field
-        if column.null:
+        if column == "nullable":
             raise ConfigurationError(
                 f"{lead} entry {order_ref!r} is nullable. Keyset cursor columns "
                 "must be non-nullable: NULL placement diverges across database "
                 "backends and poisons tuple comparisons. Use a non-nullable "
                 "column (or a defaulted denormalization of the nullable one).",
             )
-        if not _is_supported_cursor_field(column):
+        if column == "unportable":
             raise ConfigurationError(
                 f"{lead} entry {order_ref!r} uses JSONField. Keyset cursor columns "
                 "must have portable ordering semantics across database backends; "
@@ -380,7 +393,7 @@ def validate_cursor_field_columns(
             )
         if any(previous is field for previous in resolved_columns):
             raise ConfigurationError(f"{lead} names {field.name!r} more than once.")
-        resolved_columns.append(field)
+        resolved_columns.append(require(field, is_concrete_field))
     terminal = resolved_columns[-1]
     if not (terminal.primary_key or terminal.unique):
         raise ConfigurationError(
@@ -435,9 +448,41 @@ def keyset_contract_error(detail: str) -> GraphQLError:
     return GraphQLError(f"This connection uses keyset cursors (Meta.cursor_field), which {detail}")
 
 
-def _is_supported_cursor_field(field: ConcreteField) -> bool:
-    """Whether ``field`` has portable keyset ordering semantics."""
-    return not isinstance(field, models.JSONField)
+def admitted_cursor_column(
+    field: object,
+    name: str,
+) -> ConcreteField | Literal["not-a-column", "nullable", "unportable"]:
+    """Return the column ``field`` anchors a keyset cursor as, or the column rule it breaks.
+
+    The one keyset column-admissibility rule, applied to a declared
+    ``Meta.cursor_field`` entry (``validate_cursor_field_columns``) and to an
+    effective-order entry (``optimizer/plans.py::effective_cursor_state``) alike;
+    ``name`` is the entry's field name or path, as ordered. ``field`` must be a
+    stored column (``utils/relations.py::is_stored_column``; ``None``, an entry that
+    resolved to no field, is not one) and no relation, except a ``primary_key``
+    relation the model has or inherits. Name it by its attname, or use ``pk``
+    for the model's own primary key. Django orders both spellings by the
+    key column itself; a relation's own name is refused, since Django orders it by
+    the related model's ``Meta.ordering`` when that model declares one. The column
+    is read as the one a ``GeneratedField`` computes
+    (``utils/relations.py::generated_column``: nullable when either flag says so),
+    which must be non-nullable (NULL placement diverges across database backends and
+    poisons tuple comparisons) and order portably (a ``JSONField`` orders differently
+    on SQLite and PostgreSQL). Each caller words the refusal for its own audience,
+    a finalize-time ``ConfigurationError`` or a request-time
+    ``keyset_contract_error``, and keeps its own resolution of an entry to
+    ``field``: a local name, or Django's order-name walk with its join rules.
+    """
+    if not is_stored_column(field) or (
+        field.is_relation and not (field.primary_key and name in ("pk", field.attname))
+    ):
+        return "not-a-column"
+    column = generated_column(field) or field
+    if column.null:
+        return "nullable"
+    if isinstance(column, models.JSONField):
+        return "unportable"
+    return column
 
 
 @lru_cache(maxsize=1)
@@ -528,7 +573,8 @@ def encode_keyset_cursor(
     refuses a keyset prefix on the offset path.
 
     A ``None`` ordering value raises ``GraphQLError`` (same boundary language
-    as the ``orderBy:`` nullable-column rejection in ``connection.py``): the
+    as the ``orderBy:`` nullable-column rejection in
+    ``optimizer/plans.py::effective_cursor_state``): the
     keyset contract forbids NULL cursor columns, and ``value_to_string(None)`` is
     not a safe encoding for Char/Text fields (it becomes the string ``"None"``).
     """

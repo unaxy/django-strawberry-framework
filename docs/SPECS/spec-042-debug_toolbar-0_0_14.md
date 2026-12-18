@@ -268,8 +268,9 @@ request tests.
         unrelated-JSON-view leak guard, the `Content-Encoding` early-out at both
         mutation sites, the `Content-Length` match after each mutation, the
         `_get_payload` bails for a batched JSON-array body and a consumer view's
-        non-JSON or undecodable body, and the inert-under-shipped-settings
-        baseline.
+        non-JSON or undecodable body, the pass-through of a body nested deeper
+        than the running thread decodes or re-encodes, and the
+        inert-under-shipped-settings baseline.
         **Package-tier — `tests/middleware/test_debug_toolbar.py`**: the paths no
         live request reaches — the coverage-only targeted units (streaming
         early-out, no-`request_id` bail / `has_content` false and callable
@@ -518,7 +519,9 @@ The package adapts these parts of [`middlewares/debug_toolbar.py`][upstream-midd
     **JSON path**: for a tagged `application/json` response, read
     `operationName` from the request JSON envelope (any exception → `None`).
     Unless the name is `"IntrospectionQuery"`, re-encode the body when
-    `_get_payload(...)` returns a document. Both body writes then refresh an existing `Content-Length`.
+    `_get_payload(...)` returns a document; a `RecursionError` from that decode
+    or re-encode leaves the body unchanged. Both body writes then
+    refresh an existing `Content-Length`.
 - **The [template asset][upstream-template]** — a `<script>` appended to the
   GraphiQL HTML page that patches `JSON.parse` and `Response.prototype.json`:
   every JSON body the IDE decodes is passed through `update(data)`, which — when
@@ -1076,7 +1079,11 @@ guards and native dictionary handling are described in
     ([Decision 8](#decision-8--the-introspection-query-skip-is-preserved-verbatim));
     otherwise `_get_payload(request, response, toolbar)` and — when it returns
     a payload — re-encode `response.content = json.dumps(payload,
-    cls=DjangoJSONEncoder)`.
+    cls=DjangoJSONEncoder)`. A body nested deeper than the running thread's
+    stack decodes or re-encodes raises `RecursionError` there, and the response
+    then keeps the bytes the view wrote: the view may have encoded them on a
+    thread with a deeper stack, so this belongs to the same response-shape
+    family as the `_get_payload` bails.
   - After either package body write, refresh `Content-Length` when the header
     is present.
 - **`_get_payload`** — `None` when the toolbar assigned no `request_id`
@@ -1450,9 +1457,11 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   valid JSON, or it parses to something other than an object, `_get_payload`
   returns `None` and the response is passed through unmodified. A GraphQL
   response is none of those things, so this is the guard against a mislabelled
-  or hand-rolled response rather than an expected path — and passing it through
-  is the contract: a development diagnostic must never be what turns an unusual
-  response into a 500.
+  or hand-rolled response. When the package decodes or re-encodes a deeply
+  nested response, a `RecursionError` leaves the body unchanged. This guard
+  covers only the package's own JSON processing. The stock `HistoryPanel`
+  can still fail while parsing or storing a deeply nested request body
+  ([Decision 6](#decision-6--subclass-and-override-borrowed-as-is-process_view--_postprocess-_get_payload-_html_types)).
 - **A `debugToolbar` value the bridge cannot read.** The bridge's `update` hook
   is a global patch, so a JSON body carrying a `debugToolbar` key whose value is
   not an object with an object `panels` — or whose panel entries are not
@@ -1772,10 +1781,15 @@ that method consumes (`enabled_panels` and `render_toolbar()`):
     independent 200 on the wire.
 
 14b. **Undecodable / unparsable declared-JSON body** — a consumer view subclass
-    whose `encode_json` answers a body that is not JSON at all (`b"not json"`) or
-    whose bytes do not decode under the declared charset (`b"\xff"`), served through
-    the toolbar chain; each response keeps its body and `Content-Length`
+    whose `encode_json` answers a body that is not JSON at all (`b"not json"`),
+    whose bytes do not decode under the declared charset (`b"\xff"`), or that nests
+    a million levels deep, served through the toolbar chain; each response keeps
+    its body and `Content-Length`
     (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent::test_a_declared_json_body_that_does_not_decode_is_not_rewritten`).
+    The same view answering an object the test thread decodes but cannot
+    re-encode (its depth measured on that thread) keeps its body too
+    (`examples/fakeshop/test_query/test_debug_toolbar_api.py::TestToolbarPresent::test_a_body_the_thread_decodes_but_cannot_re_encode_is_not_rewritten`;
+    skipped where the interpreter's decoder nests no deeper than its encoder).
     This is the rest of the
     response-shape family Test 14's non-object case starts, and it is parametrized
     because a guard written against one spelling of a bad input is a guess where a
@@ -1846,8 +1860,9 @@ matrix, the raw-`ImportError` propagation for a present-but-broken install, and 
 `apps.is_installed` wiring gate's `ImproperlyConfigured` raise. Reached **only by the
 package-tier units (13–14a)**: the streaming early-out, the no-`request_id` bail, the
 callable title / subtitle arm, and the `is_class` detection guard. The
-non-object / undecodable / unparsable branches of `_get_payload` are reached live
-(14, 14b) through holder mounts beside fakeshop's `/graphql/`. The template-port
+non-object / undecodable / unparsable branches of `_get_payload` and the
+`_postprocess` `RecursionError` pass-through are reached live (14, 14b) through
+holder mounts beside fakeshop's `/graphql/`. The template-port
 guard (16) earns no Python coverage — the asset is markup and JavaScript, not counted
 lines; it exists to pin the port's invariants and diverged forms mechanically. A
 branch unreachable through real requests gets its own targeted unit the same way —
@@ -2045,7 +2060,8 @@ each is in the [rationale][rationale-risks].
       `tests/middleware/test_debug_toolbar.py`:** the two-sided-restore absence
       matrix, the coverage-only targeted units (streaming early-out,
       no-`request_id` bail / callable title and subtitle, the non-class
-      `view_class` guard), with the non-object and undecodable body bails live,
+      `view_class` guard), with the non-object, undecodable and too-deep body
+      bails live,
       the pyproject-row gate over the floor's three sites, and the template-port
       guard over the copied-asset invariants **and** the diverged guard forms as
       one parametrized row per predicate, each form pinned by the kind of row

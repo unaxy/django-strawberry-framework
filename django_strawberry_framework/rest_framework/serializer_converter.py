@@ -375,15 +375,37 @@ def _reject_nested_serializer(field: DRFField) -> NoReturn:
     ``Meta.nested_fields`` (handled in ``rest_framework/inputs.py`` before this converter is
     reached) - it fails loud here rather than silently degrading. The opt-in nested build lives
     in the ``inputs.py`` walk (which never routes an opted-in nested field through this
-    converter); this raise is the fail-loud default for an un-opted-in nested field.
+    converter); this raise is the fail-loud default for an un-opted-in nested field. The
+    opt-in it names is spelled for the level holding the field (``_nested_fields_opt_in``).
     """
     raise ConfigurationError(
         f"Serializer field {field.field_name!r} is a nested "
         f"{type(field).__name__}; nested serializer writes are opt-in only. Declare it in "
-        f"the mutation's Meta.nested_fields ({{{field.field_name!r}: "
-        "NestedSerializerConfig(...)}) - the serializer must implement create()/update() "
-        "for the nested write - drop it via Meta.fields / Meta.exclude, or model the "
-        "relation with a PrimaryKeyRelatedField.",
+        f"the mutation's {_nested_fields_opt_in(field)} - or model the relation with a "
+        "PrimaryKeyRelatedField.",
+    )
+
+
+def _nested_fields_opt_in(holder: object) -> str:
+    """Describe the nested write method and how to opt in at the field's own level.
+
+    A field of an opted-in nested serializer is opted in through the enclosing field's
+    ``NestedSerializerConfig(nested_fields=...)``, so every enclosing nested field wraps the
+    entry. DRF binds a ``many=True`` item inside its ``ListSerializer`` under the empty name,
+    and the root serializer has no parent, so neither adds a level.
+    """
+    spelling = f"{{{getattr(holder, 'field_name', None)!r}: NestedSerializerConfig(...)}}"
+    enclosing: object = getattr(holder, "parent", None)
+    outer: object = getattr(enclosing, "parent", None)
+    while outer is not None:
+        name: object = getattr(enclosing, "field_name", None)
+        if name:
+            spelling = f"{{{name!r}: NestedSerializerConfig(nested_fields={spelling})}}"
+        enclosing = outer
+        outer = getattr(enclosing, "parent", None)
+    return (
+        f"Meta.nested_fields ({spelling}) - the serializer must implement "
+        "create()/update() for the nested write"
     )
 
 
@@ -433,27 +455,51 @@ def _list_child_conversion(field: serializers.ListField) -> SerializerFieldConve
     GraphQL coercion. A relation / nested-serializer child
     raises ``ConfigurationError`` (the spec-039 contract: only a scalar
     child is supported - a list of relation ids is expressed as
-    ``PrimaryKeyRelatedField(many=True)``, not ``ListField(child=relation)``).
+    ``PrimaryKeyRelatedField(many=True)``, not ``ListField(child=relation)``, and a list of
+    nested objects as a ``many=True`` nested serializer opted in through
+    ``Meta.nested_fields``; a list of lists of either has no input shape, so its refusal names
+    no remedy). Every refusal names the serializer field holding the list (``_list_holder``).
     """
-    field_name = getattr(field, "field_name", None)
+    holder = _list_holder(field)
+    field_name: object = getattr(holder, "field_name", None)
+    outermost = holder is field
+    shape = "is a ListField" if outermost else "nests a ListField"
     # drf-stubs: ``ListField.child: Field``.
     child: DRFField | None = getattr(field, "child", None)
     if child is None or type(child).__name__ == "_UnvalidatedField":
         raise ConfigurationError(
-            f"Serializer field {field_name!r} is a ListField with no explicit child field; "
+            f"Serializer field {field_name!r} {shape} with no explicit child field; "
             "a GraphQL list input requires a typed scalar child "
             "(e.g. ListField(child=serializers.CharField())).",
         )
     if isinstance(child, (serializers.RelatedField, serializers.ManyRelatedField)):
+        remedy = (
+            "Express a list of relation ids with PrimaryKeyRelatedField(many=True)."
+            if outermost and not isinstance(child, serializers.ManyRelatedField)
+            else "A list of lists of relation ids has no input shape."
+        )
         raise ConfigurationError(
-            f"Serializer field {field_name!r} is a ListField whose child is a "
-            f"{type(child).__name__} (a relation); only a scalar child is supported. "
-            "Express a list of relation ids with PrimaryKeyRelatedField(many=True).",
+            f"Serializer field {field_name!r} {shape} whose child is a "
+            f"{type(child).__name__} (a relation); only a scalar child is supported. {remedy}",
+        )
+    if is_nested_serializer_field(child):
+        item, many = nested_serializer_child(child)
+        item_name = type(item).__name__
+        remedy = (
+            f"Declare the field as {item_name}(many=True) and opt it in through the mutation's "
+            f"{_nested_fields_opt_in(holder)}."
+            if outermost and not many
+            else "A list of lists of nested objects has no input shape."
+        )
+        raise ConfigurationError(
+            f"Serializer field {field_name!r} {shape} whose child is a nested "
+            f"{item_name}{'(many=True)' if many else ''}; only a scalar child is supported. "
+            f"{remedy}",
         )
     child_conversion = convert_serializer_field(child)
     if child_conversion.kind != SCALAR or child_conversion.annotation is None:
         raise ConfigurationError(
-            f"Serializer field {field_name!r} is a ListField whose child "
+            f"Serializer field {field_name!r} {shape} whose child "
             f"{type(child).__name__} does not resolve to a scalar annotation; only a "
             "scalar child is supported.",
         )
@@ -462,6 +508,18 @@ def _list_child_conversion(field: serializers.ListField) -> SerializerFieldConve
         kind=SCALAR,
         required=field.required,
     )
+
+
+def _list_holder(field: serializers.ListField) -> object:
+    """Return the serializer field holding a ``ListField``: the list itself or an outer list.
+
+    DRF binds a ``ListField``'s child under the empty name with the list as its ``parent``, so a
+    list nested in another list is held by the outermost list, the field the serializer holds.
+    """
+    named: object = field
+    while isinstance(parent := getattr(named, "parent", None), serializers.ListField):
+        named = parent
+    return named
 
 
 def _list_annotation(field: serializers.ListField, element: object) -> object:

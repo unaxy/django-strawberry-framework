@@ -4,9 +4,9 @@ The fact a field factory has to have before it decides what to hand back, and
 the one question the ambient event loop is not allowed to answer. The rows here
 drive the readers directly, because the disagreement they exist for is invisible
 from either surface on its own: ``execute_sync`` and ``await schema.execute``
-each look correct until a synchronous operation is started from inside an
-asynchronous one, and then the loop says "async" while the synchronous executor
-holds the operation.
+each look correct until a synchronous operation is started while an event loop
+is running in its thread - most directly from inside an asynchronous one - and
+then the loop says "async" while the synchronous executor holds the operation.
 
 What the readers are worth to a field is ``tests/test_list_field.py``'s
 three-state matrix, and live in
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import pytest
 import strawberry
+from asgiref.sync import sync_to_async
 from strawberry.types import ExecutionResult
 
 from django_strawberry_framework import DjangoSchema, ErrorPolicy, SyncMisuseError
@@ -127,6 +128,31 @@ def test_a_plain_strawberry_schema_outside_a_loop_reads_the_loop_it_has() -> Non
     plain = strawberry.Schema(query=_Query)
 
     assert plain.execute_sync("{ readings }").data == {"readings": "None|False|False"}
+
+
+@pytest.mark.asyncio
+async def test_a_plain_strawberry_schema_reads_an_enclosing_operations_mode() -> None:
+    """A plain schema binds no mode, so an enclosing ``DjangoSchema`` binding stays visible.
+
+    Its synchronous operation runs in a worker thread with no running loop, where
+    ambient dispatch would answer synchronous, yet its field reads the asynchronous
+    mode of the operation whose context the worker inherited.
+    """
+    plain = strawberry.Schema(query=_Query)
+
+    @strawberry.type
+    class _Outer:
+        @strawberry.field
+        async def nested(self) -> str:
+            """Run the plain schema's synchronous operation in a worker thread."""
+            result = await sync_to_async(plain.execute_sync)("{ readings }")
+            return str(result.data)
+
+    result = await DjangoSchema(query=_Outer, error_policy=ErrorPolicy(enabled=False)).execute(
+        "{ nested }",
+    )
+
+    assert result.data == {"nested": str({"readings": "OperationMode.ASYNC|True|True"})}
 
 
 def test_the_two_modes_are_distinct_members() -> None:

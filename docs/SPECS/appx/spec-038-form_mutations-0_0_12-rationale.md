@@ -344,9 +344,10 @@ needs no per-file alignment.
   collisions. The form flavor keeps the uniform slot and does not adopt
   `Meta.return_field_name`; a migrating consumer reads `node` / `result` instead of the
   graphene field name.
-- **File clearing.** Only upload + preserve are supported: a nullable `Upload` gives
-  the resolver no clear signal (omitting means preserve), and Django's
-  `ClearableFileInput` clear is a false sentinel, not an uploaded value.
+- **File clearing.** Omitting an `Upload` preserves the stored file, so an update's
+  explicit `null` is the clear signal: the resolver binds it as Django's
+  `ClearableFileInput` clear sentinel `False`, and as `""` for a bound field other than
+  a `FileField` (spec-038 Edge cases).
 
 <!-- LINK DEFINITIONS -->
 

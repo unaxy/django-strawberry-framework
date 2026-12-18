@@ -2512,6 +2512,123 @@ def test_a_collision_remedy_names_what_removes_each_emitted_source(
     assert repaired.type_name_for() in str(_converter_schema(repaired, converter))
 
 
+@pytest.mark.parametrize(
+    ("fields", "listed", "repaired_fields"),
+    [
+        (["name", "city"], "drop 'name' via Meta.fields / Meta.exclude", ["city"]),
+        (
+            {"name": ["exact"], "city": ["exact"]},
+            "drop 'exact' from the Meta.fields lookup list of 'name'",
+            {"name": [], "city": ["exact"]},
+        ),
+        (
+            {"name": ["exact", "icontains"], "city": ["exact"]},
+            (
+                "drop 'exact' from the Meta.fields lookup list of 'name') and (drop 'icontains' "
+                "from the Meta.fields lookup list of 'name'"
+            ),
+            {"name": [], "city": ["exact"]},
+        ),
+    ],
+    ids=["field-list", "lookup-bag", "lookup-bag-with-a-generated-lookup"],
+)
+def test_a_declared_filter_standing_in_for_a_listed_one_names_both_changes(
+    fields: object,
+    listed: str,
+    repaired_fields: object,
+) -> None:
+    """A declared filter named like the ``exact`` filter a ``Meta.fields`` entry generates.
+
+    django-filter keeps the declaration in the generated filter's place, so removing the
+    declaration alone publishes the generated filter under the same name: the remedy names
+    the declaration's change and the entry's together, and making both builds the schema.
+    """
+
+    def branch_filter(entries: object, *, declare: bool) -> type[FilterSet]:
+        registry.clear()
+        declarations = {"name": CharFilter(field_name="name")} if declare else {}
+        meta = type("Meta", (), {"model": Branch, "fields": entries})
+        filterset_cls = type("StandInBranchFilter", (FilterSet,), {**declarations, "Meta": meta})
+        assert issubclass(filterset_cls, FilterSet)
+        return filterset_cls
+
+    converter = _MembersAlike("name", "city")
+    with pytest.raises(ConfigurationError) as error:
+        _ = _converter_schema(branch_filter(fields, declare=True), converter)
+    assert str(error.value).endswith(
+        f"generates them from members 'name' and 'city'. ({_DECLARED_NAME[0].upper()}"
+        f"{_DECLARED_NAME[1:]}) and ({listed}), or drop 'city' via Meta.fields / Meta.exclude.",
+    )
+    with pytest.raises(ConfigurationError, match="generates them from members 'name' and 'city'"):
+        _ = _converter_schema(branch_filter(fields, declare=False), converter)
+    repaired = branch_filter(repaired_fields, declare=False)
+    assert repaired.type_name_for() in str(_converter_schema(repaired, converter))
+
+
+@pytest.mark.parametrize(
+    ("child_fields", "listed", "repaired_fields"),
+    [
+        (["code", "topic"], "drop 'code' on {child} via Meta.fields / Meta.exclude", ["topic"]),
+        (
+            {"code": ["exact"], "topic": ["exact"]},
+            "drop 'exact' from the Meta.fields lookup list of 'code' on {child}",
+            {"code": [], "topic": ["exact"]},
+        ),
+    ],
+    ids=["child-field-list", "child-lookup-bag"],
+)
+def test_a_flat_copy_of_a_child_declaration_standing_in_for_a_listed_one_names_both_changes(
+    child_fields: object,
+    listed: str,
+    repaired_fields: object,
+) -> None:
+    """A flat copy of a child declaration named like the child's generated ``exact`` filter.
+
+    The copied lookup names the child's declaration and the child's ``Meta.fields`` entry,
+    each on the child set, beside the parent's own lookup list; making the child's two
+    changes builds the schema.
+    """
+
+    def branch_filter(entries: object, *, declare: bool) -> type[FilterSet]:
+        registry.clear()
+        _remedy_child_nodes()
+        declarations = {"code": CharFilter(field_name="code")} if declare else {}
+        child_meta = type("Meta", (), {"model": Shelf, "fields": entries})
+        child = type("StandInShelfFilter", (FilterSet,), {**declarations, "Meta": child_meta})
+        meta = type("Meta", (), {"model": Branch, "fields": {"shelves__code": ["istartswith"]}})
+        shelves = RelatedFilter(child, field_name="shelves")
+        filterset_cls = type(
+            "StandInParentFilter",
+            (FilterSet,),
+            {"shelves": shelves, "Meta": meta},
+        )
+        assert issubclass(filterset_cls, FilterSet)
+        return filterset_cls
+
+    def converter(filterset_cls: type[FilterSet]) -> NameConverter:
+        return _BagLookupsAlike(
+            filterset_cls.type_name_for("shelves_code"),
+            "exact",
+            "istartswith",
+        )
+
+    refused = branch_filter(child_fields, declare=True)
+    with pytest.raises(ConfigurationError) as error:
+        _ = _converter_schema(refused, converter(refused))
+    child = "StandInShelfFilter"
+    assert str(error.value).endswith(
+        "generates them from lookups 'istartswith' and 'exact'. Drop 'istartswith' from the "
+        f"Meta.fields lookup list of 'shelves__code', or (rename or remove the declaration 'code' "
+        f"on {child} (disable an inherited one with `code = None`)) and "
+        f"({listed.format(child=child)}).",
+    )
+    alone = branch_filter(child_fields, declare=False)
+    with pytest.raises(ConfigurationError, match="generates them from lookups 'istartswith'"):
+        _ = _converter_schema(alone, converter(alone))
+    repaired = branch_filter(repaired_fields, declare=False)
+    assert repaired.type_name_for() in str(_converter_schema(repaired, converter(repaired)))
+
+
 _DECLARED_NAME = (
     "rename or remove the declaration 'name' (disable an inherited one with `name = None`)"
 )

@@ -375,8 +375,9 @@ Spec: [Decision 18][spec-050-d18].
 
 *Rejected:* Keeping `strawberry.utils.inspect.in_async_context` as the dispatch predicate. It
 answers whether a loop is running in this thread, which is the right question for ORM safety and
-the wrong one for executor dispatch; the two disagree precisely where the package supports
-nesting a synchronous operation inside an asynchronous one.
+the wrong one for executor dispatch; the two disagree whenever a synchronous operation is
+started while an event loop is running in its thread, most directly from inside an asynchronous
+one.
 
 *Rejected:* A list-field-local `ContextVar`. The same false predicate would sit in every sibling
 field factory and relation resolver, so a field-local fix would leave two definitions of
@@ -386,10 +387,11 @@ execution color in the package and the defect in all the other ones.
 and letting Django raise. The error names none of the cause, arrives from the ORM rather than
 from the call that caused it, and a partially completed operation is worse than a refusal.
 
-*Rejected:* Falling back to the synchronous branch silently when the mode is unknown. The one
-place the mode is unknown is a plain `strawberry.Schema`, where ambient dispatch is what
-upstream already does and what the documented spelling relies on; inventing a different answer
-there would change a working path for schemas the runner was never asked to own.
+*Rejected:* Falling back to the synchronous branch silently when the mode is unknown. The mode
+is unknown wherever nothing bound one - a plain `strawberry.Schema` operation outside an
+enclosing binding, for instance - and there ambient dispatch is what upstream already does;
+inventing a different answer there would change a working path for code the runner was never
+asked to own.
 
 *Derivation:* The `sync` flag `get_extensions` receives is the authoritative statement -
 `execute_sync` is the only entry point that sets it, and `execute`, `stream` and `subscribe` all

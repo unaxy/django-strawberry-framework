@@ -2297,6 +2297,13 @@ sync or async HTTP request cannot isolate:
   (`test_library_api.py::test_library_branches_via_djangolistfield_optimized_nested_selection`,
   `test_list_field_async_api.py::test_async_queryset_completion_default_resolver`).
 
+[`tests/utils/test_execution_mode.py`][test-execution-mode] pins Decision 18's plain-schema
+behaviour: a plain `strawberry.Schema` operation with no enclosing binding reads the ambient loop
+(`test_a_plain_strawberry_schema_falls_back_to_the_ambient_loop`,
+`test_a_plain_strawberry_schema_outside_a_loop_reads_the_loop_it_has`), and one whose context
+inherited a `DjangoSchema` operation's binding reads that operation's mode
+(`test_a_plain_strawberry_schema_reads_an_enclosing_operations_mode`).
+
 [`tests/utils/test_querysets.py`][test-querysets] owns the shared seal mechanics the list field
 routes through:
 
@@ -2715,7 +2722,7 @@ Error rows assert the `extensions` fields the rejection carries (`code`, `reason
       reader in the package reads the one canonical helper; `execute_sync` under a running
       event loop raises `SyncMisuseError` at the call that caused it rather than handing the
       synchronous executor a coroutine, and a plain `strawberry.Schema` is documented as
-      retaining ambient dispatch (Decision 18,
+      retaining ambient dispatch outside an enclosing binding (Decision 18,
       [`django_strawberry_framework/utils/execution_mode.py`][execution-mode],
       [`tests/utils/test_execution_mode.py`][test-execution-mode],
       [`tests/extensions/test_operation_state.py`][test-operation-state],

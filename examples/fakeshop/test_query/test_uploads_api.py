@@ -30,7 +30,14 @@ model. They cover:
   file and report ``changed_data`` as Django does; a ``FileField``'s
   ``clean_attachment`` clear is written; a required widget-only field refuses with
   its ``required`` error; a widget-only field's non-empty ``clean_attachment`` value
-  and a model ``clean()``'s value are written.
+  and a model ``clean()``'s value are written;
+- holder ``ModelForm`` updates clearing ``attachment`` or ``optionalAttachment`` with
+  an explicit ``null`` through an
+  optional ``CharField`` with a ``FileInput`` or ``ClearableFileInput``: the empty name is
+  stored, never the text ``"False"`` the field would clean the clear sentinel to, over a
+  column whose validators would refuse that text too, and beside a multipart upload
+  spooled to a temporary file in the ``QueryDict`` a ``get_form`` binds as ``files``,
+  and a ``clean_attachment`` value is written.
 
 The suite drives through the package's own ``TestClient`` (spec-043):
 the JSON posts earn the helper's happy-path lines live, and the multipart
@@ -54,7 +61,9 @@ from django.core.exceptions import SuspiciousFileOperation
 from django.core.files.base import ContentFile, File
 from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile, UploadedFile
-from django.http import HttpRequest, HttpResponseBase
+from django.core.validators import FileExtensionValidator
+from django.db.models import Model
+from django.http import HttpRequest, HttpResponseBase, QueryDict
 from django.test import override_settings
 from django.urls import path
 from graphql_client import (
@@ -80,6 +89,7 @@ from django_strawberry_framework import (
     finalize_django_types,
 )
 from django_strawberry_framework.testing import TestClient
+from django_strawberry_framework.utils.typing import call_forwarded
 from django_strawberry_framework.views import DjangoGraphQLView
 from tests._idioms import PingQuery
 
@@ -940,7 +950,7 @@ _HOLDER: dict[str, DjangoSchema | None] = {"schema": None}
 def _holder_view(request: HttpRequest) -> HttpResponseBase:
     schema = _HOLDER["schema"]
     assert schema is not None
-    return DjangoGraphQLView.as_view(schema=schema)(request)
+    return DjangoGraphQLView.as_view(schema=schema, multipart_uploads_enabled=True)(request)
 
 
 urlpatterns = [path("graphql-media-form/", _holder_view)]
@@ -1097,8 +1107,12 @@ def _label_only_update(
     changed: list[str],
     *,
     cleaned: str | None = None,
+    sent: dict[str, object] | None = None,
 ) -> tuple[object, tuple[str, str | None]]:
-    """Post a label-only update of a stored specimen; the payload and the row's label and file."""
+    """Post an update renaming a stored specimen; the payload and the row's label and file.
+
+    ``sent`` adds input fields beside the label (an explicit ``attachment: null``).
+    """
     with override_settings(MEDIA_ROOT=str(tmp_path)):
         specimen = models.MediaSpecimen.objects.create(
             label="stored",
@@ -1111,7 +1125,7 @@ def _label_only_update(
                 payload = graphql_payload(
                     "mutation($id: ID!, $d: AttachmentFormPartialInput!){ updateMedia(id:$id, "
                     "data:$d){ result{ label } errors{ field messages codes } } }",
-                    variables={"id": str(specimen.pk), "d": {"label": "renamed"}},
+                    variables={"id": str(specimen.pk), "d": {"label": "renamed", **(sent or {})}},
                     url="/graphql-media-form/",
                 )
         finally:
@@ -1245,3 +1259,165 @@ def test_form_update_omitting_an_upload_answers_with_the_fields_own_cleaning_ove
     payload, stored = _label_only_update(tmp_path, attachment, [], cleaned=cleaned)
     assert payload == {"data": {"updateMedia": expected}}
     assert stored == row
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize(
+    (
+        "attachment",
+        "cleaned",
+        "validators",
+        "row",
+    ),
+    [
+        pytest.param(
+            forms.CharField(required=False, widget=forms.FileInput),
+            None,
+            [],
+            "",
+            id="charfield-file-input",
+        ),
+        pytest.param(
+            forms.CharField(required=False, widget=forms.ClearableFileInput),
+            None,
+            [],
+            "",
+            id="charfield-clearable-file-input",
+        ),
+        pytest.param(
+            forms.CharField(required=False, widget=forms.FileInput),
+            None,
+            [FileExtensionValidator(["txt"])],
+            "",
+            id="charfield-file-input-validated-column",
+        ),
+        pytest.param(
+            forms.CharField(required=False, widget=forms.FileInput),
+            "scalar_media/files/cleaned.txt",
+            [],
+            "scalar_media/files/cleaned.txt",
+            id="charfield-clean-field-sets",
+        ),
+    ],
+)
+def test_form_update_clearing_an_upload_stores_the_empty_name_over_http(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    attachment: forms.Field,
+    cleaned: str | None,
+    validators: list[FileExtensionValidator],
+    row: str,
+) -> None:
+    """An update's explicit ``attachment: null`` clears the file through a widget-only field.
+
+    Django's clear sentinel ``False`` is ``FileField``'s alone: an optional ``CharField``
+    rendered with a file widget would clean it to the text ``"False"``, which the model
+    ``FileField`` stores as the file's name and the column's validators read (a
+    ``FileExtensionValidator`` refusing it). Such a field is bound ``""``, cleaned to its
+    empty value, left out of model validation and stored as the empty name. A
+    ``clean_attachment`` value is the consumer's and is written.
+    """
+    if validators:
+        column = models.MediaSpecimen._meta.get_field("attachment")
+        monkeypatch.setattr(column, "validators", validators)
+    payload, stored = _label_only_update(
+        tmp_path,
+        attachment,
+        [],
+        cleaned=cleaned,
+        sent={"attachment": None},
+    )
+    assert payload == {"data": {"updateMedia": _SAVED}}
+    assert stored == ("renamed", row)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+def test_form_update_clearing_an_upload_beside_a_temporary_upload_over_http(
+    tmp_path: Path,
+) -> None:
+    """A clear through a widget-only field beside an upload spooled to a temporary file.
+
+    The multipart upload of ``image`` (``FILE_UPLOAD_MAX_MEMORY_SIZE = 0``) arrives as a
+    ``TemporaryUploadedFile``, which cannot be deep-copied; a ``get_form`` binding the
+    package's files as a ``QueryDict`` keeps it beside the explicit
+    ``optionalAttachment: null``. The image is written and the optional attachment's
+    ``CharField`` with a ``FileInput`` stores the empty name.
+    """
+
+    class ClearingForm(forms.ModelForm[models.MediaSpecimen]):
+        optional_attachment = forms.CharField(required=False, widget=forms.FileInput)
+
+        class Meta:
+            model = models.MediaSpecimen
+            fields = ("label", "image", "optional_attachment")
+
+    class MediaNode(DjangoType):
+        class Meta:
+            model = models.MediaSpecimen
+            fields = ("id", "label")
+
+    class UpdateMedia(DjangoModelFormMutation):
+        class Meta:
+            form_class = ClearingForm
+            operation = "update"
+            permission_classes = []
+
+        @override
+        def get_form_kwargs(
+            self,
+            info: strawberry.Info[object, object],
+            *,
+            data: dict[str, object],
+            files: dict[str, object],
+            instance: Model | None = None,
+        ) -> dict[str, object]:
+            kwargs = super().get_form_kwargs(info, data=data, files=files, instance=instance)
+            bound = QueryDict(mutable=True)
+            for key, value in files.items():
+                # A ``QueryDict`` types its values as text; these are the package's uploads.
+                call_forwarded(bound.setlist, (key, [value]), {})
+            kwargs["files"] = bound
+            return kwargs
+
+    @strawberry.type
+    class Mutation:
+        update_media = DjangoMutationField(UpdateMedia)
+
+    del MediaNode
+    finalize_django_types()
+    with override_settings(MEDIA_ROOT=str(tmp_path), FILE_UPLOAD_MAX_MEMORY_SIZE=0):
+        specimen = models.MediaSpecimen.objects.create(
+            label="stored",
+            attachment="scalar_media/files/stored.txt",
+            image="scalar_media/images/stored.png",
+            optional_attachment="scalar_media/files/optional.txt",
+        )
+        _HOLDER["schema"] = DjangoSchema(query=PingQuery, mutation=Mutation)
+        try:
+            with override_settings(ROOT_URLCONF=__name__):
+                res = TestClient().query(
+                    "mutation($id: ID!, $d: ClearingFormPartialInput!){ updateMedia(id:$id, "
+                    "data:$d){ result{ label } errors{ field messages codes } } }",
+                    variables={
+                        "id": str(specimen.pk),
+                        "d": {"label": "renamed", "image": None, "optionalAttachment": None},
+                    },
+                    files={
+                        "d.image": SimpleUploadedFile(
+                            "up.png",
+                            _png_bytes(),
+                            content_type="image/png",
+                        ),
+                    },
+                    url="/graphql-media-form/",
+                )
+        finally:
+            _HOLDER["schema"] = None
+    assert res.response.status_code == 200
+    assert res.data == {"updateMedia": _SAVED}
+    specimen.refresh_from_db()
+    assert specimen.label == "renamed"
+    assert str(specimen.image.name).endswith("up.png")
+    assert specimen.optional_attachment.name == ""

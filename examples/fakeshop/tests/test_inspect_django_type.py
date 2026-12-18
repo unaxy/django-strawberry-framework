@@ -3,13 +3,16 @@
 Happy-path coverage via in-process ``call_command``. Bare-name resolution needs
 a finalized registry, so the bare-name tests run under a registry-clear +
 reload fixture backed by ``schema_reload.reload_all_project_schemas``;
-the cold-path ``--schema`` test instead simulates a cold CLI process by evicting
+the cold-path ``--schema`` test instead simulates a process that has not imported
+the project schema by evicting
 the schema modules from ``sys.modules`` so the ``--schema`` import re-runs
 registration + finalization on its own.
 """
 
+import importlib
 import sys
 from io import StringIO
+from pathlib import Path
 
 import pytest
 from django.core.management import CommandError, call_command
@@ -458,6 +461,26 @@ def test_bad_dotted_path_raises_command_error() -> None:
         call_command("inspect_django_type", "does.not.exist.Type")
 
 
+def test_dotted_path_reports_the_module_own_attribute_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ``AttributeError`` raised while the dotted path's module imports is the reported error."""
+    _ = (tmp_path / "inspect_module_attribute_fault.py").write_text(
+        "import os\nos.no_such_attribute_in_this_module\nBookType = None\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    importlib.invalidate_caches()
+    with pytest.raises(
+        CommandError,
+        match="has no attribute 'no_such_attribute_in_this_module'",
+    ) as exc_info:
+        call_command("inspect_django_type", "inspect_module_attribute_fault.BookType")
+    assert isinstance(exc_info.value.__cause__, AttributeError)
+    assert "inspect_module_attribute_fault" not in sys.modules
+
+
 @pytest.mark.usefixtures("reload_inspect_schema")
 def test_malformed_dotted_path_raises_command_error() -> None:
     with pytest.raises(CommandError, match="module path is empty"):
@@ -467,6 +490,14 @@ def test_malformed_dotted_path_raises_command_error() -> None:
 def test_bad_schema_selector_raises_command_error() -> None:
     with pytest.raises(CommandError, match="No module named"):
         call_command("inspect_django_type", "BookType", "--schema", "nonexistent_xyz_module")
+
+
+@pytest.mark.usefixtures("reload_inspect_schema")
+@pytest.mark.parametrize("selector", ["config", "config.schema:Query"], ids=["package", "type"])
+def test_schema_selector_naming_no_schema_raises_command_error(selector: str) -> None:
+    """A ``--schema`` symbol that is not a schema is refused, not read as the default naming."""
+    with pytest.raises(CommandError, match=r"is not an instance of strawberry\.Schema"):
+        call_command("inspect_django_type", "BookType", "--schema", selector)
 
 
 @pytest.mark.parametrize(

@@ -180,8 +180,10 @@ would be a second, unowned copy of the board.
 
 ## ``### Should plain `strawberry.Schema` remain fully supported?``
 
-Finalization lives in no schema or field object, so the read surface needs nothing from
-`DjangoSchema`. Generated mutations do: graphql-core completes a payload only after the resolver
+Finalization lives in no schema or field object, so a plain schema can serve reads. Only
+`DjangoSchema` binds the executor mode from its own entry point. A plain schema
+inherits an enclosing mode or falls back to the ambient event loop.
+Generated mutations require `DjangoSchema`: graphql-core completes a payload only after the resolver
 returns, so only an execution context can hold the write transaction open through completion and
 roll back an unserializable payload (`schema.py::DjangoMutationExecutionContext`). The write
 pipeline refuses to run outside that window rather than commit behind a `data: null` response.

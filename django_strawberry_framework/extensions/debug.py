@@ -63,6 +63,10 @@ Capture mechanism and its documented boundaries:
   ``CaptureQueriesContext`` mechanism, made overlap-safe), so capture works
   independent of ``settings.DEBUG``. The saved flag value is restored - not
   ``False`` - so the bracket nests inside a consumer's own capture context.
+  The bracket tokens live on the operation's state: under a ``DjangoSchema``
+  they are released when the operation scope ends, including when an extension
+  listed after this one raises during its ``on_operation`` setup; on a plain
+  ``strawberry.Schema`` only this hook's own teardown releases them.
 * Django selects the cursor wrapper at ``connection.cursor()`` time and never
   re-checks: a normal cursor opened **before** the operation stays silent
   inside it, and a debug cursor retained past teardown keeps logging after
@@ -541,7 +545,9 @@ class _DebugOperationState(OperationState):
 
     ``snapshots`` is the bracket this operation took, and ``None`` is what says
     it never bracketed at all - the inert fail-closed path, and every direct
-    caller that entered a hook outside an operation. ``payload`` is what the
+    caller that entered a hook outside an operation. ``brackets`` holds the
+    release of every bracket token the operation acquired, so :meth:`close`
+    releases what ``on_operation``'s own teardown has not. ``payload`` is what the
     teardowns build and ``get_results`` publishes.
 
     Both belong to ONE operation and to nothing else, which is why they are
@@ -552,12 +558,18 @@ class _DebugOperationState(OperationState):
     document.
     """
 
-    __slots__: tuple[str, ...] = ("payload", "snapshots")
+    __slots__: tuple[str, ...] = ("brackets", "payload", "snapshots")
 
     def __init__(self, execution_context: "ExecutionContext") -> None:
         super().__init__(execution_context)
+        self.brackets: ExitStack = ExitStack()
         self.payload: _DebugPayload | None = None
         self.snapshots: list[_ConnectionSnapshot] | None = None
+
+    @override
+    def close(self) -> None:
+        """Release every bracket token this operation still holds; a second call releases nothing."""
+        self.brackets.close()
 
 
 def _required_acknowledgement(value: object) -> bool:
@@ -625,8 +637,8 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
 
     Lifecycle: ``on_operation`` brackets every configured database connection
     with Django's own debug cursor (``force_debug_cursor``, saved-value
-    restore, overlap-safe) pre-yield, and at teardown - inside ``finally``,
-    so restoration cannot be skipped - slices each database connection's
+    restore, overlap-safe) pre-yield, and at teardown - inside ``finally`` -
+    slices each database connection's
     query log, serializes the rows and the result's ``original_error``
     chain, and stashes the payload **only when** ``execution_context.result``
     is a graphql-core ``ExecutionResult`` (GraphQL execution ran). Sync
@@ -690,8 +702,8 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
         One synchronous generator serves both execution colors (the engine
         enters sync generator hooks on the async path too). The fail-closed
         gate is the first thing pre-yield, so a withheld operation pays for no
-        bracket and no snapshot. Otherwise, pre-yield,
-        ``ExitStack`` acquires a reference-counted bracket token and a
+        bracket and no snapshot. Otherwise, pre-yield, the state's
+        ``brackets`` stack acquires a reference-counted bracket token and a
         query-log snapshot for every configured database connection - and
         unwinds the already-acquired connections if a later acquisition fails
         (setup stays fail-loud; nothing executed yet). Post-yield, inside
@@ -699,7 +711,9 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
         ``execution_context.result`` is a graphql-core ``ExecutionResult``
         (its diagnostic failures degrade, never raise) and the stack
         releases every token, the last overlapping release restoring each
-        database connection's saved ``force_debug_cursor`` value.
+        database connection's saved ``force_debug_cursor`` value. Under a
+        ``DjangoSchema`` the runner also closes the stack when a later hook's
+        setup fails. A plain ``strawberry.Schema`` relies on this hook's teardown.
         """
         state = self._operation_state()
         # ``settings.DEBUG`` is read per operation (a test may flip it between two); only the
@@ -724,7 +738,7 @@ class DjangoDebugExtension(_OperationBoundExtension[_DebugOperationState]):
             yield
             return
         snapshots: list[_ConnectionSnapshot] = []
-        with ExitStack() as stack:
+        with state.brackets as stack:
             for database_connection in connections.all():
                 token = _coordinator.acquire(database_connection)
                 _ = stack.callback(_coordinator.release, token)

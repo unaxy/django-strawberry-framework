@@ -7,8 +7,8 @@ before ``importlib`` raises an unrelated type, and must not swallow a consumer
 module's ``ValueError``. Command-level twins live in
 ``examples/fakeshop/tests/test_export_schema.py`` (malformed / unimportable
 selectors) and ``examples/fakeshop/tests/test_inspect_django_type.py`` (dotted
-path and ``--schema`` selector failures). Those rows cannot observe ``__cause__``
-or the ValueError-passthrough.
+path and ``--schema`` selector failures). Those rows do not pin the ValueError
+passthrough.
 """
 
 import sys

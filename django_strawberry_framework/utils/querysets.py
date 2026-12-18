@@ -1224,9 +1224,10 @@ def reject_async_iterable_in_sync_context(
     ``async_executor`` is the CALLER's answer to which executor is driving
     (``utils/execution_mode.py::operation_is_async``), never a reading this
     guard takes for itself: the ambient event loop and the executor disagree
-    whenever a synchronous operation is started from inside an asynchronous
-    one, and a guard that sampled the loop would call that operation async and
-    pass a value its executor cannot consume.
+    whenever a synchronous operation is started while an event loop is running
+    in its thread, most directly from inside an asynchronous one, and a guard
+    that sampled the loop would call that operation async and pass a value its
+    executor cannot consume.
     """
     if is_async_only_iterable(value) and not async_executor:
         raise SyncMisuseError(

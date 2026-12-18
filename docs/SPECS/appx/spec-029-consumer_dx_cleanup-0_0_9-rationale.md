@@ -66,7 +66,7 @@ Spec: [Decision 4 — `inspect_django_type` command shape and argument resolutio
 
 ### Alternatives considered (and rejected)
 
-- **Dotted-path-only resolution.** Rejected: rejects the bare `"BookType"` an operator naturally types; the dot-dispatch (dotted → `import_string`, bare → registry) honors both forms.
+- **Dotted-path-only resolution.** Rejected: rejects the bare `"BookType"` an operator naturally types; the dot-dispatch (dotted → module import + attribute read, bare → registry) honors both forms.
 - **Registry-name-only resolution.** Rejected: a dotted path is the unambiguous form when two apps register a `BookType`; dropping it would force disambiguation the consumer cannot express.
 - **Resolve a bare name to the first registry match.** Rejected: import-order-dependent output; the unique-match contract raises on ambiguity instead.
 - **Build the table from the constructed `strawberry.Schema` introspection instead of the type's annotations + `DjangoTypeDefinition`.** Rejected: the command's value is moving the diagnostic to the *type-definition* layer; reading the finalized type's records keeps the command usable even when full schema construction fails, and those records are already authoritative (no second source needed).
@@ -126,7 +126,7 @@ Spec: [Decision 8 — Override validation and collision behavior][spec-029-d8].
 - Fail-loud at type-creation time is the package's established posture ([`ConfigurationError`][glossary-configurationerror] for unknown `Meta` keys, invalid hints, mis-typed override targets). A silently-ignored override is the worst failure mode — the consumer believes nullability flipped and it did not.
 - Validating against the selected set (not just model existence) catches the [`Meta.exclude`][glossary-metaexclude] interaction: an excluded field cannot be overridden because it is not in the type.
 - Rejecting consumer-authored fields resolves the interaction with [Scalar field override semantics][glossary-scalar-field-override-semantics]: the two mechanisms both control nullability, and the consumer must pick one. The annotation override is strictly more powerful (it controls the whole annotation, not just nullability), so the validator points the consumer there.
-- The helper takes `relay_shaped: bool` rather than a pre-computed pk name and derives `model._meta.pk.name` itself, only when the type is Relay-shaped, so no caller can hand it a pk name computed under a different Relay predicate than the one synthesis used.
+- The helper takes `relay_shaped: bool` rather than a pre-computed pk name and asks `django_strawberry_framework/utils/relations.py::holds_row_primary_key` itself, only when the type is Relay-shaped, so no caller can hand it a pk name computed under a different Relay predicate than the one synthesis used.
 - The Relay-pk rule runs before the relation rule so a name that is both — a relation pk such as `OneToOneField(primary_key=True)` on a Relay type — is reported with the Relay reason.
 - The unknown/excluded half is shared through `_selected_meta_targets` because every `Meta` key targeting a set of field names needs exactly that derivation; one implementation keeps the consumer-visible unknown-field shape identical to the `Meta.fields` / `Meta.exclude` / `Meta.optimizer_hints` typo guards, and each caller keeps only its per-name remainder.
 

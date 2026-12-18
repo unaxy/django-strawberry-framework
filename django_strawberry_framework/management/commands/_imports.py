@@ -1,18 +1,17 @@
 """Import helpers that translate bad management-command paths to ``CommandError``."""
 
+from importlib import import_module
 from typing import TYPE_CHECKING, TypeVar
 
 from django.core.management.base import CommandError
-from django.utils.module_loading import import_string
 from strawberry.utils.importer import import_module_symbol
+
+from django_strawberry_framework.utils._narrowing import read_attr
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 T = TypeVar("T")
-
-#: Django's ``import_string``: django-stubs types its result ``Any``; it is an arbitrary object.
-_import_object: "Callable[[str], object]" = import_string
 
 
 def import_or_command_error(importer: "Callable[[], T]") -> T:
@@ -49,7 +48,11 @@ def import_module_symbol_or_command_error(selector: str, *, default_symbol_name:
 
 
 def import_string_or_command_error(dotted_path: str) -> object:
-    """Resolve an absolute Django dotted object path."""
-    module_name = dotted_path.rpartition(".")[0]
+    """Resolve an absolute dotted object path: import the module, then read the last name.
+
+    An ``ImportError`` or ``AttributeError`` the module's own import raises is the one the
+    ``CommandError`` carries, so a fault inside the module is reported as itself.
+    """
+    module_name, _, attribute = dotted_path.rpartition(".")
     _validate_absolute_module_path(dotted_path, module_name, label="dotted object path")
-    return import_or_command_error(lambda: _import_object(dotted_path))
+    return import_or_command_error(lambda: read_attr(import_module(module_name), attribute))

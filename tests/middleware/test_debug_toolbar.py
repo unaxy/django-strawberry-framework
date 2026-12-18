@@ -5,9 +5,10 @@ Covers the import guards, the unreachable postprocess bails, and the bridge temp
 Happy-path GraphiQL HTML, named JSON panel payloads (including ``has_content``-false
 ``title: null`` on RedirectsPanel, callable panel title/subtitle, and the
 TemplatesPanel skip), Content-Length refresh after CommonMiddleware, introspection
-skip, panel-route JSON leak guard, ``Content-Encoding`` early-out, and the
+skip, panel-route JSON leak guard, ``Content-Encoding`` early-out, the
 ``_get_payload`` bails for a batched JSON-array body and a consumer view's
-non-JSON or undecodable declared-JSON body live in
+non-JSON or undecodable declared-JSON body, and ``_postprocess``'s pass-through of
+a body nested deeper than its thread decodes or re-encodes (``RecursionError``), live in
 ``examples/fakeshop/test_query/test_debug_toolbar_api.py``. What stays here has no
 wire shape: the soft-dependency absence matrix (a missing ``debug_toolbar`` is
 never a live path); the ``_get_payload`` bail the real toolbar never takes (no

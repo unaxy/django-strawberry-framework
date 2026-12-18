@@ -87,7 +87,11 @@ from django_strawberry_framework.utils.querysets import (
     _concrete_or_none,
     _prefetch_relation_target_or_none,
 )
-from django_strawberry_framework.utils.relations import is_single_column_foreign_key, relation_kind
+from django_strawberry_framework.utils.relations import (
+    holds_row_primary_key,
+    is_single_column_foreign_key,
+    relation_kind,
+)
 from django_strawberry_framework.utils.typing import is_async_callable, object_result
 
 from .converters import _field_output_type_for, convert_field_output
@@ -723,6 +727,29 @@ class DjangoType:
                     "The Relay interface supplies id: GlobalID! - declare the id "
                     "field via relay.NodeID[<pk_type>] if you need a different id "
                     "shape, or remove relay.Node from Meta.interfaces.",
+                )
+            # A synthesized ``id`` the Relay suppression keeps (a relation, or a column holding
+            # another value than the row's key) would publish beside the interface's ``id``.
+            selected_id = next((field for field in fields if field.name == "id"), None)
+            if (
+                selected_id is not None
+                and not model._meta.is_composite_pk
+                and "id" not in consumer_authored_fields
+                and not _is_suppressed_relay_pk(
+                    cls,
+                    validated.interfaces,
+                    model,
+                    selected_id,
+                    consumer_authored_fields,
+                )
+            ):
+                raise ConfigurationError(
+                    f"{type_name}: {model.__name__}.id is a relation or holds another value than "
+                    "the row's primary key, so it cannot publish beside the id the relay.Node "
+                    "interface supplies (id: GlobalID!). Leave `id` out of Meta.fields (or add it "
+                    "to Meta.exclude), "
+                    "and publish its value under another name with a resolver-backed field if "
+                    "you need it; or remove relay.Node from Meta.interfaces.",
                 )
         synthesized = _build_annotations(
             cls,
@@ -1530,8 +1557,8 @@ def _validate_nullability_override_targets(
 
     Args:
         model: The Django model the type wraps; ``model._meta.get_fields()``
-            defines the valid-field surface (unknown-field path) and
-            ``model._meta.pk.name`` the Relay-suppressed pk identity.
+            defines the valid-field surface (unknown-field path) and, through
+            ``utils/relations.py::holds_row_primary_key``, the Relay-suppressed pk.
         selected_fields: The Meta-filtered Django field objects from
             ``_select_fields`` - defines the selected name set (excluded path)
             and supplies ``field.is_relation`` for the relation-reject path.
@@ -1565,7 +1592,6 @@ def _validate_nullability_override_targets(
             "select the field or drop the override."
         ),
     )
-    relay_pk_name = model._meta.pk.name if relay_shaped else None
     for name in sorted_targets:
         if name in consumer_authored_fields:
             raise ConfigurationError(
@@ -1574,7 +1600,7 @@ def _validate_nullability_override_targets(
                 "assignment already controls its nullability. Drop the override and control "
                 "nullability through the annotation instead.",
             )
-        if name == relay_pk_name:
+        if relay_shaped and holds_row_primary_key(selected_by_name[name], model):
             raise ConfigurationError(
                 f"{model.__name__}.Meta nullable_overrides/required_overrides names the "
                 f"Relay-Node-suppressed pk {name!r}; the pk's nullability is the relay.Node "
@@ -1808,9 +1834,9 @@ def _is_suppressed_relay_pk(
 
     Single owner of the Relay-pk suppression decision, read by both the
     ``_build_annotations`` synthesis loop and the ``inspect_django_type``
-    predictor, so the two cannot drift. Suppressed iff the field is a
-    NON-relation pk on a Relay-Node-shaped type that the consumer did not
-    author. The checks run relation-first (a relation pk keeps its
+    predictor, so the two cannot drift. Suppressed iff the field is the
+    NON-relation column holding the row's primary key on a Relay-Node-shaped
+    type that the consumer did not author. The checks run relation-first (a relation pk keeps its
     auto-synthesized annotation and finalize resolves it to the target
     type), then the consumer exemption (a consumer override keeps its
     annotation, so the predictor falls through to the consumer row), then
@@ -1820,23 +1846,23 @@ def _is_suppressed_relay_pk(
     a consumer ``CustomNode(relay.Node)`` interface counts), then the
     pk-identity read.
 
-    The pk identity is ``source_model._meta.pk.name`` - the Django field
-    NAME, not the column attname. For a relation primary key
-    (``OneToOneField(primary_key=True)``) those differ (``name="user"`` vs
-    ``attname="user_id"``) and the comparison is against ``field.name``;
-    naming the read ``pk_attname`` would invite reuse in a
-    ``getattr(root, pk_attname)`` context, which would lazy-load the
-    related row for a relation pk.
+    The pk identity is ``utils/relations.py::holds_row_primary_key``: the
+    model's own primary key, or an ancestor's key when every parent link on
+    the way is its model's key (a multi-table child keyed by its parent link
+    selects its root's ``id`` that way). Any other inherited key holds
+    another value and stays a column. A field named ``id`` the suppression
+    keeps (that column, or a relation primary key) cannot publish beside the
+    interface's, so ``DjangoType.__init_subclass__`` refuses it.
 
     Without suppression a Relay-shaped consumer would land in Phase 3
     ``strawberry.type(...)`` decoration with both the synthesized ``id:
-    int`` and the interface-supplied ``id: GlobalID!`` and the schema build
-    would blow up with ``NodeIDAnnotationError``.
+    int`` and the interface-supplied ``id: GlobalID!``, and Strawberry's
+    schema validation would refuse the type (``Node.id`` expects ``ID!``).
 
     Reconsideration triggers: a new suppressed member extends this body (every
-    caller follows); a pk-identity change lands on the ``_meta.pk.name``
-    read; a new suppression exemption lands here, never as a second predicate
-    at a caller.
+    caller follows); a pk-identity change lands in ``holds_row_primary_key``;
+    a new suppression exemption lands here, never as a second predicate at a
+    caller.
     """
     if field.is_relation:
         return False
@@ -1844,7 +1870,7 @@ def _is_suppressed_relay_pk(
         return False
     if not _is_relay_shaped(cls, interfaces):
         return False
-    return field.name == source_model._meta.pk.name
+    return holds_row_primary_key(field, source_model)
 
 
 def _build_annotations(
@@ -1880,8 +1906,9 @@ def _build_annotations(
     validated specs from the ``_ValidatedMeta`` snapshot) so this function
     does not need ``meta``.
 
-    When ``relay.Node`` appears in ``interfaces``, the primary-key field's
-    synthesized scalar annotation is dropped from the returned dict so
+    When ``relay.Node`` appears in ``interfaces``, the synthesized scalar
+    annotation of the column holding the row's primary key
+    (``_is_suppressed_relay_pk``) is dropped from the returned dict so
     Strawberry's interface-supplied ``id: GlobalID!`` is not shadowed by a
     Django ``int`` field. The pk field stays in ``fields`` so the
     optimizer's ``DjangoTypeDefinition.field_map`` continues to see it as a
@@ -1891,7 +1918,7 @@ def _build_annotations(
     Args:
         cls: The consumer-facing ``DjangoType`` subclass.
         fields: The Meta-filtered list of Django field objects.
-        source_model: The Django model the type wraps. The primary-key name
+        source_model: The Django model the type wraps. The primary-key column
             is resolved from it when ``relay.Node`` suppression is active.
         meta_name: The validated ``Meta.name`` (``None`` when unset). With
             ``cls``, it gives the declaration name (``types/definition.py::surface_type_name``)
@@ -1902,7 +1929,7 @@ def _build_annotations(
             synthesized annotation is skipped for these names so consumer
             overrides survive collection.
         interfaces: The validated ``Meta.interfaces`` tuple. When
-            ``relay.Node`` is among them, the primary-key field's
+            ``relay.Node`` is among them, the primary-key column's
             synthesized scalar annotation is suppressed so Strawberry's
             interface-supplied ``id: GlobalID!`` is not shadowed.
         nullable_overrides: Normalized ``Meta.nullable_overrides`` frozenset.

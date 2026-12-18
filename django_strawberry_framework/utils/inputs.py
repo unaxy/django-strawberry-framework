@@ -206,18 +206,20 @@ def write_input_sources(
 class MemberLever:
     """The kind of set member one generated input field comes from, which decides its remedy.
 
-    ``kind`` is one of ``DECLARED_MEMBER`` (a declaration on the set or an ancestor:
-    rename or remove it, or disable an inherited one with ``name = None``),
-    ``LISTED_MEMBER`` (a ``Meta.fields`` entry: ``Meta.fields`` / ``Meta.exclude``
-    drops it), ``LISTED_LOOKUP`` (an operator-bag lookup: the ``Meta.fields`` lookup
-    list ``via`` names drops it), ``EXPANDED_MEMBER`` (a ``RelatedFilter`` expansion's flat copy:
-    ``via`` names the branch), ``CONSTRUCTED_MEMBER`` (a filter the set's ``get_filters()``
-    override publishes: ``via`` names the set) or ``RESERVED_KEY`` (a filter logic key, which
-    no declaration changes). ``member`` names what the change names when the input field's
-    own member does not (the key an override returns, a lookup under a declared head);
-    ``also`` holds the levers of the other sources one input field is emitted from, every
-    one of which must change to remove it. A declaration an operator-bag lookup comes from
-    names its key in ``member`` and, under a flat copy, the child set holding it in ``via``.
+    ``kind`` is one of ``DECLARED_MEMBER`` (a declaration on the set or an ancestor: rename or
+    remove it, or disable an inherited one with ``name = None``), ``LISTED_MEMBER`` (a
+    ``Meta.fields`` entry: ``Meta.fields`` / ``Meta.exclude`` drops it; ``via`` names a flat
+    copy's child set), ``LISTED_LOOKUP`` (an operator-bag lookup: the ``Meta.fields`` lookup
+    list ``via`` names drops it), ``EXPANDED_MEMBER`` (a ``RelatedFilter`` expansion's flat
+    copy: ``via`` names the branch), ``CONSTRUCTED_MEMBER`` (a filter the set's
+    ``get_filters()`` override publishes: ``via`` names the set) or ``RESERVED_KEY`` (a filter
+    logic key, which no declaration changes). ``member`` names what the change names when the
+    input field's own member does not (the key an override returns, a lookup under a declared
+    head); ``also`` holds the levers of the other sources one input field is emitted from,
+    every one of which must change to remove it. A declaration an operator-bag lookup comes
+    from names its key in ``member`` and, under a flat copy, the child set holding it in
+    ``via``. A declaration standing in place of a member a ``Meta.fields`` entry generates
+    holds that entry's lever in ``also``.
     """
 
     kind: str
@@ -1521,7 +1523,7 @@ _MEMBER_LEVER_CLAUSES: dict[str, str] = {
         "rename or remove the declaration {member!r}{via} (disable an inherited one with "
         "`{member} = None`)"
     ),
-    LISTED_MEMBER: "drop {member!r} via Meta.fields / Meta.exclude",
+    LISTED_MEMBER: "drop {member!r}{via} via Meta.fields / Meta.exclude",
     LISTED_LOOKUP: "drop {member!r} from the Meta.fields lookup list of {via}",
     EXPANDED_MEMBER: (
         "rename the RelatedFilter {via!r} that {member!r} is the flat copy of, or hide "
@@ -2147,7 +2149,7 @@ class GeneratedInputArgumentsFactory(Generic[_FactorySetT]):
 
         The filter family names each source the member's lookups come from (a
         declaration, a flat copy, a ``get_filters()`` override, a ``Meta.fields`` entry);
-        the order family tells a declared ``RelatedOrder`` from a ``Meta.fields`` entry.
+        the order family names a declared ``RelatedOrder``, a ``Meta.fields`` entry, or both.
         """
         raise NotImplementedError  # family hook
 

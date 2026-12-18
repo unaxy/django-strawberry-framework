@@ -78,7 +78,6 @@ from django_strawberry_framework.keyset import (
     cursor_columns_for,
     declared_cursor_state_for_definition,
     encode_keyset_cursor,
-    order_fingerprint,
 )
 from django_strawberry_framework.optimizer.nested_planner import (
     _keyset_window_slice_from_arguments,
@@ -165,7 +164,7 @@ def test_keyset_connection_context_resolves_and_caches() -> None:
     state = connection_type._dst_keyset_state
     assert state is not None
     assert state.cursor_field == ISSUE_ORDER
-    assert state.fingerprint == order_fingerprint(ISSUE_ORDER)
+    assert state.fingerprint == "-number,id"
     # Second read serves the class-cached state object.
     assert connection_type._dst_keyset_state is state
 
@@ -224,7 +223,7 @@ def test_declared_cursor_state_for_definition_resolves_the_declared_vocabulary()
     assert state.definition is definition
     assert state.cursor_field == ISSUE_ORDER
     assert state.columns == cursor_columns_for(Issue, ISSUE_ORDER)
-    assert state.fingerprint == order_fingerprint(ISSUE_ORDER)
+    assert state.fingerprint == "-number,id"
 
 
 def test_declared_cursor_state_for_definition_none_without_cursor_field() -> None:
@@ -449,7 +448,7 @@ def _resolved_name(model: type[Model], path: str) -> str:
         (
             Issue,
             "periodical",
-            None,
+            "periodical",
             "real",
         ),
         (
@@ -476,12 +475,6 @@ def _resolved_name(model: type[Model], path: str) -> str:
             None,
             "detached",
         ),
-        (
-            Issue,
-            "virtual",
-            None,
-            "virtual",
-        ),
     ],
     ids=[
         "local-column",
@@ -493,7 +486,6 @@ def _resolved_name(model: type[Model], path: str) -> str:
         "optional-reverse-one",
         "reverse-many",
         "detached-relation",
-        "virtual-column",
     ],
 )
 def test_resolve_order_path_field_arms(
@@ -510,7 +502,7 @@ def test_resolve_order_path_field_arms(
             many_to_many=False,
             one_to_many=False,
             null=False,
-            concrete=shape != "virtual",
+            concrete=True,
             related_model=None,
         )
 

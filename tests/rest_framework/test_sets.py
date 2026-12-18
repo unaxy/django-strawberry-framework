@@ -29,6 +29,9 @@ Covers ``django_strawberry_framework/rest_framework/sets.py``:
   grouped column binds whether the column is read as ``str`` or not at all, an auto-generated
   one is refused (it would take the read enum), and a declared value the column does not list
   is refused over a grouped or a flat column whatever reads it;
+- the remedy the converter's ``ListField(child=<serializer>)`` refusal names (the child
+  serializer declared ``many=True`` and opted in through ``Meta.nested_fields``, under the
+  enclosing ``NestedSerializerConfig`` inside a nested level) binds;
 - the model-flavor seam defaults (the model base keeps its allowed keys and binds).
 
 The shared ``Meta`` rules ``SerializerMutation`` applies with the other flavors
@@ -2282,6 +2285,79 @@ def test_input_field_name_check_reads_the_base_str_slot() -> None:
     finalize_django_types()
     assert BaseSlotNameMutation._input_class is not None
     assert set(field_map(BaseSlotNameMutation._input_class)) == {"name", "child"}
+
+
+def test_a_list_field_nested_child_refusal_names_a_remedy_that_builds() -> None:
+    """The remedy a ``ListField(child=Child())`` refusal names builds.
+
+    ``rest_framework/serializer_converter.py::_list_child_conversion`` refuses the list field and
+    names ``Child(many=True)`` opted in through ``Meta.nested_fields``; that declaration binds.
+    """
+    declare_products_primaries()
+
+    class Child(serializers.Serializer[object]):
+        code = serializers.CharField()
+
+    class ManyChildParent(ModelSerializerBase[product_models.Category]):
+        children = Child(many=True)
+
+        class Meta:
+            model = product_models.Category
+            fields = ("name", "children")
+
+        @override
+        def create(self, validated_data: dict[str, object]) -> NoReturn:
+            raise AssertionError("the nested-write check reads this override; nothing calls it")
+
+    class ManyChildMutation(SerializerMutation):
+        class Meta:
+            serializer_class = ManyChildParent
+            operation = "create"
+            nested_fields = {"children": NestedSerializerConfig()}
+            permission_classes = []
+
+    finalize_django_types()
+    assert ManyChildMutation._input_class is not None
+    assert set(field_map(ManyChildMutation._input_class)) == {"name", "children"}
+
+
+def test_a_nested_level_list_child_refusal_names_a_remedy_that_builds() -> None:
+    """The remedy a ``ListField(child=Leaf())`` refusal names inside an opted-in nested level.
+
+    ``rest_framework/serializer_converter.py::_nested_fields_opt_in`` spells the opt-in under the
+    enclosing ``kids`` config; declaring ``Leaf(many=True)`` there binds.
+    """
+    declare_products_primaries()
+
+    class Leaf(serializers.Serializer[object]):
+        code = serializers.CharField()
+
+    class Kid(serializers.Serializer[object]):
+        extra = Leaf(many=True)
+
+    class KidsParent(ModelSerializerBase[product_models.Category]):
+        kids = Kid(many=True)
+
+        class Meta:
+            model = product_models.Category
+            fields = ("name", "kids")
+
+        @override
+        def create(self, validated_data: dict[str, object]) -> NoReturn:
+            raise AssertionError("the nested-write check reads this override; nothing calls it")
+
+    class NestedLevelMutation(SerializerMutation):
+        class Meta:
+            serializer_class = KidsParent
+            operation = "create"
+            nested_fields = {
+                "kids": NestedSerializerConfig(nested_fields={"extra": NestedSerializerConfig()}),
+            }
+            permission_classes = []
+
+    finalize_django_types()
+    assert NestedLevelMutation._input_class is not None
+    assert set(field_map(NestedLevelMutation._input_class)) == {"name", "kids"}
 
 
 # NOTE: the same-serializer hook-shape collision (two mutations over one serializer whose

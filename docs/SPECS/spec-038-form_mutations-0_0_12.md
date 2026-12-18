@@ -2427,9 +2427,15 @@ Rationale companion: [Decision 14][rationale-d14].
   Django's `FileField` reads `None` as "no change" and `False` as "clear" (the value
   `ClearableFileInput` returns for its checked clear box), so the update binds an
   explicit `null` through `files=` as `False`
-  ([`forms/resolvers.py`][forms-resolvers]`::_file_clears`): an optional form field
+  ([`forms/resolvers.py`][forms-resolvers]`::_file_clears`): an optional `FileField`
   cleans it to `False` and the model field's `save_form_data` stores the empty name,
-  whether the column is `null=True` or not. A required form field cannot clear
+  whether the column is `null=True` or not. A `CharField` with a `FileInput` would clean
+  `False` to the text `"False"`, stored as the file's name, so once `get_form` built the
+  form, a bound field other than a `FileField` still holding the `False` is bound `""`
+  instead ([`forms/resolvers.py`][forms-resolvers]`::_bound_form_or_field_errors`) and
+  cleans it its own way: a field cleaning it to `""` stores the empty name, one cleaning
+  it to `None` keeps the stored file, and one refusing it answers its own error. A
+  required `FileField` cannot clear
   (`clean(False, initial)` validates it as `None` and returns the stored file), so
   that `null` is the field's own `required` error, the create's answer to it
   (`_required_file_clears`, reading `form.files` under `form.add_prefix(<field>)`), and
@@ -2834,7 +2840,14 @@ behavior reachable through `/graphql/`, package tests own internals.
   default `Category.objects.all()` queryset is not the only guard); **a raw
   `django.test.Client` multipart upload** to a form-backed `Upload` field, proving the
   `data=` / `files=` split validates and writes the file (the file-routing
-  contract); **a `get_form_kwargs` override injecting `user`** drives a form whose
+  contract); **an update's explicit `null` file** through an optional `CharField` with a
+  `FileInput` or `ClearableFileInput` stores the empty name, never the text `"False"`,
+  over a column whose validators would refuse that text too, and beside a temporary
+  upload in the `QueryDict` a `get_form` binds as `files`, and a `clean_<field>`'s
+  value is written
+  (`examples/fakeshop/test_query/test_uploads_api.py::test_form_update_clearing_an_upload_stores_the_empty_name_over_http`
+  and `examples/fakeshop/test_query/test_uploads_api.py::test_form_update_clearing_an_upload_beside_a_temporary_upload_over_http`);
+  **a `get_form_kwargs` override injecting `user`** drives a form whose
   `__init__` requires it (the construction-hook migration case); the plain `Form`
   mutation's **success** (`ok: true`, empty `errors`) **and** validation-failure
   (`ok: false`, field-keyed `errors`) shapes, and the deny-by-default plain form

@@ -1203,6 +1203,19 @@ def is_row_key_column(column: ConcreteField) -> bool:
     return column.primary_key or column in column.model._meta.pk_fields
 
 
+def holds_row_primary_key(field: ModelField, model: type[models.Model]) -> bool:
+    """Return whether ``field`` stores the primary-key value of every ``model`` row.
+
+    ``model``'s own primary key does, and so does an ancestor's primary key when every parent
+    link on the path to that ancestor (``Options.get_path_to_parent``) is the primary key of
+    the model holding it: each such link stores the next model's key. Any other ancestor key
+    (a second concrete parent's, or one behind a link that is not its model's key) does not.
+    """
+    if isinstance(field, ForeignObjectRel) or not field.primary_key:
+        return False
+    return all(hop.join_field.primary_key for hop in model._meta.get_path_to_parent(field.model))
+
+
 def written_model_field(model: type[models.Model], source: str) -> ConcreteField | None:
     """Return the concrete model field a one-segment ``source`` writes, or ``None``.
 

@@ -1541,7 +1541,7 @@ def test_build_payload_routes_its_assembled_rows_through_the_caps() -> None:
 # the query log (refused at the serializer - NaN/Infinity would ride through a
 # default ``json.dumps`` and break strict decoders downstream), a non-iterable
 # ``errors`` scalar (the two-phase failure policy contains it), and a hook
-# generator abandoned mid-operation.
+# generator closed mid-operation.
 # ---------------------------------------------------------------------------
 
 
@@ -1689,11 +1689,10 @@ def test_non_iterable_errors_scalar_degrades_to_an_empty_list(
 def test_abandoned_hook_generator_close_restores_the_flag(
     default_wrapper: BaseDatabaseWrapper,
 ) -> None:
-    """A hook generator abandoned mid-operation still restores the captured flag.
+    """Closing a hook generator mid-operation restores the captured flag.
 
-    ``hook.close()`` raises ``GeneratorExit`` at the yield; the teardown's
-    ``finally`` runs during that unwind, so restoration cannot be skipped by
-    a consumer discarding the generator.
+    ``hook.close()`` raises ``GeneratorExit`` at the yield, and the teardown's
+    ``finally`` releases the bracket during that unwind.
     """
     original = default_wrapper.force_debug_cursor
     extension = DjangoDebugExtension()
@@ -1703,7 +1702,7 @@ def test_abandoned_hook_generator_close_restores_the_flag(
     next(hook)  # the bracket is acquired
     assert default_wrapper.force_debug_cursor is True
     assert isinstance(hook, Generator)
-    hook.close()  # abandoned mid-operation: GeneratorExit at the yield
+    hook.close()  # closed mid-operation: GeneratorExit at the yield
 
     assert default_wrapper.force_debug_cursor is original  # restored, not forced False
     assert extension.get_results() == {}  # no stash was ever published

@@ -16335,6 +16335,75 @@ def test_a_declared_member_beside_a_listed_one_names_each_members_own_lever() ->
     assert "shelvesCode" in str(schema)
 
 
+def _overriding_order_schema(
+    fields: object,
+    *,
+    declare: bool,
+    exclude: list[str] | None = None,
+) -> DjangoSchema:
+    """An edition order set whose ``publisher_2`` declaration overrides its listed column leaf.
+
+    ``publisher2`` orders through ``publisher``; the default converter names it like
+    ``publisher_2``.
+    """
+    registry.clear()
+
+    class OverridePublisherOrder(OrderSet):
+        class Meta:
+            model = models.Publisher
+            fields = ["name"]
+
+    meta_attrs: dict[str, object] = {"model": models.Edition, "fields": fields}
+    if exclude is not None:
+        meta_attrs["exclude"] = exclude
+    attrs: dict[str, object] = {
+        "publisher2": RelatedOrder(OverridePublisherOrder, field_name="publisher"),
+        "Meta": type("Meta", (), meta_attrs),
+    }
+    if declare:
+        attrs["publisher_2"] = RelatedOrder(OverridePublisherOrder, field_name="publisher_2")
+    edition_order = type("OverrideEditionOrder", (OrderSet,), attrs)
+
+    class OverrideEditionType(DjangoType):
+        class Meta:
+            model = models.Edition
+            fields = ("isbn_13",)
+            orderset_class = edition_order
+            name = "OverrideEditionType"
+
+    @strawberry.type
+    class Query:
+        editions: list[OverrideEditionType] = DjangoListField(OverrideEditionType)
+
+    finalize_django_types()
+    return DjangoSchema(query=Query, config=strawberry_config())
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.parametrize("fields", ["__all__", ["isbn_13", "publisher_2"]])
+def test_a_declaration_overriding_a_listed_member_names_both_changes(fields: object) -> None:
+    """A ``RelatedOrder`` named like a ``Meta.fields`` entry overrides that entry's leaf.
+
+    Removing the declaration alone leaves the listed leaf under the same name, so the
+    remedy for that member names the declaration's change and the ``Meta.fields`` /
+    ``Meta.exclude`` drop together; making both builds the schema.
+    """
+    with pytest.raises(ConfigurationError) as exc:
+        _ = _overriding_order_schema(fields, declare=True)
+
+    assert str(exc.value).endswith(
+        "generates them from members 'publisher_2' and 'publisher2'. (Rename or remove the "
+        "declaration 'publisher_2' (disable an inherited one with `publisher_2 = None`)) and "
+        "(drop 'publisher_2' via Meta.fields / Meta.exclude), or rename or remove the "
+        "declaration 'publisher2' (disable an inherited one with `publisher2 = None`).",
+    )
+    with pytest.raises(ConfigurationError, match="generates them from members 'publisher_2'"):
+        _ = _overriding_order_schema(fields, declare=False)
+    schema = _overriding_order_schema(fields, declare=False, exclude=["publisher_2"])
+    assert "publisher2: OverridePublisherOrderInputType" in str(schema)
+
+
 @pytest.mark.django_db
 @pytest.mark.usefixtures("private_registry")
 @pytest.mark.parametrize(
@@ -23688,6 +23757,7 @@ def _owned_prefetch_schema(
     books: Callable[[QuerySet[models.Book]], QuerySet[models.Book]] | None = None,
     genres: Callable[[QuerySet[models.Genre]], QuerySet[models.Genre]] | None = None,
     editions: Callable[[QuerySet[models.Edition]], QuerySet[models.Edition]] | None = None,
+    loan_hints: Mapping[str, OptimizerHint] | None = None,
     optimizer: bool = True,
     strictness: str = "off",
 ) -> strawberry.Schema:
@@ -23698,6 +23768,7 @@ def _owned_prefetch_schema(
     hooked target (a relation onto it is a ``Prefetch`` through the hook) and, at
     a root list or a planned prefetch child, the hook shapes the queryset the
     optimizer receives, so a ``Prefetch`` it adds is the consumer's own.
+    ``loan_hints`` is the loan type's ``Meta.optimizer_hints`` when passed.
     ``shout`` reads an annotation a consumer queryset may carry. ``optimizer=False``
     builds the same schema with no optimizer: the reference every answer below is
     held to.
@@ -23774,6 +23845,8 @@ def _owned_prefetch_schema(
                 "patron",
             )
             name = "OwnedLoanType"
+            if loan_hints is not None:
+                optimizer_hints = loan_hints
 
     class OwnedShelfType(DjangoType):
         class Meta:
@@ -24497,6 +24570,306 @@ def test_library_sealed_consumer_prefetch_leaves_the_planned_nested_work_strictn
     assert payload == reference, (payload, reference)
     assert len(warnings) == 3, [record.message for record in caplog.records]
     assert len(sql) == 5, sql
+
+
+_PATRON_ROUTES = (
+    "generated",
+    "hint",
+    "prefetch",
+    "bare",
+    "beneath",
+)
+
+
+def _patron_route_schema(
+    route: str,
+    columns: tuple[str, ...],
+    *,
+    optimizer: bool = True,
+) -> strawberry.Schema:
+    """Loans whose ``patron`` reaches a patron type projecting ``columns``, over ``route``.
+
+    ``generated`` leaves the relation to the optimizer's own ``Prefetch``; ``hint`` declares
+    ``OptimizerHint.prefetch(Prefetch("patron", ...))`` on the loan type; ``prefetch`` has
+    the loan hook add that ``Prefetch``; ``bare`` has the loan hook add ``Prefetch("patron")``
+    with no queryset; ``beneath`` has the loan hook prefetch only ``patron__card``, which the
+    selection does not read.
+    """
+
+    def _loans(queryset: QuerySet[models.Loan]) -> QuerySet[models.Loan]:
+        queryset = queryset.order_by("pk")
+        if route == "prefetch":
+            return queryset.prefetch_related(
+                Prefetch("patron", queryset=models.Patron.objects.all()),
+            )
+        if route == "bare":
+            return queryset.prefetch_related(Prefetch("patron"))
+        if route == "beneath":
+            return queryset.prefetch_related("patron__card")
+        return queryset
+
+    hint = OptimizerHint.prefetch(Prefetch("patron", queryset=models.Patron.objects.all()))
+    return _owned_prefetch_schema(
+        patrons=lambda queryset: queryset.only(*columns),
+        loans=_loans,
+        loan_hints={"patron": hint} if route == "hint" else None,
+        optimizer=optimizer,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", _PATRON_ROUTES)
+@pytest.mark.parametrize(
+    ("columns", "per_patron"),
+    [
+        pytest.param(("email",), 1, id="name-unprojected"),
+        pytest.param(("email", "name"), 0, id="name-projected"),
+    ],
+)
+def test_library_target_hook_projection_is_widened_only_on_the_optimizers_own_prefetch(
+    route: str,
+    columns: tuple[str, ...],
+    per_patron: int,
+) -> None:
+    """A target hook's ``.only()`` is not widened where a consumer prefetch takes the relation.
+
+    The patron type's hook projects ``columns``; the selection reads ``patron { name }``.
+    Under the optimizer's own ``Prefetch`` the hook's projection is widened to the selection:
+    two statements either way. Where a consumer prefetch takes the relation (a hinted
+    ``Prefetch``, one the loan hook adds with or without a queryset, or a lookup the loan
+    hook adds only beneath it), the patrons are sealed through the hook with no plan, so a
+    projection leaving out
+    ``name`` loads it once per patron and one naming it loads it with the patrons. Every
+    answer is the one the schema gives without the optimizer.
+    """
+    _seed_owned_join_graph()
+    document = "{ allLoans { note patron { name } } }"
+
+    payload, sql = _post_owned(document, lambda: _patron_route_schema(route, columns))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _patron_route_schema(route, columns, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    base = 3 if route == "beneath" else 2
+    per_row = 0 if route == "generated" else per_patron
+    assert len(sql) == base + per_row * 2, sql
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("route", _PATRON_ROUTES)
+async def test_library_unwidened_target_hook_projection_fails_a_deferred_read_on_async(
+    route: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """On the async view a selected column the unwidened hook projection defers fails the field.
+
+    Where a consumer prefetch takes the relation, the patron hook's ``.only("email")``
+    reaches the resolver unwidened, so reading ``name`` loads it with a sync query on the
+    event loop, which Django refuses: the field answers the masked error at its path. The
+    optimizer's own ``Prefetch`` widens the same projection, and a hook naming ``name``
+    answers on every route, as the schema answers without the optimizer.
+    """
+    await sync_to_async(_seed_owned_join_graph)()
+    document = "{ allLoans { note patron { name } } }"
+
+    payload, _sql = await _post_owned_async(
+        document,
+        lambda: _patron_route_schema(route, ("email",)),
+        record_compiled_sql,
+    )
+    projected, _projected_sql = await _post_owned_async(
+        document,
+        lambda: _patron_route_schema(route, ("email", "name")),
+        record_compiled_sql,
+    )
+    reference, _reference_sql = await sync_to_async(_post_owned)(
+        document,
+        lambda: _patron_route_schema(route, ("email",), optimizer=False),
+    )
+
+    assert projected == reference, (projected, reference)
+    if route == "generated":
+        assert payload == reference, (payload, reference)
+        return
+    assert payload["data"] is None, payload
+    [error] = json_list(payload, "errors")
+    assert json_at(error, "path") == [
+        "allLoans",
+        0,
+        "patron",
+        "name",
+    ], error
+    assert json_at(error, "message") == "An unexpected error occurred.", error
+
+
+def _patron_loans_schema(
+    route: str,
+    columns: tuple[str, ...],
+    *,
+    optimizer: bool = True,
+) -> strawberry.Schema:
+    """Patrons whose reverse ``loans`` reach a loan type projecting ``columns``, over ``route``.
+
+    ``generated`` leaves the relation to the optimizer's own ``Prefetch``; ``prefetch`` has
+    the patron hook add ``Prefetch("loans", queryset=Loan.objects.all())``.
+    """
+
+    def _patrons(queryset: QuerySet[models.Patron]) -> QuerySet[models.Patron]:
+        queryset = queryset.order_by("pk")
+        if route == "prefetch":
+            return queryset.prefetch_related(
+                Prefetch("loans", queryset=models.Loan.objects.all()),
+            )
+        return queryset
+
+    return _owned_prefetch_schema(
+        patrons=_patrons,
+        loans=lambda queryset: queryset.only(*columns),
+        optimizer=optimizer,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", ["generated", "prefetch"])
+@pytest.mark.parametrize(
+    ("columns", "per_loan"),
+    [
+        pytest.param(("note",), 1, id="key-unprojected"),
+        pytest.param(("note", "patron"), 0, id="key-projected"),
+    ],
+)
+def test_library_unwidened_reverse_hook_projection_loads_the_attach_key_per_row(
+    route: str,
+    columns: tuple[str, ...],
+    per_loan: int,
+) -> None:
+    """A reverse relation's rows attach by their key column, which an unwidened hook must name.
+
+    The loan type's hook projects ``columns``, which name every column the selection reads
+    (``loans { note }``). Under the optimizer's own ``Prefetch`` the projection is widened
+    with the loans' ``patron_id``: two statements either way. Where the patron hook's
+    ``Prefetch`` takes the relation, the loans are sealed through the loan hook with no plan,
+    so a projection leaving out ``patron`` loads ``patron_id`` once per loan as Django
+    attaches the loans, and one naming it loads it with the loans. Every answer is the one
+    the schema gives without the optimizer.
+    """
+    _seed_owned_join_graph()
+    document = "{ allPatrons { name loans { note } } }"
+
+    payload, sql = _post_owned(document, lambda: _patron_loans_schema(route, columns))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _patron_loans_schema(route, columns, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    per_row = 0 if route == "generated" else per_loan
+    assert len(sql) == 2 + per_row * 2, sql
+
+
+def _lender_schema(
+    route: str,
+    columns: tuple[str, ...],
+    *,
+    optimizer: bool = True,
+) -> strawberry.Schema:
+    """Interlibrary loans whose ``to_field`` ``lender`` reaches a branch type projecting ``columns``.
+
+    ``generated`` leaves the relation to the optimizer's own ``Prefetch``; ``prefetch`` has
+    the loan hook add ``Prefetch("lender", queryset=Branch.objects.all())``.
+    """
+
+    class LenderBranchType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.Branch],
+            info: strawberry.Info,
+        ) -> QuerySet[models.Branch]:
+            return queryset.only(*columns)
+
+        class Meta:
+            model = models.Branch
+            fields = ("id", "name")
+            name = "LenderBranchType"
+
+    assert registry.get(models.Branch) is LenderBranchType
+
+    class LenderLoanType(DjangoType):
+        @classmethod
+        @override
+        def get_queryset(
+            cls,
+            queryset: QuerySet[models.InterlibraryLoan],
+            info: strawberry.Info,
+        ) -> QuerySet[models.InterlibraryLoan]:
+            queryset = queryset.order_by("pk")
+            if route == "prefetch":
+                return queryset.prefetch_related(
+                    Prefetch("lender", queryset=models.Branch.objects.all()),
+                )
+            return queryset
+
+        class Meta:
+            model = models.InterlibraryLoan
+            fields = ("id", "title", "lender")
+            name = "LenderLoanType"
+
+    @strawberry.type
+    class Query:
+        all_lender_loans: list[LenderLoanType] = DjangoListField(LenderLoanType)
+
+    finalize_django_types()
+    if not optimizer:
+        return DjangoSchema(query=Query, config=strawberry_config())
+    extension = DjangoOptimizerExtension()
+    return DjangoSchema(query=Query, config=strawberry_config(), extensions=[lambda: extension])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", ["generated", "prefetch"])
+@pytest.mark.parametrize(
+    ("columns", "per_branch"),
+    [
+        pytest.param(("name",), 1, id="key-unprojected"),
+        pytest.param(("name", "isil"), 0, id="key-projected"),
+    ],
+)
+def test_library_unwidened_to_field_hook_projection_loads_the_target_key_per_row(
+    route: str,
+    columns: tuple[str, ...],
+    per_branch: int,
+) -> None:
+    """A ``to_field`` relation's rows match by its target column, which an unwidened hook must name.
+
+    The branch type's hook projects ``columns``, which name every column the selection reads
+    (``lender { name }``); ``InterlibraryLoan.lender`` stores ``Branch.isil``. Under the
+    optimizer's own ``Prefetch`` the projection is widened with ``isil``: two statements
+    either way. Where the loan hook's ``Prefetch`` takes the relation, the branches are sealed
+    through the branch hook with no plan, so a projection leaving out ``isil`` loads it once
+    per branch as Django matches the branches to their loans, and one naming it loads it with
+    the branches. Every answer is the one the schema gives without the optimizer.
+    """
+    for code in ("ISIL-A", "ISIL-B"):
+        branch = models.Branch.objects.create(name=f"Lender {code}", isil=code)
+        models.InterlibraryLoan.objects.create(lender=branch, title=f"Atlas {code}")
+    document = "{ allLenderLoans { title lender { name } } }"
+
+    payload, sql = _post_owned(document, lambda: _lender_schema(route, columns))
+    reference, _reference_sql = _post_owned(
+        document,
+        lambda: _lender_schema(route, columns, optimizer=False),
+    )
+
+    assert payload == reference, (payload, reference)
+    assert payload.get("errors") is None, payload
+    per_row = 0 if route == "generated" else per_branch
+    assert len(sql) == 2 + per_row * 2, sql
 
 
 def _books_prefetching_beneath_loans(*, optimizer: bool = True) -> strawberry.Schema:

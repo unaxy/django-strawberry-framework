@@ -1396,10 +1396,16 @@ the relation / file rows below are package extensions graphene lacks, not parity
   `list[str | None]`, SDL `[String]`, the model `ArrayField` `base_field.null` rule); a
   `ListField` whose `child` is a
   **relation field or a (nested) serializer** is **out of scope** →
-  [`ConfigurationError`][glossary-configurationerror] naming the field (a relation list is
-  expressed via `ManyRelatedField` / `PrimaryKeyRelatedField(many=True)`, and a nested
-  serializer is the `036` nested-write non-goal — a `ListField` must not become a
-  back-door to either). A serializer-only `MultipleChoiceField` → `list[<generated enum>]`
+  [`ConfigurationError`][glossary-configurationerror] naming the field, the outermost one
+  for a list nested in a list (a relation list is
+  expressed via `ManyRelatedField` / `PrimaryKeyRelatedField(many=True)`, and a list of
+  nested objects via a `many=True` nested serializer opted in through
+  `Meta.nested_fields`, with the serializer implementing `create()` or `update()` for
+  that write. The refusal names both requirements and spells the opt-in under the
+  enclosing `NestedSerializerConfig` for a field of a nested serializer; a list of lists of either has
+  no input shape, so that refusal names no remedy — a `ListField` must not become a
+  back-door to either). A serializer-only `MultipleChoiceField` →
+  `list[<generated enum>]`
   (base `list[str]`, upgraded at the build site like `ChoiceField`), and a `ListField` whose
   `child` is a single-value `ChoiceField` → `list[<generated enum>]` the same way: the child's choices are
   the declared choices (`serializer_choice_source`), the enum is named after the `ListField`
@@ -2904,6 +2910,7 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
 - **A nested writable serializer field NOT opted in.** A `ModelSerializer` field that is
   itself a serializer (`ListSerializer` / nested `ModelSerializer`) fails loud by default —
   the converter raises [`ConfigurationError`][glossary-configurationerror] naming the field
+  and the `Meta.nested_fields` value that opts it in at its own level
   ([Decision 7](#decision-7--serializer-field--strawberry-input-mapping-the-serializer-is-the-input-source-of-truth))
   — UNLESS it is EXPLICITLY opted in via `Meta.nested_fields`, which builds the
   nested input recursively (the serializer owning the nested write via `create()` / `update()`).
@@ -3253,7 +3260,13 @@ same transport, different app.
     known field maps, but a custom `class CustomField(serializers.Field)` raises
     [`ConfigurationError`][glossary-configurationerror]** (the catch-all-shadowing
     regression test); a `ListField` with a **scalar** child maps to `list[<scalar>]` but a
-    `ListField` whose child is a relation / nested serializer raises; a nested serializer
+    `ListField` whose child is a relation / nested serializer raises (a nested child naming
+    the field and its `many=True` `Meta.nested_fields` remedy, which `test_sets.py` builds;
+    inside a list of lists naming the outermost field and no remedy; inside an opted-in
+    nested serializer, both refusals spell the opt-in under the enclosing
+    `NestedSerializerConfig`. `test_sets.py` builds the nested list remedy with the
+    corresponding write method);
+    a nested serializer
     field raises; a **serializer-only relation** and a `PrimaryKeyRelatedField` over a
     `GenericForeignKey` resolve their target from `field.queryset.model`, while a relation
     with no backing column **and** no concrete `queryset.model` raises
