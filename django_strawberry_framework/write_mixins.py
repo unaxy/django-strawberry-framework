@@ -388,7 +388,7 @@ def make_declaration_registry(label: str) -> DeclarationRegistry[_DeclarationT]:
     ``list[type]`` and return callables bound over it -
 
     - ``register`` records a class for the phase-2.5 bind, idempotent by identity
-      (a class re-imported under a module reload is recorded once) and rejecting a
+      (the same class object registered twice is recorded once) and rejecting a
       declaration after ``registry.mark_finalized()`` / ``finalize_django_types()``
       (spec-036 Edge cases) - the bind has already run, so a late declaration would
       never be materialized; failing loud mirrors ``TypeRegistry._check_mutable``.
@@ -578,7 +578,8 @@ def _validate_permission_classes(
     An invalid ``permission_classes`` entry is rejected at
     class-creation, not deferred to a request-time ``TypeError`` /
     ``AttributeError`` inside ``DjangoMutation.check_permission`` (which does
-    ``permission_class().has_permission(...)``). So:
+    ``permission_class().has_permission(...)``). A ``SimpleLazyObject`` whole value is
+    judged as the object it stands for (``utils/lazy.py::unwrap_lazy_object``). So:
 
     - ``None`` (unset) -> ``tuple(unset_default)``: the model-backed flavors keep
       the ``[DjangoModelPermission]`` default, while the model-less plain
@@ -588,9 +589,8 @@ def _validate_permission_classes(
       without a model).
     - a bare text atom (``utils/_narrowing.py::is_text_atom``: a ``str``, a
       bytes-like value, or a lazy translation ``Promise`` - a single name; every
-      ``Promise`` counts, so a ``lazy(..., list)`` value too; a ``SimpleLazyObject``
-      is judged as the object it stands for) or a bare class (forgot the
-      enclosing sequence) -> ``ConfigurationError``: the contract is a
+      ``Promise`` counts, so a ``lazy(..., list)`` value too) or a bare class
+      (forgot the enclosing sequence) -> ``ConfigurationError``: the contract is a
       *sequence* of permission classes.
     - any other non-iterable -> ``ConfigurationError``.
     - each entry must be a **class exposing a callable ``has_permission``** (the
@@ -619,20 +619,21 @@ def _validate_permission_classes(
     is preserved as the documented allow-any opt-out for BOTH flavors (stored
     as the empty tuple).
     """
-    if value is None:
+    target = unwrap_lazy_object(value)
+    if target is None:
         return tuple(unset_default)
     # A bare text atom, a bare class, or a value whose real class defines no
     # ``__iter__`` is not a sequence; iterating an accepted one is the value's own
     # behaviour.
     if (
-        is_text_atom(unwrap_lazy_object(value))
-        or is_class(value)
-        or introspection.class_mro_attr(type(value), "__iter__") is None
+        is_text_atom(target)
+        or is_class(target)
+        or introspection.class_mro_attr(type(target), "__iter__") is None
     ):
         raise ConfigurationError(
             f"{site} must be a sequence of permission classes; got {value!r}.",
         )
-    classes = list_of(value)
+    classes = list_of(target)
     validated: list[WritePermissionClass] = []
     for entry in classes:
         if not is_permission_class(entry):

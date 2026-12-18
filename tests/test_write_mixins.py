@@ -537,6 +537,32 @@ def test_validate_permission_classes_reads_a_simple_lazy_list_as_the_list() -> N
     ) == (DjangoModelPermission,)
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(DjangoModelPermission, id="bare-class"),
+        pytest.param(SimpleLazyObject(lambda: DjangoModelPermission), id="simple-lazy-bare-class"),
+        pytest.param(5, id="non-iterable"),
+        pytest.param(SimpleLazyObject(lambda: 5), id="simple-lazy-non-iterable"),
+    ],
+)
+def test_validate_permission_classes_refuses_a_bare_class_or_non_iterable(value: object) -> None:
+    """A bare class or a non-iterable is no sequence, read through a ``SimpleLazyObject`` too."""
+    with pytest.raises(
+        ConfigurationError,
+        match=r"^Probe\.Meta\.permission_classes must be a sequence of permission classes; got ",
+    ):
+        _validate_permission_classes("Probe.Meta.permission_classes", value)
+
+
+def test_validate_permission_classes_reads_a_simple_lazy_none_as_unset() -> None:
+    """A ``SimpleLazyObject`` over ``None`` is the unset value: the surface's default applies."""
+    assert _validate_permission_classes(
+        "Probe.Meta.permission_classes",
+        SimpleLazyObject(lambda: None),
+    ) == (DjangoModelPermission,)
+
+
 def test_require_non_delete_operation_reads_a_hostile_hash_operation_as_its_text() -> None:
     """The shared non-delete check also reads the operation as plain text, never hashing it."""
     operation = require_non_delete_operation(
@@ -799,6 +825,20 @@ def test_every_flavor_refuses_a_lazy_text_operation(flavor: str) -> None:
     """A lazy translation spelling ``create`` is no ``str``: refused, never rendered and accepted."""
     with pytest.raises(ConfigurationError, match=r"Meta\.operation must be one of .*; got "):
         _ = _declare_item_mutation(flavor, operation=gettext_lazy("create"))
+
+
+@pytest.mark.parametrize("flavor", _FLAVORS)
+def test_every_flavor_refuses_a_lazy_bare_permission_class(flavor: str) -> None:
+    """A ``SimpleLazyObject`` over one permission class is the forgotten-sequence refusal."""
+    with pytest.raises(
+        ConfigurationError,
+        match=r"Meta\.permission_classes must be a sequence of permission classes; got ",
+    ):
+        _ = _declare_item_mutation(
+            flavor,
+            operation="create",
+            permission_classes=SimpleLazyObject(lambda: DjangoModelPermission),
+        )
 
 
 @pytest.mark.parametrize("flavor", _FLAVORS)
