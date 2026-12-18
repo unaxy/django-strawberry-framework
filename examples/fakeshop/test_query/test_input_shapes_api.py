@@ -369,7 +369,7 @@ def test_relation_input_naming_does_not_require_a_raw_key_scalar_over_http(
 
     class TokenTarget(models.Model):
         token = scalar_models.Base36Field(primary_key=True)
-        title: "models.TextField[str, str]" = models.TextField()
+        title: "models.TextField[str | Combinable, str]" = models.TextField()
 
         class Meta:
             app_label = "scalars"
@@ -380,11 +380,11 @@ def test_relation_input_naming_does_not_require_a_raw_key_scalar_over_http(
             return self.token
 
     class TokenHolder(models.Model):
-        target: "models.ForeignKey[TokenTarget, TokenTarget]" = models.ForeignKey(
+        target: "models.ForeignKey[TokenTarget | Combinable, TokenTarget]" = models.ForeignKey(
             TokenTarget,
             on_delete=models.CASCADE,
         )
-        label: "models.TextField[str, str]" = models.TextField()
+        label: "models.TextField[str | Combinable, str]" = models.TextField()
 
         class Meta:
             app_label = "scalars"

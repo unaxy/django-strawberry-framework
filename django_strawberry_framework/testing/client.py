@@ -324,8 +324,7 @@ class TestClient(_GraphQLTestClientBase[Client]):
     ) -> Response[_MonkeyPatchedWSGIResponse]:
         """Post a GraphQL operation and return the decoded, typed :class:`Response`.
 
-        Mutations and subscriptions-over-POST go through this same method -
-        an operation is an operation.
+        Mutations go through this same method - an operation is an operation.
 
         The first five parameters are positionally byte-compatible with
         ``strawberry_django``'s client; the two keyword-only extensions are

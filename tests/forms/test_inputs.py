@@ -4,7 +4,8 @@ Covers ``django_strawberry_framework/forms/inputs.py`` (the generation
 substrate):
 
 - ``get_form_fields`` discovery from ``base_fields`` with NO instantiation (incl.
-  a kwarg-requiring form);
+  a kwarg-requiring form), and a hook value that is no mapping refused while a
+  project mapping's own exception propagates;
 - the two generated inputs: ``<FormClass>Input`` uses requiredness from the shared
   converter helper and ``<FormClass>PartialInput`` also makes model-backed fields optional;
 - the ``ModelChoiceField`` / ``ModelMultipleChoiceField`` id mapping (Relay-``GlobalID``
@@ -41,7 +42,7 @@ import functools
 import logging
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from enum import Enum
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -193,6 +194,11 @@ def test_get_form_fields_does_not_instantiate_kwarg_requiring_form() -> None:
     [
         pytest.param(None, r"must return a mapping.*not None", id="none"),
         pytest.param(123, "must return a mapping of field names", id="non_mapping_source"),
+        pytest.param(
+            [("name", forms.CharField())],
+            "must return a mapping of field names",
+            id="pairs_list",
+        ),
     ],
 )
 def test_normalize_form_field_basis_rejects_a_non_mapping(basis: object, match: str) -> None:
@@ -203,6 +209,38 @@ def test_normalize_form_field_basis_rejects_a_non_mapping(basis: object, match: 
 
     with pytest.raises(ConfigurationError, match=match):
         normalize_form_field_basis(ProbeForm, basis)
+
+
+class _ItemReadFails(Mapping[str, forms.Field]):
+    """A project mapping whose item read raises the exception it was built with."""
+
+    def __init__(self, error: type[Exception]) -> None:
+        self.error = error
+
+    @override
+    def __getitem__(self, key: str) -> forms.Field:
+        raise self.error(f"mapping bug reading {key!r}")
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        return iter(["name"])
+
+    @override
+    def __len__(self) -> int:
+        return 1
+
+
+@pytest.mark.parametrize("error", [TypeError, ValueError, RuntimeError])
+def test_normalize_form_field_basis_propagates_a_mapping_s_own_exception(
+    error: type[Exception],
+) -> None:
+    """A hook basis that is a mapping is read untouched: what its item read raises propagates."""
+
+    class ProbeForm(forms.Form):
+        pass
+
+    with pytest.raises(error, match="mapping bug reading 'name'"):
+        normalize_form_field_basis(ProbeForm, _ItemReadFails(error))
 
 
 def test_form_field_basis_rejects_malformed_names_and_field_values() -> None:

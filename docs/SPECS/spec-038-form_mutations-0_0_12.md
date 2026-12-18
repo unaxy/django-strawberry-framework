@@ -1479,7 +1479,9 @@ classmethod **`get_form_fields(cls) -> dict[str, forms.Field]`** (default:
 `form_class.base_fields`) lets a consumer customize the discovered set; whatever it
 returns must be stable across requests. A returned key is read as its text: a `StrEnum` /
 `TextChoices` member names the input attribute by the exact `str` it spells, and a
-non-string key is refused with a `ConfigurationError`. Instantiating `form_class()` no-arg to read
+non-string key is refused with a `ConfigurationError`, and so is a returned value that is no
+`Mapping`; a mapping is the consumer's and is copied untouched, so what its item read raises
+propagates. Instantiating `form_class()` no-arg to read
 `form.fields` is **not** an option: it breaks for exactly the kwarg-requiring forms
 this rule exists to serve.
 

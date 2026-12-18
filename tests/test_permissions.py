@@ -1942,6 +1942,25 @@ def test_fields_non_iterable_raises_configuration_error() -> None:
     assert "1" in message
 
 
+@pytest.mark.parametrize("error", [TypeError, RuntimeError])
+def test_fields_iterator_own_exception_propagates(error: type[Exception]) -> None:
+    """A ``fields=`` iterator's own exception propagates; only ``iter()``'s refusal is typed.
+
+    The generator iterates (``iter()`` accepts it), then its body raises: that is
+    the consumer's code failing, never a malformed ``fields=`` shape, so the
+    exception reaches the caller as raised, a ``TypeError`` included.
+    """
+    entry_type = _make_type("RaisingFieldsEntryType", Entry, primary=False)
+    finalize_django_types()
+
+    def names() -> Iterator[str]:
+        yield "item"
+        raise error("fields iterator bug")
+
+    with pytest.raises(error, match="fields iterator bug"):
+        apply_cascade_permissions(entry_type, Entry.objects.all(), _INFO, fields=names())
+
+
 def test_fields_unhashable_entry_raises_configuration_error() -> None:
     """``fields=[["item"]]`` (unhashable entry) raises ConfigurationError, not a raw TypeError.
 

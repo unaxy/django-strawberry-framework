@@ -933,7 +933,9 @@ def decode_global_id(
       ``relay.GlobalID.from_id`` (catching the ``ValueError`` superset that covers
       ``GlobalIDValueError``). An empty ``type_name`` or empty ``node_id`` is
       rejected (``from_id`` does not enforce non-empty slots; the encoder never
-      emits an empty type-name slot and the package has no blank-string pks).
+      emits an empty type-name slot, and the id it emits for a blank node id, a
+      blank primary key or a blank value in a ``relay.NodeID`` column, is refused
+      here too).
     - **Resolve a candidate.** A model-label slot (the ``type_name``
       contains a dot, ``"app_label.modelname"``) resolves via
       ``model_for_label_slot`` (app label exact, model name case-insensitive) ->

@@ -1153,9 +1153,10 @@ def test_relation_ids_accept_a_string_the_primary_key_coerces() -> None:
 class _StampKeyed(Model):
     """A model keyed by a ``DateTimeField``."""
 
-    stamp: models.DateTimeField[str | datetime.datetime | Combinable, datetime.datetime] = (
-        models.DateTimeField(primary_key=True)
-    )
+    stamp: models.DateTimeField[
+        str | datetime.datetime | datetime.date | Combinable,
+        datetime.datetime,
+    ] = models.DateTimeField(primary_key=True)
 
     class Meta:
         app_label = "products"

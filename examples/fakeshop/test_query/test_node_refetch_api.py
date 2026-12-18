@@ -8,6 +8,10 @@ and the id routes a type declaring its own ``is_type_of`` too), shared-row consu
 custom NodeID columns, canonical key spellings, iterable override returns and
 deferred-column peer loads. Every valid ordinary id is emitted over HTTP or minted with
 global_id_for; alternate spellings and uncoercible literals are deliberate input probes.
+Two NodeID limits are pinned as they answer: the id emitted for a blank NodeID column value
+is refused ``GLOBALID_INVALID`` like any empty node id, and a NodeID naming a model property
+is emitted while the default refetch's filter on that name raises Django's ``FieldError``,
+answered as the unexpected-error message.
 
 The unconstrained decimal and datetime primary keys have no shipped equivalent.
 Their function-local models use real temporary tables and native HTTP requests.
@@ -40,6 +44,7 @@ overrides ``resolve_node``, which then answers.
 import contextlib
 import datetime
 import gc
+import logging
 import warnings
 import zoneinfo
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
@@ -50,10 +55,12 @@ from typing import TYPE_CHECKING, Annotated
 import django
 import pytest
 import strawberry
+from apps.glossary import models as glossary_models
 from apps.library.schema import Named
 from apps.products import services
 from apps.products.models import Category, Item, Property
 from asgiref.sync import async_to_sync, sync_to_async
+from django.core.exceptions import FieldError
 from django.db import connection, connections, models, router
 from django.db.models import Model, QuerySet
 from django.db.models.functions import Length
@@ -642,6 +649,91 @@ def test_a_custom_string_node_id_round_trips_the_emitted_id_field() -> None:
         variables={"id": gid},
     )
     assert payload == {"data": {"node": {"id": gid, "__typename": "CategoryNode"}}}
+
+
+@pytest.mark.django_db
+def test_the_id_emitted_for_a_blank_custom_node_id_is_refused_as_an_empty_node_id() -> None:
+    """A NodeID column holding ``""`` emits an empty node-id slot, which ``node(id:)`` refuses."""
+    services.seed_data(1)
+    row = Category.objects.order_by("pk").first()
+    assert row is not None
+    _ = Category.objects.filter(pk=row.pk).update(name="")
+    row.refresh_from_db()
+
+    class CategoryNode(DjangoType):
+        name: relay.NodeID[str]
+
+        class Meta:
+            model = Category
+            fields = ("id", "name")
+            interfaces = (relay.Node,)
+
+    @strawberry.type
+    class Query:
+        node: relay.Node | None = DjangoNodeField()
+        category: Category = strawberry.field(graphql_type=CategoryNode, resolver=lambda: row)
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config(), types=[CategoryNode])
+    emitted = _post(schema, "{ category { id } }")
+    gid = json_str(emitted, "data", "category", "id")
+    assert gid == global_id_for(CategoryNode, "")
+    payload = _post(schema, "query ($id: ID!) { node(id: $id) { id } }", variables={"id": gid})
+    assert payload["data"] == {"node": None}
+    error = json_object(json_list(payload, "errors")[0])
+    assert json_object(error, "extensions") == {"code": "GLOBALID_INVALID"}
+
+
+@pytest.mark.django_db
+def test_a_node_id_naming_a_model_property_is_emitted_but_not_filterable_on_refetch(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The property's value is the emitted id; the default refetch filters on the name and fails."""
+    status = glossary_models.GlossaryStatus.objects.create(key="shipped", label="Shipped")
+    term = glossary_models.GlossaryTerm.objects.create(
+        title="Term",
+        title_sort="term",
+        anchor="term",
+        status=status,
+        status_text="shipped",
+    )
+    mention = glossary_models.GlossarySpecMention.objects.create(
+        term=term,
+        spec_path="docs/spec-001-x.md",
+        term_text="term",
+    )
+
+    class MentionNode(DjangoType):
+        spec_name: relay.NodeID[str]
+
+        class Meta:
+            model = glossary_models.GlossarySpecMention
+            fields = ("id", "spec_path")
+            interfaces = (relay.Node,)
+
+    @strawberry.type
+    class Query:
+        node: relay.Node | None = DjangoNodeField()
+        mention: glossary_models.GlossarySpecMention = strawberry.field(
+            graphql_type=MentionNode,
+            resolver=lambda: mention,
+        )
+
+    finalize_django_types()
+    schema = DjangoSchema(query=Query, config=strawberry_config(), types=[MentionNode])
+    emitted = _post(schema, "{ mention { id } }")
+    gid = json_str(emitted, "data", "mention", "id")
+    assert gid == global_id_for(MentionNode, "spec-001-x.md")
+    with caplog.at_level(logging.ERROR, logger="django_strawberry_framework"):
+        payload = _post(schema, "query ($id: ID!) { node(id: $id) { id } }", variables={"id": gid})
+    assert payload["data"] == {"node": None}
+    message = json_str(json_object(json_list(payload, "errors")[0]), "message")
+    assert message == "An unexpected error occurred.", message
+    logged = [record.exc_info[1] for record in caplog.records if record.exc_info]
+    assert any(
+        isinstance(exc, FieldError) and "Cannot resolve keyword 'spec_name'" in str(exc)
+        for exc in logged
+    ), logged
 
 
 @pytest.mark.django_db
@@ -1428,7 +1520,7 @@ def routed_refetch_model() -> type[Model]:
 
     class RefetchRow(Model):
         code: _RoutedRefetchKey = _RoutedRefetchKey(primary_key=True, max_length=24)
-        name: "models.CharField[str | Combinable, str]" = models.CharField(max_length=24)
+        name: "models.CharField[str | int | Combinable, str]" = models.CharField(max_length=24)
 
         class Meta:
             app_label = "library"

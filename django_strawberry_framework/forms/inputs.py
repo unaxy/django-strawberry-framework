@@ -84,6 +84,7 @@ from django_strawberry_framework.utils._narrowing import (
     dict_of,
     is_concrete_field,
     is_instance,
+    is_mapping,
     is_real_instance,
     is_str,
     list_of,
@@ -203,17 +204,18 @@ def _form_field_basis(form_class: FormClass, form_fields: object = None) -> dict
     form's class-level ``base_fields`` through ``get_form_fields``. Copying the
     mapping keeps later narrowing/build passes from observing caller mutation,
     while the hook remains responsible for returning a request-independent
-    field representation. A hook mapping ``dict()`` cannot read (its documented
-    ``TypeError`` / ``ValueError``) raises a typed ``ConfigurationError``.
+    field representation. A hook value that is no ``Mapping`` raises a typed
+    ``ConfigurationError``; the mapping is the consumer's and is copied untouched,
+    so whatever its ``keys()`` / ``__getitem__`` raise, a ``TypeError`` included,
+    propagates.
     """
     source = get_form_fields(form_class) if form_fields is None else form_fields
-    try:
-        basis = dict_of(source)
-    except (TypeError, ValueError) as exc:
+    if not is_mapping(source):
         raise ConfigurationError(
             f"DjangoFormMutation for {form_class.__name__} get_form_fields() must return "
             "a mapping of field names to forms.Field instances.",
-        ) from exc
+        )
+    basis = dict_of(source)
     # A field name becomes a generated input attribute, so a name
     # ``is_input_attribute_name`` refuses is reported here instead of failing the build.
     # ``base_fields`` keys are always identifiers (declared form attributes / model
