@@ -779,6 +779,22 @@ def test_every_flavor_gates_an_operation_inherited_from_a_base_meta(flavor: str)
 
 
 @pytest.mark.parametrize("flavor", _FLAVORS)
+def test_every_flavor_refuses_a_lazy_backing_class_without_evaluating_it(flavor: str) -> None:
+    """A lazy proxy forwards ``__class__``, so an ``isinstance`` check would run the factory."""
+    _, backing = _FLAVORS[flavor]
+    ((key, backing_class),) = backing().items()
+    calls: list[str] = []
+
+    def load() -> object:
+        calls.append(key)
+        return backing_class
+
+    with pytest.raises(ConfigurationError, match=r"must be .*class;"):
+        _ = _declare_item_mutation(flavor, operation="create", **{key: SimpleLazyObject(load)})
+    assert calls == []
+
+
+@pytest.mark.parametrize("flavor", _FLAVORS)
 def test_every_flavor_refuses_a_lazy_text_operation(flavor: str) -> None:
     """A lazy translation spelling ``create`` is no ``str``: refused, never rendered and accepted."""
     with pytest.raises(ConfigurationError, match=r"Meta\.operation must be one of .*; got "):
