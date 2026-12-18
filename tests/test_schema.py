@@ -2,7 +2,7 @@
 
 Construction, hostile extension matching, rollback windows, and the
 chain-resolution rows a request cannot express.
-``Schema.stream`` stays here: fakeshop has no ASGI/WS mount.
+The stream runner comparison needs a schema subclass that replaces the runner.
 Consumer-visible policy enforcement and masking live in
 ``examples/fakeshop/test_query/test_resource_policy_api.py`` and
 ``examples/fakeshop/test_query/test_error_policy_api.py``.
@@ -55,7 +55,7 @@ from django_strawberry_framework import (
 from django_strawberry_framework.error_policy import ErrorPolicy
 from django_strawberry_framework.exceptions import ConfigurationError
 from django_strawberry_framework.extensions.error_policy import DjangoErrorPolicyExtension
-from django_strawberry_framework.extensions.operation_state import _ResumedStream
+from django_strawberry_framework.extensions.operation_state import operation_scope
 from django_strawberry_framework.extensions.resource_policy import DjangoResourcePolicyExtension
 from django_strawberry_framework.filters import FilterSet, RangeFilter
 from django_strawberry_framework.management.commands.inspect_django_type import (
@@ -721,32 +721,24 @@ class _UpstreamRunnerSchema(DjangoSchema):
 
 
 @pytest.mark.asyncio
-async def test_a_stream_whose_runner_is_not_the_packages_is_handed_back_untouched() -> None:
-    """The resume wrapper binds what a ``DjangoExtensionsRunner`` owns, and nothing else.
+@pytest.mark.parametrize("managed", [True, False])
+async def test_only_the_package_runner_binds_a_stream_operation(*, managed: bool) -> None:
+    """A foreign runner has no package operation to bind on resume."""
 
-    A subclass may build its own runner, and upstream's holds no per-task state:
-    wrapping it would put a resume hook around frames whose producer has nothing
-    to rebind, so the stream is returned exactly as upstream built it.
+    @strawberry.type
+    class Query:
+        @strawberry.field
+        def bound(self) -> bool:
+            return operation_scope() is not None
 
-    The package's own schema is the other half of the row. Without it, "this one
-    is not wrapped" would read the same whether the check discriminates or the
-    wrapper had stopped being applied to anything at all.
-    """
-    foreign = _UpstreamRunnerSchema(query=DummyQuery)
-    plain = DjangoSchema(query=DummyQuery)
-
-    foreign_stream = await foreign.stream("{ hello }")
-    plain_stream = await plain.stream("{ hello }")
-    try:
-        assert not isinstance(foreign_stream, _ResumedStream)
-        assert isinstance(plain_stream, _ResumedStream)
-
-        foreign_frames = [frame async for frame in foreign_stream]
-        assert len(foreign_frames) == 1
-        assert isinstance(foreign_frames[0], ExecutionResult)
-        assert foreign_frames[0].errors is None
-    finally:
-        await plain_stream.aclose()
+    schema = (DjangoSchema if managed else _UpstreamRunnerSchema)(query=Query)
+    stream = await schema.stream("{ bound }")
+    frames = [frame async for frame in stream]
+    assert len(frames) == 1
+    assert isinstance(frames[0], ExecutionResult)
+    assert frames[0].errors is None
+    assert frames[0].data == {"bound": managed}
+    assert operation_scope() is None
 
 
 # ---------------------------------------------------------------------------

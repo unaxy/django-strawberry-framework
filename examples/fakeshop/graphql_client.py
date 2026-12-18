@@ -422,12 +422,14 @@ def schema_view(
 
 def async_schema_view(
     schema_for: Callable[[], strawberry.Schema],
+    **init_kwargs: object,
 ) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
     """The :func:`schema_view` twin over ``AsyncDjangoGraphQLView``."""
 
     @wraps(AsyncDjangoGraphQLView.as_view())
     async def view(request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        return await AsyncDjangoGraphQLView.as_view(schema=schema_for())(request, *args, **kwargs)
+        built = AsyncDjangoGraphQLView.as_view(schema=schema_for(), **init_kwargs)
+        return await built(request, *args, **kwargs)
 
     return view
 

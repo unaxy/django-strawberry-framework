@@ -1,9 +1,8 @@
-"""Live ``/graphql/`` production-error-policy acceptance tests.
+"""Live production error policy tests over JSON and GraphQL Server-Sent Events.
 
-``ErrorPolicy`` is a promise about what a REAL client reads out of a REAL
-response, so the category matrix is pinned where a client can see it: over the
-package's own sync and async GraphQL test clients against mounts of its Django
-GraphQL view, reading the JSON envelope.
+The sync and async GraphQL clients read ordinary JSON responses. The streaming
+tests use Django's ``AsyncClient`` to read ``graphql-sse`` events and distinguish
+a masked first frame from a stream ending without a further error entry.
 
 The cases cover three error classifications (spec-048 Decision 8):
 
@@ -62,8 +61,8 @@ from apps.products.services import create_users, seed_data
 from config import schema as config_schema
 from django.conf import settings
 from django.contrib.auth.models import Permission, User
-from django.http.response import HttpResponseBase
-from django.test import Client
+from django.http.response import HttpResponseBase, StreamingHttpResponse
+from django.test import AsyncClient, Client
 from django.test import override_settings as _override_settings
 from django.urls import include, path
 from graphql import GraphQLError
@@ -83,6 +82,7 @@ from graphql_client import (
 )
 from strawberry import relay
 from strawberry.extensions.base_extension import SchemaExtension
+from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL
 from typing_extensions import TypedDict, Unpack, override
 
 from django_strawberry_framework import (
@@ -243,6 +243,16 @@ def _probe_async_view(
     return async_schema_view(lambda: _probe_schema(**schema_kwargs))
 
 
+def _probe_stream_view(
+    **schema_kwargs: Unpack[_ProbeSchemaOptions],
+) -> Callable[..., Coroutine[object, object, HttpResponseBase]]:
+    """The async view serving ``graphql-sse``, which runs every operation through ``schema.stream``."""
+    return async_schema_view(
+        lambda: _probe_schema(**schema_kwargs),
+        subscription_protocols=(GRAPHQL_SSE_PROTOCOL,),
+    )
+
+
 #: The document-token ceiling the ``RESOURCE_LIMIT_EXCEEDED`` row trips. Small
 #: enough that any real document exceeds it, so the row is about the CODE
 #: surviving the policy, not about where the bound sits (spec-047 owns that).
@@ -360,8 +370,7 @@ def _failing_hook(
         _HOOK_FAILURE["build"] = _hook_exception
 
 
-#: The hook halves the witness can fail at, each escaping into upstream's own
-#: error conversion rather than into a located field error.
+#: Hook failures converted by Strawberry on execute and execute_sync.
 HOOK_HALVES = (
     "validate-setup",
     "validate-teardown",
@@ -369,7 +378,7 @@ HOOK_HALVES = (
     "execute-setup",
 )
 
-#: The two transports every hook row is answered over.
+#: The two transports for the non-streaming rows.
 HOOK_COLORS = ("sync", "async")
 
 HOOK_ROWS = [(where, color) for where in HOOK_HALVES for color in HOOK_COLORS]
@@ -410,6 +419,10 @@ _PLAIN_HOOK_SCHEMA = strawberry.Schema(
 #: Where the hook-failure mounts live, per view color, and the opt-out twin.
 HOOK_MOUNTS = {"sync": "/ep-hook/", "async": "/ep-hook-async/"}
 HOOK_OFF_MOUNTS = {"sync": "/ep-hook-off/", "async": "/ep-hook-off-async/"}
+
+#: The ``graphql-sse`` mounts of the failing consumer extension, policy on and off.
+STREAM_HOOK_MOUNT = "/ep-hook-sse/"
+STREAM_HOOK_OFF_MOUNT = "/ep-hook-sse-off/"
 
 
 #: The four spellings Strawberry accepts for an extension entry. A class and a
@@ -622,6 +635,11 @@ urlpatterns = [
     path(
         HOOK_OFF_MOUNTS["async"].lstrip("/"),
         _probe_async_view(extensions=[_HookFailure], error_policy={"enabled": False}),
+    ),
+    path(STREAM_HOOK_MOUNT.lstrip("/"), _probe_stream_view(extensions=[_HookFailure])),
+    path(
+        STREAM_HOOK_OFF_MOUNT.lstrip("/"),
+        _probe_stream_view(extensions=[_HookFailure], error_policy={"enabled": False}),
     ),
 ]
 
@@ -1400,6 +1418,117 @@ def test_a_hook_raising_a_graphql_error_keeps_its_own_message(where: str, color:
     assert error["message"] == _DELIBERATE_HOOK_MESSAGE, error
     assert json_at(error, "extensions", "code") == "CONSUMER_HOOK_REJECTION", error
     assert "correlationId" not in json_object(error, "extensions"), error
+
+
+# ---------------------------------------------------------------------------
+# Masked: a hook exception escaping a STREAMED operation before its first frame
+# ---------------------------------------------------------------------------
+
+#: The hook halves that fail before a streamed operation yields anything.
+STREAM_PRE_FRAME_HALVES = ("validate-setup", "validate-teardown", "execute-setup")
+
+
+async def _drain_stream(mount: str, received: bytearray) -> None:
+    """Keep the body received even if the stream raises during iteration."""
+    response = await AsyncClient().get(
+        mount,
+        {"query": "{ fine }"},
+        headers={"Accept": "text/event-stream"},
+    )
+    assert response.status_code == 200, response
+    assert isinstance(response, StreamingHttpResponse), response
+    async for chunk in response:
+        received.extend(chunk)
+
+
+def _read_stream_until_it_raises(mount: str, expected: type[Exception]) -> tuple[str, Exception]:
+    """The body a stream sent before raising ``expected``, and the exception itself."""
+    received = bytearray()
+    with pytest.raises(expected) as raised:
+        asyncio.run(_drain_stream(mount, received))
+    return received.decode(), raised.value
+
+
+def _sse_next_payloads(body: str) -> list[JSONObject]:
+    """The JSON payload of every ``next`` event in a ``graphql-sse`` body."""
+    payloads: list[JSONObject] = []
+    for event in body.split("\r\n\r\n"):
+        lines = event.split("\r\n")
+        if lines[0] == "event: next":
+            payloads.append(json_object(json_loads(lines[1].removeprefix("data: "))))
+    return payloads
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("where", STREAM_PRE_FRAME_HALVES)
+def test_a_hook_failure_before_a_streamed_operations_first_frame_is_masked(
+    caplog: pytest.LogCaptureFixture,
+    where: str,
+) -> None:
+    """The stream carries one masked frame, and its id names the hook's own exception.
+
+    A hook failure that escapes the stream would end it with no error entry at
+    all, so the client could not tell a failed operation from an empty one. On
+    the execution-hook row the stream yields a frame for the failure itself, and
+    the schema must not mask or log it a second time.
+    """
+    caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
+    received = bytearray()
+    with _failing_hook(where):
+        asyncio.run(_drain_stream(STREAM_HOOK_MOUNT, received))
+    body = received.decode()
+
+    assert _SENSITIVE not in body, body
+    payloads = _sse_next_payloads(body)
+    assert len(payloads) == 1, body
+    payload = payloads[0]
+    assert payload["data"] is None, payload
+    correlation_id = json_str(_masked_error(payload), "extensions", "correlationId")
+    records = _package_error_records(caplog)
+    assert len(records) == 1, caplog.records
+    assert correlation_id in records[0].getMessage()
+    assert records[0].exc_info is not None
+    assert isinstance(records[0].exc_info[1], RuntimeError)
+    assert str(records[0].exc_info[1]) == _SENSITIVE
+
+
+@pytest.mark.django_db
+def test_a_hook_failure_after_a_streamed_operations_first_frame_ends_the_stream() -> None:
+    """Once a frame is on the wire the stream is not rewritten: the exception ends it."""
+    with _failing_hook("operation-teardown"):
+        body, raised = _read_stream_until_it_raises(STREAM_HOOK_MOUNT, RuntimeError)
+    assert str(raised) == _SENSITIVE
+    assert _sse_next_payloads(body) == [{"data": {"fine": "fine"}}], body
+
+
+@pytest.mark.django_db
+def test_a_hook_graphql_error_before_a_streamed_operations_first_frame_is_not_converted() -> None:
+    """A hook's deliberate ``GraphQLError`` escaping a stream is left as raised."""
+    with _failing_hook("validate-setup", build=_deliberate_hook_exception):
+        body, raised = _read_stream_until_it_raises(STREAM_HOOK_MOUNT, GraphQLError)
+    assert str(raised) == _DELIBERATE_HOOK_MESSAGE
+    assert _sse_next_payloads(body) == [], body
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("pass_through", ["debug", "opt-out"])
+def test_a_pass_through_policy_leaves_a_streamed_hook_failure_unconverted(
+    pass_through: str,
+) -> None:
+    """Under ``DEBUG`` or the opt-out nothing masks, so no frame carries the exception's text."""
+    if pass_through == "debug":
+        context: contextlib.AbstractContextManager[object] = _override_settings(
+            **_DEBUG_PASS_THROUGH,
+        )
+        mount = STREAM_HOOK_MOUNT
+    else:
+        context = contextlib.nullcontext()
+        mount = STREAM_HOOK_OFF_MOUNT
+    with context, _failing_hook("validate-setup"):
+        body, raised = _read_stream_until_it_raises(mount, RuntimeError)
+    assert str(raised) == _SENSITIVE
+    assert _SENSITIVE not in body, body
+    assert _sse_next_payloads(body) == [], body
 
 
 def _login_with_add_item(username: str = "staff_1") -> Client:

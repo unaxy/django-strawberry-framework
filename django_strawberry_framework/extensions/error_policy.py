@@ -25,17 +25,18 @@ per-result seam is therefore Strawberry's own ``on_stream_result`` hook, which
 this extension masks the frame there, in place, under the shared
 ``is_maskable_result`` shape gate.
 
-The third is the one no extension can be: an exception escaping any HOOK - this
-extension's own teardown included - unwinds the whole operation lifecycle and is
-converted into a result by upstream AFTER every teardown has run, so the result
-carrying it was never assigned to the execution context this teardown reads and
-no extension exists at the moment it is built. That result is the value
-``schema.execute`` / ``schema.execute_sync`` RETURN, so the seam is the schema's
+On ``execute`` and ``execute_sync``, Strawberry converts an exception escaping
+an extension hook into a result after the operation's teardowns have run. The
+extension can no longer see that result. The third seam is the schema's
 own return (``schema.py::DjangoSchema._masked_return``), applying this module's
 same masking under the same gates. It is idempotent with the teardown by
 construction: a result the teardown already masked carries errors whose
 ``original_error`` is ``None``, which the structural classifier reads as
-deliberate and leaves alone, so nothing is masked or logged twice.
+deliberate and leaves alone, so nothing is masked or logged twice. A streamed
+operation has no returned result: while masking is active, a plain exception
+that escapes the stream before its first frame becomes one frame built by
+``schema.py::DjangoSchema._masked_stream_escape`` through that same return seam,
+and any other exception that escapes a stream ends it with no error entry.
 
 One masking implementation, three places it is applied, and none of them
 re-states the classification or the replacement. The three sites become one
@@ -43,10 +44,11 @@ only if the engine offers a single hook that sees every yielded frame and
 every result built after teardown; until then a check moved to any one of
 them observes different state than the other two. A plain ``strawberry.Schema``
 that a consumer assembled themselves with ``DjangoErrorPolicyExtension`` in its
-extensions list has no schema seam, so on that schema a hook failure is the one
-case the masking does not cover. Teardown snapshots the error list on both schema
-shapes; late resolver errors cannot append into the published result during result
-collection. Managed schemas also snapshot at final return to cover hook failures.
+extensions list relies on the extension alone. It cannot mask a result
+built after teardown or create a frame for a failure escaping the stream.
+Teardown snapshots the error list on both schema shapes. Later resolver
+errors cannot append to the published list during result collection.
+Managed schemas also snapshot at final return to cover hook failures.
 
 ``mask_execution_result`` RETURNS a masked value; each seam adopts its error list onto
 the result the client receives. A streamed frame IS the engine's own result object, so
@@ -195,11 +197,10 @@ def is_maskable_result(
 ) -> TypeIs[GraphQLExecutionResult | StrawberryExecutionResult]:
     """Whether ``value`` is the execution-result shape this policy can rewrite.
 
-    Both seams ask this one question, so neither can drift on the shape gate. The
-    two admitted shapes are the only ones carrying a flat ``errors`` list this
-    policy knows how to classify and replace; a strawberry ``PreExecutionError`` is
-    itself an ``ExecutionResult`` and is admitted, contributing nothing to mask
-    because its errors carry no ``original_error``.
+    Both result classes carry a flat ``errors`` list. Strawberry's
+    ``PreExecutionError`` is an ``ExecutionResult`` too. Validation errors pass
+    through, while a hook exception on a first frame carries an
+    ``original_error`` for the classifier to inspect.
 
     What the gate excludes is what makes it necessary rather than decorative. The
     operation-teardown seam meets a sync parse or validation early-return, which
@@ -290,10 +291,9 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
         anything the transport streamed - every subscription, and a query or
         mutation over a streaming transport - it is only the operation's end,
         because each yielded result was already masked by :meth:`on_stream_result`.
-        And when an exception escaped a HOOK there is no completed result
-        here at all: upstream builds one out of that exception after every
-        teardown has unwound, so the response is masked where it is returned
-        instead (see the module docstring for all three seams).
+        On ``execute`` and ``execute_sync``, the schema masks a result Strawberry
+        builds from a hook exception after teardown. The module docstring
+        describes how a stream handles a hook exception.
 
         The shape gate is ``is_maskable_result``, which carries what it admits and
         what it excludes.
@@ -314,6 +314,8 @@ class DjangoErrorPolicyExtension(_OperationBoundExtension[OperationState]):
         subscription event and the single result of a query or mutation run over
         a streaming transport, on every transport (both WebSocket protocols,
         multipart, SSE) - while ``on_operation`` runs only when the operation ends.
+        A frame ``DjangoSchema`` builds for an exception that escaped the stream
+        is not yielded by ``Schema.stream`` and is masked by the schema instead.
         The hook cannot swap the frame, so the masked error list is adopted onto
         it; the teardown then finds no original left to mask or log a second time.
         """

@@ -462,7 +462,7 @@ async def test_an_http_streamed_subscription_event_carries_the_policy_message(
 
     ``subscription_protocols`` turns on Strawberry's HTTP stream transports, which
     iterate ``schema.stream`` and render every frame themselves, so the error
-    policy's ``on_stream_result`` is the one seam such a frame passes through.
+    policy's ``on_stream_result`` is the one seam a frame the stream yields passes through.
     """
     view = AsyncDjangoGraphQLView.as_view(
         schema=django_strawberry_framework.DjangoSchema(

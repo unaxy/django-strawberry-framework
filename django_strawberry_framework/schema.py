@@ -82,11 +82,12 @@ import strawberry
 from asgiref.sync import AsyncToSync, async_to_sync, sync_to_async
 from django.db import DatabaseError, connections, transaction
 from django.db.transaction import TransactionManagementError
-from graphql import GraphQLInputObjectType, get_named_type, located_error
+from graphql import GraphQLError, GraphQLInputObjectType, get_named_type, located_error
 from graphql.execution.executor import to_nodes
 from strawberry.exceptions import DuplicatedTypeName
 from strawberry.extensions.base_extension import SchemaExtension
 from strawberry.types.base import StrawberryObjectDefinition, get_object_definition
+from strawberry.types.execution import PreExecutionError
 from strawberry.types.field import StrawberryField
 from strawberry.types.graphql import OperationType
 from strawberry.types.private import is_private
@@ -102,7 +103,11 @@ from .extensions.error_policy import (
     mask_execution_result,
     masking_is_active,
 )
-from .extensions.operation_state import DjangoExtensionsRunner, _OperationModeMarker
+from .extensions.operation_state import (
+    DjangoExtensionsRunner,
+    _OperationModeMarker,
+    _ResumedStream,
+)
 from .extensions.resource_policy import DjangoResourcePolicyExtension
 from .mutations.fields import MUTATION_CLASS_MARKER
 from .relay import refuse_unreturnable_node_targets
@@ -422,18 +427,19 @@ class DjangoSchema(strawberry.Schema):
     ``extensions/error_policy.py::DjangoErrorPolicyExtension``, which is FIRST in
     every operation's chain - the position is load-bearing, see
     :meth:`get_extensions`. Under ``settings.DEBUG = False`` an unexpected resolver
-    or hook exception therefore reaches the client as a stable message plus a
+    or hook error in a result reaches the client as a stable message plus a
     correlation identifier rather than as whatever the exception happened to say.
     Opting out is explicit: ``DjangoSchema(error_policy={"enabled": False})``.
 
-    **An exception that escapes a HOOK is masked by this class rather than by
-    that extension**, because upstream converts such an exception into a result
-    only after every teardown has unwound, and nothing an extension can hook runs
-    afterwards. :meth:`_masked_return` is that seam, applied to what
-    :meth:`execute` and :meth:`execute_sync` hand back; it shares the extension's
-    one masking implementation and is a no-op on a result the teardown already
-    masked. A consumer assembling a plain ``strawberry.Schema`` around the
-    exported extension has no such seam, so a hook failure is unmasked there.
+    **Hook failures on ``execute`` and ``execute_sync``.** Strawberry builds the
+    error result after the extension teardowns finish. :meth:`_masked_return`
+    applies the same policy to that result and leaves previously masked errors
+    alone. A plain ``strawberry.Schema`` lacks this final check.
+
+    **Streams.** With masking active, :meth:`_masked_stream_escape` turns a
+    plain exception escaping before the first frame into one masked frame.
+    Once a frame has been delivered, an escaping exception ends the stream
+    without an additional error entry.
 
     **Both authorities are the schema's, not entries in ``extensions=``.** They
     are built per operation from the two policies this constructor resolves, so
@@ -683,8 +689,9 @@ class DjangoSchema(strawberry.Schema):
         exception to a handler that assigns ``execution_context.result`` only
         AFTER the operation lifecycle has finished unwinding, so the teardown saw
         nothing and the leak is identical. Streamed operations are not masked
-        here - each frame is masked by the extension's ``on_stream_result`` - and
-        nothing about this override touches them.
+        here: each frame ``Schema.stream`` yields is masked by the extension's
+        ``on_stream_result``, and a frame for an exception that escapes the
+        stream is built by :meth:`_masked_stream_escape`.
         """
         result = await super().execute(
             query,
@@ -733,18 +740,32 @@ class DjangoSchema(strawberry.Schema):
 
         ``stream`` and ``subscribe`` both come through here - the second is a
         thin wrapper around the first - so one override covers every streamed
-        operation on every transport. A runner some subclass built instead is
-        passed through untouched: the wrapper binds what a
-        :class:`DjangoExtensionsRunner` owns and has nothing to say about
-        anything else.
+        operation on every transport. Only the package runner has bindings to
+        restore. Both kinds of runner use the same first-frame error policy.
         """
         upstream_args = (execution_context, extensions_runner, *args)
         # basedpyright: Strawberry types ``_stream``'s ``execution_context_class`` as graphql-core's
         # bare generic ``Executor``, so the method reads as partially Unknown
-        source = call_forwarded(super()._stream, upstream_args, kwargs)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
-        if isinstance(extensions_runner, DjangoExtensionsRunner):
-            return extensions_runner.resumed_stream(source)
-        return source
+        upstream: StreamResult = call_forwarded(super()._stream, upstream_args, kwargs)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+        resume: Callable[[], contextlib.AbstractContextManager[None]] = (
+            extensions_runner.resumed
+            if isinstance(extensions_runner, DjangoExtensionsRunner)
+            else contextlib.nullcontext
+        )
+        return _ResumedStream(upstream, resume, self._masked_stream_escape)
+
+    def _masked_stream_escape(self, error: Exception) -> StrawberryExecutionResult | None:
+        """Return the frame for ``error`` escaping a stream before its first frame, or ``None``.
+
+        While masking is active, a plain exception becomes one masked pre-execution
+        frame, the shape :meth:`execute` returns for an exception escaping a hook.
+        ``None`` - the exception propagates as raised - for a ``GraphQLError`` and
+        under a pass-through policy, where a converted frame would carry the
+        exception's own message.
+        """
+        if isinstance(error, GraphQLError) or not masking_is_active(self._error_policy):
+            return None
+        return self._masked_return(PreExecutionError(data=None, errors=[located_error(error)]))
 
 
 def _refuse_field_name_collisions(schema: strawberry.Schema) -> None:

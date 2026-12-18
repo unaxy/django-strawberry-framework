@@ -4737,6 +4737,67 @@ async def test_the_subscription_seam_masks_only_what_the_policy_asks_it_to() -> 
     assert "extensions" not in error or error["extensions"] is None, error
 
 
+def _raise_event_sensitive() -> None:
+    """Raise a plain exception carrying the sensitive string."""
+    raise ValueError(_EVENT_SENSITIVE)
+
+
+class _OperationSetupFailure(SchemaExtension):
+    """A consumer extension whose operation setup raises before the stream has a frame."""
+
+    @override
+    def on_operation(self) -> Iterator[None]:
+        """Raise the sensitive string as the operation begins."""
+        _raise_event_sensitive()
+        yield
+
+
+@pytest.mark.parametrize("subprotocol", [_TRANSPORT_WS, _LEGACY_WS])
+@pytest.mark.django_db(transaction=True)
+async def test_a_hook_failure_before_the_first_frame_reaches_the_socket_masked(
+    subprotocol: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A hook exception escaping a stream before any frame arrives as one masked error frame.
+
+    An ``on_operation`` setup failure escapes the stream before any frame, and
+    the socket would carry no error entry for the operation at all. The schema
+    sends the policy message and a correlation id in the protocol's
+    operation-scoped ``error`` frame instead, and that id names the server-side
+    record of the hook's own exception.
+
+    Fakeshop has no ``config/asgi.py`` or WebSocket mount (rungs 1-3). Live HTTP
+    sibling: ``examples/fakeshop/test_query/test_error_policy_api.py``.
+    """
+    caplog.set_level(logging.ERROR, logger="django_strawberry_framework")
+    router = _router(_masking_schema(extensions=[_OperationSetupFailure]))
+
+    async with _open_ws(router, subprotocol=subprotocol) as communicator:
+        await _send_operation(communicator, _LEAKY_SUBSCRIPTION, op_id="1")
+        message = await _receive_json(communicator)
+
+    assert message["type"] == "error", message
+    assert _EVENT_SENSITIVE not in json.dumps(message), message
+    # graphql-transport-ws sends a list of errors, legacy graphql-ws one error object.
+    error = (
+        json_object(message, "payload", 0)
+        if subprotocol == _TRANSPORT_WS
+        else json_object(message, "payload")
+    )
+    assert error["message"] == DEFAULT_ERROR_POLICY.message, error
+    correlation_id = json_at(error, "extensions", DEFAULT_ERROR_POLICY.correlation_extension_key)
+    assert isinstance(correlation_id, str), error
+    assert _CORRELATION_ID_PATTERN.fullmatch(correlation_id), correlation_id
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "django_strawberry_framework" and correlation_id in record.getMessage()
+    ]
+    assert len(records) == 1, caplog.records
+    assert records[0].exc_info is not None
+    assert isinstance(records[0].exc_info[1], ValueError)
+
+
 @pytest.mark.django_db(transaction=True)
 async def test_a_delayed_query_revoked_after_admission_never_sends_its_response(
     monkeypatch: pytest.MonkeyPatch,

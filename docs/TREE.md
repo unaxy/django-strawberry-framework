@@ -777,7 +777,7 @@ examples/fakeshop/test_query/    # Live GraphQL HTTP tests for fakeshop's consum
 ├── test_declared_temporal_bindability_api.py  # Declared temporal filters and resolver annotations use the real database's bind boundary.
 ├── test_direct_filter_actor_api.py  # A set built outside the GraphQL pipeline scopes its hops as the request's actor sees them.
 ├── test_direct_filter_primitives_api.py  # Ordinary JSON arguments reach the public filter primitives directly.
-├── test_error_policy_api.py      # Live ``/graphql/`` production-error-policy acceptance tests.
+├── test_error_policy_api.py      # Live production error policy tests over JSON and GraphQL Server-Sent Events.
 ├── test_explicit_temporal_arguments_api.py  # Consumer calendar arguments reach temporal filtering without a generated filter argument.
 ├── test_extension_isolation_api.py  # Live GraphQL HTTP tests for what one operation's extensions may be answered from.
 ├── test_filter_absence_api.py    # Live filtering contracts for optional child leaves whose absence would constrain their own form.

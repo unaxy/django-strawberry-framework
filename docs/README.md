@@ -133,14 +133,14 @@ schema = DjangoSchema(
 
 ### Production error policy
 
-`DjangoSchema` also resolves a production error policy once at construction and installs the extension that applies it. Under `settings.DEBUG = False` an **unexpected** resolver or hook exception never puts its own message on the wire: the client gets `"message": "An unexpected error occurred."` plus an identifier under `extensions.correlationId`, and the original exception and traceback are logged under that identifier through the `django_strawberry_framework` logger at `ERROR`. Deliberate client-facing errors keep their contract, and the rule that decides is structural rather than an allowlist of codes:
+`DjangoSchema` also resolves a production error policy once at construction and installs the extension that applies it. Under `settings.DEBUG = False`, the policy replaces each unexpected error in a result with `"message": "An unexpected error occurred."` and an identifier under `extensions.correlationId`. The `django_strawberry_framework` logger records the original exception and traceback at `ERROR` with that identifier. If an exception escapes a stream after its first frame, the stream ends without a further error entry. Deliberate client-facing errors keep their contract, and the rule that decides is structural rather than an allowlist of codes:
 
 | Error shape | Reaches the client as |
 |---|---|
 | parse / syntax / validation error (no originating exception) | unchanged |
 | a framework-raised `GraphQLError` (`GLOBALID_INVALID`, `FILTER_INVALID`, `RESOURCE_LIMIT_EXCEEDED`, `PAGINATION_INVALID` for a connection pagination rejection ([`PaginationArgumentError`][glossary-paginationargumenterror]: a malformed offset `after` / `before`, a negative or over-cap `first` / `last`, the `first` + `last` guard), the argument rejections, the `Not authorized to ...` denial) | unchanged, with its `extensions.code` where it has one |
 | a `GraphQLError` you raise yourself | unchanged; `extensions.code` is present only if you supplied it |
-| any other exception escaping a resolver or hook | the policy message + a fresh `correlationId` |
+| any other resolver or hook exception reported in a result | the policy message + a fresh `correlationId` |
 
 A validation envelope (`FieldError` rows on a mutation payload) is `data`, not an error, and is untouched. Under `settings.DEBUG` the policy is a pass-through. Configure it with `DjangoSchema(error_policy=...)` or the `DJANGO_STRAWBERRY_FRAMEWORK["ERROR_POLICY"]` mapping (the constructor argument wins), and opt out explicitly:
 
@@ -160,7 +160,11 @@ schema = DjangoSchema(
 schema = DjangoSchema(query=Query, config=strawberry_config(), error_policy={"enabled": False})
 ```
 
-The extension runs **first** in every operation's chain, because Strawberry unwinds teardowns LIFO and masking must happen after every extension that reads `GraphQLError.original_error` has had its turn; your own extensions keep their order behind it. A streamed operation — a subscription on any transport, or any operation over the WebSocket protocols or an `AsyncDjangoGraphQLView` serving `multipart-subscription` or `graphql-sse` — is masked per frame in the extension's own `on_stream_result` hook rather than at the operation's end, so every event carries the policy message and its own `correlationId`; the frame is masked in place before your extensions' `on_stream_result` hooks run, so on a streamed operation those hooks and every `on_operation` teardown read the masked errors rather than `original_error`. An exception escaping a **hook** — yours or the package's — is masked by `DjangoSchema` itself rather than by the extension, because Strawberry turns such an exception into a response only after every teardown has already unwound; that seam is on the schema, so a plain `strawberry.Schema` you assembled around the exported extension yourself does not have it.
+The extension runs **first** in every operation's chain. Strawberry unwinds teardowns in reverse order, so your extensions can read `GraphQLError.original_error` before masking. On `execute` and `execute_sync`, Strawberry can turn a hook failure into a result after teardown. `DjangoSchema` applies the policy again at final return, leaving already masked errors alone.
+
+**Streams.** On WebSocket, `multipart-subscription` and `graphql-sse` transports, Strawberry calls `on_stream_result` for each frame it yields. The extension masks that frame in place before your frame hooks run. Each masked error has its own correlation ID.
+
+When masking is active and an ordinary exception escapes the stream before the first frame, `DjangoSchema` creates one masked error frame. This frame skips the frame hooks. An escaping `GraphQLError`, a failure after the first frame or an exception escaping with masking disabled ends the stream without an additional error entry. A plain `strawberry.Schema` with the exported extension lacks the final-return and first-frame handling that `DjangoSchema` provides.
 
 With the production policy active, `DjangoErrorPolicyExtension` snapshots the error
 list at operation teardown on both `DjangoSchema` and a plain `strawberry.Schema`.
@@ -742,7 +746,7 @@ Verify these on the deployed endpoint rather than configuring them; the two SDL 
 
 | Guarantee | Since | Mechanical check |
 |---|---|---|
-| Unexpected resolver/hook exceptions are masked under `DEBUG=False` — see [Production error policy](#production-error-policy) | `0.0.14` | force one; the response carries the policy message + `correlationId`, never the exception's text |
+| Unexpected resolver and hook errors in results are masked under `DEBUG=False` — see [Production error policy](#production-error-policy) | `0.0.14` | force one; the response carries the policy message + `correlationId`, never the exception's text |
 | `DjangoDebugExtension` fails closed under `DEBUG=False` | `0.0.14` | a schema listing it answers with no `extensions.debug` unless `allow_unsafe_production=True` is in the code |
 | One execution resource budget (document tokens, depth, selections, aliases, variable cardinality, list rows, uploads, deadline) | `0.0.14` | an over-budget document or variable payload is refused with `extensions.code = "RESOURCE_LIMIT_EXCEEDED"` |
 | Cumulative request-body cap applied before parsing | `0.0.14` | POST `MAX_REQUEST_BODY_BYTES` + 1 junk bytes → `413` |

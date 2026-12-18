@@ -829,7 +829,7 @@ critically, after [`DjangoDebugExtension`][glossary-djangodebugextension], which
 "list after any masking extension"
 ([Masking-extension ordering][glossary-masking-extension-ordering]). It also runs after any
 consumer masking extension, so a consumer's own policy sees the originals it expects.
-A streamed frame is the exception: it is masked in `on_stream_result`, whose hooks enter in
+A frame `Schema.stream` yields is the exception: it is masked in `on_stream_result`, whose hooks enter in
 list order, so there every consumer hook reads the masked errors (Decision 11).
 
 **The resource policy sits behind the consumer's extensions for the mirror-image reason.**
@@ -881,7 +881,7 @@ The second seam is Strawberry's own streaming hook,
 brackets every frame it yields with `on_stream_result`, `subscribe` is a thin wrapper over
 `stream`, and every streaming transport calls one of the two (both WebSocket protocols, and
 the async view's `multipart-subscription` and `graphql-sse` transports), so one hook sees
-every result of every streamed operation, on `DjangoSchema` and on a plain
+every frame `Schema.stream` yields, on `DjangoSchema` and on a plain
 `strawberry.Schema` that lists the extension. The hook masks each frame before the transport
 renders it, through the same `mask_execution_result` the teardown uses: one classifier, one
 replacement builder, three application sites. A raw graphql-core incremental-delivery frame
@@ -900,18 +900,23 @@ an `errors` attribute, is excluded by `is_maskable_result` and passes through un
 - **The policy and the `DEBUG` pass-through are read per frame**, the same granularity the
   teardown reads them at.
 
-A pre-execution error on a subscription (`PreExecutionError`, the operation-scoped `error`
+A validation error before execution on a subscription (`PreExecutionError`, the operation-scoped `error`
 frame) travels through the same seam and passes the classifier untouched, because a
 validation error carries no `original_error`.
 
-**A third seam covers an exception escaping a HOOK.** Upstream converts such an exception
-into a result inside the `except` behind its operation lifecycle, after every teardown has
-unwound over an execution context whose `result` was still `None`, so no extension can reach
-it. `DjangoSchema.execute` / `execute_sync` therefore mask the value they RETURN
-(`schema.py::DjangoSchema._masked_return`) through the same helpers and gates. Masking twice preserves error identity by
-construction: an already-masked error carries no `original_error`, so the classifier leaves
-it alone and no second id is minted. A plain `strawberry.Schema` carrying the exported
-extension has no such seam, so a hook failure is unmasked there.
+**Hook failures at the schema boundary.** On `execute` and `execute_sync`, Strawberry
+can turn an exception escaping an extension hook into a result after the operation's
+teardowns have finished. `schema.py::DjangoSchema._masked_return` applies the same policy
+to the returned result. An already masked error has no `original_error`, so it keeps
+its identity and correlation id.
+
+For streams, `extensions/operation_state.py::_ResumedStream` forwards `asend`, `athrow`
+and `aclose` to the source. With masking active, if a plain exception escapes while
+producing the first frame, `schema.py::DjangoSchema._masked_stream_escape` builds one
+`PreExecutionError` through `_masked_return`. This frame skips `on_stream_result`.
+An escaping `GraphQLError`, an exception after the first frame or an exception under
+a pass-through policy propagates to the caller and ends the stream without a new error
+entry. A plain `strawberry.Schema` with the exported extension lacks both schema checks.
 
 With the production policy active, `DjangoErrorPolicyExtension` snapshots the error
 list at operation teardown on both `DjangoSchema` and a plain `strawberry.Schema`.
@@ -960,12 +965,13 @@ What the policy masks on a connection is only what did not come from that valida
 exception from a consumer source or from row hydration, which the package never catches and
 re-raises as client-facing text.
 
-**A streamed frame is masked on every transport, and only where the schema lists the
-extension.** The seam is the extension's own `on_stream_result`, so a hand-built or injected
+**Strawberry's yielded frames use the extension on every transport.** The extension
+masks them in `on_stream_result`, so a hand-built or injected
 `GraphQLWSConsumer` and the async view's `multipart-subscription` and `graphql-sse`
 transports are masked per frame exactly as the package router's consumer is. A plain
 `strawberry.Schema` that does not list `DjangoErrorPolicyExtension` is masked on no
-transport.
+transport. Decision 11 describes the separate frame `DjangoSchema` can produce when a
+hook fails before Strawberry yields its first frame.
 
 **Incremental delivery is refused, not masked.** A `@defer` / `@stream` payload is delivered
 after the one response the masking hook is installed on, so no seam here reaches it.
@@ -1081,7 +1087,8 @@ constants look like they want a setting.
   mutation dispatched through `schema.stream` — each masked error with its own correlation
   id and its own log record. The operation teardown still runs at the operation's end, and
   by then it has nothing left to do — every result was masked in place on its way out
-  (Decision 11).
+  (Decision 11). A frame `DjangoSchema` builds for a plain exception that escapes the stream
+  before its first frame is masked by `schema.py::DjangoSchema._masked_return` instead.
 
 ## Test plan
 
@@ -1150,8 +1157,15 @@ surface has one live home, so the rows live there:
 - An exception escaping a consumer HOOK is masked like a resolver exception, on both
   execution colors, with exactly one masked entry and one log record (Decision 11's third
   seam); a hook raising its own `GraphQLError` is untouched.
+- The `graphql-sse` mount exercises validation setup, validation teardown and execution
+  setup failures. Expect one masked event and one matching log record, including when
+  Strawberry already converted the failure into a result. A failing teardown after the
+  first event adds no error event. An escaping `GraphQLError`, debug mode and an explicit
+  opt-out each leave a pre-frame exception to propagate without a new event.
 
-**Consumer tier — `tests/test_routers.py`.** Per-frame masking on the WebSocket transport
+**Consumer tier — `tests/test_routers.py`.** On both WebSocket protocols, a failing
+operation setup before the first frame produces one masked error with a correlation id
+matching the server log. Per-frame masking on the WebSocket transport
 (Decision 11): a subscription emitting TWO events whose payload field raises
 delivers two masked frames on BOTH protocols — the policy message, a distinct 32-hex
 correlation id per event, the retained `path`, the successful part of `data` intact, the
@@ -1298,19 +1312,21 @@ Each risk's pre-planned fallback position, should a real consumer need appear, i
 - [ ] `ErrorPolicy`, `resolve_error_policy`, `conf.py::error_policy_setting()`, and
       `DjangoErrorPolicyExtension` exist; active-policy publication snapshots exclude late
       resolver appends from teardown onward, including during result collection;
-      `DjangoSchema` also masks hook-failure results at final return, resolves the policy once at
+      `DjangoSchema` also masks hook-failure results at final return and a plain exception a
+      stream raises before its first frame, resolves the policy once at
       construction, exposes `schema.error_policy` read-only, and puts the extension FIRST in
       every operation's chain.
-- [ ] Under `DEBUG=False` with the policy enabled, an unexpected exception reaches the
+- [ ] Under `DEBUG=False` with the policy enabled, an unexpected error in a result reaches the
       client as `policy.message` plus a `uuid4().hex` correlation id with its
       nodes / source / positions / path retained and `original_error` cleared, and reaches
       the `django_strawberry_framework` logger at `ERROR` with `exc_info` and the same id in
       the message text; parse errors, validation errors, every framework `GraphQLError`
       code, permission denials, and [`FieldError` envelopes][glossary-fielderror-envelope]
       are untouched.
-- [ ] Sync and async transports return identical masked entries from one synchronous hook,
-      and an exception escaping a hook is masked at `DjangoSchema`'s returned result.
-- [ ] Every streamed frame is masked by the extension's own `on_stream_result`, on every
+- [ ] `execute` and `execute_sync` mask hook failures at final return. With masking active,
+      a plain exception escaping a stream before its first frame yields one masked error.
+      A failure escaping after the first frame ends the stream without an extra error.
+- [ ] Every frame `Schema.stream` yields is masked by the extension's own `on_stream_result`, on every
       streaming transport, and `docs/README.md`'s production-error-policy section says so
       ([Decision 13](#decision-13--what-the-masking-rule-does-not-reach)).
 - [ ] Full suite green at `fail_under = 100` for `django_strawberry_framework`; `ruff

@@ -192,6 +192,12 @@ in the view (per-transport, and there are four transports).
   class is the consumer's; a wrapper there is invisible to a consumer who builds their own.
 - **Accepting the gap for subscriptions.** The disclosure is identical to the query one, and a
   subscription is exactly the surface where a long-lived client accumulates them.
+- **Converting every exception a stream raises before its first frame.** A `GraphQLError` there
+  includes the resource policy's pre-parse refusal, whose stream envelope is a separate scope
+  ([`spec-047`][spec-047] Decision 13), so the conversion takes plain exceptions only.
+- **Converting under a pass-through policy.** The converted frame would carry the exception's
+  own message to the client where the stream sent nothing, so the conversion runs only while
+  masking is active.
 - **An upper `strawberry-graphql` bound instead of wrapping both dispatch names.** The
   stop-aware wrapper is a delegating object, so an upstream dispatch name it does not define is
   forwarded to the real schema and the protocol keeps working minus the revocation stop — absent, and silently. `graphql-transport-ws` dispatches every operation

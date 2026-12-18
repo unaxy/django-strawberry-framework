@@ -552,8 +552,10 @@ class _ResumedStream(Generic[_FrameT]):
     generator, and an attribute it grows by accident is one nobody reads back.
     """
 
-    _runner: DjangoExtensionsRunner
     _source: AsyncGenerator[_FrameT, None]
+    _resume: Callable[[], contextlib.AbstractContextManager[None]]
+    _escape_frame: Callable[[Exception], _FrameT | None]
+    _delivered: bool = False
 
     def __aiter__(self) -> _ResumedStream[_FrameT]:
         """Answer for itself, so the bindings cover every frame the caller pulls."""
@@ -561,13 +563,24 @@ class _ResumedStream(Generic[_FrameT]):
 
     async def __anext__(self) -> _FrameT:
         """Produce the next frame with this operation bound in the calling task."""
-        with self._runner.resumed():
-            return await self._source.__anext__()
+        return await self.asend(None)
 
     async def asend(self, value: None) -> _FrameT:
-        """Resume the stream with ``value``, bound in the calling task."""
-        with self._runner.resumed():
-            return await self._source.asend(value)
+        """Offer only a failure producing the first frame to the schema's error policy."""
+        with self._resume():
+            try:
+                frame = await self._source.asend(value)
+            except StopAsyncIteration:
+                raise
+            except Exception as error:
+                if self._delivered:
+                    raise
+                replacement = self._escape_frame(error)
+                if replacement is None:
+                    raise
+                frame = replacement
+            self._delivered = True
+            return frame
 
     async def athrow(self, *args: object, **kwargs: object) -> _FrameT:
         """Throw into the stream, bound so its teardown reads its own operation.
@@ -576,8 +589,10 @@ class _ResumedStream(Generic[_FrameT]):
         the ``(type, value, traceback)`` form Python 3.12 deprecates for a
         caller that used the one-argument form.
         """
-        with self._runner.resumed():
-            return await call_forwarded(self._source.athrow, args, kwargs)
+        with self._resume():
+            frame = await call_forwarded(self._source.athrow, args, kwargs)
+            self._delivered = True
+            return frame
 
     async def aclose(self) -> None:
         """Close the stream, bound so every scope it unwinds tears its own state down.
@@ -588,7 +603,7 @@ class _ResumedStream(Generic[_FrameT]):
         the budget stays armed and the operation's state stays reachable in
         whatever context does the closing.
         """
-        with self._runner.resumed():
+        with self._resume():
             return await self._source.aclose()
 
 
@@ -674,10 +689,6 @@ class DjangoExtensionsRunner(SchemaExtensionsRunner):
         """
         with _bind(self._scope(), self._operation_states, registrar=True):
             yield
-
-    def resumed_stream(self, source: AsyncGenerator[_FrameT, None]) -> _ResumedStream[_FrameT]:
-        """Wrap ``source`` so every frame it yields is produced with this operation bound."""
-        return _ResumedStream(self, source)
 
     @override
     def get_extensions_results_sync(self) -> dict[str, object]:
