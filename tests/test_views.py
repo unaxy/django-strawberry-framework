@@ -52,6 +52,7 @@ Configured middleware/token outcomes and public form encodings live in
 observations remain here.
 """
 
+import asyncio
 import contextlib
 import importlib
 import inspect
@@ -111,6 +112,7 @@ from django_strawberry_framework._boundary_ordering import (
     _BOUNDARY_MOUNT,
     _BOUNDARY_PREPARED_VIEW,
     _CSRF_ORDERING_EXEMPTION,
+    _boundary_middleware_request,
 )
 from django_strawberry_framework._request_body import _UNREADABLE_STREAM_LOG_MESSAGE
 from django_strawberry_framework.error_policy import DEFAULT_ERROR_POLICY
@@ -2554,6 +2556,75 @@ def test_the_first_boundary_entry_is_the_one_the_ordering_is_measured_against() 
         ],
     ):
         assert GraphQLRequestBodyBoundaryMiddleware(_plain_view) is not None
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["response", "exception"])
+def test_nested_boundary_restores_the_enclosing_request(*, raises: bool) -> None:
+    response = HttpResponse()
+    caller = threading.get_ident()
+
+    def inner(request: HttpRequest) -> HttpResponse:
+        assert threading.get_ident() == caller
+        assert _boundary_middleware_request.get() is request
+        if raises:
+            raise RuntimeError("inner call failed")
+        return response
+
+    nested = GraphQLRequestBodyBoundaryMiddleware(inner)
+
+    def outer(request: HttpRequest) -> HttpResponse:
+        inner_request = RequestFactory().get("/inner/")
+        if raises:
+            with pytest.raises(RuntimeError, match="inner call failed"):
+                nested(inner_request)
+        else:
+            assert nested(inner_request) is response
+        assert _boundary_middleware_request.get() is request
+        return response
+
+    middleware = GraphQLRequestBodyBoundaryMiddleware(outer)
+    assert middleware(RequestFactory().get("/outer/")) is response
+    assert _boundary_middleware_request.get() is None
+
+
+async def test_sync_boundary_returns_an_awaitable_outside_the_request_scope() -> None:
+    async def finish() -> HttpResponse:
+        assert _boundary_middleware_request.get() is None
+        return HttpResponse()
+
+    pending = finish()
+    middleware = GraphQLRequestBodyBoundaryMiddleware(lambda _request: pending)
+    try:
+        assert middleware(RequestFactory().get("/")) is pending
+        assert _boundary_middleware_request.get() is None
+        _ = await pending
+    finally:
+        pending.close()
+
+
+async def test_cancelled_nested_boundary_restores_the_enclosing_request() -> None:
+    async def inner(request: HttpRequest) -> NoReturn:
+        await asyncio.sleep(0)
+        assert _boundary_middleware_request.get() is request
+        raise asyncio.CancelledError
+
+    nested = GraphQLRequestBodyBoundaryMiddleware(inner)
+
+    async def outer(request: HttpRequest) -> HttpResponse:
+        pending = nested(RequestFactory().get("/inner/"))
+        assert _boundary_middleware_request.get() is request
+        assert inspect.isawaitable(pending)
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert _boundary_middleware_request.get() is request
+        return HttpResponse()
+
+    middleware = GraphQLRequestBodyBoundaryMiddleware(outer)
+    response = middleware(RequestFactory().get("/outer/"))
+    assert _boundary_middleware_request.get() is None
+    assert inspect.isawaitable(response)
+    await response
+    assert _boundary_middleware_request.get() is None
 
 
 async def test_the_async_chain_resets_the_ordering_mark_around_the_downstream_call() -> None:

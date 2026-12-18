@@ -76,6 +76,7 @@ CSRF check refused it.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, ClassVar
 
 from asgiref.sync import markcoroutinefunction
@@ -109,7 +110,7 @@ from django_strawberry_framework.utils._narrowing import (
 from django_strawberry_framework.utils.typing import is_marked_coroutine_function, object_result
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Generator
 
     from django.http import HttpRequest, HttpResponseBase
     from typing_extensions import TypeIs
@@ -128,6 +129,16 @@ _MISORDERED_MIDDLEWARE_MESSAGE = (
     "request-body boundary listed after it can no longer run before the parse it exists to "
     "prevent."
 )
+
+
+@contextmanager
+def _request_scope(request: HttpRequest) -> Generator[None, None, None]:
+    """Publish the request until downstream exits, then restore any enclosing request."""
+    token = _boundary_middleware_request.set(request)
+    try:
+        yield
+    finally:
+        _boundary_middleware_request.reset(token)
 
 
 class GraphQLRequestBodyBoundaryMiddleware:
@@ -184,10 +195,8 @@ class GraphQLRequestBodyBoundaryMiddleware:
         is therefore what lets one read answer the narrow question instead of the
         broad one.
 
-        The mark spans the downstream call rather than the ``process_view`` hook
-        alone, because it is read by the CSRF middleware - which may be *any*
-        later entry in the chain - and reset in a ``finally`` so a raising view
-        cannot leave it set for whatever the worker handles next.
+        The scope spans the downstream call because the CSRF middleware may
+        read the mark at any later point in the chain.
         """
         # A plain ``bool``: ``is_marked_coroutine_function`` is a TypeGuard, and a guard
         # on it - direct, or through a local, which pyright follows - would re-type
@@ -195,21 +204,12 @@ class GraphQLRequestBodyBoundaryMiddleware:
         is_async = bool(is_marked_coroutine_function(self))
         if is_async:
             return self.__acall__(request)
-        token = _boundary_middleware_request.set(request)
-        try:
+        with _request_scope(request):
             return self.get_response(request)
-        finally:
-            _boundary_middleware_request.reset(token)
 
     async def __acall__(self, request: HttpRequest) -> HttpResponseBase:
-        """Run the async twin of :meth:`__call__` - the ``await`` is the whole difference.
-
-        Separate rather than shared because the reset has to happen after the
-        downstream response exists: returning the coroutine from a synchronous
-        ``finally`` would reset the mark before the CSRF middleware ever read it.
-        """
-        token = _boundary_middleware_request.set(request)
-        try:
+        """Enter the request scope when awaited and keep it through the downstream await."""
+        with _request_scope(request):
             # An async chain: ``__init__`` marked this instance a coroutine function
             # only when ``get_response`` is one, and only such an instance reaches here.
             response = self.get_response(request)
@@ -219,8 +219,6 @@ class GraphQLRequestBodyBoundaryMiddleware:
                     f"got {introspection.kind(response)}",
                 )
             return await response
-        finally:
-            _boundary_middleware_request.reset(token)
 
     def process_view(
         self,

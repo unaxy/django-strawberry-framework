@@ -16,10 +16,14 @@ from django.test import AsyncClient, Client, RequestFactory, override_settings
 from django.test.client import encode_multipart
 from django.urls import URLPattern, path
 from graphql_client import SchemaMount
+from strawberry.django.context import StrawberryDjangoContext
 from typing_extensions import override
 
 from django_strawberry_framework import DjangoSchema
-from django_strawberry_framework._boundary_ordering import _BOUNDARY_MARKER
+from django_strawberry_framework._boundary_ordering import (
+    _BOUNDARY_MARKER,
+    _boundary_middleware_request,
+)
 from django_strawberry_framework.middleware.request_body import _package_view_instance
 from django_strawberry_framework.testing import AsyncTestClient, TestClient
 from django_strawberry_framework.views import AsyncDjangoGraphQLView, DjangoGraphQLView
@@ -40,6 +44,10 @@ class _Query:
     @strawberry.field
     def ping(self) -> str:
         return "pong"
+
+    @strawberry.field
+    def request_is_current(self, info: strawberry.Info[StrawberryDjangoContext, object]) -> bool:
+        return _boundary_middleware_request.get() is info.context.request
 
 
 def _partial_sync(
@@ -282,6 +290,20 @@ async def _multipart_response(*, is_async: bool, shape: str, oversized: bool) ->
 def _assert_success(response: HttpResponse) -> None:
     assert response.status_code == 200
     assert json.loads(response.content) == {"data": {"ping": "pong"}}
+
+
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+async def test_graphql_resolver_sees_the_current_boundary_request(*, is_async: bool) -> None:
+    url = _path(is_async=is_async, shape="marked")
+    query = {"query": "{ requestIsCurrent }"}
+    assert _boundary_middleware_request.get() is None
+    with _mounted([_BOUNDARY_ENTRY, _STOCK_CSRF_ENTRY]):
+        if is_async:
+            response = await AsyncClient().get(url, query)
+        else:
+            response = Client().get(url, query)
+    assert response.json() == {"data": {"requestIsCurrent": True}}
+    assert _boundary_middleware_request.get() is None
 
 
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
