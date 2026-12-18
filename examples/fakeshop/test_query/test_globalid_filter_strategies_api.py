@@ -32,7 +32,10 @@ relation the alias joins does, over the rows Django's join of the alias reads (i
 condition applied), on every placement and driver; the build cannot see the alias, so an
 encode-only target through one is refused per request. An id-only forward relation into a
 type whose type-name slot a ``callable`` strategy or a ``resolve_typename`` override computes
-keeps its join and answers the id the joined row answers.
+keeps its join and answers the id the joined row answers. Under a query that join's
+projection is planned from the selection, not from the id code: a column the id code (a slot,
+or a consumer ``resolve_id``) reads that the projection leaves out loads once per row, an
+error on the async view, unless the type's ``get_queryset`` projects it.
 """
 
 import asyncio
@@ -4644,13 +4647,41 @@ def _named_branch_typename(_cls: type[DjangoType], root: models.Branch, _info: o
     return f"branch_{root.name}"
 
 
-def _shelf_branch_schema(shape: str, *, optimized: bool) -> DjangoSchema:
-    """Shelves whose ``branch`` targets a Relay type the ``shape`` strategy names."""
+def _branch_id_from_name(_cls: type[DjangoType], root: models.Branch, *, info: object) -> str:
+    """A consumer ``resolve_id`` reading a non-key column."""
+    del info
+    return f"branch_{root.name}"
+
+
+def _branch_rows_with_name(
+    _cls: type[DjangoType],
+    queryset: QuerySet[models.Branch],
+    _info: object,
+) -> QuerySet[models.Branch]:
+    """A ``get_queryset`` hook projecting ``name``, the column the branch id code reads."""
+    return queryset.only("name")
+
+
+def _shelf_branch_schema(
+    shape: str,
+    *,
+    optimized: bool,
+    name_projected: bool = False,
+) -> DjangoSchema:
+    """Shelves whose ``branch`` targets a Relay type the ``shape`` strategy names.
+
+    ``resolve-id`` gives the branch type a consumer ``resolve_id`` instead of a strategy;
+    ``name_projected`` gives it a ``get_queryset`` hook projecting ``name``.
+    """
     registry.clear()
     meta: dict[str, object] = {}
     namespace: dict[str, object] = {}
+    if name_projected:
+        namespace["get_queryset"] = classmethod(_branch_rows_with_name)
     if shape == "custom":
         namespace["resolve_typename"] = classmethod(_named_branch_typename)
+    elif shape == "resolve-id":
+        namespace["resolve_id"] = classmethod(_branch_id_from_name)
     else:
         meta["globalid_strategy"] = _branch_slot_from_name if shape == "callable" else shape
     _ = make_django_type(
@@ -4717,3 +4748,49 @@ def test_an_id_only_relation_answers_the_id_the_joined_row_answers(shape: str) -
     assert ("library_branch" in statements[0]) is (shape != "model"), statements
     if shape == "model":
         assert len(statements) == 1, statements
+
+
+def _shelf_branch_answer(schema: DjangoSchema) -> tuple[JSONObject, list[str]]:
+    """The ``shelves { branch { id } }`` payload over the sync view and the SQL it ran."""
+    with CaptureQueriesContext(connection) as captured:
+        payload = _post(schema, "{ shelves { branch { id } } }")
+    return payload, [query["sql"] for query in captured.captured_queries]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("shape", ["callable", "custom", "resolve-id"])
+def test_a_column_id_code_reads_loads_per_row_unless_a_hook_projection_names_it(
+    shape: str,
+) -> None:
+    """The projection is planned from the selection, never from the columns id code reads.
+
+    The branch id code reads ``name``, which ``branch { id }`` does not select: the join an
+    id-only relation keeps is projected to the key, so each branch loads ``name`` on first read,
+    one statement per shelf, and on the async view that load inside the event loop fails the
+    request. A ``get_queryset`` on the branch type projecting ``name`` is widened to the
+    selection, so the branches load ``name`` in one statement and both views answer the
+    unoptimized schema's ids.
+    """
+    _branches()
+    for branch in models.Branch.objects.order_by("pk"):
+        models.Shelf.objects.create(code=f"{branch.name}-1", branch=branch)
+    document = "{ shelves { branch { id } } }"
+    expected, _ = _shelf_branch_answer(_shelf_branch_schema(shape, optimized=False))
+    plain = _shelf_branch_schema(shape, optimized=True)
+
+    plain_payload, plain_statements = _shelf_branch_answer(plain)
+    plain_async = asyncio.run(_async_post(plain, document, {}))
+
+    assert "errors" not in expected, expected
+    assert plain_payload == expected
+    assert len(plain_statements) == 3, plain_statements
+    assert plain_async.get("data") is None, plain_async
+    assert json_list(plain_async, "errors"), plain_async
+
+    projected = _shelf_branch_schema(shape, optimized=True, name_projected=True)
+    projected_payload, projected_statements = _shelf_branch_answer(projected)
+    projected_async = asyncio.run(_async_post(projected, document, {}))
+
+    assert projected_payload == projected_async == expected
+    assert len(projected_statements) == 2, projected_statements
+    assert '"name"' in projected_statements[1], projected_statements
