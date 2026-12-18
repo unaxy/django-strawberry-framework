@@ -250,7 +250,7 @@ def test_hostile_list_iteration_cannot_escape_the_order_walk() -> None:
 
 
 def test_nested_order_lists_fail_closed_instead_of_recursing_or_no_oping() -> None:
-    """A list element must be a mapping or dataclass; a nested list is rejected."""
+    """A list element must be a dict or dataclass; a nested list is rejected."""
 
     class _Set:
         related_orders = {}
@@ -260,7 +260,7 @@ def test_nested_order_lists_fail_closed_instead_of_recursing_or_no_oping() -> No
         related_attr="related_orders",
         handle_top_level_list=True,
     )
-    with pytest.raises(ConfigurationError, match="list elements must be mapping or dataclass"):
+    with pytest.raises(ConfigurationError, match="list elements must be dict or dataclass"):
         list(iter_active_fields(_Set, [[{"title": "x"}]], config))
 
 
@@ -396,13 +396,13 @@ def test_order_list_elements_reject_primitive_values() -> None:
     )
     with pytest.raises(
         ConfigurationError,
-        match="Order input list elements must be mapping or dataclass values",
+        match="Order input list elements must be dict or dataclass values",
     ):
         list(iter_active_fields(_Set, ["string_element"], config))
 
     with pytest.raises(
         ConfigurationError,
-        match="Order input list elements must be mapping or dataclass values",
+        match="Order input list elements must be dict or dataclass values",
     ):
         list(iter_active_fields(_Set, [123], config))
 

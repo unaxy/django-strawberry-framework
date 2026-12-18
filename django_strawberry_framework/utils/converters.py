@@ -4,7 +4,7 @@ Shared by ``forms/converter.py::convert_form_field`` and
 ``rest_framework/serializer_converter.py::convert_serializer_field``. Each
 caller supplies its ordered prechecks, scalar registry, and error factory.
 Form and serializer registries use their respective field classes. A miss
-raises as required by spec-039 Decision 4.
+raises as required by spec-039 Decision 7.
 
 ``make_kind_converter`` builds converters for fixed annotations and kinds.
 """

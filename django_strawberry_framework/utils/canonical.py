@@ -15,8 +15,10 @@ halves of that read are where a walk stops being trustworthy:
   deterministically, and a bare ``repr`` sort key that returns a CONSTANT
   collapses distinct values onto one sort key.
 
-The consumer is ``utils/inputs.py``, which canonicalizes ``Meta`` field-name
-declarations through both reads rather than spelling them per walk.
+``utils/inputs.py`` canonicalizes ``Meta`` field-name declarations through both
+reads rather than spelling them per walk, and ``utils/input_values.py`` reads a
+filter or order input's ``dict`` and ``list`` values through
+``base_container_values``.
 """
 
 from __future__ import annotations

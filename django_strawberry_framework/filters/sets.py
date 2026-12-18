@@ -6008,7 +6008,7 @@ class FilterSet(
             raise ConfigurationError(
                 f"FilterSet {cls.__qualname__}: logical branch {wire_key!r} takes "
                 f"filter inputs, got a {introspection.kind(element)} ({element!r}). Each "
-                "clause must be a mapping or filter-input object, not a scalar.",
+                "clause must be a dict or filter-input object, not a scalar.",
             )
 
     @classmethod
@@ -6073,7 +6073,7 @@ class FilterSet(
             # Related branches share the guard; none may answer with rows.
             raise ConfigurationError(
                 f"FilterSet {cls.__qualname__}: the filter input must be a "
-                f"mapping or a filter-input object, got a "
+                f"dict or a filter-input object, got a "
                 f"{introspection.kind(input_value)} ({input_value!r}). "
                 "A non-walkable input would silently drop every predicate and "
                 "skip every check_* permission gate.",

@@ -6653,7 +6653,7 @@ def test_run_permission_checks_recurses_into_logical_branches(
             [{"or_": {"name": "foo"}}, {"and_": ["bad_scalar"]}, {"not_": [{"name": "foo"}]}],
             [
                 "takes a list of filter inputs",
-                "must be a mapping or filter-input",
+                "must be a dict or filter-input",
                 "takes a single filter input",
             ],
             strict=True,
@@ -10334,7 +10334,7 @@ def test_collect_nested_visibility_querysets_async_skips_none_child_branch() -> 
             ],
             [
                 "takes a list of filter inputs",
-                "must be a mapping or filter-input",
+                "must be a dict or filter-input",
                 "takes a single filter input",
             ],
             strict=True,

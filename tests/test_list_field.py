@@ -19,7 +19,7 @@ non-DjangoType / unregistered / directives / ``max_rows`` /
 ``trusted_max_rows`` / a definition that is not the registry's exact object.
 
 Helper mechanics GraphQL ``Int`` coercion never supplies: exact-int rejection of
-subclasses, unprintable large ints, pickle / repr of ``ListArgumentError``,
+subclasses, pickle / repr of ``ListArgumentError``,
 ``_ListArguments`` immutability, the omitted-args policy-free path, signature
 synthesis, wire-name fallback without an executable schema, and malformed
 published metadata. The consumer argument matrix is the live sync suite.

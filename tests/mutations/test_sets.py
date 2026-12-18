@@ -900,11 +900,11 @@ def test_bind_merges_consumer_partial_input_class_for_update() -> None:
 
 
 def test_bind_rejects_raw_pk_relation_override_for_relay_target() -> None:
-    """A raw-pk relation override for a Relay-Node target raises at bind (Decision 10).
+    """A raw-pk relation override for a Relay-Node target raises at bind (Decision 6).
 
     ``Category`` has a primary Relay-Node type, so the generated ``category_id`` input
     is a ``strawberry.ID`` decoded as a GlobalID, type-checked AND visibility-checked
-    through ``Category``'s ``get_queryset`` (Decision 10) at decode. A consumer
+    through ``Category``'s ``get_queryset`` (Decision 8) at decode. A consumer
     ``input_class`` declaring ``category_id: int`` (a raw pk) publishes an ``Int`` the
     GlobalID decode can never read, so every request would be the invalid-relation
     ``FieldError``. The bind rejects it fail-loud.
@@ -929,12 +929,13 @@ def test_bind_rejects_raw_pk_relation_override_for_relay_target() -> None:
 
     assert CreateItem in iter_mutations()
 
-    with pytest.raises(ConfigurationError, match="diverges from the generated input"):
+    with pytest.raises(ConfigurationError, match="diverges from the generated input") as exc:
         finalize_django_types()
+    assert "(spec-036 Decision 6)" in str(exc.value)
 
 
 def test_bind_rejects_raw_pk_relation_override_on_partial_input() -> None:
-    """The type-lock applies to ``partial_input_class`` (update) too (Decision 10)."""
+    """The type-lock applies to ``partial_input_class`` (update) too (Decision 6)."""
     declare_products_primaries()
 
     @strawberry.input
@@ -949,8 +950,9 @@ def test_bind_rejects_raw_pk_relation_override_on_partial_input() -> None:
 
     assert UpdateItem in iter_mutations()
 
-    with pytest.raises(ConfigurationError, match="diverges from the generated input"):
+    with pytest.raises(ConfigurationError, match="diverges from the generated input") as exc:
         finalize_django_types()
+    assert "(spec-036 Decision 6)" in str(exc.value)
 
 
 def test_bind_rejects_strawberry_parsed_globalid_relation_override() -> None:

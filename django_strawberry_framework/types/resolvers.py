@@ -205,8 +205,9 @@ def _check_n1(
     """Strictness: warn or raise if the relation is not planned and would lazy-load.
 
     ``kind`` is required (keyword-only) and accepts the ``relation_kind``
-    of the field being resolved. ``"many"`` and ``"reverse_many_to_one"``
-    use the many-side cache check; the special ``"connection_to_attr"``
+    of the field being resolved. ``"many"``, ``"reverse_many_to_one"`` and
+    ``"generic"`` (``utils/relations.py::is_many_side_relation_kind``) use the
+    many-side cache check; the special ``"connection_to_attr"``
     value (spec-033 Decision 8) probes nothing, because its caller has
     already decided the windowed page was not served; every other known
     relation shape uses the single-valued cache check.
@@ -259,9 +260,10 @@ def _check_n1(
     ``key in planned`` short-circuit is bypassed so the lazy-load probe runs even
     for a relation the plan recorded as planned. ``forward_resolver`` sets it when
     FK-id elision turned out unsafe (the consumer ``.only(...)`` deferred the FK
-    column): the relation IS in ``planned`` because the elision branch recorded
-    it, but the access will genuinely lazy-load, so strictness must see it rather
-    than mistake the planned key for a satisfied relation. The loaded common path
+    column, or the target model refused the pk-only stub): the relation IS in
+    ``planned`` because the elision branch recorded it, but the access will
+    genuinely lazy-load, so strictness must see it rather than mistake the planned
+    key for a satisfied relation. The loaded common path
     never reaches this call with the flag set, so it stays a no-op there.
     """
     context = getattr(info, "context", None)
@@ -753,7 +755,8 @@ def _make_relation_resolver(
         if elisions and key in elisions:
             # spec-035 Decision 5: ``_build_fk_id_stub`` returns
             # ``_FK_ELISION_UNSAFE`` when the FK column is deferred (a consumer
-            # ``.only(...)`` that dropped it). Treat that as not-elided and fall
+            # ``.only(...)`` that dropped it) or the target model refuses the
+            # pk-only stub. Treat that as not-elided and fall
             # through to the normal resolve so ``_check_n1`` (strictness) sees
             # the access instead of a silent per-row lazy load.
             stub = _build_fk_id_stub(root, field_meta)

@@ -211,7 +211,7 @@ debug implementation:
   configuration seam already demonstrated by [`GOAL.md`][goal]'s canonical
   schema (`extensions=[lambda: _optimizer]`). Per-operation extension
   construction (Strawberry `0.316.0` and later, inside the package's
-  `strawberry-graphql>=0.322.2` floor) follows that foundation instead of
+  `strawberry-graphql>=0.328.0` floor) follows that foundation instead of
   building a compatibility runtime around an old engine race. This supports
   success criterion 7 (remove the source package) and the explicit non-goals
   "direct port of Graphene internals" and "Graphene compatibility runtime".
@@ -304,7 +304,7 @@ Each top-level item maps to one commit / PR.
 - [ ] **Slice 1 — `extensions/` subpackage + `extensions/debug.py` + split
   live/mechanics tests**
   - [ ] **Per-operation extension construction is a dependency floor.** The
-        package's `strawberry-graphql` floor (`>=0.322.2` in
+        package's `strawberry-graphql` floor (`>=0.328.0` in
         `[project].dependencies`) includes Strawberry `0.316.0`'s per-operation
         construction of class/factory entries in `Schema.get_extensions()`;
         earlier releases cache the sync extension list on
@@ -312,7 +312,7 @@ Each top-level item maps to one commit / PR.
         instance whose `execution_context` races across requests. The floor is
         durably exercised: the minimum-support CI nodes in
         [`.github/workflows/django.yml`][workflow-django] force-install exactly
-        `strawberry-graphql==0.322.2` with coverage disabled (the latest node
+        `strawberry-graphql==0.328.0` with coverage disabled (the latest node
         keeps the coverage gate), and the suite there includes the concurrent
         sync isolation test
         ([Decision 6](#decision-6--opt-in-shape-pass-the-class--one-fresh-instance-per-operation-requires-strawberry-03160)).
@@ -1166,7 +1166,7 @@ object; a factory that builds a fresh instance is equivalently correct, and is
 how the spec-048 acknowledgement is spelled). From Strawberry `0.316.0`,
 non-instance entries are invoked per operation
 ([`strawberry/schema/schema.py`][venv-schema] `::Schema.get_extensions`), so
-each operation gets a fresh instance; the package's `strawberry-graphql>=0.322.2`
+each operation gets a fresh instance; the package's `strawberry-graphql>=0.328.0`
 floor includes that release.
 
 Grounds:
@@ -2089,7 +2089,7 @@ coverage-owning node — remain the sole owners of the 100% gate.
     with **no ORM work in the executor threads**; isolation is proved by each
     response carrying only its own exception marker, distinct per-thread
     wrapper identities, and each thread-local wrapper's restored flag. Run in
-    the isolated `strawberry-graphql==0.322.2` floor environment as well as
+    the isolated `strawberry-graphql==0.328.0` floor environment as well as
     the normal suite — selected by **node id**, never a copied script, with
     the coverage-free `-o addopts=...` override. This is the regression that
     fails under the old cached `_sync_extensions` lifecycle; it does not
@@ -2259,7 +2259,7 @@ through these gets its own targeted unit — named owner, never a blanket claim.
   future Strawberry release could reorder — the failure mode is caught loudly
   by scenarios 1, 5, 11, and 22 under a refreshed lock. **Preferred answer:**
   accept; `uv.lock` plus the regression tests pin the resolved version's
-  semantics, and the `>=0.322.2` lower bound excludes the known cached-sync
+  semantics, and the `>=0.328.0` lower bound excludes the known cached-sync
   lifecycle (an open bound cannot itself "pin" future semantics —
   [Decision 6](#decision-6--opt-in-shape-pass-the-class--one-fresh-instance-per-operation-requires-strawberry-03160)).
 - **`queries_log` eviction under pathological operations.** An operation
@@ -2326,10 +2326,10 @@ through these gets its own targeted unit — named owner, never a blanket claim.
 - [ ] `from django_strawberry_framework.extensions import DjangoDebugExtension`
       resolves; nothing is added to the package root
       ([Decision 5](#decision-5--symbol-and-home-djangodebugextension-in-extensionsdebugpy-exported-from-the-extensions-subpackage--never-the-package-root)).
-- [ ] **No new dependency is added**; the `strawberry-graphql>=0.322.2`
+- [ ] **No new dependency is added**; the `strawberry-graphql>=0.328.0`
       floor in `[project].dependencies` includes per-operation extension
       construction, concurrent sync isolation passes at that exact floor, and
-      the floor is durably exercised by CI nodes force-installing `0.322.2`
+      the floor is durably exercised by CI nodes force-installing `0.328.0`
       ([`.github/workflows/django.yml`][workflow-django]).
 - [ ] The split tests cover the [Test plan](#test-plan):
       `examples/fakeshop/test_query/test_debug_extension_api.py` owns real

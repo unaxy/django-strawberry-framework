@@ -170,7 +170,11 @@ def test_make_declaration_registry_dedupes_and_rejects_post_finalize() -> None:
     assert registry.get(product_models.Item) is ItemType
 
     finalize_django_types()
-    with pytest.raises(ConfigurationError, match=r"ProbeFlavor .* after finalization"):
+    remedy = (
+        r"ProbeFlavor Probe after finalization; declare it before finalize_django_types\(\), "
+        r"or call registry\.clear\(\) first if this is a test\."
+    )
+    with pytest.raises(ConfigurationError, match=remedy):
         reg.register(Probe)
 
 
@@ -741,7 +745,7 @@ def test_every_flavor_propagates_what_a_consumer_fields_iterator_raises(flavor: 
 
 
 _NO_DELETE_NOTE = (
-    "(This flavor has no delete pipeline - declare a 036 DjangoMutation with "
+    "(This flavor has no delete pipeline - declare a DjangoMutation with "
     "operation='delete' instead.)"
 )
 

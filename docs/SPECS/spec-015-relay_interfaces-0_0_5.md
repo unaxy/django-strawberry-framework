@@ -183,7 +183,7 @@ class BookType(DjangoType):
 
     @classmethod
     def get_queryset(cls, queryset, info):
-        user = getattr(info.context, "user", None)
+        user = getattr(getattr(info.context, "request", None), "user", None)
         if user and user.is_staff:
             return queryset
         return queryset.filter(is_private=False)

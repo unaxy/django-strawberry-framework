@@ -158,7 +158,7 @@ Rationale companion — the rejected `0.0.8` alternative: [Decision 4][rationale
 
 ## Edge cases and constraints
 
-- **`connections[…]` state is mutated by the tests and restored.** The suite assigns `connections["default"].cursor` and the other disallowed methods, restoring in `try/finally` or through `monkeypatch`. The sentinel technique is the load-bearing part: `_DatabaseFailure(mock.sentinel.…)` stands in for Django's own wrapper.
+- **`connections[…]` state is mutated by the tests and restored.** The suite assigns `connections["default"].cursor` and the other disallowed methods, restoring in `try/finally` or through `monkeypatch`. The load-bearing part is Django's own `_DatabaseFailure`: the suite installs one over the real method, directly or by running Django's `_add_databases_failures` / `_remove_databases_failures` pair through `tests/_idioms.py`.
 - **`docs/TREE.md` is a downstream consumer** of the module summary lines of `django_strawberry_framework/testing/_wrap.py` and `tests/testing/test_wrap.py`. A docstring edit to either is followed by a regenerate.
 
 ## Test plan

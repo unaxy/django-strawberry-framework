@@ -2,7 +2,7 @@ term,anchor,notes
 Response-extensions debug middleware,response-extensions-debug-middleware,the subject entry
 DjangoDebugExtension,djangodebugextension,the public opt-in SchemaExtension symbol and extensions-subpackage import path
 Strawberry extension lifecycle,strawberry-extension-lifecycle,on_operation teardown + get_results response-metadata contract across sync and async execution colors
-Per-operation extension isolation,per-operation-extension-isolation,class-form opt-in; per-operation state bound through _OperationBoundExtension; the strawberry-graphql floor (>=0.322.2) includes 0.316.0's per-operation construction
+Per-operation extension isolation,per-operation-extension-isolation,class-form opt-in; per-operation state bound through _OperationBoundExtension; the strawberry-graphql floor (>=0.328.0) includes 0.316.0's per-operation construction
 Debug payload availability,debug-payload-availability,when extensions.debug exists; executed operations versus parse/validation failures and coerced recovery
 Response-extension merge semantics,response-extension-merge-semantics,extensions-map list-order merge and the later-writer-wins debug-key collision rule
 Django debug-cursor capture,django-debug-cursor-capture,force_debug_cursor + queries_log fidelity mechanism; the mechanism is independent of settings.DEBUG while publication is gated by spec-048's fail-closed gate

@@ -65,7 +65,9 @@ def get_context_value(context: object, key: str, default: object = None) -> obje
     - ``dict`` instances (and subclasses) take the mapping branch via
       ``context.get(key, default)``; this matches Strawberry's normal
       usage and lets ``Box``-style dict subclasses that *also* expose
-      attribute access still resolve through ``__getitem__`` first.
+      attribute access still resolve through the mapping first (through
+      the subclass's own ``get``; one overriding only ``__getitem__`` is
+      read by ``dict.get``, which does not call it).
       Values stashed by code outside this module via ``setattr`` on a
       dict subclass are intentionally invisible to this branch - the
       read helper preserves write/read symmetry with
@@ -132,7 +134,7 @@ def stash_on_context(context: object, key: str, value: object) -> None:
     dict-first dispatch routes it through the mapping write path).
 
     A stash that cannot land is not a silent loss of a bound: every
-    consumer of a stashed value falls back to a *bounded* default when the
+    resource-policy read of a stashed value falls back to a *bounded* default when the
     read misses (``resource_policy.py::policy_from_info`` returns the
     package default policy, not "unbounded"), so a frozen context degrades
     to the package default rather than to no policy at all.

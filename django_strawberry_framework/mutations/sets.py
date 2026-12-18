@@ -502,7 +502,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
                     "when omitted.",
                 )
             # Lock each relation override to a Relay target to the generated id's
-            # ``strawberry.ID`` core and container shape (spec-036 Decision 10) before the
+            # ``strawberry.ID`` core and container shape (spec-036 Decision 6) before the
             # remainder is built. It runs here, not at class creation, because the Relay
             # check reads ``registry.get``, populated only at finalization; which relations
             # are locked is the decode's own ``relation_takes_global_id`` rule, and the list
@@ -537,7 +537,7 @@ class DjangoMutation(metaclass=DjangoMutationMetaclass):
                         f"{introspection.name(field.related_model)} has a primary Relay-Node "
                         f"type, so the {kind} relation input is {expected} - the raw id string, "
                         "decoded, type- and visibility-checked by the package (spec-036 "
-                        "Decision 10). Another core type either cannot carry the id string "
+                        "Decision 6). Another core type either cannot carry the id string "
                         "(every id is an invalid relation) or, as relay.GlobalID, is parsed by "
                         "Strawberry before the decode (a malformed id is a top-level error, not "
                         "the relation FieldError); a divergent container shape rejects every id "

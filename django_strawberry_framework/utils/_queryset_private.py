@@ -7,8 +7,8 @@ attributes that django-stubs does not declare, so every direct access is an
 unknown attribute to the type checker. Each one is spelled here once, under the
 type Django stores, and every caller goes through these functions instead of
 the attribute. A slot read or written through the instance ``__dict__``
-(``instance_state``) needs no attribute access, so a single-caller one is
-spelled at that caller.
+(``instance_state``) needs no attribute access, so it may be spelled at its
+callers instead.
 
 Only Django's own fetch modes are admitted (``is_django_fetch_mode``), so the write
 pipeline's base-manager read carries only a mode Django defines.

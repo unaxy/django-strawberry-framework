@@ -459,7 +459,7 @@ own check because it must stay safe for an internal caller with no factory in fr
 Runtime package rejections use one type, exported from the package root so a consumer can catch it:
 
 ```python
-class ListArgumentError(GraphQLError, DjangoStrawberryFrameworkError):
+class ListArgumentError(_PickledByArguments, GraphQLError, DjangoStrawberryFrameworkError):
     ...
 ```
 
@@ -471,10 +471,10 @@ would be unused and `RUF100`, which [`pyproject.toml`][pyproject] selects throug
 block, would reject the file. The precedent this class follows is the dual-base shape and the
 pickle contract, not the neighbour's noqa comment.
 
-Like that precedent and the package's other dual-base errors, the concrete class defines
-`__reduce__` to preserve its constructor arguments and instance state across pickle round
-trips; default pickling is not trusted across the `GraphQLError` plus package-error
-inheritance shape. The reduce tuple is the class, the complete constructor argument list, and
+Like that precedent, the concrete class inherits `__reduce__` from
+`django_strawberry_framework/exceptions.py::_PickledByArguments` to preserve its constructor
+arguments and instance state across pickle round trips; default pickling is not trusted across
+the `GraphQLError` plus package-error inheritance shape. The reduce tuple is the class, the complete constructor argument list, and
 the instance dictionary. `extensions` is a `GraphQLError` slot rather than an
 instance-dictionary entry, so the reconstructing `__init__` rebuilds it from those arguments
 rather than carrying it in the state mapping.
@@ -669,11 +669,11 @@ list-field input walker. One list-argument normalizer
 available and before any queryset slicing. It treats `None` and `strawberry.UNSET` as omission,
 requires an EXACT `int` (which rejects `bool` and every other subclass, so no consumer `__lt__` /
 `__gt__` / `__format__` can run inside the range checks or the error rendering), and performs
-the cap checks in the table above. Every numeric value the rejection wording interpolates
-renders through `truth.render`, so an integer CPython refuses to stringify cannot replace the
-typed error with a raw `ValueError`. It validates `offset` before `limit`, matching the
-argument table and SDL order, so a direct call with both values invalid has one
-deterministic first failure.
+the cap checks in the table above. A value that is not an exact `int` renders through
+`django_strawberry_framework/utils/introspection.py::describe`; every other numeric value the
+rejection wording interpolates is an exact `int` the boundary admitted, rendered with `repr`. It
+validates `offset` before `limit`, matching the argument table and SDL order, so a direct call
+with both values invalid has one deterministic first failure.
 
 The record answers distinct questions with distinct fields, and no consumer of one reads
 another as a proxy for it. The `window` fields (`offset`, `limit`) say which rows are
@@ -2244,14 +2244,14 @@ sync or async HTTP request cannot isolate:
   importing `django_strawberry_framework` alone does not import the orders subpackage
   (`tests/base/test_init.py::test_orders_submodule_not_imported_at_package_root`);
 - direct-call non-integer, bool, and `int`-subclass rejection, including a hostile subclass
-  whose comparison and formatting hooks never fire, and an integer too large for CPython to
-  stringify (`test_normalize_list_arguments_rejects_int_subclasses_before_their_hooks_can_run`,
-  `test_normalize_list_arguments_renders_an_unprintable_large_int_without_raising`,
+  whose comparison and formatting hooks never fire
+  (`test_normalize_list_arguments_rejects_int_subclasses_before_their_hooks_can_run`,
   `test_normalize_list_arguments_rejects_values_graphql_int_never_supplies`,
   `test_list_field_direct_call_safe_non_integer_rendering`);
-- `ListArgumentError.__reduce__` preserving constructor arguments, extensions, and instance
-  state across a pickle round trip (`test_list_field_error_pickle_round_trip`), and an unknown
-  reason refused (`test_list_argument_error_rejects_an_unknown_reason_and_renders_bools`);
+- `ListArgumentError`'s inherited `__reduce__` preserving constructor arguments, extensions,
+  and instance state across a pickle round trip (`test_list_field_error_pickle_round_trip`),
+  and an unknown reason refused
+  (`test_list_argument_error_rejects_an_unknown_reason_and_renders_bools`);
 - direct-call schema-name fallback and argument-definition lookup
   (`test_list_field_direct_call_schema_name_fallback_and_definition_lookup`);
 - error-lazy wire-name resolution: neither a valid normalization nor a rejection invokes the

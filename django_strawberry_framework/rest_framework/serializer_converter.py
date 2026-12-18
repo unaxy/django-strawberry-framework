@@ -16,7 +16,7 @@ read enum. The two key spaces -
 DRF ``serializers.Field`` here, ``models.Field`` on the read side - stay strictly
 separate.
 
-**Fail-loud dispatch (spec-039 Decision 4).** Dispatch rides the shared
+**Fail-loud dispatch (spec-039 Decision 7).** Dispatch rides the shared
 ``utils/converters.py::convert_with_mro`` skeleton: ordered ``isinstance``
 prechecks (including relation / file / list / multi-choice kinds), then the scalar
 registry MRO walk, then a RAISING fallthrough. It is deliberately NOT ``functools.singledispatch``

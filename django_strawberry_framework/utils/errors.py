@@ -6,8 +6,8 @@ resolver is not the utility module for the form, serializer, auth, and future
 write flavors):
 
 - ``FieldError`` / ``NON_FIELD_ERROR_KEY`` - the public envelope member type
-  and its ``"__all__"`` non-field sentinel (re-exported by
-  ``mutations/inputs.py``, the ``mutations`` package and the package root);
+  and its ``"__all__"`` non-field sentinel (``FieldError`` is re-exported by the
+  ``mutations`` package and the package root);
 - ``field_error`` - the single ``FieldError`` leaf constructor;
 - ``relation_field_error`` - the uniform relation-decode error;
 - ``validation_error_to_field_errors`` - the Django ``ValidationError`` mapper;
@@ -235,7 +235,7 @@ class FieldError:
 # Framework ``"invalid"`` deliberately COLLIDES with Django's and DRF's own
 # ``"invalid"`` on the wire - a client cannot tell a framework relation-decode
 # rejection from a Django field-validation one by code alone, and that is the
-# established shape, not an oversight to fix here.
+# established shape.
 #
 # These are constants, not an ``Enum``, and ``codes=`` arguments are NOT
 # validated against them: ``FieldError.codes`` is ``list[str]`` on the wire and
@@ -256,9 +256,8 @@ FIELD_ERROR_CODE_TRUNCATED = "truncated"
 # framework ``GraphQLError`` carries so a client can act on a rejection without
 # parsing prose. ``resource_policy.py::RESOURCE_LIMIT_ERROR_CODE`` is the
 # established public spelling and stays exported from there (it is already in
-# the package root's ``__all__``); the codes below had no owner at all and were
-# re-typed as literals at each raise site, with the convention itself
-# transmitted only through docstrings.
+# the package root's ``__all__``); the codes below are spelled here once, and each
+# raise site reads its constant.
 GLOBALID_INVALID_ERROR_CODE = "GLOBALID_INVALID"
 GLOBALID_UNVALIDATABLE_ERROR_CODE = "GLOBALID_UNVALIDATABLE"
 FILTER_INVALID_ERROR_CODE = "FILTER_INVALID"
@@ -278,7 +277,7 @@ def coded_error_extensions(code: str, **detail: object) -> dict[str, object]:
     Layering: this owns the SHAPE, never the vocabulary of any one subsystem -
     ``errors.py`` sits below ``filters/`` and ``relay.py`` and must never import
     from them. Codes flow downward: a subsystem's code constant either lives
-    here (the four below) or stays at its own owner and is passed in.
+    here (the four above) or stays at its own owner and is passed in.
     """
     return {"code": code, **detail}
 
@@ -662,8 +661,8 @@ def _unstorable_leaf(path: str, text: str) -> UnstorableText | None:
     return None
 
 
-#: The message a value the database cannot bind answers (``refuses_utc_offset``,
-#: ``refuses_numeric_format``).
+#: The message a value the database cannot bind or store answers, on a filter and on a
+#: write.
 UNBINDABLE_TEMPORAL_MESSAGE = "Enter a value the database can represent."
 
 #: The message a datetime the current time zone cannot present answers: a form widget that
@@ -882,8 +881,9 @@ def unstorable_temporal(column: object, value: object, using: Callable[[], str])
       (``refuses_utc_offset``).
     - an aware datetime on a backend that stores the instant itself
       (``features.supports_timezones``: PostgreSQL), whose wall clock in the session
-      time zone (``connection.timezone_name``: ``UTC`` under ``USE_TZ``, else
-      ``TIME_ZONE``) leaves years 1..9999. PostgreSQL stores it, but the driver cannot
+      time zone (``connection.timezone_name``: under ``USE_TZ`` the alias's
+      ``DATABASES[alias]["TIME_ZONE"]``, ``UTC`` when unset; else ``TIME_ZONE``)
+      leaves years 1..9999. PostgreSQL stores it, but the driver cannot
       load it back as a Python datetime, so the write pipeline's re-fetch of the saved
       row would raise. The zone's offset is read at the value's own wall clock, so no
       intermediate UTC value can overflow where the session's wall clock does not.

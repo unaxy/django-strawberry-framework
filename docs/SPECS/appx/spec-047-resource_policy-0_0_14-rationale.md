@@ -126,7 +126,7 @@ escapes it. Upstream's `BaseGraphQLTransportWSHandler.run_operation` then catche
 hands it to `handle_task_exception`, and sends `complete`.
 
 *The version-drift evidence for "state the behaviour, never the private method name".* The
-declared floor is `strawberry-graphql>=0.322.2` with no ceiling, and upstream has moved this
+declared floor is `strawberry-graphql>=0.328.0` with no ceiling, and upstream has moved this
 seam between releases: the private implementation was `_subscribe` at `0.316.0` and is
 `_stream` at `0.323.2`, and the public attribute a handler dispatches through moved from
 `subscribe` to `stream` at `0.319.0`. [`spec-046`][spec-046]'s stop-aware result source wraps

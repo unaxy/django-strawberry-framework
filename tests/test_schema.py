@@ -986,7 +986,7 @@ _GENERATED_NAME_CLASHES = [
             _LOCALS.format("_set_member_split", "BookFilterSet"),
         ),
         "A member's nested input name joins the set name and the member's PascalCase stem, "
-        "so another set/member split spells the same name.",
+        "so another set/member split, or one set name in two modules, spells the same name.",
         id="set-member-split",
     ),
     pytest.param(
@@ -997,7 +997,7 @@ _GENERATED_NAME_CLASHES = [
             _LOCALS.format("_range_split", "BookFilterSet"),
         ),
         "A member's nested input name joins the set name and the member's PascalCase stem, "
-        "so another set/member split spells the same name.",
+        "so another set/member split, or one set name in two modules, spells the same name.",
         id="range-split",
     ),
     pytest.param(

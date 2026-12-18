@@ -165,7 +165,8 @@ def require_session(request: object, transport: Transport) -> SessionBase:
         raise ConfigurationError(
             f"The auth session boundary has no session for the {transport.value} transport; "
             "install Django's SessionMiddleware (and, for Channels, wrap the scope in "
-            "AuthMiddlewareStack) so login/logout can mutate a real session.",
+            "SessionMiddlewareStack or AuthMiddlewareStack) so login/logout can mutate a "
+            "real session.",
         )
     # ``SessionMiddleware`` (Django's, or Channels') installs the engine's
     # ``SessionStore``, a ``SessionBase``.
@@ -188,11 +189,11 @@ def scope_session_lock(adapter: ChannelsRequestAdapter) -> asyncio.Lock:
     The router's async consumer always runs a scope on one persistent loop, while
     two ``async_to_sync`` hops need not share a loop, so a scope reused across
     bridged calls could see a cross-loop ``RuntimeError`` instead of serializing.
-    The sync-bridge arm must therefore only ever see single-operation (per-request)
-    scopes - a directly-invoked ``SyncGraphQLHTTPConsumer`` builds a new scope per
-    request, whose bridged hops run one at a time, so its lock is never contended
-    from two loops. Long-lived multiplexed scopes (WebSocket) only ever reach the
-    native async body, never the bridge.
+    The sync-bridge arm must therefore only ever see per-request scopes - a
+    directly-invoked ``SyncGraphQLHTTPConsumer`` builds a new scope per request (a
+    batched request's operations share it), whose bridged hops run one at a time, so
+    its lock is never contended from two loops. Long-lived multiplexed scopes
+    (WebSocket) only ever reach the native async body, never the bridge.
     """
     scope = require(adapter.scope, is_mutable_mapping)
     return scope_singleton(scope, _SCOPE_LOCK_KEY, factory=asyncio.Lock)

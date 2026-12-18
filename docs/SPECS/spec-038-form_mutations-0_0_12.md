@@ -512,10 +512,10 @@ the model-construct + `full_clean()` heart.
   of the first four and points `resolve_sync` at the form pipeline through its
   `_resolver_module` / `_resolver_entry`, which `resolve_async` runs in one
   `sync_to_async` call.
-  [`mutations/inputs.py`][mutations-inputs] carries the public
-  [`FieldError`][glossary-fielderror-envelope] type, the `build_payload_type`
-  wrapper (the uniform `node` / `result` slot via `payload_object_slot`), and the
-  `NON_FIELD_ERROR_KEY = "__all__"` sentinel.
+  [`mutations/inputs.py`][mutations-inputs] carries the `build_payload_type`
+  wrapper (the uniform `node` / `result` slot via `payload_object_slot`) over the
+  public [`FieldError`][glossary-fielderror-envelope] type, which `utils/errors.py`
+  defines beside the `NON_FIELD_ERROR_KEY = "__all__"` sentinel.
   [`mutations/resolvers.py`][mutations-resolvers] carries the helpers the form
   pipeline calls rather than re-implements: `run_write_pipeline_sync` (the
   one-`transaction.atomic()` skeleton), `locate_instance`, `authorize_or_raise`,
@@ -982,7 +982,8 @@ denial is a top-level `GraphQLError`, never a payload (`036` Decision 15). The
 side-effect hook is **`perform_mutate(self, form, info) -> None`**: the default calls
 `form.save()` when the form exposes it (a `ModelForm` would, but the plain flavor is
 for non-`ModelForm` forms) and is otherwise a no-op; a consumer overrides it for the
-real action (send mail, enqueue a job) and returns `None`. The payload shape does not
+real action (send mail or enqueue a job, each scheduled with `transaction.on_commit(...)`)
+and returns `None`. The payload shape does not
 mirror input narrowing (there are no output fields to narrow), has no nullable
 ambiguity (`ok` is non-null, `errors` is the non-null list of non-null `FieldError`),
 and needs no per-field descriptions.

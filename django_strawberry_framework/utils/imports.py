@@ -1,9 +1,11 @@
 """Import helpers for best-effort, loaded-only, and guarded optional-dependency lookups.
 
-The single owner for the package's "reach into a module that may not be
+The owner for the package's "reach into a module that may not be
 importable / may not be loaded" patterns. New optional-import handling (a
 partially-installed extra, a sidecar package absent from a build) belongs
-here, not inline at a new call site.
+here, not inline at a new call site. One optional-dependency import is handled
+inline: ``routers.py::_build_router_class_uncached`` names a present-but-broken
+``channels`` install after ``require_channels`` passed.
 """
 
 from __future__ import annotations

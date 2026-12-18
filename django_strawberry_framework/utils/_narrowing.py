@@ -28,7 +28,7 @@ that is not really a ``str``).
 
 ``is_class`` asks the same of ``type``, and ``is_real_instance`` of any class handed to it: a
 Django lazy proxy forwards ``__class__`` and passes ``isinstance(proxy, type)``, yet
-``issubclass`` refuses it. ``class_namespace`` and
+``issubclass(type(proxy), type)`` refuses it. ``class_namespace`` and
 ``instance_state`` are ``vars``, typed ``Mapping[str, object]`` for a class's own namespace
 and ``dict[str, object]`` for an instance's ``__dict__``.
 

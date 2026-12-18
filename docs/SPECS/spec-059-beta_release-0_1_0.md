@@ -161,7 +161,7 @@ is a distinct gate.
         sharded `FAKESHOP_SHARDED=1` rows) green.
   - [ ] Local floor/ceiling spot-checks in **isolated** venvs (never the
         shared `.venv`): the pinned floor row
-        (`Django==5.2.16`, `strawberry-graphql==0.322.2`, Python 3.10) and
+        (`Django==5.2.16`, `strawberry-graphql==0.328.0`, Python 3.10) and
         the newest row (Django `latest` on Python 3.14, with `6.1.*` rows
         on 3.12/3.13)
         ([Decision 5](#decision-5--matrix-verification-rides-the-existing-ci-matrix-plus-isolated-venvs)).
@@ -257,9 +257,9 @@ are Done); `0.0.16` — `056`
   records in [Risks](#risks-and-open-questions).
 - The supported matrix per `pyproject.toml`: Python `>=3.10`
   (classifiers 3.10–3.14), `Django>=5.2.16` (classifiers 5.2 / 6.0 / 6.1),
-  `strawberry-graphql>=0.322.2`, `django-filter>=25.2`. CI
+  `strawberry-graphql>=0.328.0`, `django-filter>=25.2`. CI
   (`.github/workflows/django.yml`) carries the pinned floor row
-  (`Django 5.2.16` / Python 3.10 / `strawberry 0.322.2`) through the newest
+  (`Django 5.2.16` / Python 3.10 / `strawberry 0.328.0`) through the newest
   rows (`6.1.*` on 3.12/3.13, `latest` on 3.14), each in single-DB and
   sharded (`FAKESHOP_SHARDED=1`) variants; the
   full matrix runs on `workflow_dispatch`.
@@ -466,7 +466,7 @@ and rot silently when skipped.
 `(Python, Django, Strawberry)` combination" requirement is discharged by
 (a) a full-matrix CI run — `workflow_dispatch` on
 `.github/workflows/django.yml`, which runs every row including the pinned
-floor (`Django==5.2.16` / Python 3.10 / `strawberry-graphql==0.322.2`) and
+floor (`Django==5.2.16` / Python 3.10 / `strawberry-graphql==0.328.0`) and
 the sharded `FAKESHOP_SHARDED=1` variants — and (b) two local spot-checks in
 **isolated** venvs (`uv venv /tmp/... && uv pip install --python <path>`):
 the floor row and the newest row (Django `latest` on Python 3.14; the

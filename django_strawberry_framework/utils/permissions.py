@@ -317,8 +317,9 @@ def invoke_permission_method(
     never errors, the same authorization no-op the async guard closes -- so a
     non-callable non-``None`` slot is a ``ConfigurationError``. The slot read is
     the consumer class's own attribute lookup, so a descriptor that raises
-    propagates. A ``None`` slot stays indistinguishable from an absent one (the
-    ``getattr`` default) and remains a silent no-op.
+    propagates, except ``AttributeError``, which reads as an absent gate (the
+    ``getattr`` default). A ``None`` slot stays indistinguishable from an absent
+    one and remains a silent no-op.
     """
     method_name = f"check_{flatten_lookup_path(field_path)}_permission"
     if fired is not None and method_name in fired:

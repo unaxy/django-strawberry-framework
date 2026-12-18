@@ -61,7 +61,8 @@ def apply() -> None:
             "Cannot apply django-strawberry-framework's Strawberry patch: "
             "ListConnection.resolve_connection no longer calls "
             f"strawberry.relay.types.{_EDGES_CHECK}. "
-            'Disable this patch with APPLY_UPSTREAM_PATCHES = {"strawberry": False} '
+            "Disable this patch with DJANGO_STRAWBERRY_FRAMEWORK = "
+            '{"APPLY_UPSTREAM_PATCHES": {"strawberry": False}} '
             "or use a supported Strawberry version.",
         )
     setattr(_relay_types, _EDGES_CHECK, _page_requested)

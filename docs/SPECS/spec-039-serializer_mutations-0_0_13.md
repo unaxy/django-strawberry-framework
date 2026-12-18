@@ -515,7 +515,7 @@ live-first mandate, so the resolver's reachable lines are covered by a real
   - [ ] **DRY / reuse** ([Cross-flavor reuse and DRY obligations](#cross-flavor-reuse-and-dry-obligations)):
     `_validate_meta` reuses `write_mixins.py::_validate_permission_classes`, the shared
     non-delete ops set (`mutations/operations.py::NON_DELETE_WRITE_OPERATIONS`, which
-    both flavors import), and the shared
+    both flavors check through `write_mixins.py::require_non_delete_operation`), and the shared
     `reject_unknown_meta_keys(name, meta, allowed)` typo-guard called with
     `_ALLOWED_SERIALIZER_META_KEYS`, then returns a `_ValidatedMutationMeta`; the
     field-sequence call is

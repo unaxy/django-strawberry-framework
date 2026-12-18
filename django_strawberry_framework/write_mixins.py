@@ -132,7 +132,7 @@ def require_non_delete_operation(base_label: str, name: str, meta: type[object])
         meta,
         allowed=NON_DELETE_WRITE_OPERATIONS,
         note=(
-            "(This flavor has no delete pipeline - declare a 036 DjangoMutation with "
+            "(This flavor has no delete pipeline - declare a DjangoMutation with "
             "operation='delete' instead.)"
         ),
     )
@@ -409,7 +409,8 @@ def make_declaration_registry(label: str) -> DeclarationRegistry[_DeclarationT]:
         if registry.is_finalized():
             raise ConfigurationError(
                 f"Cannot declare {label} {introspection.name(declaration_cls)} after finalization; "
-                "mutation declarations are import-time only (call registry.clear() first).",
+                "declare it before finalize_django_types(), or call registry.clear() first if "
+                "this is a test.",
             )
         # The ledger contract is idempotence by identity.
         if not any(entry is declaration_cls for entry in store):
@@ -592,7 +593,8 @@ def _validate_permission_classes(
       ``Promise`` counts, so a ``lazy(..., list)`` value too) or a bare class
       (forgot the enclosing sequence) -> ``ConfigurationError``: the contract is a
       *sequence* of permission classes.
-    - any other non-iterable -> ``ConfigurationError``.
+    - any other value whose class defines no ``__iter__`` (a ``__getitem__``-only
+      object included) -> ``ConfigurationError``.
     - each entry must be a **class exposing a callable ``has_permission``** (the
       shape ``check_permission`` instantiates + calls); an instance, a non-class
       value, or a class without ``has_permission`` -> ``ConfigurationError``

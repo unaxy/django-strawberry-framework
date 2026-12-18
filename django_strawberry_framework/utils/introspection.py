@@ -149,7 +149,8 @@ def describe(value: object) -> str:
 
     An ``int`` or ``str`` subclass other than ``bool`` renders through the builtin's own
     ``__repr__`` slot, so no subclass ``__repr__`` runs, and an int too long for CPython to
-    print reads ``an unprintable int`` instead of raising.
+    print reads ``an unprintable`` and its ``kind`` (``an unprintable int`` for an exact
+    ``int``) instead of raising.
     """
     if is_real_instance(value, int) and type(value) is not bool:
         try:

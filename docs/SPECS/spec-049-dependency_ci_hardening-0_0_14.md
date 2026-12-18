@@ -187,7 +187,7 @@ for advisories that have a fixed release — suppression, not remediation.
 ### Decision 2 — The exact-floor cell is a compatibility contract, not a deployment target
 
 The exact-floor matrix nodes in `django.yml` install `Django==5.2.16` on Python `3.10` and
-force-install `strawberry-graphql` at its declared floor (`0.322.2`). Push and pull-request
+force-install `strawberry-graphql` at its declared floor (`0.328.0`). Push and pull-request
 runs carry the single-DB node; manual dispatch adds the multi-DB one. Each carries a
 `compatibility_only: "1"` matrix key, which renders a `[compatibility floor]` suffix into the
 job name, and the matrix comment states what the cell does and does not assert.

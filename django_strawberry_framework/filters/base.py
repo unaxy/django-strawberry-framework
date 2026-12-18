@@ -2730,8 +2730,7 @@ def _slot_names_target(
     ``registry.definition_for_graphql_name``: decode must choose one definition from a
     name, while the filter already holds its target and only asks whether the slot is
     a spelling that target emits, so owners sharing a ``graphql_type_name`` (and one
-    filterset) each accept it. An id minted for one shared-name type that must stop
-    filtering the other re-opens this.
+    filterset) each accept it, so an id minted for one of them filters the other too.
     """
     strategy = definition.effective_globalid_strategy
     if "." in type_name:

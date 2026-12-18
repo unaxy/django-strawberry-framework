@@ -554,7 +554,7 @@ def test_a_scalar_json_filter_input_is_refused_before_any_row_is_served(
     schema = _schema(filterset, models.Branch, transport=transport)
     _refused(
         _post(schema, value, transport=transport),
-        f"FilterSet {filterset.__qualname__}: the filter input must be a mapping or a "
+        f"FilterSet {filterset.__qualname__}: the filter input must be a dict or a "
         f"filter-input object, got a {description}. A non-walkable input would silently "
         "drop every predicate and skip every check_* permission gate.",
     )
@@ -6373,7 +6373,7 @@ def test_permission_verdict_precedes_form_validation_for_the_same_invalid_input(
             "name",
             (
                 "logical branch 'not' takes filter inputs, got a str ('name'). Each clause "
-                "must be a mapping or filter-input object, not a scalar."
+                "must be a dict or filter-input object, not a scalar."
             ),
         ),
         (
@@ -6381,7 +6381,7 @@ def test_permission_verdict_precedes_form_validation_for_the_same_invalid_input(
             ["name"],
             (
                 "logical branch 'or' takes filter inputs, got a str ('name'). Each clause "
-                "must be a mapping or filter-input object, not a scalar."
+                "must be a dict or filter-input object, not a scalar."
             ),
         ),
         (
@@ -6389,7 +6389,7 @@ def test_permission_verdict_precedes_form_validation_for_the_same_invalid_input(
             [42],
             (
                 "logical branch 'and' takes filter inputs, got a int (42). Each clause must "
-                "be a mapping or filter-input object, not a scalar."
+                "be a dict or filter-input object, not a scalar."
             ),
         ),
     ],
@@ -6508,21 +6508,21 @@ def test_nested_logic_and_real_related_hops_share_the_same_depth_budget(transpor
             {"not": "name"},
             (
                 "logical branch 'not' takes filter inputs, got a str ('name'). Each clause "
-                "must be a mapping or filter-input object, not a scalar."
+                "must be a dict or filter-input object, not a scalar."
             ),
         ),
         (
             {"or": ["name"]},
             (
                 "logical branch 'or' takes filter inputs, got a str ('name'). Each clause "
-                "must be a mapping or filter-input object, not a scalar."
+                "must be a dict or filter-input object, not a scalar."
             ),
         ),
         (
             {"and": [42]},
             (
                 "logical branch 'and' takes filter inputs, got a int (42). Each clause must "
-                "be a mapping or filter-input object, not a scalar."
+                "be a dict or filter-input object, not a scalar."
             ),
         ),
     ],

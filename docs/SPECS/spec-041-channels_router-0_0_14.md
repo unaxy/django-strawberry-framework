@@ -274,9 +274,7 @@ genuinely-unreachable-live case, not a live-first weakening
         `ChannelsRequestAdapter`, a request-like adapter that **wraps** the
         original context value rather than replacing it: it exposes `.user` /
         `.session` / `.scope` from the resolved scope explicitly
-        (a read that blows up becoming a
-        [`ConfigurationError`][glossary-configurationerror] rather than escaping
-        raw) and **delegates every other attribute to the wrapped request via
+        (`.user` and `.session` read the scope's key, `None` when absent) and **delegates every other attribute to the wrapped request via
         `__getattr__`**, so user-code hooks reading `request.headers`,
         `request.COOKIES`, `request.path`, `request.method`, `request.consumer`,
         etc. keep working under Channels instead of raising `AttributeError` — the

@@ -144,8 +144,9 @@ class ActiveField:
     """One supplied, active top-level input field, classified.
 
     ``spec`` is the ``GeneratedInputFieldSpec`` from ``config.field_specs`` (``None`` when the
-    map has no entry -- a leaf consumer falls back to its own form-key rule, an
-    order consumer skips defensively). ``related_obj`` is the declared
+    map has no entry -- the permission walk then reads the set's fallback path
+    (``sets_mixins.py::ActiveInputPermissionMixin._permission_fallback_path``), and the
+    order normalizer adds no term for it). ``related_obj`` is the declared
     ``RelatedFilter`` / ``RelatedOrder`` instance for a ``RELATED`` field and
     ``None`` otherwise.
     """
@@ -208,7 +209,8 @@ def iter_active_fields(
     * the ``None`` / ``UNSET`` inactive-value skip (via
       ``is_inactive_value``), applied to the whole input and to each field;
     * the dict-vs-dataclass walk (via ``iter_input_items`` -- a non-walkable
-      input yields nothing);
+      top-level input yields nothing; a non-walkable element of the order side's
+      top-level list is refused);
     * the order side's top-level ``list[<T>]`` flattening
       (``handle_top_level_list``), recursing per element so each element's
       fields stream out in order;
@@ -235,7 +237,7 @@ def iter_active_fields(
                 continue
             if is_real_instance(element, list) or iter_input_items(element) is None:
                 raise ConfigurationError(
-                    "Order input list elements must be mapping or dataclass values; "
+                    "Order input list elements must be dict or dataclass values; "
                     f"received {introspection.kind(element)}.",
                 )
             yield from iter_active_fields(set_cls, element, config)

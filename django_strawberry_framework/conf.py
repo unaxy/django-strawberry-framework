@@ -71,8 +71,9 @@ APPLY_UPSTREAM_PATCHES_KEY = "APPLY_UPSTREAM_PATCHES"
 # views' request-body refusals do not read this setting.
 # ``apps.py::DjangoStrawberryFrameworkConfig.ready`` imports and calls each module's ``apply`` by
 # hand, so adding or retiring a module edits both lists, and a module missing from ``ready`` never
-# applies and nothing fails. With one module a name-to-applier table both read costs more than the
-# two one-line declarations; a second patch module makes that table the one inventory.
+# applies, which no load-time check catches. With one module a name-to-applier table both
+# read costs more than the two one-line declarations; a second patch module makes that table
+# the one inventory.
 UPSTREAM_PATCH_DEPENDENCIES = frozenset({"strawberry"})
 
 # Default nested-connection fetch strategy for ``DjangoOptimizerExtension``

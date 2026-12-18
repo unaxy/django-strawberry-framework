@@ -119,7 +119,7 @@ class ItemType(DjangoType):
 
     @classmethod
     def get_queryset(cls, queryset, info):
-        user = getattr(info.context, "user", None)
+        user = getattr(getattr(info.context, "request", None), "user", None)
         if user and user.is_staff:
             return queryset
         return queryset.filter(is_private=False)
@@ -334,7 +334,7 @@ class ItemType(DjangoType):
 
     @classmethod
     def get_queryset(cls, queryset, info):
-        user = getattr(info.context, "user", None)
+        user = getattr(getattr(info.context, "request", None), "user", None)
         if user and user.is_staff:
             return queryset
         if user and user.has_perm("products.view_item"):
@@ -456,7 +456,7 @@ This spec's slices add the following package modules and tests. Paths are relati
 - `django_strawberry_framework/types/base.py` — `DjangoType` base class. Owns the `__init_subclass__` pipeline that validates `Meta`, synthesizes annotations via `converters.py`, and registers the resulting type with `registry`; `strawberry.type` decoration is `types/finalizer.py::finalize_django_types`'s job, not this module's. Defines the default `get_queryset` classmethod, the `has_custom_get_queryset()` introspection helper, `ALLOWED_META_KEYS`, and `DEFERRED_META_KEYS`.
 - `django_strawberry_framework/optimizer/` — `DjangoOptimizerExtension` (Strawberry `SchemaExtension`) and the selection-tree walker behind it. Named here because this spec proposed the public name and the downgrade rule; the module's contents are owned by `spec-002-optimizer-0_0_2.md`.
 - `django_strawberry_framework/py.typed` — Empty PEP 561 marker so `mypy` and `pyright` consume our annotations from the installed wheel.
-- `django_strawberry_framework/__init__.py` — Re-exports `DjangoType`, `DjangoOptimizerExtension`, and `auto` (pass-through of `strawberry.auto`). Keeps `__version__`. Exposes a package-level `logging.getLogger("django_strawberry_framework")` for the optimizer to emit downgrade decisions and other diagnostics.
+- `django_strawberry_framework/__init__.py` — Re-exports `DjangoType`, `DjangoOptimizerExtension`, and `auto` (the package's alias carrying `strawberry.auto`'s marker). Keeps `__version__`. Exposes a package-level `logging.getLogger("django_strawberry_framework")` for the optimizer to emit downgrade decisions and other diagnostics.
 
 ### Tests
 

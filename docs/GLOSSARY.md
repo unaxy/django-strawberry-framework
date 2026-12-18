@@ -59,7 +59,7 @@ Symbols re-exported from `django_strawberry_framework`:
 - [`aapply_cascade_permissions`](#apply_cascade_permissions) — async twin of `apply_cascade_permissions` (`sync_to_async` wrap); shares the entry.
 - [`finalize_django_types`](#finalize_django_types) — synchronization point that resolves pending relations and applies `strawberry.type` decoration.
 - [`strawberry_config`](#strawberry_config) — factory returning a `StrawberryConfig` pre-populated with the package's `scalar_map`.
-- [`auto`](#auto-typed-annotations) — re-export from Strawberry for `auto`-typed field annotations (the declare-but-infer marker).
+- [`auto`](#auto-typed-annotations) — the package's alias of Strawberry's `auto` marker, for `auto`-typed field annotations on a `DjangoType` (the declare-but-infer marker).
 - [`__version__`](#joint-version-cut) — package version string; part of the version triplet moved only by the joint version cut.
 
 Symbols available from the `django_strawberry_framework.extensions` subpackage (opt-in schema extensions):
@@ -78,7 +78,7 @@ Symbols available from the `django_strawberry_framework.testing` subpackage (con
 - `global_id_for` / `decode_global_id` — public Relay test helpers at the `django_strawberry_framework.testing.relay` submodule path (NOT re-exported from the `testing` root, by design); mint and decode the strategy-aware encoded `GlobalID` a finalized Relay-Node-shaped type emits. Both take an optional `schema=`: a `type`-strategy id carries the name that schema published, so pass it under a `NameConverter` that renames object types. See [Relay Node integration](#relay-node-integration).
 
 
-Symbols available from the `django_strawberry_framework.auth` submodule (the opt-in session-auth surface - deliberately NOT re-exported from the package root, so the opt-in stays structural and a consumer who skips auth never imports `django.contrib.auth` machinery):
+Symbols available from the `django_strawberry_framework.auth` submodule (the opt-in session-auth surface - deliberately NOT re-exported from the package root, so the opt-in stays structural and a consumer who skips auth never imports it):
 
 - [`login_mutation`](#auth-mutations) / [`logout_mutation`](#auth-mutations) / [`register_mutation`](#auth-mutations) / [`current_user`](#auth-mutations) - the four session-auth field factories (see [Auth mutations](#auth-mutations)); each accepts `permission_classes=` with the explicit allow-any default.
 
@@ -420,7 +420,7 @@ Stable cross-type enum naming overrides ship later — see [`Meta.choice_enum_na
 
 **Status:** shipped (`0.0.1`).
 
-Raised when consumer configuration is invalid or inconsistent, at type creation, finalization, schema construction or a runtime read of the configuration. Examples:
+Raised when consumer configuration is invalid or inconsistent, at type creation, finalization, schema construction or a runtime read of the configuration. Import it from `django_strawberry_framework.exceptions`; the package root does not re-export it. Examples:
 
 - unknown `Meta` keys (typo detection)
 - deferred `Meta` keys whose owning subsystem hasn't shipped
@@ -1026,7 +1026,7 @@ The resolver-facing API is the classmethod pair `FilterSet.apply_sync(input_valu
 
 **Status:** shipped (`0.0.8`).
 
-Consumer helper for resolver-argument annotations. `filter_input_type(BranchFilter)` returns `strawberry.LazyType("BranchFilterInputType", "django_strawberry_framework.filters.inputs")` — the lazy reference Strawberry resolves when constructing the schema, eagerly or under `from __future__ import annotations` (where `BranchFilter` must be a runtime global of the resolver module; the generated input name never has to be). The helper validates eagerly (`TypeError` for non-[`FilterSet`](#filterset) arguments) and records the FilterSet against an internal `_helper_referenced_filtersets` ledger so [`finalize_django_types`](#finalize_django_types) can fail loudly for orphans — FilterSets passed to `filter_input_type` but never wired via [`Meta.filterset_class`](#metafilterset_class) — at finalize time.
+Consumer helper for resolver-argument annotations. `filter_input_type(BranchFilter)` returns `strawberry.LazyType("BranchFilterInputType", "django_strawberry_framework.filters.inputs")` — the lazy reference Strawberry resolves when constructing the schema, eagerly or under `from __future__ import annotations` (where `BranchFilter` must be a runtime global of the resolver module; the generated input name never has to be). The helper validates eagerly (`TypeError` for non-[`FilterSet`](#filterset) arguments) and records the FilterSet against an internal `_helper_referenced_filtersets` ledger so [`finalize_django_types`](#finalize_django_types) can fail loudly for orphans — FilterSets passed to `filter_input_type` but never wired via [`Meta.filterset_class`](#metafilterset_class) — at finalize time, for every reference recorded by that point (one first evaluated after finalize fails at `DjangoSchema` construction instead).
 
 `FilterInput[BranchFilter]` (also exported from `django_strawberry_framework.filters`) is the type-checkable spelling: a generic class bound to `FilterSet` whose subscript returns this same annotation and records the same ledger entry. A type checker rejects a call inside an annotation but accepts the subscript, and rejects a non-`FilterSet` subscript. The value the resolver receives is the generated input object, an opaque handle passed only to `apply_sync` / `apply_async`.
 
@@ -1057,7 +1057,7 @@ class Query:
 
 **Status:** shipped (`0.0.4`).
 
-Synchronization point that resolves pending relation annotations and applies `strawberry.type(cls, ...)` decoration to every collected `DjangoType`. Required because Strawberry resolves field annotations eagerly at decoration time, while Django relations may target a `DjangoType` whose module hasn't been imported yet.
+Synchronization point that resolves pending relation annotations and applies `strawberry.type(cls, ...)` decoration to every collected `DjangoType`. Required because Django relations may target a `DjangoType` whose module hasn't been imported yet, so decoration waits until every type is collected; a schema constructed over a `DjangoType` not yet finalized raises `TypeError` (`... fields cannot be resolved. Unexpected type ...`).
 
 Call it once during single-threaded schema setup, after every module that defines `DjangoType` classes has been imported and before the schema is constructed:
 
@@ -1144,7 +1144,7 @@ class ItemType(DjangoType):
 
     @classmethod
     def get_queryset(cls, queryset: QuerySet[Item], info: strawberry.Info) -> QuerySet[Item]:
-        user = getattr(info.context, "user", None)
+        user = getattr(getattr(info.context, "request", None), "user", None)
         if user and user.is_staff:
             return queryset
         return queryset.filter(is_private=False)
@@ -1196,7 +1196,7 @@ The `graphene-django`-shaped unittest family: `GraphQLTestMixin` (the reusable m
 
 A package installed unconditionally with `django-strawberry-framework`, so package code may import it without an optional-import guard or install hint. Django and `strawberry-graphql` are hard dependencies. Spec 044 adds no dependency: `SchemaExtension` comes from the existing Strawberry requirement and SQL capture comes from Django; it only raises the Strawberry version floor for [Per-operation extension isolation](#per-operation-extension-isolation). This is the opposite of a [Soft dependency](#soft-dependency), whose feature boundary must remain import-clean when the extra is absent.
 
-A hard dependency's declared FLOOR is an API-compatibility bound frozen at release time, never a secure-version recommendation. `pyproject.toml` declares `Django>=5.2.16` and `strawberry-graphql>=0.322.2`; a deployment installs the newest patch in whichever supported series it runs (`5.2.x`, `6.0.x`, or `6.1.x` for Django), which moves past any floor a release can encode. The floors are deliberately open-ended at the top for the same reason, so the version a consumer resolves is never the one this project happens to have installed - which is why an upstream seam is audited across every published wheel from the floor to the newest release rather than against the local environment.
+A hard dependency's declared FLOOR is an API-compatibility bound frozen at release time, never a secure-version recommendation. `pyproject.toml` declares `Django>=5.2.16` and `strawberry-graphql>=0.328.0`; a deployment installs the newest patch in whichever supported series it runs (`5.2.x`, `6.0.x`, or `6.1.x` for Django), which moves past any floor a release can encode. The floors are deliberately open-ended at the top for the same reason, so the version a consumer resolves is never the one this project happens to have installed - which is why an upstream seam is audited across every published wheel from the floor to the newest release rather than against the local environment.
 
 **See also:** [Soft dependency](#soft-dependency) · [`require_optional_module`](#require_optional_module) · [Per-operation extension isolation](#per-operation-extension-isolation).
 
@@ -1931,7 +1931,7 @@ Hard single-siting rule: every new request/context shape is supported inside thi
 
 **Status:** shipped (`0.0.14`).
 
-The raising optional-dependency primitive in `utils/imports.py` — the package's single optional-import owner, beside the best-effort `import_attr_if_importable` and the loaded-only `loaded_attr`. Signature `require_optional_module(module_name, *, install_hint)`: imports the module via `importlib.import_module` and returns it unchanged; on `ImportError` raises a new `ImportError` carrying `install_hint`, chaining the original. No memoization — [eviction-simulated absence](#eviction-simulated-absence) tests must be able to re-hit real imports. **No `feature_label` parameter**: the feature-specific text lives entirely in the caller's `install_hint` (an unused label is ceremony), and hint strings stay single-sited at the feature owner (`routers.py::_CHANNELS_INSTALL_HINT`). `require_channels()` is a thin wrapper over it; the `rest_framework` subpackage and the debug-toolbar middleware leaf call it directly at import time, and so does the keyset cursor codec for `cryptography`.
+The raising optional-dependency primitive in `utils/imports.py` — the package's optional-import owner, beside the best-effort `import_attr_if_importable` and the loaded-only `loaded_attr`. Signature `require_optional_module(module_name, *, install_hint)`: imports the module via `importlib.import_module` and returns it unchanged; on `ImportError` raises a new `ImportError` carrying `install_hint`, chaining the original. No memoization — [eviction-simulated absence](#eviction-simulated-absence) tests must be able to re-hit real imports. **No `feature_label` parameter**: the feature-specific text lives entirely in the caller's `install_hint` (an unused label is ceremony), and hint strings stay single-sited at the feature owner (`routers.py::_CHANNELS_INSTALL_HINT`). `require_channels()` is a thin wrapper over it; the `rest_framework` subpackage and the debug-toolbar middleware leaf call it directly at import time, and so does the keyset cursor codec for `cryptography`.
 
 **See also:** [Soft dependency](#soft-dependency) · [Eviction-simulated absence](#eviction-simulated-absence) · [`DjangoGraphQLProtocolRouter`](#djangographqlprotocolrouter).
 
@@ -1984,7 +1984,7 @@ installed = safe_wrap_connection_method(connection, "cursor", my_wrapper)
 # the connection method is left untouched in that case.
 ```
 
-A wrap-time guard against [Django Trac #37064](https://code.djangoproject.com/ticket/37064) (closed upstream as `wontfix`): Django's class cleanup unwraps every guarded method of a disallowed connection by reading `method.wrapped`, so a replacement left over its `_DatabaseFailure` raises `AttributeError` there. Declining keeps Django's wrapper in place; restoring a wrapper the helper did install is the caller's job, in `tearDown`.
+A wrap-time guard against [Django Trac #37064](https://code.djangoproject.com/ticket/37064) (closed upstream as `wontfix`): Django's class cleanup unwraps every guarded method of a disallowed connection by reading `method.wrapped`, so a replacement left over its `_DatabaseFailure` that has no `wrapped` attribute of its own raises `AttributeError` there. Declining keeps Django's wrapper in place; restoring a wrapper the helper did install is the caller's job, in `tearDown`.
 
 **See also:** [`TestClient`](#testclient) · [`GraphQLTestCase`](#graphqltestcase).
 
@@ -2122,7 +2122,7 @@ The honest-parity posture for Alpha cards whose surface exists in only one of th
 
 The package's architecture for optional integrations — `djangorestframework` ([`SerializerMutation`](#serializermutation)), `cryptography` (keyset cursors under [`Meta.cursor_field`](#metacursor_field)), `channels` ([`DjangoGraphQLProtocolRouter`](#djangographqlprotocolrouter)), and `django-debug-toolbar` ([Debug-toolbar middleware](#debug-toolbar-middleware)). Three parts, one discipline:
 
-- **One guard, one hint.** An import guard (the `rest_framework` subpackage's and the debug-toolbar middleware leaf's at import time, `require_channels()` when the router class is first resolved, the keyset cursor codec's for `cryptography`) wraps the optional import into a single `ImportError` whose message is one module-level install-hint constant (`_DRF_INSTALL_HINT`, `_CHANNELS_INSTALL_HINT`, ...) naming the verified floor. No memoization, so absence tests can re-hit the guard. The shared primitive lives in `utils/imports.py` — the package's single optional-import owner (`import_attr_if_importable`, `loaded_attr`, and the raising [`require_optional_module`](#require_optional_module) every guard calls) — new optional-import handling belongs there, never hand-rolled at a new call site.
+- **One guard, one hint.** An import guard (the `rest_framework` subpackage's and the debug-toolbar middleware leaf's at import time, `require_channels()` when the router class is first resolved, the keyset cursor codec's for `cryptography`) wraps the optional import into a single `ImportError` whose message is one module-level install-hint constant (`_DRF_INSTALL_HINT`, `_CHANNELS_INSTALL_HINT`, ...) naming the verified floor. No memoization, so absence tests can re-hit the guard. The shared primitive lives in `utils/imports.py` — the package's single optional-import owner (`import_attr_if_importable`, `loaded_attr`, and the raising [`require_optional_module`](#require_optional_module) every guard calls) — new optional-import handling belongs there, never hand-rolled at a new call site (one optional-dependency import is handled inline: `routers.py::_build_router_class_uncached` names a present-but-broken `channels` install after `require_channels()` passed).
 - **Feature entry points.** A [PEP 562 lazy export](#pep-562-lazy-export) uses `__getattr__` to resolve a guarded symbol on first access. The package root resolves the DRF names, and `routers.py` resolves the router. Importing `django_strawberry_framework.middleware.debug_toolbar` runs the toolbar guard as the leaf module loads. Django reaches the same guard when it resolves `django_strawberry_framework.middleware.debug_toolbar.DebugToolbarMiddleware` in `MIDDLEWARE`. Importing the package root or the middleware parent leaves the toolbar unloaded.
 - **[Eviction-simulated absence](#eviction-simulated-absence) tests.** Absence is simulated — strict `sys.modules` eviction with a two-sided restore plus a `sys.modules[name] = None` sentinel on the top-level third-party name (`tests/_soft_dependency.py`, shared by every soft-dependency suite) — never a separate uninstalled CI matrix. The install hint is drift-checked against a re-typed literal in the test file (the `_HINT_SUBSTRING` discipline), and the dependency gate adds the dev-group row and regenerates `uv.lock` in the same commit.
 
@@ -2201,7 +2201,7 @@ The keyword-only `extra_scalar_map=` and the `**config_kwargs` passthrough compo
 
 - `"off"` — silent production default.
 - `"warn"` — logged warning per occurrence.
-- `"raise"` — fail-fast `OptimizerError` for tests / dev checks.
+- `"raise"` — fail-fast `OptimizerError` (from `django_strawberry_framework.exceptions`) for tests / dev checks.
 
 Before it reports, the resolver asks whether the access will query: a single-valued relation is silent when the instance's `_state.fields_cache` holds it; a many side is silent when the instance's `_prefetched_objects_cache` holds it, or, with the relation's key column loaded, when the related manager's `all()` is empty (a reverse foreign key whose `to_field` key is NULL) or, on a target without a custom `get_queryset`, already holds fetched rows (from Django 6.0, a many-to-many served by a multi-table-inheritance ancestor's prefetch). A deferred key column is reported, since building the manager reloads it. Two reads that run no query are still reported, since Django offers no public way to ask whether they will: a multi-table-inheritance `*_ptr` parent link Django builds from the child's loaded columns, and a foreign key inherited from an ancestor whose related row is cached on that ancestor instance.
 
@@ -2319,7 +2319,7 @@ The single seam through which every framework-owned invocation of a type's [`get
 
 **Status:** shipped (`0.0.14`).
 
-[`DjangoGraphQLProtocolRouter`](#djangographqlprotocolrouter)'s `websocket_consumer_class=` keyword (spec-046 Decision 11): the supported way to put a project's own GraphQL WebSocket consumer at the end of the router's WebSocket chain. It accepts a consumer **class** or a factory; `None`, the default, means the package's own revalidating `strawberry.channels.GraphQLWSConsumer` subclass, produced by `consumers.py::build_revalidating_consumer_class`. The seam exists because upstream's connection knobs - `connection_init_wait_timeout`, `keep_alive` / `keep_alive_interval`, `max_subscriptions_per_connection` - are set on the consumer class rather than on the router, so without it a project could not reach them at all. Decision 12 takes the same posture for maximum connection lifetime: documented and seamed, never silently enforced, because a dashboard subscription and a short-lived request-response socket differ by orders of magnitude.
+[`DjangoGraphQLProtocolRouter`](#djangographqlprotocolrouter)'s `websocket_consumer_class=` keyword (spec-046 Decision 11): the supported way to put a project's own GraphQL WebSocket consumer at the end of the router's WebSocket chain. It accepts a consumer **class** or a factory; `None`, the default, means the package's own revalidating `strawberry.channels.GraphQLWSConsumer` subclass, produced by `consumers.py::build_revalidating_consumer_class`. The seam exists because upstream's connection knobs - `connection_init_wait_timeout`, `keep_alive` / `keep_alive_interval`, `max_subscriptions_per_connection` - are `GraphQLWSConsumer` constructor arguments (passed by a subclass's `__init__` or a factory's `as_asgi(...)` keywords) rather than router arguments, so without it a project could not reach them at all. Decision 12 takes the same posture for maximum connection lifetime: documented and seamed, never silently enforced, because a dashboard subscription and a short-lived request-response socket differ by orders of magnitude.
 
 An injected consumer opts **out** of the package's revalidation and therefore out of [connection-scoped revocation](#connection-scoped-revocation) - that is what injecting one means - which is why supplying `websocket_consumer_class=` together with a positive [`websocket_revalidation_window`](#websocket-revalidation-window) is a [`ConfigurationError`](#configurationerror) at construction rather than a silently ignored argument. It does **not** opt out of the router's wrappers: the [WebSocket Host boundary](#websocket-host-boundary), Channels' `AllowedHostsOriginValidator`, and `AuthMiddlewareStack` are all the router's by construction, so an injected consumer cannot escape the Host check, the Origin check, or authentication.
 
@@ -2360,7 +2360,7 @@ Goals that the Layer-3 cards collectively satisfy by `1.0.0`:
 
 **Status:** shipped (`0.0.9`).
 
-Strawberry's `auto` sentinel, re-exported from `django_strawberry_framework`, used as a field annotation (`field: auto`) to **declare a field for inclusion while deferring its GraphQL type to model inference** — the declare-but-infer marker. `DjangoType.__init_subclass__` detects the `StrawberryAuto` sentinel and routes the field back through the package's scalar / relation synthesis instead of treating the annotation as a consumer override.
+The package's `auto` (`Annotated[object, StrawberryAuto()]`, carrying Strawberry's own `auto` marker; `strawberry.auto` is recognized too), exported from `django_strawberry_framework` and used on a `DjangoType` as a field annotation (`field: auto`) to **declare a field for inclusion while deferring its GraphQL type to model inference** — the declare-but-infer marker. `DjangoType.__init_subclass__` detects the `StrawberryAuto` sentinel and routes the field back through the package's scalar / relation synthesis instead of treating the annotation as a consumer override.
 
 This is distinct from a concrete consumer annotation: writing `name: str` is a consumer override that bypasses `convert_scalar`, whereas `name: auto` keeps the framework-inferred type (and its nullability / choice-enum handling). Two misuses raise [`ConfigurationError`](#configurationerror) at type creation:
 

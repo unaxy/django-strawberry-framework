@@ -995,7 +995,7 @@ or structural depth closes with `complete` instead. *The `except`-clause asymmet
 
 **State the behaviour, never the private method name.** A fix here must be written against that
 broad-versus-narrow `except` asymmetry and must pin no private upstream symbol: the declared floor
-is `strawberry-graphql>=0.322.2` with no ceiling, and upstream has moved this seam between
+is `strawberry-graphql>=0.328.0` with no ceiling, and upstream has moved this seam between
 releases. Because the floor is open-ended, whether the asymmetry still holds has to be
 **re-measured across the whole range** rather than read off the installed wheel.
 [`spec-046`][spec-046]'s stop-aware result source likewise wraps both public names
@@ -1021,8 +1021,9 @@ JSON — a variable, `extensions`, any other member of a body, GET parameter, mu
 document or WebSocket frame — the package views and the package WebSocket consumer answer it as
 unparsable JSON with upstream's own refusal (`_json_decode.py::decode_json`, spec-046
 Decision 9), whatever `APPLY_UPSTREAM_PATCHES` says. A literal in an `Int`-typed position of the
-document fails graphql-core's own `Int` coercion during validation; an `ID` or `Float` position
-takes it. A configured bound means a pre-coercion scan of the raw variables JSON, which
+document fails graphql-core's own `Int` coercion during validation; an `ID`, `Float` or `JSON`
+position takes it (a `JSON` position reads it as `NaN`), and a custom scalar's own literal
+parser decides. A configured bound means a pre-coercion scan of the raw variables JSON, which
 duplicates the body cap's layer; `_charge_leaf` and [Edge cases](#edge-cases-and-constraints)
 document the behaviour rather than promising the bound.
 

@@ -10,8 +10,8 @@ A declaration may narrow the writable fields with either ``Meta.fields`` or
 ``Meta.exclude``. The mutation's ``Meta.optional_fields`` can make selected create
 fields optional. The serializer declaration supplies its own input and model, so
 it refuses the ``input_class``, ``partial_input_class``, and ``model`` keys.
-The allowed-key set KEEPS ``permission_classes`` (the ``036`` write-auth seam inherited
-unchanged, Decision 11).
+The allowed-key set KEEPS ``permission_classes`` (the spec-036 ``DjangoMutation`` write-auth
+seam inherited unchanged, spec-039 Decision 11).
 
 **The whole module is behind the DRF soft-import guard (spec-039 Decision 12).** It
 ``import``s ``rest_framework.serializers`` at module top, so importing this module
@@ -357,7 +357,7 @@ class SerializerMutation(DjangoMutation):
 
         ``permission_classes`` is validated + normalized by the shared
         ``_validate_permission_classes`` (the ``DjangoModelPermission`` default when
-        unset - the ``036`` write-auth seam, spec-039 Decision 11).
+        unset - the spec-036 ``DjangoMutation`` write-auth seam, spec-039 Decision 11).
         The snapshot stores the serializer class, resolved model, and normalized selector
         tuples so a one-shot selector survives finalization. The mutation's
         ``Meta.optional_fields`` is normalized and checked against the effective field names.

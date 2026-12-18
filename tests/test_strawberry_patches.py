@@ -75,7 +75,10 @@ def test_apply_fails_loudly_when_resolve_connection_stops_calling_the_check(
     )
     with pytest.raises(RuntimeError, match="no longer calls") as excinfo:
         patches.apply()
-    assert 'APPLY_UPSTREAM_PATCHES = {"strawberry": False}' in str(excinfo.value)
+    assert (
+        'DJANGO_STRAWBERRY_FRAMEWORK = {"APPLY_UPSTREAM_PATCHES": {"strawberry": False}}'
+        in str(excinfo.value)
+    )
 
 
 @pytest.mark.parametrize(

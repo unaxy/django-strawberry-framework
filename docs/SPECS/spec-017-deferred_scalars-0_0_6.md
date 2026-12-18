@@ -70,7 +70,7 @@ Each top-level item maps to one commit in the [Implementation plan](#implementat
     - [ ] `test_scalar_specimen_every_field_wire_format_over_http` — a mixed-primitive dict (string, int, list, JSON `null`, nested bool) round-trips verbatim
 - [ ] Slice 3: `ArrayField` recursion (sentinel-based)
   - [ ] Module-level sentinel `ARRAY_FIELD_CLS` in `django_strawberry_framework/utils/_array_field.py`, soft-imported through the package's shared optional-import owner per [Decision 4](#decision-4--soft-import-via-module-level-sentinels)
-  - [ ] `convert_scalar` branch on `scalar_route`'s array arm, which asks `django_strawberry_framework/utils/_array_field.py::array_element_field` (`ARRAY_FIELD_CLS is not None and truth.is_instance(field, ARRAY_FIELD_CLS)`) per [Decision 2](#decision-2--arrayfield-dimensionality-cap-and-outer-choices-rejection)
+  - [ ] `convert_scalar` branch on `scalar_route`'s array arm, which asks `django_strawberry_framework/utils/_array_field.py::array_element_field` (a `GeneratedField` read as the column it computes, then `ARRAY_FIELD_CLS is not None and isinstance(field, ARRAY_FIELD_CLS)`) per [Decision 2](#decision-2--arrayfield-dimensionality-cap-and-outer-choices-rejection)
   - [ ] Outer `choices` and nested `ArrayField` rejected with `ConfigurationError` per [Decision 2](#decision-2--arrayfield-dimensionality-cap-and-outer-choices-rejection)
   - [ ] Fake-field test double `FakeArrayField(models.Field)` in the shared `tests/_postgres_fields.py` per [Decision 7](#decision-7--test-strategy); test models hosting it declare `class Meta: managed = False; app_label = "test_arrayfield"`.
   - [ ] Each `FakeArrayField`-based test calls `tests/_postgres_fields.py::patch_array_field` *before* declaring the `DjangoType`. (See the [Schema test fixture pattern](#decision-7--test-strategy).)
@@ -209,7 +209,7 @@ Map `models.JSONField` → `strawberry.scalars.JSON`.
 
 ### Decision 4 — Soft import via module-level sentinels
 
-Both postgres-only field classes are soft-imported once at module load into module-level sentinels, through the package's single optional-import owner (`django_strawberry_framework/utils/imports.py::import_attr_if_importable`) rather than a hand-rolled `try` / `except ImportError` per field. `ARRAY_FIELD_CLS` lives in `django_strawberry_framework/utils/_array_field.py`, the one owner every `ArrayField` reader asks through `array_element_field`; `_HSTORE_FIELD_CLS` lives in `django_strawberry_framework/types/converters.py`:
+Both postgres-only field classes are soft-imported once at module load into module-level sentinels, through the package's single optional-import owner (`django_strawberry_framework/utils/imports.py::import_attr_if_importable`) rather than a hand-rolled `try` / `except ImportError` per field. `ARRAY_FIELD_CLS` lives in `django_strawberry_framework/utils/_array_field.py`, the one owner every `ArrayField` reader asks through `array_element_field`, directly or through `array_leaf_field` (the depth walk `django_strawberry_framework/filters/sets.py` binds through), each reading a `GeneratedField` as the column it computes; `_HSTORE_FIELD_CLS` lives in `django_strawberry_framework/types/converters.py`:
 
 ```python
 # utils/_array_field.py

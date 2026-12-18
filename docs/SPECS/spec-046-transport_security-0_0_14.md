@@ -1472,8 +1472,8 @@ precisely so a deployment can price the read.
 socket idle timeout, or an aggregate connection limit. [`docs/README.md`][docs-readme]
 documents (a) that an established socket should have a deployment-enforced
 maximum lifetime, (b) the ASGI-server and proxy settings that provide it, (c) the
-upstream `connection_init_wait_timeout` and `keep_alive` knobs the injected consumer
-class can set, and (d) that with revalidation on, the **authorization** bound is the
+upstream `connection_init_wait_timeout` and `keep_alive` constructor knobs an injected
+consumer subclass or factory can set, and (d) that with revalidation on, the **authorization** bound is the
 revalidation window and the checkpoints of
 [Decision 16](#decision-16--revocation-is-connection-scoped-and-gated-at-the-websocket-adapters-outbound-frame-seam)
 rather than the connection lifetime — while the **resource** bound remains the deployment's,

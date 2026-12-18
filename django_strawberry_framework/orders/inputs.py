@@ -234,7 +234,7 @@ def normalize_input_value(
     result: list[tuple[str, Ordering | None]] = []
     for field in iter_active_fields(orderset_cls, input_value, orderset_cls._permission.traversal):
         if field.spec is None:
-            continue  # Defensive -- should be impossible after a finalize.
+            continue  # A key no order field declares adds no term.
         if field.kind == RELATED:
             # ``RelatedOrder`` branch -- recurse into the target orderset and
             # prefix every child path with this branch's django source path.

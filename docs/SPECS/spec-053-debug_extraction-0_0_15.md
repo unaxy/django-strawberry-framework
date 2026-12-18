@@ -96,7 +96,7 @@ new repository; Slices 2–3 land here).
   - [ ] New repository (`unaxy/django-strawberry-debug`): `pyproject.toml`
         (name `django-strawberry-debug`, version `0.1.0`, deps
         `Django>=5.2.16` + `strawberry-graphql>=0.316.0` with the
-        per-operation-isolation half of the framework's floor comment; **no
+        per-operation-isolation part of the framework's floor comment; **no
         dependency on `django-strawberry-framework`**), MIT license, `src/`
         layout (`django_strawberry_debug/__init__.py` re-exporting
         `DjangoDebugExtension`), README ported from spec-044's user-facing
@@ -204,9 +204,10 @@ evidence — is exactly right for this module, on the same evidence standard.
   per-operation-isolation row), `examples/fakeshop/test_query/test_multi_db.py`
   (the per-alias SQL-capture proof), and `tests/test_ci_governance.py`
   (classifier fixtures).
-- The `strawberry-graphql>=0.322.2` floor lives in `[project].dependencies`;
-  its comment carries two reasons: the `first` + `before` page arithmetic
-  `utils/connections.py::page_arguments` relies on (from 0.322.2), and
+- The `strawberry-graphql>=0.328.0` floor lives in `[project].dependencies`;
+  its comment names graphql-core 3.3's `Executor` (first in 0.328.0) as the
+  reason and states that it includes the `first` + `before` page arithmetic
+  `utils/connections.py::page_arguments` relies on (from 0.322.2) and
   spec-044 Decision 6's
   [per-operation extension isolation][glossary-per-operation-extension-isolation]
   (from 0.316.0).
@@ -246,7 +247,7 @@ evidence — is exactly right for this module, on the same evidence standard.
 - **No new capability.** No async SQL-capture work, no knobs, no redaction
   hooks — the spec-044 follow-on list transfers to the new repo's issue
   tracker, not this card.
-- **No floor changes.** The `strawberry-graphql>=0.322.2` floor STAYS in
+- **No floor changes.** The `strawberry-graphql>=0.328.0` floor STAYS in
   this package's `[project].dependencies`
   ([Decision 6](#decision-6--the-strawberry-floor-stays-in-the-framework)).
 - **No deprecation machinery.** The guarded re-export preserves the only
@@ -429,18 +430,19 @@ new package, so the present path runs in CI).
 
 ### Decision 6 — The strawberry floor stays in the framework
 
-**Decision**: `strawberry-graphql>=0.322.2` remains in this package's
-`[project].dependencies`, comment intact. The new package declares
+**Decision**: `strawberry-graphql>=0.328.0` remains in this package's
+`[project].dependencies`. The new package declares
 `>=0.316.0` independently.
 
-**Rationale**: the `0.316.0` half of the floor is
+**Rationale**: the `0.316.0` part of the floor is
 [per-operation extension isolation][glossary-per-operation-extension-isolation]
 (spec-044 Decision 6) — a release-wide engine-lifecycle correctness property
 affecting every consumer schema **whether or not any debug extension is
 enabled** (earlier releases share extension instances and engine-owned
 execution contexts across concurrent sync requests). It was never
-debug-only; it does not travel with the feature. The `0.322.2` half is the
-framework's own connection page arithmetic, which the debug extension does
+debug-only; it does not travel with the feature. The rest of the floor is the
+framework's own: the connection page arithmetic (from 0.322.2) and the
+graphql-core 3.3 `Executor` (from 0.328.0), which the debug extension does
 not use.
 
 ### Decision 7 — Joint `0.0.15` cut — card `055` owns the version bump

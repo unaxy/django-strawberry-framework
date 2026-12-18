@@ -1747,7 +1747,8 @@ def _claim_cause(prior: _TypeNameClaim, claim: _TypeNameClaim) -> str:
     if prior.owner != claim.owner:
         return (
             "A member's nested input name joins the set name and the member's PascalCase "
-            "stem, so another set/member split spells the same name."
+            "stem, so another set/member split, or one set name in two modules, spells the "
+            "same name."
         )
     # Two members of one set: one set name and one suffix, so their stems are equal.
     return "Both member names convert to one PascalCase stem."

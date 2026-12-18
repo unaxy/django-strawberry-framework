@@ -927,11 +927,12 @@ def test_sessionless_login_refuses_with_the_error_naming_both_middleware_stacks(
     """A deployment with no session stack gets the package's actionable refusal, not an ``AttributeError``.
 
     ``login`` probes for the session BEFORE any session mutation, so a stack missing
-    ``SessionMiddleware`` answers with a message naming BOTH installable stacks
-    (Django's ``SessionMiddleware`` and, for Channels, ``AuthMiddlewareStack``) instead
-    of Django's raw ``'WSGIRequest' object has no attribute 'session'`` from deep inside
-    ``login()``. Asserting both names is what distinguishes the shipped refusal: a bare
-    "session" substring holds under either implementation.
+    ``SessionMiddleware`` answers with a message naming every installable session stack
+    (Django's ``SessionMiddleware`` and, for Channels, ``SessionMiddlewareStack`` or
+    ``AuthMiddlewareStack``) instead of Django's raw ``'WSGIRequest' object has no
+    attribute 'session'`` from deep inside ``login()``. Asserting the stack names is what
+    distinguishes the shipped refusal: a bare "session" substring holds under either
+    implementation.
     """
     create_users(1)
 
@@ -948,6 +949,7 @@ def test_sessionless_login_refuses_with_the_error_naming_both_middleware_stacks(
     assert payload["data"] is None
     message = json_str(payload, "errors", 0, "message")
     assert "SessionMiddleware" in message
+    assert "SessionMiddlewareStack" in message
     assert "AuthMiddlewareStack" in message
     assert "session" in message.lower()
 
@@ -957,8 +959,9 @@ def test_sessionless_logout_refuses_with_the_error_naming_both_middleware_stacks
     """``logout`` runs the same probe, for its rejection side effect alone.
 
     The transport prologue is shared: logout discards the session object the probe
-    returns but still runs it, so a sessionless logout refuses exactly as a sessionless
-    login does rather than silently reporting ``ok``.
+    returns but still runs it, so a sessionless logout refuses with the same message
+    naming every installable session stack, exactly as a sessionless login does, rather
+    than silently reporting ``ok``.
     """
     create_users(1)
 
@@ -971,6 +974,7 @@ def test_sessionless_logout_refuses_with_the_error_naming_both_middleware_stacks
     assert payload["data"] is None
     message = json_str(payload, "errors", 0, "message")
     assert "SessionMiddleware" in message
+    assert "SessionMiddlewareStack" in message
     assert "AuthMiddlewareStack" in message
     assert "session" in message.lower()
 

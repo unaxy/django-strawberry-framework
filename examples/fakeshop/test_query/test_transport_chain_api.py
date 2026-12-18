@@ -1,4 +1,8 @@
-"""Live HTTP tests for configured middleware policies and GraphQL callback fallbacks."""
+"""Live HTTP tests for configured middleware policies and GraphQL callback fallbacks.
+
+They also pin that a resolver's context request is the boundary middleware's current request
+while the operation runs, and that the middleware clears it afterwards.
+"""
 
 from __future__ import annotations
 

@@ -591,9 +591,10 @@ def test_finalize_in_an_auth_free_process_never_imports_the_auth_subsystem(drive
 def test_factory_after_finalize_raises_the_standing_configuration_error() -> None:
     """The declare-after-finalize rule covers the fixed factories and the rider synthesis."""
     _login_logout_schema()
-    with pytest.raises(ConfigurationError, match="after finalization"):
+    remedy = r"after finalization; declare it before finalize_django_types\(\)"
+    with pytest.raises(ConfigurationError, match=remedy):
         login_mutation()
-    with pytest.raises(ConfigurationError, match="after finalization"):
+    with pytest.raises(ConfigurationError, match=remedy):
         register_mutation()
 
 

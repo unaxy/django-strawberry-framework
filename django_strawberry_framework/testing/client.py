@@ -131,9 +131,10 @@ class _GraphQLTestClientBase(BaseGraphQLTestClient, Generic[_ClientT]):
     awaitable over ``AsyncClient`` - so everything else is written once here.
     """
 
-    # Pytest collection guard: both concrete class names match ``Test*``, so
-    # without this pytest tries to collect them as test suites and warns - a
-    # hard failure under the repo's ``-W error`` posture. Upstream carries the
+    # Pytest collection guard: ``TestClient`` (and any subclass named ``Test*``)
+    # matches pytest's ``Test*`` class pattern, so without this pytest tries to
+    # collect it as a test suite and warns - a hard failure under the repo's
+    # ``-W error`` posture. Upstream carries the
     # same guard.
     __test__: ClassVar[bool] = False
 

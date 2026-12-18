@@ -11,11 +11,15 @@ helpers split by lifecycle phase:
   ``relay.Node in interfaces`` tuple-membership check (in
   ``types/base.py``).
 - Finalization Phase 2.5 (``finalize_django_types()``): ``apply_interfaces``,
-  ``_check_composite_pk_for_relay_node``, ``install_relay_node_resolvers``.
-  The last uses the stored-function identity test (``introspection.overrides``)
-  that distinguishes consumer-overridden ``resolve_*`` methods from the
+  ``_check_composite_pk_for_relay_node``, ``install_relay_node_resolvers``,
+  ``install_globalid_typename_resolver``. ``install_relay_node_resolvers`` uses
+  the stored-function identity test (``introspection.overrides``) that
+  distinguishes consumer-overridden ``resolve_*`` methods from the
   ``relay.Node`` defaults inherited through MRO.
-- Request time: the ``type``-strategy GlobalID naming authority -
+- Finalization Phase 3: ``route_is_type_of``, on each decorated type's
+  Strawberry definition.
+- Request time: ``route_refetched_row`` marks a root refetch field's row with
+  its route, and the ``type``-strategy GlobalID naming authority -
   ``published_node_type_name`` / ``node_definition_for_published_name`` read
   the type names the executing schema published (a lazy per-schema table), so
   a ``type`` id round-trips under whatever ``NameConverter`` that schema runs.
