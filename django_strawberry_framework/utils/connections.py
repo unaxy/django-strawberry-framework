@@ -21,6 +21,10 @@ The nested connection planner and the Relay resolver share these rules:
   package's own validation constructs the client-facing error, so an exception
   from a consumer source or from row hydration is never caught and re-raised
   as one.
+* The ``first`` + ``last`` mutual-exclusivity guard (``guard_first_and_last``) -
+  run by the resolver before any page is built and as the first step of both
+  window derivations, so the planner plans no window for a pair the resolver
+  refuses.
 * The connection sidecar kwarg names and activity predicates - an active sidecar
   keeps the nested planner from building a window and the resolver from consuming
   one (spec-033 Decision 6). Both paths read the same coerced Python-name arguments.
@@ -90,7 +94,7 @@ class PaginationArgumentError(GraphQLError, DjangoStrawberryFrameworkError):  # 
     ``last`` that ``assert_relay_pagination_bound`` refuses on an offset page, a
     keyset page or a planned window, a keyset (``Meta.cursor_field``) cursor that
     ``keyset.py::decode_keyset_cursor`` refuses, and ``first`` supplied together
-    with ``last`` (``connection.py::_guard_first_and_last``).
+    with ``last`` (``guard_first_and_last``).
 
     Dual-inherits ``GraphQLError`` (so the rejection travels the wire as the
     field's own error entry, which the production error policy treats as a
@@ -124,9 +128,9 @@ class UnwindowableConnection(Exception):  # noqa: N818 - control-flow signal, no
     results or page flags. This includes offset-bearing backward windows
     (``after`` + ``last``) and inverted ``after`` + ``before`` intervals. Per
     spec-033 Decision 5 these valid shapes fall back per parent rather than being
-    approximated. An invalid pagination argument (``offset_engine_arguments``)
-    raises ``PaginationArgumentError`` instead, keeping the field-local pagination
-    error.
+    approximated. An invalid pagination argument (``guard_first_and_last``,
+    ``offset_engine_arguments``) raises ``PaginationArgumentError`` instead,
+    keeping the field-local pagination error.
 
     A control-flow sentinel, deliberately NOT a ``DjangoStrawberryFrameworkError``
     and NOT a ``PaginationArgumentError``: the walker catches the pagination
@@ -171,6 +175,28 @@ def is_backward_shape(first: object, last: object) -> bool:
     call site; only this core is shared.
     """
     return isinstance(last, int) and not isinstance(first, int)
+
+
+def guard_first_and_last(first: object, last: object, *, info: EitherInfo | None = None) -> None:
+    """Raise ``PaginationArgumentError`` when both ``first`` and ``last`` are supplied.
+
+    The package's own pagination guard (spec-030 Decision 3): Strawberry's
+    ``SliceMetadata.from_arguments`` applies ``first`` then ``last`` without a
+    mutual-exclusivity check, so the package enforces it - a query-runtime error
+    landing in the GraphQL ``errors`` array, NOT a construction-time
+    ``ConfigurationError``. ``connection.py::DjangoConnection.resolve_connection``
+    runs it before any page is built, and ``derive_connection_window_bounds`` /
+    ``derive_keyset_window_bounds`` run it first, so the plan-time walker reads the
+    pair as malformed pagination and plans no window for it. The message names both
+    arguments as ``info``'s schema published them.
+    """
+    if is_supplied(first) and is_supplied(last):
+        first_name = published_page_argument_name(info, "first")
+        last_name = published_page_argument_name(info, "last")
+        raise PaginationArgumentError(
+            f"Connection arguments `{first_name}` and `{last_name}` are mutually exclusive; "
+            "supply only one.",
+        )
 
 
 def page_arguments(
@@ -728,10 +754,11 @@ def derive_connection_window_bounds(
     it, the prefix the window mints its cursors under and ``ListConnection``
     decodes them under.
 
-    The arguments pass ``offset_engine_arguments`` before the engine sees
-    them, so an invalid cursor or a negative / over-cap ``first`` / ``last``
-    raises ``PaginationArgumentError`` with the engine's own wording and the
-    engine itself never rejects, and a forward page's end stays below
+    ``first`` supplied with ``last`` raises ``PaginationArgumentError`` first
+    (``guard_first_and_last``). The arguments then pass ``offset_engine_arguments``
+    before the engine sees them, so an invalid cursor or a negative / over-cap
+    ``first`` / ``last`` raises ``PaginationArgumentError`` with the engine's own
+    wording and the engine itself never rejects, and a forward page's end stays below
     ``sys.maxsize``, so the engine's ``end == sys.maxsize`` is the last-only
     sentinel below and nothing else. The walker catches the error to leave the
     selection unplanned (spec-033's error shapes); the resolver lets it surface as
@@ -765,6 +792,7 @@ def derive_connection_window_bounds(
     ``expected`` and means an empty Python slice, not an unbounded SQL tail, so it
     falls back per parent under spec-033 Decision 5.
     """
+    guard_first_and_last(first, last, info=info)
     effective_max_results = resolve_relay_max_results(info, max_results)
     first, last = page_arguments(first, last, cap=effective_max_results)
     engine_after, first = offset_engine_arguments(
@@ -872,7 +900,8 @@ def offset_engine_arguments(
     engine: a negative or non-canonical index is refused, never sliced) and the
     bounds through ``assert_relay_pagination_bound`` against ``cap``, the
     already-resolved ``max_results`` the engine will be handed; their mutual
-    exclusivity is the resolver's own guard. ``prefix`` is the connection's
+    exclusivity is ``guard_first_and_last``, which the resolver and
+    ``derive_connection_window_bounds`` run before this. ``prefix`` is the connection's
     edge-class ``CURSOR_PREFIX``, the one the engine is handed. Once validated,
     the engine rejects none of these arguments, so both slicers call the engine
     and ``ListConnection`` without a ``try``: anything they still raise comes
@@ -962,12 +991,12 @@ def derive_keyset_window_bounds(
       ``UnwindowableConnection``: the reversed keyset window is never
       planned, and the per-parent / root keyset slicer resolves those shapes
       correctly instead (the spec-033 Decision-5 fallback discipline).
-    - ``first`` + ``last`` combined stays for the resolver's own
-      mutual-exclusivity guard - here it is simply forward (``first`` wins
-      the bound), matching the offset path's flow where the guard raises
-      before any window is consumed.
+    - ``first`` supplied with ``last`` raises ``PaginationArgumentError``
+      (``guard_first_and_last``), as on the offset fork, so no window is
+      planned for a pair the resolver refuses.
     """
     del after  # keyword parity with the offset twin; the seek, not the bounds, consumes it
+    guard_first_and_last(first, last, info=info)
     cap = resolve_relay_max_results(info, max_results)
     first, last = page_arguments(first, last, cap=cap)
     if is_supplied(before) or is_backward_shape(first, last):

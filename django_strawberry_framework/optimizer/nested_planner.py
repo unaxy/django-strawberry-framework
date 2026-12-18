@@ -794,8 +794,8 @@ def _keyset_window_slice_from_arguments(
     construction) and the ``after:`` cursor decodes through the canonical
     codec. Error contract mirrors the offset adapter:
 
-    - ``None`` for malformed pagination - a negative / over-cap ``first`` or
-      an invalid / tampered / wrong-order cursor (both a
+    - ``None`` for malformed pagination - ``first`` with ``last``, a negative /
+      over-cap ``first``, or an invalid / tampered / wrong-order cursor (each a
       ``PaginationArgumentError``). The caller records the field as
       accounted-for and the per-parent pipeline raises the SAME error at
       the field's own locality.

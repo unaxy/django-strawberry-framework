@@ -195,6 +195,7 @@ def test_keyset_slicer_refuses_a_page_with_no_int_bound() -> None:
             info=info,
             want_count=False,
             state=state,
+            first_supplied=False,
         )
 
 

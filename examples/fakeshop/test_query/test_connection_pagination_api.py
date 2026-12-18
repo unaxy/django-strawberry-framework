@@ -78,7 +78,9 @@ would serve 39 of 40 rows); a generator resolver; a
 ``allLibraryGenresConnection``. Under that root the planned nested
 ``booksConnection`` window answers every non-minted shape the same way at the
 nested field's own ``errors[].path``, with no ``library_book`` statement: the
-planner plans no window for a cursor the decoder refuses. Index 0, a minted
+planner plans no window for a cursor the decoder refuses, nor for ``first`` with
+``last`` (either order) on a nested offset ``booksConnection`` or keyset
+``issuesConnection``, whose root page is the only statement. Index 0, a minted
 ``endCursor``, ``after: ""`` (absent) and the largest accepted index
 ``sys.maxsize - 1`` (an ordinary past-the-end page on the root ``QuerySet`` and
 a list resolver) are the positive controls. Every accepted index past the last
@@ -1994,6 +1996,83 @@ def test_malformed_offset_cursor_on_a_planned_nested_window_is_the_nested_fields
     statements = [query["sql"] for query in queries.captured_queries]
     assert len(statements) == 1, statements
     assert '"library_genre"' in statements[0], statements
+
+
+#: A nested connection under a root connection, one row per cursor fork: the
+#: offset ``booksConnection`` (``GenreType``) and the keyset ``issuesConnection``
+#: (``PeriodicalType``, ``IssueType.Meta.cursor_field``).
+_NESTED_PAIR_QUERIES = {
+    "offset": (
+        (
+            "{ allLibraryGenresConnection(first: 2) { edges { node { name "
+            "booksConnection(%s) { edges { node { title } } } } } } }"
+        ),
+        "booksConnection",
+        '"library_book"',
+    ),
+    "keyset": (
+        (
+            "{ allLibraryPeriodicalsConnection(first: 2) { edges { node { name "
+            "issuesConnection(%s) { edges { node { title } } } } } } }"
+        ),
+        "issuesConnection",
+        '"library_issue"',
+    ),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("arguments", ["first: 3, last: 1", "last: 1, first: 3"])
+@pytest.mark.parametrize("fork", ["offset", "keyset"])
+def test_first_with_last_on_a_nested_connection_plans_no_window(fork: str, arguments: str) -> None:
+    """``first`` with ``last`` on a nested connection fetches no child row, in either order.
+
+    The pair is malformed pagination: the window derivation refuses it as the
+    resolver does, so the planner plans no window and the per-parent pipeline
+    raises the mutual-exclusivity error before it reads a row. The root page is
+    the only SQL, so nothing is fetched beyond what the request's
+    ``max_collection_cost`` charge counted for the selection. A ``first``-only
+    page is the positive control: one window statement serves every parent.
+    """
+    shelf = library_models.Shelf.objects.create(
+        code="A-1",
+        topic="general",
+        branch=library_models.Branch.objects.create(name="Central", city="Boston"),
+    )
+    for index in range(2):
+        genre = library_models.Genre.objects.create(name=f"g{index}")
+        periodical = library_models.Periodical.objects.create(name=f"p{index}")
+        for number in range(3):
+            book = library_models.Book.objects.create(title=f"g{index}-{number}", shelf=shelf)
+            book.genres.add(genre)
+            library_models.Issue.objects.create(
+                periodical=periodical,
+                number=number,
+                title=f"p{index}-{number}",
+            )
+    query, field, child_table = _NESTED_PAIR_QUERIES[fork]
+    with CaptureQueriesContext(connection) as control_queries:
+        assert_graphql_success(query % "first: 3")
+    control_reads = [
+        entry["sql"] for entry in control_queries.captured_queries if child_table in entry["sql"]
+    ]
+    assert len(control_reads) == 1, control_queries.captured_queries
+    assert "_dst_row_number" in control_reads[0]
+
+    with CaptureQueriesContext(connection) as queries:
+        payload = graphql_payload(query % arguments)
+
+    errors = json_list(payload, "errors")
+    assert errors, payload
+    for error in errors:
+        assert json_at(error, "message") == (
+            "Connection arguments `first` and `last` are mutually exclusive; supply only one."
+        )
+        assert json_at(error, "extensions", "code") == "PAGINATION_INVALID"
+        assert json_list(error, "path")[-1] == field
+    statements = [entry["sql"] for entry in queries.captured_queries]
+    assert len(statements) == 1, statements
+    assert child_table not in statements[0], statements
 
 
 def _root_genre_payload(variables: JSONObject) -> JSONObject:

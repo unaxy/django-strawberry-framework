@@ -306,7 +306,6 @@
 "tests/test_bench_common.py::test_bootstrap_refuses_an_unknown_mode_before_touching_django" = { reportArgumentType = 1 }
 "tests/test_connection.py::test_connection_field_rejects_non_callable_resolver" = { reportArgumentType = 1 }
 "tests/test_connection.py::test_connection_field_requires_djangotype" = { reportArgumentType = 1 }
-"tests/test_connection.py::test_first_and_last_guard_with_unset" = { reportAssignmentType = 1 }
 "tests/test_consumer_base_check.py::test_base_whose_adapter_lacks_close_is_refused" = { reportArgumentType = 1 }
 "tests/test_consumer_base_check.py::test_base_with_every_hook_builds_the_consumer" = { reportArgumentType = 1 }
 "tests/test_consumers.py::test_host_validation_absent_headers_and_server_uses_defaults" = { reportArgumentType = 1 }

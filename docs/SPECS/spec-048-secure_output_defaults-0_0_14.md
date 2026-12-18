@@ -955,7 +955,7 @@ reached, and the keyset fork applies the same bound check
 its message (the engine's wording, under the published argument name) and `extensions.code` `PAGINATION_INVALID`
 (`utils/errors.py::PAGINATION_INVALID_ERROR_CODE`, set by the class so no raise site spells
 it), as do the keyset codec's cursor rejection (`keyset.py::decode_keyset_cursor`) and the
-package's `first` + `last` mutual-exclusivity guard (`connection.py::_guard_first_and_last`).
+package's `first` + `last` mutual-exclusivity guard (`utils/connections.py::guard_first_and_last`).
 What the policy masks on a connection is only what did not come from that validation: an
 exception from a consumer source or from row hydration, which the package never catches and
 re-raises as client-facing text.

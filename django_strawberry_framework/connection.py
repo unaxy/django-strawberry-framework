@@ -129,12 +129,12 @@ from .utils.connections import (
     CONNECTION_FILTER_KWARG,
     CONNECTION_ORDER_KWARG,
     NEXT_PAGE_PROBE_ROWS,
-    PaginationArgumentError,
     UnwindowableConnection,
     assert_relay_pagination_bound,
     connection_sidecar_inputs_from_kwargs,
     derive_connection_window_bounds,
     derive_keyset_window_bounds,
+    guard_first_and_last,
     has_connection_sidecar_input,
     is_backward_shape,
     is_supplied,
@@ -877,6 +877,9 @@ def _consume_fallback(
     generated ``<TypeName>Connection`` subclass (the spec-032 concrete-class
     pin): the package override already ran the guard and window probe.
     """
+    # Read before ``page_arguments`` fills a default ``first``: a ``before`` cursor answers a
+    # keyset page's ``hasNextPage`` only where no client ``first`` bounds it.
+    first_supplied = is_supplied(first)
     # The page carries the same ``first`` / ``last`` the window derivations
     # hand their engines, so no slicer serves a wider page than a planned
     # window would.
@@ -889,6 +892,7 @@ def _consume_fallback(
             info=info,
             want_count=want_count,
             state=keyset_state,
+            first_supplied=first_supplied,
             before=before,
             after=after,
             first=first,
@@ -971,6 +975,7 @@ def _resolve_keyset_connection(
     info: Info[object, object],
     want_count: bool,
     state: CursorState,
+    first_supplied: bool,
     before: str | None = None,
     after: str | None = None,
     first: int | None = None,
@@ -1001,10 +1006,13 @@ def _resolve_keyset_connection(
     3. Fetch page+1: forward for ``first`` (or the ``relay_max_results`` cap
        when neither bound is given - ``ListConnection`` parity), through the
        REVERSED order for ``last``-only (restored to forward order in
-       memory). The overfetch answers the data-driven page flag; the spec's
-       cursor-supplied rules answer the opposite one: a supplied ``before``
-       (``after``) cursor positions at extant row values, the same
-       MAY-semantics the offset pipeline's ``start > 0`` arithmetic encodes.
+       memory). The overfetch answers the flag in the page's direction; a
+       supplied cursor answers under Relay's MAY rule, ``after``
+       ``hasPreviousPage`` on a forward page and ``before`` ``hasNextPage`` on
+       a page with no ``first``. So a ``first`` page's ``hasNextPage`` and a
+       backward page's ``hasPreviousPage`` read the overfetch alone, as Relay's
+       HasNextPage / HasPreviousPage do. ``first_supplied`` is whether the
+       client sent ``first``, which ``page_arguments`` has already defaulted.
 
     Sync/async dispatch mirrors ``ListConnection.resolve_connection``: the
     queryset is async-iterable, so under async execution the page iterates
@@ -1022,7 +1030,7 @@ def _resolve_keyset_connection(
     columns, fingerprint, queryset = _keyset_order_state(state, source)
     count_source = queryset
     after_supplied = is_supplied(after)
-    before_supplied = is_supplied(before)
+    next_from_cursor = is_supplied(before) and not first_supplied
     for argument, value, flip in (("after", after, False), ("before", before, True)):
         if is_supplied(value):
             cursor = decode_keyset_cursor(
@@ -1071,8 +1079,8 @@ def _resolve_keyset_connection(
         return _page_connection(
             cls,
             _keyset_edges(cls, page_rows, columns, fingerprint, info, kwargs),
-            has_previous_page=(backward and overfetched) or after_supplied,
-            has_next_page=(not backward and overfetched) or before_supplied,
+            has_previous_page=overfetched if backward else after_supplied,
+            has_next_page=(not backward and overfetched) or next_from_cursor,
             want_count=want_count,
             total=total,
         )
@@ -1090,33 +1098,6 @@ def _resolve_keyset_connection(
         return _resolve_async()
 
     return _build(list(fetch_queryset[:fetch_limit]), count_source.count() if want_count else None)
-
-
-def _guard_first_and_last(
-    first: int | None,
-    last: int | None,
-    *,
-    info: Info[object, object] | None = None,
-) -> None:
-    """Raise ``PaginationArgumentError`` when both ``first`` and ``last`` are supplied.
-
-    The package's own pagination guard (spec-030 Decision 3): Strawberry's
-    ``SliceMetadata.from_arguments`` applies ``first`` then ``last`` without a
-    mutual-exclusivity check, so the package enforces it here - a query-runtime
-    error landing in the GraphQL ``errors`` array, NOT a construction-time
-    ``ConfigurationError``. Single-sited so the literal lives once and both the
-    base and the generated ``<TypeName>Connection`` reuse it. The message names
-    both arguments as ``info``'s schema published them.
-    """
-    first_supplied = is_supplied(first)
-    last_supplied = is_supplied(last)
-    if first_supplied and last_supplied:
-        first_name = published_page_argument_name(info, "first")
-        last_name = published_page_argument_name(info, "last")
-        raise PaginationArgumentError(
-            f"Connection arguments `{first_name}` and `{last_name}` are mutually exclusive; "
-            "supply only one.",
-        )
 
 
 def _connection_field_requested(info: Info[object, object], selected: _SelectionPredicate) -> bool:
@@ -1298,7 +1279,7 @@ class DjangoConnection(relay.ListConnection[NodeType], Generic[NodeType]):  # py
         # client from asking a root connection for a page wider than the policy -
         # the downstream paths all receive the already-clamped integer.
         max_results = resolve_relay_max_results(info, max_results)
-        _guard_first_and_last(first, last, info=info)
+        guard_first_and_last(first, last, info=info)
         # The cooperative deadline (spec-047 Decision 9), at the one seam every connection
         # shape passes through: a connection is about to slice, count, or window
         # a queryset, which is the last point before this field hands work to the

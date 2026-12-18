@@ -38,7 +38,6 @@ from django_strawberry_framework.connection import (
     _connection_type_cache,
     _connection_type_for,
     _finalize_queryset,
-    _guard_first_and_last,
     _pipeline_async,
     _pipeline_sync,
     _window_edge_class,
@@ -54,6 +53,7 @@ from django_strawberry_framework.optimizer.selections import connection_total_co
 from django_strawberry_framework.orders import _helper_referenced_ordersets
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.utils._narrowing import read_attr
+from django_strawberry_framework.utils.connections import guard_first_and_last
 from django_strawberry_framework.utils.input_values import UNSET
 from django_strawberry_framework.utils.querysets import SyncMisuseError
 from tests._connection_field_schemas import (
@@ -116,17 +116,14 @@ def test_first_and_last_guard_on_generated_subclass(monkeypatch: pytest.MonkeyPa
 
 
 def test_first_and_last_guard_with_unset() -> None:
-    """``_guard_first_and_last`` ignores ``strawberry.UNSET`` correctly."""
+    """``guard_first_and_last`` ignores ``strawberry.UNSET`` correctly."""
     # Omitted args arriving as UNSET do not trigger the mutual exclusivity error
-    # basedpyright: the guard is annotated ``int | None``, but Strawberry hands an omitted
-    # argument over as UNSET, the input this row pins
-    omitted: int | None = UNSET  # pyright: ignore[reportAssignmentType]
-    _guard_first_and_last(omitted, omitted)
-    _guard_first_and_last(5, omitted)
-    _guard_first_and_last(omitted, 5)
+    guard_first_and_last(UNSET, UNSET)
+    guard_first_and_last(5, UNSET)
+    guard_first_and_last(UNSET, 5)
 
     with pytest.raises(GraphQLError, match="mutually exclusive"):
-        _guard_first_and_last(5, 5)
+        guard_first_and_last(5, 5)
 
 
 # =============================================================================

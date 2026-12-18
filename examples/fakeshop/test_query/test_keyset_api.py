@@ -11,6 +11,10 @@ newest-first mixed-direction shape) and ``PeriodicalType.issuesConnection``
 - a ``totalCount``-only document counts that set without fetching page rows;
 - omitting every pagination argument serves the full set when it is under the
   Relay cap;
+- a ``first`` page's ``hasNextPage`` and a backward page's ``hasPreviousPage``
+  read the rows alone (Relay's HasNextPage / HasPreviousPage), ``first`` +
+  ``before`` and ``last`` + ``after`` included, while a supplied cursor answers
+  the opposite flag, on the sync and the async slicer;
 - nested seeks apply UNIFORM VALUE-POSITION semantics across every parent
   partition, and the batched window stays one prefetch query, a random
   ``Meta.ordering`` on the target included (the declared ``cursor_field`` stays
@@ -366,6 +370,135 @@ def test_root_keyset_backward_pagination() -> None:
         assert json_at(page, "pageInfo", "hasPreviousPage") is (index < 3)
         assert json_at(page, "pageInfo", "hasNextPage") is (index > 0)
         before = json_at(page, "pageInfo", "startCursor")
+
+
+#: Mixed cursor pages over ``_seed_periodicals``'s root order (Astro #5, #4, #3,
+#: Bot #3, Astro #2, Bot #2, Astro #1, Bot #1): the cursor argument, its row's
+#: title, the page arguments, the served titles and ``(hasPreviousPage,
+#: hasNextPage)``. The ``short`` rows hold no more rows past the cursor than the
+#: page size, so the flag in the page's direction is false.
+_MIXED_CURSOR_PAGES: dict[str, tuple[str, str, dict[str, int], list[str], tuple[bool, bool]]] = {
+    "first-before-short": (
+        "before",
+        "Astro #3",
+        {"first": 3},
+        ["Astro #5", "Astro #4"],
+        (False, False),
+    ),
+    "first-before-overfetch": (
+        "before",
+        "Astro #3",
+        {"first": 1},
+        ["Astro #5"],
+        (False, True),
+    ),
+    "last-after-short": (
+        "after",
+        "Astro #1",
+        {"last": 3},
+        ["Bot #1"],
+        (False, False),
+    ),
+    "last-after-overfetch": (
+        "after",
+        "Astro #2",
+        {"last": 1},
+        ["Bot #1"],
+        (True, False),
+    ),
+    "first-after": (
+        "after",
+        "Astro #1",
+        {"first": 1},
+        ["Bot #1"],
+        (True, False),
+    ),
+    "last-before": (
+        "before",
+        "Astro #3",
+        {"last": 1},
+        ["Astro #4"],
+        (True, True),
+    ),
+    "before-only": (
+        "before",
+        "Astro #3",
+        {},
+        ["Astro #5", "Astro #4"],
+        (False, True),
+    ),
+}
+
+
+def _cursors_by_title(connection_payload: object) -> dict[str, object]:
+    return {
+        json_str(edge, "node", "title"): json_at(edge, "cursor")
+        for edge in json_list(connection_payload, "edges")
+    }
+
+
+def _page_flags(connection_payload: object) -> tuple[object, object]:
+    return (
+        json_at(connection_payload, "pageInfo", "hasPreviousPage"),
+        json_at(connection_payload, "pageInfo", "hasNextPage"),
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("case", list(_MIXED_CURSOR_PAGES))
+def test_root_keyset_mixed_cursor_page_flags_follow_relay(case: str) -> None:
+    """A ``first`` page's ``hasNextPage`` and a backward page's ``hasPreviousPage`` read the rows.
+
+    Relay's HasNextPage / HasPreviousPage: with ``first`` (``last``) set the flag
+    is whether more rows than the page size lie past the cursors, so
+    ``first`` + ``before`` and ``last`` + ``after`` with a short remainder answer
+    false and the overfetch rows answer true. A supplied cursor still answers the
+    opposite flag: ``after`` on a forward page, ``before`` on a backward page or
+    one with no ``first``.
+    """
+    _seed_periodicals()
+    argument, title, page_arguments, titles, flags = _MIXED_CURSOR_PAGES[case]
+    cursors = _cursors_by_title(_root_page(first=8))
+    page = _root_page(**page_arguments, **{argument: cursors[title]})
+    assert _titles(page) == titles
+    assert _page_flags(page) == flags
+
+
+_HOLDER_MIXED_QUERY = """
+query ($first: Int, $last: Int, $after: String, $before: String) {
+  issues(first: $first, last: $last, after: $after, before: $before) {
+    pageInfo { hasNextPage hasPreviousPage }
+    edges { cursor node { title } }
+  }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("case", list(_MIXED_CURSOR_PAGES))
+async def test_async_keyset_mixed_cursor_page_flags_follow_relay(case: str) -> None:
+    """The async slicer serves the same mixed cursor pages and flags as the sync one."""
+
+    async def _async_resolver(
+        _root: object,
+        _info: strawberry.Info[object, object],
+    ) -> QuerySet[models.Issue]:
+        return models.Issue.objects.all()
+
+    await sync_to_async(_seed_periodicals)()
+    argument, title, page_arguments, titles, flags = _MIXED_CURSOR_PAGES[case]
+    schema = _issue_holder_schema(_async_resolver)
+    full = await _post_async_holder(schema, _HOLDER_MIXED_QUERY, variables={"first": 8})
+    cursors = _cursors_by_title(json_at(full, "data", "issues"))
+    payload = await _post_async_holder(
+        schema,
+        _HOLDER_MIXED_QUERY,
+        variables={**page_arguments, argument: cursors[title]},
+    )
+    assert payload.get("errors") is None, payload
+    page = json_at(payload, "data", "issues")
+    assert _titles(page) == titles
+    assert _page_flags(page) == flags
 
 
 #: ``first: 0``'s empty-page ``pageInfo`` when rows exist past the page.

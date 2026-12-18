@@ -10744,7 +10744,7 @@ def test_genre_connection_first_and_last_rejected() -> None:
     """(b) supplying both ``first`` and ``last`` surfaces the package guard error.
 
     The package's own ``first`` + ``last`` mutual-exclusivity guard
-    (``connection.py::_guard_first_and_last``) lands as a GraphQL ``errors``
+    (``utils/connections.py::guard_first_and_last``) lands as a GraphQL ``errors``
     entry on a 200 response, NOT a non-200 HTTP status (Decision 3).
     """
     _seed_genres("Alpha", "Beta", "Gamma")
@@ -13466,7 +13466,7 @@ def test_nested_books_connection_first_and_last_rejected() -> None:
     """``first`` + ``last`` on a NESTED connection surface the mutual-exclusivity guard.
 
     The nested-window sibling of ``test_genre_connection_first_and_last_rejected``:
-    ``connection.py::_guard_first_and_last`` lands as a GraphQL ``errors`` entry
+    ``utils/connections.py::guard_first_and_last`` lands as a GraphQL ``errors`` entry
     on a 200 response with ``data`` null, not a non-200 HTTP status.
     """
     genre = models.Genre.objects.create(name="FirstLastGenre")

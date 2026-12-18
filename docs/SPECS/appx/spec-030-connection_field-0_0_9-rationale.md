@@ -35,7 +35,7 @@ Spec: [Decision 3 — Build on Strawberry's native Relay machinery, but own the 
 ### Justification
 
 - [`START.md`][start]'s rule: "Strawberry = engine." Re-implementing cursor math would duplicate correct engine behavior and drift from the Relay spec. The package's value is the Django-aware queryset pipeline and the Meta-driven argument generation, not cursor arithmetic.
-- The one place Strawberry's behavior diverges from the card's contract — the missing `first` + `last` guard — is surfaced honestly and implemented in the one method that receives the pagination args, rather than left as a false claim that the engine handles it.
+- The one place Strawberry's behavior diverges from the card's contract — the missing `first` + `last` guard — is surfaced honestly and implemented once (`utils/connections.py::guard_first_and_last`), run by the one method that receives a page's pagination args and by the nested-window derivations the planner reads those args through, rather than left as a false claim that the engine handles it.
 
 ### Alternatives considered (and rejected)
 
