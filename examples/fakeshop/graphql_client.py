@@ -1,7 +1,7 @@
 """Shared live-``/graphql/`` HTTP helpers for the fakeshop acceptance suites.
 
 Single-sites the live-tier request contracts: JSON GraphQL posts, raw-body posts,
-status-code assertions, parsed payload extraction, GraphQL-error rejection,
+streamed GraphQL events, status-code assertions, parsed payload extraction, GraphQL-error rejection,
 exact-data assertions, the verb-and-table reading of captured SQL, the pks a batched
 lookup names, the post-lock re-reads a vendor adds to it, and the answer the configured
 database gives Django's own queryset for a comparison a filter hands it unchanged. Superset signatures keep
@@ -31,7 +31,8 @@ from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
-from django.test import Client, override_settings
+from django.http.response import StreamingHttpResponse
+from django.test import AsyncClient, Client, override_settings
 from django.urls import URLPattern, path
 from typing_extensions import TypeIs
 
@@ -307,6 +308,29 @@ def middleware() -> list[str]:
 def middleware_without_debug_toolbar() -> list[str]:
     """Return ``settings.MIDDLEWARE`` minus its debug-toolbar entries."""
     return [entry for entry in middleware() if "debug_toolbar" not in entry]
+
+
+async def drain_sse_stream(mount: str, document: str, received: bytearray) -> None:
+    """Keep the body received even if the stream raises during iteration."""
+    response = await AsyncClient().get(
+        mount,
+        {"query": document},
+        headers={"Accept": "text/event-stream"},
+    )
+    assert response.status_code == 200, response
+    assert isinstance(response, StreamingHttpResponse), response
+    async for chunk in response:
+        received.extend(chunk)
+
+
+def sse_next_payloads(body: str) -> list[JSONObject]:
+    """The JSON payload of every ``next`` event in a ``graphql-sse`` body."""
+    payloads: list[JSONObject] = []
+    for event in body.split("\r\n\r\n"):
+        lines = event.split("\r\n")
+        if lines[0] == "event: next":
+            payloads.append(json_object(json_loads(lines[1].removeprefix("data: "))))
+    return payloads
 
 
 def response_json(response: _MonkeyPatchedWSGIResponse | _MonkeyPatchedASGIResponse) -> JSONObject:

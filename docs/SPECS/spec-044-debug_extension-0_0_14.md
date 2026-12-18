@@ -150,9 +150,9 @@ vocabulary used throughout the spec:
   [Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)
   applies directly: a probe URLconf is still a live fakeshop GraphQL API test,
   so request-visible behavior lives in `examples/fakeshop/test_query/` even
-  though the shipped aggregate schema stays off by default. Only serializer
-  and lifecycle mechanics that an HTTP request cannot isolate stay in
-  `tests/extensions/`.
+  though the shipped aggregate schema stays off by default. The package tests in
+  `tests/extensions/` cover serializers, lifecycle mechanics and the
+  frames yielded directly by `Schema.stream`.
 - [Schema reload discipline][glossary-schema-reload-discipline] — the fixture
   obligation the request-driving live tests inherit: any test that builds a
   schema against fakeshop types runs through the single-sited
@@ -246,8 +246,8 @@ debug implementation:
   in criteria 4 and 6 without participating in their execution.
 - **The tests belong to the target example.** `GOAL.md` names fakeshop as the
   shipped proof project. Real debug-enabled HTTP behavior therefore lives in
-  `examples/fakeshop/test_query/`; package-tier tests cover only lifecycle
-  mechanics that a request cannot isolate
+  `examples/fakeshop/test_query/`; package-tier tests cover lifecycle
+  mechanics and direct inspection of engine frames
   ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)).
 
 The resulting cookbook migration is a **debug-only delta applied after the
@@ -360,11 +360,11 @@ Each top-level item maps to one commit / PR.
         [`test_multi_db.py`][test-multi-db] holder precedent), under the shared
         schema-reload + `seed_data` disciplines and through
         [`TestClient`][glossary-testclient].
-  - [ ] `tests/extensions/test_debug.py` — request-impossible mechanics
-        only: serializers and nested error-chain handling, saved-value restore
-        and bounded-log behavior, no-stash/idempotent results, masking order,
-        merge precedence, async overlap, concurrent sync isolation, the
-        streaming seam, and the diagnostic degrade paths
+  - [ ] `tests/extensions/test_debug.py` — serializers and nested error-chain
+        handling, saved-value restore and bounded-log behavior,
+        no-stash/idempotent results, masking order,
+        merge precedence, async overlap, concurrent sync isolation,
+        direct `Schema.stream` frames, and the diagnostic degrade paths
         ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)).
   - [ ] `tests/extensions/__init__.py` — the test-package marker whose
         docstring maps where each kind of debug test lives; it exports no test
@@ -1475,15 +1475,16 @@ fakeshop request that emits SQL", so the tests split by behavior:
   what a request cannot isolate: serializer and nested-chain edges, the
   restore contract, bounded-log behavior, no-stash/idempotent results,
   masking order, merge precedence, async overlap, concurrent sync isolation,
-  the streaming seam (fakeshop mounts no ASGI/WS route), and the degrade
-  paths.
+  and the degrade paths. The streaming tests inspect frames from a plain
+  `strawberry.Schema` directly, including a comparison with `execute` on
+  the same schema.
 
 **The [live-first mandate][glossary-live-first-coverage-mandate]
 application:** `examples/fakeshop/test_query/` owns live GraphQL HTTP tests for
 any app or package surface. A module-local probe URLconf does not change that
 classification; it is the established way to exercise an opt-in schema shape
-without enabling it in the shipped aggregate schema. Package-tier tests remain
-only for mechanics that cannot be proved by a real request.
+without enabling it in the shipped aggregate schema. The package tests inspect the
+engine's results before a view encodes them for a client.
 
 *Rejected placements (fakeshop always-on, all in `tests/extensions/`, in-process only): [rationale companion, Decision 11][rationale-d11].*
 
@@ -1515,7 +1516,7 @@ The file map (each row's contract is specified in the decisions cited):
 | `django_strawberry_framework/extensions/debug.py` | `DjangoDebugExtension`: sync `on_operation` generator (fail-closed gate, per-alias reference-counted `force_debug_cursor` bracket + snapshot pre-yield; `finally`-guarded rebuild / stash / release at teardown), the `on_execute` streaming stash, `get_results()` returning the stash under `"debug"`, SQL/exception serializers, the payload builder, and the lock-protected active-bracket coordinator ([Decisions 4](#decision-4--fidelity-djangos-own-debug-cursor-via-a-force_debug_cursor-bracket-not-a-cursor-wrap-port)–[10](#decision-10--multi-database-capture-every-alias-in-connectionsall-one-bracket-each); module shape per [DRY D4–D6](#helper-reuse-obligations-dry)) | 1 |
 | `examples/fakeshop/test_query/test_debug_extension_api.py` | The [Test plan](#test-plan) request-driving scenarios: real probe-URLconf HTTP via [`TestClient`][glossary-testclient], under schema-reload + `seed_data` disciplines ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)) | 1 |
 | `tests/extensions/__init__.py` | Test-package marker; no shared helper exports | 1 |
-| `tests/extensions/test_debug.py` | Request-impossible serializer, lifecycle, masking, merge, async-overlap, streaming, bounded-log, degrade, and concurrent-isolation mechanics ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)) | 1 |
+| `tests/extensions/test_debug.py` | Serializer, lifecycle, masking, merge, async-overlap, direct `Schema.stream`, bounded-log, degrade, and concurrent-isolation mechanics ([Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)) | 1 |
 | [`test_multi_db.py`][test-multi-db] | Real sharded-tier capture proof: a `shard_b` query through a debug-enabled probe schema asserts `alias == "shard_b"` + vendor + both-alias restoration ([Decision 10](#decision-10--multi-database-capture-every-alias-in-connectionsall-one-bracket-each), Test plan scenario 16) | 1 |
 | [`docs/GLOSSARY.md`][glossary] | The debug entries (glossary DB + re-render) | 2 |
 | [`docs/TREE.md`][tree] | Rendered `extensions/` + `tests/extensions/` rows | 2 |
@@ -2336,7 +2337,7 @@ through these gets its own targeted unit — named owner, never a blanket claim.
       probe-URLconf HTTP against fakeshop models ("against a fakeshop request
       that emits SQL") under schema-reload, `seed_data`, and
       [`TestClient`][glossary-testclient] disciplines;
-      `tests/extensions/test_debug.py` owns request-impossible mechanics.
+      `tests/extensions/test_debug.py` covers internals and direct stream frames.
       [Decision 11](#decision-11--test-strategy-split-live-http-behavior-from-package-tier-mechanics)
       records the placement rule. The package coverage gate (`fail_under =
       100`) holds with `extensions/` included, each branch mapped to a named

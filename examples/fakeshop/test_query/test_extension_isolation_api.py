@@ -1,13 +1,18 @@
 """Live GraphQL HTTP tests for what one operation's extensions may be answered from.
 
-Two claims a package-only schema cannot make, each reached from a real request:
+Three claims a package-only schema cannot make, each reached from a real request:
 
 - a schema whose factory entry returns an enforcement extension serves the
   request as an ordinary entry: the schema's own policies still bound and mask
   it, and the entry's own narrower policy configures nothing;
 - the optimizer entry every deployment is documented to write - one module-level
   singleton behind a factory - keeps its published plan on the request it
-  belongs to when a consumer extension runs an operation of its own.
+  belongs to when a consumer extension runs an operation of its own;
+- an operation a resolver runs inside a streamed frame (``graphql-sse`` runs
+  every operation as a stream) ends its own resource budget, on a plain
+  ``strawberry.Schema`` and on a ``DjangoSchema`` alike, so the rest of the frame
+  is bounded by the request's own policy, whether the inner operation runs in
+  the resolver's task, a child task or a worker thread.
 
 The mechanics of the runner's bindings are pinned in ``tests/test_schema.py``
 and ``tests/extensions/test_operation_state.py``. What this module owns is the
@@ -15,16 +20,28 @@ consumer-visible outcome, because a response reaching a client is something only
 a request has.
 """
 
+import asyncio
 from collections.abc import Callable, Iterator
 
 import pytest
 import strawberry
 from apps.products import schema as products_schema
 from apps.products.services import seed_data
+from asgiref.sync import sync_to_async
 from django.http.response import HttpResponseBase
 from django.urls import include, path
-from graphql_client import json_at, json_list, json_object, read_attr, schema_view
+from graphql_client import (
+    async_schema_view,
+    drain_sse_stream,
+    json_at,
+    json_list,
+    json_object,
+    read_attr,
+    schema_view,
+    sse_next_payloads,
+)
 from strawberry.extensions.base_extension import SchemaExtension
+from strawberry.subscriptions import GRAPHQL_SSE_PROTOCOL
 from typing_extensions import override
 
 from django_strawberry_framework import (
@@ -40,7 +57,7 @@ from django_strawberry_framework.optimizer._context import (
     DST_OPTIMIZER_KEYS,
     get_context_value,
 )
-from django_strawberry_framework.resource_policy import DEFAULT_RESOURCE_POLICY
+from django_strawberry_framework.resource_policy import DEFAULT_RESOURCE_POLICY, bounded_rows
 from django_strawberry_framework.testing import TestClient
 
 pytestmark = pytest.mark.urls(__name__)
@@ -146,10 +163,81 @@ def _authority_factory_schema() -> DjangoSchema:
     return DjangoSchema(query=_ResourceQuery, extensions=[_narrow_resource_factory])
 
 
+#: The request's own row bound, and the wider one both inner schemas arm.
+_STREAMED_ROWS = 3
+_INNER_ROWS = 5
+_ROWS = list(range(_INNER_ROWS + 1))
+
+
+@strawberry.type
+class _InnerQuery:
+    """Show how many rows the inner operation can read under its own policy."""
+
+    @strawberry.field
+    def count(self, info: strawberry.Info) -> int:
+        return len(list(bounded_rows(_ROWS, info)))
+
+
+#: The schemas an inner operation runs on, each arming a wider policy of its own:
+#: a plain schema written the way its documentation says, with the resource-policy
+#: extension as a factory entry, and a ``DjangoSchema`` declaring its policy.
+_INNER_SCHEMAS: dict[str, strawberry.Schema] = {
+    "plain": strawberry.Schema(
+        query=_InnerQuery,
+        extensions=[
+            lambda: DjangoResourcePolicyExtension(
+                policy=ResourcePolicy(max_list_rows=_INNER_ROWS),
+            ),
+        ],
+    ),
+    "django": DjangoSchema(
+        query=_InnerQuery,
+        resource_policy=ResourcePolicy(max_list_rows=_INNER_ROWS),
+    ),
+}
+
+
+async def _inner_operation(schema: str, where: str) -> None:
+    """Check the inner bound before returning control to the streamed resolver."""
+    inner = _INNER_SCHEMAS[schema]
+    if where == "same-task":
+        result = await inner.execute("{ count }")
+    elif where == "child-task":
+        result = await asyncio.create_task(inner.execute("{ count }"))
+    else:
+        result = await sync_to_async(inner.execute_sync)("{ count }")
+    assert result.data == {"count": _INNER_ROWS}, result.errors
+
+
+@strawberry.type
+class _StreamedQuery:
+    """A field that runs an inner operation, then bounds a raw list."""
+
+    @strawberry.field
+    async def rows(
+        self,
+        info: strawberry.Info,
+        schema: str,
+        where: str,
+    ) -> list[int]:
+        await _inner_operation(schema, where)
+        return list(bounded_rows(_ROWS, info))
+
+
 urlpatterns = [
     path("", include("config.urls")),
     path("iso-nesting/", _fresh_view(_nesting_schema)),
     path("iso-chain/", _fresh_view(_authority_factory_schema)),
+    path(
+        "iso-stream/",
+        async_schema_view(
+            lambda: DjangoSchema(
+                query=_StreamedQuery,
+                resource_policy=ResourcePolicy(max_list_rows=_STREAMED_ROWS),
+            ),
+            subscription_protocols=(GRAPHQL_SSE_PROTOCOL,),
+        ),
+    ),
 ]
 
 
@@ -209,3 +297,24 @@ def test_a_factory_returning_an_authority_is_an_ordinary_entry_on_the_request() 
     assert len(masked.errors) == 1, masked.errors
     assert masked.errors[0].get("message") == DEFAULT_ERROR_POLICY.message, masked.errors
     assert _SENSITIVE not in str(masked.errors), masked.errors
+
+
+@pytest.mark.parametrize("where", ["same-task", "child-task", "worker-thread"])
+@pytest.mark.parametrize("schema", ["plain", "django"])
+def test_an_operation_inside_a_streamed_frame_leaves_the_frame_its_own_bound(
+    schema: str,
+    where: str,
+) -> None:
+    """The frame is served, and bounded by the request's own policy after the inner operation.
+
+    The inner schema arms its own wider budget for its operation. Handed to the
+    streamed request's resume instead of ended by its own scope, that budget would
+    bound the rest of the request's frame, and a token made in a child task or a
+    worker thread would fail the frame when the resume tried to reset it.
+    """
+    received = bytearray()
+    document = f'{{ rows(schema: "{schema}", where: "{where}") }}'
+    asyncio.run(drain_sse_stream("/iso-stream/", document, received))
+    payloads = sse_next_payloads(received.decode())
+
+    assert payloads == [{"data": {"rows": list(range(_STREAMED_ROWS))}}], payloads

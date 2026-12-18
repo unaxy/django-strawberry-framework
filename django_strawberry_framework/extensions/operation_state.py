@@ -54,7 +54,7 @@ context, which no later reset rewrites.
 A runner also publishes the scope it is active in, because "nested" is a fact
 about runners rather than about hook ordering: an operation started anywhere
 inside another one - from a resolver, from a consumer extension's teardown, from
-result collection - opens its first binding while a LIVE outer scope is bound,
+result collection - opens its first binding in a context carrying the outer scope,
 and :func:`operation_is_nested` is how the optimizer knows not to treat the
 outer request's context object as its own to clear and publish to. It is settled
 at that first binding rather than at construction, because what a runner is
@@ -181,16 +181,15 @@ class OperationState:
         value stays armed for the operation, and stays bound only while some
         task is driving it.
 
-        What comes back says whether a resume took the binding over, which is
-        the caller's answer to who ends it.
+        Return True only when this state's runner takes responsibility for
+        resetting the binding. A nested operation on a plain ``strawberry.Schema``
+        ends its own binding even when a streamed resolver called it.
         """
         self._resumed_bindings.append(functools.partial(_bind_resumed, variable, value))
-        # No resume takes the token on the ordinary operation path, where the scope that
-        # armed the value also ends it; a plain ``strawberry.Schema`` has no runner either.
         registrar = _RESUME_REGISTRARS.get()
-        if registrar is None:
+        if registrar is None or all(owner() is not self for owner in registrar.owners):
             return False
-        _ = registrar.callback(_reset_adopted_binding, variable, token)
+        _ = registrar.stack.callback(_reset_adopted_binding, variable, token)
         return True
 
     def resumed_bindings(self) -> tuple[Callable[[], _Binding], ...]:
@@ -250,16 +249,28 @@ _RUNNER_SCOPES: ContextVar[_RunnerScope | None] = ContextVar(
     default=None,
 )
 
-#: The bindings the resume running in this task is accountable for, or ``None``
-#: when no resume is driving anything here.
+
+class _ResumeRegistrar(NamedTuple):
+    """A resume accepts bindings only from its runner's states.
+
+    A child task can outlive the resume with a copy of its context. Keep the
+    same weak references here as on the extension carriers.
+    """
+
+    stack: contextlib.ExitStack
+    owners: tuple[ref[OperationState], ...]
+
+
+#: The bindings the resume running in this task is accountable for, with the
+#: states its runner built, or ``None`` when no resume is driving anything here.
 #:
 #: A resume binds what the operation registered BEFORE it started, and an
 #: operation registers its whole-operation state during its first frame - so the
 #: first resume of every streamed operation ends with one binding it never made.
-#: The registrar is how it finds out: an extension arming such a value while
-#: this is set hands over the token, and the resume takes the value back on its
-#: way out along with everything it bound itself.
-_RESUME_REGISTRARS: ContextVar[contextlib.ExitStack | None] = ContextVar(
+#: The registrar is how it finds out: an extension arming such a value on one of
+#: those states while this is set hands over the token, and the resume takes the
+#: value back on its way out along with everything it bound itself.
+_RESUME_REGISTRARS: ContextVar[_ResumeRegistrar | None] = ContextVar(
     "django_strawberry_framework_resume_registrar",
     default=None,
 )
@@ -431,10 +442,11 @@ def _bind(
     cannot reset them - and every one of those cases is a scope that spans a
     ``yield``.
 
-    ``registrar`` opens this scope to bindings made inside it and handed over,
-    which only a resume needs: it is the one scope whose body arms
-    whole-operation state the scope did not bind itself. It is set last, so the
-    handed-over bindings sit after everything bound here and come off first.
+    ``registrar`` opens this scope to bindings made inside it on one of
+    ``states`` and handed over, which only a resume needs: it is the one scope
+    whose body arms whole-operation state the scope did not bind itself. It is
+    set last, so the handed-over bindings sit after everything bound here and
+    come off first.
 
     The reset is what gives THIS context its enclosing operation back. A reset that
     cannot run here is a bookkeeping defect Python's own ``ValueError`` /
@@ -453,11 +465,9 @@ def _bind(
         _ = stack.callback(_bind_resumed(extension._operation_carrier, ref(state)))
         for rebind in state.resumed_bindings():
             _ = stack.callback(rebind())
-    if registrar or _RESUME_REGISTRARS.get() is not None:
-        # A different runner owns its registrations. In particular, a nested
-        # operation in a copied context must not hand its tokens to the outer
-        # resume's mutable registrar, whose context cannot reset them.
-        _ = stack.callback(_bind_resumed(_RESUME_REGISTRARS, stack if registrar else None))
+    if registrar:
+        owners = tuple(ref(state) for _, state in states)
+        _ = stack.callback(_bind_resumed(_RESUME_REGISTRARS, _ResumeRegistrar(stack, owners)))
     return stack
 
 

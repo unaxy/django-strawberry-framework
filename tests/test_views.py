@@ -1,9 +1,9 @@
 """Package-tier contracts for the package's Django GraphQL views.
 
-Deliberately narrow: this file holds only what a live request cannot express
-(spec-046 Decision 13, Placement). Every request-shaped proof - project
-middleware, ``ALLOWED_HOSTS``, CSRF, security headers, cache policy, exact
-routing, and the per-mount IDE / GET controls - is earned over fakeshop's real
+These tests cover the view contracts in spec-046 Decision 13, including
+subscription frames on a dedicated schema. Project middleware, ``ALLOWED_HOSTS``,
+CSRF, security headers, cache policy, exact routing and per-mount IDE / GET
+controls are exercised over fakeshop's real
 ``/graphql/`` in ``examples/fakeshop/test_query/test_transport_api.py``.
 
 What stays here:
@@ -39,9 +39,8 @@ What stays here:
   ``json.JSONDecodeError``'s ``__cause__``, the untouched ``UnicodeDecodeError``
   subclass, and a consumer ``decode_json`` that delegates to upstream through
   ``super()`` still getting the translation;
-- the error policy on an HTTP-streamed subscription frame (``multipart-subscription``
-  / ``graphql-sse``), which no live request can reach: fakeshop mounts no streaming
-  view and has no subscription app.
+- error masking on HTTP subscription frames (``multipart-subscription`` and
+  ``graphql-sse``) using a local subscription schema. Fakeshop has no subscription app.
 
 The schema is module-local and ORM-free: none of these contracts touches the
 database, so no ``django_db`` marker and no registry mutation.

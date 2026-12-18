@@ -1580,8 +1580,8 @@ the entire body-cap matrix live in `examples/fakeshop/test_query/` over the real
 [live-first coverage mandate][glossary-live-first-coverage-mandate] applies with no
 exemption. The router's composition assertions and the WebSocket revalidation matrix stay
 in `tests/test_routers.py` (communicator-driven), the documented
-genuinely-unreachable-live case: fakeshop has no `asgi.py`. `tests/test_views.py` holds only
-what a live request cannot reach — the import-boundary and public-surface contracts (the
+genuinely-unreachable-live case: fakeshop has no `asgi.py`. `tests/test_views.py` covers the
+import boundary and public surface (the
 `channels`-free import proof, the `as_view()` kwarg-binding matrix, the async-twin
 coroutine marking, and the exact `__all__` / stays-off-the-package-root assertion), the
 cap's argument validation, the settings-precedence matrix, the stream-shape rows whose whole
@@ -1590,7 +1590,9 @@ the cap ever calls it, a stream that records every requested size, the Python 3.
 shape reproduced from any interpreter), the nine-shape wire matrix — status and message are
 identical across all nine by design and `__cause__`, the only discriminator, is exposed by no
 HTTP response — and the two adapter-installation rows, whose subject is a class attribute
-(`request_adapter_class` on each view) rather than a response.
+(`request_adapter_class` on each view) rather than a response. A dedicated subscription
+schema in the same module checks error masking on HTTP subscription frames over both
+`multipart-subscription` and `graphql-sse`. Fakeshop has no subscription app.
 
 The multipart control-field matrix and the CSRF-ordering row are **live** — they are
 request-shaped, and a direct `parse_json(str)` call or a mocked request proves nothing about

@@ -1464,8 +1464,9 @@ class DjangoResourcePolicyExtension(_OperationBoundExtension[OperationState]):
         (``operation_state.py::OperationState.rebind_on_resume``), so the second
         frame is bounded by the policy the first was admitted under instead of
         falling back to the published mirror every resolver in the request can
-        write. A plain ``strawberry.Schema`` has no state to register on and no
-        runner to resume anything: its stream keeps upstream's behavior.
+        write. A plain ``strawberry.Schema`` has no runner to resume anything, so
+        no resume takes its binding, even inside another operation's frame: its
+        stream keeps upstream's behavior and its own scope ends its budget.
         """
         policy = self._resolved_policy()
         context = read_attr(self._hook_context(), "context")

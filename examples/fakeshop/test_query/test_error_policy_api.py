@@ -61,14 +61,15 @@ from apps.products.services import create_users, seed_data
 from config import schema as config_schema
 from django.conf import settings
 from django.contrib.auth.models import Permission, User
-from django.http.response import HttpResponseBase, StreamingHttpResponse
-from django.test import AsyncClient, Client
+from django.http.response import HttpResponseBase
+from django.test import Client
 from django.test import override_settings as _override_settings
 from django.urls import include, path
 from graphql import GraphQLError
 from graphql_client import (
     JSONObject,
     async_schema_view,
+    drain_sse_stream,
     json_at,
     json_list,
     json_loads,
@@ -79,6 +80,7 @@ from graphql_client import (
     read_attr,
     response_json,
     schema_view,
+    sse_next_payloads,
 )
 from strawberry import relay
 from strawberry.extensions.base_extension import SchemaExtension
@@ -1428,35 +1430,12 @@ def test_a_hook_raising_a_graphql_error_keeps_its_own_message(where: str, color:
 STREAM_PRE_FRAME_HALVES = ("validate-setup", "validate-teardown", "execute-setup")
 
 
-async def _drain_stream(mount: str, received: bytearray) -> None:
-    """Keep the body received even if the stream raises during iteration."""
-    response = await AsyncClient().get(
-        mount,
-        {"query": "{ fine }"},
-        headers={"Accept": "text/event-stream"},
-    )
-    assert response.status_code == 200, response
-    assert isinstance(response, StreamingHttpResponse), response
-    async for chunk in response:
-        received.extend(chunk)
-
-
 def _read_stream_until_it_raises(mount: str, expected: type[Exception]) -> tuple[str, Exception]:
     """The body a stream sent before raising ``expected``, and the exception itself."""
     received = bytearray()
     with pytest.raises(expected) as raised:
-        asyncio.run(_drain_stream(mount, received))
+        asyncio.run(drain_sse_stream(mount, "{ fine }", received))
     return received.decode(), raised.value
-
-
-def _sse_next_payloads(body: str) -> list[JSONObject]:
-    """The JSON payload of every ``next`` event in a ``graphql-sse`` body."""
-    payloads: list[JSONObject] = []
-    for event in body.split("\r\n\r\n"):
-        lines = event.split("\r\n")
-        if lines[0] == "event: next":
-            payloads.append(json_object(json_loads(lines[1].removeprefix("data: "))))
-    return payloads
 
 
 @pytest.mark.django_db
@@ -1475,11 +1454,11 @@ def test_a_hook_failure_before_a_streamed_operations_first_frame_is_masked(
     caplog.set_level(logging.ERROR, logger=_PACKAGE_LOGGER)
     received = bytearray()
     with _failing_hook(where):
-        asyncio.run(_drain_stream(STREAM_HOOK_MOUNT, received))
+        asyncio.run(drain_sse_stream(STREAM_HOOK_MOUNT, "{ fine }", received))
     body = received.decode()
 
     assert _SENSITIVE not in body, body
-    payloads = _sse_next_payloads(body)
+    payloads = sse_next_payloads(body)
     assert len(payloads) == 1, body
     payload = payloads[0]
     assert payload["data"] is None, payload
@@ -1498,7 +1477,7 @@ def test_a_hook_failure_after_a_streamed_operations_first_frame_ends_the_stream(
     with _failing_hook("operation-teardown"):
         body, raised = _read_stream_until_it_raises(STREAM_HOOK_MOUNT, RuntimeError)
     assert str(raised) == _SENSITIVE
-    assert _sse_next_payloads(body) == [{"data": {"fine": "fine"}}], body
+    assert sse_next_payloads(body) == [{"data": {"fine": "fine"}}], body
 
 
 @pytest.mark.django_db
@@ -1507,7 +1486,7 @@ def test_a_hook_graphql_error_before_a_streamed_operations_first_frame_is_not_co
     with _failing_hook("validate-setup", build=_deliberate_hook_exception):
         body, raised = _read_stream_until_it_raises(STREAM_HOOK_MOUNT, GraphQLError)
     assert str(raised) == _DELIBERATE_HOOK_MESSAGE
-    assert _sse_next_payloads(body) == [], body
+    assert sse_next_payloads(body) == [], body
 
 
 @pytest.mark.django_db
@@ -1528,7 +1507,7 @@ def test_a_pass_through_policy_leaves_a_streamed_hook_failure_unconverted(
         body, raised = _read_stream_until_it_raises(mount, RuntimeError)
     assert str(raised) == _SENSITIVE
     assert _SENSITIVE not in body, body
-    assert _sse_next_payloads(body) == [], body
+    assert sse_next_payloads(body) == [], body
 
 
 def _login_with_add_item(username: str = "staff_1") -> Client:

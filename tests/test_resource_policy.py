@@ -1,10 +1,8 @@
 """``ResourcePolicy`` construction, narrowing, threading, and walker edge cases.
 
-The package tier of the resource policy: everything a live ``/graphql/`` request
-cannot reach. The boundaries themselves - what a real document, a real variable
-payload, and a real upload are charged - are pinned over HTTP in
-``examples/fakeshop/test_query/test_resource_policy_api.py``, because that is
-where they matter. What is left here is the surface a request cannot express:
+The live HTTP tests in ``examples/fakeshop/test_query/test_resource_policy_api.py``
+check what a real document, variable payload and upload cost. These tests cover
+the following mechanics directly:
 
 - policy construction and per-bound validation, including the ``bool`` trap
   (``True`` is an ``int``) and the deadline's separate domain (no live sibling:
@@ -43,6 +41,10 @@ where they matter. What is left here is the surface a request cannot express:
   mutation the package did not generate (no bind specs) rides - the example
   schema's writes are all package-generated, so their spec-keyed twins are
   pinned live.
+
+Direct stream tests observe the admission hook and the budget between frames.
+The live ``graphql-sse`` tests in ``test_extension_isolation_api.py`` check the
+rows returned after a nested operation.
 """
 
 from __future__ import annotations

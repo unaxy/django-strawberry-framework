@@ -1,6 +1,6 @@
 """DjangoDebugExtension tests for payload serialization, SQL capture, errors, and execution isolation.
 
-Everything here is what a live ``/graphql/`` request cannot isolate: the two
+The mechanics a live ``/graphql/`` request cannot isolate include the two
 wire serializers (the 10s slow cut and the executemany log form; wire keys
 and interpolated ``SELECT`` duration live in
 ``examples/fakeshop/test_query/test_debug_extension_api.py``) and the nested
@@ -15,10 +15,11 @@ overlap restore, nested same-thread attribution, concurrent sync instance
 isolation at the ``strawberry-graphql==0.328.0`` floor, the post-execution
 diagnostic non-interference degrade, the cursor-construction capture-interval
 boundary, the fail-closed ``settings.DEBUG`` gate's inert
-path (no acquire / no snapshot; spec-048 Decision 5), Schema.stream
-(fakeshop has no ASGI/WS mount), and the payload
+path (no acquire / no snapshot; spec-048 Decision 5), and the payload
 caps' arithmetic (spec-048 Decision 6, exercised directly against the pure
-``_apply_payload_caps``).
+``_apply_payload_caps``). The ``Schema.stream`` rows inspect the engine's
+frames directly and compare the debug payload with ``execute`` on the same
+plain ``strawberry.Schema``.
 
 Parse and validation ``debug``-key absence (with and without a raising sibling
 teardown, sync and async), masking-extension ordering, sibling-hook SQL

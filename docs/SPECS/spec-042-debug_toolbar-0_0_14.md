@@ -1435,8 +1435,8 @@ deliberate *non*-reuse carries its reason (the [`spec-040`][spec-040] /
   ([Decision 9](#decision-9--test-strategy-live-tier-tests-through-fakeshops-shipped-toolbar-package-tests-for-the-paths-no-live-request-reaches-eviction-simulated-absence)).
 - **Streaming responses are skipped.** `response.streaming` returns before any
   body inspection — a streaming body has no `.content` to decode or append to.
-  Strawberry's Django views stream only for multipart-subscription responses;
-  either way the guard is upstream's and stays.
+  The async view can stream both `multipart-subscription` and `graphql-sse`
+  responses. The guard applies to both.
 - **Encoded response bodies are skipped.** A response carrying a
   `Content-Encoding` header returns untouched, before either mutation path: the
   bridge script cannot be appended to a gzipped body and a re-encoded JSON body

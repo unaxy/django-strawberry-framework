@@ -380,7 +380,10 @@ seams run. It is the same `ContextVar`-over-stash shape `optimizer/_context.py::
 reads, for the same reason: a per-execution answer a context stash cannot be trusted to give.
 A streamed operation's later frames run in other tasks, so the runner binds the same budget
 again around each of them (`extensions/operation_state.py::OperationState.rebind_on_resume`),
-and a budget whose operation has ended answers nothing.
+and a budget whose operation has ended answers nothing. A runner can adopt a binding only
+from one of its own operation states. When a resolver runs a nested operation on either
+`strawberry.Schema` or `DjangoSchema`, that operation ends its own budget. The rest of
+the frame runs under the original request's budget.
 
 **The mirror may narrow, never widen.** A resolver stashing an EARLIER instant under
 `DST_RESOURCE_DEADLINE` is shortening its own request, which it is always entitled to do:
@@ -1347,6 +1350,10 @@ charge that does not happen, so one side pins the charge and the other pins its 
 rows in `examples/fakeshop/test_query/test_list_field_api.py`
 (`examples/fakeshop/test_query/test_list_field_api.py::test_holder_untrusted_max_rows_caps_an_omitted_limit`,
 `examples/fakeshop/test_query/test_list_field_api.py::test_holder_trusted_max_rows_rejects_a_limit_above_the_field_bound`).
+`examples/fakeshop/test_query/test_extension_isolation_api.py::test_an_operation_inside_a_streamed_frame_leaves_the_frame_its_own_bound`
+runs an operation with a wider policy from a resolver inside a `graphql-sse` frame, on a plain
+`strawberry.Schema` and on a `DjangoSchema`, in the resolver's task, a child task and a worker
+thread. Each case checks both the inner row count and the rows returned to the client.
 `tests/test_schema.py` pins the schema-owned enforcement: a policy declared by an entry and by
 the argument, or by two entries, refused; an entry's policy becoming the schema's own; and a
 subclass of either enforcement extension, or a factory producing one, running as an ordinary

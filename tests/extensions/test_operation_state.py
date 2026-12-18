@@ -17,9 +17,10 @@ drive the seams directly:
 The disclosure these prevent is asserted where a client can see it -
 ``examples/fakeshop/test_query/test_resource_policy_api.py``,
 ``test_error_policy_api.py``, and ``test_extension_isolation_api.py`` carry
-the shared-entry matrices over both view colors. Stream-task binding and
-subscription resumption stay here: fakeshop has no ASGI/WS mount. This
-module holds what no request can express.
+the shared-entry matrices over both view colors. The tests here control which task
+resumes each frame and inspect the bindings between frames. The live
+``graphql-sse`` mount in ``test_extension_isolation_api.py`` checks which row
+bound the client sees after a resolver runs a nested operation.
 """
 
 from __future__ import annotations
@@ -726,10 +727,20 @@ async def test_a_stream_closed_from_another_task_leaves_every_scope_terminal() -
     that produced its last frame, and a token belongs to the context that
     created it. Closing has to end the operation regardless: the budget
     disarmed, nothing bound, the resolver's own ``finally`` run, and the request
-    released.
+    released even if a child keeps a copy of the first frame's context.
     """
+    copies: list[contextvars.Context] = []
+
+    class _CopyingProbe(_SilentProbe):
+        """Keep the bindings a child task inherits while the first frame runs."""
+
+        @override
+        def on_operation(self) -> Iterator[None]:
+            copies.append(contextvars.copy_context())
+            yield
+
     seen: dict[str, object] = {"rows": []}
-    shared = _SilentProbe()
+    shared = _CopyingProbe()
     schema = _ticking_schema(seen, extensions=[lambda: shared, lambda: _STREAM_OPTIMIZER])
     context = _RequestContext()
     reference = weakref.ref(context)
@@ -743,6 +754,7 @@ async def test_a_stream_closed_from_another_task_leaves_every_scope_terminal() -
     del stream, context
     seen.clear()
     gc.collect()
+    assert copies
     assert reference() is None
 
 

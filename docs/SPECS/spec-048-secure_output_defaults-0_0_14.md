@@ -1163,6 +1163,11 @@ surface has one live home, so the rows live there:
   first event adds no error event. An escaping `GraphQLError`, debug mode and an explicit
   opt-out each leave a pre-frame exception to propagate without a new event.
 
+**HTTP subscription frames.**
+`tests/test_views.py::test_an_http_streamed_subscription_event_carries_the_policy_message`
+checks the policy message on a failing event over both `multipart-subscription` and
+`graphql-sse` using a dedicated subscription schema.
+
 **Consumer tier — `tests/test_routers.py`.** On both WebSocket protocols, a failing
 operation setup before the first frame produces one masked error with a correlation id
 matching the server log. Per-frame masking on the WebSocket transport
