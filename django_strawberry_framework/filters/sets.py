@@ -2886,6 +2886,11 @@ def _conjoined_reading(
     return _ConjoinedReading(reader, value)
 
 
+def _renders_as_spelled(name: object) -> bool:
+    """Return whether ``name`` is a ``str`` whose ``str()`` is the text it spells."""
+    return is_str(name) and str(name) == introspection.text(name)
+
+
 def _declared_as_text(filter_instance: Filter) -> Filter:
     """Return ``filter_instance``, or a copy holding its ``field_name`` and ``lookup_expr`` as text.
 
@@ -2894,10 +2899,12 @@ def _declared_as_text(filter_instance: Filter) -> Filter:
     its publication's own checks read it (``filters/base.py::refuse_unresolvable_lookup``),
     so django-filter and Django receive that text on every path, walked or not: a
     ``MultipleChoiceFilter`` keys its ``Q`` by the name and joins it to the lookup, which
-    only a ``str`` passes. A name that already is a ``str``, a ``str`` subclass included,
-    is kept as declared, so consumer code comparing it to what it declared still sees
-    that object. Configuration is read when the set publishes
-    (``FilterSet._publish_filters``), and on each read of a set that cannot publish yet
+    only a ``str`` passes. A ``str`` whose rendering is the text it spells (a ``StrEnum``
+    or choices member included) is kept as declared, so consumer code comparing it to what
+    it declared still sees that object; a ``str`` subclass rendering other text (a
+    ``(str, Enum)`` member spells its class and member name) is read as the text it spells
+    too, since django-filter formats the name it holds. Configuration is read when the set
+    publishes (``FilterSet._publish_filters``), and on each read of a set that cannot publish yet
     (``FilterSet._filter_table``), so no instance copies a lazy name. A copy, never the
     instance: django-filter's metaclass holds one declared instance in the
     set's ``declared_filters`` and ``base_filters`` and in every subclass's, and another
@@ -2908,8 +2915,8 @@ def _declared_as_text(filter_instance: Filter) -> Filter:
     """
     field_name = read_attr(filter_instance, "field_name")
     lookup_expr = read_attr(filter_instance, "lookup_expr")
-    lazy_field_name = field_name is not None and not issubclass(type(field_name), str)
-    lazy_lookup_expr = not issubclass(type(lookup_expr), str)
+    lazy_field_name = field_name is not None and not _renders_as_spelled(field_name)
+    lazy_lookup_expr = not _renders_as_spelled(lookup_expr)
     if not (lazy_field_name or lazy_lookup_expr):
         return filter_instance
     copied = copy.deepcopy(filter_instance)

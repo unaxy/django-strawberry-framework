@@ -19,6 +19,7 @@ from django_strawberry_framework.optimizer.hints import OptimizerHint, hint_is_s
 from django_strawberry_framework.optimizer.nested_fetch import (
     NestedConnectionStrategy,
     WindowedPrefetchStrategy,
+    resolve_strategy,
 )
 from django_strawberry_framework.utils.typing import object_result
 from tests._idioms import ClaimsClassBase, ClassReadRaisesBase
@@ -213,6 +214,18 @@ class TestStrategyFactory:
             # basedpyright: the strategy class is the hostile input under test; OptimizerHint.strategy
             # types the parameter as StrategySelection
             OptimizerHint.strategy(WindowedPrefetchStrategy)  # pyright: ignore[reportArgumentType]
+
+    def test_strategy_rejects_a_lazy_proxy_of_a_class_and_takes_one_of_an_instance(self) -> None:
+        """A proxy of a strategy class is refused as the class is; one of an instance is kept.
+
+        The class's ``plan`` is unbound, so a request planning with it would fail; the proxy
+        of an instance plans as the instance does. ``resolve_strategy`` is the check
+        ``OptimizerHint.strategy`` and the extension's ``nested_connection_strategy`` share.
+        """
+        with pytest.raises(ConfigurationError, match="got SimpleLazyObject"):
+            _ = resolve_strategy(SimpleLazyObject(lambda: WindowedPrefetchStrategy))
+        instance = SimpleLazyObject(WindowedPrefetchStrategy)
+        assert resolve_strategy(instance) is instance
 
     def test_strategy_str_subclass_selection_values_render_by_their_repr(self) -> None:
         """An unknown ``str`` subclass selection value is rendered by its own repr.

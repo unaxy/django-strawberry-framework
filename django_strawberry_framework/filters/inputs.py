@@ -2408,8 +2408,9 @@ def _encode_global_id_input(value: object) -> object:
 
 
 def _unwrap_enum_member(value: object) -> object:
-    """Return ``value.value`` for an ``enum.Enum`` member; passthrough otherwise.
+    """Return a member's ``.value``, unwrapped once more when that is a mixin member.
 
+    Anything that is not an ``enum.Enum`` member passes through.
     Structural ``isinstance(value, enum.Enum)`` rather than duck-typing on
     ``.value`` / ``.name``: a ``@strawberry.enum`` decorates a Python
     ``enum.Enum``, so its members ARE ``enum.Enum`` instances. The structural
@@ -2418,11 +2419,21 @@ def _unwrap_enum_member(value: object) -> object:
     it never misfires on plain objects that merely expose a
     ``.value`` attribute.
 
-    One unwrap preserves objects nested inside a value.
-    List arms that unwrap enums do so once per member.
+    The unwrap reads the member, and at most the one member its value is, never objects
+    nested inside a value. List arms that unwrap enums call it once per list element.
+
+    A generated choice enum's member carries the column's choice value, itself a member
+    where the choices declare one. A value member that is an instance of its own value's
+    type (a mixin member: ``(str, Enum)``, ``(int, Enum)``, ``IntEnum``) equals that value,
+    which the column stores, so its ``.value`` is returned: a form field cleaning the
+    member renders it with ``str()``, which for a ``(str, Enum)`` or ``(int, Enum)`` member
+    spells its class and member name. A value that is any other member is returned as that
+    member.
     """
     if isinstance(value, enum.Enum):
-        return enum_value(value)
+        value = enum_value(value)
+        if isinstance(value, enum.Enum) and isinstance(value, type(enum_value(value))):
+            return enum_value(value)
     return value
 
 

@@ -98,6 +98,7 @@ from django_strawberry_framework.utils._narrowing import (
     require_instance,
 )
 from django_strawberry_framework.utils._queryset_private import super_clone_queryset
+from django_strawberry_framework.utils.lazy import unwrap_lazy_object
 
 from ._context import active_nested_strategy
 from .plans import (
@@ -639,10 +640,12 @@ def resolve_strategy(value: object) -> NestedConnectionStrategy:
     its effective database alias and shape. ``None`` reads the
     ``NESTED_CONNECTION_STRATEGY`` setting, defaulting to ``"windowed"``.
 
-    The selection's kind (a name, a class) reads the real class
-    (``utils/_narrowing.py::is_str``, which never reads ``__class__``), so a lazy
-    proxy of a name (``SimpleLazyObject``) is not a ``str`` and has no ``plan``,
-    and takes the typed rejection. An unknown string is shown using its
+    A name is read by its real class (``utils/_narrowing.py::is_str``, which never
+    reads ``__class__``), so a lazy proxy of a name (``SimpleLazyObject``) is not a
+    ``str`` and has no ``plan``, and takes the typed rejection. A class is read as
+    the object a lazy proxy stands for (``utils/lazy.py::unwrap_lazy_object``), so a
+    proxy of a strategy class, whose ``plan`` is unbound, is refused as the class
+    is. An unknown string is shown using its
     ``repr`` and the expected names. Other rejected values are described by
     their real type.
     """
@@ -658,7 +661,7 @@ def resolve_strategy(value: object) -> NestedConnectionStrategy:
                 f"instance.",
             )
         return strategy
-    if not is_class(value) and callable(getattr(value, "plan", None)):
+    if not is_class(unwrap_lazy_object(value)) and callable(getattr(value, "plan", None)):
         # A non-class value with a callable ``plan`` is a consumer strategy.
         return cast("NestedConnectionStrategy", value)
     raise ConfigurationError(

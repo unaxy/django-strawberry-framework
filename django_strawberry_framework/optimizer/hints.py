@@ -86,8 +86,9 @@ def _require_strategy(name: object) -> StrategySelection:
     check, ``strategy(None)`` would become a silent no-op.
 
     The typed rejection is owned by ``nested_fetch.resolve_strategy`` itself:
-    its name-or-class test asks the real type and never reads ``__class__``,
-    so a non-``str`` lookalike takes the typed ``ConfigurationError``; what the
+    its name test asks the real type and never reads ``__class__``, so a
+    non-``str`` lookalike takes the typed ``ConfigurationError``, and its class
+    test asks the object a lazy proxy stands for, so a proxied class does too; what the
     value's own ``__repr__`` or a strategy's ``plan`` read raises propagates
     unchanged. An explicit ``None`` is invalid for this factory.
     ``resolve_strategy(None)`` reads the ``NESTED_CONNECTION_STRATEGY`` setting.

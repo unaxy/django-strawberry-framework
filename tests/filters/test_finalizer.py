@@ -38,16 +38,27 @@ Covers:
   shape, while consumer code that can give one per request (a ``get_queryset`` or ``field``
   override, a form field ``__init__``, a ``get_filters()`` edit, a set ``__init__``,
   ``get_form_class`` or ``form``) builds.
+- A declared leaf's ``field_name`` and ``lookup_expr`` are read as the text
+  django-filter formats into its predicate: a lazy name as the text it renders, on a
+  published copy that leaves the declaration lazy (a ``method=`` the set names receives
+  that text, a set that cannot publish yet reads it, a refusal names it, a walked raw
+  to-many key leaf answers it as unwalked), a ``(str, Enum)`` member as the value it
+  spells, and a choices member, whose ``str()`` is its value, as declared.
+- An ``in`` list over a column whose choices are ``(str, Enum)`` or ``(int, Enum)``
+  members decodes each member to the value the column stores, so ``in`` answers the
+  rows ``exact`` answers.
 
 Bound and unbound filtersets answering requests live in ``test_query/``.
 ``test_filter_declarations_api.py`` owns copyable callable and widget controls
 and independently owned enums. This file keeps exact class-owner slots,
-finalize-time refusal and ordering, orphan rejection, and registry reset.
+finalize-time refusal and ordering, orphan rejection, registry reset, the text a
+declared leaf's names are read as, and the decoding of enum-member choice input.
 """
 
 from __future__ import annotations
 
 import contextlib
+import enum
 import functools
 import sys
 import threading
@@ -91,6 +102,7 @@ from django.db.models import (
     CharField,
     F,
     ForeignKey,
+    IntegerField,
     Lookup,
     Model,
     QuerySet,
@@ -121,6 +133,7 @@ from typing_extensions import override
 
 if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper
+    from django.db.models.expressions import Combinable
     from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
     from typing_extensions import TypeIs
 
@@ -6400,6 +6413,128 @@ def test_a_declared_leaf_spelled_lazily_builds_and_answers(declare: Callable[[],
     schema = _served_schema(_specimen_set([], {"probe": declare()}))
     data = _post(schema, '{ rows(filter: {probe: {gt: "7"}}) { edges { node { label } } } }')
     assert _labels(data) == ["large"]
+
+
+class _SpecimenName(str, enum.Enum):
+    """A column and a lookup of ``ScalarSpecimen`` spelled as ``(str, Enum)`` members."""
+
+    SIGNED_BIG = "signed_big"
+    GT = "gt"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "declare",
+    [
+        pytest.param(
+            lambda: NumberFilter(field_name=_SpecimenName.SIGNED_BIG, lookup_expr="gt"),
+            id="field-name",
+        ),
+        pytest.param(
+            lambda: NumberFilter(field_name="signed_big", lookup_expr=_SpecimenName.GT),
+            id="lookup-expr",
+        ),
+    ],
+)
+def test_a_declared_leaf_named_by_a_str_enum_member_answers_its_value(
+    declare: Callable[[], Filter],
+) -> None:
+    """A ``(str, Enum)`` member ``field_name`` or ``lookup_expr`` is read as the value it spells.
+
+    ``str()`` of such a member spells its class and member name, which django-filter would
+    format into the predicate's argument, while the set's publication checks read its value:
+    the set hands django-filter the value, over GraphQL and on raw form data alike.
+    """
+    _ = cleaned_specimen("small", kept=True)
+    _ = cleaned_specimen("large", kept=False)
+    filterset_cls = _specimen_set([], {"probe": declare()})
+    data = _post(
+        _served_schema(filterset_cls),
+        '{ rows(filter: {probe: {gt: "7"}}) { edges { node { label } } } }',
+    )
+    assert _labels(data) == ["large"]
+    raw = filterset_cls(data={"probe": "7"}, queryset=ScalarSpecimen.objects.all())
+    rows = require(raw.qs, is_queryset)
+    assert sorted(str(read_attr(row, "label")) for row in rows) == ["large"]
+
+
+class _EnumSize(str, enum.Enum):
+    """Text choice values declared as ``(str, Enum)`` members."""
+
+    SMALL = "s"
+    LARGE = "l"
+
+
+class _EnumRank(int, enum.Enum):
+    """Integer choice values declared as ``(int, Enum)`` members."""
+
+    LOW = 1
+    HIGH = 2
+
+
+@pytest.mark.django_db(transaction=True)
+@isolate_apps("apps.scalars")
+@pytest.mark.parametrize(
+    ("column", "member"),
+    [("size", "s"), ("rank", "MEMBER_1")],
+    ids=["str-enum-mixin", "int-enum-mixin"],
+)
+def test_an_in_lookup_over_enum_member_choices_compares_each_members_stored_value(
+    column: str,
+    member: str,
+) -> None:
+    """``in`` over a column whose choices are enum members matches each member's stored value.
+
+    The column stores a ``(str, Enum)`` or ``(int, Enum)`` member as its value, and its
+    choice enum names each member by that value; ``str()`` of the member spells its class
+    and member name, which the ``in`` lookup's form field would clean to, so ``in`` answers
+    the rows ``exact`` answers.
+    """
+
+    class EnumChoiceSpecimen(Model):
+        label: TextField[str | Combinable, str] = TextField()
+        size: CharField[str | int | Combinable, str] = CharField(
+            max_length=4,
+            choices=[(m, m.name) for m in _EnumSize],
+        )
+        rank: IntegerField[float | int | str | Combinable, int] = IntegerField(
+            choices=[(m, m.name) for m in _EnumRank],
+        )
+
+        class Meta:
+            app_label = "scalars"
+
+    with connection.schema_editor() as editor:
+        editor.create_model(EnumChoiceSpecimen)
+    try:
+        _ = EnumChoiceSpecimen.objects.create(
+            label="small",
+            size=_EnumSize.SMALL,
+            rank=_EnumRank.LOW,
+        )
+        _ = EnumChoiceSpecimen.objects.create(
+            label="large",
+            size=_EnumSize.LARGE,
+            rank=_EnumRank.HIGH,
+        )
+        schema = _served_schema(
+            _specimen_set({column: ["exact", "in"]}, model=EnumChoiceSpecimen),
+            EnumChoiceSpecimen,
+        )
+        answers = [
+            _labels(
+                _post(
+                    schema,
+                    f"{{ rows(filter: {{{column}: {lookup}}}) {{ edges {{ node {{ label }} }} }} }}",
+                ),
+            )
+            for lookup in (f"{{exact: {member}}}", f"{{in: [{member}]}}")
+        ]
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(EnumChoiceSpecimen)
+
+    assert answers == [["small"], ["small"]]
 
 
 @pytest.mark.django_db
