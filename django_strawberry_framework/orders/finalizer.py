@@ -10,6 +10,8 @@ from __future__ import annotations
 from functools import partial
 from typing import TYPE_CHECKING
 
+from django.db.models.constants import LOOKUP_SEP
+
 from django_strawberry_framework.registry import registry
 from django_strawberry_framework.types.finalizer import (
     _bind_orderset_owner,
@@ -18,7 +20,13 @@ from django_strawberry_framework.types.finalizer import (
     _SidecarBindingSpec,
 )
 from django_strawberry_framework.utils import introspection
-from django_strawberry_framework.utils.relations import require_relation_path
+from django_strawberry_framework.utils._narrowing import read_attr, require
+from django_strawberry_framework.utils.relations import (
+    descendant_relation_path,
+    is_model_class,
+    leading_relation_hops,
+    require_relation_path,
+)
 
 from .factories import OrderArgumentsFactory
 from .inputs import materialize_input_class
@@ -49,44 +57,69 @@ def _expand_orderset(orderset_cls: type[OrderSet]) -> None:
                 pending.append(target)
 
 
+def _reached(path: str, model: type[models.Model] | None) -> type[models.Model] | None:
+    """Return the model ``path`` reaches from ``model``, ``None`` without one or off the relations."""
+    if model is None:
+        return None
+    hops = leading_relation_hops(model, path)
+    return hops[-1].target_model if len(hops) == len(path.split(LOOKUP_SEP)) else None
+
+
 def _audit_related_order_targets(wired: Sequence[type[OrderSet]]) -> None:
     """Orders subpass 2.5: every ``RelatedOrder`` a wired set reaches is a relation its target scopes.
 
     The walk starts at each wired set with the model of each type serving it (the
     model its paths resolve against, spec-028 Decision 8) and crosses every
-    declaration, transitively, with the model that declaration's relation reached:
-    ``utils/relations.py::require_relation_path`` refuses a ``field_name`` that is
-    not a path of relations, and ``orders/sets.py::_require_scoped_order_target`` a
-    target bound to a type whose rows the hop cannot read as the reached model's.
-    ``OrderSet._scoped_hops`` asks the same at every apply, for an order applied
-    directly to a queryset or a target bound after this pass. Every target it reads
-    was resolved at subpass 2 (``_expand_orderset``). A ``None`` target
-    expands nothing; cyclic declarations end at a ``(set, model)`` already walked.
+    declaration, transitively, under the two readings a term through it has
+    (``OrderSet._active_order_terms``): its relations as declared, from the model the
+    walk reached, and every hop continued down to its target's multi-table-inheritance
+    descendant (``OrderSet._continued_order_path``). A declaration either reading
+    resolves passes; ``utils/relations.py::require_relation_path`` refuses one neither
+    does, naming the declared reading's model while it lasts.
+    ``orders/sets.py::_require_scoped_order_target`` refuses a target bound to a type
+    whose rows the hop cannot read as the reached model's, judged on the declared
+    reading when it resolves, else on the continued one. ``OrderSet._scoped_hops``
+    asks the same at every apply, for an order applied directly to a queryset or a
+    target bound after this pass. Every target it reads was resolved at subpass 2
+    (``_expand_orderset``). A ``None`` target expands nothing; cyclic declarations end
+    at a ``(set, model, model)`` already walked.
     """
-    pending: list[tuple[type[OrderSet], type[models.Model]]] = [
-        (set_cls, definition.model)
+    pending: list[tuple[type[OrderSet], type[models.Model] | None, type[models.Model] | None]] = [
+        (set_cls, definition.model, definition.model)
         for _type_cls, definition in registry.iter_definitions()
         if (set_cls := definition.orderset_class) is not None and set_cls in wired
     ]
     seen = set(pending)
     while pending:
-        orderset_cls, model = pending.pop()
+        orderset_cls, model, descended = pending.pop()
         for name, related in orderset_cls.related_orders.items():
             relation = (
                 name if related.field_name is None else introspection.text(related.field_name)
             )
-            reached = require_relation_path(
-                ("OrderSet", "RelatedOrder"),
-                orderset_cls,
-                name,
-                relation,
-                model,
-            )
             target = related.orderset
-            _ = _require_scoped_order_target(orderset_cls, name, relation, reached, target)
-            if target is not None and (target, reached) not in seen:
-                seen.add((target, reached))
-                pending.append((target, reached))
+            # The target's ``Meta.model``, read as ``orders/sets.py::_order_join_path`` reads it.
+            target_model = introspection.mro_attr(read_attr(target, "Meta", None), "model")
+            continued = (
+                descendant_relation_path(descended, relation, target_model)
+                if descended is not None and is_model_class(target_model)
+                else relation
+            )
+            reached, further = _reached(relation, model), _reached(continued, descended)
+            if reached is None and further is None:
+                _ = require_relation_path(
+                    ("OrderSet", "RelatedOrder"),
+                    orderset_cls,
+                    name,
+                    relation,
+                    require(model or descended, is_model_class),
+                )
+            if reached is not None:
+                _ = _require_scoped_order_target(orderset_cls, name, relation, reached, target)
+            elif further is not None:
+                _ = _require_scoped_order_target(orderset_cls, name, continued, further, target)
+            if target is not None and (walk := (target, reached, further)) not in seen:
+                seen.add(walk)
+                pending.append(walk)
 
 
 def orderset_binder(helper_ledger: set[type[OrderSet]]) -> Callable[[], None]:
