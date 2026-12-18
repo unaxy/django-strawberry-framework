@@ -714,11 +714,13 @@ class _ValueBudget:
         package views and WebSocket consumer answer as unparsable JSON with
         upstream's own refusal (``_json_decode.py::decode_json``), and a literal in
         an ``Int``-typed position of the document raises at the ``int()`` inside
-        graphql-core's own value coercion during validation (an ``ID`` or ``Float``
-        position takes it). Either way the request is refused rather than
-        executed, but not as a package-configured resource rejection - stating
-        the reach honestly is the point, since a bound the package does not own
-        is not a bound it can promise.
+        graphql-core's own value coercion during validation; an ``ID``, ``Float``
+        or ``JSON`` position takes it (a ``JSON`` position reads it as ``NaN``),
+        and a custom scalar's own literal parser decides. Where it is refused (the
+        JSON body, an ``Int`` position) the request is not executed, but not as a
+        package-configured resource rejection - stating the reach honestly is the
+        point, since a bound the package does not own is not a bound it can
+        promise.
 
         A string is measured as its UTF-8 encoding. A file is charged against the
         count, per-file and aggregate bounds, from a ``size`` that must BE a size:
