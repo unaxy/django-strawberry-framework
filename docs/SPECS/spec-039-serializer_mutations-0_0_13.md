@@ -2120,7 +2120,8 @@ The pipeline steps:
    after its own check reads as the row's refusal, and on MySQL / Oracle a fallback's
    failure consumer code re-raises inside the row's handler (`raise err`,
    `async_to_sync`) does too, as at the parent; a non-database exception raised
-   outside the handler's frame without `from` is not followed. The innermost such save
+   outside the handler's frame without `from` is not followed, and each exception is read
+   once, so a chain that loops back on itself ends where it repeats. The innermost such save
    wins when saves nest, never a save the exception left through one of its own
    `pre_save` / `post_save` receivers, whatever order it was connected in,
    `django_strawberry_framework/utils/write_values.py::refused_save`), left out of a generated `required=False`
@@ -2923,7 +2924,9 @@ co-clear block) — `clear_serializer_input_namespace` registers through the
   and a delete the collector refuses in the handler (`ProtectedError`,
   `RestrictedError`) included; an exception consumer code raises over the row's own
   refusal (`from` it, or without `from` / `from None` in the handler, or a database error
-  from a helper or a class `__exit__`) keeps that column's `null`. A failure the row's
+  from a helper or a class `__exit__`) keeps that column's `null`, and a chain that loops
+  back on itself is read up to the first exception it repeats, answering as the
+  exceptions read before that repeat answer. A failure the row's
   own `pre_save` / `post_save` receiver raises is never its `null`, whatever order the
   receiver was connected in (a startup `post_save` receiver's `IntegrityError` after the
   save completed is the envelope).
@@ -3154,13 +3157,16 @@ same transport, different app.
   refused save, or fails another write (directly, through a helper, or a delete the
   collector refuses), answers the envelope, one that raises over the row's refusal (`from`
   it, without `from` or `from
-  None` in the handler, a helper or a class `__exit__`) keeps its `null`, a second hold
-  refused inside the write is named by its own `itemId`, and a receiver of the row failing
-  (a startup `post_save` one after the save completed, or a `pre_save` one the `create()` /
-  `update()` connects) is never its `null`
+  None` in the handler, a helper or a class `__exit__`) keeps its `null`, a chain that loops
+  back on itself is read once (the row's refusal raised `from` itself its `null`, a
+  re-raised translation whose context points back at its wrapper the envelope), a second
+  hold refused inside the write is named by its own `itemId`, and a receiver of the row
+  failing (a startup `post_save` one after the save completed, or a `pre_save` one the
+  `create()` / `update()` connects) is never its `null`
   (`test_save_time_refused_row_api.py::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
   `test_save_time_refused_row_api.py::test_a_startup_post_save_receiver_failure_answers_as_raised`,
-  `test_save_time_refused_row_api.py::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`)
+  `test_save_time_refused_row_api.py::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`,
+  `test_save_time_refused_row_api.py::test_a_cyclic_exception_chain_is_read_once`)
   ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]).
 - **Package-internal** ([`tests/rest_framework/`][test-rest-framework]):
   - `tests/rest_framework/test_resolvers.py::test_serializer_write_refuses_a_decimal_past_postgresql_numeric`

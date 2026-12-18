@@ -2044,7 +2044,8 @@ whose own docstring pins it and which every write flavor rides.
    as the instance's refusal, and on MySQL / Oracle a fallback's failure consumer code
    re-raises inside the instance's handler (`raise err`, `async_to_sync`) does too, as at
    the parent; a non-database exception raised outside the handler's frame
-   without `from` is not followed. The
+   without `from` is not followed, and each exception is read once, so a chain that
+   loops back on itself ends where it repeats. The
    innermost such save wins when saves nest, never a save the exception left through one
    of its own `pre_save` / `post_save` receivers, whatever order it was connected in,
    `django_strawberry_framework/utils/write_values.py::refused_save`), is reported
@@ -2673,7 +2674,9 @@ Rationale companion: [Decision 14][rationale-d14].
   the collector refuses (`ProtectedError`, `RestrictedError`) and a failure the
   instance's own `pre_save` / `post_save` receiver raises, whatever order it was
   connected in (a startup `post_save` receiver's `IntegrityError` is the envelope, its
-  `DataError` / `ValueError` propagates, its `ValidationError` maps as raised), do not
+  `DataError` / `ValueError` propagates, its `ValidationError` maps as raised), do not,
+  and a chain that loops back on itself is read up to the first exception it repeats,
+  answering as the exceptions read before that repeat answer
   ([Decision 8](#decision-8--resolver-pipeline-instantiate--is_valid--formerrors--save--optimizer-re-fetch--payload)
   step 5).
 - **Explicit `null` coerced to a storable value on a `null=False` column.** A
@@ -3140,12 +3143,15 @@ behavior reachable through `/graphql/`, package tests own internals.
     envelope, or lets another model's `ValueError` propagate (a fallback refused through a
     helper and a delete the collector refuses too), and one that raises over the
     instance's refusal (`from` it, without `from` or `from None` in the handler, a helper
-    or a class `__exit__`) keeps its `null` error, on create and update, and a receiver of
-    the instance failing (a startup `post_save` one after the save completed, or a
-    `pre_save` one the `save()` connects) is never its `null`
+    or a class `__exit__`) keeps its `null` error, on create and update, a chain that
+    loops back on itself is read once (the instance's refusal raised `from` itself its
+    `null`, a re-raised translation whose context points back at its wrapper the
+    envelope), and a receiver of the instance failing (a startup `post_save` one after the
+    save completed, or a `pre_save` one the `save()` connects) is never its `null`
     (`test_save_time_refused_row_api.py::test_startup_post_save_failure_reads_only_the_attempt_that_failed`,
     `test_save_time_refused_row_api.py::test_a_startup_post_save_receiver_failure_answers_as_raised`,
-    `test_save_time_refused_row_api.py::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`)
+    `test_save_time_refused_row_api.py::test_a_pre_save_receiver_connected_during_the_write_failing_is_the_envelope`,
+    `test_save_time_refused_row_api.py::test_a_cyclic_exception_chain_is_read_once`)
     ([`test_save_time_refused_row_api.py`][test-save-time-refused-row-api]); **explicit
     `null` coerced to a storable value** — `isPrivate: null` on create and on update over
     a `True` row, a `blank=True` text choice column sent `null` on create and update, and

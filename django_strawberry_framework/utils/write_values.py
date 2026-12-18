@@ -807,7 +807,8 @@ def refused_save(
     raises over the refusal for its own reason (``IntegrityError("taken")`` after its own
     check) cannot be told from a translation and reads as the row's. A non-database
     exception raised over the refusal outside the handler's frame without ``from`` is not
-    followed; ``raise ... from`` names it. A save that failed and was caught, a save that
+    followed; ``raise ... from`` names it. Each exception is read once, so a chain that loops
+    back on itself ends where it repeats. A save that failed and was caught, a save that
     completed, and a write that sends no ``pre_save`` (``bulk_create``,
     ``QuerySet.update()``, raw SQL, another model's save) are on no such traceback, apart
     from a save the exception left through one of its own receivers, which is not counted
@@ -822,8 +823,10 @@ def refused_save(
     such a receiver runs that the database refuses keeps its own write frame.
     """
     frames: set[FrameType] = set()
+    read: set[int] = set()
     cause: BaseException | None = error
-    while cause is not None:
+    while cause is not None and id(cause) not in read:
+        read.add(id(cause))
         chain = [frame for frame, _ in walk_tb(cause.__traceback__)]
         frames.update(
             frame

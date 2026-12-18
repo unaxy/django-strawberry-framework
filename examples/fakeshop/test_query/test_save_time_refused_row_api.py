@@ -16,6 +16,9 @@ the handler, or a database error a helper or a class context manager's ``__exit_
 raises (Django raises its own database errors ``from`` the driver's error, apart from
 its delete refusals ``ProtectedError`` / ``RestrictedError``, which stay the envelope,
 and the MySQL / Oracle cursor wrappers, which raise inside the driver error's handler).
+A chain that loops back on itself is read once and answered: the row's own refusal
+raised ``from`` itself is its ``null``, and a translation whose context a re-raise
+pointed back at its wrapper is the envelope.
 
 The subject is the shipped ``ItemHold`` (``item`` is ``blank=True, null=False``, its
 ``null`` message "A hold needs an item.") behind a test-local schema; the escaping
@@ -51,7 +54,9 @@ receiver runs that the database refuses is that save's ``null``.
 from __future__ import annotations
 
 import datetime
+import signal
 from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, NoReturn, TypeVar
 
 import pytest
@@ -91,7 +96,7 @@ from django_strawberry_framework.testing import AsyncTestClient
 from tests._idioms import ModelSerializerBase, PingQuery, saved_pk
 
 if TYPE_CHECKING:
-    from types import TracebackType
+    from types import FrameType, TracebackType
 
     from django.db.models import Model
 
@@ -155,6 +160,31 @@ def _fall_back() -> None:
     product_models.Category(name=first.name).save()
 
 
+class _HoldWriteError(Exception):
+    """A consumer service error wrapping a database refusal it translated."""
+
+
+class _UnansweredError(Exception):
+    """The request did not answer before ``_deadline`` expired."""
+
+
+@contextmanager
+def _deadline(seconds: float) -> Generator[None, None, None]:
+    """Fail the request running in this block with ``_UnansweredError`` once ``seconds`` pass."""
+
+    def _expire(_signum: int, _frame: FrameType | None) -> NoReturn:
+        msg = f"The request did not answer within {seconds} seconds."
+        raise _UnansweredError(msg)
+
+    previous = signal.signal(signal.SIGALRM, _expire)
+    _ = signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        _ = signal.setitimer(signal.ITIMER_REAL, 0)
+        _ = signal.signal(signal.SIGALRM, previous)
+
+
 class _TranslateRefusal:
     """A class context manager whose ``__exit__`` translates a refusal without ``from``."""
 
@@ -202,6 +232,25 @@ def _consumer_write(row: product_models.ItemHold) -> None:
                 if swallow == "reraise_from_none":
                     raise IntegrityError(msg) from None
                 raise IntegrityError(msg)  # noqa: B904 - the unchained re-raise is the case under test
+        elif swallow in {"reraise_itself", "reraise_unwrapped"}:
+            msg = "The hold could not be written."
+            try:
+                with transaction.atomic():
+                    row.save()
+            except IntegrityError as exc:
+                if swallow == "reraise_itself":
+                    raise exc from exc
+                try:
+                    try:
+                        _translate_refusal()
+                    except IntegrityError as translated:
+                        raise _HoldWriteError(msg) from translated
+                except _HoldWriteError as wrapped:
+                    # Re-raising the wrapper's cause in its handler leaves the cause's
+                    # context pointing back at the wrapper: a cyclic chain.
+                    cause = wrapped.__cause__
+                    assert cause is not None
+                    raise cause from None
         elif swallow == "helper_translate":
             try:
                 with transaction.atomic():
@@ -618,6 +667,37 @@ def test_a_fallback_write_refused_in_the_handler_is_the_envelope(
     _SCENARIO.update(swallow=spelling, guarded=str(guarded.pk))
     answer = _post(flavor, variables)
     assert answer == {"answer": {"result": None, "errors": _ENVELOPE}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("spelling", "expected"),
+    [
+        pytest.param("reraise_itself", _NULL_ITEM, id="from-itself"),
+        pytest.param("reraise_unwrapped", _ENVELOPE, id="unwrapped-cause"),
+    ],
+)
+@pytest.mark.parametrize("flavor", _FLAVORS)
+def test_a_cyclic_exception_chain_is_read_once(
+    flavor: str,
+    spelling: str,
+    expected: list[dict[str, object]],
+) -> None:
+    """A refusal whose exception chain loops back on itself is answered, read once.
+
+    ``raise exc from exc`` over the row's own refusal makes it its own cause: still that
+    refusal, the row's ``null``. Re-raising a wrapper's cause in the wrapper's handler
+    points the re-raised translation's context back at the wrapper, so the translation's
+    own context (the row's refusal) is gone: the envelope. Nothing is written.
+    """
+    seed_data(1)
+    variables = _variables(flavor)
+    before = _held_rows()
+    _SCENARIO.update(swallow=spelling)
+    with _deadline(10.0):
+        answer = _post(flavor, variables)
+    assert answer == {"answer": {"result": None, "errors": expected}}
+    assert _held_rows() == before
 
 
 @pytest.mark.django_db
