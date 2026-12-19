@@ -441,7 +441,7 @@ class DjangoSchema(strawberry.Schema):
 
     **Hook failures on ``execute`` and ``execute_sync``.** Strawberry builds the
     error result after the extension teardowns finish. :meth:`_masked_return`
-    applies the same policy to that result and leaves previously masked errors
+    applies the same policy to that result and leaves already-masked errors
     alone. A plain ``strawberry.Schema`` lacks this final check.
 
     **Streams.** With masking active, :meth:`_masked_stream_escape` turns a

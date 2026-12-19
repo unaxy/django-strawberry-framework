@@ -472,7 +472,7 @@ def _boundary_view(upstream_view: Callable[..., object]) -> Callable[..., object
     another mount, that callback builds a fresh view and applies its own limit.
     The chain checks the copied mount first, so both limits apply.
     ``functools.wraps`` preserves the coroutine marking and Django's
-    ``view_class`` / ``view_initkwargs`` used to prepare the instance.
+    ``view_class`` / ``view_initkwargs`` that prepare the instance.
 
     ``csrf_exempt`` is the withdrawable exemption rather than a plain ``True``:
     it is false for a request whose boundary a chain entry has already run
