@@ -21,7 +21,6 @@ empty-input no-ops live in ``examples/fakeshop/test_query/test_library_api.py``,
 import ast
 import copy
 import types
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
@@ -856,9 +855,9 @@ def test_order_normalizer_consumes_the_family_permission_traversal(
         _set_cls: type[object],
         _input_value: object,
         config: SetInputTraversal,
-    ) -> Iterator[object]:
+    ) -> list[object]:
         captured["config"] = config
-        return iter(())
+        return []
 
     monkeypatch.setattr(order_inputs, "iter_active_fields", _spy)
 
@@ -900,9 +899,9 @@ def test_filter_normalizer_consumes_the_family_permission_traversal(
         _set_cls: type[object],
         _input_value: object,
         config: SetInputTraversal,
-    ) -> Iterator[object]:
+    ) -> list[object]:
         captured["config"] = config
-        return iter(())
+        return []
 
     monkeypatch.setattr(filter_sets, "iter_active_fields", _spy)
 

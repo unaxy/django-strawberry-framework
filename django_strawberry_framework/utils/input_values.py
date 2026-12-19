@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 # neutral default.
 DEFAULT_SET_INPUT_TRAVERSAL_DEPTH = 8
 
-# Each yielded field has one ``ActiveField.kind`` marker for a logical operator
+# Each returned field has one ``ActiveField.kind`` marker for a logical operator
 # key (filter ``and_`` / ``or_`` / ``not_``), a related branch (a ``RelatedFilter`` /
 # ``RelatedOrder`` declaration), or a leaf.
 LOGIC = "logic"
@@ -122,7 +122,7 @@ class SetInputTraversal:
     * ``field_specs`` -- the per-``(set_cls, python_attr)`` provenance map
       (``filters/inputs.py::_field_specs`` / ``orders/inputs.py::_field_specs``);
       consulted for every field so leaf and related consumers can read
-      ``django_source_path`` off the yielded record.
+      ``django_source_path`` off the returned record.
     * ``related_attr`` -- the per-class related-collection attribute name
       (``"related_filters"`` / ``"related_orders"``); read off ``set_cls`` to
       recognize related branches.

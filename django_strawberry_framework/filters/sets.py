@@ -6046,7 +6046,7 @@ class FilterSet(
         # classification are the shared traversal mechanics owned by
         # ``utils/input_values.py::iter_active_fields``, driven by the family's
         # ONE canonical traversal config derived from ``_permission`` (the same
-        # derivation the permission walkers classify through). Each yielded
+        # derivation the permission walkers classify through). Each returned
         # ``ActiveField`` is dispatched here by ``kind``: ``LOGIC`` copies
         # the raw sub-tree under its ``django-filter`` wire key, ``RELATED`` is
         # stripped (owned by ``_apply_related_constraints``, since the parent form

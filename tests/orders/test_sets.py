@@ -1079,14 +1079,14 @@ def test_orderset_active_permission_walk_refuses_a_non_dataclass_non_dict_input(
     """Covers utils/input_values.py::iter_active_fields #"if items is None:".
 
     A plain object (no ``__dataclass_fields__``, not a ``dict``) makes
-    ``iter_input_items`` return ``None``; the order traversal refuses it before
-    any gate fires, since it would order nothing.
+    ``iter_input_items`` return ``None``; the order permission walk refuses it
+    before any gate fires, since it would order nothing.
     """
     with pytest.raises(
         ConfigurationError,
         match=r"^Order input must be a dict or dataclass value, or a list of them; received object\.$",
     ):
-        _ = _classified(OrderSet, object())
+        OrderSet._run_permission_checks(object(), None)
 
 
 def test_orderset_active_permission_leaf_paths_walks_dict_items() -> None:
