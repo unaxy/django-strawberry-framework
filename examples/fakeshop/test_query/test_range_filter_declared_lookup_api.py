@@ -26,15 +26,16 @@ applies), so the request answers at once instead of running ``int()`` of the dec
 """
 
 import datetime
-import time
 import uuid
 from decimal import Decimal
 from typing import NamedTuple
+from unittest.mock import patch
 
 import pytest
 import strawberry
 from apps.library import models as library
 from apps.scalars import models as scalars
+from django.db import connection
 from django.db.models import Model, QuerySet
 from django.http import QueryDict
 from django.utils import timezone
@@ -50,6 +51,7 @@ from django_strawberry_framework import (
     strawberry_config,
 )
 from django_strawberry_framework.filters import FilterSet, RangeFilter
+from django_strawberry_framework.utils._narrowing import is_concrete_field, require
 
 pytestmark = pytest.mark.usefixtures("private_registry")
 
@@ -586,13 +588,8 @@ def test_a_raw_range_over_a_relation_itself_applies_its_bounds_as_gte_and_lte(
     assert _raw(column, raw) == {"data": {"rawRows": sorted(labels)}}
 
 
-#: A decimal past ``signed_big``'s range whose ``int()`` takes about three seconds, where the
-#: held integer answers in about ten milliseconds.
+#: The form accepts this decimal, but the integer field must never have to convert it.
 _PAST_THE_COLUMN = "-1e400000"
-#: The answer a held bound must arrive within: about a hundred times what a held request takes
-#: and about a third of what converting ``_PAST_THE_COLUMN`` takes, so a slow runner neither
-#: fails a held request nor passes an unheld one.
-_HELD_WITHIN_SECONDS = 1.0
 
 
 @pytest.mark.django_db
@@ -629,9 +626,13 @@ def test_a_raw_bound_past_an_integer_column_is_held_under_any_declared_lookup(
     _seed_specimens()
     schema = _raw_only_schema(_Cell("signed_big", lookup_expr, (None, None), ("", "")))
 
-    started = time.perf_counter()
-    answered = _raw(schema, query)
-    elapsed = time.perf_counter() - started
+    # Observe the bound Django actually prepares. Timing the HTTP request also measures
+    # how long the runner was busy with other tests.
+    field = require(scalars.ScalarSpecimen._meta.get_field("signed_big"), is_concrete_field)
+    low, _ = connection.ops.integer_field_range(field.get_internal_type())
+    assert low is not None
+    with patch.object(field, "get_prep_value", wraps=field.get_prep_value) as prepare:
+        answered = _raw(schema, query)
 
     assert answered == {"data": {"rawRows": labels}}
-    assert elapsed < _HELD_WITHIN_SECONDS, elapsed
+    prepare.assert_any_call(low - 1)

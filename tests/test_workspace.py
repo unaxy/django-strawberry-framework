@@ -988,7 +988,8 @@ class _HeldClock:
 #: ``uv run`` resolves (this process's own) and the worker's command, which records the
 #: ``*.edit`` files it finds in the copy and then leaves its own.
 #: Each step touches ``<name>.<step>`` when reached: ``bound`` once the address is bound,
-#: ``sync`` in ``uv sync``, ``in`` in the command, ``probe`` at a lock tried without waiting or
+#: ``writing`` if paused before writing the first state file, ``sync`` in ``uv sync``,
+#: ``in`` in the command, ``probe`` at a lock tried without waiting or
 #: creating, ``postgres`` and ``state`` at those reads. A step the test names as a pause then
 #: waits until ``<name>.go-<step>`` appears. ``die_in_sync`` kills the process in its sync;
 #: the ``hold`` command only holds the lock at ``path``, stepping ``opened`` each time it opens
@@ -1094,6 +1095,8 @@ if not config.get("real_sync"):
 workspace._free_bytes = lambda _path: workspace.MIN_FREE_BYTES * 2
 workspace._running_postgres = stepped("postgres", lambda _root: None)
 workspace._load_state = stepped("state", workspace._load_state)
+if "writing" in pauses:
+    Path.write_text = stepped("writing", Path.write_text)
 if config["argv"] == ["hold"]:
     real_open = os.open
 
@@ -1878,6 +1881,17 @@ def test_gc_removes_an_empty_state_folder_a_crash_left_for_a_flow_with_no_folder
     assert not layout.flow_dir.exists()
 
 
+def test_gc_keeps_unrecognized_files_in_a_state_folder_with_no_flow(
+    layout: workspace.Layout,
+) -> None:
+    other = _write(layout.state_dir / "other.txt", "kept")
+
+    _ = workspace.gc(layout)
+
+    assert other.read_text(encoding="utf-8") == "kept"
+    assert not layout.flow_dir.exists()
+
+
 def test_a_state_moved_between_the_two_reads_is_read_from_the_state_home(
     layout: workspace.Layout,
     monkeypatch: pytest.MonkeyPatch,
@@ -2257,7 +2271,7 @@ def test_gc_keeps_the_flow_until_it_is_gone_and_the_run_it_held_off_holds_off_th
     assert (old.directory / "retained.txt").exists()
     actors.go("gc", "postgres")
     assert actors.finish("gc") == (0, f"removed {layout.flow_dir} (0 MB)\n", "")
-    assert actors.reached("run", "in")
+    assert actors.reached("run", "in"), actors.finish("run")
     assert (layout.flow_dir / workspace.MARKER_NAME).exists()
     assert _bound_to(layout) == {"slot-1": _ADDRESS}
     assert not (old.directory / "retained.txt").exists()
@@ -2270,6 +2284,29 @@ def test_gc_keeps_the_flow_until_it_is_gone_and_the_run_it_held_off_holds_off_th
     actors.go("run", "in")
     assert actors.finish("run")[0] == 0
     assert _edits(old.directory) == ["run"]
+
+
+def test_gc_leaves_the_next_runs_state_directory_in_place_before_its_first_write(
+    layout: workspace.Layout,
+    actors: _Actors,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once the old flow is gone a new run can already hold a lease on its replacement."""
+    workspace.bind(layout, _address("before"))
+
+    def _start_next_run() -> None:
+        actors.run("next", pauses=("writing",))
+        assert actors.reached("next", "writing"), actors.finish("next")
+        assert layout.state_dir.is_dir()
+        assert not layout.state_path.exists()
+
+    _run_once_after_checking(monkeypatch, Path, "rmdir", layout.flow_dir, _start_next_run)
+    workspace.gc(layout)
+    actors.go("next", "writing")
+
+    code, _, err = actors.finish("next")
+    assert code == 0, err
+    assert _bound_to(layout) == {"slot-1": _ADDRESS}
 
 
 def test_status_never_makes_a_release_refuse(layout: workspace.Layout, actors: _Actors) -> None:

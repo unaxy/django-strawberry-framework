@@ -3260,9 +3260,14 @@ def _remove_flow_dir(flow_dir: Path) -> None:
     flow_dir.rmdir()
 
 
-def _folder_gone_state_kept(layout: Layout) -> bool:
+def _folder_gone_state_kept(layout: Layout, *, include_empty: bool = False) -> bool:
     """Report whether the flow's state outlives its folder, which a reboot or a cleaner removed."""
-    return layout.state_path.exists() and not os.path.lexists(layout.flow_dir)
+    kept = layout.state_path.exists()
+    if include_empty and not kept and not layout.state_dir.is_symlink():
+        # A crash between making the directory and writing state can leave it empty.
+        with contextlib.suppress(OSError):
+            kept = not any(layout.state_dir.iterdir())
+    return kept and not os.path.lexists(layout.flow_dir)
 
 
 def _forget_state(layout: Layout) -> None:
@@ -3302,7 +3307,7 @@ def gc(layout: Layout) -> list[str]:
     """
     report: list[str] = []
     flow_dir = layout.flow_dir
-    recreate = _folder_gone_state_kept(layout)
+    recreate = _folder_gone_state_kept(layout, include_empty=True)
     try:
         descriptor = _lock_flow_dir(layout, fcntl.LOCK_EX | fcntl.LOCK_NB, create=recreate)
     except OSError as error:
@@ -3345,9 +3350,9 @@ def gc(layout: Layout) -> list[str]:
             os.close(descriptor)
     # The default ``dsf-ws`` parent is this script's to remove; a DSF_WS_ROOT folder is not.
     parents = [layout.base] if os.environ.get(ROOT_ENV) else [layout.base, layout.base.parent]
-    # The state home's ``dsf-ws`` folders are this script's whatever the root; the flow's own
-    # goes too when a crash between making it and writing its state left it empty.
-    parents.extend((layout.state_dir, layout.state_dir.parent, layout.state_dir.parent.parent))
+    # Only prune parents here. Once the flow folder is gone a new run may already hold
+    # its replacement and have made its own state directory ready for its first write.
+    parents.extend((layout.state_dir.parent, layout.state_dir.parent.parent))
     for parent in parents:
         with contextlib.suppress(OSError):
             parent.rmdir()
