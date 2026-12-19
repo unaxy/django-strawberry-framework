@@ -29,6 +29,7 @@ from graphql import get_introspection_query
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    app_tables,
     captured_sql,
     graphql_payload,
     json_list,
@@ -299,7 +300,7 @@ def test_a_required_root_refusal_reads_no_row(spelling: str) -> None:
         payload = _post(schema, document, variables)
     _refused(payload, "name_req", ["periodicals"])
     sql = captured_sql(queries)
-    assert tables_named(sql, _PERIODICAL, _ISSUE) == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.django_db(transaction=True)

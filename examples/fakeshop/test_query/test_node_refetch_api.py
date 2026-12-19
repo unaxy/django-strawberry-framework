@@ -71,6 +71,7 @@ from django.utils.functional import SimpleLazyObject
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    app_tables,
     captured_sql,
     json_at,
     json_list,
@@ -2758,11 +2759,20 @@ async def _assert_refused_and_held(
     refused_type, refused_model = refused
     slot = relay.GlobalID.from_id(global_id_for(refused_type, 1)).type_name
     refused_data: object = {"node": None} if field == "node" else None
-    for row, gid in (await sync_to_async(_row_ids)(refused_type, refused_model)).items():
-        payload, statements = await _refetch(executor, schema, field, gid)
-        expected = _unreturnable_refusal(slot, field, 20 if field == "node" else 24)
-        assert payload == {"data": refused_data, "errors": [expected]}, (row, payload)
-        assert statements is None or tables_named(statements, *_REFETCH_TABLES) == [], row
+    refused_ids = await sync_to_async(_row_ids)(refused_type, refused_model)
+    answers = {
+        row: await _refetch(executor, schema, field, gid) for row, gid in refused_ids.items()
+    }
+    expected = _unreturnable_refusal(slot, field, 20 if field == "node" else 24)
+    # Every row (visible, hidden, missing) is refused alike, each before any statement.
+    assert {row: payload for row, (payload, _statements) in answers.items()} == {
+        row: {"data": refused_data, "errors": [expected]} for row in refused_ids
+    }, answers
+    # The sync route's statements name no table; the async route's are not captured.
+    assert {
+        row: statements if statements is None else tables_named(statements, *app_tables())
+        for row, (_payload, statements) in answers.items()
+    } == {row: None if executor == "async" else [] for row in refused_ids}, answers
     assert calls == []
     held_type, held_model = held
     held_ids = await sync_to_async(_row_ids)(held_type, held_model)
@@ -3121,7 +3131,7 @@ def test_strawberry_schema_typed_field_annotated_with_another_type_refuses_its_t
             },
         ],
     }, payload
-    assert tables_named(statements, *_REFETCH_TABLES) == [], statements
+    assert tables_named(statements, *app_tables()) == [], statements
     if field == "nodes":
         batch = _post(schema, _ONE_NODES, variables={"ids": [cat_ids["visible"], item_id]})
         assert batch == {
@@ -3158,7 +3168,7 @@ def test_strawberry_schema_typed_field_refuses_each_of_its_targets_ids_before_an
         "data": {"node": None} if field == "node" else None,
         "errors": [_unreturnable_refusal("products.category", field, column)],
     }, payload
-    assert tables_named(statements, *_REFETCH_TABLES) == [], statements
+    assert tables_named(statements, *app_tables()) == [], statements
     assert calls == []
 
 
@@ -3186,12 +3196,12 @@ def test_an_uncoercible_literal_outside_the_annotation_is_refused_not_null(field
         "data": refused_data,
         "errors": [_unreturnable_refusal("products.item", field, column)],
     }, refused
-    assert tables_named(statements, *_REFETCH_TABLES) == [], statements
+    assert tables_named(statements, *app_tables()) == [], statements
     assert calls == []
     held, statements = _counted_post(
         schema,
         *_refetch_document(field, str(relay.GlobalID("products.category", "abc"))),
     )
     assert held == {"data": {"node": None} if field == "node" else {"nodes": [None]}}, held
-    assert tables_named(statements, *_REFETCH_TABLES) == [], statements
+    assert tables_named(statements, *app_tables()) == [], statements
     assert calls == ["CatNode"]

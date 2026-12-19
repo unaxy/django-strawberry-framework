@@ -46,6 +46,7 @@ from graphql import GraphQLInputObjectType, get_named_type
 from graphql_client import (
     JSONObject,
     SchemaMount,
+    app_tables,
     captured_sql,
     response_json,
     table_reads,
@@ -784,7 +785,7 @@ def test_deferred_choices_are_evaluated_per_request_never_at_schema_build(
             ("id", "code"),
         )
     assert calls == []
-    assert tables_named(captured_sql(captured), "library_shelf") == [], captured_sql(captured)
+    assert tables_named(captured_sql(captured), *app_tables()) == [], captured_sql(captured)
 
     assert _picked_by(schema, operators) == _GOOD_OR_LOWER
     assert len(calls) == 1
@@ -807,7 +808,7 @@ def test_queryset_choices_are_run_per_request_never_at_schema_build(
             declare(Shelf.objects.filter(condition="good").values_list("condition", "condition")),
             ("id", "code"),
         )
-    assert tables_named(captured_sql(built), "library_shelf") == [], captured_sql(built)
+    assert tables_named(captured_sql(built), *app_tables()) == [], captured_sql(built)
     _shelves()
 
     with CaptureQueriesContext(connection) as served:

@@ -566,24 +566,14 @@ def _completed_selects() -> Generator[list[str]]:
         yield statements
 
 
-@pytest.mark.parametrize("mode", ["warn", "raise"])
-@pytest.mark.parametrize("shape", ["loaded-null", "deferred-fk"])
-@pytest.mark.parametrize("served", ["row", "lazy-proxy"])
-@pytest.mark.usefixtures("private_registry")
-@pytest.mark.django_db
-def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
-    mode: str,
-    shape: str,
-    served: str,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A loaded NULL nullable FK answers null with no query and no report; a deferred key is reported.
+def _nullable_fk_venue_schema(*, mode: str, deferred: bool, served: str) -> DjangoSchema:
+    """A ``rows`` root serving one venue with no lead ticket, its key loaded or ``deferred``.
 
-    The same holds for a row served through a Django lazy proxy, the shape ``request.user``
-    reaches ``me`` in: the proxy's own ``__dict__`` holds none of the row's columns.
+    ``served`` is ``"row"`` (the model instance) or ``"lazy-proxy"`` (the instance behind a
+    Django ``SimpleLazyObject``, the shape ``request.user`` reaches ``me`` in: the proxy's own
+    ``__dict__`` holds none of the row's columns); ``mode`` is the optimizer's strictness.
     """
     venue = models.Venue.objects.create(name="Empty")
-    deferred = shape == "deferred-fk"
     venues = models.Venue.objects.defer("lead_ticket_id") if deferred else models.Venue.objects
     loaded = venues.get(pk=venue.pk)
     row = SimpleLazyObject(lambda: loaded) if served == "lazy-proxy" else loaded
@@ -610,32 +600,87 @@ def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
         )
 
     optimizer = DjangoOptimizerExtension(strictness=mode)
-    schema = DjangoSchema(
+    return DjangoSchema(
         query=Query,
         config=strawberry_config(),
         extensions=[lambda: optimizer],
         error_policy={"enabled": False},
     )
+
+
+@pytest.mark.parametrize(
+    (
+        "mode",
+        "deferred",
+        "warnings",
+        "venue_reads",
+    ),
+    [
+        pytest.param("warn", False, [], 0, id="loaded-null-warn"),
+        pytest.param("raise", False, [], 0, id="loaded-null-raise"),
+        pytest.param("warn", True, ["Potential N+1 on lead_ticket"], 1, id="deferred-fk-warn"),
+    ],
+)
+@pytest.mark.parametrize("served", ["row", "lazy-proxy"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_strictness_reports_a_nullable_fk_only_when_its_read_queries_over_http(
+    *,
+    mode: str,
+    deferred: bool,
+    warnings: list[str],
+    venue_reads: int,
+    served: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A loaded NULL nullable FK answers null with no query and no report; a deferred key warns.
+
+    The loaded key reads no table under either strictness; the deferred one reads its key
+    back from ``library_venue`` once and ``"warn"`` reports it. Neither reads the ticket. The
+    same holds for a row served through a Django lazy proxy.
+    """
+    schema = _nullable_fk_venue_schema(mode=mode, deferred=deferred, served=served)
     with (
         caplog.at_level("WARNING", logger="django_strawberry_framework"),
         _completed_selects() as sql,
     ):
         payload = _MOUNT.payload(schema, "{ rows { leadTicket { code } } }")
 
-    warnings = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
-    assert warnings == (["Potential N+1 on lead_ticket"] if deferred and mode == "warn" else [])
-    if deferred and mode == "raise":
-        assert [
-            (json_at(error, "message"), json_at(error, "path"))
-            for error in json_list(payload, "errors")
-        ] == [("Unplanned N+1: lead_ticket", ["rows", 0, "leadTicket"])]
-        assert tables_named(sql, "library_venue", "library_repairticket") == [], sql
-    else:
-        assert payload == {"data": {"rows": [{"leadTicket": None}]}}
-        assert table_reads(sql, "library_venue", "library_repairticket") == {
-            "library_venue": int(deferred),
-            "library_repairticket": 0,
-        }, sql
+    reported = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
+    assert reported == warnings, reported
+    assert payload == {"data": {"rows": [{"leadTicket": None}]}}, payload
+    assert table_reads(sql, "library_venue", "library_repairticket") == {
+        "library_venue": venue_reads,
+        "library_repairticket": 0,
+    }, sql
+
+
+@pytest.mark.parametrize("served", ["row", "lazy-proxy"])
+@pytest.mark.usefixtures("private_registry")
+@pytest.mark.django_db
+def test_strictness_raise_refuses_a_deferred_nullable_fk_before_its_read_over_http(
+    served: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Under ``"raise"`` a deferred nullable FK is refused at its path before any statement.
+
+    The refusal names the relation, nothing is logged as a warning, and no statement reads
+    the venue's key or the ticket; a row behind a Django lazy proxy is refused alike.
+    """
+    schema = _nullable_fk_venue_schema(mode="raise", deferred=True, served=served)
+    with (
+        caplog.at_level("WARNING", logger="django_strawberry_framework"),
+        _completed_selects() as sql,
+    ):
+        payload = _MOUNT.payload(schema, "{ rows { leadTicket { code } } }")
+
+    reported = [message for message in caplog.messages if message.startswith("Potential N+1 on ")]
+    assert reported == [], reported
+    assert [
+        (json_at(error, "message"), json_at(error, "path"))
+        for error in json_list(payload, "errors")
+    ] == [("Unplanned N+1: lead_ticket", ["rows", 0, "leadTicket"])], payload
+    assert tables_named(sql, "library_venue", "library_repairticket") == [], sql
 
 
 def _local_type(

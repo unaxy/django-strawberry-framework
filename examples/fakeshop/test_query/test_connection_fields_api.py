@@ -754,14 +754,14 @@ def test_root_connection_plans_a_forward_fk_join_that_raise_accepts() -> None:
     assert category_sql == [], category_sql
     root = item_sql[0]
     assert 'JOIN "products_category"' in root, root
-    for column in (
+    projected = (
         '"products_item"."name"',
         '"products_item"."category_id"',
         '"products_category"."name"',
-    ):
-        assert column in root, root
-    for column in ('"products_item"."description"', '"products_category"."description"'):
-        assert column not in root, root
+        '"products_item"."description"',
+        '"products_category"."description"',
+    )
+    assert [column for column in projected if column in root] == list(projected[:3]), root
 
 
 @pytest.mark.django_db

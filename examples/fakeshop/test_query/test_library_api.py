@@ -65,6 +65,7 @@ from graphql_client import (
     JSONValue,
     RecordCompiledSql,
     SchemaMount,
+    app_tables,
     batched_pk_lookup,
     captured_sql,
     is_json_list,
@@ -81,6 +82,8 @@ from graphql_client import (
     response_json,
     saved_pk,
     select_tables_after_last_delete,
+    statement_counts,
+    statement_shapes,
     statement_shapes_after_last_delete,
     statement_table,
     table_reads,
@@ -1331,7 +1334,7 @@ def test_library_loan_get_queryset_calls_a_project_queryset_method(
                 response = _post_graphql(filled)
         assert response.status_code == 200
         loan_sql = _sql_from_table(captured, "library_loan")
-        reads = table_reads(captured_sql(captured), *_LOAN_NOTE_TABLES)
+        reads = statement_counts(captured_sql(captured))
         return response_json(response), reads, loan_sql
 
     payload, reads, loan_sql = _post(hook=False)
@@ -5191,7 +5194,7 @@ def test_library_series_hop_handle_is_gated_as_its_nested_spelling(
         f"Not authorized to use {gate} on {gate_owner.__name__}."
     )
     sql = captured_sql(captured)
-    assert tables_named(sql, "library_printing", "library_series") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 #: Where a printing's ``series`` key is read beside its ``inSeriesId`` twin: under a ``not``
@@ -5286,7 +5289,7 @@ def test_library_series_key_refuses_another_types_id_as_its_hop_twin_does(
         f"GlobalID type mismatch: filter expects library.series but received library.publisher{suffix}"
     )
     sql = captured_sql(captured)
-    assert tables_named(sql, "library_printing", "library_series", "library_publisher") == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.django_db
@@ -17739,13 +17742,13 @@ def test_update_book_at_repair_desk_validates_the_omitted_stored_choice_over_htt
     # refused form writes nothing, probes that the located row still exists (so its own error
     # stands) and rolls its savepoint back, and an admitted one UPDATEs inside the forced
     # update's own savepoint.
-    assert [query["sql"].split()[0] for query in captured.captured_queries] == (
+    assert statement_shapes(captured_sql(captured)) == (
         [
             "SAVEPOINT",
             "SAVEPOINT",
-            "SELECT",
-            *post_lock_reread_shapes(1),
-            "SELECT",
+            'SELECT "library_book"',
+            *post_lock_reread_shapes("library_book", 1),
+            'SELECT "library_book"',
             "ROLLBACK",
             "RELEASE",
             "RELEASE",
@@ -17754,12 +17757,12 @@ def test_update_book_at_repair_desk_validates_the_omitted_stored_choice_over_htt
         else [
             "SAVEPOINT",
             "SAVEPOINT",
-            "SELECT",
-            *post_lock_reread_shapes(1),
+            'SELECT "library_book"',
+            *post_lock_reread_shapes("library_book", 1),
             "SAVEPOINT",
-            "UPDATE",
+            'UPDATE "library_book"',
             "RELEASE",
-            "SELECT",
+            'SELECT "library_book"',
             "RELEASE",
             "RELEASE",
         ]
@@ -27725,7 +27728,7 @@ def _forced_update_conflict(table: str) -> list[str]:
         f"UPDATE {table}",
         "ROLLBACK",
         "RELEASE",
-        "SELECT",
+        f"SELECT {table}",
         "ROLLBACK",
         "RELEASE",
         "RELEASE",
@@ -27808,18 +27811,22 @@ def _profile_form_update_race() -> _UpdateRace:
         pytest.param(
             _book_form_update_race,
             [
-                "SELECT",
-                "SELECT",
-                "SELECT",
-                # The shelf lookup's post-lock re-read, where rows lock.
-                *post_lock_reread_shapes(1),
+                'SELECT "library_genre"',
+                'SELECT "library_genre"',
+                'SELECT "library_genre"',
+                # The genre lookup's post-lock re-read, where rows lock.
+                *post_lock_reread_shapes("library_genre", 1),
                 *_forced_update_conflict('"library_book"'),
             ],
             id="updateBookViaForm",
         ),
         pytest.param(
             _profile_form_update_race,
-            ["SELECT", "SELECT", *_forced_update_conflict('"library_patronprofile"')],
+            [
+                'SELECT "library_patron"',
+                'SELECT "library_patron"',
+                *_forced_update_conflict('"library_patronprofile"'),
+            ],
             id="updatePatronProfileViaForm",
         ),
     ],
@@ -28147,7 +28154,7 @@ def test_update_whose_row_vanished_before_validation_failed_is_conflict_over_htt
     assert json_at(result, "errors") == CONFLICT_ERRORS
     sql = [query["sql"] for query in captured.captured_queries]
     assert statement_shapes_after_last_delete(sql) == [
-        *["SELECT"] * len(reads),
+        *[f"SELECT {table}" for table in reads],
         *_STEP_FAILURE_TAIL,
     ]
     assert select_tables_after_last_delete(sql) == reads
@@ -28196,12 +28203,12 @@ def test_update_leaving_out_a_relation_whose_row_vanished_is_conflict_at_the_wri
     assert json_at(payload, "data", "updateBookViaCustomInput", "errors") == CONFLICT_ERRORS
     sql = [query["sql"] for query in captured.captured_queries]
     assert statement_shapes_after_last_delete(sql) == [
-        *["SELECT"] * (len(reads) - 1),
+        *[f"SELECT {table}" for table in reads[:-1]],
         "SAVEPOINT",
         'UPDATE "library_book"',
         "ROLLBACK",
         "RELEASE",
-        "SELECT",
+        f"SELECT {reads[-1]}",
         *_STEP_FAILURE_TAIL,
     ]
     assert select_tables_after_last_delete(sql) == reads
@@ -28234,7 +28241,11 @@ def test_form_partial_update_after_a_kept_genre_was_deleted_keeps_required_over_
         ],
     }
     sql = [query["sql"] for query in captured.captured_queries]
-    assert statement_shapes_after_last_delete(sql) == ["SELECT", "SELECT", *_STEP_FAILURE_TAIL]
+    assert statement_shapes_after_last_delete(sql) == [
+        'SELECT "library_genre"',
+        'SELECT "library_book"',
+        *_STEP_FAILURE_TAIL,
+    ]
     assert select_tables_after_last_delete(sql) == ['"library_genre"', '"library_book"']
     assert case.stored() == before
 

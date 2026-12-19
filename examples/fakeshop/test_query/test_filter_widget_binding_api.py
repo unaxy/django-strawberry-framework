@@ -35,6 +35,7 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    app_tables,
     graphql_payload,
     json_at,
     tables_named,
@@ -786,7 +787,7 @@ def test_a_nested_split_range_bound_the_zone_cannot_present_is_filter_invalid(
             },
         ],
     }, payload
-    assert tables_named(recorded, "library_branch") == [], recorded
+    assert tables_named(recorded, *app_tables()) == [], recorded
 
 
 @pytest.mark.django_db

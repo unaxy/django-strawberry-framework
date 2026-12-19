@@ -57,6 +57,8 @@ from graphql_client import (
     json_str,
     response_json,
     saved_pk,
+    statement_table,
+    table_reads,
 )
 from strawberry import relay
 from strawberry.scalars import JSON
@@ -206,9 +208,15 @@ _SPECIMEN_TABLE = "scalars_scalarspecimen"
 
 
 def _post(schema: DjangoSchema, query: str, variables: JSONObject) -> tuple[JSONObject, int]:
-    """Post ``query``; return the payload and how many statements named the specimen table."""
+    """Post ``query``; return the payload and its statements on the specimen table.
+
+    Every statement the request ran is checked to read that table at its top level, so the
+    count is the request's whole cost, table by table.
+    """
     payload, statements = _post_sql(schema, query, variables)
-    return payload, sum(f'"{_SPECIMEN_TABLE}"' in sql for sql in statements)
+    tables = [statement_table(sql) for sql in statements]
+    assert tables == [_SPECIMEN_TABLE] * len(tables), statements
+    return payload, table_reads(statements, _SPECIMEN_TABLE)[_SPECIMEN_TABLE]
 
 
 def _labels(payload: JSONObject) -> list[str]:
@@ -831,35 +839,45 @@ def _unserved_answer(selected: type[FilterSet], data: dict[str, str]) -> JSONObj
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("shape", sorted(_RANGE_SHAPES))
-@pytest.mark.parametrize("served", [False, True], ids=["unserved", "served"])
 @isolate_apps("apps.scalars")
-def test_range_filter_over_an_integer_column_publishes_without_a_range_lookup(
-    shape: str,
-    *,
-    served: bool,
-) -> None:
+def test_range_filter_over_an_integer_column_publishes_without_a_range_lookup(shape: str) -> None:
     """The package's ``RangeFilter`` over an integer column is never asked ``range``.
 
     Its ``filter`` applies two bounds as ``gte`` + ``lte`` and a lone one as ``gte`` /
-    ``lte`` there, so over a field answering both without ``range`` its set publishes, served
-    or not, and every bound shape answers as Django.
+    ``lte`` there, so over a field answering both without ``range`` its served set publishes
+    and every bound shape answers as Django, in one specimen statement.
     """
     _seed_specimens()
     source = _comparison_model(frozenset({"range"}), transformed=False)
-    bounds, raw, expected = _RANGE_SHAPES[shape]
+    bounds, _raw, expected = _RANGE_SHAPES[shape]
     selected = _comparison_set(source, _declared_range("package", "value", "exact"))
-    if served:
-        payload, specimen_reads = _post(
-            _comparison_schema(selected),
-            "query($where: ComparisonFilterInputType) { rows(filter: $where) "
-            "{ edges { node { label } } } }",
-            {"where": {"span": {"exact": bounds}}},
-        )
-        assert "errors" not in payload, payload
-        assert _labels(payload) == expected
-        assert specimen_reads == 1
-    else:
-        assert _unserved_answer(selected, _raw_keys("package", raw)) == {"rows": expected}
+    payload, specimen_reads = _post(
+        _comparison_schema(selected),
+        "query($where: ComparisonFilterInputType) { rows(filter: $where) "
+        "{ edges { node { label } } } }",
+        {"where": {"span": {"exact": bounds}}},
+    )
+    assert "errors" not in payload, payload
+    assert _labels(payload) == expected
+    assert specimen_reads == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("shape", sorted(_RANGE_SHAPES))
+@isolate_apps("apps.scalars")
+def test_an_unserved_range_filter_over_an_integer_column_answers_without_a_range_lookup(
+    shape: str,
+) -> None:
+    """An unserved set holding that ``RangeFilter`` publishes at its first construction.
+
+    Constructed on raw form bounds (``span_0`` / ``span_1``) under a consumer's call, the
+    set no type serves answers every bound shape as Django.
+    """
+    _seed_specimens()
+    source = _comparison_model(frozenset({"range"}), transformed=False)
+    _bounds, raw, expected = _RANGE_SHAPES[shape]
+    selected = _comparison_set(source, _declared_range("package", "value", "exact"))
+    assert _unserved_answer(selected, _raw_keys("package", raw)) == {"rows": expected}
 
 
 @pytest.mark.django_db

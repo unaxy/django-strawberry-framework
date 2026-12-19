@@ -94,6 +94,7 @@ from graphql_client import (
     post_lock_rereads,
     response_json,
     select_tables_after_last_delete,
+    statement_counts,
     statement_shapes,
     statement_shapes_after_last_delete,
     statement_table,
@@ -2298,10 +2299,9 @@ def test_mutation_response_keeps_relation_with_bounded_query_count() -> None:
     would show as an extra ``products_item`` SELECT after the re-fetch).
 
     The absolute bounded count is DERIVED from a real run (BUILD.md forbids
-    guessing it). A write needs an authorized caller, so the request also runs the
-    auth machinery, which the per-table count leaves out; each query is annotated
-    below (the per-query breakdown is pinned in the inline comment beside the count
-    assertion). The exact
+    guessing it). A write needs an authorized caller, so the count includes the
+    auth machinery; each query is annotated below (the per-query breakdown is pinned
+    in the inline comment beside the count assertion). The exact
     ``only_fields`` / ``deferred_loading`` plan state is
     the package mirror's job (``tests/optimizer/test_walker.py``) - this
     live tier pins only the load-bearing behavior, NOT a column-exact SQL snapshot.
@@ -2327,8 +2327,8 @@ def test_mutation_response_keeps_relation_with_bounded_query_count() -> None:
     # The relation renders WITHOUT an error (planned, not a broken / lazy FK).
     assert json_at(result, "node") == {"name": "G2Widget", "category": {"name": category.name}}
 
-    # The statements, derived from a real run (stable across runs); the assertion pins
-    # the products tables' share per table (item 3, category 3):
+    # The statements, derived from a real run (stable across runs), each pinned under its
+    # table or transaction verb:
     #   BEGIN + COMMIT                                    = 2 (the DjangoSchema
     #                                                         completion-spanning
     #                                                         transaction - mutation atomicity)
@@ -2347,11 +2347,17 @@ def test_mutation_response_keeps_relation_with_bounded_query_count() -> None:
     #                                                         no N+1, no lazy refetch)
     # plus, where rows lock, the decode's post-lock re-read of products_category.
     sql = captured_sql(captured)
-    assert table_reads(sql, *_PRODUCTS_TABLES) == {
-        **_NO_PRODUCTS_READS,
+    assert statement_counts(sql) == {
+        "BEGIN": 1,
+        "SAVEPOINT": 1,
+        "RELEASE": 1,
+        "COMMIT": 1,
+        "django_session": 1,
+        "auth_user": 1,
+        "auth_permission": 2,
         "products_item": 3,
         "products_category": 3 + post_lock_rereads(1),
-    }, [statement_table(statement) for statement in sql]
+    }, sql
     # The load-bearing property: the re-fetch reads the item once and the relation
     # once - a deferred-field lazy refetch or an N+1 would add EXTRA products SELECTs.
     item_selects = [
@@ -6102,12 +6108,17 @@ async def test_submit_contact_plain_form_over_graphql_async() -> None:
 
 
 class _SaveRejectedRow(NamedTuple):
-    """One ``Item`` write mutation the save-time rule refuses, with its exact query count."""
+    """One ``Item`` write mutation the save-time rule refuses, with its exact statements.
+
+    ``reads`` are its products-table statements; ``savepoints`` the savepoints it opens,
+    each rolled back and released.
+    """
 
     query: str
     codename: str
     operation: str
     reads: dict[str, int]
+    savepoints: int
 
 
 def _save_rejected_query(field: str, signature: str, arguments: str) -> str:
@@ -6123,6 +6134,7 @@ _SAVE_REJECTED_ROWS: dict[str, _SaveRejectedRow] = {
         "add_item",
         "create",
         {"products_category": 2, "products_item": 1},
+        1,
     ),
     "updateItem": _SaveRejectedRow(
         _save_rejected_query(
@@ -6133,18 +6145,21 @@ _SAVE_REJECTED_ROWS: dict[str, _SaveRejectedRow] = {
         "change_item",
         "update",
         {"products_item": 3},
+        2,
     ),
     "deleteItem": _SaveRejectedRow(
         _save_rejected_query("deleteItem", "$id: ID!", "id: $id"),
         "delete_item",
         "delete",
         {"products_item": 3},
+        1,
     ),
     "createItemViaForm": _SaveRejectedRow(
         _save_rejected_query("createItemViaForm", "$d: ItemModelFormInput!", "data: $d"),
         "add_item",
         "create",
         {"products_category": 3, "products_item": 1},
+        1,
     ),
     "updateItemViaForm": _SaveRejectedRow(
         _save_rejected_query(
@@ -6155,6 +6170,7 @@ _SAVE_REJECTED_ROWS: dict[str, _SaveRejectedRow] = {
         "change_item",
         "update",
         {"products_category": 2, "products_item": 3},
+        2,
     ),
     "createItemViaSerializer": _SaveRejectedRow(
         _save_rejected_query(
@@ -6165,6 +6181,7 @@ _SAVE_REJECTED_ROWS: dict[str, _SaveRejectedRow] = {
         "add_item",
         "create",
         {"products_category": 2, "products_item": 1},
+        2,
     ),
     "updateItemViaSerializer": _SaveRejectedRow(
         _save_rejected_query(
@@ -6175,20 +6192,41 @@ _SAVE_REJECTED_ROWS: dict[str, _SaveRejectedRow] = {
         "change_item",
         "update",
         {"products_category": 1, "products_item": 3},
+        2,
     ),
 }
 
 
-def _save_rejected_reads(row: _SaveRejectedRow) -> dict[str, int]:
-    """Return the products-table statements a refused write runs, per table.
+def _save_rejected_statements(row: _SaveRejectedRow, *, sync: bool) -> dict[str, int]:
+    """Return every statement a refused write runs, per table and per transaction verb.
 
     Each write locks one row it finds (a create's category, an update's or a delete's
-    located item), so where rows lock that table adds the row's post-lock re-read.
+    located item), so where rows lock that table adds the row's post-lock re-read. The
+    permission check reads ``auth_permission`` twice (the user's and the groups'), and
+    each savepoint the write opens is rolled back and released. On the sync view the
+    request also reads its session and user and its transaction's ``BEGIN`` / ``COMMIT``
+    are logged; the async rows' recorder sees neither (module ``_record_new_connection_sql``).
     """
     locked = "products_category" if row.operation == "create" else "products_item"
-    reads = {**_NO_PRODUCTS_READS, **row.reads}
+    reads = dict(row.reads)
     reads[locked] += post_lock_rereads(1)
-    return reads
+    frame = dict.fromkeys(("SAVEPOINT", "ROLLBACK", "RELEASE"), row.savepoints)
+    request = (
+        {
+            "BEGIN": 1,
+            "COMMIT": 1,
+            "django_session": 1,
+            "auth_user": 1,
+        }
+        if sync
+        else {}
+    )
+    return {
+        **reads,
+        "auth_permission": 2,
+        **frame,
+        **request,
+    }
 
 
 #: The envelope every flavor returns for the save-time rule: keyed to the GraphQL
@@ -6251,7 +6289,7 @@ def test_item_save_time_validation_error_returns_the_name_keyed_envelope(mutatio
     ``serializer.save()``. Each answers with
     ``node: null`` and one ``FieldError`` on ``name`` carrying the rule's message and
     code (no top-level error, no masked policy message), the write rolled back, and
-    the exact products-table statements of a request whose write was refused: an update
+    the exact statements, table by table, of a request whose write was refused: an update
     or delete counts the existence probe of its located row the refusal runs (the row is
     still there, so the refusal stands). Each write locks one row it finds (the located item,
     or a create's category), so where rows lock it adds that row's post-lock re-read.
@@ -6272,15 +6310,14 @@ def test_item_save_time_validation_error_returns_the_name_keyed_envelope(mutatio
     result = json_at(data, mutation)
     assert result == {"node": None, "errors": _SAVE_REJECTED_ERRORS}
     sql = captured_sql(captured)
-    assert table_reads(sql, *_PRODUCTS_TABLES) == _save_rejected_reads(row), [
-        statement_table(statement) for statement in sql
-    ]
+    assert statement_counts(sql) == _save_rejected_statements(row, sync=True), sql
     _assert_save_rejected_rolled_back(row.operation, item, before)
 
 
-#: The flavors the async rows drive. Each reads the products tables its sync row reads:
-#: the async middleware's session and user reads and the transaction statements run
-#: outside those tables.
+#: The flavors the async rows drive. Each runs its sync row's statements but the async
+#: middleware's session and user reads, which run on a connection opened before the
+#: request, and the closing ``COMMIT``, which Django logs from ``connection.commit()``
+#: outside every execute wrapper; neither reaches the recorder.
 _ASYNC_SAVE_REJECTED_MUTATIONS = (
     "createItem",
     "updateItem",
@@ -6333,9 +6370,9 @@ async def test_item_save_time_validation_error_returns_the_envelope_over_graphql
     The async view runs the same sync write pipeline behind one ``sync_to_async``
     boundary, so the model flavor's create / update / delete and the ``ModelForm`` and
     serializer creates answer with the same ``name``-keyed envelope, write nothing,
-    and run the products-table statements of the refused sync write (an update or delete
-    probing its located row once, and each write's post-lock re-read of the row it locked
-    where rows lock).
+    and run the statements of the refused sync write but its session and user reads (an
+    update or delete probing its located row once, and each write's post-lock re-read of
+    the row it locked where rows lock).
     """
     await sync_to_async(seed_data)(1)
     await sync_to_async(create_users)(1)
@@ -6360,9 +6397,10 @@ async def test_item_save_time_validation_error_returns_the_envelope_over_graphql
         )
     assert "errors" not in payload, payload
     assert json_at(payload, "data", mutation) == {"node": None, "errors": _SAVE_REJECTED_ERRORS}
-    assert table_reads(recorded, *_PRODUCTS_TABLES) == _save_rejected_reads(row), [
-        statement_table(statement) for statement in recorded
-    ]
+    # Only SQLite's ``BEGIN`` reaches the recorder (psycopg opens the transaction
+    # implicitly), so it is left out.
+    statements = [sql for sql in recorded if sql != "BEGIN"]
+    assert statement_counts(statements) == _save_rejected_statements(row, sync=False), statements
     await sync_to_async(_assert_save_rejected_rolled_back)(row.operation, item, before)
 
 
@@ -6970,8 +7008,8 @@ def test_serializer_mutation_response_keeps_relation_with_bounded_query_count() 
     assert json_at(result, "errors") == []
     assert json_at(result, "node") == {"name": "SerG2Widget", "category": {"name": category.name}}
 
-    # The statements, DERIVED from a real run (BUILD.md forbids guessing them; the
-    # assertion pins the products tables' share per table, item 3 and category 3;
+    # The statements, DERIVED from a real run (BUILD.md forbids guessing them; each is
+    # pinned under its table or transaction verb;
     # the serializer flavor differs from the model flavor by composition - no
     # `full_clean`, instead DRF's `is_valid()` runs the FK re-fetch + the unique
     # validator - plus the serializer save's savepoint). Per-query breakdown:
@@ -7003,11 +7041,17 @@ def test_serializer_mutation_response_keeps_relation_with_bounded_query_count() 
     #                                                            lazy refetch)
     # plus, where rows lock, the decode's post-lock re-read of products_category.
     sql = captured_sql(captured)
-    assert table_reads(sql, *_PRODUCTS_TABLES) == {
-        **_NO_PRODUCTS_READS,
+    assert statement_counts(sql) == {
+        "BEGIN": 1,
+        "SAVEPOINT": 2,
+        "RELEASE": 2,
+        "COMMIT": 1,
+        "django_session": 1,
+        "auth_user": 1,
+        "auth_permission": 2,
         "products_item": 3,
         "products_category": 3 + post_lock_rereads(1),
-    }, [statement_table(statement) for statement in sql]
+    }, sql
     # The load-bearing property (NOT a column-exact snapshot - that is the package
     # mirror's job): the re-fetch reads the item once (the `SELECT 1` EXISTS is the
     # unique validator, not a row read) and the relation through select_related /
@@ -7204,7 +7248,7 @@ _FORCED_UPDATE_CONFLICT = [
     'UPDATE "products_item"',
     "ROLLBACK",
     "RELEASE",
-    "SELECT",
+    'SELECT "products_item"',
     "ROLLBACK",
     "RELEASE",
     "RELEASE",
@@ -7247,15 +7291,15 @@ def _stored_item(item_pk: int | None) -> tuple[list[tuple[str, str, int]], int]:
     [
         pytest.param(
             "updateItem",
-            ["SELECT", *_FORCED_UPDATE_CONFLICT],
+            ['SELECT "products_item"', *_FORCED_UPDATE_CONFLICT],
             id="updateItem",
         ),
         pytest.param(
             "updateItemViaForm",
             [
-                "SELECT",
-                "SELECT",
-                "SELECT",
+                'SELECT "products_category"',
+                'SELECT "products_category"',
+                'SELECT "products_item"',
                 *_FORCED_UPDATE_CONFLICT,
             ],
             id="updateItemViaForm",
@@ -7263,8 +7307,8 @@ def _stored_item(item_pk: int | None) -> tuple[list[tuple[str, str, int]], int]:
         pytest.param(
             "updateItemViaSerializer",
             [
-                "SELECT",
-                "SELECT",
+                'SELECT "products_category"',
+                'SELECT "products_item"',
                 "SAVEPOINT",
                 'UPDATE "products_item"',
                 'INSERT "products_item"',
@@ -7479,7 +7523,8 @@ def test_item_update_whose_category_delete_cascaded_to_the_row_is_conflict_over_
 
     assert result == {"node": None, "errors": CONFLICT_ERRORS}
     assert statement_shapes_after_last_delete(sql) == [
-        *["SELECT"] * (category_reads + 1),
+        *['SELECT "products_category"'] * category_reads,
+        'SELECT "products_item"',
         *_ITEM_REFUSED_TAIL,
     ]
     assert select_tables_after_last_delete(sql) == [
@@ -7517,12 +7562,12 @@ def test_item_update_leaving_out_a_category_whose_delete_cascaded_to_the_row_is_
 
     assert result == {"node": None, "errors": CONFLICT_ERRORS}
     assert statement_shapes_after_last_delete(sql) == [
-        "SELECT",
+        'SELECT "products_item"',
         "SAVEPOINT",
         'UPDATE "products_item"',
         "ROLLBACK",
         "RELEASE",
-        "SELECT",
+        'SELECT "products_item"',
         *_ITEM_REFUSED_TAIL,
     ]
     assert select_tables_after_last_delete(sql) == ['"products_item"', '"products_item"']
@@ -7564,7 +7609,11 @@ def test_item_update_naming_a_category_deleted_after_authorization_keeps_invalid
             },
         ],
     }
-    assert statement_shapes_after_last_delete(sql) == ["SELECT", "SELECT", *_ITEM_REFUSED_TAIL]
+    assert statement_shapes_after_last_delete(sql) == [
+        'SELECT "products_category"',
+        'SELECT "products_item"',
+        *_ITEM_REFUSED_TAIL,
+    ]
     assert select_tables_after_last_delete(sql) == ['"products_category"', '"products_item"']
     assert _stored_item(item.pk) == before
 

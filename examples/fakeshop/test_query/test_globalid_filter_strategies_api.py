@@ -83,6 +83,7 @@ from graphql_client import (
     JSONObject,
     RecordCompiledSql,
     SchemaMount,
+    app_tables,
     captured_sql,
     graphql_payload,
     json_at,
@@ -3558,7 +3559,7 @@ def test_a_reentry_leaf_refuses_an_id_an_annotation_holds_over_rows_another_type
 
     answer, sql = _keyed_answer(world, world.accepted, driver)
     assert answer == _KEYED_REFUSAL, answer
-    assert tables_named(sql, *_KEYED_TABLES) == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 @pytest.mark.django_db
@@ -3621,7 +3622,7 @@ def test_a_leaf_over_rows_an_annotation_id_type_scopes_refuses_another_types_id(
 
     answer, sql = _keyed_answer(world, world.refused, driver)
     assert answer == world.refusal, answer
-    assert tables_named(sql, *_KEYED_TABLES) == [], sql
+    assert tables_named(sql, *app_tables()) == [], sql
 
 
 _ASYNC_KEYED = ["owned-relation-key", "owned-unbound-hop", "foreign-reverse-foreign-key-key"]
@@ -4184,17 +4185,28 @@ def _assert_alias_answers_as_its_twin(
     values: list[_AliasValue],
     recorded: list[str],
 ) -> None:
-    """Each value answers ``expected`` through the alias leaf and its twin, on every driver."""
+    """Each value answers ``expected`` through the alias leaf and its twin, on every driver.
+
+    Each leaf's answers are one map keyed ``(value, driver)``, so a failure reports every
+    cell at once; the twin answers ``expected`` too, at its own statements where given.
+    """
     drivers = _ALIAS_DRIVERS if world.served else _ALIAS_DRIVERS[1:]
-    for value in values:
-        for driver in drivers:
-            said = _alias_said(world, "alias", value.value, driver, recorded)
-            twin = _alias_said(world, "twin", value.value, driver, recorded)
-            assert said == value.expected, (value.name, driver, said)
-            if value.twin_statements is not None:
-                assert twin.statements == value.twin_statements, (value.name, driver, twin)
-                twin = twin._replace(statements=said.statements)
-            assert twin == said, (value.name, driver, twin)
+    cells = [(value, driver) for value in values for driver in drivers]
+    said = {
+        (value.name, driver): _alias_said(world, "alias", value.value, driver, recorded)
+        for value, driver in cells
+    }
+    twin = {
+        (value.name, driver): _alias_said(world, "twin", value.value, driver, recorded)
+        for value, driver in cells
+    }
+    assert said == {(value.name, driver): value.expected for value, driver in cells}, said
+    assert twin == {
+        (value.name, driver): value.expected
+        if value.twin_statements is None
+        else value.expected._replace(statements=value.twin_statements)
+        for value, driver in cells
+    }, twin
 
 
 def _twin_leaves(
