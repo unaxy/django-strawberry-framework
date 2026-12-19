@@ -33,7 +33,11 @@ type whose type-name slot a ``callable`` strategy or a ``resolve_typename`` over
 keeps its join and answers the id the joined row answers. Under a query that join's
 projection is planned from the selection, not from the id code: a column the id code (a slot,
 or a consumer ``resolve_id``) reads that the projection leaves out loads once per row, an
-error on the async view, unless the type's ``get_queryset`` projects it.
+error on the async view, unless the type's ``get_queryset`` projects it, which the package's
+connection root runs and a hand-written root resolver does not. A source-side
+``.only("branch__name")`` (the resolver's queryset, or the source type's ``get_queryset``)
+keeps that column in the one joined statement, and a ``relay.NodeID`` on the one column the
+id reads is projected on every path.
 """
 
 import asyncio
@@ -85,6 +89,7 @@ from graphql_client import (
     json_object,
     json_str,
     response_json,
+    statement_counts,
     statement_table,
     table_reads,
     tables_named,
@@ -4439,46 +4444,75 @@ def _branch_rows_with_name(
     return queryset.only("name")
 
 
-def _shelf_branch_schema(
-    shape: str,
-    *,
-    optimized: bool,
-    name_projected: bool = False,
-) -> DjangoSchema:
+def _shelf_rows_with_branch_name(
+    _cls: type[DjangoType],
+    queryset: QuerySet[models.Shelf],
+    _info: object,
+) -> QuerySet[models.Shelf]:
+    """A source-side ``get_queryset`` hook projecting ``branch__name`` across the relation."""
+    return queryset.only("branch__name")
+
+
+def _shelf_branch_schema(shape: str, *, optimized: bool, lever: str = "") -> DjangoSchema:
     """Shelves whose ``branch`` targets a Relay type the ``shape`` strategy names.
 
-    ``resolve-id`` gives the branch type a consumer ``resolve_id`` instead of a strategy;
-    ``name_projected`` gives it a ``get_queryset`` hook projecting ``name``.
+    ``resolve-id`` gives the branch type a consumer ``resolve_id`` instead of a strategy,
+    ``node-id`` a ``relay.NodeID`` on ``name``. ``lever`` names the projection carrying
+    ``name``: ``target-hook`` a branch-type ``get_queryset`` projecting it, ``source-hook``
+    a shelf-type ``get_queryset`` projecting ``branch__name``, ``resolver`` the ``shelves``
+    resolver's queryset projecting ``branch__name``. ``shelves`` and ``branches`` are
+    hand-written list roots; ``shelfConnection`` and ``branchConnection`` are the
+    package's connection roots, which run each type's ``get_queryset``.
     """
     registry.clear()
     meta: dict[str, object] = {}
     namespace: dict[str, object] = {}
-    if name_projected:
+    shelf_namespace: dict[str, object] = {}
+    if lever == "target-hook":
         namespace["get_queryset"] = classmethod(_branch_rows_with_name)
+    if lever == "source-hook":
+        shelf_namespace["get_queryset"] = classmethod(_shelf_rows_with_branch_name)
     if shape == "custom":
         namespace["resolve_typename"] = classmethod(_named_branch_typename)
     elif shape == "resolve-id":
         namespace["resolve_id"] = classmethod(_branch_id_from_name)
+    elif shape == "node-id":
+        namespace["__annotations__"] = {"name": relay.NodeID[str]}
     else:
         meta["globalid_strategy"] = _branch_slot_from_name if shape == "callable" else shape
-    _ = make_django_type(
+    branch_type = make_django_type(
         "SlotBranchNode",
         models.Branch,
         ("id", "name"),
         meta_extra=meta,
         namespace_extra=namespace,
     )
-    shelf_type = make_django_type("SlotShelf", models.Shelf, ("id", "branch"), node=False)
+    shelf_type = make_django_type(
+        "SlotShelf",
+        models.Shelf,
+        ("id", "branch"),
+        namespace_extra=shelf_namespace,
+    )
 
     @strawberry.type
     class Query:
         def _shelves(self) -> QuerySet[models.Shelf]:
-            return models.Shelf.objects.order_by("pk")
+            rows = models.Shelf.objects.order_by("pk")
+            return rows.only("branch__name") if lever == "resolver" else rows
+
+        def _branches(self) -> QuerySet[models.Branch]:
+            return models.Branch.objects.order_by("pk")
 
         shelves: QuerySet[models.Shelf] = strawberry.field(
             resolver=_shelves,
             graphql_type=StrawberryList(shelf_type),
         )
+        branches: QuerySet[models.Branch] = strawberry.field(
+            resolver=_branches,
+            graphql_type=StrawberryList(branch_type),
+        )
+        shelf_connection = DjangoConnectionField(shelf_type)
+        branch_connection = DjangoConnectionField(branch_type)
 
     finalize_django_types()
     optimizer = DjangoOptimizerExtension()
@@ -4487,6 +4521,13 @@ def _shelf_branch_schema(
         config=strawberry_config(),
         extensions=[lambda: optimizer] if optimized else [],
     )
+
+
+def _a_shelf_per_branch() -> None:
+    """Seed the two ``_branches`` and one shelf on each."""
+    _branches()
+    for branch in models.Branch.objects.order_by("pk"):
+        models.Shelf.objects.create(code=f"{branch.name}-1", branch=branch)
 
 
 def _branch_ids(schema: DjangoSchema, selection: str) -> tuple[list[str], list[str]]:
@@ -4504,9 +4545,7 @@ def _id_only_branch_ids(shape: str) -> tuple[list[str], list[str]]:
 
     The ids are first checked against ``branch { id name }`` and the unoptimized schema.
     """
-    _branches()
-    for branch in models.Branch.objects.order_by("pk"):
-        models.Shelf.objects.create(code=f"{branch.name}-1", branch=branch)
+    _a_shelf_per_branch()
     optimized = _shelf_branch_schema(shape, optimized=True)
     id_only, statements = _branch_ids(optimized, "id")
     joined, _ = _branch_ids(optimized, "id name")
@@ -4575,9 +4614,7 @@ def test_a_column_id_code_reads_loads_per_row_unless_a_hook_projection_names_it(
     selection, so the branches load ``name`` in one statement and both views answer the
     unoptimized schema's ids.
     """
-    _branches()
-    for branch in models.Branch.objects.order_by("pk"):
-        models.Shelf.objects.create(code=f"{branch.name}-1", branch=branch)
+    _a_shelf_per_branch()
     document = "{ shelves { branch { id } } }"
     expected, _ = _shelf_branch_answer(_shelf_branch_schema(shape, optimized=False))
     plain = _shelf_branch_schema(shape, optimized=True)
@@ -4592,7 +4629,7 @@ def test_a_column_id_code_reads_loads_per_row_unless_a_hook_projection_names_it(
     assert plain_async["data"] is None, plain_async
     assert json_list(plain_async, "errors"), plain_async
 
-    projected = _shelf_branch_schema(shape, optimized=True, name_projected=True)
+    projected = _shelf_branch_schema(shape, optimized=True, lever="target-hook")
     projected_payload, projected_statements = _shelf_branch_answer(projected)
     projected_async = asyncio.run(_async_post(projected, document, {}))
 
@@ -4601,3 +4638,141 @@ def test_a_column_id_code_reads_loads_per_row_unless_a_hook_projection_names_it(
     branch_reads = _reads(projected_statements, "library_branch")
     assert len(branch_reads) == 1, projected_statements
     assert '"name"' in branch_reads[0], projected_statements
+
+
+class _BothViews(NamedTuple):
+    """One document's payload and recorded ``library_`` statements on each view."""
+
+    sync: JSONObject
+    sync_sql: list[str]
+    async_: JSONObject
+    async_sql: list[str]
+
+
+def _on_both_views(schema: DjangoSchema, document: str, recorded: list[str]) -> _BothViews:
+    """Post ``document`` to the sync, then the async view, splitting what ``recorded`` saw."""
+    del recorded[:]
+    sync = _post(schema, document)
+    sync_sql = list(recorded)
+    del recorded[:]
+    async_ = asyncio.run(_async_post(schema, document, {}))
+    return _BothViews(sync, sync_sql, async_, list(recorded))
+
+
+_SOURCE_PROJECTIONS = [
+    pytest.param("resolver", "{ shelves { branch { id } } }", id="resolver-list-root"),
+    pytest.param(
+        "source-hook",
+        "{ shelfConnection { edges { node { branch { id } } } } }",
+        id="source-hook-connection-root",
+    ),
+]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("lever", "document"), _SOURCE_PROJECTIONS)
+@pytest.mark.parametrize("shape", ["callable", "custom", "resolve-id"])
+def test_a_source_projection_naming_the_id_column_keeps_the_join_in_one_statement(
+    shape: str,
+    lever: str,
+    document: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A source-side ``.only("branch__name")`` carries the column id code reads in the join.
+
+    The resolver's queryset (a hand-written root) or the shelf type's ``get_queryset`` (a
+    connection root) projects ``branch__name``, which the optimizer widens to the selection,
+    so the kept join loads ``name`` with the shelf row: one shelf statement, no
+    ``library_branch`` statement of its own, on both views, each answering the
+    unoptimized schema's ids.
+    """
+    _a_shelf_per_branch()
+    expected = _post(_shelf_branch_schema(shape, optimized=False), document)
+    schema = _shelf_branch_schema(shape, optimized=True, lever=lever)
+
+    views = _on_both_views(schema, document, record_compiled_sql("library_"))
+
+    assert "errors" not in expected, expected
+    assert views.sync == views.async_ == expected
+    assert statement_counts(views.sync_sql) == {"library_shelf": 1}, views.sync_sql
+    assert statement_counts(views.async_sql) == {"library_shelf": 1}, views.async_sql
+    assert '"library_branch"."name"' in views.sync_sql[0], views.sync_sql
+    assert '"library_branch"."name"' in views.async_sql[0], views.async_sql
+
+
+_NODE_ID_SHAPES = [
+    pytest.param("{ shelves { branch { id } } }", "library_shelf", id="forward-join"),
+    pytest.param("{ branches { id } }", "library_branch", id="list-root"),
+    pytest.param(
+        "{ branchConnection { edges { node { id } } } }",
+        "library_branch",
+        id="connection-root",
+    ),
+]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("document", "table"), _NODE_ID_SHAPES)
+def test_a_node_id_on_the_one_column_the_id_reads_is_projected_on_every_path(
+    document: str,
+    table: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """A ``relay.NodeID`` on ``name`` puts the column the id reads into the projection.
+
+    No consumer code computes the id, so the walker projects the ``NodeID`` column on the
+    joined row, the hand-written list root and the connection root alike: one statement
+    carrying ``name`` on both views, each answering the unoptimized schema's ids.
+    """
+    _a_shelf_per_branch()
+    expected = _post(_shelf_branch_schema("node-id", optimized=False), document)
+    schema = _shelf_branch_schema("node-id", optimized=True)
+
+    views = _on_both_views(schema, document, record_compiled_sql("library_"))
+
+    assert "errors" not in expected, expected
+    assert views.sync == views.async_ == expected
+    assert statement_counts(views.sync_sql) == {table: 1}, views.sync_sql
+    assert statement_counts(views.async_sql) == {table: 1}, views.async_sql
+    assert '"library_branch"."name"' in views.sync_sql[0], views.sync_sql
+    assert '"library_branch"."name"' in views.async_sql[0], views.async_sql
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("shape", ["callable", "custom", "resolve-id"])
+def test_a_target_hook_projection_reaches_the_connection_root_but_not_a_hand_written_root(
+    shape: str,
+    record_compiled_sql: RecordCompiledSql,
+) -> None:
+    """The branch type's ``get_queryset`` projecting ``name`` runs only where the package reads.
+
+    ``branchConnection`` runs the hook, so one branch statement carries ``name`` on both
+    views. The hand-written ``branches`` resolver never calls it: the page is projected to
+    the key, each branch loads ``name`` on first read (one statement per branch on the sync
+    view), and the async view's first such load fails the request.
+    """
+    _branches()
+    connection_document = "{ branchConnection { edges { node { id } } } }"
+    list_document = "{ branches { id } }"
+    plain = _shelf_branch_schema(shape, optimized=False)
+    expected_page = _post(plain, connection_document)
+    expected_list = _post(plain, list_document)
+    schema = _shelf_branch_schema(shape, optimized=True, lever="target-hook")
+    recorded = record_compiled_sql("library_")
+
+    page = _on_both_views(schema, connection_document, recorded)
+    listed = _on_both_views(schema, list_document, recorded)
+
+    assert "errors" not in expected_page, expected_page
+    assert page.sync == page.async_ == expected_page
+    assert statement_counts(page.sync_sql) == {"library_branch": 1}, page.sync_sql
+    assert statement_counts(page.async_sql) == {"library_branch": 1}, page.async_sql
+    assert '"library_branch"."name"' in page.sync_sql[0], page.sync_sql
+    assert '"library_branch"."name"' in page.async_sql[0], page.async_sql
+    assert "errors" not in expected_list, expected_list
+    assert listed.sync == expected_list
+    assert statement_counts(listed.sync_sql) == {"library_branch": 3}, listed.sync_sql
+    assert '"library_branch"."name"' not in listed.sync_sql[0], listed.sync_sql
+    assert listed.async_["data"] is None, listed.async_
+    assert json_list(listed.async_, "errors"), listed.async_
+    assert statement_counts(listed.async_sql) == {"library_branch": 2}, listed.async_sql
